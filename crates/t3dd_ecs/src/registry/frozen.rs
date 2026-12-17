@@ -855,9 +855,35 @@ mod tests {
         const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Light>();
     }
 
+    /// A note: a text, and a bounded count.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "glow.note")]
+    struct Note {
+        text: String,
+        #[reflect(range(0..=10))]
+        count: u32,
+    }
+
+    impl Component for Note {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Note>();
+    }
+
+    /// A count, and a cache the reflection skips.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "glow.counted")]
+    struct Counted {
+        count: u32,
+        #[reflect(skip)]
+        cache: u32,
+    }
+
+    impl Component for Counted {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Counted>();
+    }
+
     static GLOW_TYPES: ComponentSet = ComponentSet {
         module: "glow",
-        components: &[Light::DECL],
+        components: &[Light::DECL, Note::DECL, Counted::DECL],
     };
 
     /// A world of the module `glow`, on a machine of a cache of 128 KiB.
@@ -918,6 +944,67 @@ mod tests {
         );
         let kept = world.read_reflected(entity, key)?;
         assert_eq!(value_as::<Light>(&*kept).copied(), Some(read));
+        Ok(())
+    }
+
+    /// A value of the type over the one an entity has is written in place (docs/design/ecs.md
+    /// amendment 80): a text that fits the room of the old one allocates nothing, and a value
+    /// out of its bounds is refused before anything is written.
+    #[test]
+    fn a_reflected_value_over_one_held_is_written_in_place() -> Outcome {
+        let mut world = glow_world()?;
+        let key = world.types().key_of::<Note>().ok_or("the note")?;
+        let first = Note {
+            text: "a first note, long".into(),
+            count: 1,
+        };
+        let entity = world.create_now(&mut ReflectedValues(&[(Note::DECL, &first)]))?;
+        let shorter = Note {
+            text: "short".into(),
+            count: 2,
+        };
+        // Warm: the change and the records of the world.
+        world.insert_reflected(entity, key, &first)?;
+        let mut written = Ok(());
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            written = world.insert_reflected(entity, key, &shorter);
+        });
+        written?;
+        assert_eq!(counted, 0, "the text fits the room of the old one");
+        let note = |world: &World| -> Outcome<Option<Note>> {
+            let held = world.read_reflected(entity, key)?;
+            Ok(value_as::<Note>(&*held).cloned())
+        };
+        assert_eq!(note(&world)?, Some(shorter.clone()));
+        let refused = Note {
+            text: "refused".into(),
+            count: 11,
+        };
+        assert_eq!(
+            world.insert_reflected(entity, key, &refused),
+            Err(EcsError::Reflect(ReflectError::OutOfRange))
+        );
+        assert_eq!(note(&world)?, Some(shorter));
+        Ok(())
+    }
+
+    /// A value of a type with a skipped field replaces the one held by a new value, never in
+    /// place: the skipped field takes its starting value again, as before amendment 80.
+    #[test]
+    fn a_value_with_a_skipped_field_is_replaced_by_a_new_one() -> Outcome {
+        let mut world = glow_world()?;
+        let key = world.types().key_of::<Counted>().ok_or("the count")?;
+        let entity = world.create_now(&mut ReflectedValues(&[(
+            Counted::DECL,
+            &Counted { count: 1, cache: 0 },
+        )]))?;
+        world.insert_now(entity, Counted { count: 1, cache: 7 })?;
+        world.insert_reflected(entity, key, &Counted { count: 2, cache: 9 })?;
+        let held = world.read_reflected(entity, key)?;
+        assert_eq!(
+            value_as::<Counted>(&*held).cloned(),
+            Some(Counted { count: 2, cache: 0 })
+        );
         Ok(())
     }
 }

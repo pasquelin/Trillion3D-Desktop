@@ -7,10 +7,10 @@
 
 use t3dd_command::{CommandError, PlayCtx};
 
-use crate::commands::reach::{refused, write_world};
+use crate::commands::reach::{read_cells, refused, write_world};
 use crate::deferred::AuthorityCheck;
 use crate::entity::EntityHandle;
-use crate::entity::world::World;
+use crate::entity::world::{World, has_type};
 use crate::registry::decl::Component;
 
 /// The world a game action writes, its values checked against the authority.
@@ -52,6 +52,34 @@ impl<'w> PlayWorld<'w> {
         }
         self.world.insert_now(entity, value).map_err(refused)?;
         Ok(true)
+    }
+
+    /// Whether the live `entity` has the component `T`, read on what a game action or the plan
+    /// of one is lent: the world of its track, or the part of its storage a plan reads. The one
+    /// check a game action and its plan share, its refusals said as those of `insert`: a handle
+    /// that names nothing any more is a stale reference, a part in use is worth a retry; a type
+    /// the world does not declare is held by no live entity.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of the world, said with the codes of the commands; no world lent
+    /// (`command.unavailable`).
+    pub fn holds<T: Component>(
+        world: Option<&dyn t3dd_command::WorldRead>,
+        entity: EntityHandle,
+    ) -> Result<bool, CommandError> {
+        let cells = read_cells(world)?;
+        // The entity first: a handle that names nothing any more is refused, whatever the type.
+        let location = cells
+            .entities()
+            .and_then(|entities| entities.locate(entity))
+            .map_err(refused)?;
+        let Some(key) = cells.types.key_of::<T>() else {
+            return Ok(false);
+        };
+        let archetypes = cells.archetypes().map_err(refused)?;
+        let archetype = archetypes.get(location.archetype).map_err(refused)?;
+        has_type(cells, entity, archetype, key).map_err(refused)
     }
 
     /// Whether `entity` belongs to another machine and is not predicted here, in a world in

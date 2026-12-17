@@ -20,7 +20,8 @@ use t3dd_collections::{FastMap, NameId};
 use t3dd_ecs::deferred::SectionId;
 use t3dd_ecs::spatial::ParentLink;
 use t3dd_ecs::{
-    ComponentKey, CreationBatch, EntityHandle, FrozenTypes, Name, Role, StableIdentity,
+    ComponentDecl, ComponentKey, CreationBatch, EntityHandle, FrozenTypes, Name, Role,
+    StableIdentity,
 };
 use t3dd_reflect::Reflect;
 
@@ -304,7 +305,7 @@ impl ProjectionPlan {
             // A type without a starting value cannot be written from the document, and a type
             // of link is no column of a batch: left out of the plan, counted and said, never a
             // fault of the whole projection.
-            if decl.desc.default_value.is_none() || decl.relation.is_some() {
+            if !written_by_projection(decl) {
                 *excluded = excluded.saturating_add(1);
                 return;
             }
@@ -637,4 +638,12 @@ impl BatchFill {
         }
         Ok(())
     }
+}
+
+/// Whether the projection writes components of the type `decl` from a document: a type the
+/// document authors, with a starting value, and no type of link (no column of a batch).
+pub(crate) fn written_by_projection(decl: &ComponentDecl) -> bool {
+    matches!(decl.role, Role::Authored)
+        && decl.desc.default_value.is_some()
+        && decl.relation.is_none()
 }

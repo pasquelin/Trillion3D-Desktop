@@ -42,7 +42,7 @@ use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
 use column::{Chunk, ChunkCell, ColumnMetas, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
 
-pub(crate) use column::ChunkMeta;
+pub(crate) use column::{ChunkMeta, HeardBefore};
 pub(crate) use layout::Tail;
 pub(crate) use replay::{
     RefTally, ReplaySource, SinkParts, SinkSlot, StoreOp, ValueAt, set_entity,
@@ -920,6 +920,27 @@ impl Change<'_> {
         self.store(key)?.assign_staged(archetype, row, version)?;
         self.stores.raise_type_version(key, version);
         Ok(())
+    }
+
+    /// Writes `value` into the row `row` of the column of `key`, in place, `before` hearing
+    /// the value held first (`ErasedColumns::assign_reflected`): `Ok(false)`, nothing written,
+    /// for a value the store does not write in place, which the caller stages.
+    pub(crate) fn assign_reflected(
+        &mut self,
+        key: ComponentKey,
+        archetype: ArchetypeId,
+        row: Row,
+        value: &dyn Reflect,
+        before: HeardBefore<'_>,
+    ) -> Result<bool, EcsError> {
+        let version = self.version;
+        let written = self
+            .store(key)?
+            .assign_reflected(archetype, row, value, version, before)?;
+        if written {
+            self.stores.raise_type_version(key, version);
+        }
+        Ok(written)
     }
 
     /// Moves the row `row` of `from` to the row `to_row` (just taken) of `to`: each column of

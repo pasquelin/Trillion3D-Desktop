@@ -7,10 +7,12 @@
 mod engine_modules;
 mod output_stage;
 mod scene_demo;
-mod world_demo;
 
 use std::process::ExitCode;
 
+// The module of the game, in the library of the example: the generated list names it at
+// `crate::world_demo::MODULE`.
+use p1_simulation::world_demo;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_engine::EngineBuilder;
 
@@ -29,5 +31,5 @@ fn main() -> ExitCode {
         engine_modules::MARK,
     );
     // What the demonstrations of the example add before the start.
-    output_stage::enter(scene_demo::enter(world_demo::enter(builder))).run_to_exit()
+    output_stage::enter(scene_demo::enter(builder)).run_to_exit()
 }

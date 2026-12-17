@@ -9,19 +9,27 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::{BaseError, FieldPath, IdSource, RawHandle, StableId};
-use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes, ReferenceJudgments};
-use t3dd_reflect::Reflect;
+use t3dd_ecs::{
+    ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJudgments,
+    each_entity_reference_under,
+};
+use t3dd_reflect::{
+    Reflect, ReflectError, check_reached_bounds_keeping_infinities, resolve_field, resolve_mut,
+};
 
 use crate::document::Document;
 use crate::document::compact::{WithTexts, moved};
 use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
+use crate::document::scratch::copy_over;
 use crate::document::store::{
     CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot,
-    TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of, text_in,
+    References, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slice, slot_of,
+    text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, renumber_held};
+use crate::edit::kept::held_bytes;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{DocumentClass, DocumentFormat, SourceTree};
 use crate::format::{KeptReason, SourceSpot};
@@ -50,8 +58,8 @@ fn order_key_checked(order: &str) -> Result<(), DocumentError> {
 /// inside the old value and, when the component itself goes (`remove_component`), every
 /// unknown field and comment of its block. Filled into a buffer the caller gives, emptied
 /// first, its capacity kept: once warm, a change writes into it without allocating. The step
-/// of an undo owns it.
-#[derive(Debug, Default)]
+/// of an undo owns it; the step of a gesture that a change joins copies it.
+#[derive(Clone, Debug, Default)]
 pub struct Replaced {
     /// Every text, end to end.
     texts: String,
@@ -327,11 +335,216 @@ impl Document {
             .and_then(|()| self.put_component((at, key), types, value, &named));
         self.work.named = named;
         set?;
-        self.drop_kept(at, value.type_desc().stable_name, replaced);
+        self.after_component_write(at, key, value.type_desc().stable_name, replaced);
+        Ok(())
+    }
+
+    /// Writes `value` into the field `field` of the component `key` of `slot`, in place:
+    /// `before` hears the value the field holds first, then the bounds of that field alone are
+    /// checked, then the field is written once, through the reflection, in the row the object
+    /// holds — no copy of the component, no copy back. For a type that can hold a reference,
+    /// the references of the value are read before anything changes (as `set_component` reads
+    /// them), and those of the component counted again after. A field whose type is not
+    /// assigned whole (`TypeDesc::assigns_whole`: an item that could not be made, a field the
+    /// reflection skips), or the whole component (an empty path), goes through a copy of the
+    /// component given to `set_component`, all or nothing as before. What the write takes away
+    /// goes into `replaced`, as for `set_component`. `Ok(false)`, nothing changed, when the
+    /// object has no component `key`.
+    ///
+    /// # Errors
+    ///
+    /// The object read only; a path the component does not have, a value its field refuses or
+    /// one out of its bounds (`Ecs(Reflect(..))`), nothing changed.
+    pub fn set_field(
+        &mut self,
+        slot: ObjectSlot,
+        (types, copy_kept_bytes): (&FrozenTypes, u64),
+        (key, field): (ComponentKey, &FieldPath),
+        value: &dyn Reflect,
+        before: &mut dyn FnMut(&dyn Reflect) -> Result<(), ReflectError>,
+        replaced: &mut Replaced,
+    ) -> Result<bool, DocumentError> {
+        replaced.clear();
+        let at = self.writable(slot)?;
+        let refused = |error: ReflectError| DocumentError::Ecs(EcsError::Reflect(error));
+        let Some(row) = self.row_of(at, key) else {
+            return Ok(false);
+        };
+        // Read before anything is written.
+        let name = types.decl(key)?.desc.stable_name;
+        let column = self
+            .column(key)
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+        // A component assigned whole has every part assigned whole: the answer its column
+        // keeps, the type of the part walked only for one that is not.
+        let component_whole = column.values.assigns_whole();
+        let current = column
+            .values
+            .row(row)
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+        // The value and its field by the steps of a path: an optional value takes none, an
+        // enumeration two.
+        let (held, reached) = resolve_field(current, field).map_err(refused)?;
+        before(held).map_err(refused)?;
+        // The value written in place is the one the path reaches: its type says.
+        let whole = reached.filter(|_| component_whole || held.type_desc().assigns_whole());
+        let Some(reached) = whole else {
+            // Through the copy of the component this document keeps for its type, given whole:
+            // all or nothing.
+            let mut scratch = core::mem::take(&mut self.work.scratch);
+            let done = self.set_through_copy(
+                &mut scratch,
+                (slot, row),
+                (types, copy_kept_bytes),
+                (key, field, value),
+                replaced,
+            );
+            self.work.scratch = scratch;
+            return done.map(|()| true);
+        };
+        check_reached_bounds_keeping_infinities(reached, value).map_err(refused)?;
+        let mut named = core::mem::take(&mut self.work.named);
+        let written = self.write_in_place(
+            (at, key, row),
+            (field, value),
+            types.may_hold_references(key),
+            &mut named,
+        );
+        self.work.named = named;
+        written?;
+        self.after_component_write(at, key, name, replaced);
+        Ok(true)
+    }
+
+    /// `set_field` through a copy of the component of `row`, kept in `scratch` for its type: the
+    /// copy assigned over the last one, its field written, then given whole to
+    /// `set_component`, which checks it all before anything changes.
+    fn set_through_copy(
+        &mut self,
+        scratch: &mut Vec<Option<Box<dyn DetachedColumn>>>,
+        (slot, row): (ObjectSlot, u32),
+        (types, copy_kept_bytes): (&FrozenTypes, u64),
+        (key, field, value): (ComponentKey, &FieldPath, &dyn Reflect),
+        replaced: &mut Replaced,
+    ) -> Result<(), DocumentError> {
+        let refused = |error: ReflectError| DocumentError::Ecs(EcsError::Reflect(error));
+        let current = self
+            .column(key)
+            .and_then(|column| column.values.row(row))
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+        let copy = scratch_column(scratch, types, key)?;
+        let made = copy_over(&mut **copy, 0, current)?;
+        let place = copy
+            .row_mut(made)
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+        write_field(resolve_mut(place, field).map_err(refused)?, value).map_err(refused)?;
+        let written = copy
+            .row(made)
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+        // The texts and lists a copy holds keep their room for the next write, up to
+        // `copy_kept_bytes`: past it, the copy goes with them.
+        let large = u64::try_from(held_bytes(written)).unwrap_or(u64::MAX) > copy_kept_bytes;
+        let set = self.set_component(slot, types, written, replaced);
+        if large {
+            copy.truncate(0);
+        }
+        set
+    }
+
+    /// Writes `value` into the field `field` of the row `row` of the component `key` of the
+    /// record `at`, in place (`set_field`): for a type that can hold a reference (`holds`), the
+    /// references of the value judged first, at the depth of the field, before anything
+    /// changes, then those of the whole component counted again into `named`.
+    fn write_in_place(
+        &mut self,
+        (at, key, row): (u32, ComponentKey, u32),
+        (field, value): (&FieldPath, &dyn Reflect),
+        holds: bool,
+        named: &mut Vec<StableId>,
+    ) -> Result<(), DocumentError> {
+        let refused = |error: ReflectError| DocumentError::Ecs(EcsError::Reflect(error));
+        if holds {
+            // The references of the value judged where it will lie, the way down to the field
+            // counted as the walk of the whole component counts it: one the component could
+            // not name is refused before anything changes.
+            let Self { columns, work, .. } = &mut *self;
+            let root = columns
+                .get(usize::from(key.raw()))
+                .and_then(Option::as_ref)
+                .and_then(|column| column.values.row(row))
+                .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+            each_entity_reference_under(
+                (root, field),
+                value,
+                (&mut ReferenceJudgments::new(), &mut work.walk_path),
+                &mut |_, _| {},
+            )?;
+        }
+        let place = self
+            .columns
+            .get_mut(usize::from(key.raw()))
+            .and_then(Option::as_mut)
+            .and_then(|column| column.values.row_mut(row))
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+        write_field(resolve_mut(place, field).map_err(refused)?, value).map_err(refused)?;
+        if !holds {
+            return Ok(());
+        }
+        // The references of the whole component, counted again.
+        named.clear();
+        self.forget(at, key);
+        let counted = match self
+            .columns
+            .get(usize::from(key.raw()))
+            .and_then(Option::as_ref)
+            .and_then(|column| column.values.row(row))
+        {
+            Some(component) => {
+                named_of(&self.references, &mut self.work.walk_path, component, named)
+            }
+            None => Ok(()),
+        };
+        for &target in named.iter() {
+            self.referrers.add(target, at, key);
+        }
+        counted
+    }
+
+    /// What follows a write of the component `key`, of the type named `name`, of the record
+    /// `at`: the blocks of the type kept as they were and the unknown fields that lay inside
+    /// the old value taken away into `replaced`; the record touched.
+    fn after_component_write(
+        &mut self,
+        at: u32,
+        key: ComponentKey,
+        name: &str,
+        replaced: &mut Replaced,
+    ) {
+        self.drop_kept(at, name, replaced);
         self.drop_unknown(at, key, Within::Value, replaced);
         self.touch(at);
         self.compact_if_wasteful();
-        Ok(())
+    }
+
+    /// Whether a write of the component `key`, of the type named `name`, on `slot` would take
+    /// something away into its `Replaced` (`after_component_write`): a block of the type kept
+    /// as it was, or a field its type does not know inside the old value. The tests of
+    /// `drop_kept` and `drop_unknown` (`Within::Value`), read before the write.
+    pub(crate) fn write_takes_away(&self, slot: ObjectSlot, key: ComponentKey, name: &str) -> bool {
+        slice(&self.kept, self.aux_range(slot, |aux| aux.kept))
+            .iter()
+            .any(|entry| text_in(&self.texts, entry.type_name) == name)
+            || slice(&self.unknown, self.aux_range(slot, |aux| aux.unknown))
+                .iter()
+                .any(|entry| entry.key == key && !entry.path.is_empty())
+    }
+
+    /// The row the record `at` holds of the component `key`, if it has one.
+    fn row_of(&self, at: u32, key: ComponentKey) -> Option<u32> {
+        self.records
+            .get(at as usize)
+            .and_then(|record| self.links_of(record).iter().find(|link| link.key == key))
+            .map(|link| link.row)
     }
 
     /// Reads the references of `value`, given whole, when its type can hold one (`holds`):
@@ -346,19 +559,7 @@ impl Document {
         if !holds {
             return Ok(());
         }
-        let Self {
-            references, work, ..
-        } = self;
-        each_handle_at(
-            value,
-            (&mut ReferenceJudgments::new(), &mut work.walk_path),
-            &mut |handle, _| {
-                if let Some(target) = references.id_of_handle(handle) {
-                    named.push(target);
-                }
-            },
-        )?;
-        Ok(())
+        named_of(&self.references, &mut self.work.walk_path, value, named)
     }
 
     /// Puts `value` as the component `key` of the record `at`, in place of the one it has; the
@@ -370,19 +571,26 @@ impl Document {
         value: &dyn Reflect,
         named: &[StableId],
     ) -> Result<(), DocumentError> {
-        let existing = self
-            .records
-            .get(at as usize)
-            .and_then(|record| self.links_of(record).iter().find(|link| link.key == key))
-            .map(|link| link.row);
-        let row = self.column_mut(types, key)?.values.push_reflected(value)?;
-        match existing {
+        match self.row_of(at, key) {
+            // Over a value of the type, written in place: no value made, a text or a list
+            // keeping its room (docs/design/ecs.md amendment 80); the references it names are
+            // read again.
+            Some(old)
+                if self
+                    .column_mut(types, key)?
+                    .values
+                    .assign_reflected(old, value)? =>
+            {
+                self.forget(at, key);
+            }
             Some(old) => {
+                self.column_mut(types, key)?.values.push_reflected(value)?;
                 // The new value takes the row of the old one: no row of another object moves.
                 self.forget(at, key);
                 self.column_mut(types, key)?.values.swap_remove(old)?;
             }
             None => {
+                let row = self.column_mut(types, key)?.values.push_reflected(value)?;
                 self.column_mut(types, key)?.owners.push(at);
                 self.push_link(at, Link { key, row });
             }
@@ -1618,6 +1826,36 @@ fn copy_within<T: Clone>(list: &mut Vec<T>, (start, end): (u32, u32)) -> (u32, u
     (from, to_u32(list.len()))
 }
 
+/// Pushes in `named` the identities the references of `value` name, once each time they are
+/// met. Fresh verdicts: this walk refuses exactly what the walks of a document would refuse.
+fn named_of(
+    references: &References,
+    walk_path: &mut String,
+    value: &dyn Reflect,
+    named: &mut Vec<StableId>,
+) -> Result<(), DocumentError> {
+    each_handle_at(
+        value,
+        (&mut ReferenceJudgments::new(), walk_path),
+        &mut |handle, _| {
+            if let Some(target) = references.id_of_handle(handle) {
+                named.push(target);
+            }
+        },
+    )?;
+    Ok(())
+}
+
+/// Writes `value` into `place`: copied field by field when of its type, else made from it
+/// (a value of the carrier of its kind).
+fn write_field(place: &mut dyn Reflect, value: &dyn Reflect) -> Result<(), ReflectError> {
+    if place.type_desc().same_type(value.type_desc()) {
+        t3dd_reflect::copy_value(place, value)
+    } else {
+        place.set_from(value)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use t3dd_base::SessionSeed;
@@ -2443,6 +2681,337 @@ pub(crate) mod tests {
                 .ok_or("the handle held")?;
             assert_eq!(document.referenced(held.raw()), Some(target_id));
         }
+        Ok(())
+    }
+
+    /// A mode, set or not, its count bounded.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.mode")]
+    enum Mode {
+        #[default]
+        Off,
+        Set {
+            #[reflect(range(0..=10))]
+            count: u32,
+        },
+    }
+
+    /// A level that may be absent, bounded, and a mode.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.gauges")]
+    struct Gauges {
+        #[reflect(range(0.0..=1.0))]
+        level: Option<f32>,
+        mode: Mode,
+        #[reflect(range(0..=10))]
+        counts: Vec<u32>,
+    }
+
+    impl Component for Gauges {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Gauges>().with_role(Role::Authored);
+    }
+
+    /// An item without a starting value: a list of them is not assigned whole.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.bare")]
+    struct Bare {
+        value: u32,
+    }
+
+    /// A count, a list written only through a copy, and a cache the reflection skips.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.counted")]
+    struct Counted {
+        count: u32,
+        items: Vec<Bare>,
+        #[reflect(skip)]
+        cache: u32,
+    }
+
+    impl Component for Counted {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Counted>().with_role(Role::Authored);
+    }
+
+    static FIELDS: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Gauges::DECL, Counted::DECL, Chained::DECL],
+    };
+
+    /// A path of `ranks`.
+    fn path_of(ranks: &[u32]) -> Outcome<FieldPath> {
+        let mut path = FieldPath::EMPTY;
+        for &rank in ranks {
+            path.push(rank)?;
+        }
+        Ok(path)
+    }
+
+    /// Writes `value` at `ranks` of the component `key` of `slot`, keeping nothing.
+    fn set_at(
+        document: &mut Document,
+        types: &FrozenTypes,
+        (slot, key): (ObjectSlot, ComponentKey),
+        ranks: &[u32],
+        value: &dyn Reflect,
+    ) -> Outcome<bool> {
+        Ok(document.set_field(
+            slot,
+            (types, u64::MAX),
+            (key, &path_of(ranks)?),
+            value,
+            &mut |_| Ok(()),
+            &mut Replaced::default(),
+        )?)
+    }
+
+    /// The bounds of a field are those of the field the path reaches by the steps of a path:
+    /// through an optional value (no step), through an enumeration (two steps) and for an item
+    /// of a list (the range of the list's field), a value out of them is refused, nothing
+    /// written; one within them is written.
+    #[test]
+    fn a_field_through_an_option_or_an_enum_keeps_its_bounds() -> Outcome {
+        let types = types_of(&[&FIELDS])?;
+        let key = types.key_of::<Gauges>().ok_or("the gauges")?;
+        let (mut document, _, roots) = rooted(1, 67)?;
+        let slot = *roots.first().ok_or("a root")?;
+        let start = Gauges {
+            level: Some(0.5),
+            mode: Mode::Set { count: 1 },
+            counts: vec![1, 2],
+        };
+        document.set_component(slot, &types, &start, &mut Replaced::default())?;
+        let held = |document: &Document| {
+            document
+                .component(slot, key)
+                .and_then(t3dd_reflect::value_as::<Gauges>)
+                .cloned()
+        };
+        assert!(set_at(&mut document, &types, (slot, key), &[0], &2.0_f32).is_err());
+        assert!(set_at(&mut document, &types, (slot, key), &[1, 1, 0], &11_u32).is_err());
+        // An item of a list: the range of the field of the list, not its length.
+        assert!(set_at(&mut document, &types, (slot, key), &[2, 1], &11_u32).is_err());
+        assert_eq!(held(&document), Some(start), "nothing written");
+        assert!(set_at(&mut document, &types, (slot, key), &[2, 1], &7_u32)?);
+        assert!(set_at(&mut document, &types, (slot, key), &[0], &0.25_f32)?);
+        assert!(set_at(
+            &mut document,
+            &types,
+            (slot, key),
+            &[1, 1, 0],
+            &5_u32
+        )?);
+        assert_eq!(
+            held(&document),
+            Some(Gauges {
+                level: Some(0.25),
+                mode: Mode::Set { count: 5 },
+                counts: vec![1, 7],
+            })
+        );
+        Ok(())
+    }
+
+    /// A field whose value would put a reference deeper than a path can name, counted from the
+    /// component down to the field, is refused, and nothing changes: neither the value nor the
+    /// references counted.
+    #[test]
+    fn a_field_too_deep_for_its_references_is_refused_whole() -> Outcome {
+        let types = types_of(&[&FIELDS])?;
+        let key = types.key_of::<Chained>().ok_or("the chain")?;
+        let (mut document, _, roots) = rooted(2, 68)?;
+        let (holder, target) = (
+            *roots.first().ok_or("a root")?,
+            *roots.get(1).ok_or("a second root")?,
+        );
+        let target_id = document.id(target).ok_or("the target")?;
+        let handle = document.reference_to(target_id);
+        document.set_component(
+            holder,
+            &types,
+            &chained(8, handle),
+            &mut Replaced::default(),
+        )?;
+        let before = document
+            .component(holder, key)
+            .and_then(t3dd_reflect::value_as::<Chained>)
+            .cloned();
+        // Down eight values, the list `next` there: a chain of eight more under it.
+        let mut ranks = Vec::new();
+        for _ in 0..8 {
+            ranks.extend([0, 0]);
+        }
+        ranks.push(0);
+        let deeper = vec![chained(8, handle)];
+        let refused = document.set_field(
+            holder,
+            (&types, u64::MAX),
+            (key, &path_of(&ranks)?),
+            &deeper,
+            &mut |_| Ok(()),
+            &mut Replaced::default(),
+        );
+        assert_eq!(refused.err(), Some(too_deep()));
+        let after = document
+            .component(holder, key)
+            .and_then(t3dd_reflect::value_as::<Chained>)
+            .cloned();
+        assert_eq!(after, before, "nothing written");
+        assert_eq!(document.referrers.named(), 1);
+        Ok(())
+    }
+
+    /// A field that is not written in place (a list of items without a starting value) goes
+    /// through the copy the document keeps for its type: once warm, a write allocates nothing.
+    #[test]
+    fn a_field_written_through_a_copy_allocates_nothing_once_warm() -> Outcome {
+        let types = types_of(&[&FIELDS])?;
+        let key = types.key_of::<Counted>().ok_or("the count")?;
+        let (mut document, _, roots) = rooted(1, 69)?;
+        let slot = *roots.first().ok_or("a root")?;
+        document.set_component(slot, &types, &Counted::default(), &mut Replaced::default())?;
+        let path = path_of(&[1])?;
+        let items: Vec<Bare> = Vec::new();
+        let mut replaced = Replaced::default();
+        for _ in 0..4 {
+            document.set_field(
+                slot,
+                (&types, u64::MAX),
+                (key, &path),
+                &items,
+                &mut |_| Ok(()),
+                &mut replaced,
+            )?;
+        }
+        assert!(
+            document
+                .work
+                .scratch
+                .get(usize::from(key.raw()))
+                .and_then(Option::as_ref)
+                .is_some_and(|copy| copy.len() == 1),
+            "written through the copy"
+        );
+        let mut written = Ok(false);
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            written = document.set_field(
+                slot,
+                (&types, u64::MAX),
+                (key, &path),
+                &items,
+                &mut |_| Ok(()),
+                &mut replaced,
+            );
+        });
+        assert!(written?);
+        assert_eq!(counted, 0);
+        assert!(set_at(&mut document, &types, (slot, key), &[0], &9_u32)?);
+        assert_eq!(
+            document
+                .component(slot, key)
+                .and_then(t3dd_reflect::value_as::<Counted>)
+                .map(|counted| counted.count),
+            Some(9)
+        );
+        Ok(())
+    }
+
+    /// A text, and a list written only through a copy.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.noted")]
+    struct Noted {
+        text: String,
+        items: Vec<Bare>,
+    }
+
+    impl Component for Noted {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Noted>().with_role(Role::Authored);
+    }
+
+    static NOTED: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Noted::DECL],
+    };
+
+    static COUNTED_FIRST: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Counted::DECL],
+    };
+
+    /// The copy kept for a write through a copy goes when its texts pass the bytes it may keep
+    /// (`scene.edit.copy_kept_bytes`); a small one stays.
+    #[test]
+    fn a_large_copy_does_not_keep_its_room() -> Outcome {
+        let types = types_of(&[&NOTED])?;
+        let key = types.key_of::<Noted>().ok_or("the note")?;
+        let (mut document, _, roots) = rooted(1, 70)?;
+        let slot = *roots.first().ok_or("a root")?;
+        document.set_component(slot, &types, &Noted::default(), &mut Replaced::default())?;
+        let path = path_of(&[1])?;
+        let kept = |document: &Document| {
+            document
+                .work
+                .scratch
+                .get(usize::from(key.raw()))
+                .and_then(Option::as_ref)
+                .map_or(0, |column| column.len())
+        };
+        let items: Vec<Bare> = Vec::new();
+        let write = |document: &mut Document| -> Outcome<bool> {
+            Ok(document.set_field(
+                slot,
+                (&types, 64),
+                (key, &path),
+                &items,
+                &mut |_| Ok(()),
+                &mut Replaced::default(),
+            )?)
+        };
+        assert!(write(&mut document)?);
+        assert_eq!(kept(&document), 1, "a small copy stays");
+        let large = Noted {
+            text: "x".repeat(1_000),
+            items: Vec::new(),
+        };
+        document.set_component(slot, &types, &large, &mut Replaced::default())?;
+        assert!(write(&mut document)?);
+        assert_eq!(kept(&document), 0, "a large one goes after its write");
+        Ok(())
+    }
+
+    /// The copies kept for writes go with the types (`Document::clear`): read again with other
+    /// types under the same keys, a write through a copy takes a copy of the new type.
+    #[test]
+    fn a_clear_drops_the_copies_with_the_types() -> Outcome {
+        let first = types_of(&[&NOTED])?;
+        let (mut document, _, roots) = rooted(1, 71)?;
+        let slot = *roots.first().ok_or("a root")?;
+        let noted = first.key_of::<Noted>().ok_or("the note")?;
+        document.set_component(slot, &first, &Noted::default(), &mut Replaced::default())?;
+        document.set_field(
+            slot,
+            (&first, u64::MAX),
+            (noted, &path_of(&[1])?),
+            &Vec::<Bare>::new(),
+            &mut |_| Ok(()),
+            &mut Replaced::default(),
+        )?;
+        document.clear();
+        let second = types_of(&[&COUNTED_FIRST])?;
+        let counted = second.key_of::<Counted>().ok_or("the count")?;
+        assert_eq!(counted.raw(), noted.raw(), "the same key, another type");
+        let slot = document.insert_object(StableId::from_parts(7, 7), None, None, None, "")?;
+        document.set_component(slot, &second, &Counted::default(), &mut Replaced::default())?;
+        assert!(document.set_field(
+            slot,
+            (&second, u64::MAX),
+            (counted, &path_of(&[1])?),
+            &Vec::<Bare>::new(),
+            &mut |_| Ok(()),
+            &mut Replaced::default(),
+        )?);
         Ok(())
     }
 }
