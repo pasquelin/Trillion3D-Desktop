@@ -22,19 +22,18 @@
     )
 ))]
 
+/// The host of the module `gpu` shared with `tests/presents_alone.rs`.
+mod present_host;
+
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
-use t3dd_base::{HostKind, HostSet, ModuleName, MonotonicClock, NanoDuration, TrackId};
-use t3dd_command::test_support::test_registry_builder;
-use t3dd_command::{Capabilities, HostFacts};
+use t3dd_base::{NanoDuration, TrackId};
 use t3dd_ecs::World;
-use t3dd_ecs::test_support::test_world;
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, OutputBoard, ParkWaiter,
 };
@@ -42,27 +41,16 @@ use t3dd_frame::test_support::OnDemandStage;
 use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 use t3dd_gpu::test_support::TEST_DEVICE_WAIT;
 use t3dd_gpu::{
-    GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, ResourceState, TextureDesc, TextureFormat,
-    TextureId, TextureUsage, module_device,
+    GpuDevice, GpuHeapSettings, ImageAccess, ResourceState, TextureDesc, TextureFormat, TextureId,
+    TextureUsage, module_device,
 };
-use t3dd_module::test_support::{
-    self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
-};
-use t3dd_module::{
-    ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
-};
-use t3dd_settings::{FactSet, SettingSetValue};
+use t3dd_module::{ChangeCause, ModuleHost, ModuleState, ServeLent, ServeReport, ServiceContext};
+use t3dd_settings::SettingSetValue;
 use t3dd_tasks::{AttachedRole, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler};
 use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
-/// The module `gpu` on the realization of Metal alone.
-static MODULE: GpuModule = GpuModule::new(&[t3dd_gpu_metal::REALIZATION], None);
-static PRESENT: PresentModule = PresentModule::new(
-    ModuleName("gpu"),
-    &[],
-    HostSet::of(&[HostKind::Editor]),
-    &MODULE,
-);
+use present_host::prepared_present_host;
+
 /// Fixed (test): the side of a texture past the threshold of an allocation of its own.
 const SIDE: u32 = 256;
 /// Fixed (test): the bytes past which a texture takes an allocation of its own.
@@ -159,43 +147,8 @@ fn readiness_requests_the_next_image() {
         ..GpuHeapSettings::default()
     };
     let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(heap)];
-    let mut builder = test_registry_builder(
-        NO_MODULES,
-        HostFacts {
-            capabilities: Capabilities::GPU,
-            ..HostFacts::for_tests()
-        },
-    );
-    let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(
-        &[&PRESENT],
-        NO_MODULES,
-        host_values(TEST_DEDICATED_THREADS),
-        clock,
-    )
-    .unwrap_or_else(|error| panic!("the host: {error}"));
-    for (_, declared) in host.declarations() {
-        for set in declared.command_sets() {
-            builder
-                .add_set(set)
-                .unwrap_or_else(|error| panic!("the commands of the module: {error}"));
-        }
-    }
-    let commands = Arc::new(
-        builder
-            .freeze()
-            .unwrap_or_else(|error| panic!("the commands: {error}")),
-    );
-    let facts = FactSet::new();
-    let given = PrepareGiven {
-        facts: &facts,
-        settings: &settings,
-        clock,
-    };
-    test_support::prepare(&mut host, &scheduler, &commands, &given, &|_| true)
-        .unwrap_or_else(|error| panic!("the preparation: {error}"));
-    let mut world =
-        test_world(types_of(&host)).unwrap_or_else(|error| panic!("the world: {error}"));
+    let (mut host, mut world) =
+        prepared_present_host(&scheduler, &settings).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
         serve(&mut host, &mut world, &board).failed,
         0,
