@@ -5,7 +5,7 @@
 
 use t3dd_base::test_support::Outcome;
 use t3dd_ecs::spatial::{
-    ChildPlace, HierarchyDepth, PARENT_LINK_NAME, PROPAGATE, ParentLink, ParentRefusal,
+    ChildPlace, HierarchyDepth, PARENT_LINK_NAME, PROPAGATE, ParentLink, ParentRefusal, Placement,
 };
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
@@ -26,15 +26,27 @@ fn children(world: &World, parent: EntityHandle) -> Result<Vec<EntityHandle>, Ec
     Ok(seen)
 }
 
+/// A placement at the origin, unturned, of scale one.
+fn at_origin() -> Placement {
+    placement([0.0; 3], 0.0, [1.0; 3])
+}
+
+/// A root at the origin and two children `a` then `b` under it: `[root, a, b]`.
+fn root_and_two(world: &mut World) -> Result<[EntityHandle; 3], EcsError> {
+    let here = at_origin();
+    let root = spawn(world, here, None)?;
+    let a = spawn(world, here, Some(root))?;
+    let b = spawn(world, here, Some(root))?;
+    Ok([root, a, b])
+}
+
 /// A root with three children and a grandchild: the links in the order of the attachment, the
 /// depths, the parents, the table.
 #[test]
 fn a_tree_is_linked_in_the_order_of_attachment() -> Outcome {
     let mut world = world()?;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
-    let root = spawn(&mut world, here, None)?;
-    let a = spawn(&mut world, here, Some(root))?;
-    let b = spawn(&mut world, here, Some(root))?;
+    let here = at_origin();
+    let [root, a, b] = root_and_two(&mut world)?;
     let c = spawn(&mut world, here, Some(root))?;
     let grand = spawn(&mut world, here, Some(b))?;
     let alone = spawn(&mut world, here, None)?;
@@ -100,10 +112,8 @@ fn a_link_taken_off_detaches() -> Outcome {
 #[test]
 fn a_parent_destroyed_detaches_its_children() -> Outcome {
     let mut world = world()?;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
-    let root = spawn(&mut world, here, None)?;
-    let a = spawn(&mut world, here, Some(root))?;
-    let b = spawn(&mut world, here, Some(root))?;
+    let here = at_origin();
+    let [root, a, b] = root_and_two(&mut world)?;
     let grand = spawn(&mut world, here, Some(b))?;
     world.destroy_now(root)?;
     let parent = world.types().key_of::<ParentLink>().ok_or("parent link")?;
@@ -119,7 +129,7 @@ fn a_parent_destroyed_detaches_its_children() -> Outcome {
 
 /// A tree `root → a → grand` and the hierarchy it keeps, the parent and the children of `root`.
 fn three_of_a_line(world: &mut World) -> Result<[EntityHandle; 3], EcsError> {
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
+    let here = at_origin();
     let root = spawn(world, here, None)?;
     let a = spawn(world, here, Some(root))?;
     let grand = spawn(world, here, Some(a))?;
@@ -258,10 +268,8 @@ fn a_parent_changed_moves_the_subtree() -> Outcome {
 #[test]
 fn a_child_set_at_a_place_among_its_siblings() -> Outcome {
     let mut world = world()?;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
-    let root = spawn(&mut world, here, None)?;
-    let a = spawn(&mut world, here, Some(root))?;
-    let b = spawn(&mut world, here, Some(root))?;
+    let here = at_origin();
+    let [root, a, b] = root_and_two(&mut world)?;
     let c = spawn(&mut world, here, None)?;
     let d = spawn(&mut world, here, None)?;
     let e = spawn(&mut world, here, None)?;
