@@ -16,7 +16,6 @@ use t3dd_settings::fact_names::{
 use t3dd_settings::{CpuLevel, FactSet, FactValue};
 use t3dd_topology::{
     CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription, TopologyFact,
-    UnitSet,
 };
 use t3dd_user_folders::UserFolders;
 
@@ -113,21 +112,19 @@ pub fn topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
 /// nowhere. Never supposed of a machine (DEC-148): counted from the plan applied. Off the frame:
 /// it allocates.
 pub fn frame_worker_facts(facts: &mut FactSet, topology: &CpuTopology, frame_units: &[u16]) {
-    let levels = topology.levels();
-    let units_of_levels: Vec<UnitSet> = levels
+    let counts: Vec<u32> = topology
+        .levels()
         .iter()
-        .map(|level| topology.permitted_units_of_level(level.rank))
+        .map(|level| {
+            let units = topology.permitted_units_of_level(level.rank);
+            t3dd_base::saturated_u32(
+                frame_units
+                    .iter()
+                    .filter(|unit| units.contains(**unit))
+                    .count(),
+            )
+        })
         .collect();
-    let mut counts = vec![0_u32; levels.len()];
-    for unit in frame_units {
-        if let Some(count) = units_of_levels
-            .iter()
-            .position(|units| units.contains(*unit))
-            .and_then(|rank| counts.get_mut(rank))
-        {
-            *count += 1;
-        }
-    }
     facts.set(CPU_LEVELS, levels_of(topology, &counts));
 }
 
