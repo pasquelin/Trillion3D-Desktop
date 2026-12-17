@@ -81,7 +81,9 @@ pub use desc::{
     TypeDesc, TypeKind, ValueKind, VariantDesc,
 };
 pub use error::{ReflectError, codes};
-pub use path::{FieldPathOverflow, check_field_paths_fit, resolve, resolve_mut, write_path_names};
+pub use path::{
+    FieldPathOverflow, check_field_paths_fit, resolve, resolve_field, resolve_mut, write_path_names,
+};
 pub use pattern::TextPattern;
 pub use pattern_tables::{
     DEFAULT_PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX,

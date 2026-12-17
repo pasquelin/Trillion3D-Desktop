@@ -284,6 +284,7 @@ impl Before {
             Self::Field { .. }
                 | Self::Component { .. }
                 | Self::Name { .. }
+                | Self::Place { .. }
                 | Self::Created { .. }
                 | Self::Added { .. }
                 | Self::Keys { .. }

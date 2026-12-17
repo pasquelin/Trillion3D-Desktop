@@ -72,6 +72,34 @@ pub fn resolve<'a>(
     Ok(current)
 }
 
+/// The value at `path` in `root`, to read, with the description of the last field the path
+/// reaches by the same steps as `resolve` (an optional value takes no step and keeps the field
+/// that holds it; an enumeration takes two, its variant then its field): what a write of that
+/// value alone checks its bounds against. An item of a list falls back to the item the list
+/// describes (`TypeDesc::item`). `None` for the value as a whole (an empty path).
+pub fn resolve_field<'a>(
+    root: &'a dyn Reflect,
+    path: &FieldPath,
+) -> Result<(&'a dyn Reflect, Option<&'static FieldDesc>), ReflectError> {
+    if path.is_truncated() {
+        return Err(ReflectError::PathTooLong);
+    }
+    let mut current = root;
+    let mut last = None;
+    let mut steps = path.steps().peekable();
+    while let Some((rank, field)) = next_step(current, &mut steps)? {
+        let desc = current.type_desc();
+        match (field, desc.value_kind) {
+            (Some(field), _) => last = Some(field),
+            (None, ValueKind::List { .. }) => last = desc.item(),
+            // An optional value: the field that holds it still says its bounds.
+            (None, _) => {}
+        }
+        current = current.field(rank).ok_or(ReflectError::NoSuchField)?;
+    }
+    Ok((current, last))
+}
+
 /// The value at `path` in `root`, to write. A read-only field on the way is refused
 /// (`ReadOnly`), as is a truncated path (`PathTooLong`).
 pub fn resolve_mut<'a>(

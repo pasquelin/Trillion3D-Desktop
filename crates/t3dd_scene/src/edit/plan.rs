@@ -336,9 +336,11 @@ pub(crate) fn revert_changes(
             object,
             under.saturating_add(1),
         ));
-        // What leaves with it, named for a plan shown, as for a removal.
+        // What leaves with it, named for a plan shown, as for a removal: once, by the top of
+        // what goes (an object under another that goes is named with it).
         if shown == Shown::Yes
             && let Some(slot) = slot
+            && !goes_with_an_ancestor(document, slot, diff.going())
         {
             name_leaving_blocks(document, slot, changes);
         }
@@ -512,6 +514,19 @@ fn name_leaving_blocks(document: &Document, top: ObjectSlot, changes: &mut Chang
             }
         });
     }
+}
+
+/// Whether an ancestor of `slot` is among `going`: then `slot` goes with it. A walk up, its
+/// depth long, each step looked for in `going`; for a plan shown only.
+fn goes_with_an_ancestor(document: &Document, slot: ObjectSlot, going: &[StableId]) -> bool {
+    let mut at = document.parent(slot);
+    while let Some(current) = at {
+        if document.id(current).is_some_and(|id| going.contains(&id)) {
+            return true;
+        }
+        at = document.parent(current);
+    }
+    false
 }
 
 /// Whether a block kept for `reason` is read only: more recent than the code, or older without

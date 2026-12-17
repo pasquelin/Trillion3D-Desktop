@@ -440,6 +440,39 @@ pub fn each_entity_reference(
     )
 }
 
+/// `each_entity_reference` of `value`, a part that lies at `under` in the value that holds it
+/// (a field written alone, docs/design/ecs.md amendment 80): the bytes of the path to it and
+/// the values entered down to it counted first, so that a reference that the walk of the whole
+/// value would find too deep to name is refused here, before the part is written. The paths
+/// given to `each` start at the part.
+///
+/// Refused as `each_entity_reference` refuses, and for a path `under` already past the bound.
+pub fn each_entity_reference_under(
+    value: &dyn Reflect,
+    under: &FieldPath,
+    (judgments, path): (&mut ReferenceJudgments, &mut String),
+    each: &mut dyn FnMut(EntityHandle, &str),
+) -> Result<(), EcsError> {
+    path.clear();
+    let mut reach = Reach::ROOT;
+    for rank in under.steps() {
+        reach = reach.at(FieldPath::step_bytes(rank)).entered()?;
+    }
+    let desc = value.type_desc();
+    if let Some(held) = held_entity(value, desc) {
+        reach.named()?;
+        each(held, path);
+        return Ok(());
+    }
+    read_references(
+        value,
+        path,
+        each,
+        &mut judgments.judged,
+        (desc, false, reach),
+    )
+}
+
 /// The verdicts of the walk that reads the references (`each_entity_reference`), kept from one
 /// value to the next by its caller, on its stack, without an allocation (but for the answers
 /// past the bound of a walk, `Judged::reaches`): a verdict rests on a description alone, kept

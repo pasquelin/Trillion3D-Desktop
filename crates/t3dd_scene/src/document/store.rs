@@ -202,6 +202,9 @@ pub(crate) struct Work {
     pub(crate) syntax: SourceTree,
     /// The siblings whose order keys are renewed.
     pub(crate) siblings: Vec<u32>,
+    /// One copy per type of component, for a field written through a copy of its component
+    /// (`Document::set_field`): kept, so that a write of each frame allocates nothing.
+    pub(crate) scratch: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
     /// The path of a field and a subject, for the walks of the references.
     pub(crate) walk_path: String,
     pub(crate) walk_subject: String,

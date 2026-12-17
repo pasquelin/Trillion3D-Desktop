@@ -47,6 +47,8 @@ enum After {
     Component(Option<KeptValue>),
     /// A name.
     Name(Option<Box<str>>),
+    /// Where a moved object was: the last place of a gesture that went on over its move.
+    Place(Place),
     /// An object added, taken away by the undo.
     Subtree(Box<Removed>),
     /// Copies added, taken away by the undo: the last first.
@@ -101,6 +103,8 @@ struct Work {
     replaced: Replaced,
     /// The text of an order key.
     order: String,
+    /// The order key of an object a gesture moves again, read before the move.
+    old_order: String,
     /// The slots of the sources of a copy.
     slots: Vec<ObjectSlot>,
     /// The keys an override redone takes away: the step keeps those of the edit.
@@ -270,16 +274,49 @@ impl EditedDocument {
                 .iter()
                 .all(|change| self.gesture_keys.contains(&(change.key, change.kind)));
         self.document.advance_revision();
-        if goes_on && matches!(edit, Edit::SetField { .. } | Edit::Rename { .. }) {
+        // Going on, nothing of the state of before is copied: the step holds it already. A
+        // move that renews keys of its siblings joins the step with them, its old order key
+        // read into a kept buffer and boxed only then.
+        let mut joining = None;
+        if goes_on {
             self.drop_redo();
-            self.change(edit, false, ids)?;
-            self.mark_edit(edit);
-            return Ok(Applied::GestureGoesOn);
+            match *edit {
+                Edit::SetField { .. } | Edit::Rename { .. } => {
+                    self.change(edit, false, ids)?;
+                    self.mark_edit(edit);
+                    return Ok(Applied::GestureGoesOn);
+                }
+                Edit::SetComponent { object, value } if self.takes_nothing_away(object, value) => {
+                    let slot = writable(&self.document, object)?;
+                    let component = self.types.type_by_name(value.type_desc().stable_name)?;
+                    self.document.set_component(
+                        slot,
+                        &self.types,
+                        value,
+                        &mut self.work.replaced,
+                    )?;
+                    self.mark(Mark::Component { object, component });
+                    return Ok(Applied::GestureGoesOn);
+                }
+                Edit::Move {
+                    object,
+                    parent,
+                    after,
+                } => match self.move_again(object, Place { parent, after })? {
+                    None => {
+                        self.mark(Mark::Parent(object));
+                        return Ok(Applied::GestureGoesOn);
+                    }
+                    Some(before) => joining = Some(before),
+                },
+                _ => {}
+            }
         }
-        let made = match *edit {
-            Edit::ImportFromWorld { values } => self.import(values, ids),
-            Edit::RevertTo { file } => self.revert_to(file, ids),
-            _ => match self.change(edit, true, ids) {
+        let made = match (joining, *edit) {
+            (Some(before), _) => Ok(OneOrMore::One([before])),
+            (None, Edit::ImportFromWorld { values }) => self.import(values, ids),
+            (None, Edit::RevertTo { file }) => self.revert_to(file, ids),
+            (None, _) => match self.change(edit, true, ids) {
                 Ok(Some(before)) => Ok(OneOrMore::One([before])),
                 Ok(None) => return Ok(Applied::Unchanged),
                 Err(error) => Err(error),
@@ -360,6 +397,45 @@ impl EditedDocument {
             changes: parts,
             reserve,
         })))
+    }
+
+    /// Whether setting `value` on `object` would take nothing away: no block of its type kept
+    /// as it was, no field of its component its type does not know (what `set_component` moves
+    /// into `replaced`). Read before the write, so that a gesture going on copies nothing.
+    fn takes_nothing_away(&self, object: StableId, value: &dyn Reflect) -> bool {
+        let name = value.type_desc().stable_name;
+        let (Some(slot), Ok(key)) = (self.document.find(object), self.types.type_by_name(name))
+        else {
+            return false;
+        };
+        !self
+            .document
+            .kept_blocks(slot)
+            .any(|(_, kept, _)| kept == name)
+            && self.document.unknown_fields(slot, key).next().is_none()
+    }
+
+    /// Moves `object` again in a gesture that goes on over its move: `None` when the move
+    /// renewed no key of a sibling (the step holds its place of before already); else the
+    /// change the step takes, its old order key boxed only then.
+    fn move_again(&mut self, object: StableId, new: Place) -> Result<Option<Before>, EditError> {
+        let slot = writable(&self.document, object)?;
+        let old = self.place_of(slot);
+        let mut old_order = core::mem::take(&mut self.work.old_order);
+        old_order.clear();
+        old_order.push_str(self.document.order(slot).unwrap_or_default());
+        let moved = self.move_to(slot, new);
+        let before = moved.map(|renewed| {
+            (!renewed.is_empty()).then(|| Before::Place {
+                object,
+                old,
+                old_order: Box::from(old_order.as_str()),
+                new,
+                renewed,
+            })
+        });
+        self.work.old_order = old_order;
+        before
     }
 
     /// The step a gesture `gesture` may join: its own, still applied.
@@ -1157,7 +1233,7 @@ impl EditedDocument {
     /// The buffer of the projection, taken out of the document: what the edit under way
     /// changes goes into its change set.
     pub(crate) fn take_projection(&mut self) -> Projection {
-        core::mem::take(&mut self.projection)
+        self.projection.take_out()
     }
 
     /// Whether the world has nothing of the document left to follow: no change marked since
@@ -1343,6 +1419,8 @@ impl EditedDocument {
                 // then the object back at its place: with the keys of before, it sorts there.
                 // No new key is made, none checked against the alphabet: they were the file's.
                 let slot = writable(&self.document, *object)?;
+                // Where it is now, for the redo: the last place a gesture moved it to.
+                let now = self.place_of(slot);
                 let (parent, after) = self.slots_of(*old)?;
                 // What `set_parent` refuses without the keys, checked before they change: the
                 // old and the new parent writable, the old parent not under the object.
@@ -1352,7 +1430,7 @@ impl EditedDocument {
                     // The keys are given back, the object not: half undone.
                     return Err(EditError::HalfDone);
                 }
-                Ok(None)
+                Ok(Some(After::Place(now)))
             }
             Before::Created {
                 object, renewed, ..
@@ -1439,10 +1517,6 @@ impl EditedDocument {
     /// Redoes `before`, a change whose redo needs no entry of the redo stack.
     fn redo_in_place(&mut self, before: &Before) -> Result<(), EditError> {
         match before {
-            Before::Place { object, new, .. } => {
-                let slot = writable(&self.document, *object)?;
-                self.move_to(slot, *new)?;
-            }
             Before::Identities {
                 pairs, document, ..
             } => {
@@ -1475,6 +1549,10 @@ impl EditedDocument {
     /// Redoes `before` from `after`, its entry of the redo stack.
     fn redo_from(&mut self, before: &Before, after: &After) -> Result<(), EditError> {
         match (before, after) {
+            (Before::Place { object, .. }, After::Place(place)) => {
+                let slot = writable(&self.document, *object)?;
+                self.move_to(slot, *place)?;
+            }
             (
                 Before::Field {
                     object,

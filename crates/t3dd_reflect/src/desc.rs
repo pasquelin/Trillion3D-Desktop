@@ -648,7 +648,7 @@ pub struct TypeDesc {
 }
 
 /// Fixed (structure): the depth `TypeDesc::assigns_whole` walks before it answers no: deeper
-/// than any type written by hand, and a type that holds itself stops there.
+/// than any type written by hand; a type that holds itself is stopped earlier, met again.
 const ASSIGN_WALK_DEPTH: u32 = 32;
 
 impl TypeDesc {
@@ -817,11 +817,12 @@ impl TypeDesc {
     /// is written whole, or refused before anything changes, and leaves nothing of the old
     /// one: no field the reflection skips, at any depth, and every item a list or an optional
     /// value may have to make, and every field of a variant, of a type with a starting value
-    /// (a value made cannot be refused). A type that holds itself, or nests deeper than a walk
-    /// of `ASSIGN_WALK_DEPTH`, answers no. Walked once by whoever keeps the answer (the columns
+    /// (a value made cannot be refused). A type that holds itself (met again on the walk, by
+    /// its identity), or nests deeper than `ASSIGN_WALK_DEPTH`, answers no. Walked once by
+    /// whoever keeps the answer (the columns
     /// of the world); never in a frame.
     pub fn assigns_whole(&self) -> bool {
-        assigns_whole_at(self, 0)
+        assigns_whole_at(self, 0, None)
     }
 
     /// Whether the type wraps one field by rank, read and written as that field.
@@ -891,20 +892,44 @@ fn rank_by_name<T: Named>(items: &[T], name: &str) -> Option<usize> {
         .or_else(|| items.iter().position(|item| item.names().1.contains(&name)))
 }
 
-/// `TypeDesc::assigns_whole` of `desc`, met at `depth`.
-fn assigns_whole_at(desc: &TypeDesc, depth: u32) -> bool {
-    if desc.skips_fields || depth >= ASSIGN_WALK_DEPTH {
+/// The types a walk of `TypeDesc::assigns_whole` is inside, the nearest first: a list on the
+/// stack of the walk, without an allocation.
+struct WalkedFrom<'w> {
+    identity: core::any::TypeId,
+    up: Option<&'w WalkedFrom<'w>>,
+}
+
+impl WalkedFrom<'_> {
+    /// Whether the type `identity` is already on the walk.
+    fn holds(&self, identity: core::any::TypeId) -> bool {
+        let mut at = Some(self);
+        while let Some(walked) = at {
+            if walked.identity == identity {
+                return true;
+            }
+            at = walked.up;
+        }
+        false
+    }
+}
+
+/// `TypeDesc::assigns_whole` of `desc`, met `depth` types down, under the types `from`: no for
+/// a type already on the walk (a type that holds itself), and past `ASSIGN_WALK_DEPTH`.
+fn assigns_whole_at(desc: &TypeDesc, depth: u32, from: Option<&WalkedFrom<'_>>) -> bool {
+    if desc.skips_fields
+        || depth >= ASSIGN_WALK_DEPTH
+        || from.is_some_and(|from| from.holds(desc.identity))
+    {
         return false;
     }
-    let made = |field: &FieldDesc| {
-        let item = (field.kind)();
-        item.default_value.is_some() && assigns_whole_at(item, depth + 1)
+    let here = WalkedFrom {
+        identity: desc.identity,
+        up: from,
     };
+    let part = |field: &FieldDesc| assigns_whole_at((field.kind)(), depth + 1, Some(&here));
+    let made = |field: &FieldDesc| (field.kind)().default_value.is_some() && part(field);
     match desc.kind {
-        TypeKind::Struct | TypeKind::Tuple => desc
-            .fields
-            .iter()
-            .all(|field| assigns_whole_at((field.kind)(), depth + 1)),
+        TypeKind::Struct | TypeKind::Tuple => desc.fields.iter().all(part),
         TypeKind::Enum => desc
             .variants
             .iter()

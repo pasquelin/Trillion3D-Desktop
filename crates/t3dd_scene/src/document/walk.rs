@@ -8,9 +8,10 @@
 //! (`ecs.reflect_path_too_long`): with fresh verdicts, the one that reads refuses exactly the values
 //! the one that writes refuses.
 
-use t3dd_base::RawHandle;
+use t3dd_base::{FieldPath, RawHandle};
 use t3dd_ecs::{
-    EcsError, EntityHandle, ReferenceJudgments, each_entity_reference, map_entity_references,
+    EcsError, EntityHandle, ReferenceJudgments, each_entity_reference, each_entity_reference_under,
+    map_entity_references,
 };
 use t3dd_reflect::Reflect;
 
@@ -27,6 +28,20 @@ pub(crate) fn each_handle_at(
 ) -> Result<(), EcsError> {
     // A handle of an entity and a handle of a scene are the same word.
     each_entity_reference(value, judgments, path, &mut |held, field| {
+        each(held.raw(), field);
+    })
+}
+
+/// `each_handle_at` of `value`, a part written alone at `under` in the value that holds it:
+/// the path down to it counted, so that a reference the walk of the whole value would refuse
+/// is refused here, before the part is written (`t3dd_ecs::each_entity_reference_under`).
+pub(crate) fn each_handle_under(
+    value: &dyn Reflect,
+    under: &FieldPath,
+    walk: (&mut ReferenceJudgments, &mut String),
+    each: &mut dyn FnMut(RawHandle, &str),
+) -> Result<(), EcsError> {
+    each_entity_reference_under(value, under, walk, &mut |held, field| {
         each(held.raw(), field);
     })
 }

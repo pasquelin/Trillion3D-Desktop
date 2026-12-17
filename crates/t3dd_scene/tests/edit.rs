@@ -932,6 +932,78 @@ fn a_structural_change_repeated_in_a_gesture_keeps_a_bounded_step() -> Outcome {
     Ok(())
 }
 
+/// A move that goes on in a gesture, then undone and redone, lands where the gesture left it,
+/// not at its first destination: the undo keeps the place it takes the object from.
+#[test]
+fn a_gesture_of_moves_redone_lands_at_its_last_place() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let gesture = StepGroup::Gesture(GestureId(1));
+    for (parent, after) in [(None, Some(FLOOR)), (Some(FLOOR), None), (None, Some(LAMP))] {
+        bench.call(
+            &Edit::Move {
+                object: CRATE,
+                parent,
+                after,
+            },
+            gesture,
+        )?;
+    }
+    let place = |bench: &mut Bench| -> Outcome<(Option<StableId>, Option<StableId>)> {
+        let document = bench.edited()?.document();
+        let slot = document.find(CRATE).ok_or("the crate")?;
+        Ok((
+            document.parent(slot).and_then(|parent| document.id(parent)),
+            document
+                .sibling_before(slot)
+                .and_then(|sibling| document.id(sibling)),
+        ))
+    };
+    let last = place(&mut bench)?;
+    assert_eq!(last, (None, Some(LAMP)));
+    bench.undo()?;
+    assert_eq!(place(&mut bench)?, (Some(FLOOR), None));
+    bench.redo()?;
+    assert_eq!(place(&mut bench)?, last, "the last place of the gesture");
+    Ok(())
+}
+
+/// A component holding a text, set at each frame of a gesture, allocates nothing once warm:
+/// nothing of before is copied while the gesture goes on, and the text is written in place.
+#[test]
+fn a_component_with_a_text_set_in_a_gesture_allocates_nothing() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let gesture = StepGroup::Gesture(GestureId(1));
+    let crate_at = |mass: f32| Crate {
+        label: "Old crate".into(),
+        mass,
+    };
+    for frame in 0..4_u16 {
+        bench.call(
+            &Edit::SetComponent {
+                object: CRATE,
+                value: &crate_at(f32::from(frame)),
+            },
+            gesture,
+        )?;
+    }
+    let value = crate_at(9.0);
+    let edit = Edit::SetComponent {
+        object: CRATE,
+        value: &value,
+    };
+    let scope = bench.scope(gesture);
+    let mut result = Ok(false);
+    let counted = allocations_of!(|| {
+        result = bench.gesture_goes_on(&edit, &scope);
+    });
+    assert!(result?, "the gesture went on");
+    assert_eq!(
+        counted, 0,
+        "nothing of before copied, the text written in place"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_parent_under_the_object_is_refused() -> Outcome {
     let mut bench = Bench::standard()?;

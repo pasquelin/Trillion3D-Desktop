@@ -47,6 +47,7 @@ mod read;
 mod referrers;
 mod removed;
 mod revert;
+pub(crate) mod scratch;
 mod siblings;
 mod splice;
 mod store;

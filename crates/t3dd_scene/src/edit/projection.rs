@@ -10,8 +10,8 @@ use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::FastMap;
 use t3dd_ecs::spatial::ParentLink;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EntityHandle, FrozenTypes, World};
-use t3dd_reflect::Reflect;
 
+use crate::document::scratch::{column_for, copy_over};
 use crate::document::walk::renumber_held;
 use crate::document::{Document, DocumentKey};
 use crate::edit::changes::ChangeSet;
@@ -360,6 +360,13 @@ impl Projection {
         }
     }
 
+    /// The buffer, taken out: an empty one of the same rows kept at the least left in its
+    /// place, making nothing, so that a buffer used while this one is out keeps the setting.
+    pub(crate) fn take_out(&mut self) -> Self {
+        let kept_rows = self.kept_rows;
+        core::mem::replace(self, Self::new(kept_rows))
+    }
+
     /// Empties the buffer, its room kept: each column keeps twice the rows this projection
     /// used, or `kept_rows`, whichever is more; the rows past them go, with what they hold.
     fn clear(&mut self) {
@@ -373,41 +380,6 @@ impl Projection {
         self.handles.clear();
         self.removed.clear();
         self.changes.clear();
-    }
-}
-
-/// The column of `columns` that holds values of the type `component`, made when there is none,
-/// with its rank.
-fn column_for<'c>(
-    columns: &'c mut Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
-    types: &FrozenTypes,
-    component: ComponentKey,
-) -> Result<(usize, &'c mut dyn DetachedColumn), EditError> {
-    let rank = match columns.iter().position(|(key, _)| *key == component) {
-        Some(rank) => rank,
-        None => {
-            columns.push((component, types.decl(component)?.detached()));
-            columns.len() - 1
-        }
-    };
-    let (_, column) = columns.get_mut(rank).ok_or(EditError::StepLost)?;
-    Ok((rank, column.as_mut()))
-}
-
-/// Copies `value` into the row `row` of `column`, assigned over the copy kept there (its texts
-/// and lists keeping their room), or pushed as a new row when `row` is past the last: the row
-/// written.
-fn copy_over(
-    column: &mut dyn DetachedColumn,
-    row: u32,
-    value: &dyn Reflect,
-) -> Result<u32, EditError> {
-    match column.row_mut(row) {
-        Some(kept) => {
-            kept.set_from(value)?;
-            Ok(row)
-        }
-        None => Ok(column.push_reflected(value)?),
     }
 }
 

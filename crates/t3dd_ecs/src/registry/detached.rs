@@ -43,8 +43,9 @@ pub trait DetachedColumn: Any + Send + Sync {
     /// Whether a value of the type is assigned whole (`TypeDesc::assigns_whole`), the answer
     /// read once, when the column was made: then so is each of its fields.
     fn assigns_whole(&self) -> bool;
-    /// Keeps the first `len` rows, the others dropped, the room of the rows kept: what a
-    /// buffer that keeps its rows from one use to the next gives back past what it needs.
+    /// Keeps the first `len` rows, the others dropped: what a buffer that keeps its rows from
+    /// one use to the next gives back past what it needs. The room of the rows is kept, but for
+    /// a room of more than twice `len` rows, given back down to `len`.
     fn truncate(&mut self, len: u32);
     /// Appends a copy of each of `rows`, in order, to `dest`, a column of the same type.
     /// `NotCopyable` when the type is not `Clone`; nothing is copied on a refusal.
@@ -152,8 +153,12 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
     }
 
     fn truncate(&mut self, len: u32) {
-        self.rows
-            .truncate(usize::try_from(len).unwrap_or(usize::MAX));
+        let len = usize::try_from(len).unwrap_or(usize::MAX);
+        self.rows.truncate(len);
+        // Room well past what is kept goes back too: more than twice the rows kept.
+        if self.rows.capacity() > len.saturating_mul(2) {
+            self.rows.shrink_to(len);
+        }
     }
 
     fn row(&self, row: u32) -> Option<&dyn Reflect> {
@@ -381,6 +386,43 @@ mod tests {
             items: vec![Bare { value: 3 }],
         };
         assert!(!list.assign_reflected(row, &longer)?);
+        Ok(())
+    }
+
+    /// A type that holds itself is not assigned whole, whatever its depth: met again on the
+    /// walk, by its identity.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.node")]
+    struct Node {
+        value: u32,
+        children: Vec<Node>,
+    }
+
+    #[test]
+    fn a_type_that_holds_itself_is_not_assigned_whole() {
+        assert!(!Node::TYPE_DESC.assigns_whole());
+        assert!(Level::TYPE_DESC.assigns_whole());
+    }
+
+    /// A column cut well below its room gives the room back; cut a little, it keeps it.
+    #[test]
+    fn a_column_cut_well_below_its_room_gives_it_back() -> Result<(), EcsError> {
+        let mut column = DetachedVec::<Level> {
+            rows: Vec::new(),
+            clone_row: None,
+            assigns_whole: true,
+        };
+        for value in 0..1_000_u32 {
+            column.push_reflected(&Level { value })?;
+        }
+        column.truncate(900);
+        assert!(
+            column.rows.capacity() >= 1_000,
+            "a small cut keeps the room"
+        );
+        column.truncate(4);
+        assert_eq!(column.len(), 4);
+        assert!(column.rows.capacity() < 1_000, "the room given back");
         Ok(())
     }
 
