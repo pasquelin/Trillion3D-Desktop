@@ -3,10 +3,11 @@
 //! when placed, read by the verifier at its first sight of the object without the lock of the
 //! table of the objects, by a sequence of its generation.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicU64, Ordering, fence};
 
 use atomic_refcell::AtomicRefCell;
 
+use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u64};
 use t3dd_base::RawHandle;
 
 use crate::memory::kinds::DeviceObject;
@@ -58,46 +59,61 @@ impl Facts {
     }
 }
 
-/// The facts of the occupant of one slot of a table of objects.
-#[derive(Debug, Default)]
-struct Birth {
-    /// The generation of its occupant, written last; 0 while its facts are written.
-    generation: AtomicU32,
-    /// Its levels (low half) and its layers (high half).
-    shape: AtomicU64,
-    /// Its heap, its rank plus one; 0 when not placed.
-    heap: AtomicU32,
-    offset: AtomicU64,
-    bytes: AtomicU64,
-}
+/// Fixed (structure): the words of the facts of the occupant of one slot of a table of objects,
+/// by their rank: the generation of its occupant, written last, 0 while its facts are written
+/// ([`GENERATION`]); its levels in the low half and its layers in the high half ([`SHAPE`]); its
+/// heap, its rank plus one, 0 when not placed ([`HEAP`]); its offset ([`OFFSET`]) and its bytes
+/// ([`BYTES`]).
+const BIRTH_WORDS: usize = 5;
+const GENERATION: usize = 0;
+const SHAPE: usize = 1;
+const HEAP: usize = 2;
+const OFFSET: usize = 3;
+const BYTES: usize = 4;
 
-/// The facts of the buffers and of the textures of a device, one per slot of their tables.
+/// The facts of the buffers and of the textures of a device, [`BIRTH_WORDS`] words per slot of
+/// their tables, asked of the allocator at zero (a slot of generation 0 holds nothing): a page is
+/// given once a slot of it is written, so that their reservation follows nothing of the capacity
+/// (`docs/design/gpu.md` amendment 20 line 9 (b)).
 #[derive(Debug)]
 struct Tables {
-    buffers: Box<[Birth]>,
-    textures: Box<[Birth]>,
+    buffers: Box<[AtomicU64]>,
+    textures: Box<[AtomicU64]>,
 }
 
 impl Tables {
     /// The tables of `buffers` and `textures` slots.
-    fn of(buffers: usize, textures: usize) -> Self {
-        let slots =
-            |count: usize| -> Box<[Birth]> { (0..count).map(|_| Birth::default()).collect() };
-        Self {
-            buffers: slots(buffers),
-            textures: slots(textures),
-        }
+    fn of(buffers: usize, textures: usize) -> Result<Self, GpuError> {
+        let words = |count: usize| {
+            zeroed_atomics_u64(count.saturating_mul(BIRTH_WORDS)).map_err(
+                |refused: ZeroedRefused| GpuError::ProcessorMemoryRefused {
+                    what: "the facts of the objects the strict verifier reads",
+                    bytes: refused.bytes,
+                },
+            )
+        };
+        Ok(Self {
+            buffers: words(buffers)?,
+            textures: words(textures)?,
+        })
     }
 
-    /// The slot of `object` and its generation; `None` for neither a buffer nor a texture.
-    fn slot_of(&self, object: DeviceObject) -> Option<(&Birth, u32)> {
+    /// The words of the slot of `object` and its generation; `None` for neither a buffer nor a
+    /// texture.
+    fn slot_of(&self, object: DeviceObject) -> Option<(&[AtomicU64; BIRTH_WORDS], u32)> {
         let (texture, raw) = buffer_or_texture(object)?;
         let table = if texture {
             &self.textures
         } else {
             &self.buffers
         };
-        let birth = table.get(usize::try_from(raw.index()).ok()?)?;
+        let first = usize::try_from(raw.index())
+            .ok()?
+            .checked_mul(BIRTH_WORDS)?;
+        let birth = table
+            .get(first..first.checked_add(BIRTH_WORDS)?)?
+            .try_into()
+            .ok()?;
         Some((birth, raw.generation().get()))
     }
 }
@@ -113,22 +129,30 @@ pub(crate) struct Births {
 impl Births {
     /// The facts of `buffers` buffers and `textures` textures: none for a verifier that does not
     /// track, which reserves none.
-    pub(crate) fn new(buffers: usize, textures: usize) -> Self {
-        Self {
-            tables: AtomicRefCell::new(Tables::of(buffers, textures)),
-        }
+    ///
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when the allocator refuses their memory.
+    pub(crate) fn new(buffers: usize, textures: usize) -> Result<Self, GpuError> {
+        Ok(Self {
+            tables: AtomicRefCell::new(Tables::of(buffers, textures)?),
+        })
     }
 
     /// Reserves the facts of `buffers` buffers and `textures` textures in place of those held,
-    /// none given back by zeros: at a service point, off the frame. `false` while a creation or
-    /// a judgement reads them: nothing changed, the service point asks again. The facts held
+    /// none given back by zeros: at a service point, off the frame. `Ok(false)` while a creation
+    /// or a judgement reads them: nothing changed, the service point asks again. The facts held
     /// before are forgotten: an object made before is unknown.
-    pub(crate) fn reserve(&self, buffers: usize, textures: usize) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when the allocator refuses their memory: nothing changed.
+    pub(crate) fn reserve(&self, buffers: usize, textures: usize) -> Result<bool, GpuError> {
         let Ok(mut tables) = self.tables.try_borrow_mut() else {
-            return false;
+            return Ok(false);
         };
-        *tables = Tables::of(buffers, textures);
-        true
+        *tables = Tables::of(buffers, textures)?;
+        Ok(true)
     }
 
     /// Writes the facts of `object`, just made: called by the thread that made it, whose slot
@@ -144,21 +168,21 @@ impl Births {
         };
         let facts = facts();
         // The sequence opened: a reader that reads the facts below reads 0 again after them.
-        birth.generation.store(0, Ordering::Relaxed);
+        birth[GENERATION].store(0, Ordering::Relaxed);
         // Release: the stores below come after the store of 0 for whoever sees one of them.
         fence(Ordering::Release);
-        birth.shape.store(
+        birth[SHAPE].store(
             t3dd_base::word_of_halves(facts.mips, facts.layers),
             Ordering::Relaxed,
         );
         let (heap, offset, bytes) = facts.placed.map_or((0, 0, 0), |(heap, offset, bytes)| {
             (heap.saturating_add(1), offset, bytes)
         });
-        birth.heap.store(heap, Ordering::Relaxed);
-        birth.offset.store(offset, Ordering::Relaxed);
-        birth.bytes.store(bytes, Ordering::Relaxed);
+        birth[HEAP].store(u64::from(heap), Ordering::Relaxed);
+        birth[OFFSET].store(offset, Ordering::Relaxed);
+        birth[BYTES].store(bytes, Ordering::Relaxed);
         // Release: whoever reads this generation (acquire) reads the facts above.
-        birth.generation.store(generation, Ordering::Release);
+        birth[GENERATION].store(u64::from(generation), Ordering::Release);
     }
 
     /// The facts of `object`, when its slot holds them for its generation: `None` when its
@@ -166,18 +190,19 @@ impl Births {
     pub(crate) fn read(&self, object: DeviceObject) -> Option<Facts> {
         let tables = self.tables.try_borrow().ok()?;
         let (birth, generation) = tables.slot_of(object)?;
+        let generation = u64::from(generation);
         // Acquire: the facts written before this generation are seen below.
-        if birth.generation.load(Ordering::Acquire) != generation {
+        if birth[GENERATION].load(Ordering::Acquire) != generation {
             return None;
         }
-        let shape = birth.shape.load(Ordering::Relaxed);
-        let heap = birth.heap.load(Ordering::Relaxed);
-        let offset = birth.offset.load(Ordering::Relaxed);
-        let bytes = birth.bytes.load(Ordering::Relaxed);
+        let shape = birth[SHAPE].load(Ordering::Relaxed);
+        let heap = u32::try_from(birth[HEAP].load(Ordering::Relaxed)).ok()?;
+        let offset = birth[OFFSET].load(Ordering::Relaxed);
+        let bytes = birth[BYTES].load(Ordering::Relaxed);
         // Acquire: a writer whose facts were read above wrote its 0 before them, which the
         // load below sees.
         fence(Ordering::Acquire);
-        if birth.generation.load(Ordering::Relaxed) != generation {
+        if birth[GENERATION].load(Ordering::Relaxed) != generation {
             return None;
         }
         Some(Facts {

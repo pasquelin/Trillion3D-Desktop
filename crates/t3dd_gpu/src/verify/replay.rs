@@ -83,17 +83,33 @@ struct Subresource {
     next: u32,
 }
 
-/// The state of every resource the passes declared, reserved at the opening.
+/// What the verifier holds of a node it saw: a buffer or a texture, by its node.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    tracked: Tracked,
+    /// Its node: what a reset gives back to unseen.
+    node: u32,
+    /// The one before and the one after it in the list of its heap, by node.
+    links: (u32, u32),
+}
+
+/// The state of every resource the passes declared, reserved at the opening. A node is the
+/// rank of a buffer, or the count of buffers plus the rank of a texture. What the opening writes
+/// follows nothing of the capacity (`docs/design/gpu.md` amendment 20 line 9 (b)): the places
+/// of the nodes are asked of the allocator at zero, and what is held of a node is pushed at its
+/// first sight, in room reserved untouched, so that a page is given once a node of it is seen.
 #[derive(Debug)]
 struct TrackState {
-    buffers: Vec<Tracked>,
-    textures: Vec<Tracked>,
-    /// Per heap, by rank, the first of the objects placed in it the verifier tracks, the list
-    /// kept in the order of their offsets: a node, the rank of a buffer, or the count of buffers
-    /// plus the rank of a texture.
+    /// The buffers the device holds: the first node of a texture.
+    buffers: u32,
+    /// Per node, its place in `seen` plus one; 0 for a node never seen.
+    places: Vec<u32>,
+    /// What is held of each node seen, in the order of their first sight: room for every node,
+    /// never grown.
+    seen: Vec<Seen>,
+    /// Per heap, by rank, the first node of the objects placed in it the verifier tracks, the
+    /// list kept in the order of their offsets.
     heads: Vec<u32>,
-    /// Per node, the one before and the one after it in the list of its heap.
-    links: Vec<(u32, u32)>,
     /// The clock of the accesses of placed objects.
     clock: u64,
     cases: Vec<Subresource>,
@@ -111,10 +127,10 @@ struct TrackState {
 impl TrackState {
     /// A state that holds nothing: the verifier does not track.
     const EMPTY: Self = Self {
-        buffers: Vec::new(),
-        textures: Vec::new(),
+        buffers: 0,
+        places: Vec::new(),
+        seen: Vec::new(),
         heads: Vec::new(),
-        links: Vec::new(),
         clock: 0,
         cases: Vec::new(),
         free: [NO_CASE; CLASSES],
@@ -124,13 +140,15 @@ impl TrackState {
         lost_undo: 0,
     };
 
-    /// A state of `sizes`, reserved now, every slot unseen: off the frame.
+    /// A state of `sizes`, reserved now, every node unseen: off the frame. Nothing written but
+    /// the heads of the heaps: the places at zero, the room of what is held untouched.
     fn reserved(sizes: &TrackSizes) -> Self {
+        let nodes = sizes.buffers.saturating_add(sizes.textures);
         Self {
-            buffers: vec![Tracked::UNSEEN; sizes.buffers],
-            textures: vec![Tracked::UNSEEN; sizes.textures],
+            buffers: t3dd_base::saturated_u32(sizes.buffers),
+            places: vec![0; nodes],
+            seen: Vec::with_capacity(nodes),
             heads: vec![NO_CASE; sizes.heaps],
-            links: vec![(NO_CASE, NO_CASE); sizes.buffers.saturating_add(sizes.textures)],
             cases: Vec::with_capacity(sizes.cases),
             undo_objects: Vec::with_capacity(sizes.undo_objects),
             undo_cases: Vec::with_capacity(sizes.undo_cases),
@@ -138,13 +156,17 @@ impl TrackState {
         }
     }
 
-    /// Every slot unseen again, in place, as `reserved` makes it: nothing given back, nothing
-    /// reserved. Off the frame: what the lists did while the verifier did not judge is unknown.
+    /// Every node unseen again, in place, as `reserved` makes it: nothing given back, nothing
+    /// reserved, only the places of the nodes seen written. Off the frame: what the lists did
+    /// while the verifier did not judge is unknown.
     fn reset(&mut self) {
-        self.buffers.fill(Tracked::UNSEEN);
-        self.textures.fill(Tracked::UNSEEN);
+        let Self { places, seen, .. } = self;
+        for seen in seen.drain(..) {
+            if let Some(place) = places.get_mut(widen(seen.node)) {
+                *place = 0;
+            }
+        }
         self.heads.fill(NO_CASE);
-        self.links.fill((NO_CASE, NO_CASE));
         self.clock = 0;
         self.cases.clear();
         self.free = [NO_CASE; CLASSES];
@@ -184,22 +206,75 @@ fn undo_cases_per_cut(max_side: u32) -> usize {
 }
 
 impl TrackState {
-    /// The table of the textures when `texture`, else of the buffers.
-    fn table(&self, texture: bool) -> &[Tracked] {
-        if texture {
-            &self.textures
+    /// The node of the object at `seat`; `None` for a slot out of its table.
+    fn node(&self, seat: Seat) -> Option<u32> {
+        let node = if seat.texture {
+            self.buffers.checked_add(seat.index)?
+        } else if seat.index < self.buffers {
+            seat.index
         } else {
-            &self.buffers
+            return None;
+        };
+        (widen(node) < self.places.len()).then_some(node)
+    }
+
+    /// The seat of the node `node`: the inverse of `node`.
+    fn seat_of_node(&self, node: u32) -> Seat {
+        match node.checked_sub(self.buffers) {
+            Some(index) => Seat {
+                texture: true,
+                index,
+            },
+            None => Seat {
+                texture: false,
+                index: node,
+            },
         }
     }
 
-    /// The table of the textures when `texture`, else of the buffers, to change.
-    fn table_mut(&mut self, texture: bool) -> &mut [Tracked] {
-        if texture {
-            &mut self.textures
-        } else {
-            &mut self.buffers
+    /// The place in `seen` of the node `node`; `None` for a node never seen, or none.
+    fn place(&self, node: u32) -> Option<usize> {
+        let place = self.places.get(widen(node))?.checked_sub(1)?;
+        Some(widen(place))
+    }
+
+    /// What is held of the node `node`, seen.
+    fn of_node(&self, node: u32) -> Option<&Seen> {
+        self.seen.get(self.place(node)?)
+    }
+
+    /// What is held of the node `node`, seen, to change.
+    fn of_node_mut(&mut self, node: u32) -> Option<&mut Seen> {
+        let place = self.place(node)?;
+        self.seen.get_mut(place)
+    }
+
+    /// What is held of the object at `seat`, seen.
+    fn held(&self, seat: Seat) -> Option<&Tracked> {
+        Some(&self.of_node(self.node(seat)?)?.tracked)
+    }
+
+    /// What is held of the object at `seat`, seen, to change.
+    fn held_mut(&mut self, seat: Seat) -> Option<&mut Tracked> {
+        let node = self.node(seat)?;
+        Some(&mut self.of_node_mut(node)?.tracked)
+    }
+
+    /// The node `node` seen for the first time, unseen and out of any list, in the room
+    /// reserved: its place. Never an allocation: every node has its room, and is seen once.
+    fn first_sight(&mut self, node: u32) -> Option<usize> {
+        let place = self.seen.len();
+        if place >= self.seen.capacity() {
+            return None;
         }
+        let slot = self.places.get_mut(widen(node))?;
+        *slot = u32::try_from(place.checked_add(1)?).ok()?;
+        self.seen.push(Seen {
+            tracked: Tracked::UNSEEN,
+            node,
+            links: (NO_CASE, NO_CASE),
+        });
+        Some(place)
     }
 }
 
@@ -441,11 +516,11 @@ impl Verifier {
         let (state, births, ring) = if tracking {
             (
                 TrackState::reserved(&track),
-                Births::new(track.buffers, track.textures),
+                Births::new(track.buffers, track.textures)?,
                 track.ring,
             )
         } else {
-            (TrackState::EMPTY, Births::new(0, 0), 0)
+            (TrackState::EMPTY, Births::new(0, 0)?, 0)
         };
         Ok(Self {
             declared_accesses: validate.declared_accesses,
@@ -519,7 +594,8 @@ impl Verifier {
                 let Ok(mut state) = self.state.try_borrow_mut() else {
                     return false;
                 };
-                if !self.births.reserve(0, 0) {
+                // Nothing reserved for none: never refused.
+                if !matches!(self.births.reserve(0, 0), Ok(true)) {
                     return false;
                 }
                 *state = TrackState::EMPTY;
@@ -556,8 +632,20 @@ impl Verifier {
             };
             // The facts written before are dropped with the rest: an object made before it is
             // on is unknown, its layouts changed meanwhile by lists it did not judge.
-            if !self.births.reserve(self.sizes.buffers, self.sizes.textures) {
-                return false;
+            match self.births.reserve(self.sizes.buffers, self.sizes.textures) {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(error) => {
+                    // Nothing changed; not asked again before the setting is set again.
+                    self.wanted.store(false, Ordering::Relaxed);
+                    journal!(
+                        warn,
+                        GPU_CHANNEL,
+                        "the strict verifier stays off, the facts of the objects refused their memory: {}",
+                        error.code().as_str()
+                    );
+                    return false;
+                }
             }
             // Turned on again, every object unseen whatever was reserved: the lists that ran
             // while it did not judge changed what it held.
@@ -872,20 +960,12 @@ pub(crate) struct Judged<'v> {
 impl Judged<'_> {
     /// The list was sent and received `value`: its accesses take it, the state is given back.
     pub(crate) fn sent(mut self, value: u64) {
-        let TrackState {
-            buffers,
-            textures,
-            undo_objects,
-            undo_cases,
-            ..
-        } = &mut *self.state;
-        for &(texture, index, _) in undo_objects.iter() {
-            let table = if texture {
-                &mut *textures
-            } else {
-                &mut *buffers
+        let state = &mut *self.state;
+        for change in 0..state.undo_objects.len() {
+            let Some(&(texture, index, _)) = state.undo_objects.get(change) else {
+                break;
             };
-            if let Some(tracked) = table.get_mut(widen(index)) {
+            if let Some(tracked) = state.held_mut(Seat { texture, index }) {
                 if let Some(writer) = tracked.writer.as_mut()
                     && writer.value == LastAccess::PENDING
                 {
@@ -898,8 +978,8 @@ impl Judged<'_> {
                 }
             }
         }
-        undo_objects.clear();
-        undo_cases.clear();
+        state.undo_objects.clear();
+        state.undo_cases.clear();
         self.sent = true;
     }
 
@@ -1119,19 +1199,27 @@ impl Judged<'_> {
             index: raw.index(),
         };
         let generation = raw.generation().get();
-        let known = self.held(seat)?;
-        if known.generation == generation {
+        let node = self.state.node(seat)?;
+        let place = self.state.place(node);
+        let known = place.and_then(|place| self.state.seen.get(place));
+        if known.is_some_and(|known| known.tracked.generation == generation) {
             return Some(seat);
         }
-        let (first, class, placed) = (known.first, known.class, known.facts.placed);
+        let known = known.map(|known| known.tracked);
         // Read once per generation of its slot, from the facts its creation wrote, without a
         // lock (amendment 79 line 3); an object gone is not tracked.
         let facts = self.verifier.births.read(object)?;
-        self.free_run(first, class);
-        let node = self.node(seat);
-        if let Some((heap, ..)) = placed {
-            self.unlink(heap, node);
-        }
+        let place = match (place, known) {
+            (Some(place), Some(known)) => {
+                self.free_run(known.first, known.class);
+                if let Some((heap, ..)) = known.facts.placed {
+                    self.unlink(heap, node);
+                }
+                place
+            }
+            // Never seen: nothing held to give back.
+            _ => self.state.first_sight(node)?,
+        };
         let mut fresh = Tracked {
             generation,
             facts: Facts {
@@ -1144,16 +1232,16 @@ impl Judged<'_> {
         if texture {
             self.take_run(&mut fresh);
         }
+        self.state.seen.get_mut(place)?.tracked = fresh;
         if let Some((heap, offset, _)) = facts.placed {
             self.link(heap, node, offset);
         }
-        *self.state.table_mut(texture).get_mut(widen(seat.index))? = fresh;
         Some(seat)
     }
 
     /// What the verifier holds at `seat`, read in place.
     fn held(&self, seat: Seat) -> Option<&Tracked> {
-        self.state.table(seat.texture).get(widen(seat.index))
+        self.state.held(seat)
     }
 
     /// Changes what the verifier holds at `seat` by `change`, its state before noted for the
@@ -1168,43 +1256,15 @@ impl Judged<'_> {
             &mut state.lost_undo,
             (seat.texture, seat.index, before),
         );
-        if let Some(tracked) = self
-            .state
-            .table_mut(seat.texture)
-            .get_mut(widen(seat.index))
-        {
+        if let Some(tracked) = self.state.held_mut(seat) {
             change(tracked);
-        }
-    }
-
-    /// The node of the object at `seat` in the lists of the heaps.
-    fn node(&self, seat: Seat) -> u32 {
-        if seat.texture {
-            t3dd_base::saturated_u32(self.state.buffers.len()).saturating_add(seat.index)
-        } else {
-            seat.index
-        }
-    }
-
-    /// The seat of the node `node`: the inverse of `node`.
-    fn seat_of_node(&self, node: u32) -> Seat {
-        let buffers = t3dd_base::saturated_u32(self.state.buffers.len());
-        match node.checked_sub(buffers) {
-            Some(index) => Seat {
-                texture: true,
-                index,
-            },
-            None => Seat {
-                texture: false,
-                index: node,
-            },
         }
     }
 
     /// What the verifier holds of the node `node`, read in place, and the object it names.
     fn of_node(&self, node: u32) -> Option<(DeviceObject, &Tracked)> {
-        let seat = self.seat_of_node(node);
-        let tracked = self.held(seat)?;
+        let seat = self.state.seat_of_node(node);
+        let tracked = &self.state.of_node(node)?.tracked;
         let raw = RawHandle::new(seat.index, NonZeroU32::new(tracked.generation)?);
         let object = if seat.texture {
             DeviceObject::Texture(TextureId::from_raw(raw))
@@ -1217,8 +1277,9 @@ impl Judged<'_> {
     /// The offset in its heap of the object of the node `node`, read in place, no object named;
     /// the end of the heap for none.
     fn offset_of(&self, node: u32) -> u64 {
-        self.held(self.seat_of_node(node))
-            .and_then(|tracked| tracked.facts.placed)
+        self.state
+            .of_node(node)
+            .and_then(|seen| seen.tracked.facts.placed)
             .map_or(u64::MAX, |(_, offset, _)| offset)
     }
 
@@ -1233,19 +1294,18 @@ impl Judged<'_> {
             before = after;
             after = self
                 .state
-                .links
-                .get(widen(after))
-                .map_or(NO_CASE, |links| links.1);
+                .of_node(after)
+                .map_or(NO_CASE, |seen| seen.links.1);
         }
         let state = &mut *self.state;
-        if let Some(links) = state.links.get_mut(widen(node)) {
-            *links = (before, after);
+        if let Some(seen) = state.of_node_mut(node) {
+            seen.links = (before, after);
         }
-        if let Some(links) = state.links.get_mut(widen(after)) {
-            links.0 = node;
+        if let Some(seen) = state.of_node_mut(after) {
+            seen.links.0 = node;
         }
-        if let Some(links) = state.links.get_mut(widen(before)) {
-            links.1 = node;
+        if let Some(seen) = state.of_node_mut(before) {
+            seen.links.1 = node;
         } else if let Some(head) = state.heads.get_mut(widen(heap)) {
             *head = node;
         }
@@ -1254,21 +1314,21 @@ impl Judged<'_> {
     /// Takes `node` out of the list of the heap `heap`.
     fn unlink(&mut self, heap: u32, node: u32) {
         let state = &mut *self.state;
-        let Some((before, after)) = state.links.get(widen(node)).copied() else {
+        let Some((before, after)) = state.of_node(node).map(|seen| seen.links) else {
             return;
         };
-        if let Some(links) = state.links.get_mut(widen(before)) {
-            links.1 = after;
+        if let Some(seen) = state.of_node_mut(before) {
+            seen.links.1 = after;
         } else if let Some(head) = state.heads.get_mut(widen(heap))
             && *head == node
         {
             *head = after;
         }
-        if let Some(links) = state.links.get_mut(widen(after)) {
-            links.0 = before;
+        if let Some(seen) = state.of_node_mut(after) {
+            seen.links.0 = before;
         }
-        if let Some(links) = state.links.get_mut(widen(node)) {
-            *links = (NO_CASE, NO_CASE);
+        if let Some(seen) = state.of_node_mut(node) {
+            seen.links = (NO_CASE, NO_CASE);
         }
     }
 
@@ -1294,9 +1354,8 @@ impl Judged<'_> {
             }
             node = self
                 .state
-                .links
-                .get(widen(node))
-                .map_or(NO_CASE, |links| links.1);
+                .of_node(node)
+                .map_or(NO_CASE, |seen| seen.links.1);
         }
         None
     }
@@ -1381,7 +1440,7 @@ impl Drop for Judged<'_> {
             // Not sent: every change undone, the last first.
             let state = &mut *self.state;
             while let Some((texture, index, before)) = state.undo_objects.pop() {
-                if let Some(place) = state.table_mut(texture).get_mut(widen(index)) {
+                if let Some(place) = state.held_mut(Seat { texture, index }) {
                     *place = before;
                 }
             }
