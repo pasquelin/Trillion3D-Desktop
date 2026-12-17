@@ -14,9 +14,9 @@ use t3dd_engine::test_support::launch_arguments;
 
 mod support;
 
-use support::seen;
 #[cfg(unix)]
-use support::{gone, pid_written};
+use support::pid_written;
+use support::seen;
 
 /// The program built for the tests.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
@@ -315,11 +315,11 @@ fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
     let answering = answering_hosts(&dir)?.len();
     assert_eq!(answering, 0, "the host launched outlives the tool");
     // Its process is gone, not only its announcement.
-    let Some(host) = pid_written(Path::new(&pid_file)) else {
+    let Some(mut host) = pid_written(Path::new(&pid_file)) else {
         panic!("the shell never wrote the number of the host");
     };
     assert!(
-        gone(&host.0),
+        host.gone(),
         "the process of the host launched outlives the tool"
     );
     Ok(())

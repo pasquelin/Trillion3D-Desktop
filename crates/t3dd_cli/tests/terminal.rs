@@ -8,7 +8,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::Value;
-use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, TestFolder};
+#[cfg(unix)]
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Outcome, TestFolder};
 use t3dd_cli::{cli_tree, leak_catalog};
 use t3dd_engine::test_support::launch_arguments;
 
@@ -16,7 +18,7 @@ mod support;
 
 use support::seen;
 #[cfg(unix)]
-use support::{alive, gone, pid_written};
+use support::{alive, pid_written};
 
 /// The program built for the tests.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
@@ -482,11 +484,11 @@ fn ctrl_c_gives_up_a_launch_and_stops_its_host() -> Outcome {
             &pid_path,
         ],
     )?;
-    let Some(host) = pid_written(&pid_file) else {
+    let Some(mut host) = pid_written(&pid_file) else {
         panic!("the program launched never started");
     };
     interrupt_and_wait(&mut tool)?;
-    assert!(gone(&host.0), "the program launched outlives the tool");
+    assert!(host.gone(), "the program launched outlives the tool");
     Ok(())
 }
 
@@ -607,14 +609,14 @@ fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
     let running: Value = serde_json::from_str(&body)?;
     assert_eq!(running["status"], "pending", "{running}");
     let pid_file = folder.path().join("grandchild.pid");
-    let Some(grandchild) = pid_written(&pid_file) else {
+    let Some(mut grandchild) = pid_written(&pid_file) else {
         panic!("the provider never launched its grandchild");
     };
     assert!(alive(&grandchild.0));
     interrupt_and_wait(&mut tool)?;
-    // Ended once the tree ended: the grandchild is gone, or only waits for the system to reap it.
+    // Ended once the tree ended: the grandchild is gone.
     assert!(
-        gone(&grandchild.0),
+        grandchild.gone(),
         "the grandchild of the federated call outlives the tool"
     );
     Ok(())
