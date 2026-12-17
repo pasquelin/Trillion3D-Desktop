@@ -107,6 +107,8 @@ t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
 # The sets of settings of the render graph, which the window of settings shows (engine_settings.rs).
 t3dd_render_graph = { path = "../t3dd_render_graph" }
+# The sets of settings of the module of the shaders (`shader.*`), shown in the window of settings.
+t3dd_shader = { path = "../t3dd_shader" }
 # The settings of the presentation (`present.*`), shown on the page of the rendering.
 t3dd_present = { path = "../t3dd_present" }
 t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
@@ -145,6 +147,15 @@ allocation-counter = { workspace = true }
 # read an aid are built with the debug assertions only (`cargo test`), and a `cargo test --release`
 # builds the others, the measures among them.
 t3dd_controls = { path = "../t3dd_controls", features = ["test-support"] }
+# For the tests only: the aids of the tests of the facade (the module of the links of the tests,
+# `test_support::WITH_BONDS`), written once for its tests and for these. As for the controls: a
+# build shipped never turns the option on, a build without the debug assertions holds none of it,
+# and the test that reads it is built with the debug assertions only.
+t3dd_engine = { path = "../t3dd_engine", features = ["test-support"] }
+# For the tests only: the manual of UTCP written from the catalogue a terminal reads by the entry
+# point of the editor, so that the test of the link finds every command of the editor in it, as in
+# the list of the tools of MCP (T-PIL-3).
+t3dd_utcp = { path = "../t3dd_utcp" }
 
 # For the tests only, on macOS, where the tests of the editor run: the time of a processor of a
 # thread (`test_kit::thread_work_ms`), through the safe interface of `rustix`, a key of the workspace.

@@ -509,11 +509,7 @@ impl Bench {
 
     /// Whether the state of the main track passes `test`.
     fn state_is(&self, test: impl Fn(&TrackState) -> bool) -> bool {
-        self.rig
-            .conductor
-            .tracks()
-            .get(self.main)
-            .is_some_and(|sim| test(&sim.state))
+        test(&self.rig.track_state(self.main))
     }
 
     /// Starts the global job of the tests, `slices` slices to its end: its call is accepted by
@@ -1102,7 +1098,7 @@ fn global_work_without_the_state_of_node_s2_launches_no_lot() {
 
 /// What the conductor says of a lot of nothing that a node of a lot of steps asked for, its
 /// reasons each apart.
-const ASKED_LINE: &str = "the deadline of none, rings or clocks reloaded false, asked by a lot true, a retry due false, costs to give false, entries refused false, returns over half false";
+const ASKED_LINE: &str = "the deadline of none, rings or clocks reloaded false, asked by a lot true, a retry due false, costs to give false, rings of the history to reserve false, entries refused false, returns over half false";
 
 #[test]
 fn an_idle_lot_says_each_of_its_reasons() {

@@ -17,7 +17,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{HasErrorCode, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_frame::clock::{CatchupLimits, ClockMode, SimSpeed};
+use t3dd_frame::clock::{CatchupLimits, ClockMode, SimSpeed, StepMode};
 use t3dd_frame::conductor::{
     FrameSettings, LotKind, MAIN_OUTPUT, NoServices, ServiceBundle, ServiceDemand, ServiceSource,
     TrackClockSettings,
@@ -31,7 +31,7 @@ use t3dd_frame::settings::{
 use t3dd_frame::step::StepSystem;
 use t3dd_frame::track::TrackState;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{Address, SettingSetDecl, SettingValue, SettingsEntry, TrackName};
+use t3dd_settings::{Address, SettingSetDecl, SettingType, SettingValue, SettingsEntry, TrackName};
 use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 
 use super::STEPS_TO_SLEEP;
@@ -190,6 +190,11 @@ fn written(name: &str, value: SettingValue, project: bool) -> (Rig, TrackId, Tra
 
 /// The running value of `name` for `track`, as the settings service of the main track says.
 fn running(rig: &mut Rig, track: TrackId, name: &str) -> Option<SettingValue> {
+    running_at(rig, Address::Track(TrackName::Id(track)), name)
+}
+
+/// The running value of `name` at `address`, as the settings service of the main track says.
+pub(super) fn running_at(rig: &mut Rig, address: Address, name: &str) -> Option<SettingValue> {
     let service = rig
         .conductor
         .main_service_load()
@@ -199,9 +204,7 @@ fn running(rig: &mut Rig, track: TrackId, name: &str) -> Option<SettingValue> {
         t3dd_settings::Lookup::Found { key, .. } => key,
         _ => return None,
     };
-    registry
-        .running(key, Address::Track(TrackName::Id(track)))
-        .cloned()
+    registry.running(key, address).cloned()
 }
 
 /// The clock every track reads by default, `change` made to it.
@@ -608,8 +611,10 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
         rig.settle(at);
         assert!(!rig.conductor.in_flight_of(main));
         for (&track, name) in tracks[2..].iter().zip(&names) {
-            let copies = born_copies(super::home_settings::home_settings(&mut rig), track, name);
-            install_copies(&mut rig, track, copies);
+            let service = super::home_settings::home_settings(&mut rig);
+            let copies = born_copies(service, track, name);
+            let index = service.registry().decl_index().clone();
+            install_copies(&mut rig, track, copies, &index);
         }
         reloads_allocate_nothing(&mut rig, main, &tracks, start, 2);
     });
@@ -1389,5 +1394,116 @@ fn a_clock_setting_change_wakes_the_track_first() {
             .map(|sim| sim.clock.next_tick().0);
         assert_eq!(next, Some(due + 1));
         assert_eq!(rig.conductor.steps_slept(track), Some(due - since.0));
+    });
+}
+
+/// A new `frame.sim.rate_hz` for the main track alone: the period of an image it gives the
+/// scheduler follows at the next cycle, and the ring of its history alone is reserved anew,
+/// for the steps its span covers at the new rate; no reserve of every ring is opened, the ring
+/// of the other track kept (`frame.md` amendment 69 point 17).
+#[test]
+fn a_new_rate_retargets_and_reserves_the_ring_of_its_track_alone() {
+    within(|| {
+        let sixty = SettingValue::Rate(Rate::whole(60));
+        let (mut rig, main, other) = two_tracks_of(
+            &SETS,
+            |service| {
+                let name = format!("{}@main", FrameSimSettings::RATE_HZ_NAME);
+                assert!(
+                    service
+                        .push(named_session_write(&name, sixty.clone()))
+                        .is_ok()
+                );
+            },
+            None,
+        );
+        let start = rig.conductor.time();
+        let reserves = rig.conductor.history_reserves();
+        let other_steps = rig.conductor.history_steps(other);
+        let main_steps = rig.conductor.history_steps(main);
+        served(&mut rig, &[main, other], start, 0..CATCH_STEPS);
+        let rate = |track| {
+            rig.conductor
+                .tracks()
+                .get(track)
+                .map(|sim| sim.clock.rate())
+        };
+        assert_eq!(rate(main), Some(Rate::whole(60)), "the main track at 60 Hz");
+        assert_eq!(rate(other), Some(Rate::whole(120)), "the other track kept");
+        let step = rig
+            .conductor
+            .tracks()
+            .get(main)
+            .map(|sim| NanoDuration(sim.clock.step().duration_ns));
+        assert!(
+            step.is_some_and(|step| step.0 > STEP_120),
+            "a step of 60 Hz"
+        );
+        assert_eq!(
+            rig.conductor.target_frame_period(),
+            step,
+            "the period of an image follows the step of the main track"
+        );
+        assert_eq!(
+            rig.conductor.history_reserves(),
+            reserves,
+            "no reserve of every ring for the rate of one track"
+        );
+        assert_eq!(rig.conductor.history_steps(other), other_steps);
+        assert_eq!(
+            rig.conductor.history_steps(main),
+            main_steps.map(|steps| steps.div_ceil(2)),
+            "the ring of the main track holds its span at 60 Hz"
+        );
+    });
+}
+
+/// `frame.sim.rate_hz` changed in play waits for the reload of the clock of each track: the
+/// first step not played is the first at the new rate, and the value runs once the clock is
+/// reloaded; `frame.sim.step_mode` takes effect at the next boundary (`frame.md` amendment 14
+/// point 134).
+#[test]
+fn rate_and_step_mode_follow_their_settings_in_play() {
+    within(|| {
+        let name = FrameSimSettings::RATE_HZ_NAME;
+        let sixty = SettingValue::Rate(Rate::whole(60));
+        let (mut rig, main, other) = written(name, sixty.clone(), true);
+        let start = rig.conductor.time();
+        served(&mut rig, &[main, other], start, 0..CATCH_STEPS);
+        for track in [main, other] {
+            assert_eq!(
+                rig.conductor
+                    .tracks()
+                    .get(track)
+                    .map(|sim| sim.clock.rate()),
+                Some(Rate::whole(60)),
+                "the clock of the track reloaded at the new rate"
+            );
+            assert_eq!(
+                running(&mut rig, track, name),
+                Some(sixty.clone()),
+                "the rate runs once the clock is reloaded"
+            );
+        }
+        let name = FrameSimSettings::STEP_MODE_NAME;
+        let (mut rig, main, other) = written(name, StepMode::Variable.to_value(), true);
+        // Cycle by cycle: a track at a variable step without a stage plays a step each cycle,
+        // so the lots are never all home at once.
+        let start = rig.conductor.time();
+        let mut step = 0;
+        rig.ask_service(main);
+        let taken = t3dd_base::test_support::until_within(
+            t3dd_base::test_support::TEST_WAIT_LIMIT,
+            core::time::Duration::ZERO,
+            &mut || {
+                step += 1;
+                let _ = rig.cycle(start.saturating_add(NanoDuration(step * STEP_120)));
+                rig.conductor
+                    .tracks()
+                    .get(other)
+                    .is_some_and(|sim| sim.clock.step_mode() == StepMode::Variable)
+            },
+        );
+        assert!(taken, "the step mode at the next boundary");
     });
 }

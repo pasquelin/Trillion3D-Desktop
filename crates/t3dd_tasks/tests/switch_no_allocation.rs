@@ -6,6 +6,7 @@
 //! written, its thread gone —, which a loaded machine may delay into the window; and no warning of
 //! the standard harness, which writes one for a test still running after 60 s.
 
+mod graph_slot;
 mod l5_graphs;
 mod switch_common;
 

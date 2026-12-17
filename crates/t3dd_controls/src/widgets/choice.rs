@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn a_list_of_rounds_lays_each_of_its_lines_once_to_find_the_one_under_the_pointer() {
-        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
+        let (look, text) = test_kit::look_and_text();
         // The font of dots counts no layout: without the font of the system, nothing to see.
         if !text.smooth() {
             return;

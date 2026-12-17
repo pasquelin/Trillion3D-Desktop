@@ -25,6 +25,7 @@ use super::{
     SystemFamily,
 };
 use crate::clock::SimClock;
+use crate::history::QuotaHistory;
 use crate::settings::{FrameFamilyBudgets, FrameFamilySettings, read_copy};
 
 /// Fixed (structure): the least quota of a step for each node of the family that plays in it,
@@ -479,6 +480,13 @@ impl FamilySteps {
         }
     }
 
+    /// The families of the graph of `world`; 0 where it holds none.
+    pub(crate) fn count_in(world: &World) -> usize {
+        world
+            .resource::<Self>()
+            .map_or(0, |steps| steps.families.len())
+    }
+
     /// The budget of the family `name`, in thousandths of the nominal step.
     pub fn budget_permille(&self, name: &str) -> Option<u32> {
         Some(self.find(name)?.budget_permille)
@@ -558,13 +566,14 @@ impl FamilyReads {
     /// since the last comparison, the state is borrowed once and the step opens; otherwise each
     /// copy followed whose version differs from the one read is read again, and the comparison
     /// moves to this boundary. A copy changed after it is changed at a version past it, the
-    /// step being open. No allocation.
+    /// step being open. The quota of each family of the step opened noted in `quotas`, the
+    /// history of the quotas, when the track keeps one: in the same borrow. No allocation.
     pub(crate) fn open(
         &self,
         world: &mut World,
-        clock: SimClock,
-        step_ns: u64,
+        (clock, step_ns): (SimClock, u64),
         boundary: WorldVersion,
+        quotas: Option<&mut QuotaHistory>,
     ) {
         let changed_at = world.settings_changed_at();
         let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) else {
@@ -572,6 +581,7 @@ impl FamilyReads {
         };
         if steps.compared_at.is_some_and(|at| changed_at <= at) {
             steps.begin_step(clock, step_ns);
+            note_quotas(&steps, clock.tick, quotas);
             return;
         }
         steps.compared_at = Some(boundary);
@@ -579,6 +589,7 @@ impl FamilyReads {
         self.read_moved(world);
         if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) {
             steps.begin_step(clock, step_ns);
+            note_quotas(&steps, clock.tick, quotas);
         }
     }
 
@@ -848,6 +859,17 @@ impl<'w> SystemNeed for StepQuota<'w> {
             due,
             since,
         })
+    }
+}
+
+/// The quota of each family of the step opened, by its rank, noted in `quotas` at `tick`: a
+/// quota is written there only when it changes.
+fn note_quotas(steps: &FamilySteps, tick: TickIndex, quotas: Option<&mut QuotaHistory>) {
+    if let Some(quotas) = quotas {
+        quotas.open(tick);
+        for (rank, state) in steps.families.iter().enumerate() {
+            quotas.note(tick, rank, state.quota);
+        }
     }
 }
 

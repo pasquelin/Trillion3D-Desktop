@@ -101,8 +101,9 @@ allocation-counter = { workspace = true }
 # tests (`CpuTopology::given_one_level`): the jobs in steps played by one worker, then by several.
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
-# The storage in memory and its point of failure (`MemoryStorage::fail_writes_after`): the saves
-# proved without a disk (lot scene-L6).
+# The registry of the tests (`test_registry_after`), whose boundary calls an edit through its
+# command (lot scene-L5, tests/edit/track.rs); the storage in memory and its point of failure
+# (`MemoryStorage::fail_writes_after`): the saves proved without a disk (lot scene-L6).
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 
 [lints]

@@ -6,9 +6,9 @@
 //! included, its losses counted once, even by a graph built again (points 14 to 17); a run
 //! refused never takes back the one before it.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::test_support::Outcome;
-use t3dd_ecs::{EcsError, codes};
+use t3dd_ecs::{EcsError, SystemDecl, codes};
 use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
@@ -142,18 +142,29 @@ fn failed_run_alone_reads_its_events_again() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn abandoned_step_reads_its_events_again() -> Outcome {
-    let mut runner = Runner::start(0)?;
+/// A machine of a flock without a mover whose graph runs `system` alone; two events `Wrapped`
+/// sent, then a step in which `system` reads them and fails (`fails` raised), abandoned.
+fn two_heard_then_abandoned<'r>(
+    runner: &'r mut Runner,
+    system: &'static SystemDecl,
+    fails: &AtomicBool,
+) -> Outcome<Machine<'r>> {
     let world = flock(0)?.into_world();
-    let mut machine = Machine::new(&mut runner, world, &[&HEAR_IN_GRAPH])?;
+    let mut machine = Machine::new(runner, world, &[system])?;
     let key = wrapped(machine.world()?)?;
     machine.world()?.add_event(key, &Wrapped { x: 1.0 })?;
     machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;
-    // The step reads the two events, then fails: abandoned, its inbox goes back before them.
-    HEAR_IN_GRAPH_FAILS.store(true, Ordering::Release);
+    fails.store(true, Ordering::Release);
     machine.play_failing(1, codes::FULL)?;
     machine.world()?.abandon_step();
+    Ok(machine)
+}
+
+#[test]
+fn abandoned_step_reads_its_events_again() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    // The step reads the two events, then fails: abandoned, its inbox goes back before them.
+    let mut machine = two_heard_then_abandoned(&mut runner, &HEAR_IN_GRAPH, &HEAR_IN_GRAPH_FAILS)?;
     assert_eq!(heard(machine.world()?)?, 0);
     // The next step reads them again.
     machine.play(1)?;
@@ -186,14 +197,7 @@ fn abandoned_step_keeps_the_events_of_the_step_before() -> Outcome {
 #[test]
 fn graph_prepared_again_reads_the_events_of_an_abandoned_step() -> Outcome {
     let mut runner = Runner::start(0)?;
-    let world = flock(0)?.into_world();
-    let mut machine = Machine::new(&mut runner, world, &[&HEAR_RELOADED])?;
-    let key = wrapped(machine.world()?)?;
-    machine.world()?.add_event(key, &Wrapped { x: 1.0 })?;
-    machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;
-    HEAR_RELOADED_FAILS.store(true, Ordering::Release);
-    machine.play_failing(1, codes::FULL)?;
-    machine.world()?.abandon_step();
+    let mut machine = two_heard_then_abandoned(&mut runner, &HEAR_RELOADED, &HEAR_RELOADED_FAILS)?;
     // The graph is built and prepared again before any plan: its new node takes the same
     // reader, given back at the abandon, and reads the two events again.
     machine.rebuild(&[&HEAR_RELOADED])?;

@@ -425,9 +425,30 @@ pub fn each_entity_reference(
     path: &mut String,
     each: &mut dyn FnMut(EntityHandle, &str),
 ) -> Result<(), EcsError> {
+    each_entity_reference_under((value, &FieldPath::EMPTY), value, (judgments, path), each)
+}
+
+/// `each_entity_reference` of `value`, a part to be written at `under` in `root`, the value
+/// that holds it (a field written alone, docs/design/ecs.md amendment 80): the way down to it
+/// counted first, exactly as the walk of the whole value counts it (`reach_along`: a value
+/// entered per value on the way, the optional values and the enumerations included, and the
+/// bytes of each step), so that a reference that walk would find too deep to name is refused
+/// here, before the part is written, and never after. The paths given to `each` start at the
+/// part.
+///
+/// Refused as `each_entity_reference` refuses, and for a way down already past the bound or
+/// that `root` does not have.
+pub fn each_entity_reference_under(
+    (root, under): (&dyn Reflect, &FieldPath),
+    value: &dyn Reflect,
+    (judgments, path): (&mut ReferenceJudgments, &mut String),
+    each: &mut dyn FnMut(EntityHandle, &str),
+) -> Result<(), EcsError> {
     path.clear();
+    let reach = reach_along(root, under)?;
     let desc = value.type_desc();
     if let Some(held) = held_entity(value, desc) {
+        reach.named()?;
         each(held, path);
         return Ok(());
     }
@@ -436,8 +457,49 @@ pub fn each_entity_reference(
         path,
         each,
         &mut judgments.judged,
-        (desc, false, Reach::ROOT),
+        (desc, false, reach),
     )
+}
+
+/// Where the walk of the references of `root` stands at `under`: from `root`, each value on
+/// the way entered (`Reach::entered`), as `read_references` enters it, then the bytes of the
+/// step to the next added as `Parts::step_bytes` adds them: none into an optional value, the
+/// rank of an item or of a field, the variant then the field of an enumeration.
+fn reach_along(root: &dyn Reflect, under: &FieldPath) -> Result<Reach, EcsError> {
+    let missing = || EcsError::Reflect(ReflectError::NoSuchField);
+    let mut reach = Reach::ROOT;
+    let mut current = root;
+    let mut steps = under.steps();
+    let mut next = steps.next();
+    while let Some(step) = next {
+        reach = reach.entered()?;
+        let desc = current.type_desc();
+        let (rank, bytes) = match (desc.kind, desc.value_kind) {
+            // No step of its own: the same step applies to the value inside.
+            (TypeKind::Opaque, ValueKind::Optional) => (0, 0),
+            (TypeKind::Enum, _) => {
+                let field = steps.next().ok_or_else(missing)?;
+                next = steps.next();
+                let bytes =
+                    FieldPath::step_bytes(step).saturating_add(FieldPath::step_bytes(field));
+                current = current.field(rank_of_step(field)?).ok_or_else(missing)?;
+                reach = reach.at(bytes);
+                continue;
+            }
+            _ => (step, FieldPath::step_bytes(step)),
+        };
+        if !matches!(desc.value_kind, ValueKind::Optional) {
+            next = steps.next();
+        }
+        reach = reach.at(bytes);
+        current = current.field(rank_of_step(rank)?).ok_or_else(missing)?;
+    }
+    Ok(reach)
+}
+
+/// A step of a path as the rank of a part.
+fn rank_of_step(step: u32) -> Result<usize, EcsError> {
+    usize::try_from(step).map_err(|_| EcsError::Reflect(ReflectError::NoSuchField))
 }
 
 /// The verdicts of the walk that reads the references (`each_entity_reference`), kept from one
@@ -1025,6 +1087,7 @@ fn judge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deferred::test_chains::nested_chain;
     use crate::{Component, ComponentDecl, ComponentSet, World};
 
     /// Whether no value of `desc` holds a reference, by a judgment of its own.
@@ -1053,6 +1116,86 @@ mod tests {
         count: u32,
         #[reflect(read_only)]
         locked: EntityHandle,
+    }
+
+    /// A chain of values, each holding the next in an optional list, then in a variant: the
+    /// last names an entity. A level: the field `next` (a step), the optional value (none), the
+    /// item 0 (a step), then the variant `Link::Through` and its field (two steps), with a
+    /// value entered for each.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.link")]
+    struct Link {
+        next: Option<Vec<Hop>>,
+        target: Option<EntityHandle>,
+    }
+
+    /// The variant a chain goes through.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.hop")]
+    enum Hop {
+        #[default]
+        Stop,
+        Through(Link),
+    }
+
+    /// A chain `depth` levels down to a reference.
+    fn link_chain(depth: u32) -> Link {
+        let mut link = Link {
+            next: None,
+            target: Some(EntityHandle::DANGLING),
+        };
+        for _ in 0..depth {
+            link = Link {
+                next: Some(vec![Hop::Through(link)]),
+                target: None,
+            };
+        }
+        link
+    }
+
+    /// The steps down `levels` levels of a chain; `None` past what a path holds.
+    fn link_steps(levels: u32) -> Option<FieldPath> {
+        let mut steps = FieldPath::EMPTY;
+        for _ in 0..levels {
+            for step in [0, 0, 1, 0] {
+                steps.push(step).ok()?;
+            }
+        }
+        Some(steps)
+    }
+
+    /// A part judged where it will lie is refused exactly when the whole value, the part in
+    /// place, is refused: the way down counted as the walk of the whole counts it, optional
+    /// values and variants included (docs/design/ecs.md amendment 80), so that a refusal never
+    /// comes after the write.
+    #[test]
+    fn a_part_judged_where_it_lies_is_refused_as_the_whole() {
+        for total in 1..16_u32 {
+            let whole = each_entity_reference(
+                &link_chain(total),
+                &mut ReferenceJudgments::new(),
+                &mut String::new(),
+                &mut |_, _| {},
+            )
+            .is_err();
+            for levels in 0..=total {
+                let Some(steps) = link_steps(levels) else {
+                    // No path names the place of the part: the whole is past the bound too.
+                    assert!(whole, "{total} levels");
+                    continue;
+                };
+                let root = link_chain(total);
+                let part = link_chain(total - levels);
+                let judged = each_entity_reference_under(
+                    (&root, &steps),
+                    &part,
+                    (&mut ReferenceJudgments::new(), &mut String::new()),
+                    &mut |_, _| {},
+                )
+                .is_err();
+                assert_eq!(judged, whole, "{total} levels, the part {levels} down");
+            }
+        }
     }
 
     /// A path of `steps`.
@@ -1135,28 +1278,9 @@ mod tests {
         number: DeepNumber,
     }
 
-    /// A chain of distinct structures, each but the last holding the next twice, the last
-    /// holding a number: no reference anywhere.
-    macro_rules! chain {
-        ($last:ident $last_name:tt) => {
-            #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-            #[reflect(name = $last_name)]
-            struct $last {
-                value: u32,
-            }
-        };
-        ($first:ident $first_name:tt, $next:ident $next_name:tt $(, $rest:ident $rest_name:tt)*) => {
-            #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-            #[reflect(name = $first_name)]
-            struct $first {
-                left: $next,
-                right: $next,
-            }
-            chain!($next $next_name $(, $rest $rest_name)*);
-        };
-    }
-
-    chain!(C00 "test.chain_00", C01 "test.chain_01", C02 "test.chain_02", C03 "test.chain_03", C04 "test.chain_04", C05 "test.chain_05", C06 "test.chain_06", C07 "test.chain_07", C08 "test.chain_08", C09 "test.chain_09", C10 "test.chain_10", C11 "test.chain_11", C12 "test.chain_12", C13 "test.chain_13", C14 "test.chain_14", C15 "test.chain_15", C16 "test.chain_16", C17 "test.chain_17", C18 "test.chain_18", C19 "test.chain_19", C20 "test.chain_20", C21 "test.chain_21", C22 "test.chain_22", C23 "test.chain_23", C24 "test.chain_24", C25 "test.chain_25", C26 "test.chain_26", C27 "test.chain_27", C28 "test.chain_28", C29 "test.chain_29", C30 "test.chain_30");
+    // A chain of distinct structures, each but the last holding the next twice, the last
+    // holding a number: no reference anywhere.
+    nested_chain!(#[derive(Clone, Debug, Default, PartialEq)] [left, right] { value: u32 } C00 "test.chain_00", C01 "test.chain_01", C02 "test.chain_02", C03 "test.chain_03", C04 "test.chain_04", C05 "test.chain_05", C06 "test.chain_06", C07 "test.chain_07", C08 "test.chain_08", C09 "test.chain_09", C10 "test.chain_10", C11 "test.chain_11", C12 "test.chain_12", C13 "test.chain_13", C14 "test.chain_14", C15 "test.chain_15", C16 "test.chain_16", C17 "test.chain_17", C18 "test.chain_18", C19 "test.chain_19", C20 "test.chain_20", C21 "test.chain_21", C22 "test.chain_22", C23 "test.chain_23", C24 "test.chain_24", C25 "test.chain_25", C26 "test.chain_26", C27 "test.chain_27", C28 "test.chain_28", C29 "test.chain_29", C30 "test.chain_30");
 
     /// A list of numbers, and nothing else.
     #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]

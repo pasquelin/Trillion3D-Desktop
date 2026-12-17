@@ -286,7 +286,7 @@ impl SettingLine {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_kit::{canvas, changed_box, look, text};
+    use super::super::test_kit::{canvas, changed_box, look_and_text};
     use super::super::{ActionLine, ActionWords, Button, Look, Rect, Tag};
     use super::{SettingLine, SettingWords, TECHNICAL_NAME};
     use crate::canvas::Canvas;
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_setting_line_places_its_level_mark_its_technical_name_and_its_glyph() {
-        let (look, text) = (look(1.0), text(1.0));
+        let (look, text) = look_and_text();
         let plain_words = SettingWords {
             name: "Steps of undo",
             help: "How many steps of undo a document keeps.",
@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_setting_line_places_its_note_and_its_button_under_its_help() {
-        let (look, text) = (look(1.0), text(1.0));
+        let (look, text) = look_and_text();
         let plain = SettingWords {
             name: "Language",
             help: "The language of the editor.",
@@ -515,7 +515,7 @@ mod tests {
         /// Fixed (test): the times the words of the button are laid out in a drawing: measured
         /// for its place, then by the button that writes them.
         const BUTTON_WORDS: usize = 3;
-        let (look, text) = (look(1.0), text(1.0));
+        let (look, text) = look_and_text();
         let note = ActionWords {
             words: "The windows of the system stay in the language the system gives the program. \
                     To change them, open the settings of the system, then open the editor again.",

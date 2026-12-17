@@ -121,6 +121,9 @@ t3dd_base::error_codes! {
     pub COUNTER_FULL = "test.counter_full";
 }
 
+/// The arguments of a `test.counter.add` (or a `test.counter.run`) that adds one.
+pub const ADD_ONE: &str = r#"{"by": 1}"#;
+
 /// The program of the tests: its set, its codes, the main track held by it.
 pub const PROGRAM: ProgramCommands = ProgramCommands {
     sets: &[&counter_commands::SET],
@@ -400,10 +403,9 @@ fn window_thread(
                     let _said = said.send(counted);
                 }
                 Ok(Order::Deposit(said)) => {
-                    let ticket = match registry.call(
-                        &mut source,
-                        CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
-                    ) {
+                    let ticket = match registry
+                        .call(&mut source, CallRequest::json(AddCommand::NAME, ADD_ONE))
+                    {
                         CallTicket::Queued(invocation) => Ok(invocation),
                         CallTicket::Ready(answer) => Err(format!("answered at once: {answer:?}")),
                     };
@@ -433,6 +435,7 @@ type Said = Arc<Mutex<Option<String>>>;
 /// this thread, until `body` returns or the host stops. A body that fails or panics fails the
 /// test, with its text: a stop the window lets pass as it unwinds never hides it. The code the host
 /// ended with, and what its stop did.
+#[track_caller]
 pub fn serve_program(
     host: RunningHost,
     body: impl FnOnce(ServedBy) -> Result<(), String> + Send + 'static,
@@ -474,6 +477,33 @@ pub fn open_window(
         .program_track_opener()
         .map_err(|refused| t3dd_engine::error_text(&refused))?;
     Window::open(served.commands(), opener, boundary, plays)
+}
+
+/// Serves `host` with `body` for its server, given the window of its program, opened as `plays`
+/// says with the bounds the host reads for its main track: the host ended well.
+#[track_caller]
+pub fn serve_program_window(
+    host: RunningHost,
+    plays: Plays,
+    body: impl FnOnce(&ServedBy, Window) -> Result<(), String> + Send + 'static,
+) {
+    serve_program_window_in("the host", host, plays, body);
+}
+
+/// [`serve_program_window`], its failure naming `case`: the case of a loop.
+#[track_caller]
+pub fn serve_program_window_in(
+    case: &str,
+    mut host: RunningHost,
+    plays: Plays,
+    body: impl FnOnce(&ServedBy, Window) -> Result<(), String> + Send + 'static,
+) {
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary, plays)?;
+        body(&served, window)
+    });
+    assert_eq!(code, ExitCode::SUCCESS, "{case}");
 }
 
 /// Waits for the final answer to `invocation` in the outbound queue of `registry`, the answers to

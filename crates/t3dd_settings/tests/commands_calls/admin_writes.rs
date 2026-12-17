@@ -142,6 +142,27 @@ fn state(host: &mut Host, name: &str) -> Outcome<(String, String)> {
         .ok_or_else(|| format!("the state of {name}").into())
 }
 
+/// Asserts that `refused` answers `code` at the line 3 of its script, its text saying each of
+/// `said`; then, once settled, that `COUNT` is still `before`: the first line never played.
+#[track_caller]
+fn refused_at_line_3(
+    host: &mut Host,
+    refused: &Envelope,
+    code: t3dd_base::ErrorCode,
+    said: &[&str],
+    before: &(String, String),
+) -> Outcome {
+    assert_eq!(refused.error_code(), Some(code), "{refused:?}");
+    let text = json_of(host, refused)?.to_string();
+    assert!(text.contains("line 3"), "{text}");
+    for said in said {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    host.settle();
+    assert_eq!(&state(host, COUNT)?, before, "the first line never played");
+    Ok(())
+}
+
 /// What reads the events of a topic, subscribed before the calls of a test.
 struct Watched {
     topic: TopicId,
@@ -726,24 +747,13 @@ fn a_marked_write_called_by_name_in_a_script_is_refused_before_it_runs() -> Outc
     for run in [&direct, &nested] {
         let ticket = host.call_from(&mut caller, "script.run", run);
         let refused = host.settled(ticket);
-        assert_eq!(
-            refused.error_code(),
-            Some(codes::PERMISSION_DENIED),
-            "{refused:?}"
-        );
-        let text = json_of(&host, &refused)?.to_string();
-        assert!(text.contains("line 3"), "{text}");
-        assert!(text.contains(UserSetCommand::NAME), "{text}");
-        assert!(
-            text.contains("call it alone: a person confirms it"),
-            "{text}"
-        );
-        host.settle();
-        assert_eq!(
-            state(&mut host, COUNT)?,
-            before,
-            "the first line never played"
-        );
+        refused_at_line_3(
+            &mut host,
+            &refused,
+            codes::PERMISSION_DENIED,
+            &[UserSetCommand::NAME, "call it alone: a person confirms it"],
+            &before,
+        )?;
         assert_eq!(
             host.commands.confirmations_time_left(),
             None,
@@ -797,21 +807,13 @@ fn a_marked_write_called_by_name_in_a_script_is_refused_before_it_runs() -> Outc
             .under_confirmation(Effect::Persist),
     );
     let refused = confirmed_run(&mut host, &mut reader, &run)?;
-    assert_eq!(
-        refused.error_code(),
-        Some(codes::PERMISSION_DENIED),
-        "{refused:?}"
-    );
-    let text = json_of(&host, &refused)?.to_string();
-    assert!(
-        text.contains("line 3") && text.contains(UserSetCommand::NAME),
-        "{text}"
-    );
-    assert_eq!(
-        state(&mut host, COUNT)?,
-        before,
-        "the first line never played"
-    );
+    refused_at_line_3(
+        &mut host,
+        &refused,
+        codes::PERMISSION_DENIED,
+        &[UserSetCommand::NAME],
+        &before,
+    )?;
     Ok(())
 }
 
@@ -862,22 +864,13 @@ fn a_script_calling_command_call_by_itself_is_refused_before_it_runs() -> Outcom
     let mut caller = agent();
     let ticket = host.call_from(&mut caller, "script.run", &run);
     let refused = host.settled(ticket);
-    assert_eq!(
-        refused.error_code(),
-        Some(codes::INVALID_ARGUMENTS),
-        "{refused:?}"
-    );
-    let text = json_of(&host, &refused)?.to_string();
-    assert!(
-        text.contains("line 3") && text.contains("command.call does not call itself"),
-        "{text}"
-    );
-    host.settle();
-    assert_eq!(
-        state(&mut host, COUNT)?,
-        before,
-        "the first line never played"
-    );
+    refused_at_line_3(
+        &mut host,
+        &refused,
+        codes::INVALID_ARGUMENTS,
+        &["command.call does not call itself"],
+        &before,
+    )?;
     Ok(())
 }
 
@@ -1024,18 +1017,24 @@ fn line_of(report: &ScriptReport, status: &str) -> Outcome<Value> {
         .ok_or_else(|| format!("a line {status}: {report:?}").into())
 }
 
+/// A script that sets `COUNT` to 7 in the session, then runs a file of the project that sets
+/// it to 5 for the player: the reading of that file waits for a person.
+fn script_running_a_file(host: &Host) -> Outcome<String> {
+    let file = script_at_path(
+        host,
+        &[(UserSetCommand::NAME, json!({"name": COUNT, "value": "5"}))],
+    )?;
+    Ok(script(&[
+        (SetCommand::NAME, json!({"name": COUNT, "value": "7"})),
+        ("script.run", serde_json::from_str(&file)?),
+    ]))
+}
+
 #[test]
 fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
     let mut host = host();
     let before = held_in(&mut host, COUNT, "user")?;
-    let file = script_at_path(
-        &host,
-        &[(UserSetCommand::NAME, json!({"name": COUNT, "value": "5"}))],
-    )?;
-    let run = script(&[
-        (SetCommand::NAME, json!({"name": COUNT, "value": "7"})),
-        ("script.run", serde_json::from_str(&file)?),
-    ]);
+    let run = script_running_a_file(&host)?;
     let mut caller = mcp();
     // One person confirms the script; its replay plays the first line, then pauses on the
     // reading of the file, which waits for a person: no answer yet.
@@ -1082,14 +1081,7 @@ fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
 #[test]
 fn a_paused_replay_says_what_it_waits_for() -> Outcome {
     let mut host = host();
-    let file = script_at_path(
-        &host,
-        &[(UserSetCommand::NAME, json!({"name": COUNT, "value": "5"}))],
-    )?;
-    let run = script(&[
-        (SetCommand::NAME, json!({"name": COUNT, "value": "7"})),
-        ("script.run", serde_json::from_str(&file)?),
-    ]);
+    let run = script_running_a_file(&host)?;
     let mut caller = mcp();
     let (_, job) = paused_run(&mut host, &mut caller, &run)?;
     // The request names the job of the replay and its line: the second call, line 3 of the
@@ -1397,23 +1389,13 @@ fn a_script_holding_a_marked_write_is_refused_before_it_runs() -> Outcome {
     let mut caller = agent();
     let ticket = host.call_from(&mut caller, "script.run", &run);
     let refused = host.settled(ticket);
-    assert_eq!(
-        refused.error_code(),
-        Some(codes::PERMISSION_DENIED),
-        "{refused:?}"
-    );
-    let text = json_of(&host, &refused)?.to_string();
-    assert!(text.contains("line 3"), "{text}");
-    assert!(
-        text.contains("call it alone: a person confirms it"),
-        "{text}"
-    );
-    host.settle();
-    assert_eq!(
-        state(&mut host, COUNT)?,
-        before,
-        "the first line never played"
-    );
+    refused_at_line_3(
+        &mut host,
+        &refused,
+        codes::PERMISSION_DENIED,
+        &["call it alone: a person confirms it"],
+        &before,
+    )?;
     // With `admin`, the same script plays.
     let started = host.run("script.run", &run);
     assert_eq!(started.error_code(), None, "{started:?}");

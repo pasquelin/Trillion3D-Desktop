@@ -43,6 +43,10 @@ fn host_driven_image_never_waits() {
                 Err(error) => panic!("{error}"),
             };
             assert!(outcome.image.is_some(), "an image at each call");
+            assert!(
+                !outcome.run_ended,
+                "no frame.run.* set: the run never ends by itself"
+            );
             let expected = if image == 0 { 1 } else { 2 };
             assert_eq!(
                 outcome.steps, expected,

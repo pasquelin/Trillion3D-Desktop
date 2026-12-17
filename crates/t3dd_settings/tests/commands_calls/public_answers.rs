@@ -52,6 +52,8 @@ use crate::host::{Host, Start};
 #[cfg(feature = "author-files")]
 use crate::host::{all_projects_path, project_path};
 #[cfg(feature = "author-files")]
+use crate::plain_hosts::project_host;
+#[cfg(feature = "author-files")]
 use t3dd_settings::PROJECT_FILE;
 
 #[cfg(feature = "author-files")]
@@ -669,10 +671,7 @@ fn a_clear_on_an_absent_file_makes_its_minimal_file_as_today() -> Outcome {
 #[cfg(feature = "author-files")]
 #[test]
 fn write_author_values_keeps_a_copy_and_writes_once() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(COMMENTED),
-        ..Start::default()
-    });
+    let mut host = project_host(COMMENTED);
     let given = [named("calls.count", "9"), named("duo.high", "30")];
     let values = author_values_to_set(host.lent.0.registry_mut(), AuthorTarget::Project, &given)
         .map_err(|error| format!("{error:?}"))?;
@@ -796,10 +795,7 @@ fn several_values_are_judged_together_in_the_plan() -> Outcome {
 #[cfg(feature = "author-files")]
 #[test]
 fn author_values_that_change_nothing_write_nothing() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(COMMENTED),
-        ..Start::default()
-    });
+    let mut host = project_host(COMMENTED);
     // A value equal to the one the file holds, and a removal of a value it does not hold.
     let mut values = author_values_to_set(
         host.lent.0.registry_mut(),

@@ -75,7 +75,8 @@ impl WaitOut {
 
 /// The wait of the conductor as node S3 follows it: the one in force, the one deposited last and
 /// not yet known taken, and the passage of the next. `frame.wait.method`,
-/// `frame.wait.spin_margin_us` and `frame.wait.play_slice_us` take effect at a boundary; the
+/// `frame.wait.spin_margin_us`, `frame.wait.play_slice_us` and `frame.wait.timer_slack_ns` take
+/// effect at a boundary; the
 /// other settings of the wait keep the values the host read when it made its conductor.
 pub(crate) struct WaitFollow {
     in_force: WaitChange,
@@ -102,7 +103,8 @@ impl WaitFollow {
     }
 
     /// The set `frame.wait` reads `read`: a method other than the wait in force, a margin other
-    /// than its own under the method that spins, or another slice of the play, deposits the new
+    /// than its own under the method that spins, another slice of the play or another timer
+    /// slack, deposits the new
     /// settings of the wait; nothing else does.
     /// The wait deposited last is in force from now on unless the conductor refused it: it was
     /// handed at the return of the lot that deposited it, before this pass.
@@ -117,6 +119,7 @@ impl WaitFollow {
         if read.method == wait.method
             && (!margin_counts || read.spin_margin_us == wait.spin_margin_us)
             && read.play_slice_us == wait.play_slice_us
+            && read.timer_slack_ns == wait.timer_slack_ns
         {
             return;
         }
@@ -124,6 +127,7 @@ impl WaitFollow {
         next.wait.method = read.method;
         next.wait.spin_margin_us = read.spin_margin_us;
         next.wait.play_slice_us = read.play_slice_us;
+        next.wait.timer_slack_ns = read.timer_slack_ns;
         super::put_last(&self.out.next, next.clone());
         self.deposited = Some(next);
     }
@@ -307,6 +311,29 @@ mod tests {
             "the slice alone is deposited, the method in force kept"
         );
         follow.follow(&sliced);
+        assert_eq!(out.take(), None, "deposited once");
+    }
+
+    /// Fixed (test): a timer slack other than the default, within the bounds of its setting.
+    const OTHER_SLACK_NS: u32 = 1_000;
+
+    /// A timer slack changed alone deposits the settings of the wait, the method in force kept,
+    /// once (`frame.md` amendment 69).
+    #[test]
+    fn a_timer_slack_alone_deposits_a_change() {
+        let (mut follow, out) = parked();
+        let slack = FrameWaitSettings {
+            timer_slack_ns: OTHER_SLACK_NS,
+            ..read(WaitMethod::Park, 0)
+        };
+        follow.follow(&slack);
+        assert_eq!(
+            out.take()
+                .map(|change| (change.wait.method, change.wait.timer_slack_ns)),
+            Some((WaitMethod::Park, OTHER_SLACK_NS)),
+            "the slack alone is deposited, the method in force kept"
+        );
+        follow.follow(&slack);
         assert_eq!(out.take(), None, "deposited once");
     }
 

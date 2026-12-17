@@ -29,7 +29,7 @@ use t3dd_command::{CallRequest, Envelope, Registry, codes as command_codes};
 use t3dd_ecs::{TypeRegistry, WorldId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{
-    FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
+    FRAME_SET, FrameStatus, STATE_PUBLISHED, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow, LotKind,
@@ -156,10 +156,7 @@ impl Scene {
     /// Plays `steps` steps from the conductor's start; the instant after them.
     fn play(&mut self, steps: u64) -> Nanos {
         let start = self.rig.conductor.time();
-        for step in 0..steps {
-            self.rig
-                .settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        self.rig.play_steps(start, 0, steps);
         start.saturating_add(NanoDuration(steps * STEP_120))
     }
 }
@@ -180,6 +177,13 @@ fn frame_commands_reachable() {
             assert!(decl.plan.is_none(), "{name} changes nothing: no plan");
             assert!(!decl.examples.is_empty(), "{name}: an example");
         }
+        // The event a wait follows beside its own (`frame.md` amendment 19 point 176), declared
+        // with the set: a subscriber reaches it.
+        assert!(
+            none.topic(STATE_PUBLISHED.name).is_some(),
+            "{} is a topic of the registry",
+            STATE_PUBLISHED.name
+        );
         // No frame loop in the host: nothing to read, said.
         let envelope = call(&none, FrameStatusCommand::NAME, "{}");
         assert_eq!(envelope.error_code(), Some(command_codes::UNAVAILABLE));
@@ -765,16 +769,12 @@ fn status_board_sees_every_change() {
         scene.probe.sleep_after.store(false, Ordering::Release);
         now = now.saturating_add(NanoDuration(STEP_120));
         let state = |scene: &Scene, track: TrackId| {
-            scene
-                .rig
-                .conductor
-                .tracks()
-                .get(track)
-                .map(|sim| (sim.state, sim.steps_slept()))
+            let sim = scene.rig.sim(track);
+            (sim.state, sim.steps_slept())
         };
         assert!(matches!(
             state(&scene, first),
-            Some((TrackState::Asleep { .. }, 0))
+            (TrackState::Asleep { .. }, 0)
         ));
         says_what_the_conductor_holds(&scene, &registry, &stages, "asleep");
         // Asleep until two steps ahead, set by hand: the conductor wakes it when they come.
@@ -789,7 +789,7 @@ fn status_board_sees_every_change() {
             now = now.saturating_add(NanoDuration(STEP_120));
         }
         assert!(
-            matches!(state(&scene, first), Some((TrackState::Awake, slept)) if slept > 0),
+            matches!(state(&scene, first), (TrackState::Awake, slept) if slept > 0),
             "woken past the steps it slept"
         );
         says_what_the_conductor_holds(&scene, &registry, &stages, "woken");

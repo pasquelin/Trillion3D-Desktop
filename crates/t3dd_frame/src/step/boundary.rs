@@ -25,10 +25,19 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use super::codes;
 use super::on_world::lot_of;
 use super::reads::ReadsKeys;
-use super::state::BoundaryCommands;
+use super::state::{BoundaryCommands, TrackBoundary};
 use super::variant::ActionSource;
+use t3dd_base::TickIndex;
+use t3dd_command::{HeldEnd, HeldOutcome, Registry};
+use t3dd_reflect::{Reflect, value_as_mut};
+
 use crate::clock::{LotPlan, SimClock};
+use crate::commands::{
+    ControlEnd, ControlFinish, IdleCheckResult, IdleRecord, IdleWriter, IdleWriterEntry,
+    MemberStep, MemberSteps, PauseResult, ResumeResult, StepResult,
+};
 use crate::family::FamilyReads;
+use crate::history::StepHistory;
 use crate::publish::PublishFeed;
 use crate::track::DatedItem;
 
@@ -87,6 +96,10 @@ impl ExclusiveTask for BoundaryNode {
         // The budget and the bounds follow the copies of their settings, then step (a): the
         // commands of the systems take the first ranks of the boundary.
         let opens_step = lot.plan.ticks > 0;
+        // The history notes the hour the step opens, when it notes hours.
+        if opens_step && let Some(history) = lot.history.as_mut() {
+            history.open_step();
+        }
         // Whether this boundary plays a command, which keeps the track awake at the end of the
         // step: those the systems sent, then those of the surfaces.
         let mut played = false;
@@ -95,7 +108,12 @@ impl ExclusiveTask for BoundaryNode {
                 .follow_settings(&lot.world, &on.reader, lot.plan.anchor.rate, opens_step);
             played = lot
                 .boundary
-                .play_sent(&on.registry, &mut lot.world, tick, track)
+                .play_sent(
+                    &on.registry,
+                    &mut lot.world,
+                    (tick, track),
+                    &mut lot.control,
+                )
                 .map_err(fault)?;
         }
         // Step (a′): the actions of a source the variant provides, only in a lot that opens
@@ -105,29 +123,53 @@ impl ExclusiveTask for BoundaryNode {
         if opens_step && let ActionSource::Provided(feed) = &self.actions {
             feed.feed(&mut lot.world, tick)?;
         }
+        // The ends of the calls of control the conductor posted, given back in a lot without a
+        // step only, at the rank of an end of work applied at the boundary, in the order they
+        // were posted (`frame.md` amendment 17 point 156 (c)): a lot that opens a step tests
+        // nothing more.
+        if !opens_step
+            && let Some(on) = &self.commands
+            && lot.control.has_finish()
+        {
+            for finish in lot.control.take_finish().as_mut_slice() {
+                give_end(
+                    &mut lot.boundary,
+                    (&on.registry, &lot.control.idle),
+                    tick,
+                    finish,
+                );
+            }
+        }
         // Step (b): the calls of the surfaces, after the commands of the systems in the same
         // order of ranks; a lot without a step gives the step still to open, so that the ranks
         // go on into the lot that opens it. Global commands accepted ask for the service lot of
         // the track.
         let mut reads_here = None;
         if let Some(on) = &self.commands
-            && let Some(report) =
-                lot.boundary
-                    .play_surfaces(&on.registry, &mut lot.world, tick, opens_step, track)
+            && let Some(report) = lot.boundary.play_surfaces(
+                &on.registry,
+                &mut lot.world,
+                (tick, opens_step, track),
+                &mut lot.control,
+            )
         {
             if report.global > 0 {
                 lot.wants_service = true;
             }
             played = played || report.applied > 0 || report.play_applied > 0;
             // The end of the budget of this boundary, for the reads node 2 plays; a lot without
-            // a step runs no node 2, and plays them itself once its settings are applied.
+            // a step runs no node 2, nor a lot cut below: either plays them itself once its
+            // settings are applied.
             if let Some(keys) = self.reads
                 && lot.boundary.hand_deadline(&mut lot.world, keys, &report)
-                && !opens_step
             {
                 reads_here = Some((keys, report.reads_deadline));
             }
         }
+        // An order of control left at this boundary cuts the lot at its step, whatever the
+        // order (`frame.md` amendment 17 point 150): tested only when the boundary played a
+        // command, on the flag the sleep reads already.
+        let cut = played && lot.control.cut_here(tick);
         lot.boundary.note_played(played);
         // Step 1c: what is due at this step, in the order it was dated; each buffer applied
         // goes back with the lot. The list of returns holds twice the mailbox, so it has room:
@@ -167,10 +209,23 @@ impl ExclusiveTask for BoundaryNode {
         if clock_moved {
             lot.boundary.read_clock(&lot.world);
         }
+        // The settings of the history, read again only when a version was applied, in a lot
+        // without a step too: a track that plays no step still says the limits of the reads.
+        if applied && let Some(history) = lot.history.as_mut() {
+            history.follow(&lot.world);
+        }
+        // The history of the step: the calls its boundaries applied, whether a version was
+        // applied, and the step a pause cut, written here since no node 10 closes it.
+        if opens_step && let Some(history) = lot.history.as_mut() {
+            history.note_boundary(lot.boundary.ranked_at(tick), applied);
+            if cut {
+                history.close_step(tick, false, true, 0);
+            }
+        }
         // The pause is decided before the step opens: no step is left to play, the world
         // stays out of a step and the run ends, once the reads that wait are played. A lot
         // without a step publishes nothing: the settings of the publication wait for a step.
-        if !opens_step {
+        if !opens_step || cut {
             if let (Some(on), Some((keys, deadline))) = (&self.commands, reads_here) {
                 lot.boundary
                     .play_reads(&on.registry, &lot.world, keys, deadline);
@@ -221,10 +276,135 @@ impl ExclusiveTask for BoundaryNode {
         // Handed to node 10 in the lot: the one writer of the clock of the step is this node.
         lot.step_clock = clock;
         if let Some(families) = &self.families {
-            families.open(&mut lot.world, clock, lot.plan.step.duration_ns, boundary);
+            // The quota of each family, written in the history only when it changes.
+            families.open(
+                &mut lot.world,
+                (clock, lot.plan.step.duration_ns),
+                boundary,
+                lot.history.as_mut().and_then(StepHistory::quotas_mut),
+            );
         }
         Ok(ExclusiveOutcome::Continue)
     }
+}
+
+/// The steps of the tracks of a group, as an answer says them.
+fn member_steps(steps: &MemberSteps) -> Vec<MemberStep> {
+    steps
+        .iter()
+        .map(|(track, tick)| MemberStep {
+            track: u32::from(track.to_raw()),
+            tick: tick.0,
+        })
+        .collect()
+}
+
+/// What a `frame.idle.check` found, as its answer says it.
+fn idle_writers(found: &[(IdleWriter, TickIndex)]) -> Vec<IdleWriterEntry> {
+    found
+        .iter()
+        .map(|(writer, tick)| {
+            let (system, cause) = match writer {
+                IdleWriter::System(name) => (Some((*name).to_owned()), "system"),
+                IdleWriter::Structure => (None, "structure"),
+                IdleWriter::Event => (None, "event"),
+                IdleWriter::ExclusiveResource => (None, "exclusive_resource"),
+            };
+            IdleWriterEntry {
+                system,
+                cause: cause.to_owned(),
+                tick: tick.0,
+            }
+        })
+        .collect()
+}
+
+/// Gives back the end of a call of control `finish`, at the boundary of `tick`: its values
+/// written into the result its handler left, or its error; what a `frame.idle.check` found is
+/// read from `idle`.
+fn give_end(
+    boundary: &mut TrackBoundary,
+    (registry, idle): (&Registry, &IdleRecord),
+    tick: TickIndex,
+    finish: &mut ControlFinish,
+) {
+    let held = finish.held;
+    let outcome = match &finish.end {
+        ControlEnd::Paused {
+            unchanged: true, ..
+        }
+        | ControlEnd::Resumed {
+            unchanged: true, ..
+        } => HeldOutcome::Unchanged,
+        ControlEnd::Failed(error) => HeldOutcome::Failed(error.clone()),
+        // Its text and its details built here, on a worker, in a lot without a step
+        // (`frame.md` amendment 69 point 14 (c)).
+        ControlEnd::FailedWith(failure) => HeldOutcome::Failed(failure.error()),
+        _ => HeldOutcome::Done,
+    };
+    // Called for an end done or unchanged only, on a worker: the lists of a group are the one
+    // allocation of the answer, never in a step.
+    let end = &finish.end;
+    let mut write = |out: &mut dyn Reflect| match end {
+        ControlEnd::Stepped {
+            steps_played,
+            last_tick,
+            cut_short,
+            realigned_from,
+        } => {
+            if let Some(result) = value_as_mut::<StepResult>(out) {
+                result.steps_played = *steps_played;
+                result.last_tick = last_tick.map(|tick| tick.0);
+                result.cut_short = *cut_short;
+                result.realigned_from = member_steps(realigned_from);
+            }
+        }
+        ControlEnd::Paused {
+            paused_at,
+            group,
+            members,
+            ..
+        } => {
+            if let Some(result) = value_as_mut::<PauseResult>(out) {
+                result.paused_at = paused_at.0;
+                result.group = Some(u32::from(group.to_raw()));
+                result.members = member_steps(members);
+                result.aligned = members.iter().all(|(_, at)| at == paused_at);
+            }
+        }
+        ControlEnd::Resumed {
+            resumed_at,
+            realigned_from,
+            ..
+        } => {
+            if let Some(result) = value_as_mut::<ResumeResult>(out) {
+                result.resumed_at = resumed_at.0;
+                result.realigned_from = member_steps(realigned_from);
+            }
+        }
+        ControlEnd::IdleChecked {
+            ticks_played,
+            cut_short,
+        } => {
+            if let Some(result) = value_as_mut::<IdleCheckResult>(out) {
+                let (would_sleep_from, writers) = idle.found();
+                result.ticks_played = *ticks_played;
+                result.would_sleep_from = would_sleep_from.map(|tick| tick.0);
+                result.writers = idle_writers(writers);
+                result.cut_short = *cut_short;
+            }
+        }
+        ControlEnd::Failed(_) | ControlEnd::FailedWith(_) => {}
+    };
+    boundary.answer_held(
+        registry,
+        tick,
+        held,
+        HeldEnd {
+            outcome,
+            write: &mut write,
+        },
+    );
 }
 
 /// Writes the clock of the step, in a world that holds it (`STEP_RESOURCES`), by its key found

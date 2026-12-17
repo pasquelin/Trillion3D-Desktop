@@ -56,6 +56,7 @@ with the paths of the code it describes, for the developers of the engine.
 | [Deferred changes, batches, resources and events](world/deferred-changes.md) | change the structure of the world from a system, load entities in bulk under a budget, move entities between worlds, resources, random draws, events, commands sent by systems |
 | [Loading a scene into a world](world/scene-loading.md) | what an object becomes, how a scene arrives without stopping a frame, what you see meanwhile, errors, memory, objects loaded on demand, unloading, a server without a window, the settings `scene.load.*` and `scene.play.*` |
 | [Saving a scene](world/scene-saving.md) | how a save goes without stopping a frame, what it refuses, a file changed by another tool, saving under another path, documents in shards, migrating old blocks (`touched` or `all`), reading a document again, the settings `scene.save.*`, `scene.inline_array.*` and `scene.file.*` |
+| [Editing a scene: edits, undo and gestures](world/scene-editing.md) | what an edit does, all or nothing, undo and redo, a drag kept as one step, blocks kept read only, moving an object inside an instance (the `parent` override), coming back to the file, the settings `scene.edit.*` |
 
 ### Commands and automation (terminal, MCP, UTCP)
 
@@ -79,6 +80,8 @@ with the paths of the code it describes, for the developers of the engine.
 |------|----------------|
 | [The graphics card and the gate of the image](gpu-and-display/gpu.md) | reach the device of the module to build the graph of an image, the nodes of the card in their order, after a fault of a node, one image at a time per device, the end of a device, what `gpu.status` says of the gate |
 | [Reading the graphics card back](gpu-and-display/gpu-readback.md) | wait for a point of the card's work, read the bytes of a buffer or a texture, write a texture into a PNG file |
+| [Checking the order of the work of the graphics card](gpu-and-display/gpu-validation.md) | the check of the declared accesses, the strict verifier, what it refuses and what it reports, its codes, `gpu.validate.status` and `gpu.validate.clear`, the validation of the API under Metal |
+| [The time of the graphics card](gpu-and-display/gpu-timing.md) | time a pass on the card, read the ranges by image, the calibration of the card's clock, the settings that matter |
 | [The tapes of an image and their waits](gpu-and-display/gpu-tapes.md) | the two ways a queue waits for another, the order of folded queues, the cycles refused |
 | [Surfaces of presentation](gpu-and-display/gpu-surfaces.md) | what a surface does from its making to its drop, list the surfaces, write the last image into a PNG file |
 | [Input](gpu-and-display/input.md) | choose the module, read the devices from a terminal, the events of the devices, inject keys, touches and texts |
@@ -90,6 +93,7 @@ with the paths of the code it describes, for the developers of the engine.
 | Page | What it covers |
 |------|----------------|
 | [The render graph](rendering/render-graph.md) | how each pass says what it reads and writes, the order, synchronizations and working images the graph deduces, compiled once and kept |
+| [Shaders and pipelines](rendering/shaders.md) | the module `shader`: packages read and checked once, every pipeline prepared at the loading, an unforeseen variant drawn with branches and never waited for |
 | [Building meshes into meshlets](rendering/geometry.md) | the crate `t3dd_geometry`: turn an indexed mesh into meshlets with their bounds, the parameters its caller gives |
 
 ### Editor

@@ -23,7 +23,6 @@ mod page_rules;
 mod track;
 
 use std::collections::{HashMap, HashSet};
-use t3dd_base::test_support::allocations_of;
 
 use t3dd_ecs::change::{NodeSet, WorldVersion};
 use t3dd_ecs::query::{
@@ -37,7 +36,8 @@ use t3dd_reflect::Reflect;
 
 use crate::changed_rows::changed;
 use lamp_steps::{
-    ENTITIES, FIRST_STEP, NODES, WARM_STEPS, WITH_FLAG, WITHOUT_LAMP, has_lamp, node, open, steps,
+    ENTITIES, FIRST_STEP, NODES, WITH_FLAG, WITHOUT_LAMP, has_lamp, node, open, steps, stride,
+    warm_then_measured,
 };
 use t3dd_ecs::test_support::type_key;
 
@@ -585,11 +585,9 @@ fn switch_walk_allocates_nothing() -> Outcome {
     let mut rows = QueryState::<SwitchMut<Lamp>>::new(world.types())?;
     let mut handles = QueryState::<Switch<Lamp>>::new(world.types())?;
     let ran = NodeSet::with_capacity(NODES);
-    // From the base of a step to the next: its nodes, then the version of the boundary.
-    let stride = u64::from(NODES) + 1;
-    let mut frame = |world: &mut World, base: u64| -> Result<Seen, EcsError> {
+    let frame = |world: &mut World, base: u64| -> Result<Seen, EcsError> {
         // The base of the last step: what it wrote is after it.
-        let since = WorldVersion(base - stride);
+        let since = WorldVersion(base - stride());
         open(world, base)?;
         let mut seen = Seen::default();
         // By runs: the rows the last step flipped, their lamps read, every other flag flipped.
@@ -624,15 +622,8 @@ fn switch_walk_allocates_nothing() -> Outcome {
         world.written_in(steps(base), &ran);
         Ok(seen)
     };
-    let mut base = FIRST_STEP;
-    for _ in 0..WARM_STEPS {
-        frame(&mut world, base)?;
-        base += stride;
-    }
-    let mut outcome = Ok(Seen::default());
-    let allocations = allocations_of!(|| outcome = frame(&mut world, base));
+    let (seen, allocations) = warm_then_measured(&mut world, frame)?;
     // Every access ran on rows in the step measured.
-    let seen = outcome?;
     assert!(seen.lamps > 0, "{seen:?}");
     assert!(seen.flags > 0, "{seen:?}");
     assert!(seen.rows > 0, "{seen:?}");

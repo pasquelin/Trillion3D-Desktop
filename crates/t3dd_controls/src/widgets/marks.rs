@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn a_tag_takes_no_event() {
         use super::super::Rect;
-        use super::super::test_kit::{canvas, changed_box, look, text};
+        use super::super::test_kit::{canvas, changed_box, look_and_text};
         // Read from its source: a tag holds no state, and nothing of it takes an event, a key or
         // the pointer, nor shows that it could be played.
         let source = include_str!("marks.rs");
@@ -149,7 +149,7 @@ mod tests {
             "{row}"
         );
         // Drawn, it covers its rectangle only, on the ground of a control.
-        let (look, text) = (look(1.0), text(1.0));
+        let (look, text) = look_and_text();
         let width = super::Tag::width(&text, &look, "Project");
         let rect = Rect::new(4, 4, width, super::Tag::height(&text, &look));
         let blank = canvas(SHEET.0, SHEET.1);

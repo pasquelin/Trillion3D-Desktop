@@ -12,8 +12,11 @@ use t3dd_collections::NameError;
 
 use t3dd_gpu_words::PathSet;
 
-use crate::model::handles::{AdapterAsked, AdapterId};
+use crate::memory::kinds::DeviceObject;
+use crate::model::handles::{AdapterAsked, AdapterId, TextureId};
+use crate::queue::QueueRole;
 use crate::settings::base::BackendChoice;
+use crate::verify::LastAccess;
 
 /// The codes of the domain `gpu` that the device and its adapters give, written once for the
 /// layer and its boundaries.
@@ -316,6 +319,67 @@ pub enum GpuError {
         /// The targets the device carries.
         carried: u32,
     },
+    /// `gpu.cut_missing`: a declared access not ordered after the last access of its resource.
+    CutMissing {
+        /// The pass, by its index in the submission.
+        pass: u32,
+        /// The access, by its index among the accesses its pass declares.
+        access: u32,
+        /// The last access of the resource it is not ordered after.
+        last: LastAccess,
+    },
+    /// `gpu.access_undeclared`: a command names a resource its pass did not declare with a
+    /// compatible access.
+    AccessUndeclared {
+        /// The resource, when the realization that skipped the command names it.
+        resource: Option<DeviceObject>,
+    },
+    /// `gpu.access_records_full`: the table of the records of the declared accesses is full.
+    AccessRecordsFull {
+        /// The records of the table.
+        capacity: u32,
+    },
+    /// `gpu.layout_mismatch`: a subresource used, or a cut `Layout` from, in another layout.
+    LayoutMismatch {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The image.
+        texture: TextureId,
+    },
+    /// `gpu.alias_still_live`: a resource accessed after another of its range without a cut.
+    AliasStillLive {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The resource accessed.
+        resource: DeviceObject,
+        /// The resource of the same range accessed before it.
+        other: DeviceObject,
+    },
+    /// `gpu.read_before_written`: a resource read before anything wrote it.
+    ReadBeforeWritten {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The resource.
+        resource: DeviceObject,
+    },
+    /// `gpu.retired_still_declared`: a pass declares a resource destroyed already.
+    RetiredStillDeclared {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The resource.
+        resource: DeviceObject,
+    },
+    /// `gpu.handoff_missing`: a resource passed to another queue without a cut `Handoff`.
+    HandoffMissing {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The resource.
+        resource: DeviceObject,
+        /// The queue of its last access.
+        from: QueueRole,
+        /// The queue of the pass.
+        to: QueueRole,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -377,6 +441,14 @@ impl HasErrorCode for GpuError {
             Self::StencilOrSamplesUnsupported => codes::STENCIL_OR_SAMPLES_UNSUPPORTED,
             Self::PipelineNotReady { .. } => codes::PIPELINE_NOT_READY,
             Self::TargetsBeyondLimit { .. } => codes::TARGETS_BEYOND_LIMIT,
+            Self::CutMissing { .. } => codes::CUT_MISSING,
+            Self::AccessUndeclared { .. } => codes::ACCESS_UNDECLARED,
+            Self::AccessRecordsFull { .. } => codes::ACCESS_RECORDS_FULL,
+            Self::LayoutMismatch { .. } => codes::LAYOUT_MISMATCH,
+            Self::AliasStillLive { .. } => codes::ALIAS_STILL_LIVE,
+            Self::ReadBeforeWritten { .. } => codes::READ_BEFORE_WRITTEN,
+            Self::RetiredStillDeclared { .. } => codes::RETIRED_STILL_DECLARED,
+            Self::HandoffMissing { .. } => codes::HANDOFF_MISSING,
         }
     }
 }
@@ -685,6 +757,64 @@ impl GpuError {
                 f,
                 "{asked} targets of color asked, the device carries {carried}; write at most {carried}"
             ),
+            Self::CutMissing { pass, access, last } => {
+                write!(
+                    f,
+                    "the access {access} of the pass {pass} is not ordered after the last {kind} of its resource, on the queue {queue}",
+                    kind = if last.write { "write" } else { "read" },
+                    queue = last.queue.as_str(),
+                )?;
+                if last.value != LastAccess::PENDING {
+                    write!(f, " at the value {value}", value = last.value)?;
+                }
+                f.write_str("; declare the cut at the border of the pass, or the wait across queues, that orders them")
+            }
+            Self::AccessUndeclared {
+                resource: Some(resource),
+            } => write!(
+                f,
+                "a command names {resource:?}, which its pass did not declare with a compatible access; the command is skipped, declare the access in the header of its pass"
+            ),
+            Self::AccessUndeclared { resource: None } => write!(
+                f,
+                "a command names a resource its pass did not declare with a compatible access; the command is skipped, declare the access in the header of its pass"
+            ),
+            Self::AccessRecordsFull { capacity } => write!(
+                f,
+                "the {capacity} records of the declared accesses are taken, the resource is not made; give resources back or raise {setting}",
+                setting = crate::GpuValidateSettings::ACCESS_MEMORY_PERMILLE_NAME
+            ),
+            Self::LayoutMismatch { pass, texture } => write!(
+                f,
+                "the pass {pass} uses {texture:?} in another layout than its own; declare the cut Layout that brings it"
+            ),
+            Self::AliasStillLive {
+                pass,
+                resource,
+                other,
+            } => write!(
+                f,
+                "the pass {pass} accesses {resource:?} after {other:?}, placed on the same range, without a cut Alias; declare it"
+            ),
+            Self::ReadBeforeWritten { pass, resource } => write!(
+                f,
+                "the pass {pass} reads {resource:?}, which nothing wrote yet; write it first"
+            ),
+            Self::RetiredStillDeclared { pass, resource } => write!(
+                f,
+                "the pass {pass} declares {resource:?}, destroyed already; take it out of its declaration"
+            ),
+            Self::HandoffMissing {
+                pass,
+                resource,
+                from,
+                to,
+            } => write!(
+                f,
+                "the pass {pass} uses {resource:?} on the queue {to} after the queue {from} without a cut Handoff; declare it",
+                from = from.as_str(),
+                to = to.as_str(),
+            ),
         }
     }
 }
@@ -693,7 +823,11 @@ impl std::error::Error for GpuError {}
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU32;
+
     use t3dd_gpu_words::PathId;
+
+    use crate::model::handles::BufferId;
 
     use super::*;
 
@@ -821,6 +955,57 @@ mod tests {
             GpuError::TargetsBeyondLimit {
                 asked: 9,
                 carried: 8,
+            },
+            GpuError::CutMissing {
+                pass: 2,
+                access: 1,
+                last: LastAccess {
+                    queue: crate::QueueRole::Compute,
+                    value: 7,
+                    stages: crate::StageMask::COMPUTE,
+                    access: crate::AccessMask::SHADER_WRITE,
+                    write: true,
+                },
+            },
+            GpuError::AccessUndeclared { resource: None },
+            GpuError::AccessRecordsFull { capacity: 4_096 },
+            GpuError::LayoutMismatch {
+                pass: 1,
+                texture: TextureId::from_raw(t3dd_base::RawHandle::new(3, NonZeroU32::MIN)),
+            },
+            GpuError::AliasStillLive {
+                pass: 1,
+                resource: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    1,
+                    NonZeroU32::MIN,
+                ))),
+                other: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    2,
+                    NonZeroU32::MIN,
+                ))),
+            },
+            GpuError::ReadBeforeWritten {
+                pass: 1,
+                resource: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    1,
+                    NonZeroU32::MIN,
+                ))),
+            },
+            GpuError::RetiredStillDeclared {
+                pass: 1,
+                resource: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    1,
+                    NonZeroU32::MIN,
+                ))),
+            },
+            GpuError::HandoffMissing {
+                pass: 1,
+                resource: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    1,
+                    NonZeroU32::MIN,
+                ))),
+                from: crate::QueueRole::Main,
+                to: crate::QueueRole::Copy,
             },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());

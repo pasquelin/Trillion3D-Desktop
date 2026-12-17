@@ -3050,6 +3050,35 @@ mod tests {
         Ok((a, b))
     }
 
+    /// The one record of `storage`, its temporary of the line `temp_lost` and the kept copy of
+    /// the line `copy_lost` lost by a crash, then resumed with a full sync: the record and what
+    /// the resume says.
+    fn resume_after_losses(
+        storage: &dyn StorageBackend,
+        temp_lost: usize,
+        copy_lost: usize,
+    ) -> Outcome<(Record, Vec<ResumeOutcome>)> {
+        let Some(record) = records(&mut StorageCalls::immediate(storage))?
+            .into_values()
+            .next()
+        else {
+            return Err("a record".into());
+        };
+        StorageCalls::immediate(storage)
+            .remove(&record.lines[temp_lost].temp)
+            .map_err(io)?;
+        if let Some(copy) = &record.lines[copy_lost].copy {
+            StorageCalls::immediate(storage).remove(copy).map_err(io)?;
+        }
+        let outcomes = resume(
+            &mut StorageCalls::immediate(storage),
+            None,
+            false,
+            &options(PersistSync::Full, None),
+        )?;
+        Ok((record, outcomes))
+    }
+
     /// The storages of the tests: one in memory, one on the disk in a folder of its own, which
     /// goes with the test, failed or not.
     fn backends() -> Vec<(Box<dyn StorageBackend>, Option<TestFolder>)> {
@@ -3464,26 +3493,7 @@ mod tests {
             let (a, _) =
                 cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterRecord)?;
             // A temporary and a kept copy lost by the crash: nothing renamed.
-            let Some(record) = records(&mut StorageCalls::immediate(storage.as_ref()))?
-                .into_values()
-                .next()
-            else {
-                return Err("a record".into());
-            };
-            StorageCalls::immediate(storage.as_ref())
-                .remove(&record.lines[0].temp)
-                .map_err(io)?;
-            if let Some(copy) = &record.lines[1].copy {
-                StorageCalls::immediate(storage.as_ref())
-                    .remove(copy)
-                    .map_err(io)?;
-            }
-            let outcomes = resume(
-                &mut StorageCalls::immediate(storage.as_ref()),
-                None,
-                false,
-                &options(PersistSync::Full, None),
-            )?;
+            let (record, outcomes) = resume_after_losses(storage.as_ref(), 0, 1)?;
             assert_eq!(outcomes[0].kind, ResumeKind::RolledBack);
             assert_eq!(read_now(storage.as_ref(), &a)?, b"a1");
             assert!(pending_list(&mut StorageCalls::immediate(storage.as_ref()))?.is_empty());
@@ -3504,26 +3514,7 @@ mod tests {
                 PersistSync::Full,
                 CutPoint::AfterFirstRename,
             )?;
-            let Some(record) = records(&mut StorageCalls::immediate(storage.as_ref()))?
-                .into_values()
-                .next()
-            else {
-                return Err("a record".into());
-            };
-            StorageCalls::immediate(storage.as_ref())
-                .remove(&record.lines[1].temp)
-                .map_err(io)?;
-            if let Some(copy) = &record.lines[0].copy {
-                StorageCalls::immediate(storage.as_ref())
-                    .remove(copy)
-                    .map_err(io)?;
-            }
-            let outcomes = resume(
-                &mut StorageCalls::immediate(storage.as_ref()),
-                None,
-                false,
-                &options(PersistSync::Full, None),
-            )?;
+            let (_, outcomes) = resume_after_losses(storage.as_ref(), 1, 0)?;
             assert_eq!(outcomes[0].kind, ResumeKind::Torn);
             assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
             assert_eq!(

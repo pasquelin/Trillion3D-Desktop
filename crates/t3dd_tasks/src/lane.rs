@@ -1746,11 +1746,12 @@ mod panic_tests {
         CLOSING, FREE, Lane, LaneCase, LaneSpec, case_unwound, free_case, places_word, word,
     };
     use crate::participant::until;
-    use crate::test_support::{exclusive_node, installed, start_without_workers};
+    use crate::test_support::{exclusive_node, installed, threadless_on};
     use crate::{
-        AttachedRole, Band, CoreOccupancy, ExclusiveOutcome, GraphSpec, NoThreads, RunTicket,
-        Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, VersionBase,
+        AttachedRole, Band, CoreOccupancy, ExclusiveOutcome, GraphSpec, RunTicket, Scheduler,
+        SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, VersionBase,
     };
+    use t3dd_topology::test_support::one_level_machine;
 
     /// The elements the queue of a lane of the tests holds.
     const CAPACITY: u32 = 8;
@@ -1859,8 +1860,10 @@ mod panic_tests {
     /// check (amendment 48 point 3 (d)).
     #[test]
     fn a_head_a_drain_cannot_keep_is_counted_lost() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(TEST_CORES)?;
-        let scheduler = start_without_workers(&topology, Box::new(NoThreads))?;
+        let scheduler = threadless_on(
+            &SchedulerConfig::for_tests(0, 0),
+            &one_level_machine(TEST_CORES),
+        );
         let inside = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
         let slot = scheduler
@@ -1991,10 +1994,9 @@ mod panic_tests {
     /// out that borrow, and the element of the lane opened again waits in it.
     #[test]
     fn a_close_never_drops_an_element_of_the_lane_opened_again() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let mut config = SchedulerConfig::for_tests(0, 0);
         config.lanes.max_lanes = 1;
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let scheduler = threadless_on(&config, &one_level_machine(TEST_CORES));
         let lane = scheduler.open_lane(sequencer("test.closes"))?;
         let generation = lane.generation;
         let case = case_of(&scheduler, &lane);

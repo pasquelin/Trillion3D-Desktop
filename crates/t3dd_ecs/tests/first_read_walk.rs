@@ -16,7 +16,6 @@ mod page_rules;
 )]
 mod track;
 
-use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::change::{NodeSet, WorldVersion};
 use t3dd_ecs::query::{AnyRowsChanged, Enabled, QueryState, RowsChanged, Switch};
 use t3dd_ecs::{
@@ -24,7 +23,9 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-use lamp_steps::{ENTITIES, FIRST_STEP, NODES, WARM_STEPS, WITH_FLAG, has_lamp, open, steps};
+use lamp_steps::{
+    ENTITIES, FIRST_STEP, NODES, WITH_FLAG, has_lamp, open, steps, warm_then_measured,
+};
 
 use t3dd_base::test_support::Outcome;
 
@@ -201,9 +202,7 @@ fn a_first_pass_and_an_ordinary_pass_allocate_nothing() -> Outcome {
     let mut ordinary = QueryState::<&Seed, RowsChanged<Seed>>::new(world.types())?;
     let mut writer = QueryState::<&mut Seed>::new(world.types())?;
     let ran = NodeSet::with_capacity(NODES);
-    // From the base of a step to the next: its nodes, then the version of the boundary.
-    let stride = u64::from(NODES) + 1;
-    let mut frame = |world: &mut World, base: u64| -> Result<Seen, EcsError> {
+    let frame = |world: &mut World, base: u64| -> Result<Seen, EcsError> {
         open(world, base)?;
         let mut seen = Seen::default();
         // Some seeds written, then a first pass and an ordinary pass from the base of the step.
@@ -221,14 +220,7 @@ fn a_first_pass_and_an_ordinary_pass_allocate_nothing() -> Outcome {
         world.written_in(steps(base), &ran);
         Ok(seen)
     };
-    let mut base = FIRST_STEP;
-    for _ in 0..WARM_STEPS {
-        frame(&mut world, base)?;
-        base += stride;
-    }
-    let mut outcome = Ok(Seen::default());
-    let allocations = allocations_of!(|| outcome = frame(&mut world, base));
-    let seen = outcome?;
+    let (seen, allocations) = warm_then_measured(&mut world, frame)?;
     // The first pass kept every row; the ordinary pass, the rows written alone.
     assert_eq!(seen.first, usize::try_from(ENTITIES)?);
     assert!(seen.ordinary > 0 && seen.ordinary < seen.first, "{seen:?}");

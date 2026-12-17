@@ -191,16 +191,17 @@ impl<'t> TaskContext<'t> {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
-    use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
 
     use super::TaskContext;
     use crate::commands::TaskSettings;
     use crate::fixed::{TaskKind, TaskPayload};
-    use crate::participant::{AttachedRole, Count, Scheduler, SchedulerConfig, TaskError};
+    use crate::participant::{AttachedRole, Count, SchedulerConfig, TaskError};
     use crate::queue::Band;
-    use crate::threads::{CoreOccupancy, NoThreads};
+    use crate::test_support::threadless_on;
+    use crate::threads::CoreOccupancy;
+    use t3dd_topology::test_support::one_level_machine;
 
     /// The fewest places of a global queue and of the queue of a participant the settings
     /// admit, so that they fill soon.
@@ -290,11 +291,7 @@ mod tests {
         let mut config = SchedulerConfig::for_tests(0, 0);
         config.global_queue_slots = Count::Set(GLOBAL);
         config.local_queue_slots = LOCAL;
-        let scheduler = Scheduler::start_with(
-            &config,
-            &CpuTopology::given_one_level(2)?,
-            Box::new(NoThreads),
-        )?;
+        let scheduler = threadless_on(&config, &one_level_machine(2));
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let place = me.id().map_or(usize::MAX, |id| id.0);

@@ -22,12 +22,14 @@ use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{DriverIdentity, GpuAdapterInfo};
 use crate::pipeline::Pipelines;
+use crate::queue::QueueRole;
 use crate::retire::{DeviceObjects, widen};
 use crate::submit::BackgroundWork;
 use crate::surface::table::SurfaceTable;
 use crate::system::GpuSystem;
 use crate::tape::chunk_pool::Tapes;
 use crate::tape::format::EXTENT_AXES;
+use crate::timing::DeviceTiming;
 use crate::watch::DeviceWatch;
 
 /// How texels sent from the processor lie in the upload ring (`GpuDevice::texels_staging`), in
@@ -71,6 +73,8 @@ pub struct GpuDevice {
     /// The deposits behind a held token, one queue per native queue: their native batches,
     /// which the realization takes back as it drops after them.
     pub(crate) background: BackgroundWork,
+    /// The strict verifier, which judges each list as it leaves (`gpu-L5`).
+    pub(crate) verify: crate::verify::replay::Verifier,
     /// Its watcher, which calls the realization from its thread: stopped, and waited for, as
     /// it drops, so that the realization drops after its last call, here.
     pub(crate) watch: DeviceWatch,
@@ -95,6 +99,8 @@ pub struct GpuDevice {
     /// Its pipelines: closed first of all by the end of the device (`impl Drop for GpuDevice`),
     /// before any of its parts drops, the creation running ended and the cache written.
     pub(crate) pipelines: Pipelines,
+    /// The times of the card: its ranges of timing paired and kept, its clock calibrated.
+    pub(crate) timing: DeviceTiming,
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.
     pub(crate) backend: Arc<dyn DeviceBackend>,
@@ -129,13 +135,24 @@ impl GpuDevice {
             &backend,
         )?;
         let natives = objects.queues.native_count();
+        let objects_main = objects.queues.native(QueueRole::Main);
         let in_flight = options.objects.flight.images_in_flight_capacity;
         let background = BackgroundWork::new(
             natives,
             options.tapes.max_per_queue()?.get(),
-            options.tapes.kept_tapes()?,
+            (
+                options.tapes.kept_tapes()?,
+                crate::verify::entry::declared_entry_places(options)?,
+                crate::verify::entry::background_entry_places(options)?,
+            ),
             in_flight,
         );
+        let verify = crate::verify::replay::Verifier::new(
+            options,
+            &objects.sizes,
+            info.profile.limits.max_texture_2d_side,
+            backend.as_ref(),
+        )?;
         // A handle armed per native queue and per image in flight: the rhythm of the images.
         let wakes = NonZeroUsize::new(widen(natives).saturating_mul(widen(in_flight)))
             .unwrap_or(NonZeroUsize::MIN);
@@ -147,6 +164,7 @@ impl GpuDevice {
             tapes: Tapes::new(&options.tapes, in_flight)?,
             image: ImageWork::new(options, natives)?,
             background,
+            verify,
             watch: DeviceWatch::new(
                 natives,
                 wakes,
@@ -168,6 +186,13 @@ impl GpuDevice {
             gate: Arc::new(ImageGate::new(options)?),
             image_requests: OnceLock::new(),
             pipelines,
+            timing: DeviceTiming::new(
+                (natives, objects_main),
+                identity.api,
+                NonZeroUsize::new(widen(options.watch.readback_slots()?.get()))
+                    .unwrap_or(NonZeroUsize::MIN),
+                &options.surfaces.timing,
+            )?,
             capabilities,
             backend,
             system: BoundedQueue::new(NonZeroUsize::MIN),

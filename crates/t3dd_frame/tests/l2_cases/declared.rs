@@ -25,7 +25,7 @@ use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts, SettingsBuilder, S
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, wakes, within,
+    ImageProbe, Probe, Rig, TestStage, config, idle_service, image_graph, wakes, within,
 };
 
 /// What making a conductor of `settings` gives: its error, if it is refused.
@@ -157,8 +157,8 @@ type Outside = fn(&mut FrameSettings, bool);
 /// Every line of bounds of `FrameSettings::check`: the setting, how its field is set just
 /// outside its bounds (the lower one with `false`, the upper one with `true`), and whether
 /// both sides can be written: a divisor of a variable step under its lower bound cannot, its
-/// type refuses zero.
-fn every_line() -> [(SettingRef, Outside, bool); 19] {
+/// type refuses zero; a timer slack under its lower bound, 0, cannot either.
+fn every_line() -> [(SettingRef, Outside, bool); 20] {
     [
         (
             FrameTracksSettings::INITIAL,
@@ -315,6 +315,13 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
                 s.wait_play_slice_us = outside_u32(&FrameWaitSettings::PLAY_SLICE_US_RANGE, above)
             },
             true,
+        ),
+        (
+            FrameWaitSettings::TIMER_SLACK_NS,
+            |s, above| {
+                s.wait_timer_slack_ns = outside_u32(&FrameWaitSettings::TIMER_SLACK_NS_RANGE, above)
+            },
+            false,
         ),
     ]
 }
@@ -543,9 +550,7 @@ fn pacing_markers_follow_their_setting() {
             let marks = Arc::new(Mutex::new(Vec::new()));
             rig.conductor
                 .set_pacing_markers(Some(Box::new(CountedMarkers(Arc::clone(&marks)))));
-            for step in 0..10 {
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            }
+            rig.play_steps(start, 0, 10);
             match marks.lock() {
                 Ok(marks) => marks.len(),
                 Err(_) => panic!("the markers are counted"),

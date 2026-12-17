@@ -618,16 +618,8 @@ impl Life {
         if Wait::unsaid(self.layer_waiting).is_none() {
             return;
         }
-        // Pairs with the fence of the thread that makes a surface (`Handoff::surface_made_with`):
-        // the module wrote that a value waits, the thread wrote the images of its surface, each
-        // then reads the other's; the two fences keep both from reading the old one, so that a
-        // surface made as the value began to wait is seen here or asks the service.
-        fence(Ordering::SeqCst);
-        let wanted = self.shared.handoff.layer_images();
         let made = self
-            .outputs
-            .iter()
-            .all(|output| holds(output.runs(), output.entry.made_images(), wanted));
+            .every_running_output_holds(Handoff::layer_images, |output| output.entry.made_images());
         if !made {
             return;
         }
@@ -637,6 +629,25 @@ impl Life {
             &mut self.layer_waiting,
         );
         self.pose_layer_awaited();
+    }
+
+    /// Whether every output whose thread runs holds the value `wanted` reads from the handoff,
+    /// each output's read by `held`; both read after a fence. The fence pairs with the one of the
+    /// thread that makes a surface (`Handoff::surface_made_with`) or poses its class
+    /// (`Handoff::class_posed_with`): the module wrote that a value waits, the thread wrote what
+    /// it holds, each then reads the other's; the two fences keep both from reading the old one,
+    /// so that a surface made, or a class posed, as the value began to wait is seen here or asks
+    /// the service.
+    fn every_running_output_holds<T: PartialEq + Copy>(
+        &self,
+        wanted: impl FnOnce(&Handoff) -> T,
+        held: impl Fn(&Output) -> T,
+    ) -> bool {
+        fence(Ordering::SeqCst);
+        let wanted = wanted(self.shared.handoff.as_ref());
+        self.outputs
+            .iter()
+            .all(|output| holds(output.runs(), held(output), wanted))
     }
 
     /// Wakes the thread of each output: it reads what changed at its turn.
@@ -681,15 +692,9 @@ impl Life {
         if Wait::unsaid(self.class_waiting).is_none() {
             return;
         }
-        // Pairs with the fence of the thread that poses its class (`Handoff::class_posed_with`),
-        // as for the surfaces: a class posed as the value began to wait is seen here or asks the
-        // service.
-        fence(Ordering::SeqCst);
-        let wanted = self.shared.handoff.thread_class_rank();
-        let posed = self
-            .outputs
-            .iter()
-            .all(|output| holds(output.runs(), output.shared.class_posed_rank(), wanted));
+        let posed = self.every_running_output_holds(Handoff::thread_class_rank, |output| {
+            output.shared.class_posed_rank()
+        });
         if !posed {
             return;
         }

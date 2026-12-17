@@ -900,6 +900,7 @@ pub(crate) enum Label {
     Browser,
     EntitiesChosen,
     BridgeOff,
+    BridgeOn,
     // The log.
     ByKey,
     ByButton,
@@ -2257,6 +2258,7 @@ impl Label {
             L::Browser => ["Navigateur", "Browser", "Browser", "Explorador", "ब्राउज़र", "Penjelajah", "Browser", "ブラウザ", "브라우저", "Navegador", "Обозреватель", "Tarayıcı", "Trình duyệt", "浏览器", "المتصفح"],
             L::EntitiesChosen => ["{} acteurs · {} sélectionnés", "{} actors · {} selected", "{} Akteure · {} ausgewählt", "{} actores · {} seleccionados", "{} एक्टर · {} चयनित", "{} aktor · {} dipilih", "{} attori · {} selezionati", "アクター {} · 選択 {}", "액터 {} · 선택 {}", "{} atores · {} selecionados", "Акторов: {} · выбрано: {}", "{} aktör · {} seçili", "{} tác nhân · {} đã chọn", "{} 个角色 · 已选 {}", "{} ممثلين · {} محدد"],
             L::BridgeOff => ["IA : pont coupé", "AI: bridge off", "KI: Brücke getrennt", "IA: puente cortado", "एआई: पुल बंद", "AI: jembatan putus", "IA: ponte interrotto", "AI：ブリッジ切断", "AI: 브리지 끊김", "IA: ponte cortada", "ИИ: мост отключён", "YZ: köprü kapalı", "AI: cầu nối ngắt", "AI：桥接已断开", "الذكاء الاصطناعي: الجسر مقطوع"],
+            L::BridgeOn => ["IA : pont ouvert", "AI: bridge on", "KI: Brücke verbunden", "IA: puente abierto", "एआई: पुल चालू", "AI: jembatan tersambung", "IA: ponte attivo", "AI：ブリッジ接続中", "AI: 브리지 연결됨", "IA: ponte aberta", "ИИ: мост подключён", "YZ: köprü açık", "AI: cầu nối đang mở", "AI：桥接已连接", "الذكاء الاصطناعي: الجسر متصل"],
             L::ByKey => ["touche", "key", "Taste", "tecla", "कुंजी", "tombol", "tasto", "キー", "키", "tecla", "клавиша", "tuş", "phím", "按键", "مفتاح"],
             L::ByButton => ["bouton", "button", "Schaltfläche", "botón", "बटन", "tombol", "pulsante", "ボタン", "버튼", "botão", "кнопка", "düğme", "nút", "按钮", "زر"],
             L::ByMenu => ["menu", "menu", "Menü", "menú", "मेनू", "menu", "menu", "メニュー", "메뉴", "menu", "меню", "menü", "trình đơn", "菜单", "قائمة"],

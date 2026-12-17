@@ -582,7 +582,10 @@ static NO_DEVICE: MessageTemplate = MessageTemplate::checked(
 /// Runs `read` on the device the state of the module reaches, from a command at node S2; the
 /// device dropped before the answer, never kept. Without a state, or without a device, the
 /// refusal of the call.
-fn on_device<R>(state: &GpuState, read: impl FnOnce(&GpuDevice) -> R) -> Result<R, CommandError> {
+pub(crate) fn on_device<R>(
+    state: &GpuState,
+    read: impl FnOnce(&GpuDevice) -> R,
+) -> Result<R, CommandError> {
     let device = state
         .device()
         .map_err(|missing| refusal_without_device(missing, state))?;
@@ -879,7 +882,7 @@ pub(crate) struct ResourceEntryResult {
 }
 
 /// The sort and the handle of `object`, when it is a resource.
-fn resource_handle(object: DeviceObject) -> Option<(ResourceSort, RawHandle)> {
+pub(crate) fn resource_handle(object: DeviceObject) -> Option<(ResourceSort, RawHandle)> {
     match object {
         DeviceObject::Buffer(id) => Some((ResourceSort::Buffer, id.raw())),
         DeviceObject::Texture(id) => Some((ResourceSort::Texture, id.raw())),

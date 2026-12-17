@@ -9,7 +9,9 @@ use t3dd_ecs::spatial::{
 };
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
-use crate::support::{DIRTY_TREES, exact, global, links, place, placement, read, spawn, world};
+use crate::support::{
+    DIRTY_TREES, at_origin, exact, global, links, place, placement, read, spawn, world,
+};
 
 /// The depth of `entity` in its tree, if it is in one.
 fn depth(world: &mut World, entity: EntityHandle) -> Result<Option<u16>, EcsError> {
@@ -26,15 +28,22 @@ fn children(world: &World, parent: EntityHandle) -> Result<Vec<EntityHandle>, Ec
     Ok(seen)
 }
 
+/// A root at the origin and two children `a` then `b` under it: `[root, a, b]`.
+fn root_and_two(world: &mut World) -> Result<[EntityHandle; 3], EcsError> {
+    let here = at_origin();
+    let root = spawn(world, here, None)?;
+    let a = spawn(world, here, Some(root))?;
+    let b = spawn(world, here, Some(root))?;
+    Ok([root, a, b])
+}
+
 /// A root with three children and a grandchild: the links in the order of the attachment, the
 /// depths, the parents, the table.
 #[test]
 fn a_tree_is_linked_in_the_order_of_attachment() -> Outcome {
     let mut world = world()?;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
-    let root = spawn(&mut world, here, None)?;
-    let a = spawn(&mut world, here, Some(root))?;
-    let b = spawn(&mut world, here, Some(root))?;
+    let here = at_origin();
+    let [root, a, b] = root_and_two(&mut world)?;
     let c = spawn(&mut world, here, Some(root))?;
     let grand = spawn(&mut world, here, Some(b))?;
     let alone = spawn(&mut world, here, None)?;
@@ -76,8 +85,8 @@ fn a_link_taken_off_detaches() -> Outcome {
         placement([1.0, 0.0, 0.0], 0.0, [1.0; 3]),
         Some(root),
     )?;
-    let b = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), Some(root))?;
-    let grand = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), Some(b))?;
+    let b = spawn(&mut world, at_origin(), Some(root))?;
+    let grand = spawn(&mut world, at_origin(), Some(b))?;
     world.run(&PROPAGATE)?;
     assert_eq!(global(&mut world, a)?.position.to_array(), [11.0, 0.0, 0.0]);
     world.set_parent_now(b, None, ChildPlace::Last)?;
@@ -100,10 +109,8 @@ fn a_link_taken_off_detaches() -> Outcome {
 #[test]
 fn a_parent_destroyed_detaches_its_children() -> Outcome {
     let mut world = world()?;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
-    let root = spawn(&mut world, here, None)?;
-    let a = spawn(&mut world, here, Some(root))?;
-    let b = spawn(&mut world, here, Some(root))?;
+    let here = at_origin();
+    let [root, a, b] = root_and_two(&mut world)?;
     let grand = spawn(&mut world, here, Some(b))?;
     world.destroy_now(root)?;
     let parent = world.types().key_of::<ParentLink>().ok_or("parent link")?;
@@ -119,7 +126,7 @@ fn a_parent_destroyed_detaches_its_children() -> Outcome {
 
 /// A tree `root → a → grand` and the hierarchy it keeps, the parent and the children of `root`.
 fn three_of_a_line(world: &mut World) -> Result<[EntityHandle; 3], EcsError> {
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
+    let here = at_origin();
     let root = spawn(world, here, None)?;
     let a = spawn(world, here, Some(root))?;
     let grand = spawn(world, here, Some(a))?;
@@ -172,7 +179,7 @@ fn set_parent_to_a_descendant_is_refused_and_keeps_the_old_parent() -> Outcome {
 fn set_parent_to_a_dead_parent_is_refused() -> Outcome {
     let mut world = world()?;
     let line = three_of_a_line(&mut world)?;
-    let gone = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), None)?;
+    let gone = spawn(&mut world, at_origin(), None)?;
     world.destroy_now(gone)?;
     assert_eq!(
         world.set_parent_now(line[1], Some(gone), ChildPlace::Last),
@@ -187,7 +194,7 @@ fn set_parent_beside_a_dead_sibling_is_no_such_row() -> Outcome {
     let mut world = world()?;
     let line = three_of_a_line(&mut world)?;
     let [root, a, _] = line;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
+    let here = at_origin();
     let sibling = spawn(&mut world, here, Some(root))?;
     world.destroy_now(sibling)?;
     assert_eq!(
@@ -202,7 +209,7 @@ fn set_parent_beside_a_dead_sibling_is_no_such_row() -> Outcome {
 #[test]
 fn a_link_to_a_stale_parent_is_refused_by_the_keeper() -> Outcome {
     let mut world = world()?;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
+    let here = at_origin();
     let gone = spawn(&mut world, here, None)?;
     world.destroy_now(gone)?;
     let orphan = spawn(&mut world, here, Some(gone))?;
@@ -226,7 +233,7 @@ fn a_parent_changed_moves_the_subtree() -> Outcome {
         placement([0.0, 100.0, 0.0], 0.0, [1.0; 3]),
         None,
     )?;
-    let sibling = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), Some(second))?;
+    let sibling = spawn(&mut world, at_origin(), Some(second))?;
     let moved = spawn(
         &mut world,
         placement([1.0, 0.0, 0.0], 0.0, [1.0; 3]),
@@ -258,10 +265,8 @@ fn a_parent_changed_moves_the_subtree() -> Outcome {
 #[test]
 fn a_child_set_at_a_place_among_its_siblings() -> Outcome {
     let mut world = world()?;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
-    let root = spawn(&mut world, here, None)?;
-    let a = spawn(&mut world, here, Some(root))?;
-    let b = spawn(&mut world, here, Some(root))?;
+    let here = at_origin();
+    let [root, a, b] = root_and_two(&mut world)?;
     let c = spawn(&mut world, here, None)?;
     let d = spawn(&mut world, here, None)?;
     let e = spawn(&mut world, here, None)?;
@@ -296,7 +301,7 @@ fn edits_rewrite_only_the_touched_links() -> Outcome {
         let here = placement([f64::from(at), 1.0, 0.0], 0.2, [1.0; 3]);
         children.push(spawn(&mut world, here, Some(root))?);
     }
-    let leaf = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), None)?;
+    let leaf = spawn(&mut world, at_origin(), None)?;
     let written = |world: &World| {
         world
             .hierarchy_status()

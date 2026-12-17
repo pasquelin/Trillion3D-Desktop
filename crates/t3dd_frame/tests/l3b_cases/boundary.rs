@@ -876,29 +876,20 @@ fn played_world() -> World {
 
 /// Whether `track` is paused.
 fn paused(bench: &Bench, track: TrackId) -> bool {
-    bench
-        .rig
-        .conductor
-        .tracks()
-        .get(track)
-        .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }))
+    matches!(bench.rig.track_state(track), TrackState::Paused { .. })
 }
 
 /// Whether `track` is asleep.
 fn asleep(bench: &Bench, track: TrackId) -> bool {
-    bench
-        .rig
-        .conductor
-        .tracks()
-        .get(track)
-        .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
+    matches!(bench.rig.track_state(track), TrackState::Asleep { .. })
 }
 
-/// The steps a game action of the test of the sleep is dated ahead of the next step.
-const LEAD: u64 = 2;
+/// The steps a game action of the test of the sleep is dated ahead of the next step: past the
+/// next, so that the track has steps to sleep through.
+const LEAD: u64 = 6;
 
 #[test]
-fn a_dated_action_keeps_the_track_awake() {
+fn a_track_sleeps_until_its_dated_action() {
     within(|| {
         let mut bench = Bench::new(2);
         // No system: a step that writes nothing would let it fall asleep.
@@ -912,12 +903,15 @@ fn a_dated_action_keeps_the_track_awake() {
             r#"{"digit": 7}"#,
             Some(DateTarget::Tick(at)),
         );
-        // Its boundary dates the action for a step to come: the track stays awake for it, and
-        // plays it at its step, which writes the tally and keeps it awake too.
+        // Its boundary dates the action for a step to come, and the step writes nothing: the
+        // track sleeps until the step of the action (`docs/design/commandes.md` amendment 118),
+        // where it plays it, which writes the tally.
+        let mut slept = false;
         for _ in 0..=LEAD {
             bench.step();
-            assert!(!asleep(&bench, track));
+            slept |= asleep(&bench, track);
         }
+        assert!(slept, "asleep until its dated action");
         let answer = bench.answer(action);
         assert_eq!(answer.status, Status::Done);
         assert_eq!(answer.applied_at_tick, Some(at));

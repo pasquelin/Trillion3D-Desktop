@@ -241,6 +241,45 @@ fn play_pending_full_refused() -> Outcome {
 }
 
 #[test]
+fn next_dated_step_reads_the_earliest() -> Outcome {
+    let registry = registry_with_bases()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    assert_eq!(track.commands.next_dated_step(), None, "no action waits");
+    let mut ui = interface();
+    for aimed in [9, 5] {
+        let _ = registry.call(
+            &mut ui,
+            CallRequest::json("demo.move", "{\"dx\":1}").at(DateTarget::Tick(TickIndex(aimed))),
+        );
+    }
+    track.step(&registry);
+    assert_eq!(track.commands.next_dated_step(), Some(TickIndex(5)));
+    // Once the action of step 5 is played, the one of step 9 is the nearest.
+    while track.tick <= 5 {
+        track.step(&registry);
+    }
+    assert_eq!(track.commands.dated(), 1);
+    assert_eq!(track.commands.next_dated_step(), Some(TickIndex(9)));
+    // An action dated by an instant of a base: its step only its base says.
+    let date = DateTarget::AudioSample {
+        clock: base_name("mixer")?,
+        at: RationalTime::new(1_000_000, AUDIO_RATE),
+    };
+    let _ = registry.call(
+        &mut ui,
+        CallRequest::json("demo.move", "{\"dx\":1}").at(date),
+    );
+    track.step(&registry);
+    assert_eq!(track.commands.dated(), 2);
+    assert_eq!(
+        track.commands.next_dated_step(),
+        None,
+        "one dated by an instant"
+    );
+    Ok(())
+}
+
+#[test]
 fn play_unknown_player_refused() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;

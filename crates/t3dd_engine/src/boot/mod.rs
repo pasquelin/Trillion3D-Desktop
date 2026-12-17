@@ -285,8 +285,11 @@ pub struct RunningHost {
     pub(crate) grants: LaunchGrants,
     /// The number of the source of calls of the agent of the server, taken from the registry.
     pub(crate) agent: u32,
-    pub(crate) sets: &'static [&'static SettingSetDecl],
+    /// The sets the program passed, then those of the modules it declares (amendment 110).
+    pub(crate) sets: Arc<[&'static SettingSetDecl]>,
     pub(crate) resolved: Vec<Box<dyn Reflect>>,
+    /// The modules the program declares, each with whether it starts on.
+    pub(crate) modules_on: Box<[(t3dd_base::ModuleName, bool)]>,
     pub(crate) steps: Vec<BootStep>,
     pub(crate) reads: MachineReads,
     pub(crate) threads: Arc<Mutex<Vec<t3dd_tasks::DedicatedThread>>>,
@@ -684,6 +687,8 @@ struct Frozen {
     given_device_class: bool,
     /// The host of the modules of a host with a conductor, born on the resolved values.
     modules: Option<ModuleHost>,
+    /// What a host that only declares its modules keeps of them for its program.
+    declared: crate::host::DeclaredSettings,
 }
 
 /// The start up to the freeze of the registry of settings, and the facts given or read again
@@ -735,7 +740,16 @@ fn freeze(
     }
     let directory = list.map_or(&[][..], |list| list.directory);
     let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
-    inscribe_every_set(&mut builder, launch.sets, launch.profile, &families)?;
+    // The sets of components of the main world, its types not frozen yet: the keys of the
+    // setting of the links are its types of link.
+    let world_types = run::main_type_registry(declared.as_ref().map(DeclaredModules::host));
+    inscribe_every_set(
+        &mut builder,
+        launch.sets,
+        launch.profile,
+        &families,
+        world_types.component_sets(),
+    )?;
     steps.push(BootStep::SetsInscribed);
     // Its second half, before the command line is read, so that a `--set` of a key of a module
     // is known.
@@ -747,14 +761,20 @@ fn freeze(
     // prepared nor served, only the setting each names as its `stop_wait` kept, checked after the
     // freeze so that a fault of a manifest is said by a host that only declares it too (amendment
     // 63 points 3 and 4). Those a conductor runs are born again after the freeze.
-    let (to_run, declared_waits) = match (declared, with_modules) {
-        (Some(declared), Some(StartModules::Run(conductor))) => {
-            (Some((declared, conductor)), Vec::new())
-        }
-        (Some(declared), Some(StartModules::Declared(_))) => {
-            (None, declared.stop_waits().collect())
-        }
-        _ => (None, Vec::new()),
+    // Their modules and their sets kept for the program, which reads and follows those values
+    // (amendment 110).
+    let (to_run, declared_waits, held) = match (declared, with_modules) {
+        (Some(declared), Some(StartModules::Run(conductor))) => (
+            Some((declared, conductor)),
+            Vec::new(),
+            crate::host::DeclaredSettings::default(),
+        ),
+        (Some(declared), Some(StartModules::Declared(_))) => (
+            None,
+            declared.stop_waits().collect(),
+            declared.settings_held(),
+        ),
+        _ => (None, Vec::new(), crate::host::DeclaredSettings::default()),
     };
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
@@ -1000,6 +1020,7 @@ fn freeze(
         registry,
         given_device_class,
         modules,
+        declared: held,
     })
 }
 
@@ -1088,6 +1109,8 @@ pub(crate) struct StartParts {
     pub(crate) journal_wake: IdleWakerHold,
     /// The host of the modules of a host with a conductor, its board published.
     pub(crate) modules: Option<ModuleHost>,
+    /// What a host that only declares its modules keeps of them for its program (amendment 110).
+    pub(crate) declared: crate::host::DeclaredSettings,
     /// The writing end of the board of the conductor, whose reading end is published: a host
     /// with a conductor only.
     pub(crate) status_board: Option<Box<StatusBoard>>,
@@ -1137,6 +1160,7 @@ fn common_start(
         registry,
         given_device_class,
         modules,
+        declared,
     } = freeze(launch, with_modules, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
@@ -1182,7 +1206,7 @@ fn common_start(
             SessionSeed::from_drawn_bits(base.id.session_seed.unwrap_or_else(drawn_bits))
         });
     let rate = main_rate.unwrap_or_else(|| lot_rate(base.service_only.lot_budget_us));
-    let state = Arc::new(HostState::new(launch.sets.len()));
+    let state = Arc::new(HostState::new(launch.sets.len() + declared.sets.len()));
     let mut builder = RegistryBuilder::new(
         &[],
         &commands_values,
@@ -1262,7 +1286,15 @@ fn common_start(
         modules
             .iter()
             .flat_map(ModuleHost::declarations)
-            .map(|(module, declared)| (module, declared.code_lists())),
+            .map(|(module, declared)| (module, declared.code_lists()))
+            // Those of the modules only declared too: a program that runs their work itself
+            // answers with their codes (amendment 110).
+            .chain(
+                declared
+                    .codes
+                    .iter()
+                    .map(|(module, lists)| (*module, lists.as_slice())),
+            ),
     )?;
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
     // One origin per host: the registry reads its deadlines on the clock of the freeze.
@@ -1416,6 +1448,7 @@ fn common_start(
         steps,
         journal_wake,
         modules,
+        declared,
         status_board,
         main_thread,
         signals,
@@ -1451,6 +1484,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         steps,
         journal_wake,
         modules: _,
+        declared,
         status_board: _,
         main_thread: _,
         signals,
@@ -1461,8 +1495,16 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         MainTrackHolder::Facade => Some(facade_main_track(&commands, &play)?),
         MainTrackHolder::Program => None,
     };
-    let resolved_sets: Vec<Box<dyn Reflect>> = launch
-        .sets
+    // The sets the program passed, then those of the modules it declares, with their copies and
+    // whether each module starts on: what its server reads and follows (amendment 110).
+    let host_sets: Arc<[&'static SettingSetDecl]> =
+        launch.sets.iter().chain(&declared.sets).copied().collect();
+    let modules_on = declared
+        .modules
+        .iter()
+        .map(|module| (*module, run::initially_on(service.registry(), *module)))
+        .collect();
+    let resolved_sets: Vec<Box<dyn Reflect>> = host_sets
         .iter()
         .filter_map(|set| service.registry().current(set, None))
         .map(|values| {
@@ -1520,7 +1562,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         scheduler,
         resolution_ns,
         state,
-        host_sets: launch.sets,
+        host_sets: Arc::clone(&host_sets),
         pending_facts: None,
         flush: false,
         stop_due: None,
@@ -1532,8 +1574,9 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         service_loop,
         grants,
         agent,
-        sets: launch.sets,
+        sets: host_sets,
         resolved: resolved_sets,
+        modules_on,
         steps,
         reads,
         threads: Arc::new(Mutex::new(Vec::new())),

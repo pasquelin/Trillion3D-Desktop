@@ -82,6 +82,14 @@ fn instrumented_frames(frames: u32, seed: u64) -> Result<u64, GpuTimelineError> 
         if let Some(slot) = end {
             timeline.resolve(slot, i64::from(frame))?;
         }
+        let named = timeline.begin_named_zone("probe named pass");
+        let named_end = timeline.end_zone();
+        if let Some(slot) = named {
+            timeline.resolve(slot, i64::from(frame))?;
+        }
+        if let Some(slot) = named_end {
+            timeline.resolve(slot, i64::from(frame))?;
+        }
         timeline.resynchronize(i64::from(frame));
         plot!("probe state bits", f64::from(state.count_ones()));
         plot!(Memory, "probe state zeros", f64::from(state.count_zeros()));

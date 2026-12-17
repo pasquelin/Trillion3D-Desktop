@@ -43,9 +43,7 @@ fn tracks_run_concurrently() {
         let service = idle_service(&rig.scheduler);
         let b = rig.add_track("l2.second", Rate::whole(120), false, &second, service);
         let start = rig.conductor.time();
-        for step in 0..20 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 20);
         let lots_a = first.lots.locked().clone();
         let lots_b = second.lots.locked().clone();
         assert_eq!(first.steps_of(a), (0..20).collect::<Vec<_>>());
@@ -84,24 +82,12 @@ fn output_stall_bounded() {
         rig.add_stage(MAIN_OUTPUT, stage);
         let mut step = 0;
         let mut run = |rig: &mut Rig, count: u64| {
-            for _ in 0..count {
-                step += 1;
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            }
+            rig.play_steps(start, step + 1, count);
+            step += count;
         };
         run(&mut rig, 10);
-        let dropped = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .map_or(u64::MAX, |track| track.clock.dropped().events)
-        };
-        let dropped_ticks = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .map_or(u64::MAX, |track| track.clock.dropped().ticks)
-        };
+        let dropped = |rig: &Rig| rig.track_clock(track).dropped().events;
+        let dropped_ticks = |rig: &Rig| rig.track_clock(track).dropped().ticks;
         stalled.store(true, Ordering::Release);
         run(&mut rig, 5);
         stalled.store(false, Ordering::Release);
@@ -372,12 +358,8 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.raised", Rate::whole(120), false, &probe, service);
-        let limits = rig
-            .conductor
-            .tracks()
-            .get(track)
-            .map(|track| track.clock.limits().max_pending_ticks);
-        assert_eq!(limits, Some(6), "raised to the steps of one image");
+        let limits = rig.track_clock(track).limits().max_pending_ticks;
+        assert_eq!(limits, 6, "raised to the steps of one image");
         assert!(journal_holds("max_pending_ticks raised from 3 to 6"));
         // Without lockstep, nothing is raised.
         let plain = FrameSettings {
@@ -486,9 +468,7 @@ fn refused_image_keeps_its_slots_in_order() {
             "the image was refused"
         );
         drop(lift);
-        for step in 3..8 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 3, 5);
         // The next image took them in their order.
         let seen = images.images.locked().clone();
         let Some(first) = seen.first() else {
@@ -605,15 +585,11 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         // The second stage goes on: it takes each slot after the first, and every step played
         // is shown by both.
         stalled.store(false, Ordering::Release);
-        for step in 13..=30 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
-        if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = track.pause(start.saturating_add(NanoDuration(30 * STEP_120)));
-        }
-        for step in 31..=36 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 13, 18);
+        let _ = rig
+            .sim_mut(track)
+            .pause(start.saturating_add(NanoDuration(30 * STEP_120)));
+        rig.play_steps(start, 31, 6);
         let played = probe.count_of(track) as u64;
         assert_eq!(ticks(&main_images), played);
         assert_eq!(ticks(&wall_images), played);
@@ -750,9 +726,7 @@ fn the_master_sees_each_step_at_its_next_image() {
         let wall = TestStage::new(graph, 120, start);
         wall.stalled.store(true, Ordering::Release);
         let wall = rig.add_stage(name_key("wall"), wall);
-        for step in 1..=60 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 1, 60);
         assert!(probe.count_of(track) >= 59);
         assert!(
             rig.conductor
@@ -953,12 +927,10 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
                 continue;
             }
             slept += 1;
-            if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
-                track.state = TrackState::Asleep {
-                    since: TickIndex(0),
-                    until: Some(TickIndex(0)),
-                };
-            }
+            rig.sim_mut(b).state = TrackState::Asleep {
+                since: TickIndex(0),
+                until: Some(TickIndex(0)),
+            };
             let held = Lift::holding(&images.hold);
             rig.cycle(start);
             wait_for("every lot back but the image", || {
@@ -1002,7 +974,7 @@ enum WhileWaiting {
 /// Plays two tracks in lockstep, A and B, until the image of a turn that follows A's lot is
 /// refused; `change` happens while that image waits; the image leaves, and turns follow. The
 /// next steps of A and of the track `change` acted on, and the steps that track skipped.
-fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<TickIndex>, u64) {
+fn while_the_image_waits(change: WhileWaiting) -> (TickIndex, TickIndex, u64) {
     within(move || {
         let config = short_queues();
         let mut rig = Rig::with(&config, &lockstep(1), ConductorDrive::Owned);
@@ -1029,9 +1001,8 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
             cycle(&mut rig);
             rig.conductor.lockstep_phase() == LockstepPhase::Image && both_home(&rig)
         });
-        if matches!(change, WhileWaiting::MailWakes | WhileWaiting::PausedAsleep)
-            && let Some(track) = rig.conductor.tracks_mut().get_mut(b)
-        {
+        if matches!(change, WhileWaiting::MailWakes | WhileWaiting::PausedAsleep) {
+            let track = rig.sim_mut(b);
             let since = track.clock.next_tick();
             track.state = TrackState::Asleep { since, until: None };
         }
@@ -1043,10 +1014,7 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
                 mail_to(&mut rig, &mut settings, b, 1, Mail::Route);
                 // The route delivers it while the image waits, and wakes it.
                 cycle(&mut rig);
-                assert_eq!(
-                    rig.conductor.tracks().get(b).map(|sim| sim.state),
-                    Some(TrackState::Awake)
-                );
+                assert_eq!(rig.track_state(b), TrackState::Awake);
                 b
             }
             WhileWaiting::Resumed => {
@@ -1081,12 +1049,7 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
                 && !rig.conductor.in_flight_of(watched)
                 && both_home(&rig)
         });
-        let next = |id| {
-            rig.conductor
-                .tracks()
-                .get(id)
-                .map(|track| track.clock.next_tick())
-        };
+        let next = |id| rig.track_clock(id).next_tick();
         let skipped = rig.conductor.steps_slept(watched).unwrap_or(0);
         (next(a), next(watched), skipped)
     })
@@ -1138,11 +1101,7 @@ fn mail_to(rig: &mut Rig, settings: &mut TrialSettings, track: TrackId, value: u
         panic!("a buffer for the track");
     };
     settings.give_back_version(version);
-    let at = rig
-        .conductor
-        .tracks()
-        .get(track)
-        .map_or(TickIndex(0), |sim| sim.clock.next_tick());
+    let at = rig.track_clock(track).next_tick();
     match way {
         Mail::Mailbox => assert!(rig.home_lot(track).mailbox.push(delta, at).is_ok()),
         Mail::Route => {
@@ -1221,10 +1180,11 @@ fn in_lockstep_the_main_track_held_then_paused_and_resumed_skips_nothing() {
             rig.conductor.lockstep_phase() == LockstepPhase::Image && both_home(&rig)
         });
         // B falls asleep, without a deadline: asleep as the image of the next turn waits.
-        if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
-            let since = track.clock.next_tick();
-            track.state = TrackState::Asleep { since, until: None };
-        }
+        let sim = rig.sim_mut(b);
+        sim.state = TrackState::Asleep {
+            since: sim.clock.next_tick(),
+            until: None,
+        };
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let lift = refuse_the_next_image(&mut rig, a, &config, &release);
         // Its mail wakes it while the image waits. A's mailbox full, a version for A waits on
@@ -1232,10 +1192,7 @@ fn in_lockstep_the_main_track_held_then_paused_and_resumed_skips_nothing() {
         // until then.
         mail_to(&mut rig, &mut settings, b, 1, Mail::Mailbox);
         cycle(&mut rig);
-        assert_eq!(
-            rig.conductor.tracks().get(b).map(|sim| sim.state),
-            Some(TrackState::Awake)
-        );
+        assert_eq!(rig.track_state(b), TrackState::Awake);
         let mut value = 2;
         while !rig.home_lot(a).mailbox.is_full() {
             mail_to(&mut rig, &mut settings, a, value, Mail::Mailbox);
@@ -1574,22 +1531,17 @@ fn the_period_follows_a_new_main_track() {
         let first = rig.add_track("l2.first_main", Rate::whole(120), false, &probe, service);
         let service = idle_service(&rig.scheduler);
         let second = rig.add_track("l2.second_main", Rate::whole(30), false, &probe, service);
-        let step_of = |rig: &Rig, track| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .map(|track| track.clock.step().duration_ns)
-        };
+        let step_of = |rig: &Rig, track| rig.track_clock(track).step().duration_ns;
         let period = |rig: &Rig| rig.conductor.target_frame_period().map(|period| period.0);
         assert_ne!(step_of(&rig, first), step_of(&rig, second));
-        assert_eq!(period(&rig), step_of(&rig, first));
+        assert_eq!(period(&rig), Some(step_of(&rig, first)));
         if let Err(error) = rig.conductor.set_main_track(second) {
             panic!("{error}");
         }
         let start = rig.conductor.time();
         rig.settle(start);
         assert!(probe.count_of(first) >= 1, "a lot back");
-        assert_eq!(period(&rig), step_of(&rig, second));
+        assert_eq!(period(&rig), Some(step_of(&rig, second)));
     });
 }
 
@@ -1657,13 +1609,11 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
             "the service refused: {status:?}"
         );
         // By the rule of the conductor itself: no slot free, to continue or to take back.
-        let conductor = &rig.conductor;
+        let next = rig.track_clock(main).next_tick();
         assert!(
-            conductor
-                .tracks()
-                .get(main)
-                .zip(conductor.ring(main))
-                .is_some_and(|(track, ring)| !ring.can_take_for_steps(track.clock.next_tick())),
+            rig.conductor
+                .ring(main)
+                .is_some_and(|ring| !ring.can_take_for_steps(next)),
             "no slot for the steps: {status:?}"
         );
         assert_eq!(probe.count_of(main), played, "no step");

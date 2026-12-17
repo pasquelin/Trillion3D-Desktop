@@ -10,7 +10,7 @@ pub(crate) mod surface;
 use core::any::Any;
 use core::num::NonZeroU32;
 
-use t3dd_base::DisplayKey;
+use t3dd_base::{DisplayKey, MonotonicClock};
 use t3dd_collections::NameId;
 
 use crate::model::capability::GpuCapabilities;
@@ -25,7 +25,9 @@ use crate::settings::memory::{GpuFlightSettings, ObjectOptions, within};
 use crate::settings::pipeline::{GpuPipelineCacheSettings, PipelineOptions};
 use crate::settings::surface::SurfaceOptions;
 use crate::settings::tape::TapeOptions;
+use crate::settings::validate::GpuValidateSettings;
 use crate::settings::watch::WatchOptions;
+use crate::timing::{ClockSample, GpuTimestamp};
 
 pub use objects::{
     CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
@@ -33,7 +35,8 @@ pub use objects::{
 };
 pub use submit::{
     ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COPY_ACROSS_FORMATS, COPY_OVERLAPPING,
-    COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, EncodeReport, HeadCuts, KeptBatch,
+    COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, DECLARED_WAITS, DeclaredPass,
+    DeclaredUse, DeclaredView, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts, KeptBatch,
     KeptEntry, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE, PASS_COMMAND_REFUSED,
     READ_OF_ANOTHER_FORMAT, ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
     SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination, check_copy_source,
@@ -85,6 +88,8 @@ pub struct DeviceOptions {
     pub surfaces: SurfaceOptions,
     /// How its pipelines are made, and the folder of the cache of its driver.
     pub pipelines: PipelineOptions,
+    /// The check of the declared accesses its boundary reserves at the opening.
+    pub validate: GpuValidateSettings,
 }
 
 impl DeviceOptions {
@@ -180,6 +185,26 @@ pub trait DeviceBackend:
         None
     }
 
+    /// Whether the validation of its API is in force (`gpu.validate.api`, `docs/design/gpu.md`
+    /// amendment 77 line 12): read once at its opening; under Metal, the process launched with
+    /// its layer of validation. `false` for a realization without one.
+    fn api_validation(&self) -> bool {
+        false
+    }
+
+    /// Whether it judges the declared accesses of each submission itself, its check on
+    /// (`gpu.validate.declared_accesses`, `docs/design/gpu.md` §3.9): the strict verifier then
+    /// does not judge a missing cut again. `false` for a realization without that check.
+    fn judges_declared_accesses(&self) -> bool {
+        false
+    }
+
+    /// Whether its API has layouts of images: `false` where a layout mismatch is invisible to
+    /// the API (Metal, the reference), which the strict verifier then refuses (§3.9).
+    fn has_layouts(&self) -> bool {
+        true
+    }
+
     /// Verifies the signed table of a package of shaders by the boundary (§3.14, F8): the
     /// signature under the key of the build, then the table read; the package it gives carries
     /// the proof of the boundary, which `create_pipeline` reads back. No native call; off the
@@ -264,6 +289,43 @@ pub trait DeviceBackend:
         _settings: &GpuPipelineCacheSettings,
     ) -> Result<u64, GpuError> {
         Err(not_carried_yet("native_pipeline_cache"))
+    }
+
+    /// Reads the clock of the card between two readings of `clock` (F24, §3.21): Vulkan by its
+    /// calibrated timestamps, Direct3D 12 by the calibration of its queue, Metal by sampling
+    /// its timestamps; with the period of a tick its API states. At the service point of the
+    /// module, once per `gpu.timing.calibration_ms`, off the image. By default, the realization
+    /// calibrates nothing yet, and no range of timing is read.
+    ///
+    /// # Errors
+    ///
+    /// By default `gpu.path_blocked`; the layer then asks no more.
+    fn calibrate_clocks(&self, _clock: &MonotonicClock) -> Result<ClockSample, GpuError> {
+        Err(not_carried_yet("timing"))
+    }
+
+    /// Moves into `out` the timestamps the card wrote at the `begin_timing` and `end_timing`
+    /// of the batches that ended, oldest first on each native queue, never one of a batch not
+    /// ended: their count. At the service point of the module, off the image, called again while
+    /// it fills `out`. No wait, no allocation. By default, none.
+    ///
+    /// **A submission whole.** Once a submission ended, every timestamp of it is handed back
+    /// within the calls of one service point, never some at one and the rest at a later one:
+    /// the layer publishes the time of an image at the end of the service point that read its
+    /// ranges. All three interfaces give that: the results of the queries of a submission are
+    /// all available once it completed (Vulkan, after its fence; Direct3D 12, resolved in the
+    /// same list, read after its fence; Metal, the counter samples resolved once the command
+    /// buffer completed). A timestamp the realization cannot keep is counted
+    /// (`timestamps_lost`), and the rest of its submission dropped with it: a lost end never
+    /// pairs with the beginning of an outer range.
+    fn take_timestamps(&self, _out: &mut [GpuTimestamp]) -> usize {
+        0
+    }
+
+    /// The timestamps the realization lost since the opening (a place missing where the card
+    /// wrote them), with the rest of their submission. By default, none.
+    fn timestamps_lost(&self) -> u64 {
+        0
     }
 }
 

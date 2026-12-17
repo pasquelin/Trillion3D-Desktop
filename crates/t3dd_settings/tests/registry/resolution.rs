@@ -971,15 +971,9 @@ fn profile_value_refused_by_its_set_check() {
         vec![crate::set("render.bench", SettingValue::Bool(true))],
         0,
     );
-    let [ReplyOutcome::Written(Err(t3dd_settings::Refusal::Judged { refused }))] = &replies[..]
-    else {
-        panic!("the choice is refused: {replies:?}");
-    };
-    let [(path, _, error)] = &refused[..] else {
-        panic!("one line refused: {refused:?}");
-    };
+    let (path, error) = crate::the_one_line_judged(&replies);
     // The line of a write is in no file.
-    assert_eq!(&**path, "");
+    assert_eq!(path, "");
     assert_eq!(error.code, codes::INVALID_COMBINATION);
     for said in [
         "render.bench: the free profile bench it chooses breaks the check of task.throttle",

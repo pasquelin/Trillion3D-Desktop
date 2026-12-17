@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{
-    BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, BoundaryReport, NoDocuments,
-    PlayLimits, Registry, StepSink, TrackCommands, apply_surface_writes, play_boundary_reads,
+    BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, BoundaryReport, HeldCall, HeldEnd,
+    NoDocuments, PlayLimits, Registry, StepSink, TrackCommands, apply_surface_writes,
+    play_boundary_reads,
 };
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{EcsError, World};
@@ -19,6 +20,7 @@ use t3dd_settings::SettingSetDecl;
 use super::clock::read_clock;
 use super::errors;
 use super::reads::{BoundaryDeadline, ReadsKeys};
+use crate::commands::{LOOP_HELD_PLACES, TrackControl};
 use crate::conductor::{FrameConductor, TrackClockSettings};
 use crate::track::FrameError;
 
@@ -86,6 +88,10 @@ pub struct TrackBoundary {
     /// lot of service in the copies, in a lot of steps or of no step: true at first, so that the
     /// first lot reads it.
     budget_moved: bool,
+    /// Whether step 1c applied a version since the conductor last read the global settings it
+    /// follows in the copies of the main track (`frame.run.*`, `frame.output.phase_master`): true
+    /// at first, so that the first lot back reads them.
+    globals_moved: bool,
     /// Whether the boundary of the last step node 1 opened played a command, of a system or of
     /// a surface: what keeps the track awake at the node that closes that step.
     played: bool,
@@ -147,6 +153,7 @@ impl TrackBoundary {
             clock_reads: 0,
             reads_left: None,
             budget_moved: true,
+            globals_moved: true,
             played: false,
             steps: Box::new(NoDocuments),
             hook: None,
@@ -167,6 +174,7 @@ impl TrackBoundary {
     #[inline]
     pub(super) fn note_settings_applied(&mut self) {
         self.budget_moved = true;
+        self.globals_moved = true;
     }
 
     /// Whether a version was applied since the budget of a lot of service was last read, which
@@ -174,6 +182,14 @@ impl TrackBoundary {
     #[inline]
     pub(crate) fn take_budget_moved(&mut self) -> bool {
         core::mem::take(&mut self.budget_moved)
+    }
+
+    /// Whether a version was applied since the conductor last read the global settings it
+    /// follows in the copies of the main track: one test of a flag per lot of steps of the main
+    /// track.
+    #[inline]
+    pub(crate) fn take_globals_moved(&mut self) -> bool {
+        core::mem::take(&mut self.globals_moved)
     }
 
     /// The settings of the clock node 1 read since they were last taken; `None` when it read
@@ -219,10 +235,11 @@ impl TrackBoundary {
         drop(source);
         let compared_at = world.version();
         let (budget, play_limits) = (reader.read)(world, rate);
-        // Refused, the registry changed nothing (`Registry::open_track` refuses before the
-        // place opens): the table before, if any, stays open.
+        // Refused, the registry changed nothing (`Registry::open_track_holding` refuses before
+        // the place opens): the table before, if any, stays open. Two answers held by the
+        // commands of control of the loop (`frame.md` amendment 17 point 156 (a)).
         let commands = registry
-            .open_track(track, &play_limits)
+            .open_track_holding(track, &play_limits, LOOP_HELD_PLACES)
             .map_err(|error| error.0)?;
         // A boundary opened again: its table before is closed for good now, its calls and the
         // reads still pending in the world answered, before the new table of reads takes their
@@ -255,6 +272,15 @@ impl TrackBoundary {
         Ok(())
     }
 
+    /// The calls the boundaries of step `tick` ranked so far, which the history of the step
+    /// counts: zero for a table not opened.
+    #[inline]
+    pub(super) fn ranked_at(&self, tick: TickIndex) -> u32 {
+        self.open
+            .as_ref()
+            .map_or(0, |open| open.commands.ranked_at(tick))
+    }
+
     /// Node 1: whether the boundary of the step it opens played a command.
     #[inline]
     pub(super) fn note_played(&mut self, played: bool) {
@@ -273,16 +299,28 @@ impl TrackBoundary {
             || self.work_left(world)
     }
 
-    /// Whether the table of the track holds work a later boundary plays: a game action dated
-    /// for a step to come, or a read the deadline of the reads left, whose table is looked at by
-    /// its key, only when a deadline was written since it was last seen empty. An answer that
-    /// waits only for its place in the outbound queue is no work: the take of an envelope that
-    /// frees a place wakes the track (`frame.md` amendment 43).
+    /// Whether the table of the track holds work a later boundary plays and whose step it cannot
+    /// sleep until: a game action dated by an instant, whose step only its time base says, or a
+    /// read the deadline of the reads left, whose table is looked at by its key, only when a
+    /// deadline was written since it was last seen empty. Actions all dated by a step keep it
+    /// awake no more: it sleeps until the nearest (`next_dated_step`, `frame.md` amendment 63
+    /// point 5). An answer that waits only for its place in the outbound queue is no work: the
+    /// take of an envelope that frees a place wakes the track (`frame.md` amendment 43).
     fn work_left(&self, world: &World) -> bool {
         let Some(open) = self.open.as_ref() else {
             return false;
         };
-        open.commands.dated() > 0 || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
+        (open.commands.dated() > 0 && open.commands.next_dated_step().is_none())
+            || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
+    }
+
+    /// The step of the nearest game action of the table of the track, when every action waiting
+    /// is dated by a step: a step its sleep ends at, as the deadline of a system does
+    /// (`docs/design/commandes.md` amendment 118). None without a table, or when no action waits
+    /// or one is dated by an instant. One comparison, no walk.
+    #[inline]
+    pub(crate) fn next_dated_step(&self) -> Option<TickIndex> {
+        self.open.as_ref()?.commands.next_dated_step()
     }
 
     /// Refuses every call to `track` from now on, its removal under way
@@ -413,19 +451,37 @@ impl TrackBoundary {
         &mut self,
         registry: &Registry,
         world: &mut World,
-        tick: TickIndex,
-        track: TrackId,
+        (tick, track): (TickIndex, TrackId),
+        control: &mut TrackControl,
     ) -> Result<bool, EcsError> {
         let Self { open, steps, .. } = self;
         let Some(open) = open.as_mut() else {
             return Ok(false);
         };
+        // The cell of control lent: a menu of pause of the game sends `frame.pause` too.
         world.drain_sent_commands(&mut open.commands.sent_calls(
             registry,
             tick,
             track,
             &mut **steps,
+            Some(control),
         ))
+    }
+
+    /// Node 1 of a lot without a step: the end of a call of control the conductor posted, given
+    /// back at the rank of an end of work applied at the boundary (`TrackCommands::answer_held`).
+    /// A receipt its table no longer holds (the table opened again, which answered it) is
+    /// refused there; nothing else to do with it.
+    pub(super) fn answer_held(
+        &mut self,
+        registry: &Registry,
+        tick: TickIndex,
+        held: HeldCall,
+        end: HeldEnd<'_>,
+    ) {
+        if let Some(open) = self.open.as_mut() {
+            let _answered = open.commands.answer_held(registry, tick, held, end);
+        }
     }
 
     /// Step (b) of node 1: the envelopes left waiting, the game actions of the step and the
@@ -439,9 +495,8 @@ impl TrackBoundary {
         &mut self,
         registry: &Registry,
         world: &mut World,
-        tick: TickIndex,
-        opens_step: bool,
-        track: TrackId,
+        (tick, opens_step, track): (TickIndex, bool, TrackId),
+        control: &mut TrackControl,
     ) -> Option<BoundaryReport> {
         let Self {
             open, steps, hook, ..
@@ -462,6 +517,7 @@ impl TrackBoundary {
                     Some(hook) => Some(&mut **hook),
                     None => None,
                 },
+                owner_state: Some(control),
             },
         ))
     }
@@ -531,8 +587,14 @@ impl FrameConductor {
             .ok_or_else(|| errors::lot_not_home(track))?;
         let rate = lot.plan.anchor.rate;
         let crate::conductor::TrackLot {
-            world, boundary, ..
+            world,
+            boundary,
+            control,
+            ..
         } = lot;
-        boundary.open(track, world, rate)
+        boundary.open(track, world, rate)?;
+        // The table before, closed, answered the calls it held: no end of theirs is given back.
+        control.forget_receipts();
+        Ok(())
     }
 }

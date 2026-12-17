@@ -50,7 +50,9 @@ mod template;
 pub(crate) mod tests;
 mod variant;
 
-pub(crate) use clock::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, read_clock};
+pub(crate) use clock::{
+    CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, Waiting, read_clock, whole,
+};
 pub(crate) use close::place_step_hooks;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use close::{TemplatePanicAsked, panic_a_template_node_once};

@@ -21,9 +21,16 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::{BundleValue, GroupOf};
-use crate::registry::detached::{DetachedColumn, DetachedVec, stage_from_source, taken_value};
+use crate::registry::detached::{
+    DetachedColumn, DetachedVec, assign_in_place, stage_from_source, taken_value,
+};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::storage::{ColumnCells, Row, Switches, as_index};
+
+/// What hears the value a row holds before a write in place replaces it
+/// (`ErasedColumns::assign_reflected`): the comparison of the bits of before, for a type that
+/// records its replacements.
+pub(crate) type HeardBefore<'h> = Option<&'h mut dyn FnMut(&dyn Reflect)>;
 
 /// No column for an archetype, in `DenseStore::column_of_archetype`.
 const NO_COLUMN: u32 = u32::MAX;
@@ -221,6 +228,10 @@ pub(super) struct DenseStore<T> {
     /// row moves: pushed or assigned when every value of the change is accepted, dropped
     /// otherwise.
     staged: Option<T>,
+    /// Whether a value of `T` is assigned whole (`TypeDesc::assigns_whole`), read once, when
+    /// the store is made: a value of the type is then written in place over the one a row
+    /// holds (docs/design/ecs.md amendment 80).
+    assigns_whole: bool,
 }
 
 impl<T: Reflected> DenseStore<T> {
@@ -235,6 +246,7 @@ impl<T: Reflected> DenseStore<T> {
             by_row,
             account,
             staged: None,
+            assigns_whole: T::TYPE_DESC.assigns_whole(),
         }
     }
 
@@ -389,6 +401,18 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
         row: Row,
         version: u64,
     ) -> Result<(), EcsError>;
+    /// Writes `value` into the value at `row`, in place, changed at `version`
+    /// (`assign_in_place`), `before` hearing the value held first: one reach of the row.
+    /// `Ok(false)`, nothing written nor heard, for a value of another type or a type not
+    /// assigned whole, which the caller stages as a new value.
+    fn assign_reflected(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        value: &dyn Reflect,
+        version: u64,
+        before: HeardBefore<'_>,
+    ) -> Result<bool, EcsError>;
     /// The value at `row`, to write.
     fn value_mut(&mut self, archetype: ArchetypeId, row: Row) -> Option<&mut dyn Reflect>;
     /// Calls `f` with the value at `row`, its chunk borrowed in shared mode.
@@ -647,6 +671,33 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
     ) -> Result<(), EcsError> {
         let value = self.staged.take().ok_or(EcsError::NoComponent)?;
         self.assign_at(archetype, row, version, value)
+    }
+
+    fn assign_reflected(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        value: &dyn Reflect,
+        version: u64,
+        before: HeardBefore<'_>,
+    ) -> Result<bool, EcsError> {
+        if !self.assigns_whole || !value.type_desc().same_type(T::TYPE_DESC) {
+            return Ok(false);
+        }
+        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
+        let slot = chunk
+            .rows
+            .get_mut(as_index(offset))
+            .ok_or(EcsError::NoSuchRow)?;
+        if let Some(before) = before {
+            before(slot);
+        }
+        if !assign_in_place(slot, value)? {
+            return Ok(false);
+        }
+        chunk.meta.marks.mark(as_index(offset), version);
+        raise(column_version, version);
+        Ok(true)
     }
 
     fn value_mut(&mut self, archetype: ArchetypeId, row: Row) -> Option<&mut dyn Reflect> {

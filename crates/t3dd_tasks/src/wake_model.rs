@@ -513,32 +513,7 @@ struct Scenario {
 /// threads of its own; then the main thread waits for every task to be taken.
 fn run(scenario: &Scenario, act: impl FnOnce(&Arc<World>) -> Vec<thread::JoinHandle<()>>) {
     let places = scenario.kinds.len();
-    let world = Arc::new(World {
-        kinds: scenario.kinds.clone(),
-        workers: u32::try_from(
-            scenario
-                .kinds
-                .iter()
-                .filter(|kind| **kind == Kind::Worker)
-                .count(),
-        )
-        .unwrap_or(0),
-        bands: AtomicU32::new(0),
-        shelf: AtomicU32::new(0),
-        runs_open: AtomicU32::new(scenario.runs_open),
-        searching: AtomicU32::new(0),
-        sleepers: AtomicU32::new(0),
-        taken: AtomicU32::new(0),
-        deadline: AtomicU32::new(NO_DEADLINE),
-        keeper: AtomicU32::new(0),
-        returning: AtomicU32::new(0),
-        told: AtomicU32::new(0),
-        keeps_until: AtomicU32::new(NO_DEADLINE),
-        leave: (0..places).map(|_| AtomicBool::new(false)).collect(),
-        go: AtomicBool::new(false),
-        threads: OnceLock::new(),
-        main: thread::current(),
-    });
+    let world = new_world(scenario.kinds.clone(), 0, scenario.runs_open);
     let participants: Vec<_> = (0..places)
         .map(|me| {
             let world = Arc::clone(&world);
@@ -680,9 +655,9 @@ fn wake_protocol_the_shelf_without_workers() {
     });
 }
 
-/// A world for a targeted scenario: places of `kinds`, `asleep` already asleep (bits set
-/// without threads: participants that never wake), the runs open at first.
-fn targeted_world(kinds: Vec<Kind>, asleep: u32, runs_open: u32) -> Arc<World> {
+/// A world of places of `kinds`, `asleep` already asleep (bits set without threads, in a
+/// targeted scenario: participants that never wake), the runs open at first.
+fn new_world(kinds: Vec<Kind>, asleep: u32, runs_open: u32) -> Arc<World> {
     let places = kinds.len();
     Arc::new(World {
         workers: u32::try_from(kinds.iter().filter(|kind| **kind == Kind::Worker).count())
@@ -847,7 +822,7 @@ const TARGETED_BOUND: (usize, usize) = (3, 3);
 fn wake_protocol_targeted_wake_one_retries() {
     crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0: the sleeper (a worker); place 1: one asleep that wakes by itself.
-        let world = targeted_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
+        let world = new_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
         targeted(
             &world,
             0,
@@ -870,7 +845,7 @@ fn wake_protocol_targeted_wake_one_retries() {
 fn wake_protocol_targeted_wake_worker_retries() {
     crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0: the sleeper (a worker); place 1: an attached participant asleep for good.
-        let world = targeted_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
+        let world = new_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
         targeted(
             &world,
             0,
@@ -886,7 +861,7 @@ fn wake_protocol_targeted_wake_worker_retries() {
 fn wake_protocol_targeted_wake_worker_hands_over_to_wake_one() {
     crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0: a worker, busy (never asleep); place 1: the sleeper, attached.
-        let world = targeted_world(vec![Kind::Worker, Kind::Attached], 0, 0);
+        let world = new_world(vec![Kind::Worker, Kind::Attached], 0, 0);
         targeted(
             &world,
             1,
@@ -902,7 +877,7 @@ fn wake_protocol_targeted_wake_worker_hands_over_to_wake_one() {
 fn wake_protocol_targeted_shelf_post_races_the_close() {
     crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0: the sleeper (a worker); a run open at first.
-        let world = targeted_world(vec![Kind::Worker], 0, 1);
+        let world = new_world(vec![Kind::Worker], 0, 1);
         targeted(
             &world,
             0,
@@ -945,7 +920,7 @@ fn deadline_scenario(start: KeeperAtStart) {
         } else {
             (vec![Kind::Worker, Kind::Worker], 0, 1)
         };
-        let world = targeted_world(kinds, asleep, 0);
+        let world = new_world(kinds, asleep, 0);
         // The deadline at first, the keeper (place plus one), the one that leaves counted.
         let (deadline, keeper, counted) = match start {
             KeeperAtStart::NoDeadline => (false, 0, true),
@@ -1051,7 +1026,7 @@ fn returning_keeper_scenario(after: AfterDue) {
         } else {
             0
         };
-        let world = targeted_world(vec![Kind::Worker, Kind::Worker], asleep, 0);
+        let world = new_world(vec![Kind::Worker, Kind::Worker], asleep, 0);
         world.searching.store(u32::from(counted), Ordering::SeqCst);
         if matches!(after, AfterDue::Sleeps) {
             let stayed_asleep = targeted_after(
@@ -1296,7 +1271,7 @@ fn wake_protocol_targeted_the_shelf_of_steps_is_taken() {
 fn wake_protocol_targeted_a_cleared_deadline_wakes_nobody() {
     crate::atomics::bounded_checker(TARGETED_BOUND).check(|| {
         // Place 0, an attached participant, never keeps time; place 1, a worker, is busy.
-        let world = targeted_world(vec![Kind::Attached, Kind::Worker], 0, 0);
+        let world = new_world(vec![Kind::Attached, Kind::Worker], 0, 0);
         let stayed_asleep = targeted(&world, 0, Vec::new(), |world| {
             // The sleeper fell asleep; one is posed, its poser not yet at its
             // wake, and the last timer is disarmed at once.
@@ -1310,28 +1285,43 @@ fn wake_protocol_targeted_a_cleared_deadline_wakes_nobody() {
     });
 }
 
-/// The shelf of the indivisible steps without a worker of service (`core.md` amendment 88, its
-/// first point): an attached participant takes it only while no run of a frame band is open. A
-/// post pushes, passes a barrier and wakes it when the engine's rule says someone takes the shelf
-/// (`indivisible_takeable_by`); the close of the last run passes a barrier and wakes it when the
-/// shelf holds a step (`close_frame_run`). It sleeps once as the engine does: its bit, a barrier,
-/// its last look by the same rule (`sleeper_work`), then `park`.
-struct Indivisible {
-    shelf: AtomicU32,
-    runs_open: AtomicU32,
+/// The one sleeper of the scenarios of a shelf (`Indivisible`, `Preparation`, `FailedTake`,
+/// `Lowered`, `WaitedPreparation`): its mark of sleep, where it stands, the release the main
+/// thread gives it, and its thread, to wake it.
+struct Sleeper {
     asleep: AtomicBool,
     stands: AtomicU32,
     release: AtomicBool,
     thread: OnceLock<Thread>,
-    /// The close leaves the shelf unread (fault planted: `ClosedWithoutLook`).
-    close_looks: bool,
 }
 
-/// Fixed (model): the workers of service of the scenario of the indivisible shelf: none.
-const NO_SERVICE_WORKER: u32 = 0;
+impl Sleeper {
+    /// A sleeper that looks, its mark of sleep at first `asleep`.
+    fn new(asleep: bool) -> Self {
+        Self {
+            asleep: AtomicBool::new(asleep),
+            stands: AtomicU32::new(LOOKING),
+            release: AtomicBool::new(false),
+            thread: OnceLock::new(),
+        }
+    }
 
-impl Indivisible {
-    /// Wakes the participant asleep: its bit taken, then `unpark`.
+    /// Starts the thread of the sleeper of `world`, which plays `body`, and keeps that thread to
+    /// wake it.
+    fn start<W: Send + Sync + 'static>(
+        &self,
+        world: &Arc<W>,
+        body: fn(&W),
+    ) -> thread::JoinHandle<()> {
+        let handle = {
+            let world = Arc::clone(world);
+            thread::spawn(move || body(&world))
+        };
+        assert!(self.thread.set(handle.thread().clone()).is_ok());
+        handle
+    }
+
+    /// Wakes the sleeper: its mark taken, then `unpark`.
     fn wake(&self) {
         if self
             .asleep
@@ -1343,6 +1333,60 @@ impl Indivisible {
         }
     }
 
+    /// One sleep, as `sleep_once`: its mark, a barrier, its last look (`has_work`), then `park`
+    /// when it sees nothing; it ends when the main thread lets it.
+    fn sleep_once(&self, has_work: impl FnOnce() -> bool) {
+        self.asleep.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if has_work() {
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        } else {
+            self.stands.store(PARKED, Ordering::SeqCst);
+            thread::park();
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        }
+        while !self.release.load(Ordering::SeqCst) {
+            thread::park();
+        }
+    }
+
+    /// Once the sleeper looked: whether it is parked, its mark still set (nobody took it to wake
+    /// it).
+    fn parked_asleep(&self) -> bool {
+        while self.stands.load(Ordering::SeqCst) == LOOKING {
+            thread::yield_now();
+        }
+        self.stands.load(Ordering::SeqCst) == PARKED && self.asleep.load(Ordering::SeqCst)
+    }
+
+    /// Lets the sleeper go, and waits for its thread `handle`.
+    fn let_go(&self, handle: thread::JoinHandle<()>) {
+        self.release.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.get() {
+            thread.unpark();
+        }
+        assert!(handle.join().is_ok());
+    }
+}
+
+/// The shelf of the indivisible steps without a worker of service (`core.md` amendment 88, its
+/// first point): an attached participant takes it only while no run of a frame band is open. A
+/// post pushes, passes a barrier and wakes it when the engine's rule says someone takes the shelf
+/// (`indivisible_takeable_by`); the close of the last run passes a barrier and wakes it when the
+/// shelf holds a step (`close_frame_run`). It sleeps once as the engine does: its bit, a barrier,
+/// its last look by the same rule (`sleeper_work`), then `park`.
+struct Indivisible {
+    shelf: AtomicU32,
+    runs_open: AtomicU32,
+    sleeper: Sleeper,
+    /// The close leaves the shelf unread (fault planted: `ClosedWithoutLook`).
+    close_looks: bool,
+}
+
+/// Fixed (model): the workers of service of the scenario of the indivisible shelf: none.
+const NO_SERVICE_WORKER: u32 = 0;
+
+impl Indivisible {
     /// Whether someone takes the shelf now, by the engine's rule.
     fn takeable(&self) -> bool {
         crate::participant::indivisible_takeable_by(
@@ -1361,7 +1405,7 @@ impl Indivisible {
         self.shelf.fetch_add(1, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         if self.takeable() {
-            self.wake();
+            self.sleeper.wake();
         }
     }
 
@@ -1370,24 +1414,13 @@ impl Indivisible {
         self.runs_open.store(0, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         if self.close_looks && self.shelf.load(Ordering::SeqCst) > 0 {
-            self.wake();
+            self.sleeper.wake();
         }
     }
 
     /// One sleep, as `sleep_once`; it ends when the main thread lets it.
     fn sleep_once(&self) {
-        self.asleep.store(true, Ordering::SeqCst);
-        fence(Ordering::SeqCst);
-        if self.has_work() {
-            self.stands.store(AWAKE, Ordering::SeqCst);
-        } else {
-            self.stands.store(PARKED, Ordering::SeqCst);
-            thread::park();
-            self.stands.store(AWAKE, Ordering::SeqCst);
-        }
-        while !self.release.load(Ordering::SeqCst) {
-            thread::park();
-        }
+        self.sleeper.sleep_once(|| self.has_work());
     }
 }
 
@@ -1400,33 +1433,18 @@ fn indivisible_shelf_scenario(close_looks: bool) {
         let world = Arc::new(Indivisible {
             shelf: AtomicU32::new(0),
             runs_open: AtomicU32::new(1),
-            asleep: AtomicBool::new(false),
-            stands: AtomicU32::new(LOOKING),
-            release: AtomicBool::new(false),
-            thread: OnceLock::new(),
+            sleeper: Sleeper::new(false),
             close_looks,
         });
-        let sleeper = {
-            let world = Arc::clone(&world);
-            thread::spawn(move || world.sleep_once())
-        };
-        assert!(world.thread.set(sleeper.thread().clone()).is_ok());
+        let sleeper = world.sleeper.start(&world, Indivisible::sleep_once);
         let poster = {
             let world = Arc::clone(&world);
             thread::spawn(move || world.post())
         };
         world.close_run();
         assert!(poster.join().is_ok());
-        while world.stands.load(Ordering::SeqCst) == LOOKING {
-            thread::yield_now();
-        }
-        let lost =
-            world.stands.load(Ordering::SeqCst) == PARKED && world.asleep.load(Ordering::SeqCst);
-        world.release.store(true, Ordering::SeqCst);
-        if let Some(thread) = world.thread.get() {
-            thread.unpark();
-        }
-        assert!(sleeper.join().is_ok());
+        let lost = world.sleeper.parked_asleep();
+        world.sleeper.let_go(sleeper);
         assert!(
             !lost,
             "an indivisible step was left to nobody once the run closed"
@@ -1457,10 +1475,7 @@ fn wake_protocol_targeted_a_close_without_its_look_is_found() {
 struct Preparation {
     shelf: AtomicU32,
     in_flight: AtomicU32,
-    asleep: AtomicBool,
-    stands: AtomicU32,
-    release: AtomicBool,
-    thread: OnceLock<Thread>,
+    sleeper: Sleeper,
     /// The end of a creation reads the shelf (fault planted: off).
     end_looks: bool,
 }
@@ -1469,17 +1484,6 @@ struct Preparation {
 const ADMITTED: u32 = 1;
 
 impl Preparation {
-    fn wake(&self) {
-        if self
-            .asleep
-            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-            && let Some(thread) = self.thread.get()
-        {
-            thread.unpark();
-        }
-    }
-
     /// What the helper takes: a step, and a place under the bound.
     fn has_work(&self) -> bool {
         self.shelf.load(Ordering::SeqCst) > 0
@@ -1491,24 +1495,13 @@ impl Preparation {
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         if self.end_looks && self.shelf.load(Ordering::SeqCst) > 0 {
-            self.wake();
+            self.sleeper.wake();
         }
     }
 
     /// One sleep of the helper, as its loop sleeps; it ends when the main thread lets it.
     fn sleep_once(&self) {
-        self.asleep.store(true, Ordering::SeqCst);
-        fence(Ordering::SeqCst);
-        if self.has_work() {
-            self.stands.store(AWAKE, Ordering::SeqCst);
-        } else {
-            self.stands.store(PARKED, Ordering::SeqCst);
-            thread::park();
-            self.stands.store(AWAKE, Ordering::SeqCst);
-        }
-        while !self.release.load(Ordering::SeqCst) {
-            thread::park();
-        }
+        self.sleeper.sleep_once(|| self.has_work());
     }
 }
 
@@ -1520,28 +1513,13 @@ fn preparation_shelf_scenario(end_looks: bool) {
         let world = Arc::new(Preparation {
             shelf: AtomicU32::new(1),
             in_flight: AtomicU32::new(ADMITTED),
-            asleep: AtomicBool::new(false),
-            stands: AtomicU32::new(LOOKING),
-            release: AtomicBool::new(false),
-            thread: OnceLock::new(),
+            sleeper: Sleeper::new(false),
             end_looks,
         });
-        let sleeper = {
-            let world = Arc::clone(&world);
-            thread::spawn(move || world.sleep_once())
-        };
-        assert!(world.thread.set(sleeper.thread().clone()).is_ok());
+        let sleeper = world.sleeper.start(&world, Preparation::sleep_once);
         world.end_creation();
-        while world.stands.load(Ordering::SeqCst) == LOOKING {
-            thread::yield_now();
-        }
-        let lost =
-            world.stands.load(Ordering::SeqCst) == PARKED && world.asleep.load(Ordering::SeqCst);
-        world.release.store(true, Ordering::SeqCst);
-        if let Some(thread) = world.thread.get() {
-            thread.unpark();
-        }
-        assert!(sleeper.join().is_ok());
+        let lost = world.sleeper.parked_asleep();
+        world.sleeper.let_go(sleeper);
         assert!(
             !lost,
             "a step of preparation was left to nobody once the creation ended"
@@ -1571,26 +1549,12 @@ fn wake_protocol_targeted_an_end_of_creation_without_its_look_is_found() {
 struct FailedTake {
     shelf: AtomicU32,
     in_flight: AtomicU32,
-    asleep: AtomicBool,
-    stands: AtomicU32,
-    release: AtomicBool,
-    thread: OnceLock<Thread>,
+    sleeper: Sleeper,
     /// The give-back looks at the shelf (fault planted: off).
     give_looks: bool,
 }
 
 impl FailedTake {
-    fn wake(&self) {
-        if self
-            .asleep
-            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-            && let Some(thread) = self.thread.get()
-        {
-            thread.unpark();
-        }
-    }
-
     fn admits(&self) -> bool {
         crate::preparation::admits_by(self.in_flight.load(Ordering::SeqCst), ADMITTED)
     }
@@ -1600,7 +1564,7 @@ impl FailedTake {
         self.shelf.fetch_add(1, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         if self.admits() {
-            self.wake();
+            self.sleeper.wake();
         }
     }
 
@@ -1609,24 +1573,14 @@ impl FailedTake {
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         if self.give_looks && self.shelf.load(Ordering::SeqCst) > 0 {
-            self.wake();
+            self.sleeper.wake();
         }
     }
 
     /// One sleep of the helper, as its loop sleeps; it ends when the main thread lets it.
     fn sleep_once(&self) {
-        self.asleep.store(true, Ordering::SeqCst);
-        fence(Ordering::SeqCst);
-        if self.shelf.load(Ordering::SeqCst) > 0 && self.admits() {
-            self.stands.store(AWAKE, Ordering::SeqCst);
-        } else {
-            self.stands.store(PARKED, Ordering::SeqCst);
-            thread::park();
-            self.stands.store(AWAKE, Ordering::SeqCst);
-        }
-        while !self.release.load(Ordering::SeqCst) {
-            thread::park();
-        }
+        self.sleeper
+            .sleep_once(|| self.shelf.load(Ordering::SeqCst) > 0 && self.admits());
     }
 }
 
@@ -1636,33 +1590,18 @@ fn failed_take_scenario(give_looks: bool) {
         let world = Arc::new(FailedTake {
             shelf: AtomicU32::new(0),
             in_flight: AtomicU32::new(ADMITTED),
-            asleep: AtomicBool::new(false),
-            stands: AtomicU32::new(LOOKING),
-            release: AtomicBool::new(false),
-            thread: OnceLock::new(),
+            sleeper: Sleeper::new(false),
             give_looks,
         });
-        let sleeper = {
-            let world = Arc::clone(&world);
-            thread::spawn(move || world.sleep_once())
-        };
-        assert!(world.thread.set(sleeper.thread().clone()).is_ok());
+        let sleeper = world.sleeper.start(&world, FailedTake::sleep_once);
         let poster = {
             let world = Arc::clone(&world);
             thread::spawn(move || world.post())
         };
         world.give_back();
         assert!(poster.join().is_ok());
-        while world.stands.load(Ordering::SeqCst) == LOOKING {
-            thread::yield_now();
-        }
-        let lost =
-            world.stands.load(Ordering::SeqCst) == PARKED && world.asleep.load(Ordering::SeqCst);
-        world.release.store(true, Ordering::SeqCst);
-        if let Some(thread) = world.thread.get() {
-            thread.unpark();
-        }
-        assert!(sleeper.join().is_ok());
+        let lost = world.sleeper.parked_asleep();
+        world.sleeper.let_go(sleeper);
         assert!(
             !lost,
             "a step of preparation was left to nobody once a failed take gave its place back"
@@ -1693,33 +1632,18 @@ fn wake_protocol_targeted_a_failed_take_without_its_look_is_found() {
 struct Lowered {
     shelf: AtomicU32,
     allowed: AtomicU32,
-    asleep: AtomicBool,
-    stands: AtomicU32,
-    release: AtomicBool,
-    thread: OnceLock<Thread>,
+    sleeper: Sleeper,
     refresh_looks: bool,
     pass_on: bool,
 }
 
 impl Lowered {
-    /// Wakes the worker of service asleep.
-    fn wake_service(&self) {
-        if self
-            .asleep
-            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-            && let Some(thread) = self.thread.get()
-        {
-            thread.unpark();
-        }
-    }
-
     /// `refresh` lowers `H`.
     fn lower(&self) {
         self.allowed.store(0, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         if self.refresh_looks && self.shelf.load(Ordering::SeqCst) > 0 {
-            self.wake_service();
+            self.sleeper.wake();
         }
     }
 
@@ -1732,22 +1656,23 @@ impl Lowered {
         } else if self.pass_on {
             fence(Ordering::SeqCst);
             if self.shelf.load(Ordering::SeqCst) > 0 {
-                self.wake_service();
+                self.sleeper.wake();
             }
         }
     }
 
     /// The worker of service, asleep from the start; it takes the step once woken.
     fn service(&self) {
-        self.stands.store(PARKED, Ordering::SeqCst);
-        while self.asleep.load(Ordering::SeqCst) && !self.release.load(Ordering::SeqCst) {
+        let sleeper = &self.sleeper;
+        sleeper.stands.store(PARKED, Ordering::SeqCst);
+        while sleeper.asleep.load(Ordering::SeqCst) && !sleeper.release.load(Ordering::SeqCst) {
             thread::park();
         }
-        if !self.asleep.load(Ordering::SeqCst) {
+        if !sleeper.asleep.load(Ordering::SeqCst) {
             let _ = self
                 .shelf
                 .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
-            self.stands.store(AWAKE, Ordering::SeqCst);
+            sleeper.stands.store(AWAKE, Ordering::SeqCst);
         }
     }
 }
@@ -1757,30 +1682,20 @@ fn lowered_scenario(refresh_looks: bool, pass_on: bool) {
         let world = Arc::new(Lowered {
             shelf: AtomicU32::new(1),
             allowed: AtomicU32::new(1),
-            asleep: AtomicBool::new(true),
-            stands: AtomicU32::new(LOOKING),
-            release: AtomicBool::new(false),
-            thread: OnceLock::new(),
+            sleeper: Sleeper::new(true),
             refresh_looks,
             pass_on,
         });
-        let service = {
-            let world = Arc::clone(&world);
-            thread::spawn(move || world.service())
-        };
-        assert!(world.thread.set(service.thread().clone()).is_ok());
+        let service = world.sleeper.start(&world, Lowered::service);
         let helper = {
             let world = Arc::clone(&world);
             thread::spawn(move || world.helper())
         };
         world.lower();
         assert!(helper.join().is_ok());
-        let lost = world.shelf.load(Ordering::SeqCst) == 1 && world.asleep.load(Ordering::SeqCst);
-        world.release.store(true, Ordering::SeqCst);
-        if let Some(thread) = world.thread.get() {
-            thread.unpark();
-        }
-        assert!(service.join().is_ok());
+        let lost =
+            world.shelf.load(Ordering::SeqCst) == 1 && world.sleeper.asleep.load(Ordering::SeqCst);
+        world.sleeper.let_go(service);
         assert!(
             !lost,
             "a step of preparation was left to nobody once the helpers fell"
@@ -1813,10 +1728,7 @@ struct WaitedPreparation {
     waited_free: AtomicU32,
     waited_live: AtomicU32,
     waited_running: AtomicU32,
-    asleep: AtomicBool,
-    stands: AtomicU32,
-    release: AtomicBool,
-    thread: OnceLock<Thread>,
+    sleeper: Sleeper,
     taken_by_helper: AtomicBool,
     /// The last look of the waited worker reads the shelf (fault planted: off).
     looks: bool,
@@ -1827,14 +1739,8 @@ impl WaitedPreparation {
     fn post(&self) {
         self.shelf.fetch_add(1, Ordering::SeqCst);
         fence(Ordering::SeqCst);
-        if self.waited_free.load(Ordering::SeqCst) > 0
-            && self
-                .asleep
-                .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            && let Some(thread) = self.thread.get()
-        {
-            thread.unpark();
+        if self.waited_free.load(Ordering::SeqCst) > 0 {
+            self.sleeper.wake();
         }
     }
 
@@ -1853,17 +1759,18 @@ impl WaitedPreparation {
 
     /// One sleep of the waited worker, counted free; it ends when the main thread lets it.
     fn sleep_once(&self) {
-        self.asleep.store(true, Ordering::SeqCst);
+        let sleeper = &self.sleeper;
+        sleeper.asleep.store(true, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         if self.looks && self.shelf.load(Ordering::SeqCst) > 0 {
-            self.asleep.store(false, Ordering::SeqCst);
-            self.stands.store(AWAKE, Ordering::SeqCst);
+            sleeper.asleep.store(false, Ordering::SeqCst);
+            sleeper.stands.store(AWAKE, Ordering::SeqCst);
         } else {
-            self.stands.store(PARKED, Ordering::SeqCst);
-            while self.asleep.load(Ordering::SeqCst) && !self.release.load(Ordering::SeqCst) {
+            sleeper.stands.store(PARKED, Ordering::SeqCst);
+            while sleeper.asleep.load(Ordering::SeqCst) && !sleeper.release.load(Ordering::SeqCst) {
                 thread::park();
             }
-            self.stands.store(AWAKE, Ordering::SeqCst);
+            sleeper.stands.store(AWAKE, Ordering::SeqCst);
         }
     }
 }
@@ -1877,35 +1784,19 @@ fn waited_preparation_scenario(looks: bool) {
             waited_free: AtomicU32::new(1),
             waited_live: AtomicU32::new(1),
             waited_running: AtomicU32::new(0),
-            asleep: AtomicBool::new(false),
-            stands: AtomicU32::new(LOOKING),
-            release: AtomicBool::new(false),
-            thread: OnceLock::new(),
+            sleeper: Sleeper::new(false),
             taken_by_helper: AtomicBool::new(false),
             looks,
         });
-        let sleeper = {
-            let world = Arc::clone(&world);
-            thread::spawn(move || world.sleep_once())
-        };
-        assert!(world.thread.set(sleeper.thread().clone()).is_ok());
+        let sleeper = world.sleeper.start(&world, WaitedPreparation::sleep_once);
         let helper = {
             let world = Arc::clone(&world);
             thread::spawn(move || world.helper())
         };
         world.post();
         assert!(helper.join().is_ok());
-        while world.stands.load(Ordering::SeqCst) == LOOKING {
-            thread::yield_now();
-        }
-        let lost = world.stands.load(Ordering::SeqCst) == PARKED
-            && world.asleep.load(Ordering::SeqCst)
-            && world.shelf.load(Ordering::SeqCst) > 0;
-        world.release.store(true, Ordering::SeqCst);
-        if let Some(thread) = world.thread.get() {
-            thread.unpark();
-        }
-        assert!(sleeper.join().is_ok());
+        let lost = world.sleeper.parked_asleep() && world.shelf.load(Ordering::SeqCst) > 0;
+        world.sleeper.let_go(sleeper);
         assert!(
             !world.taken_by_helper.load(Ordering::SeqCst),
             "a helper took a step a person waits for beside a waited worker free"

@@ -306,9 +306,10 @@ fn read_set(
 
 /// Reads `--fact name=value`: a boolean, a count, a real or a text; for `cpu.levels`, the
 /// levels of cores, an array of objects (`[{"name": "performance", "available": 8, "max": 8,
-/// "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4}]`), which simulates a
-/// topology; `null`, a fact absent. The one reader of a fact written as text: the command
-/// line, `setting.fact.simulate` and the table of the synthetic machines.
+/// "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4, "frame_workers": 8}]`), which
+/// simulates a topology, `frame_workers` read as 0 when absent; `null`, a fact absent. The one
+/// reader of a fact written as text: the command line, `setting.fact.simulate` and the table of
+/// the synthetic machines.
 pub(crate) fn read_fact(
     given: &str,
     argument: u32,
@@ -377,6 +378,7 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
                 l1d_key,
                 l2_key,
                 per_l2_key,
+                frame_key,
             ] = LEVEL_KEY_NAMES;
             out.push('[');
             for (at, level) in levels.iter().enumerate() {
@@ -393,6 +395,7 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
                     (l1d_key, level.l1d_bytes),
                     (l2_key, level.l2_bytes),
                     (per_l2_key, u64::from(level.cores_per_l2)),
+                    (frame_key, u64::from(level.frame_workers)),
                 ] {
                     out.push_str(", ");
                     json_string(key, &mut out);
@@ -440,21 +443,28 @@ fn read_levels(text: &str) -> Result<FactValue, String> {
 
 /// Fixed (format): the keys of a level of `cpu.levels`, in the order a refusal says them. An
 /// array, not a slice: the reading of a level takes it apart, one name per key, so that a key
-/// added here is a key the reading reads (point 29).
-const LEVEL_KEY_NAMES: [&str; 6] = [
+/// added here is a key the reading reads (point 29). The last, `frame_workers`, the frame
+/// workers the scheduler puts on the level, is the one key that may be left out: it reads as 0
+/// (docs/design/reglages.md amendment 38 point 1, docs/design/ecs.md amendment 52 point 8), and
+/// a fact written before it stays valid; written, it is at most `max`.
+const LEVEL_KEY_NAMES: [&str; 7] = [
     "name",
     "available",
     "max",
     "l1d_bytes",
     "l2_bytes",
     "cores_per_l2",
+    "frame_workers",
 ];
 
-/// The keys of a level, for a refusal: `name, available, …, l2_bytes and cores_per_l2`, made
-/// from their one list on the path of an error alone.
+/// The keys of a level, for a refusal: `name, available, …, l2_bytes and cores_per_l2, and
+/// optionally frame_workers`, made from their one list on the path of an error alone.
 fn level_keys_text() -> String {
-    let [head @ .., last] = LEVEL_KEY_NAMES;
-    format!("{} and {last}", head.join(", "))
+    let [head @ .., before, optional] = LEVEL_KEY_NAMES;
+    format!(
+        "{} and {before}, and optionally {optional}",
+        head.join(", ")
+    )
 }
 
 /// The level of the object at `index` of `document`, each key once, none other; the key and
@@ -470,9 +480,11 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
         l1d_key,
         l2_key,
         per_l2_key,
+        frame_key,
     ] = LEVEL_KEY_NAMES;
     let (mut name, mut available, mut max) = (None, None, None);
     let (mut l1d_bytes, mut l2_bytes, mut cores_per_l2) = (None, None, None);
+    let mut frame_workers = None;
     for key in document.members(index) {
         let (Some(key_token), Some(value)) =
             (document.tokens.get(key), document.tokens.get(key + 1))
@@ -520,6 +532,8 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
             twice(l2_bytes.replace(count().ok_or_else(not_a_count)?).is_some())?;
         } else if written == per_l2_key {
             twice(cores_per_l2.replace(units()?).is_some())?;
+        } else if written == frame_key {
+            twice(frame_workers.replace(units()?).is_some())?;
         } else {
             return Err(format!(
                 "`{written}`: not a key of a level ({})",
@@ -528,14 +542,23 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
         }
     }
     let missing = |key: &str| format!("`{key}`: missing");
-    Ok(CpuLevel {
+    let level = CpuLevel {
         name: name.ok_or_else(|| missing(name_key))?,
         available: available.ok_or_else(|| missing(available_key))?,
         max: max.ok_or_else(|| missing(max_key))?,
         l1d_bytes: l1d_bytes.ok_or_else(|| missing(l1d_key))?,
         l2_bytes: l2_bytes.ok_or_else(|| missing(l2_key))?,
         cores_per_l2: cores_per_l2.ok_or_else(|| missing(per_l2_key))?,
-    })
+        frame_workers: frame_workers.unwrap_or(0),
+    };
+    // The frame workers of a level take cores of it: never more than the level has.
+    if level.frame_workers > level.max {
+        return Err(format!(
+            "`{frame_key}`: {}, more than the {} cores of the level (`{max_key}`)",
+            level.frame_workers, level.max
+        ));
+    }
+    Ok(level)
 }
 
 #[cfg(test)]
@@ -646,6 +669,50 @@ mod tests {
     }
 
     #[test]
+    fn a_level_without_frame_workers_reads_zero() {
+        // A fact written before the field: valid, the field read as 0; written, read as
+        // written; written twice, refused like any key.
+        let fact = |given: &str| read_fact(given, 0).map(|(_, value)| value);
+        let level = "\"name\": \"p\", \"available\": 1, \"max\": 1, \"l1d_bytes\": 1, \
+                     \"l2_bytes\": 1, \"cores_per_l2\": 1";
+        let Ok(FactValue::Levels(without)) = fact(&format!("cpu.levels=[{{{level}}}]")) else {
+            panic!("a level without the field is read");
+        };
+        assert_eq!(without.first().map(|level| level.frame_workers), Some(0));
+        let Ok(FactValue::Levels(with)) =
+            fact(&format!("cpu.levels=[{{{level}, \"frame_workers\": 1}}]"))
+        else {
+            panic!("a level with the field is read");
+        };
+        assert_eq!(with.first().map(|level| level.frame_workers), Some(1));
+        // More frame workers than the cores of the level: refused, as an argument.
+        let past = read_fact(
+            &format!("cpu.levels=[{{{level}, \"frame_workers\": 2}}]"),
+            0,
+        );
+        let past = past.err();
+        assert_eq!(
+            past.as_ref().map(|error| error.code),
+            Some(codes::ARGUMENT_INVALID)
+        );
+        assert!(
+            past.is_some_and(|error| error
+                .message
+                .contains("level 0: `frame_workers`: 2, more than the 1 cores of the level")),
+            "the refusal says the level, the key and the bound"
+        );
+        let twice = read_fact(
+            &format!("cpu.levels=[{{{level}, \"frame_workers\": 1, \"frame_workers\": 2}}]"),
+            0,
+        );
+        assert!(
+            twice
+                .err()
+                .is_some_and(|error| error.message.contains("`frame_workers`: written twice"))
+        );
+    }
+
+    #[test]
     fn facts_are_scalars() {
         let fact = |given| read_fact(given, 0).map(|(_, value)| value);
         assert_eq!(fact("os=macos"), Ok(FactValue::Text(Box::from("macos"))));
@@ -685,6 +752,7 @@ mod tests {
             l1d_bytes: 65_536,
             l2_bytes: 4_194_304,
             cores_per_l2: 2,
+            frame_workers: 3,
         }]));
         for (name, value) in [
             (fact_names::CPU_LEVEL_RATIO, FactValue::Absent),

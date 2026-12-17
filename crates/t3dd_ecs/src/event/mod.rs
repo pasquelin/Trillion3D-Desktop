@@ -21,8 +21,8 @@ use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
 use crate::deferred::lanes::{Op, Record};
 use crate::deferred::{DeferredWriter, HeldEvents};
-use crate::entity::world::{StorageShare, World};
-use crate::registry::error::{EcsError, RekeyRefusal};
+use crate::entity::world::{StorageShare, World, WorldCells};
+use crate::registry::error::EcsError;
 use crate::registry::{KeyMap, KeyTable};
 use crate::resource::table::{Declared, FrozenTable};
 
@@ -171,6 +171,12 @@ impl FrozenEvents {
     /// Every key, in order.
     pub fn keys(&self) -> impl Iterator<Item = EventKey> + '_ {
         self.table.ranks().map(EventKey)
+    }
+
+    /// The stable name of the type of event of `key` when `new` forgets it
+    /// (`FrozenTable::forgotten_in`).
+    pub(crate) fn forgotten_in(&self, key: EventKey, new: &Self) -> Option<&'static str> {
+        self.table.forgotten_in(usize::from(key.0), &new.table)
     }
 
     /// The key in `new` of each type of event of `self`, by key, and the key in `self` of each
@@ -837,35 +843,28 @@ impl EventCells {
         self.sum_over_rings(|ring| ring.lost())
     }
 
+    /// Whether the ring of `key` still holds an event: a ring borrowed elsewhere, which an
+    /// exclusive call never meets, counts as holding.
+    pub(crate) fn holds(&self, key: EventKey) -> bool {
+        let mut held = false;
+        match self.ring(key) {
+            Ok(ring) => ring.lengths(&mut |length| held |= length > 0),
+            Err(_) => held = true,
+        }
+        held
+    }
+
     /// The rings of the types of events of `new` the world does not have, each of `steps`
     /// queues, made beside the world for its types given new keys by `map` (`World::rekey`):
     /// its first phase, which changes nothing; a type kept has an empty place, which its own
-    /// ring takes. Refused (`TypeGone`) when a ring of a type of `old` that `new` forgets still
-    /// holds an event.
+    /// ring takes; once the world judged what it holds of a type forgotten
+    /// (`WorldCells::refuse_held_gone`).
     pub(crate) fn rekeyed(
         &self,
-        old: &FrozenEvents,
         new: &FrozenEvents,
         map: &KeyMap,
         steps: u32,
     ) -> Result<RekeyedEvents, EcsError> {
-        for key in old.keys() {
-            if map.event(key).is_some() {
-                continue;
-            }
-            // A ring borrowed elsewhere, which an exclusive call never meets, counts as holding.
-            let mut held = 0_usize;
-            match self.ring(key) {
-                Ok(ring) => ring.lengths(&mut |length| held = held.saturating_add(length)),
-                Err(_) => held = 1,
-            }
-            if held > 0 {
-                return Err(EcsError::RekeyRefused {
-                    ty: old.decl(key).map(|decl| decl.desc.stable_name),
-                    reason: RekeyRefusal::TypeGone,
-                });
-            }
-        }
         let turning = AtomicBitSet::with_capacity(new.len());
         let rings = new
             .table
@@ -998,6 +997,17 @@ impl StorageShare {
     ) -> Result<EventInbox<'_, E>, EcsError> {
         event_inbox(&self.cells.events, reader)
     }
+
+    /// The readers of the type `event` and the lengths of its queues, as
+    /// `World::event_readers`: what `world.event.list` reads at node 2.
+    pub fn event_readers(
+        &self,
+        event: EventKey,
+        readers: &mut dyn FnMut(&'static str, u64),
+        lengths: &mut dyn FnMut(usize),
+    ) -> Result<(), EcsError> {
+        self.cells.event_readers(event, readers, lengths)
+    }
 }
 
 impl World {
@@ -1088,14 +1098,29 @@ impl World {
     }
 
     /// Calls `f` with the name and the losses of each reader of the type `event`, then gives
-    /// the length of each queue kept, from the oldest (`world.event.list`).
+    /// the length of each queue kept, from the oldest (`world.event.list`): what the cells give
+    /// (`WorldCells::event_readers`), on the world as on a share.
     pub fn event_readers(
         &self,
         event: EventKey,
         readers: &mut dyn FnMut(&'static str, u64),
         lengths: &mut dyn FnMut(usize),
     ) -> Result<(), EcsError> {
-        let ring = self.cells.events.ring(event)?;
+        self.cells.event_readers(event, readers, lengths)
+    }
+}
+
+impl WorldCells {
+    /// Calls `f` with the name and the losses of each reader of the type `event`, then gives
+    /// the length of each queue kept, from the oldest: read in shared mode, on the world and on
+    /// a share alike (docs/design/ecs.md amendment 52 point 2).
+    pub(crate) fn event_readers(
+        &self,
+        event: EventKey,
+        readers: &mut dyn FnMut(&'static str, u64),
+        lengths: &mut dyn FnMut(usize),
+    ) -> Result<(), EcsError> {
+        let ring = self.events.ring(event)?;
         ring.readers(readers);
         ring.lengths(lengths);
         Ok(())
@@ -1189,7 +1214,7 @@ mod tests {
         let mut cells = EventCells::new(old.events(), 2);
         cells.ring_mut(tick)?.add_reflected(&Tick(1))?;
         cells.mark_turning(tick);
-        let rekeyed = cells.rekeyed(old.events(), new.events(), &map, 2)?;
+        let rekeyed = cells.rekeyed(new.events(), &map, 2)?;
         cells.take_rekeyed(rekeyed, &map);
         let marked: Vec<EventKey> = new
             .events()
