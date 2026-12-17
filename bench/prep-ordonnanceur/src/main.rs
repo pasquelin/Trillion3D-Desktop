@@ -1369,17 +1369,11 @@ mod tests {
         }
     }
 
-    /// The settings of a trial read with `RUN` set to `run` alone, the others left to their
-    /// defaults; `None` when they are refused.
-    fn params_of_run(run: &str) -> Option<Params> {
-        let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
-        params::read_in(true, &move |name| {
-            Ok(table
-                .iter()
-                .find(|(k, _)| k == name)
-                .map(|(_, v)| v.clone()))
-        })
-        .ok()
+    /// The settings read with `RUN` set to `run` alone, the others left to their defaults, in a
+    /// trial or not (`trial`); `None` when they are refused.
+    fn params_with_run(trial: bool, run: &str) -> Option<Params> {
+        let key = format!("{}RUN", params::PREFIX);
+        params::read_in(trial, &|name| Ok((name == key).then(|| run.to_owned()))).ok()
     }
 
     /// The command of `run`, as the bench writes it (`Bench::launch`), for settings that name it
@@ -1389,11 +1383,8 @@ mod tests {
             .iter()
             .find(|(r, _, _)| *r == run)
             .map_or("", |(_, name, _)| *name);
-        let read = params::read_in(false, &|key| {
-            Ok((key == format!("{}RUN", params::PREFIX)).then(|| name.to_owned()))
-        });
         PrepOrdonnanceur {
-            params: read.ok(),
+            params: params_with_run(false, name),
             ..PrepOrdonnanceur::default()
         }
         .launch()
@@ -1435,7 +1426,7 @@ mod tests {
     #[test]
     fn a_bridle_reads_as_its_run_says() {
         let with_run = |run: &str| PrepOrdonnanceur {
-            params: params_of_run(run),
+            params: params_with_run(true, run),
             ..PrepOrdonnanceur::default()
         };
         let utility = json!({ "class_of_the_main_thread": "utility" });
@@ -1470,7 +1461,7 @@ mod tests {
     #[test]
     fn only_the_runs_that_refuse_say_they_refuse() {
         let said = |run: &str| {
-            params_of_run(run)
+            params_with_run(true, run)
                 .and_then(|p| probe_args_with_reference(&p, Err("a test".to_owned())).err())
                 .and_then(|why| why.as_str().map(str::to_owned))
         };
@@ -1507,7 +1498,7 @@ mod tests {
 
     #[test]
     fn only_the_calm_run_asks_the_comparison() {
-        let options = |run: &str| params_of_run(run).map(|p| aprobe_args(&p));
+        let options = |run: &str| params_with_run(true, run).map(|p| aprobe_args(&p));
         let asks = |run: &str| {
             options(run).map(|args| args.iter().any(|(o, _)| *o == probe_options::LEVEL_STARTS))
         };
