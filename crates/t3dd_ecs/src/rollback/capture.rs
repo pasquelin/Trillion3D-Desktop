@@ -18,8 +18,9 @@ use t3dd_tasks::{
 };
 
 use super::photo::PhotoCx;
-use super::{FloorReason, Labelled, RollbackScope, Toggle, grave::OPEN};
-use crate::change::marks::{WORD_ROWS, bit_rank};
+use super::{FloorReason, Labelled, RollbackScope, Toggle, close_open, grave::OPEN};
+use crate::change::marks::{WORD_ROWS, word_rows};
+use crate::entity::world::index_of;
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldCells, WorldId};
 use crate::registry::ComponentKey;
 use crate::registry::error::{BorrowNow, EcsError, codes};
@@ -232,27 +233,12 @@ impl World {
         }
         if self.rollback.scope == RollbackScope::Marked {
             self.walk_switches(false)?;
-            for toggle in self.rollback.toggles.iter_mut().rev() {
-                if toggle.label != OPEN {
-                    break;
-                }
-                toggle.label = label;
-            }
+            close_open(&mut self.rollback.toggles, label);
         }
         self.capture_resources(label)?;
         let state = &mut self.rollback;
-        for record in state.structure.iter_mut().rev() {
-            if record.label != OPEN {
-                break;
-            }
-            record.label = label;
-        }
-        for death in state.deaths.iter_mut().rev() {
-            if death.label != OPEN {
-                break;
-            }
-            death.label = label;
-        }
+        close_open(&mut state.structure, label);
+        close_open(&mut state.deaths, label);
         for (_, grave) in &state.graves {
             grave.exclusive()?.settle(label);
         }
@@ -334,7 +320,7 @@ impl World {
                 break;
             }
             state.toggles.pop_front();
-            let index = usize::try_from(toggle.item.entity.raw().index()).unwrap_or(usize::MAX);
+            let index = index_of(toggle.item.entity);
             if !toggle.item.on && !state.on.contains(index) {
                 self.cells.rollback.followed.exclusive()?.remove(index);
             }
@@ -401,18 +387,16 @@ impl World {
                     let entities = layouts.chunk_entities(id, block)?;
                     let len = usize::try_from(rows).unwrap_or(0).min(entities.len());
                     for word in 0..len.div_ceil(WORD_ROWS) {
-                        let mut bits = if every {
-                            crate::change::marks::word_rows(word, len)
+                        let bits = if every {
+                            word_rows(word, len)
                         } else {
                             marks.word_changed_since(word, since, len)
                         };
-                        while bits != 0 {
-                            let offset = word * WORD_ROWS + bit_rank(bits);
-                            bits &= bits - 1;
+                        for offset in t3dd_collections::WordOnes::new(bits, word * WORD_ROWS) {
                             let Some(&entity) = entities.get(offset) else {
                                 continue;
                             };
-                            let index = usize::try_from(entity.raw().index()).unwrap_or(usize::MAX);
+                            let index = index_of(entity);
                             let on = meta.switch(u32::try_from(offset).unwrap_or(u32::MAX));
                             let was = state.on.contains(index);
                             if on {

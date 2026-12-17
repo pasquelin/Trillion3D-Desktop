@@ -73,13 +73,9 @@ mod set {
         let status = cells.rollback.status();
         Ok(RollbackStatusResult {
             window: status.window,
-            scope: match status.scope {
-                crate::rollback::RollbackScope::All => "all",
-                crate::rollback::RollbackScope::Marked => "marked",
-            }
-            .to_owned(),
+            scope: status.scope.name().to_owned(),
             floor: status.floor.0,
-            floor_reason: cells.rollback.floor_reason_name().to_owned(),
+            floor_reason: status.floor_reason.name().to_owned(),
             newest: status.newest.0,
             bytes: status.bytes,
             share_bytes: status.share_bytes,

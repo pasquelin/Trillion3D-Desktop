@@ -2837,6 +2837,19 @@ enum Leaves<'t, 'h> {
     Dropped(Option<&'t mut SinkTarget<'h>>),
 }
 
+impl Leaves<'_, '_> {
+    /// Where the values go, column by column: the target, or the sinks; none when they are
+    /// dropped without sinks.
+    fn target(&mut self) -> Option<&mut dyn RowTarget> {
+        match self {
+            Self::Moved(target) => Some(&mut **target),
+            Self::Dropped(sinks) => sinks
+                .as_deref_mut()
+                .map(|sinks| sinks as &mut dyn RowTarget),
+        }
+    }
+}
+
 /// Destroys one entity of a cascade held by `change`: its records written into the records of
 /// `lists`, the entity that takes its row into its moves. Of the stores outside the archetype,
 /// only those of `asked` are read, never the other types; each in shared mode, and borrowed to
@@ -2849,13 +2862,8 @@ fn destroy_one(
     lists: &mut Leaving<'_>,
     asked: Asked<'_>,
     entity: EntityHandle,
-    leaves: Leaves<'_, '_>,
+    mut leaves: Leaves<'_, '_>,
 ) -> Result<(), EcsError> {
-    let (mut target, mut sinks): (Option<&mut dyn RowTarget>, Option<&mut SinkTarget<'_>>) =
-        match leaves {
-            Leaves::Moved(target) => (Some(target), None),
-            Leaves::Dropped(sinks) => (None, sinks),
-        };
     let Leaving {
         records,
         moved: moved_list,
@@ -2921,12 +2929,7 @@ fn destroy_one(
                 continue;
             }
         }
-        let out = match (target.as_mut(), sinks.as_mut()) {
-            (Some(target), _) => target.column(key),
-            (None, Some(sinks)) => sinks.column(key),
-            (None, None) => None,
-        };
-        match out {
+        match leaves.target().and_then(|target| target.column(key)) {
             Some(out) => {
                 cell.exclusive()?.take_into(entity, out)?;
             }
@@ -2940,18 +2943,7 @@ fn destroy_one(
         cells.index_mut()?.remove(id, entity);
     }
     let mut entities = cells.entities_mut()?;
-    let moved = match (target, sinks.as_mut()) {
-        (Some(target), _) => {
-            change.swap_remove(location.archetype, columns, location.row, Some(target))?
-        }
-        (None, Some(sinks)) => change.swap_remove(
-            location.archetype,
-            columns,
-            location.row,
-            Some(&mut **sinks as &mut dyn RowTarget),
-        )?,
-        (None, None) => change.swap_remove(location.archetype, columns, location.row, None)?,
-    };
+    let moved = change.swap_remove(location.archetype, columns, location.row, leaves.target())?;
     // The row is gone: every type of the entity lost one.
     change.touch(archetype.by_name());
     if let Some(moved) = moved {
@@ -2964,12 +2956,12 @@ fn destroy_one(
         )?;
         moved_list.note(moved.entity);
     }
-    let fate = match sinks {
-        Some(sinks) => {
+    let fate = match leaves {
+        Leaves::Dropped(Some(sinks)) => {
             sinks.deliver(entity);
             sinks.fate(location.archetype, columns, entity)?
         }
-        None => IndexFate::Free,
+        _ => IndexFate::Free,
     };
     match fate {
         IndexFate::Free => entities.release(entity),

@@ -16,7 +16,7 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{
     AppliedFrom, BatchOrigin, StructureKind, StructureObserver, StructureRecord,
 };
-use crate::entity::world::World;
+use crate::entity::world::{World, index_of};
 
 /// The observer of the structure of the going back: it holds nothing; the state is the world's.
 pub(crate) struct RollbackObserver;
@@ -25,11 +25,6 @@ impl StructureObserver for RollbackObserver {
     fn applied(&mut self, world: &mut World, records: &[StructureRecord], from: &AppliedFrom) {
         world.follow_application(records, from);
     }
-}
-
-/// The index of `entity`, as a rank of a set of bits.
-fn index_of(entity: EntityHandle) -> usize {
-    usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
 }
 
 impl World {
@@ -55,13 +50,8 @@ impl World {
         // The deaths the sinks held: followed, kept with the archetype they left; otherwise
         // given back at once, and their values dropped from the graveyard.
         for &(entity, archetype) in &deaths {
-            let index = index_of(entity);
             let followed = if marked {
-                self.cells
-                    .rollback
-                    .followed
-                    .try_borrow()
-                    .is_ok_and(|followed| followed.contains(index))
+                self.marked_followed(index_of(entity))
             } else {
                 self.predicted_archetype(archetype)
             };
@@ -110,12 +100,14 @@ impl World {
                     if followed {
                         self.keep_record(*record);
                     } else {
-                        for (key, grave) in &self.rollback.graves {
-                            if Some(*key) == record.key()
-                                && let Ok(mut grave) = grave.try_borrow_mut()
-                            {
-                                grave.drop_open(entity);
-                            }
+                        if let Some((_, grave)) = self
+                            .rollback
+                            .graves
+                            .iter()
+                            .find(|(key, _)| Some(*key) == record.key())
+                            && let Ok(mut grave) = grave.try_borrow_mut()
+                        {
+                            grave.drop_open(entity);
                         }
                     }
                 }
@@ -127,22 +119,13 @@ impl World {
                     let index = index_of(entity);
                     // Followed before it left: a row in the shadow of a type `predicted` (scope
                     // `all`), or followed by its switch (scope `marked`).
-                    let had_photo = self
-                        .cells
-                        .rollback
-                        .photos
-                        .iter()
-                        .flatten()
-                        .any(|photo| photo.try_borrow().is_ok_and(|photo| photo.holds(index)));
                     let was_followed = kept
                         || if marked {
-                            self.cells
-                                .rollback
-                                .followed
-                                .try_borrow()
-                                .is_ok_and(|followed| followed.contains(index))
+                            self.marked_followed(index)
                         } else {
-                            had_photo
+                            self.cells.rollback.photos.iter().flatten().any(|photo| {
+                                photo.try_borrow().is_ok_and(|photo| photo.holds(index))
+                            })
                         };
                     for photo in self.cells.rollback.photos.iter().flatten() {
                         if let Ok(mut photo) = photo.try_borrow_mut() {

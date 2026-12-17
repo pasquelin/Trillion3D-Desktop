@@ -15,16 +15,15 @@
 //! room kept.
 
 use core::mem;
-use core::sync::atomic::Ordering;
 
 use t3dd_base::{MonotonicClock, TickIndex};
 
 use super::grave::OPEN;
-use super::photo::{PhotoCx, RestoreCx};
-use super::{GraveValues, RollbackReport, RollbackScope, Toggle};
+use super::photo::RestoreCx;
+use super::{GraveValues, RollbackReport, Toggle};
 use crate::entity::EntityHandle;
 use crate::entity::observer::{StructureKind, StructureRecord};
-use crate::entity::world::World;
+use crate::entity::world::{World, index_of};
 use crate::registry::error::{BorrowNow, EcsError};
 
 impl World {
@@ -196,9 +195,7 @@ impl World {
                 (StructureKind::Add, Some(key)) => {
                     if self.has(entity, key).unwrap_or(false) {
                         if let Some(Some(photo)) = self.cells.rollback.photos.get(key.index()) {
-                            photo.exclusive()?.forget(
-                                usize::try_from(entity.raw().index()).unwrap_or(usize::MAX),
-                            );
+                            photo.exclusive()?.forget(index_of(entity));
                         }
                         self.withdraw_component(entity, key, records)?;
                         report.additions_undone = report.additions_undone.saturating_add(1);
@@ -217,7 +214,7 @@ impl World {
 
     /// The shadows forget `entity`, whose birth is undone.
     fn forget_photos(&self, entity: EntityHandle) -> Result<(), EcsError> {
-        let index = usize::try_from(entity.raw().index()).unwrap_or(usize::MAX);
+        let index = index_of(entity);
         for photo in self.cells.rollback.photos.iter().flatten() {
             photo.exclusive()?.forget(index);
         }
@@ -341,7 +338,7 @@ impl World {
                 !on,
                 self.version,
             )?;
-            let index = usize::try_from(entity.raw().index()).unwrap_or(usize::MAX);
+            let index = index_of(entity);
             let mut followed = self.cells.rollback.followed.exclusive()?;
             if on {
                 self.rollback.on.remove(index);
@@ -362,33 +359,7 @@ impl World {
     /// After a going back, each shadow takes the rows written since its last photo (the values
     /// given back, and what the observers wrote when they were told), without a segment.
     fn rebase_photos(&mut self) -> Result<(), EcsError> {
-        let cells = &self.cells;
-        let layouts = cells.stores.read_layouts()?;
-        let archetypes = cells.archetypes()?;
-        let marked =
-            match RollbackScope::of_byte(cells.rollback.words.scope.load(Ordering::Acquire)) {
-                RollbackScope::All => None,
-                RollbackScope::Marked => cells.predicted_key,
-            };
-        let followed = cells.rollback.followed.shared()?;
-        for key in cells.types.keys() {
-            let Some(Some(photo)) = cells.rollback.photos.get(key.index()) else {
-                continue;
-            };
-            let cx = PhotoCx {
-                stores: &cells.stores,
-                layouts: &layouts,
-                archetypes: &archetypes,
-                key,
-                marked,
-                followed: marked.map(|_| &*followed),
-                version: self.version,
-            };
-            photo.exclusive()?.rebase(&cx)?;
-        }
-        drop(followed);
-        drop(archetypes);
-        drop(layouts);
+        self.photos_take_world(false)?;
         self.rollback.switches_since = self.version.checked_sub(1);
         Ok(())
     }

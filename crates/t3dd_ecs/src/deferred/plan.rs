@@ -717,21 +717,17 @@ fn take_keyed(
         .keyed(key)?
         .try_borrow_mut()
         .map_err(|_| EcsError::Busy)?;
-    match sink_of(cells, any_sink, key)? {
-        Some(mut slot) => match slot.as_mut() {
-            Some(slot) => {
-                slot.scratch.clear();
-                let had = store.take_into(entity, &mut *slot.scratch)?;
-                if had {
-                    slot.sink.take_row(entity, &mut *slot.scratch, 0);
-                }
-                slot.scratch.clear();
-                Ok(had)
-            }
-            None => Ok(store.remove(entity)),
-        },
-        None => Ok(store.remove(entity)),
+    let mut sink = sink_of(cells, any_sink, key)?;
+    let Some(slot) = sink.as_mut().and_then(|slot| slot.as_mut()) else {
+        return Ok(store.remove(entity));
+    };
+    slot.scratch.clear();
+    let had = store.take_into(entity, &mut *slot.scratch)?;
+    if had {
+        slot.sink.take_row(entity, &mut *slot.scratch, 0);
     }
+    slot.scratch.clear();
+    Ok(had)
 }
 
 /// The plan of one application, with everything it holds.

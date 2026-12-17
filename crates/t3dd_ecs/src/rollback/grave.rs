@@ -110,6 +110,21 @@ impl<T: Reflected> TypedGrave<T> {
             .and_then(|kept| kept.value.take())
             .ok_or(EcsError::NoComponent)
     }
+
+    /// Hands the value at `at`, taken out into the column of one row, to `give`; the column
+    /// emptied after, whatever the outcome.
+    fn give_through_scratch(
+        &mut self,
+        at: usize,
+        give: impl FnOnce(&mut dyn DetachedColumn) -> Result<(), EcsError>,
+    ) -> Result<(), EcsError> {
+        let value = self.take_at(at)?;
+        self.scratch.clear();
+        DetachedVec::<T>::of(&mut *self.scratch)?.push_row(value)?;
+        let given = give(&mut *self.scratch);
+        self.scratch.clear();
+        given
+    }
 }
 
 impl<T: Reflected> GraveRows for TypedGrave<T> {
@@ -173,12 +188,9 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
         archetype: ArchetypeId,
         row: Row,
     ) -> Result<(), EcsError> {
-        let value = self.take_at(at)?;
-        self.scratch.clear();
-        DetachedVec::<T>::of(&mut *self.scratch)?.push_row(value)?;
-        let pushed = change.push_detached(key, archetype, row, &mut *self.scratch, 0);
-        self.scratch.clear();
-        pushed
+        self.give_through_scratch(at, |scratch| {
+            change.push_detached(key, archetype, row, scratch, 0)
+        })
     }
 
     fn give_keyed(
@@ -187,14 +199,9 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
         entity: EntityHandle,
         store: &mut dyn KeyedColumn,
     ) -> Result<(), EcsError> {
-        let value = self.take_at(at)?;
-        self.scratch.clear();
-        DetachedVec::<T>::of(&mut *self.scratch)?.push_row(value)?;
-        let given = store
-            .insert_detached(entity, &mut *self.scratch, 0)
-            .map(|_| ());
-        self.scratch.clear();
-        given
+        self.give_through_scratch(at, |scratch| {
+            store.insert_detached(entity, scratch, 0).map(|_| ())
+        })
     }
 
     fn group(&self, at: usize, group_of: GroupOf) -> Option<u128> {

@@ -49,7 +49,7 @@ pub use settings::{
 
 use crate::entity::EntityHandle;
 use crate::entity::observer::StructureRecord;
-use crate::entity::world::World;
+use crate::entity::world::{World, index_of};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -90,6 +90,14 @@ impl RollbackScope {
     /// The scope of its byte.
     const fn of_byte(byte: u8) -> Self {
         if byte == 1 { Self::Marked } else { Self::All }
+    }
+
+    /// The name of the scope, as `world.rollback.status` says it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Marked => "marked",
+        }
     }
 }
 
@@ -312,11 +320,6 @@ impl RollbackCells {
             unmarked_before_floor: words.unmarked_before_floor.load(Ordering::Acquire),
         }
     }
-
-    /// The name of the reason of the floor, as a share reads it.
-    pub(crate) fn floor_reason_name(&self) -> &'static str {
-        FloorReason::of_byte(self.words.floor_reason.load(Ordering::Acquire)).name()
-    }
 }
 
 /// A record of the structure of an entity followed, with the label of its step (`grave::OPEN`
@@ -325,6 +328,17 @@ impl RollbackCells {
 pub(crate) struct Labelled<T> {
     pub(crate) label: u64,
     pub(crate) item: T,
+}
+
+/// Closes under `label` the records of `list` that no photo closed yet (`grave::OPEN`), the
+/// newest at its end.
+pub(crate) fn close_open<T>(list: &mut VecDeque<Labelled<T>>, label: u64) {
+    for kept in list.iter_mut().rev() {
+        if kept.label != grave::OPEN {
+            break;
+        }
+        kept.label = label;
+    }
 }
 
 /// An entity followed destroyed: its handle and the archetype it left.
@@ -612,6 +626,17 @@ impl World {
 
     /// The photo of every type `predicted` taken whole from the world now.
     fn fill_photos(&mut self) -> Result<(), EcsError> {
+        self.photos_take_world(true)?;
+        if self.rollback.scope == RollbackScope::Marked {
+            self.walk_switches(true)?;
+        }
+        Ok(())
+    }
+
+    /// Each photo of a type `predicted` takes the rows of the world: every row, its segments
+    /// emptied (`whole`, the photo the window starts from), or the rows written since its last
+    /// photo, without a segment (after a going back).
+    pub(crate) fn photos_take_world(&self, whole: bool) -> Result<(), EcsError> {
         let cells = &self.cells;
         let layouts = cells.stores.read_layouts()?;
         let archetypes = cells.archetypes()?;
@@ -633,13 +658,12 @@ impl World {
                 followed: marked.map(|_| &*followed),
                 version: self.version,
             };
-            photo.exclusive()?.fill(&cx)?;
-        }
-        drop(followed);
-        drop(archetypes);
-        drop(layouts);
-        if self.rollback.scope == RollbackScope::Marked {
-            self.walk_switches(true)?;
+            let mut photo = photo.exclusive()?;
+            if whole {
+                photo.fill(&cx)?;
+            } else {
+                photo.rebase(&cx)?;
+            }
         }
         Ok(())
     }
@@ -768,30 +792,27 @@ impl World {
             return false;
         };
         match self.rollback.scope {
-            RollbackScope::All => cells.archetypes().is_ok_and(|graph| {
-                graph.get(location.archetype).is_ok_and(|archetype| {
-                    archetype
-                        .by_name()
-                        .iter()
-                        .any(|key| self.rollback.predicted_keys.contains(key.index()))
-                })
-            }),
+            RollbackScope::All => self.predicted_archetype(location.archetype),
             RollbackScope::Marked => {
-                let index = usize::try_from(entity.raw().index()).unwrap_or(usize::MAX);
                 let switch_on = cells.predicted_key.is_some_and(|key| {
                     cells
                         .stores
                         .switch(key, location.archetype, location.row)
                         .unwrap_or(false)
                 });
-                switch_on
-                    || cells
-                        .rollback
-                        .followed
-                        .try_borrow()
-                        .is_ok_and(|followed| followed.contains(index))
+                switch_on || self.marked_followed(index_of(entity))
             }
         }
+    }
+
+    /// Whether the index `index` is among the entities the scope `marked` follows besides those
+    /// whose switch is on (`RollbackCells::followed`).
+    pub(crate) fn marked_followed(&self, index: usize) -> bool {
+        self.cells
+            .rollback
+            .followed
+            .try_borrow()
+            .is_ok_and(|followed| followed.contains(index))
     }
 
     /// Whether an archetype carries a type `predicted`: an entity of it is followed in the

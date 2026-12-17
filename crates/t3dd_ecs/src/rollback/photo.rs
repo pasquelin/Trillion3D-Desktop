@@ -12,13 +12,14 @@
 
 use std::collections::VecDeque;
 
-use t3dd_collections::BitSet;
+use t3dd_collections::{BitSet, WordOnes};
 use t3dd_reflect::Reflected;
 
-use crate::change::marks::{WORD_ROWS, bit_rank};
+use crate::change::marks::{WORD_ROWS, word_rows};
 use crate::entity::EntityHandle;
 use crate::entity::observer::{StructureKind, StructureRecord};
 use crate::entity::table::EntityTable;
+use crate::entity::world::index_of;
 use crate::registry::ComponentKey;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::error::EcsError;
@@ -68,7 +69,10 @@ pub(crate) struct RestoreCx<'a, 'g> {
 pub(crate) trait PhotoColumn: Send + Sync {
     /// Takes the shadow of every row of the type, the segments emptied: the photo the window
     /// starts from. Marks the photo made at `cx.version`.
-    fn fill(&mut self, cx: &PhotoCx<'_, '_>) -> Result<(), EcsError>;
+    fn fill(&mut self, cx: &PhotoCx<'_, '_>) -> Result<(), EcsError> {
+        self.clear();
+        self.rebase(cx)
+    }
     /// The photo of a step: each row marked since the last photo puts its old value in the
     /// segment when its entity is followed, then its new value in the shadow; then the
     /// segment of the step, and the values of the rows that left (`left`), are closed under
@@ -133,23 +137,19 @@ struct TypedPhoto<T> {
     since: Option<u64>,
 }
 
-/// The index of `entity`, as a rank of the shadow.
-fn index_of(entity: EntityHandle) -> usize {
-    usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
+/// The place of the index of `entity` in `shadow`, the shadow grown to hold it.
+fn shadow_slot<T: Copy>(
+    shadow: &mut Vec<Option<T>>,
+    entity: EntityHandle,
+) -> Option<&mut Option<T>> {
+    let index = index_of(entity);
+    if index >= shadow.len() && index != usize::MAX {
+        shadow.resize(index + 1, None);
+    }
+    shadow.get_mut(index)
 }
 
 impl<T: Reflected + Copy> TypedPhoto<T> {
-    /// The shadow of the index `index`, the shadow grown to hold it.
-    fn slot(&mut self, index: usize) -> Option<&mut Option<T>> {
-        if index >= self.shadow.len() {
-            if index == usize::MAX {
-                return None;
-            }
-            self.shadow.resize(index + 1, None);
-        }
-        self.shadow.get_mut(index)
-    }
-
     /// Walks every row of the type marked after `since`, every row with `None`: `f` receives
     /// its entity, its value, and whether the entity is followed.
     fn walk(
@@ -200,14 +200,12 @@ impl<T: Reflected + Copy> TypedPhoto<T> {
                         };
                         let len = usize::try_from(rows).unwrap_or(0).min(values.len());
                         for word in 0..len.div_ceil(WORD_ROWS) {
-                            let mut bits = if every {
-                                crate::change::marks::word_rows(word, len)
+                            let bits = if every {
+                                word_rows(word, len)
                             } else {
                                 marks.word_changed_since(word, since, len)
                             };
-                            while bits != 0 {
-                                let offset = word * WORD_ROWS + bit_rank(bits);
-                                bits &= bits - 1;
+                            for offset in WordOnes::new(bits, word * WORD_ROWS) {
                                 let (Some(&entity), Some(&value)) =
                                     (entities.get(offset), values.get(offset))
                                 else {
@@ -246,23 +244,6 @@ impl<T: Reflected + Copy> TypedPhoto<T> {
 }
 
 impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
-    fn fill(&mut self, cx: &PhotoCx<'_, '_>) -> Result<(), EcsError> {
-        self.clear();
-        let mut shadow = core::mem::take(&mut self.shadow);
-        let walked = Self::walk(cx, None, &mut |entity, value, _| {
-            let index = index_of(entity);
-            if index >= shadow.len() && index != usize::MAX {
-                shadow.resize(index + 1, None);
-            }
-            if let Some(slot) = shadow.get_mut(index) {
-                *slot = Some(value);
-            }
-        });
-        self.shadow = shadow;
-        self.since = cx.version.checked_sub(1);
-        walked
-    }
-
     fn capture(&mut self, cx: &PhotoCx<'_, '_>, label: u64) -> Result<(), EcsError> {
         if self.since.is_none_or(|since| {
             cx.stores
@@ -275,11 +256,7 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
                 shadow, entries, ..
             } = self;
             Self::walk(cx, since, &mut |entity, value, followed| {
-                let index = index_of(entity);
-                if index >= shadow.len() && index != usize::MAX {
-                    shadow.resize(index + 1, None);
-                }
-                let Some(slot) = shadow.get_mut(index) else {
+                let Some(slot) = shadow_slot(shadow, entity) else {
                     return;
                 };
                 // A row without a shadow is new to the type: its birth or its addition is
@@ -299,7 +276,7 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
     }
 
     fn left(&mut self, entity: EntityHandle, followed: bool) {
-        let Some(old) = self.slot(index_of(entity)).and_then(Option::take) else {
+        let Some(old) = self.shadow.get_mut(index_of(entity)).and_then(Option::take) else {
             return;
         };
         if followed {
@@ -382,11 +359,7 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
         let since = self.since;
         let shadow = &mut self.shadow;
         Self::walk(cx, since, &mut |entity, value, _| {
-            let index = index_of(entity);
-            if index >= shadow.len() && index != usize::MAX {
-                shadow.resize(index + 1, None);
-            }
-            if let Some(slot) = shadow.get_mut(index) {
+            if let Some(slot) = shadow_slot(shadow, entity) {
                 *slot = Some(value);
             }
         })?;
