@@ -17,20 +17,26 @@ use crate::widgets::{Look, SystemLook};
 /// What starts a thread, in the code.
 const THREAD_STARTS: &[&str] = &["thread::spawn", "thread::Builder", "thread::scope"];
 
+/// The sets of the controls inscribed in a registry of `host` under `profile`, as a host does,
+/// then frozen; a refusal is a panic that names it.
+pub(crate) fn frozen_sets(host: HostKind, profile: HostProfile) {
+    let mut builder = SettingsBuilder::new(NO_MODULES, host, profile);
+    for set in SETTING_SETS {
+        if let Err(error) = builder.add_set(crate::MODULE_NAME, set) {
+            panic!("{error}");
+        }
+    }
+    if let Err(error) = builder.freeze() {
+        panic!("{} on {host:?}: {error}", profile.as_str());
+    }
+}
+
 #[test]
 fn controls_taken_and_unused_cost_nothing() {
     // Taken: its sets inscribed in the registry of each host the module declares, as a host
     // does; the registry holds them, the crate keeps nothing of them.
     for host in [HostKind::Game, HostKind::Editor] {
-        let mut builder = SettingsBuilder::new(NO_MODULES, host, HostProfile::Development);
-        for set in SETTING_SETS {
-            if let Err(error) = builder.add_set(crate::MODULE_NAME, set) {
-                panic!("{error}");
-            }
-        }
-        if let Err(error) = builder.freeze() {
-            panic!("{host:?}: {error}");
-        }
+        frozen_sets(host, HostProfile::Development);
     }
     // The look made from the values at two densities; nothing allocated.
     let values = LookValues::default();
