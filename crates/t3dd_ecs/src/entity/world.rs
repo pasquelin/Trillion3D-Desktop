@@ -1248,6 +1248,14 @@ impl World {
             }
         }
         if self.observers.is_empty() {
+            // A change an observer makes while it is called (the keeper of the hierarchy that
+            // detaches the children of a parent destroyed) is told to no observer; the going
+            // back follows it all the same, so that nothing an entity followed loses escapes
+            // it (docs/design/ecs.md amendment 75 point 4; amendment 82, draft).
+            #[cfg(feature = "rollback")]
+            if self.rollback.observing {
+                self.follow_application(records, &from);
+            }
             return;
         }
         let mut observers = mem::take(&mut self.observers);

@@ -128,6 +128,16 @@ impl World {
             for (_, grave) in &self.rollback.graves {
                 grave.exclusive()?.pop_label(label);
             }
+            // A death of the step no record brought back (none kept by a defect): its index
+            // given back, so that the label is spent and the walk goes on.
+            while let Some(death) = self.rollback.deaths.back().copied() {
+                if death.label != label {
+                    break;
+                }
+                self.rollback.deaths.pop_back();
+                // Not held any more only by a defect: the index then stays where it is.
+                let _given = self.release_index(death.item.entity.raw().index());
+            }
         }
         Ok(())
     }

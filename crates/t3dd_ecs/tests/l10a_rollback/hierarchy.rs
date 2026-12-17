@@ -161,6 +161,36 @@ fn rollback_restores_the_hierarchy_table() -> Outcome {
 }
 
 #[test]
+fn rollback_brings_back_a_destroyed_part_of_a_tree() -> Outcome {
+    let mut world = tree_world()?;
+    let all = family(&mut world, &[0, 1, 2, 3, 4, 5, 6, 7])?;
+    world.run(&PROPAGATE)?;
+    open_window(&mut world, 16, RollbackScope::All)?;
+    tick(&mut world, 1, |_| Ok(()))?;
+    let before = globals(&world, &all)?;
+    let parent = *all.first().ok_or("the parent")?;
+    let (kid, grandchild) = (*all.get(2).ok_or("a child")?, *all.get(12).ok_or("a leaf")?);
+    // A leaf destroyed, then a child whose children the keeper detaches.
+    tick(&mut world, 2, |world| world.destroy_now(grandchild))?;
+    tick(&mut world, 3, |world| world.destroy_now(kid))?;
+    world.rollback_to(TickIndex(1))?;
+    assert!(world.contains(kid) && world.contains(grandchild));
+    assert_eq!(world.parent_of(kid)?, Some(parent));
+    for (rank, entity) in all.iter().enumerate().skip(9) {
+        let child = *all.get(1 + (rank - 9) / 2).ok_or("its parent")?;
+        assert_eq!(world.parent_of(*entity)?, Some(child), "{rank}");
+    }
+    let mut back = children(&world, parent)?;
+    back.sort();
+    let mut kids = all.get(1..9).ok_or("the children")?.to_vec();
+    kids.sort();
+    assert_eq!(back, kids);
+    world.run(&PROPAGATE)?;
+    assert_eq!(globals(&world, &all)?, before);
+    Ok(())
+}
+
+#[test]
 fn rollback_same_world_placement_whatever_sibling_order() -> Outcome {
     let orders = [[0, 1, 2, 3, 4, 5, 6, 7], [7, 3, 5, 1, 0, 6, 2, 4]];
     let mut seen = Vec::new();

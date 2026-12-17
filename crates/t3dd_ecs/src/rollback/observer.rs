@@ -33,8 +33,9 @@ fn index_of(entity: EntityHandle) -> usize {
 }
 
 impl World {
-    /// What the observer does with one application.
-    fn follow_application(&mut self, records: &[StructureRecord], from: &AppliedFrom) {
+    /// What the observer does with one application, and with the changes an observer makes
+    /// while it is called, which `notify` gives here though no observer is told of them.
+    pub(crate) fn follow_application(&mut self, records: &[StructureRecord], from: &AppliedFrom) {
         let mut deaths = mem::take(&mut self.rollback.deaths_seen);
         deaths.clear();
         deaths.append(&mut self.hooks.deaths);
@@ -83,11 +84,21 @@ impl World {
         for record in records {
             let entity = record.entity();
             match record.kind() {
-                StructureKind::Create | StructureKind::Add => {
+                StructureKind::Create => {
                     if self.followed_now(entity) {
                         self.keep_record(*record);
                     }
                 }
+                // A type rebuilt from others and not predicted (the links and the depth of the
+                // hierarchy) is given back by its keeper, from what the going back gives back:
+                // never taken off nor given again by a record.
+                StructureKind::Add if self.rebuilt(record) => {}
+                StructureKind::Add => {
+                    if self.followed_now(entity) {
+                        self.keep_record(*record);
+                    }
+                }
+                StructureKind::Remove if self.rebuilt(record) => {}
                 StructureKind::Remove => {
                     let followed = self.followed_now(entity);
                     if let Some(key) = record.key()
@@ -109,14 +120,10 @@ impl World {
                     }
                 }
                 StructureKind::Destroy => {
-                    let kept = deaths.iter().any(|(dead, _)| *dead == entity)
-                        && self
-                            .rollback
-                            .deaths
-                            .iter()
-                            .rev()
-                            .take_while(|death| death.label == OPEN)
-                            .any(|death| death.item.entity == entity);
+                    // Kept by the graveyard: its death taken by this call or by a change an
+                    // observer made before it was told (the keeper of the hierarchy is told
+                    // first, and its own changes reach here before this record).
+                    let kept = self.died_open(entity);
                     let index = index_of(entity);
                     // Followed before it left: a row in the shadow of a type `predicted` (scope
                     // `all`), or followed by its switch (scope `marked`).
@@ -160,7 +167,7 @@ impl World {
                 StructureKind::Unrelate | StructureKind::LinkTarget => {
                     // A link undone by the destruction of an entity followed: links are not
                     // photographed in this lot, so the floor rises to this step.
-                    if destroyed_followed || deaths.iter().any(|(dead, _)| *dead == entity) {
+                    if destroyed_followed || self.died_open(entity) {
                         self.rollback.left_whole_pending = true;
                     }
                 }
@@ -169,6 +176,25 @@ impl World {
         }
         deaths.clear();
         self.rollback.deaths_seen = deaths;
+    }
+
+    /// Whether `entity` is among the deaths the graveyard keeps that no photo closed yet.
+    fn died_open(&self, entity: EntityHandle) -> bool {
+        self.rollback
+            .deaths
+            .iter()
+            .rev()
+            .take_while(|death| death.label == OPEN)
+            .any(|death| death.item.entity == entity)
+    }
+
+    /// Whether the type the record names is rebuilt from others by its keeper and not predicted.
+    fn rebuilt(&self, record: &StructureRecord) -> bool {
+        record.key().is_some_and(|key| {
+            self.cells.types.decl(key).is_ok_and(|decl| {
+                matches!(decl.role, crate::registry::decl::Role::Derived) && !decl.predicted
+            })
+        })
     }
 
     /// Keeps a record of an entity followed, open until the photo of its step closes it.
