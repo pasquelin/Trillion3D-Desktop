@@ -539,11 +539,7 @@ mod tests {
         let most = super::ZONE_TEXT_MAX_BYTES_MOST;
         // The first value refused is the first length the client refuses.
         assert_eq!(most + 1, u64::from(u16::MAX));
-        assert_eq!(declared(setting, Some(&most.to_string())), Ok(most));
-        assert_eq!(
-            declared(setting, Some(&(most + 1).to_string())),
-            Err(t3dd_base::BuildSettingFault::Outside(most + 1))
-        );
+        admits_most_refuses_above(setting, most);
     }
 
     /// The variable of the build may give the lower bound of `profiling.zone_text_max_bytes`;
@@ -579,6 +575,18 @@ mod tests {
         )
         .map(|declared| declared.value())
         .map_err(|refusal| refusal.fault())
+    }
+
+    /// The declaration of `setting` admits `most` given by the variable of the build, and
+    /// refuses the value after it, outside the bounds.
+    #[cfg(feature = "instrumentation")]
+    #[track_caller]
+    fn admits_most_refuses_above(setting: t3dd_base::BuildSetting, most: u64) {
+        assert_eq!(declared(setting, Some(&most.to_string())), Ok(most));
+        assert_eq!(
+            declared(setting, Some(&(most + 1).to_string())),
+            Err(t3dd_base::BuildSettingFault::Outside(most + 1))
+        );
     }
 
     /// The length of the text of a zone is the build setting `profiling.zone_text_max_bytes`:
@@ -626,11 +634,7 @@ mod tests {
     fn the_zone_call_stack_depth_admits_its_upper_bound_and_refuses_the_next() {
         let setting = super::ZONE_CALL_STACK_DEPTH_SETTING;
         let most = super::ZONE_CALL_STACK_DEPTH_MOST;
-        assert_eq!(declared(setting, Some(&most.to_string())), Ok(most));
-        assert_eq!(
-            declared(setting, Some(&(most + 1).to_string())),
-            Err(t3dd_base::BuildSettingFault::Outside(most + 1))
-        );
+        admits_most_refuses_above(setting, most);
     }
 
     /// The variable of the build may give the lower bound of
