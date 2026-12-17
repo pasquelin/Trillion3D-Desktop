@@ -483,6 +483,17 @@ pub fn open_window(
 /// says with the bounds the host reads for its main track: the host ended well.
 #[track_caller]
 pub fn serve_program_window(
+    host: RunningHost,
+    plays: Plays,
+    body: impl FnOnce(&ServedBy, Window) -> Result<(), String> + Send + 'static,
+) {
+    serve_program_window_in("the host", host, plays, body);
+}
+
+/// [`serve_program_window`], its failure naming `case`: the case of a loop.
+#[track_caller]
+pub fn serve_program_window_in(
+    case: &str,
     mut host: RunningHost,
     plays: Plays,
     body: impl FnOnce(&ServedBy, Window) -> Result<(), String> + Send + 'static,
@@ -492,7 +503,7 @@ pub fn serve_program_window(
         let window = open_window(&served, boundary, plays)?;
         body(&served, window)
     });
-    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(code, ExitCode::SUCCESS, "{case}");
 }
 
 /// Waits for the final answer to `invocation` in the outbound queue of `registry`, the answers to

@@ -27,7 +27,7 @@ use self::calls::{call, json};
 use self::common::{Project, alone, look_for, started};
 use self::program::{
     ADD_ONE, PROGRAM, Plays, WindowEnd, answer_of, open_window, program_host, program_launch,
-    serve_program, serve_program_window,
+    serve_program, serve_program_window, serve_program_window_in,
 };
 use program::counter_commands::{AddCommand, FillCommand, GetCommand, RunCommand};
 use t3dd_command::COMMAND_LIST;
@@ -218,7 +218,8 @@ fn a_stop_after_the_program_track_closed_passes() {
         let _alone = alone();
         let project = Project::new(None);
         let host = program_host(&project, &[]);
-        serve_program_window(host, Plays::OfItself, move |served, window| {
+        let case = format!("{how:?}");
+        serve_program_window_in(&case, host, Plays::OfItself, move |served, window| {
             let panicked = window.end(how)?;
             if panicked != (how == WindowEnd::Panic) {
                 return Err(format!("the window ended {how:?}, panicked {panicked}"));
