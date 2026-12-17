@@ -10,9 +10,9 @@ use std::sync::Arc;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::test_support::name_key;
-use t3dd_base::{HostKind, HostProfile, ModuleName};
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
-use t3dd_command::{PlayerTable, Registry};
+use t3dd_command::{PlayerTable, Registry, Status};
 use t3dd_ecs::settings::{EcsRelationSettings, RELATION_KEYS, RELATION_SETS, relation_keys};
 use t3dd_ecs::test_support::type_key;
 use t3dd_ecs::{
@@ -20,6 +20,7 @@ use t3dd_ecs::{
     TypeRegistry, WorldId, component_set,
 };
 use t3dd_frame::clock::StepMode;
+use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameStepCommand};
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
     codes as conductor_codes,
@@ -113,15 +114,18 @@ impl Facade {
 /// A conductor whose main track carries a settings service of the sets of these tests, with
 /// the registry of the commands of the tally; and the facade of the tests.
 fn main_rig() -> (Rig, Facade, Arc<Registry>) {
-    main_rig_of(registry_of(&SETS))
+    main_rig_of(tally_commands_on, registry_of(&SETS))
 }
 
-/// A conductor whose main track carries a settings service of `settings`, as `main_rig` makes
-/// it.
-fn main_rig_of(settings: SettingsRegistry) -> (Rig, Facade, Arc<Registry>) {
+/// A conductor as `main_rig` makes it, its registry of commands made by `commands` on the clock
+/// of the scheduler, its main track carrying a settings service of `settings`.
+fn main_rig_of(
+    commands: fn(Option<MonotonicClock>) -> Registry,
+    settings: SettingsRegistry,
+) -> (Rig, Facade, Arc<Registry>) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     // The registry on the clock of the scheduler, as the facade builds it.
-    let registry = Arc::new(tally_commands_on(Some(rig.scheduler.clock())));
+    let registry = Arc::new(commands(Some(rig.scheduler.clock())));
     let template = ServiceTemplate::main(Arc::clone(&registry));
     let service = service_graph(&rig, template);
     let (main, _) = add_served_track(&mut rig, "l3b.birth_main", &[], false, service);
@@ -203,7 +207,15 @@ fn born() -> (Rig, Facade, TrackId) {
 /// A conductor where one track was born, as `born` makes it, and the registry of the commands
 /// its graphs play.
 fn born_of() -> (Rig, Facade, TrackId, Arc<Registry>) {
-    let (mut rig, mut facade, registry) = main_rig();
+    born_with(tally_commands_on)
+}
+
+/// A conductor where one track was born, as `born_of` makes it, the registry of the commands made
+/// by `commands`.
+fn born_with(
+    commands: fn(Option<MonotonicClock>) -> Registry,
+) -> (Rig, Facade, TrackId, Arc<Registry>) {
+    let (mut rig, mut facade, registry) = main_rig_of(commands, registry_of(&SETS));
     let born = birth(&rig, &registry, None);
     let place = born_in(&mut rig, &mut facade, born);
     (rig, facade, place, registry)
@@ -270,7 +282,8 @@ fn tethered_settings(types: &TypeRegistry) -> Result<SettingsRegistry, String> {
 fn source_kept_in_a_born_track() -> Result<bool, String> {
     let mut types = tally_registry();
     types.declare(&TETHER);
-    let (mut rig, mut facade, registry) = main_rig_of(tethered_settings(&types)?);
+    let (mut rig, mut facade, registry) =
+        main_rig_of(tally_commands_on, tethered_settings(&types)?);
     let frozen = types.freeze().map_err(|refused| refused.to_string())?;
     let born = birth_of(&rig, &registry, None, frozen);
     let place = born_in(&mut rig, &mut facade, born);
@@ -1009,3 +1022,86 @@ fn a_track_born_after_a_removal_is_never_closed_by_it() {
         );
     });
 }
+
+/// The modules a registry that plays the commands `frame.*` beside those of the tally knows.
+static CONTROLLED: &[KnownModule] = &[
+    KnownModule {
+        name: ModuleName("tally"),
+        extra_domains: &[],
+        hosts: HostSet::ALL,
+    },
+    KnownModule {
+        name: ModuleName("frame"),
+        extra_domains: &[],
+        hosts: HostSet::ALL,
+    },
+];
+
+/// The registry of the commands of the tally and of `frame.*`, on `clock`.
+fn controlled_commands(clock: Option<MonotonicClock>) -> Registry {
+    super::commands::commands_on(clock, CONTROLLED, &[&super::tally::calls::SET, &FRAME_SET])
+}
+
+/// A track removed while the steps of a `frame.step` hold its answer (`frame.md` amendment 17
+/// point 155 (b)): its table of commands, closed, answers the call, and the conductor posts
+/// nothing more for it. One final answer, never two, never none.
+#[test]
+fn a_closed_table_answers_its_receipts_once() {
+    within(|| {
+        let (mut rig, mut facade, track, registry) = born_with(controlled_commands);
+        let mut source = super::global::calls_source();
+        let mut answers = t3dd_command::test_support::KeptAnswers::default();
+        let mut at = rig.conductor.time();
+        let mut play = |rig: &mut Rig, facade: &mut Facade, steps: u64| {
+            for _ in 0..steps {
+                at = at.saturating_add(NanoDuration(STEP_120));
+                rig.settle_with(facade, at);
+            }
+        };
+        let mut call = |name: &str, args: &str| {
+            t3dd_command::test_support::queued(registry.call(
+                &mut source,
+                t3dd_command::CallRequest::json(name, args).on(track),
+            ))
+        };
+        let pause = call(FramePauseCommand::NAME, "{}");
+        play(&mut rig, &mut facade, PLAYED_BEFORE);
+        let paused = answers.take_final(&registry, pause);
+        assert!(
+            paused
+                .as_ref()
+                .is_some_and(|answer| matches!(answer.status, Status::Done | Status::Unchanged)),
+            "{paused:?}"
+        );
+        // Steps far beyond the test: the hold still holds the answer when the track goes.
+        let step = call(FrameStepCommand::NAME, r#"{"steps":100000}"#);
+        play(&mut rig, &mut facade, PLAYED_BEFORE);
+        facade.removals.push(TrackRemoval::new(track));
+        play(&mut rig, &mut facade, PLAYED_BEFORE);
+        assert_eq!(facade.removed, vec![track], "removed");
+        let mut finals = Vec::new();
+        wait_for("the answer of the steps", || {
+            while let Some(answer) = answers.take(&registry, step) {
+                if answer.status != Status::Pending {
+                    finals.push(answer);
+                }
+            }
+            !finals.is_empty()
+        });
+        // Played on: nothing more is said of the call.
+        play(&mut rig, &mut facade, PLAYED_BEFORE);
+        while let Some(answer) = answers.take(&registry, step) {
+            if answer.status != Status::Pending {
+                finals.push(answer);
+            }
+        }
+        assert_eq!(finals.len(), 1, "one final answer: {finals:?}");
+        assert!(
+            finals.iter().all(|answer| answer.error.is_some()),
+            "the steps did not end: {finals:?}"
+        );
+    });
+}
+
+/// Fixed (test): the steps of time a test of control plays between two looks.
+const PLAYED_BEFORE: u64 = 6;

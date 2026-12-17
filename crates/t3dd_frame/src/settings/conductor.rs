@@ -343,11 +343,13 @@ pub struct FrameOutputSettings {
     /// The output stage that locks the phase of the simulation, by the name key of the stage:
     /// the main stage by default. A text that is no name key is refused when it is written; a
     /// key that no living stage has gives the main stage, or the first stage when there is no
-    /// main one.
+    /// main one. Changed in play, the conductor reads it in the copies of the main track at the
+    /// next boundary, and each track takes its steps per image and the order of the stages again
+    /// as when a stage is added.
     #[setting(default = MAIN_OUTPUT, machine = none,
               origin = "reasoning: one stage locks the phase of the simulation, the main one unless named",
               sources = "project, session", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = next_boundary)]
     pub phase_master: NameKey,
     /// How long a stage that may skip goes without being shown before it counts as hidden (a
     /// window reduced, a view nobody shows), beside `hidden_after_periods` of its own periods:
@@ -469,7 +471,22 @@ pub struct FrameWaitSettings {
               sources = "platform", writer = author,
               takes_effect = next_boundary)]
     pub spin_margin_us: u32,
+
+    /// The timer slack of the conductor's thread, which the system may add to each of its
+    /// timed sleeps to group its wakes (Linux and Android): 0 keeps the slack of the system.
+    /// Posed on the conductor's thread when the host makes it and when it changes; a system
+    /// that has no such slack leaves it unposed and says so in the journal.
+    #[reflect(range(0..=TIMER_SLACK_MOST_NS), unit = "ns")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: the slack the thread inherits (50 us for the first process of Linux) is kept until a measure asks another; to_measure: the Linux part of bench/prep-frame-attente (B1)",
+              sources = "platform", writer = author,
+              takes_effect = next_boundary)]
+    pub timer_slack_ns: u32,
 }
+
+/// Setting bound (frame.wait.timer_slack_ns): one millisecond, past which the slack would add
+/// more than a step at 1 000 steps a second, the highest rate.
+pub const TIMER_SLACK_MOST_NS: u32 = 1_000_000;
 
 /// Every set of settings the conductor reads, at the values the host resolved; its
 /// `Default` is that of each set, the defaults declared above. `FrameSettings::read` turns it
@@ -531,10 +548,10 @@ mod tests {
         FrameWaitSettings::HELPER_SLICE_MS_NAME,
     ];
 
-    /// The eleven settings of the clock of a track, the three of the wait and the one of the trim
-    /// of the ring, and when each takes effect (§9): eight at the next boundary, five with the
-    /// ring of the track, two with a new anchor of its clock.
-    const OF_THE_CLOCK: [(&str, TakesEffectAt); 15] = [
+    /// The eleven settings of the clock of a track, the four of the wait, the one of the trim of
+    /// the ring and the phase master, and when each takes effect (§9): ten at the next boundary,
+    /// five with the ring of the track, two with a new anchor of its clock.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 17] = [
         (
             FrameSimSettings::RATE_HZ_NAME,
             TakesEffectAt::Reload(TRACK_CLOCK),
@@ -547,6 +564,15 @@ mod tests {
         ),
         (
             FrameWaitSettings::PLAY_SLICE_US_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        (
+            FrameWaitSettings::TIMER_SLACK_NS_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        // Read in the copies of the main track (`frame.md` amendment 14 point 135).
+        (
+            FrameOutputSettings::PHASE_MASTER_NAME,
             TakesEffectAt::Boundary,
         ),
         (FrameTimeSettings::TIME_SCALE_NAME, TakesEffectAt::Boundary),
@@ -596,7 +622,7 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The twelve settings the conductor reads when it is made take effect when the host starts,
+    /// The eleven settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
     /// clock of a track take effect as the §9 says, by the resources the loop reloads, and the
     /// share a trim keeps at the next trim.
@@ -634,12 +660,12 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 12,
+            at_start, 11,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(
-            of_the_clock, 15,
-            "the settings of the clock of a track, of the wait and of the trim of the ring"
+            of_the_clock, 17,
+            "the settings of the clock of a track, of the wait, of the trim of the ring and the phase master"
         );
     }
 }

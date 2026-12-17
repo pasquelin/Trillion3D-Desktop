@@ -666,6 +666,60 @@ mod tests {
         ))
     }
 
+    /// Fixed (test): the distance that cuts the tests write, in metres: not its default.
+    const SNAP_M: f64 = 10.0;
+
+    /// `frame.interpolation.snap_distance_m`, of the scope of a track, written in the file of the
+    /// project, is taken from the copy of the track the consumer follows: the cut reads it; a
+    /// copy of another set changes nothing.
+    #[test]
+    fn the_distance_that_cuts_is_taken_from_the_copy_of_its_track() -> Outcome {
+        use crate::step::FRAME_MODULE;
+        use crate::step::tests::{commands, facts};
+        use t3dd_settings::{
+            PublishTarget, SettingValue, SettingsBatch, SettingsPublisher, VersionOut,
+        };
+
+        let mut registry = facts::registry_of(&[
+            (FRAME_MODULE.0, FrameInterpolationSettings::DECL),
+            (FRAME_MODULE.0, crate::settings::FrameCadenceSettings::DECL),
+        ]);
+        let mut copies = registry.track_born(TrackId::MAIN, None, None);
+        let mut batch = SettingsBatch::new();
+        batch.push(
+            1,
+            commands::project_write(
+                registry.decl_index(),
+                FrameInterpolationSettings::SNAP_DISTANCE_M_NAME,
+                SettingValue::Float(SNAP_M),
+                1,
+            ),
+        );
+        let mut version = registry
+            .apply_batch(&mut batch, &mut VersionOut::new())
+            .ok_or("a version")?;
+        let mut delta = version
+            .take_delta(PublishTarget::Track(TrackId::MAIN))
+            .ok_or("a buffer for the track")?;
+        copies.apply_delta(&mut delta);
+        let (mut consumer, _) = consumer("test.frame.interp.snap")?;
+        assert_ne!(consumer.snap_distance_m, SNAP_M, "the default differs");
+        let other = copies
+            .get(crate::settings::FrameCadenceSettings::DECL)
+            .ok_or("the copy of the cadence")?;
+        consumer.read_track_copy(other);
+        assert_eq!(
+            consumer.snap_distance_m,
+            FrameInterpolationSettings::SNAP_DISTANCE_M_DEFAULT
+        );
+        let copy = copies
+            .get(FrameInterpolationSettings::DECL)
+            .ok_or("the copy of the interpolation")?;
+        consumer.read_track_copy(copy);
+        assert_eq!(consumer.snap_distance_m, SNAP_M);
+        Ok(())
+    }
+
     #[test]
     fn a_world_unloaded_copies_only_the_disappearances_of_the_followed() -> Outcome {
         let (mut consumer, mut out) = consumer("test.frame.interp.unloaded")?;

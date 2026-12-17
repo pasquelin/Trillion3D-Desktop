@@ -498,6 +498,11 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         .install_settings(copies, service.registry().decl_index())
         .map_err(|refused| error::part("the copies of the main world", &refused))?;
     conductor.open_boundary(main)?;
+    // The board says the topics of the loop in the registry of the commands.
+    let status_board = status_board.map(|mut board| {
+        board.with_topics(Arc::clone(&commands));
+        board
+    });
     conductor.set_status_board(status_board);
     let global_record = record.ok_or_else(|| {
         error::part(

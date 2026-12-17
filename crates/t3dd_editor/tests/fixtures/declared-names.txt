@@ -644,6 +644,9 @@ setting frame.cadence.lock_tolerance_ppm
 setting frame.channels.max
 setting frame.clock.external_timeout_periods
 setting frame.clock_mode
+setting frame.command.hold_stall_ms
+setting frame.command.idle_check_max_ticks
+setting frame.command.step_max
 setting frame.consumers.late_reserve
 setting frame.consumers.max_channels
 setting frame.consumers.max_per_stage
@@ -652,6 +655,11 @@ setting frame.consumers.reserve_growth_max_images
 setting frame.consumers.reserve_margin_images
 setting frame.family.*.budget_permille
 setting frame.family.quota_weight
+setting frame.history.image_rate_ceiling_hz
+setting frame.history.read_limit
+setting frame.history.read_limit_max
+setting frame.history.span_ms
+setting frame.history.step_times
 setting frame.idle.sleep
 setting frame.idle.verify
 setting frame.interpolation.blend_span_ms
@@ -680,7 +688,11 @@ setting frame.publish.probe.rounds
 setting frame.publish.threads
 setting frame.reload.max_pause_steps
 setting frame.reload.snapshot_max_permille
+setting frame.run.stop_after_ms
+setting frame.run.stop_after_ticks
 setting frame.service.budget_fraction
+setting frame.service.fail_retry_max_ms
+setting frame.service.fail_retry_ms
 setting frame.settings.mailbox_slots
 setting frame.sim.backlog_lots
 setting frame.sim.catchup_span_ms
@@ -699,6 +711,7 @@ setting frame.wait.method
 setting frame.wait.play_slice_us
 setting frame.wait.precision_window
 setting frame.wait.spin_margin_us
+setting frame.wait.timer_slack_ns
 setting gesture.max_duration_ms
 setting gesture.max_open
 setting gpu.adapter.allow_software

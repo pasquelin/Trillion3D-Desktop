@@ -7,10 +7,11 @@ use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::HasErrorCode;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_collections::InlineVec;
 use t3dd_command::{Registry, WorldAccess, WorldRead};
 use t3dd_ecs::World;
 use t3dd_settings::PublishTarget;
-use t3dd_settings::commands::{PendingReload, SettingsService};
+use t3dd_settings::commands::{PendingCommonReload, PendingReload, SettingsService};
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use super::birth::{CompiledTrackGraphs, clear_costs, give_birth, give_costs};
@@ -18,9 +19,11 @@ use super::template::ServiceBindRefused;
 use crate::conductor::{
     ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
 };
+use crate::history::{FRAME_HISTORY, HistoryWaits};
 use crate::ring::{FrameRing, FrameSlot};
 use crate::settings::{FramePipelineSettings, FrameServiceSettings, read_copy};
 use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
+use crate::track::GROUP_TRACKS;
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
 /// entries the facade gave (new facts) are pushed, the buffers the tracks and the stages
@@ -164,6 +167,7 @@ impl ExclusiveTask for SettingsPublication {
             service: served,
             world,
             boundary,
+            history,
             ..
         } = lot;
         let ServiceLoad {
@@ -187,6 +191,7 @@ impl ExclusiveTask for SettingsPublication {
             budget,
             counts,
             clock_waits,
+            history_waits,
             removed,
             ..
         } = load;
@@ -221,6 +226,11 @@ impl ExclusiveTask for SettingsPublication {
                 .saturating_add(report.applied)
                 .saturating_add(report.slices)
                 .saturating_add(report.passed_on);
+            // The pass in the history of the main track, after the step its boundary accepted
+            // the commands at (`docs/design/frame.md` amendment 14 point 128 (b)).
+            if let Some(history) = history.as_mut() {
+                history.write_service(tick, report.applied);
+            }
         }
         // The tracks the conductor removed leave the registry first: a track born in this lot at
         // the place of one of them takes values of its own, never those of the track before.
@@ -254,6 +264,7 @@ impl ExclusiveTask for SettingsPublication {
         // brought back within its bounds. None, and nothing is written.
         say_notes(service);
         take_clock_waits(service, clock_waits);
+        take_history_waits(service, history_waits);
         // A read of its own: the pass, the births and the closing of the pass took a time the
         // read of the budget cannot see.
         let ended = self.clock.now();
@@ -329,6 +340,18 @@ fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWa
     }
 }
 
+/// The waits of `frame.history.span_ms` and `frame.history.image_rate_ceiling_hz` for the
+/// reload of the rings of the history that began, changed or ended in the series, into `waits`
+/// for the conductor: one read of an empty list when none moved.
+fn take_history_waits(service: &SettingsService, waits: &mut HistoryWaits) {
+    let index = service.registry().decl_index();
+    for PendingCommonReload { key, value } in service.pending_common_reloads(FRAME_HISTORY) {
+        if let Some(location) = index.location(*key) {
+            waits.tell(location, value.as_ref());
+        }
+    }
+}
+
 /// The budget of a lot of service of a track of `step_ns` nanoseconds per nominal step: the
 /// step divided by `frame.service.budget_fraction`, read in the copies of `world`, its declared
 /// default where it holds none.
@@ -383,6 +406,42 @@ fn trim_asked(lot: &TrackLot) -> bool {
         .bundle
         .as_ref()
         .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM))
+}
+
+/// Node S0, the check of a group (`docs/design/frame.md` amendment 17 point 153): only in the
+/// graph of service of the first track of a group that has a check. In a lot the conductor
+/// launched for the check, it holds the lots of the other tracks of the group and the check
+/// itself; it asks the check on the worlds of all, read only, and leaves the verdict for the
+/// conductor. In any other lot of service it reads one empty field.
+pub(crate) struct GroupCheckNode;
+
+impl ExclusiveTask for GroupCheckNode {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let TrackLot { world, service, .. } = lot_of(input)?;
+        let ServiceLoad {
+            group_lots,
+            group_check,
+            group_verdict,
+            ..
+        } = service;
+        let Some(check) = group_check.as_deref() else {
+            return Ok(ExclusiveOutcome::Continue);
+        };
+        let mut worlds = InlineVec::<&World, GROUP_TRACKS>::default();
+        // The group holds at most `GROUP_TRACKS` tracks: every push has its place.
+        let _ = worlds.push(&*world);
+        for other in group_lots.iter_mut() {
+            if let Some(other) = other.as_any_mut().downcast_mut::<TrackLot>() {
+                let _ = worlds.push(&other.world);
+            }
+        }
+        *group_verdict = Some(check.may_resume(worlds.as_slice()));
+        Ok(ExclusiveOutcome::Continue)
+    }
 }
 
 /// Node S5, the trim: what the settings service released is freed, off the frame of the
@@ -498,14 +557,42 @@ impl ExclusiveTask for ServiceEnd {
         let TrackLot {
             world,
             service: served,
+            history,
             ..
         } = lot;
+        // The reload of the clock first: the rings of the history follow the rate it takes.
+        let mut reloaded = false;
         if let Some(reload) = served.clock_reload.as_mut() {
             let before = reload.done;
             served.new_ring = take_reload(world, track, reload);
-            if reload.done && !before {
+            reloaded = reload.done && !before;
+            if reloaded {
                 served.progress = served.progress.saturating_add(1);
             }
+        }
+        // The rings of the history reserved anew, those before dropped here, off the steps
+        // (`docs/design/frame.md` amendment 67 point 8): for a new span, or for the rate of this
+        // track alone, at the rate the reload just gave it (amendment 69 point 17).
+        if let Some(reserve) = served.history_reserve.as_mut() {
+            let steps = match reserve.steps_reloaded {
+                Some(steps) if reloaded => steps,
+                _ => reserve.steps,
+            };
+            if (reserve.owed || reserve.held != Some(steps))
+                && let Some(history) = history.as_mut()
+            {
+                history.reserve_anew(steps);
+                reserve.held = Some(steps);
+            }
+            // Handled, reserved or found of the right size: what the lot was launched for is
+            // done, never counted a lot for nothing.
+            reserve.done = true;
+            served.progress = served.progress.saturating_add(1);
+        }
+        if let Some(load) = served.main.as_deref_mut()
+            && load.image_rings.reserve()
+        {
+            served.progress = served.progress.saturating_add(1);
         }
         let ServiceLoad {
             bundle,
@@ -519,6 +606,12 @@ impl ExclusiveTask for ServiceEnd {
             .and_then(|bundle| bundle.graphs.as_deref_mut())
         {
             bind_graphs(world, graphs, (next_step_graph, next_service_graph));
+            // A graph of steps bound: the history of the quotas follows its families.
+            if next_step_graph.is_some()
+                && let Some(history) = history.as_mut()
+            {
+                history.follow_families(crate::family::FamilySteps::count_in(world));
+            }
             let bound =
                 u32::from(next_step_graph.is_some()) + u32::from(next_service_graph.is_some());
             *progress = progress.saturating_add(bound);
@@ -557,7 +650,7 @@ fn nearer(first: Option<Nanos>, second: Option<Nanos>) -> Option<Nanos> {
 /// waiting, said in the journal, and goes again with the next lot of service.
 fn take_reload(world: &mut World, track: TrackId, reload: &mut ClockReload) -> Option<FrameRing> {
     if reload.facts
-        && let Err(error) = world.apply_step_facts(reload.step, reload.limits.max_backlog_ticks)
+        && let Err(error) = world.apply_step_facts(reload.step(), reload.limits.max_backlog_ticks)
     {
         t3dd_journal::journal!(
             warn,

@@ -82,6 +82,11 @@ impl ExclusiveTask for ClosingNode {
             // The summary closes the step; whether it wrote is what the sleep of the track is
             // decided on, at the last step of the lot, with the deadlines its systems asked for.
             let wrote = lot.world.written_in(step, &self.executed);
+            // The record of the step in the history of the track.
+            if let Some(history) = lot.history.as_mut() {
+                let duration = lot.plan.variable_ns.unwrap_or(lot.plan.step.duration_ns);
+                history.close_step(lot.plan.first, wrote, false, duration);
+            }
             let graph = self.executed.graph();
             let last = lot.plan.ticks <= 1;
             if let Some(sleep) = self.sleep.after_step(lot, wrote, last, graph) {
