@@ -75,6 +75,39 @@ pub(super) fn run_until_answered(
     (None, turns)
 }
 
+/// The script `session.export_script` gives back to `source`, with no argument.
+pub(super) fn exported_script(registry: &Registry, source: &mut CallSource) -> Outcome<String> {
+    Ok(registry
+        .call(source, CallRequest::json("session.export_script", "{}"))
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| result.script.clone())
+        })
+        .ok_or("a script")?)
+}
+
+/// Runs `script` by `script.run` as soon as it can (`asap`), checked pending, then jobs and
+/// steps at most `rounds` times until its report: the report.
+pub(super) fn run_script_asap(
+    registry: &Registry,
+    runner: &HeldJobs,
+    track: &mut Track,
+    source: &mut CallSource,
+    script: &str,
+    rounds: usize,
+) -> Outcome<Box<Envelope>> {
+    let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
+    let pending = registry
+        .call(source, CallRequest::json("script.run", &args))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    let (report, _) = run_until_answered(registry, runner, track, pending.invocation, rounds);
+    Ok(report.ok_or("a report")?)
+}
+
 // --- Batches ---------------------------------------------------------------------------
 
 #[test]
@@ -825,10 +858,10 @@ impl UndoEntry for SlowSet {
     }
 }
 
-#[test]
-fn undo_goes_on_over_two_boundaries_as_one_step() -> Outcome {
-    let registry = registry()?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
+/// The main track, its document at 10 by a `SlowSet` recorded from 0, then a `history.undo` of
+/// it queued by a person and begun by a boundary, halfway: the track, the person and the undo.
+fn slow_undo_begun(registry: &Registry) -> Outcome<(Track, CallSource, InvocationId)> {
+    let mut track = Track::open(registry, TrackId::MAIN)?;
     open_doc(&mut track, 10)?;
     track.history.record(
         &super::history::scope(1, StepGroup::Call),
@@ -845,9 +878,16 @@ fn undo_goes_on_over_two_boundaries_as_one_step() -> Outcome {
     ) else {
         return Err("queued".into());
     };
-    track.step(&registry);
+    track.step(registry);
     assert_eq!(doc_value(&mut track), Some(5));
-    assert!(drain(&registry).is_empty());
+    assert!(drain(registry).is_empty());
+    Ok((track, source, invocation))
+}
+
+#[test]
+fn undo_goes_on_over_two_boundaries_as_one_step() -> Outcome {
+    let registry = registry()?;
+    let (mut track, mut source, invocation) = slow_undo_begun(&registry)?;
     // A new step is refused until the undo ends (`INVALID_STATE`): the engine says it.
     assert!(track.history.is_sliced(doc()));
     let refused = track.history.record(
@@ -891,26 +931,7 @@ fn undo_goes_on_over_two_boundaries_as_one_step() -> Outcome {
 #[test]
 fn sliced_undo_finishes_alone() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    open_doc(&mut track, 10)?;
-    track.history.record(
-        &super::history::scope(1, StepGroup::Call),
-        doc(),
-        Box::new(SlowSet {
-            before: 0,
-            after: 10,
-        }),
-    )?;
-    let mut source = interface();
-    let CallTicket::Queued(invocation) = registry.call(
-        &mut source,
-        CallRequest::json("history.undo", r#"{"document":"0v1"}"#),
-    ) else {
-        return Err("queued".into());
-    };
-    track.step(&registry);
-    assert_eq!(doc_value(&mut track), Some(5));
-    assert!(drain(&registry).is_empty());
+    let (mut track, _source, invocation) = slow_undo_begun(&registry)?;
     // A clear during the cut is refused: it would drop the step the undo goes on with.
     assert_eq!(
         track.history.clear(doc()).err().map(|error| error.code()),
@@ -1010,27 +1031,9 @@ fn script_run_replays_in_a_job() -> Outcome {
             CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
         )?;
     }
-    let script = registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", "{}"),
-        )
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| result.script.clone())
-        })
-        .ok_or("a script")?;
+    let script = exported_script(&registry, &mut source)?;
     track.world.value = 0;
-    let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
-    let pending = registry
-        .call(&mut source, CallRequest::json("script.run", &args))
-        .ready()
-        .ok_or("now")?;
-    assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    let (report, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
-    let report = report.ok_or("a report")?;
+    let report = run_script_asap(&registry, &runner, &mut track, &mut source, &script, 16)?;
     let lines = report
         .result_as::<crate::scripts::ScriptReport>()
         .ok_or("the report")?;
@@ -1446,18 +1449,27 @@ fn catalog_cache_by_fingerprint() -> Outcome {
     Ok(())
 }
 
+/// The topic `gesture.closed` read by a subscription, a sorter of the events, and the main
+/// track with its document at 0.
+fn gesture_closed_rig(
+    registry: &Registry,
+) -> Outcome<(Vec<TopicId>, crate::events::EventSorter, Track)> {
+    let closed = topics(registry, &["gesture.closed"])?;
+    registry
+        .subscribe(SourceId::live(1), &closed)
+        .ok_or("subscribed")?;
+    let sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut track = Track::open(registry, TrackId::MAIN)?;
+    open_doc(&mut track, 0)?;
+    Ok((closed, sorter, track))
+}
+
 #[test]
 fn gesture_expires() -> Outcome {
     let mut short = settings();
     short.gesture_max_duration_ms = 1;
     let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
-    let closed = topics(&registry, &["gesture.closed"])?;
-    registry
-        .subscribe(SourceId::live(1), &closed)
-        .ok_or("subscribed")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    open_doc(&mut track, 0)?;
+    let (closed, mut sorter, mut track) = gesture_closed_rig(&registry)?;
     let mut source = interface();
     call_on_track(
         &registry,
@@ -1950,15 +1962,7 @@ fn recorded_script(
         source,
         CallRequest::json("demo.set", "{\"value\":4}"),
     )?;
-    registry
-        .call(source, CallRequest::json("session.export_script", "{}"))
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| result.script.clone())
-        })
-        .ok_or_else(|| "a script".into())
+    exported_script(registry, source)
 }
 
 #[test]
@@ -2423,15 +2427,14 @@ fn script_stop_on_error_follows_its_setting() -> Outcome {
         let runner = held_jobs(&registry);
         let mut track = Track::open(&registry, TrackId::MAIN)?;
         let mut source = interface();
-        let args =
-            serde_json::json!({"script": failing_then_setting(), "timing": "asap"}).to_string();
-        let pending = registry
-            .call(&mut source, CallRequest::json("script.run", &args))
-            .ready()
-            .ok_or("now")?;
-        let (report, _) =
-            run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
-        let report = report.ok_or("a report")?;
+        let report = run_script_asap(
+            &registry,
+            &runner,
+            &mut track,
+            &mut source,
+            &failing_then_setting(),
+            16,
+        )?;
         assert_eq!(
             report
                 .result_as::<crate::scripts::ScriptReport>()
@@ -2641,13 +2644,7 @@ fn script_report_keeps_a_bounded_number_of_lines() -> Outcome {
     let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
          {\"call\":\"demo.set\",\"args\":{\"value\":1}}\n\
          {\"call\":\"demo.set\",\"args\":{\"value\":2}}\n";
-    let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
-    let pending = registry
-        .call(&mut source, CallRequest::json("script.run", &args))
-        .ready()
-        .ok_or("now")?;
-    let (report, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
-    let report = report.ok_or("a report")?;
+    let report = run_script_asap(&registry, &runner, &mut track, &mut source, script, 16)?;
     let lines = report
         .result_as::<crate::scripts::ScriptReport>()
         .ok_or("the report")?;
@@ -2779,6 +2776,19 @@ const fn gi_set(
     }
 }
 
+/// Checks that a registry given `set` is built when `accepted`, refused as an invalid
+/// declaration otherwise; `label` names the set when it fails.
+fn assert_set_accepted(set: &'static CommandSet, accepted: bool, label: &dyn core::fmt::Debug) {
+    let answer = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(set).map(|_| ())
+    });
+    assert_eq!(
+        answer.err().map(|error| error.code()),
+        (!accepted).then_some(codes::DECLARATION_INVALID),
+        "{label:?}"
+    );
+}
+
 #[test]
 fn end_applied_at_boundary_belongs_to_a_job_that_changes_a_document() {
     for (set, accepted) in [
@@ -2788,14 +2798,10 @@ fn end_applied_at_boundary_belongs_to_a_job_that_changes_a_document() {
         (&APPLIED_PERSIST_SET, true),
         (&APPLIED_DESTROY_SET, true),
     ] {
-        let answer = registry_with(&settings(), host(true), |builder| {
-            builder.add_set(set).map(|_| ())
-        });
-        assert_eq!(
-            answer.err().map(|error| error.code()),
-            (!accepted).then_some(codes::DECLARATION_INVALID),
-            "{:?}",
-            set.commands.first().map(|decl| decl.effect())
+        assert_set_accepted(
+            set,
+            accepted,
+            &set.commands.first().map(|decl| decl.effect()),
         );
     }
 }
@@ -2901,17 +2907,10 @@ fn script_switching_a_module_on_then_calling_it_runs() -> Outcome {
     let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
          {\"call\":\"debug.set\",\"args\":{\"value\":1}}\n\
          {\"call\":\"demo.set\",\"args\":{\"value\":5}}\n";
-    let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
     let mut source = interface();
     // Before it runs, a line is checked for its class and `admin` only: the module it
     // switches on is off now, and that is not a refusal.
-    let pending = registry
-        .call(&mut source, CallRequest::json("script.run", &args))
-        .ready()
-        .ok_or("now")?;
-    assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    let (report, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
-    let report = report.ok_or("a report")?;
+    let report = run_script_asap(&registry, &runner, &mut track, &mut source, script, 16)?;
     assert_eq!(
         report
             .result_as::<crate::scripts::ScriptReport>()
@@ -2926,13 +2925,7 @@ fn script_switching_a_module_on_then_calling_it_runs() -> Outcome {
 #[test]
 fn end_of_a_gesture_command_closes_it_beside_an_explicit_gesture() -> Outcome {
     let registry = registry()?;
-    let closed = topics(&registry, &["gesture.closed"])?;
-    registry
-        .subscribe(SourceId::live(1), &closed)
-        .ok_or("subscribed")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    open_doc(&mut track, 0)?;
+    let (closed, mut sorter, mut track) = gesture_closed_rig(&registry)?;
     let mut source = interface();
     // A drag begins (its own gesture), then the caller opens an explicit one.
     call_on_track(
@@ -3276,14 +3269,10 @@ fn gesture_phase_is_begin_update_end_in_order() {
         (&GI_COUNTED_SET, false),
         (&GI_IN_ORDER_SET, true),
     ] {
-        let answer = registry_with(&settings(), host(true), |builder| {
-            builder.add_set(set).map(|_| ())
-        });
-        assert_eq!(
-            answer.err().map(|error| error.code()),
-            (!accepted).then_some(codes::DECLARATION_INVALID),
-            "{:?}",
-            set.commands.first().map(|decl| decl.args.stable_name)
+        assert_set_accepted(
+            set,
+            accepted,
+            &set.commands.first().map(|decl| decl.args.stable_name),
         );
     }
 }

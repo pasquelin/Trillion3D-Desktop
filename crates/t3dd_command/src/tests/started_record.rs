@@ -349,6 +349,17 @@ impl Session {
             .ok_or("no final answer")?)
     }
 
+    /// The track 1 opened, a `gi.check` started on it by `source`, a step of it, then the track
+    /// closed: the track.
+    fn closed_second_track_with_a_start(&self, source: &mut CallSource) -> Outcome<TrackId> {
+        let second = TrackId::from_raw(1);
+        let mut track = Track::open(&self.registry, second)?;
+        self.start(source, CallRequest::json("gi.check", &value(1)).on(second))?;
+        track.step(&self.registry);
+        assert!(self.registry.close_track(second));
+        Ok(second)
+    }
+
     /// The script `source` exports with `args`, the calls lost and the global calls left aside.
     fn export_with(&self, source: &mut CallSource, args: &str) -> Outcome<(Script, u64, u64)> {
         let envelope = self
@@ -904,15 +915,8 @@ fn a_start_cut_overwritten_or_not_yet_is_placed_by_its_rule() -> Outcome {
 #[test]
 fn a_start_of_a_track_life_gone_is_left_aside_and_counted() -> Outcome {
     let session = Session::new()?;
-    let second = TrackId::from_raw(1);
-    let mut track = Track::open(&session.registry, second)?;
     let mut source = interface();
-    session.start(
-        &mut source,
-        CallRequest::json("gi.check", &value(1)).on(second),
-    )?;
-    track.step(&session.registry);
-    assert!(session.registry.close_track(second));
+    let second = session.closed_second_track_with_a_start(&mut source)?;
     let mut track = Track::open(&session.registry, second)?;
     track.step(&session.registry);
     let (script, lost, _) = session.export_with(&mut source, "{\"track\":1}")?;
@@ -1458,15 +1462,8 @@ fn the_global_calls_left_aside_count_no_end() -> Outcome {
 #[test]
 fn the_starts_of_a_closed_track_are_exported() -> Outcome {
     let session = Session::new()?;
-    let second = TrackId::from_raw(1);
-    let mut track = Track::open(&session.registry, second)?;
     let mut source = interface();
-    session.start(
-        &mut source,
-        CallRequest::json("gi.check", &value(1)).on(second),
-    )?;
-    track.step(&session.registry);
-    assert!(session.registry.close_track(second));
+    session.closed_second_track_with_a_start(&mut source)?;
     let (script, lost, _) = session.export_with(&mut source, "{\"track\":1}")?;
     assert_eq!(lines_of(&script), ["gi.check"]);
     assert_eq!(lost, 0);
@@ -1721,20 +1718,7 @@ fn a_job_ended_before_its_gate_came_back_is_exported_after_its_start() -> Outcom
         .ready()
         .ok_or("now")?;
     assert!(started.job.is_some(), "{started:?}");
-    let script = Script::parse(
-        &registry
-            .call(
-                &mut source,
-                CallRequest::json("session.export_script", "{}"),
-            )
-            .ready()
-            .and_then(|envelope| {
-                envelope
-                    .result_as::<crate::scripts::ExportResult>()
-                    .map(|result| result.script.clone())
-            })
-            .ok_or("a script")?,
-    )?;
+    let script = Script::parse(&super::lot::exported_script(&registry, &mut source)?)?;
     // Its end applied before the gate came back: still after its start, a line of end of it.
     assert_eq!(lines_of(&script), ["gi.generate", "end of 2"]);
     let world = runner.main.locked().as_ref().map(|main| main.world.value);

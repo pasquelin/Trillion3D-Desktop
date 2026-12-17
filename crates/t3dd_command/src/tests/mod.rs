@@ -1130,3 +1130,35 @@ pub(crate) fn count_service_wakes(
     );
     wakes
 }
+
+/// The arguments of `event.subscribe` for the topic `job.finished` alone.
+pub(crate) const FINISHED_TOPICS: &str = r#"{"topics":["job.finished"]}"#;
+
+/// The answer of `name` with `args`, called by `source` and answered at once.
+pub(crate) fn called_at_once(
+    registry: &Registry,
+    source: &mut CallSource,
+    name: &str,
+    args: &str,
+) -> Outcome<Box<Envelope>> {
+    Ok(registry
+        .call(source, crate::gate::CallRequest::json(name, args))
+        .ready()
+        .ok_or("at once")?)
+}
+
+/// Subscribes `source` to `topics` (the arguments of `event.subscribe`) by a call, answered at
+/// once and done.
+pub(crate) fn subscribe_by_call(
+    registry: &Registry,
+    source: &mut CallSource,
+    topics: &str,
+) -> Outcome {
+    let subscribed = called_at_once(registry, source, crate::EVENT_SUBSCRIBE, topics)?;
+    assert_eq!(
+        subscribed.status,
+        crate::envelope::Status::Done,
+        "{subscribed:?}"
+    );
+    Ok(())
+}

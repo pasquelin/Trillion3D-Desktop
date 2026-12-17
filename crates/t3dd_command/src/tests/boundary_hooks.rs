@@ -884,6 +884,21 @@ impl BoundedService {
         assert_eq!(self.global.waiting(), self.registry.global_queue.capacity());
         Ok(())
     }
+
+    /// The table full (`fill_the_table`), then a first stop run by a pass, its answer in the
+    /// place reserved for it: the places of the global queue.
+    fn first_stop_holds_the_reserved_place(&mut self) -> Outcome<usize> {
+        self.fill_the_table()?;
+        let places = self.registry.global_queue.capacity();
+        let CallTicket::Queued(_) = self.call("gi.stop", HALTED) else {
+            return Err("the first stop is queued".into());
+        };
+        self.main.step(&self.registry);
+        self.pass();
+        assert_eq!(self.lent.value, HALTED);
+        assert_eq!(self.global.waiting(), places + 1);
+        Ok(places)
+    }
 }
 
 #[test]
@@ -1541,16 +1556,7 @@ const SLOW_READER_WAIT_MS: u32 = 60_000;
 #[test]
 fn a_stop_waiting_for_the_place_of_its_answer_is_no_work() -> Outcome {
     let mut service = BoundedService::open()?;
-    service.fill_the_table()?;
-    let places = service.registry.global_queue.capacity();
-    // A first stop: its answer takes the reserved place.
-    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
-        return Err("the first stop is queued".into());
-    };
-    service.main.step(&service.registry);
-    service.pass();
-    assert_eq!(service.lent.value, HALTED);
-    assert_eq!(service.global.waiting(), places + 1);
+    service.first_stop_holds_the_reserved_place()?;
     // A second one, released, waits for that place: no lot runs for it until a take.
     let CallTicket::Queued(_) = service.call("gi.stop", HALTED + 1) else {
         return Err("the second stop is queued".into());
@@ -1573,16 +1579,7 @@ fn a_stop_waiting_for_the_place_of_its_answer_is_no_work() -> Outcome {
 #[test]
 fn a_stop_without_the_place_of_its_answer_follows_no_due() -> Outcome {
     let mut service = BoundedService::open()?;
-    service.fill_the_table()?;
-    let places = service.registry.global_queue.capacity();
-    // A first stop: its answer takes the reserved place.
-    let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
-        return Err("the first stop is queued".into());
-    };
-    service.main.step(&service.registry);
-    service.pass();
-    assert_eq!(service.lent.value, HALTED);
-    assert_eq!(service.global.waiting(), places + 1);
+    let places = service.first_stop_holds_the_reserved_place()?;
     // Global calls handed to the global queue, then a second stop behind them, released.
     for value in 0..i64::try_from(places)? {
         let CallTicket::Queued(_) = service.call("gi.set", value) else {
