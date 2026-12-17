@@ -32,6 +32,7 @@ mod bench;
 mod ends;
 mod group;
 mod history;
+mod holder;
 mod idle_check;
 mod topics;
 mod track_alone;

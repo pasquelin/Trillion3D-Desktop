@@ -15,7 +15,7 @@ use t3dd_frame::commands::{
 use t3dd_frame::settings::FrameCommandSettings;
 use t3dd_frame::track::TrackState;
 
-use super::bench::{Bench, paused_at, result_of};
+use super::bench::{Bench, detail, paused_at, result_of};
 use crate::l2_common::within;
 
 /// Fixed (test): the steps of time two tracks play before the pause.
@@ -224,6 +224,40 @@ fn second_control_is_refused_while_one_holds() {
         let pause = bench.call(track, FramePauseCommand::NAME, "{}");
         assert_eq!(bench.first_answer(pause).status, Status::Done);
         assert_eq!(bench.final_answer(step).status, Status::Done);
+    });
+}
+
+/// A second call of control at the boundary that already applied an order is refused
+/// `frame.control_in_progress`, the hold `order_at_boundary` said: one order per boundary.
+#[test]
+fn a_second_order_at_one_boundary_is_refused() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("l6b.order_at_boundary", false);
+        bench.steps_of_time(PLAYED);
+        // Both queued before the next boundary: they are applied at the same one.
+        let first = bench.call(track, FramePauseCommand::NAME, "{}");
+        let second = bench.call(track, FramePauseCommand::NAME, "{}");
+        let paused = bench.first_answer(first);
+        assert_eq!(paused.status, Status::Done, "{paused:?}");
+        let refused = bench.final_answer(second);
+        assert_eq!(refused.status, Status::Failed, "{refused:?}");
+        assert_eq!(
+            refused.error_code(),
+            Some(control_codes::CONTROL_IN_PROGRESS)
+        );
+        assert_eq!(
+            detail(&refused, "hold").as_deref(),
+            Some("order_at_boundary"),
+            "{refused:?}"
+        );
+        assert!(detail(&refused, "retry_after_ms").is_some(), "{refused:?}");
+        assert_eq!(
+            bench.state(track),
+            TrackState::Paused {
+                at: TickIndex(paused_at(&paused))
+            }
+        );
     });
 }
 

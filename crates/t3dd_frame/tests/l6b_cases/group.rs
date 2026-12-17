@@ -11,13 +11,14 @@ use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{Envelope, Status};
 use t3dd_ecs::World;
 use t3dd_frame::commands::{
-    FramePauseCommand, FrameResumeCommand, FrameStepCommand, MemberStep, PauseResult, ResumeResult,
-    StepResult, TRACK_STEPPED, control_codes,
+    FramePauseCommand, FrameResumeCommand, FrameStepCommand, LOOP_HELD_PLACES, MemberStep,
+    PauseResult, ResumeResult, StepResult, TRACK_STEPPED, control_codes,
 };
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
 
 use super::bench::{Bench, Service, detail, paused_at, result_of};
+use super::holder::holds;
 use crate::l2_common::within;
 
 /// Fixed (test): the steps of time played before a call, so that the tracks have played some.
@@ -282,6 +283,41 @@ fn a_control_under_way_refuses_another() {
         for track in [first, second] {
             assert_eq!(bench.state(track), TrackState::Awake);
         }
+    });
+}
+
+/// A call of control on a track of a group whose table of answers held is full (calls of
+/// another module hold every place) is refused `frame.control_in_progress`, the hold
+/// `answers_full` said: the conductor never receives an order it could not answer.
+#[test]
+fn a_control_with_every_answer_place_held_is_refused() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, second) = pair(&mut bench, "l6b.answers_full", true);
+        // Every place of the table of the first track held, at one boundary.
+        let held: Vec<_> = (0..LOOP_HELD_PLACES)
+            .map(|_| bench.call(first, holds::HoldCommand::NAME, "{}"))
+            .collect();
+        for call in held {
+            assert_eq!(bench.first_answer(call).status, Status::Pending);
+        }
+        let pause = bench.call(first, FramePauseCommand::NAME, "{}");
+        let refused = bench.final_answer(pause);
+        assert_eq!(refused.status, Status::Failed, "{refused:?}");
+        assert_eq!(
+            refused.error_code(),
+            Some(control_codes::CONTROL_IN_PROGRESS)
+        );
+        assert_eq!(
+            detail(&refused, "hold").as_deref(),
+            Some("answers_full"),
+            "{refused:?}"
+        );
+        assert!(detail(&refused, "retry_after_ms").is_some(), "{refused:?}");
+        // The other track holds no answer: its own pause is held and answered.
+        let other = bench.call(second, FramePauseCommand::NAME, "{}");
+        let answer = bench.final_answer(other);
+        assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
     });
 }
 

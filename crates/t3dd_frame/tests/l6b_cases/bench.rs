@@ -18,6 +18,7 @@ use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::track::{GroupCheck, GroupId, TrackGroup, TrackState};
 
 use super::commands::commands_on;
+use super::holder::holds;
 use super::tally::{TALLY_READER, Tally, calls, tally_registry};
 use super::trial::{add_track_in, idle, service_graph};
 use crate::l2_common::{Rig, STEP_120, world_of};
@@ -72,8 +73,8 @@ pub(super) enum Service {
     Plain,
 }
 
-/// A conductor of tracks whose boundaries play the commands `frame.*` and those of the tally,
-/// on simulated time.
+/// A conductor of tracks whose boundaries play the commands `frame.*`, those of the tally and
+/// the one that holds its answer, on simulated time.
 pub(super) struct Bench {
     pub(super) rig: Rig,
     registry: Arc<Registry>,
@@ -106,7 +107,11 @@ impl Bench {
         board.with_topics(Arc::clone(&status));
         rig.conductor.set_status_board(Some(Box::new(board)));
         let now = rig.conductor.time().0;
-        let registry = Arc::new(commands_on(None, DIRECTORY, &[&calls::SET, &FRAME_SET]));
+        let registry = Arc::new(commands_on(
+            None,
+            DIRECTORY,
+            &[&calls::SET, &FRAME_SET, &holds::SET],
+        ));
         assert!(rig.wake_for_calls_of(&registry));
         Self {
             rig,
