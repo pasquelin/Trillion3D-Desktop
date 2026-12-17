@@ -42,8 +42,8 @@ use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::index_of;
 use crate::entity::world::{
-    World, WorldCells, arrive_adding, changes_bits, link_records, relocate_moved, replaces_held,
-    step_archetype, step_archetype_adding,
+    World, WorldCells, WorldTally, arrive_adding, changes_bits, link_records, relocate_moved,
+    replaces_held, step_archetype, step_archetype_adding,
 };
 use crate::event::EventKey;
 use crate::held::BYTE_BITS;
@@ -176,20 +176,34 @@ impl MovedEntities {
     }
 }
 
-/// The counters of the deferred changes a world keeps for `world.status`.
+/// What a plan refused, summed while it walks its writers and added to the tally of the world
+/// once, where the plan ends (docs/design/ecs.md amendment 52 point 2): a plan that refuses
+/// nothing writes nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) struct ApplyCounters {
-    pub(crate) refused: u64,
-    pub(crate) authority_refused: u64,
-    pub(crate) identities_refused: u64,
-    /// The records refused for a value whose reference lies deeper than a path can name
-    /// (`values_refused`, docs/design/ecs.md amendment 34 point 13).
-    pub(crate) values_refused: u64,
-    /// The records made while no row was said in a cut node, refused (`rows_unsaid`).
-    pub(crate) rows_unsaid: u64,
-    /// The stable name of the first system whose records were refused so
-    /// (`rows_unsaid_first`).
-    pub(crate) rows_unsaid_first: Option<&'static str>,
+pub(crate) struct PlanRefusals {
+    /// The deferred changes refused (`deferred_refused`).
+    refused: u64,
+    /// The records refused for a value whose reference lies deeper than a path can name.
+    values_refused: u64,
+    /// The changes of an entity of another machine refused.
+    authority_refused: u64,
+    /// The records made while no row was said in a cut node, refused.
+    rows_unsaid: u64,
+}
+
+impl PlanRefusals {
+    /// Adds what the plan refused to `tally`, then forgets it: one comparison when it refused
+    /// nothing.
+    pub(crate) fn flush(&mut self, tally: &WorldTally) {
+        if *self == Self::default() {
+            return;
+        }
+        WorldTally::add(&tally.deferred_refused, self.refused);
+        WorldTally::add(&tally.values_refused, self.values_refused);
+        WorldTally::add(&tally.authority_refused, self.authority_refused);
+        WorldTally::add(&tally.rows_unsaid, self.rows_unsaid);
+        *self = Self::default();
+    }
 }
 
 /// The queues of companions the plan filled in the lane of a block, and the count of those it
@@ -285,10 +299,20 @@ pub(crate) struct ApplyState {
     /// events ranged; an abandon keeps those nodes, and takes back the others (amendment 24
     /// points 17 and 20). `None` out of a step, or before the first plan of the step.
     pub(crate) point_in_step: Option<u64>,
-    pub(crate) counters: ApplyCounters,
+    /// What the plan running refused, for the tally of the world.
+    pub(crate) refusals: PlanRefusals,
     pub(crate) report: ApplyReport,
     /// What the last call of `write_queued_now` applied, an error or not.
     pub(crate) last: ApplyReport,
+    /// The room of its lists (`room`) when their bytes were last counted: an application that
+    /// ends with another counts again, one that reallocated nothing counts nothing. The lists
+    /// of the steps of the stores are apart: their bytes are a running sum
+    /// (`WorldCells::apply_steps_bytes`), moved where they change (docs/design/ecs.md
+    /// amendment 79 point 5).
+    pub(crate) room_counted: usize,
+    /// The counts of the bytes, for the tests of their cost.
+    #[cfg(test)]
+    pub(crate) held_counts: u32,
 }
 
 /// The room of the lists of a plan of application at the new keys of the types of a world
@@ -361,19 +385,69 @@ impl ApplyState {
         self.report = ApplyReport::default();
     }
 
-    /// Counts `n` changes refused, in the report of the application and in the counters.
+    /// Counts `n` changes refused, in the report of the application and in the refusals of
+    /// the plan, added to the tally where the plan ends.
     fn count_refused(&mut self, n: u64) {
         self.report.refused = self
             .report
             .refused
             .saturating_add(t3dd_base::saturated_u32_of(n));
-        self.counters.refused = self.counters.refused.saturating_add(n);
+        self.refusals.refused = self.refusals.refused.saturating_add(n);
     }
 
-    /// The bytes it holds: every list it keeps between two applications.
+    /// The room of the lists it keeps between two applications, the steps of each store apart
+    /// (`WorldCells::apply_steps_bytes`): their capacities summed, a read per list, never a
+    /// walk of the types. Moves when one of them reserves or reallocates.
+    pub(crate) fn room(&self) -> usize {
+        [
+            self.ops.capacity(),
+            self.touched.capacity(),
+            self.records.capacity(),
+            self.moved.entities.capacity(),
+            self.list.capacity(),
+            self.spans.capacity(),
+            self.terms.capacity(),
+            self.cascade.capacity(),
+            self.spared.capacity(),
+            self.occupied_links.capacity(),
+            self.occupied_keyed.capacity(),
+            self.from_columns.capacity(),
+            self.to_columns.capacity(),
+            self.asking.capacity(),
+            self.companions.capacity(),
+            self.adding.capacity(),
+            self.filled.keys.capacity(),
+            self.applied.capacity(),
+            self.doomed.capacity(),
+            self.touched_set.capacity(),
+            self.given.capacity(),
+        ]
+        .iter()
+        .fold(0_usize, |sum, &room| sum.wrapping_add(room))
+    }
+
+    /// Whether the bytes of its lists are to be counted again: their room moved since the last
+    /// count.
+    pub(crate) fn held_moved(&self) -> bool {
+        self.room() != self.room_counted
+    }
+
+    /// The bytes of the lists of the steps of the stores, walked: what the running sum
+    /// (`WorldCells::apply_steps_bytes`) is set to where the lists are exchanged whole (new
+    /// keys), never at an application.
+    pub(crate) fn steps_held(&self) -> u64 {
+        self.ops
+            .iter()
+            .map(crate::held::held_by)
+            .fold(0, u64::saturating_add)
+    }
+
+    /// The bytes it holds: every list it keeps between two applications, the steps of each
+    /// store apart (`WorldCells::apply_steps_bytes`). A read per list, never a walk of the
+    /// types.
     pub(crate) fn held(&self) -> u64 {
         use crate::held::room_of as bytes;
-        let ops: usize = self.ops.iter().map(bytes).sum::<usize>() + bytes(&self.ops);
+        let ops = bytes(&self.ops);
         let lists = [
             bytes(&self.touched),
             bytes(&self.records),
@@ -635,6 +709,9 @@ struct Planner<'a> {
     /// reference deeper than a path can name): the record is refused when it is kept
     /// (`keeps`), after the check of the records.
     refusing: bool,
+    /// The stable name of the system of the writer being planned: what a refused identity
+    /// names as its author.
+    writer_name: &'static str,
 }
 
 impl World {
@@ -672,6 +749,10 @@ impl World {
             // The writers the plan did not reach, or the whole of it stopped before any: what
             // they recorded waits for the next point.
             self.cells.deferred.waiting.store(true, Ordering::Release);
+            // The room its lists took before it stopped, counted as at the end of a plan.
+            if self.apply.held_moved() {
+                self.note_apply_held();
+            }
         }
         planned
     }
@@ -742,6 +823,7 @@ impl World {
             clearing: None,
             stores_found: false,
             refusing: false,
+            writer_name: "",
         };
         let planned = planner.plan_writers(&table);
         let first_not_reached = planner.first_not_reached;
@@ -750,6 +832,7 @@ impl World {
         // the layouts are moved in the columns too, by the nodes of the stores or by the end
         // of the application (amendment 23 point 1).
         let finished = planner.finish();
+        apply.refusals.flush(&cells.tally);
         if let Some(start) = step_start
             && apply.planned
         {
@@ -830,6 +913,7 @@ impl World {
         if skipped.load(Ordering::Acquire) > 0 {
             let skipped = skipped.swap(0, Ordering::AcqRel);
             self.apply.count_refused(skipped);
+            self.apply.refusals.flush(&self.cells.tally);
         }
         let mut records = core::mem::take(&mut self.apply.records);
         self.apply.report.records = t3dd_base::saturated_u32(records.len());
@@ -841,11 +925,33 @@ impl World {
         }
         records.clear();
         self.apply.records = records;
+        // The bytes of the lists, counted again only when one changed its room: once per
+        // application, in a step or out of one, never a walk otherwise.
+        if self.apply.held_moved() {
+            self.note_apply_held();
+        }
         Ok(self.apply.report)
     }
 }
 
 impl WorldCells {
+    /// Moves the running sum of the bytes of the lists of the steps of the stores
+    /// (`apply_steps_bytes`) by a list whose room went from `before` steps to `after`: nothing
+    /// when it did not move. By the plan alone, in its exclusive node.
+    fn steps_resized(&self, before: usize, after: usize) {
+        if before == after {
+            return;
+        }
+        let bytes = |steps: usize| crate::held::bytes_of(steps, size_of::<StoreOp>());
+        let held = &self.apply_steps_bytes;
+        let now = held.load(Ordering::Relaxed);
+        held.store(
+            now.saturating_add(bytes(after))
+                .saturating_sub(bytes(before)),
+            Ordering::Relaxed,
+        );
+    }
+
     /// The node of the store of `key`: replays the steps the last plan left it, then empties
     /// them, their room kept. Nothing to do costs one borrow.
     pub(crate) fn replay_store(&self, key: ComponentKey) -> Result<(), EcsError> {
@@ -981,6 +1087,7 @@ impl Planner<'_> {
                 close_open_before(table, at);
                 return Err(EcsError::Busy);
             };
+            self.writer_name = writer.name;
             let mut outcome = Ok(());
             for case in cases.read_in_order() {
                 if !case.written {
@@ -1025,11 +1132,12 @@ impl Planner<'_> {
                     self.refused_n(log.refused);
                 }
                 if log.rows_unsaid > 0 {
-                    let counters = &mut self.st.counters;
-                    counters.rows_unsaid = counters
+                    let refusals = &mut self.st.refusals;
+                    refusals.rows_unsaid = refusals
                         .rows_unsaid
                         .saturating_add(u64::from(log.rows_unsaid));
-                    counters.rows_unsaid_first.get_or_insert(writer.name);
+                    // Kept once: the first system whose records were refused so.
+                    let _first = self.cells.tally.rows_unsaid_first.set(writer.name);
                 }
             }
             // Applied even when the plan stopped in it: what was planned is never planned
@@ -1297,7 +1405,8 @@ impl Planner<'_> {
     /// (`values_refused`), said in the journal as a refused identity is.
     fn value_refused(&mut self) {
         self.refused();
-        self.st.counters.values_refused = self.st.counters.values_refused.saturating_add(1);
+        let refusals = &mut self.st.refusals;
+        refusals.values_refused = refusals.values_refused.saturating_add(1);
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
@@ -1375,8 +1484,8 @@ impl Planner<'_> {
             })?;
         let foreign = owner.is_some_and(|owner| owner != self.hooks.machine) && !predicted_here;
         if foreign {
-            self.st.counters.authority_refused =
-                self.st.counters.authority_refused.saturating_add(1);
+            let refusals = &mut self.st.refusals;
+            refusals.authority_refused = refusals.authority_refused.saturating_add(1);
             self.refused();
             t3dd_journal::journal!(
                 warn,
@@ -1419,7 +1528,10 @@ impl Planner<'_> {
             .ops
             .get_mut(key.index())
             .ok_or(EcsError::UnknownType)?;
+        let before = ops.capacity();
         ops.push(op);
+        // The one place these lists grow: their running sum follows.
+        self.cells.steps_resized(before, ops.capacity());
         if self.st.touched_set.insert(key.index()) {
             self.st.touched.push(key);
         }
@@ -1724,7 +1836,7 @@ impl Planner<'_> {
         let mut identity = None;
         // A stable identity held already: counted and said with the creation, once nothing can
         // fail any more, so that a creation refused or failed says nothing of it.
-        let mut identity_held = false;
+        let mut identity_held = None;
         self.st.asking.clear();
         self.st.adding.clear();
         for item in items {
@@ -1741,13 +1853,13 @@ impl Planner<'_> {
                     return Ok(false);
                 }
                 let id = Self::identity_value(cx, item.key, item.index)?;
-                match id {
-                    Some(id) if self.index.find(id).is_some() => {
+                match id.map(|id| (id, self.index.find(id))) {
+                    Some((_, Some(holder))) => {
                         // The entity is born without it: the change refused is the identity.
-                        identity_held = true;
+                        identity_held = Some(holder);
                         continue;
                     }
-                    Some(id) => identity = Some(id),
+                    Some((id, None)) => identity = Some(id),
                     None => return Ok(false),
                 }
             }
@@ -1848,10 +1960,11 @@ impl Planner<'_> {
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
         self.record(handle, None, StructureKind::Create);
-        if identity_held {
+        if let Some(holder) = identity_held {
             self.refused();
-            self.st.counters.identities_refused =
-                self.st.counters.identities_refused.saturating_add(1);
+            self.cells
+                .tally
+                .identity_refused(handle, holder, self.writer_name);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -1998,9 +2111,10 @@ impl Planner<'_> {
                 self.refused();
                 return Ok(());
             };
-            if self.index.check_free(id, target).is_err() {
-                self.st.counters.identities_refused =
-                    self.st.counters.identities_refused.saturating_add(1);
+            if let Err(EcsError::IdentityTaken { existing }) = self.index.check_free(id, target) {
+                self.cells
+                    .tally
+                    .identity_refused(target, existing, self.writer_name);
                 self.refused();
                 t3dd_journal::journal!(
                     warn,
@@ -2521,14 +2635,7 @@ impl Planner<'_> {
                 .try_borrow_mut()
                 .map_err(|_| EcsError::Busy)?;
             if pairs.len() != 0 {
-                let rule = cells
-                    .types
-                    .decl(relation)?
-                    .relation
-                    .map_or(OnTargetDestroyed::Remove, |relation| {
-                        relation.on_target_destroyed
-                    });
-                occupied_links.push((relation, rule));
+                occupied_links.push((relation, cells.relation_rules.of(relation)));
             }
         }
         for &key in cells.keyed_keys.iter() {
@@ -3038,8 +3145,12 @@ impl Planner<'_> {
                 .ok_or(EcsError::UnknownType)?;
             let mut ops = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
             if let Some(mine) = self.st.ops.get_mut(key.index()) {
+                let before = mine.capacity();
                 core::mem::swap(&mut *ops, mine);
                 mine.clear();
+                // The list kept now may have another room: the running sum follows, nothing
+                // counted again.
+                cells.steps_resized(before, mine.capacity());
             }
         }
         self.st.touched_set.clear();
@@ -3648,6 +3759,61 @@ mod tests {
         Ok(())
     }
 
+    /// An application counts the bytes of its lists only when one changed its room, once, at
+    /// its end, out of a step as in one, and the lists of the steps of the stores, exchanged at
+    /// each plan, follow by their running sum: after a burst, small applications count nothing
+    /// more and `world.status` stays right. Faults caught: every application walking all its
+    /// lists; the two lists of steps of a store of different rooms after a burst counted again
+    /// at every plan; an application out of a step leaving the status behind (docs/design/ecs.md
+    /// amendment 79 point 5).
+    #[test]
+    fn an_application_counts_its_lists_only_when_they_grew() -> Result<(), EcsError> {
+        const BURST: usize = 100;
+        const SMALL: usize = 3;
+        let (mut world, writers) = plan_world(1)?;
+        let writer = *writers.first().ok_or(EcsError::NoSuchRow)?;
+        let count = |world: &World| world.apply.held_counts;
+        // The bytes the world says against those its lists hold, walked.
+        let right = |world: &World| {
+            assert_eq!(
+                world.cells.apply_held.load(Ordering::Relaxed),
+                world.apply.held()
+            );
+            assert_eq!(
+                world.cells.apply_steps_bytes.load(Ordering::Relaxed),
+                world.apply.steps_held()
+            );
+        };
+        let created = |world: &mut World, n: usize| -> Result<(), EcsError> {
+            world.begin_writes(writer, 1)?;
+            world.write_deferred(writer, 0, 0, &mut |deferred| {
+                for _ in 0..n {
+                    deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]));
+                }
+            })?;
+            world.write_queued_now().map(|_| ())
+        };
+        let counts = count(&world);
+        created(&mut world, BURST)?;
+        // The lists grew: counted once, at the end of the application, out of a step.
+        assert_eq!(count(&world), counts + 1);
+        right(&world);
+        world.status()?;
+        assert_eq!(count(&world), counts + 1, "the status counts nothing");
+        // Small applications after the burst: the two lists of steps of the store, of different
+        // rooms, exchanged at each plan.
+        for _ in 0..2 {
+            created(&mut world, SMALL)?;
+        }
+        let warm = count(&world);
+        for _ in 0..6 {
+            created(&mut world, SMALL)?;
+            assert_eq!(count(&world), warm, "no list reallocated: no count");
+            right(&world);
+        }
+        Ok(())
+    }
+
     /// A plan stopped on its way leaves the writers it did not reach waiting: the next point
     /// applies them.
     #[test]
@@ -3931,12 +4097,14 @@ mod tests {
         state.doomed = BitSet::with_capacity(8 * N);
         state.touched_set = BitSet::with_capacity(8 * N);
         state.given = BitSet::with_capacity(8 * N);
-        // Every list it keeps is counted, each at least `N` entries of its own size.
+        // Every list it keeps is counted, each at least `N` entries of its own size, the lists
+        // of the steps apart (their running sum).
+        let steps = u64::try_from(N * size_of::<StoreOp>()).unwrap_or(u64::MAX);
+        assert!(state.steps_held() >= steps);
         let handle = size_of::<EntityHandle>();
         let key = size_of::<ComponentKey>();
         let least = N
-            * (size_of::<StoreOp>()
-                + key
+            * (key
                 + size_of::<StructureRecord>()
                 + 2 * handle
                 + size_of::<(ComponentKey, OnTargetDestroyed)>()

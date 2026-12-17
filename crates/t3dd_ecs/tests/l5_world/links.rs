@@ -531,6 +531,7 @@ impl t3dd_ecs::Component for Ranked {
             targets: t3dd_ecs::RelationTargets::Many,
             on_target_destroyed: t3dd_ecs::OnTargetDestroyed::Remove,
             ordered: true,
+            setting_key: None,
         });
 }
 

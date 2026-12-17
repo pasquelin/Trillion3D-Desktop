@@ -38,17 +38,26 @@ pub(crate) fn step_period(rate: Rate) -> NanoDuration {
     NanoDuration(SimStep::of_rate(rate).duration_ns)
 }
 
+/// The types of the main world, declared and not yet frozen: those of the step and of its
+/// publication, then the components and the resources of each module present of `host`, in the
+/// order of the start. What `main_types` freezes, and what the keys of the setting of the links
+/// are made of before the freeze of the settings.
+pub(crate) fn main_type_registry(host: Option<&ModuleHost>) -> TypeRegistry {
+    let mut types = TypeRegistry::new();
+    types.declare(&DISPLAY_SET_TYPES);
+    types.declare_resources(&STEP_RESOURCES);
+    if let Some(host) = host {
+        host.declare_types(&mut types);
+    }
+    types
+}
+
 /// The types of the main world: those of the step and of its publication, then the components
 /// and the resources of each module present, switched on or not, in the order of the start,
 /// declared before the freeze of the types.
 pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> {
-    let mut types = TypeRegistry::new();
-    types.declare(&DISPLAY_SET_TYPES);
-    types.declare_resources(&STEP_RESOURCES);
-    host.declare_types(&mut types);
-    types
-        .freeze()
-        .map_err(|refused| match refused_module(host, &refused) {
+    main_type_registry(Some(host)).freeze().map_err(|refused| {
+        match refused_module(host, &refused) {
             Some(module) => error::part(
                 &format!(
                     "the types of the main world, the components or the resources of the module {}",
@@ -57,7 +66,8 @@ pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> 
                 &refused,
             ),
             None => error::part("the types of the main world", &refused),
-        })
+        }
+    })
 }
 
 /// The module present whose sets of components or of resources hold the type `refused` names,

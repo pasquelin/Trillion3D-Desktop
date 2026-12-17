@@ -27,7 +27,10 @@ fn set_value(world: &mut World, name: &str, value: SettingValue) -> Outcome {
         FactSet::new(),
         Some(&[(name, value)]),
     )?;
-    world.install_settings(registry.track_born(TrackId::MAIN, None, None))?;
+    world.install_settings(
+        registry.track_born(TrackId::MAIN, None, None),
+        registry.decl_index(),
+    )?;
     world.apply_spatial_rules()?;
     Ok(())
 }
