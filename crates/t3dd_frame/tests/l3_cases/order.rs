@@ -113,7 +113,7 @@ fn place(graph: &StepGraph, name: &str, nth: usize) -> usize {
 }
 
 /// Asserts that the graph of `systems` is refused by `code`, its message naming each of
-/// `named`; `why` says the case.
+/// `named` (none to check the code alone); `why` says the case.
 #[track_caller]
 fn assert_refused_naming(systems: &[StepSystem], code: ErrorCode, named: &[&str], why: &str) {
     let Err(error) = try_assemble(systems) else {
@@ -211,8 +211,12 @@ fn system_splitting_a_family_is_refused() {
 #[test]
 fn order_cycle_in_a_phase_is_refused() {
     within(|| {
-        let refused = try_assemble(&[StepSystem::core(&P), StepSystem::core(&Q)]);
-        assert!(matches!(refused, Err(error) if error.code == codes::ORDER_CYCLE));
+        assert_refused_naming(
+            &[StepSystem::core(&P), StepSystem::core(&Q)],
+            codes::ORDER_CYCLE,
+            &[],
+            "a cycle of order in a phase is refused",
+        );
     });
 }
 
@@ -230,8 +234,12 @@ fn order_ties_follow_the_declaration_order() {
 fn unknown_phase_named_before_order() {
     within(|| {
         // `w` must run before a system of a phase the step does not have: the phase is said.
-        let refused = try_assemble(&[StepSystem::core(&W), StepSystem::core(&STRAY)]);
-        assert!(matches!(refused, Err(error) if error.code == codes::UNKNOWN_PHASE));
+        assert_refused_naming(
+            &[StepSystem::core(&W), StepSystem::core(&STRAY)],
+            codes::UNKNOWN_PHASE,
+            &[],
+            "an order to a phase the step does not have is refused",
+        );
     });
 }
 
@@ -255,8 +263,12 @@ fn selfish(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
 #[test]
 fn system_after_itself_is_refused() {
     within(|| {
-        let refused = try_assemble(&[StepSystem::core(&SELFISH)]);
-        assert!(matches!(refused, Err(error) if error.code == codes::ORDER_CYCLE));
+        assert_refused_naming(
+            &[StepSystem::core(&SELFISH)],
+            codes::ORDER_CYCLE,
+            &[],
+            "a system after itself is refused",
+        );
     });
 }
 

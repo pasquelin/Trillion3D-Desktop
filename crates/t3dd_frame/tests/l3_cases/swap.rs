@@ -108,9 +108,8 @@ fn main_rig() -> (Rig, TrackId, t3dd_ecs::WorldId, TestSettings) {
 
 /// The swaps of the main service, and those past a cap.
 fn swaps(rig: &mut Rig) -> (u64, u64) {
-    rig.conductor.main_service_load().map_or((0, 0), |load| {
-        (load.counts.swaps, load.counts.swaps_overran)
-    })
+    let (made, _, overran) = counts(rig);
+    (made, overran)
 }
 
 /// Asserts that a lot of service asked of `main` swaps within its caps, that `value` is then
