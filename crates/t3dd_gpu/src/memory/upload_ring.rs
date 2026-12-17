@@ -1475,6 +1475,12 @@ mod tests {
         device.serve_objects();
     }
 
+    /// [`leave_room`], then serves the upload ring of `device` as its service point does.
+    fn leave_room_served(device: &GpuDevice, budget: &AtomicU64, room: u64) {
+        leave_room(device, budget, room);
+        device.serve_upload_ring(false);
+    }
+
     #[test]
     fn a_growth_stays_under_the_budget() {
         use crate::retire::tests::device_with_budget;
@@ -1486,8 +1492,7 @@ mod tests {
         let regions = ring.region_count();
         // Room for regions twice as large, not four times: the ring grows to what holds.
         let wanted = wants_four_times(&device);
-        leave_room(&device, &BUDGET, regions * set * 2 + 1);
-        device.serve_upload_ring(false);
+        leave_room_served(&device, &BUDGET, regions * set * 2 + 1);
         let grown = ring.region_bytes();
         assert!(grown >= set * 2 && grown < wanted, "{set} grew to {grown}");
         let status = device.memory_status();
@@ -1499,8 +1504,7 @@ mod tests {
         // No room for any growth: nothing grows, the point counted, the refusal still said.
         device.serve_upload_ring(false);
         let wanted = wants_four_times(&device);
-        leave_room(&device, &BUDGET, 1);
-        device.serve_upload_ring(false);
+        leave_room_served(&device, &BUDGET, 1);
         assert_eq!(ring.region_bytes(), grown);
         assert_eq!(ring.growth_held(), 1);
         assert!(wanted > grown);
@@ -1522,8 +1526,7 @@ mod tests {
             let set = ring.region_bytes();
             let regions = ring.region_count();
             wants_four_times(&device);
-            leave_room(&device, &BUDGET, regions * set * 2 + past_pages);
-            device.serve_upload_ring(false);
+            leave_room_served(&device, &BUDGET, regions * set * 2 + past_pages);
             assert_eq!(
                 (ring.region_bytes(), ring.growth_held()),
                 (set * 2, 0),
@@ -1595,8 +1598,7 @@ mod tests {
                 wants_four_times(&device);
             }
             // No room for any growth: the point held.
-            leave_room(&device, &BUDGET, 1);
-            device.serve_upload_ring(false);
+            leave_room_served(&device, &BUDGET, 1);
             assert_eq!(
                 (ring.region_bytes(), ring.growth_held()),
                 (set, 1),
@@ -1640,8 +1642,7 @@ mod tests {
             refuse_past(&device, past);
             // The memory read again first: a buffer given back since leaves the measure.
             device.serve_objects();
-            leave_room(&device, &BUDGET, 1);
-            device.serve_upload_ring(false);
+            leave_room_served(&device, &BUDGET, 1);
         };
         held();
         assert_eq!((ring.growth_held(), ring.region_bytes()), (1, grown));
