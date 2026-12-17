@@ -45,7 +45,7 @@ default = ["engine"]
 # reflection, the projection, the commands. On by default. Without it only `format::syntax`,
 # `merge` and `diff::tree` compile, with their own dependencies: the `t3dd` tool links the
 # crate so, for its merge driver, on a machine where no game is built.
-engine = ["dep:t3dd_reflect", "dep:t3dd_ecs", "dep:t3dd_command", "dep:ryu", "dep:t3dd_settings", "dep:t3dd_math", "dep:t3dd_journal", "dep:t3dd_tasks", "dep:t3dd_frame"]
+engine = ["dep:t3dd_reflect", "dep:t3dd_ecs", "dep:t3dd_command", "dep:ryu", "dep:t3dd_settings", "dep:t3dd_math", "dep:t3dd_journal", "dep:t3dd_tasks", "dep:t3dd_frame", "dep:t3dd_profiling"]
 # The aids the tests of this crate share (`test_support`; the head of `src/test_support.rs` lists
 # them). Asked only by a `[dev-dependencies]`; what it opens is under
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
@@ -78,6 +78,10 @@ t3dd_journal = { path = "../t3dd_journal", optional = true }
 # of a track node S4 receives (t3dd_frame).
 t3dd_tasks = { path = "../t3dd_tasks", optional = true }
 t3dd_frame = { path = "../t3dd_frame", optional = true }
+# Lot scene-L6: the zones of the profiler around the long work of a save and of a reload (the copy
+# by pages, the job that writes, the job that reads again), compiled to nothing without the
+# option `instrumentation` of `t3dd_profiling`.
+t3dd_profiling = { path = "../t3dd_profiling", optional = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove a warm reader allocates nothing.

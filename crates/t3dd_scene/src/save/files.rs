@@ -28,6 +28,59 @@ use crate::save::error::SaveError;
 /// local to the machine and never next to the document (docs/design/scene.md §3.22.7).
 const PLAY_FOLDER: &str = ".t3dd/local/play";
 
+/// Fixed (system): the most bytes of one name of a path — a folder or a file — that every
+/// system the engine writes on admits: 255 on ext4 and on APFS; NTFS counts 255 UTF-16 units,
+/// which 255 bytes of UTF-8 never pass (docs/design/scene.md §3.21).
+const NAME_MOST_BYTES: usize = 255;
+
+/// Fixed (system): the most bytes of the path of a file of a document under its root: 1 024,
+/// the longest whole path of macOS and iOS, the shortest of the systems — Linux admits 4 096,
+/// Windows 32 767 characters by the long paths the standard library writes. A project goes from
+/// one system to another, so the shortest holds everywhere (docs/design/scene.md §3.21).
+const PATH_MOST_BYTES: usize = 1_024;
+
+/// Refuses a file of a save whose path a system the project may be opened on refuses
+/// (`scene.path_too_long`): a name longer than `NAME_MOST_BYTES`, or a path under its root
+/// longer than `PATH_MOST_BYTES`. A refusal before anything is copied or written, the path
+/// named; the part of the root on the disk is the storage's, which says its own refusal.
+pub(crate) fn check_path_length(path: &StoragePath) -> Result<(), SaveError> {
+    let refused = |most, name| SaveError::PathTooLong {
+        path: path.clone(),
+        most,
+        name,
+    };
+    if path.relative.len() > PATH_MOST_BYTES {
+        return Err(refused(PATH_MOST_BYTES, false));
+    }
+    if path
+        .relative
+        .split('/')
+        .any(|name| name.len() > NAME_MOST_BYTES)
+    {
+        return Err(refused(NAME_MOST_BYTES, true));
+    }
+    Ok(())
+}
+
+/// The bytes `bytes` of the file `path` as text: refused when they are not UTF-8, naming the
+/// file and the offset of the first byte that is not (`scene.parse_failed`).
+pub(crate) fn text_of<'b>(bytes: &'b [u8], path: &StoragePath) -> Result<&'b str, SaveError> {
+    core::str::from_utf8(bytes).map_err(|error| not_text(path, error))
+}
+
+/// The bytes `bytes` of the file `path`, owned, as text, refused as `text_of` refuses; nothing
+/// copied.
+pub(crate) fn into_text(bytes: Vec<u8>, path: &StoragePath) -> Result<String, SaveError> {
+    String::from_utf8(bytes).map_err(|error| not_text(path, error.utf8_error()))
+}
+
+fn not_text(path: &StoragePath, error: core::str::Utf8Error) -> SaveError {
+    SaveError::NotText {
+        path: path.clone(),
+        offset: u64::try_from(error.valid_up_to()).unwrap_or(u64::MAX),
+    }
+}
+
 /// A file read for a document.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ReadSceneFile {

@@ -27,8 +27,15 @@ pub mod codes {
         pub UNSAVED_CHANGES = "scene.unsaved_changes"
     );
 
+    t3dd_base::error_code!(
+        /// A file of a save whose path is too long for a system the project may be opened on:
+        /// a name longer than every system admits, or a whole path longer than the shortest
+        /// one; the save is refused before anything is copied or written, the path named.
+        pub PATH_TOO_LONG = "scene.path_too_long"
+    );
+
     /// Every code of the saving.
-    pub static ALL: &[&ErrorCode] = &[&HEAVY_INLINE_REFUSED, &UNSAVED_CHANGES];
+    pub static ALL: &[&ErrorCode] = &[&HEAVY_INLINE_REFUSED, &UNSAVED_CHANGES, &PATH_TOO_LONG];
 }
 
 /// What a save refuses.
@@ -56,6 +63,23 @@ pub enum SaveError {
     /// `command.invalid_arguments`: the path of the document gives no path for one of its
     /// files (a shard beside its header): the header named.
     BadPath(StoragePath),
+    /// `scene.path_too_long`: a file of the save, the document or one of its shards, has a
+    /// path a system the project may be opened on refuses: nothing copied, nothing written.
+    PathTooLong {
+        /// The path refused.
+        path: StoragePath,
+        /// The bound it passes, in bytes: of a name, or of the whole path.
+        most: usize,
+        /// Whether the bound is that of one name of the path (else of the whole path).
+        name: bool,
+    },
+    /// `scene.parse_failed`: a file read again holds no UTF-8 text.
+    NotText {
+        /// The file.
+        path: StoragePath,
+        /// The offset of the first byte that is not UTF-8 text, from the start of the file.
+        offset: u64,
+    },
     /// `scene.unsaved_changes`: a reload of a document that has unsaved changes, or that
     /// changed while it was read again.
     UnsavedChanges,
@@ -102,6 +126,8 @@ impl SaveError {
             Self::FileChanged(_) => t3dd_command::codes::CONFLICT,
             Self::NoPath | Self::BadPath(_) => t3dd_command::codes::INVALID_ARGUMENTS,
             Self::UnsavedChanges => codes::UNSAVED_CHANGES,
+            Self::PathTooLong { .. } => codes::PATH_TOO_LONG,
+            Self::NotText { .. } => crate::format::codes::PARSE_FAILED,
             Self::UnknownCopy { .. } => t3dd_command::codes::UNKNOWN_COPY,
             Self::Write(error) => error.code(),
             Self::Snapshot(error) => error.code(),
@@ -143,6 +169,29 @@ impl fmt::Display for SaveError {
                     f,
                     "the header {} gives no path for the files of its shards (objects/ beside \
                      it): save the document under another path (scene.save_as)",
+                    path.to_text()
+                )
+            }
+            Self::PathTooLong { path, most, name } => {
+                t3dd_base::write_code_head(f, self.code())?;
+                let what = if *name {
+                    "a name in the path"
+                } else {
+                    "the path"
+                };
+                write!(
+                    f,
+                    "{what} {} is longer than {most} bytes, which a system the project may be \
+                     opened on refuses: save the document under a shorter path (scene.save_as)",
+                    path.to_text()
+                )
+            }
+            Self::NotText { path, offset } => {
+                t3dd_base::write_code_head(f, self.code())?;
+                write!(
+                    f,
+                    "the file {} is not UTF-8 text: the byte at offset {offset} is not; a scene \
+                     file is UTF-8 text",
                     path.to_text()
                 )
             }

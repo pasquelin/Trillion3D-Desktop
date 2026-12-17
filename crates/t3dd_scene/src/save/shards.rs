@@ -17,6 +17,7 @@ use t3dd_command::persist::{StorageCalls, StoragePath};
 use crate::document::Document;
 use crate::format::syntax::{SHARDS_KEY, SourceTree, SyntaxReader, cut_header, shard_of};
 use crate::save::error::SaveError;
+use crate::save::files::{check_path_length, text_of};
 
 /// Fixed (format): the folder of the shards, in the folder of the document.
 const OBJECTS_FOLDER: &str = "objects";
@@ -83,20 +84,26 @@ fn header_text(bytes: &[u8]) -> Option<&str> {
     text.get(..cut_header(text))
 }
 
-/// The file of the shard `shard` of `count`, beside the header file `header`.
-pub fn shard_path(header: &StoragePath, shard: u32, count: u32) -> Option<StoragePath> {
+/// The file of the shard `shard` of `count`, beside the header file `header`: refused, naming
+/// the header, when it gives none (`command.invalid_arguments`), and when the path is too long
+/// for a system the project may be opened on (`scene.path_too_long`).
+pub fn shard_path(header: &StoragePath, shard: u32, count: u32) -> Result<StoragePath, SaveError> {
+    let bad = || SaveError::BadPath(header.clone());
     let digits = usize::try_from(
         (u32::BITS - count.saturating_sub(1).leading_zeros()).div_ceil(BITS_PER_HEX_DIGIT),
     )
-    .ok()?
+    .map_err(|_| bad())?
     .max(SHARD_NAME_DIGITS_LEAST);
-    header
-        .sibling(OBJECTS_FOLDER)?
-        .join(&format!("{shard:0digits$x}{SHARD_FILE_END}"))
+    let path = header
+        .sibling(OBJECTS_FOLDER)
+        .and_then(|folder| folder.join(&format!("{shard:0digits$x}{SHARD_FILE_END}")))
+        .ok_or_else(bad)?;
+    check_path_length(&path)?;
+    Ok(path)
 }
 
 /// The file of each of the `count` shards beside the header `header`, into `out` (emptied
-/// first): refused, naming the header, when it gives none.
+/// first): refused as `shard_path` refuses.
 pub(crate) fn shard_paths(
     header: &StoragePath,
     count: u32,
@@ -104,9 +111,7 @@ pub(crate) fn shard_paths(
 ) -> Result<(), SaveError> {
     out.clear();
     for shard in 0..count {
-        out.push(
-            shard_path(header, shard, count).ok_or_else(|| SaveError::BadPath(header.clone()))?,
-        );
+        out.push(shard_path(header, shard, count)?);
     }
     Ok(())
 }
@@ -234,22 +239,25 @@ impl ShardLayout {
 /// unknown, puts the text together whatever the shards): when every one is, nothing is put
 /// together. At the first that differs, the files before it are read again and the text is put
 /// together from there, each file added as soon as it is read and dropped: the document is held
-/// once, never beside its parts. Whether the text was put together.
+/// once, never beside its parts. Each file is checked as UTF-8 once, as it is added: one that
+/// is not is refused, named with the offset of its first byte that is not
+/// (`scene.parse_failed`). Whether the text was put together.
 pub fn read_shards(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     count: u32,
     (header, known): (&[u8], Option<&[Option<ContentHash>]>),
-    text: &mut Vec<u8>,
+    text: &mut String,
     files: &mut Vec<Option<ContentHash>>,
 ) -> Result<bool, SaveError> {
     text.clear();
     files.clear();
     let mut paths = Vec::new();
     shard_paths(path, count, &mut paths)?;
+    let header = (path, header);
     let mut joined = known.is_none();
     if joined {
-        text.extend_from_slice(header);
+        append_file(text, header)?;
     }
     let known = known.unwrap_or_default();
     for (shard, at) in paths.iter().enumerate() {
@@ -263,7 +271,7 @@ pub fn read_shards(
             joined = true;
             join_from(storage, (&paths, shard), header, text, files)?;
         }
-        append_shard(text, bytes.as_deref());
+        append_shard(text, at, bytes.as_deref())?;
     }
     if !joined && known.len() != paths.len() {
         joined = true;
@@ -284,31 +292,41 @@ fn read_shard(
     }
 }
 
-/// Begins the text with `header`, then the shard files before `end` of `paths`, read again,
-/// their hash in `files` taken again.
+/// Begins the text with the header `(path, bytes)`, then the shard files before `end` of
+/// `paths`, read again, their hash in `files` taken again.
 fn join_from(
     storage: &mut StorageCalls<'_>,
     (paths, end): (&[StoragePath], usize),
-    header: &[u8],
-    text: &mut Vec<u8>,
+    header: (&StoragePath, &[u8]),
+    text: &mut String,
     files: &mut [Option<ContentHash>],
 ) -> Result<(), SaveError> {
-    text.extend_from_slice(header);
+    append_file(text, header)?;
     for (at, file) in paths.iter().take(end).zip(files.iter_mut()) {
         let bytes = read_shard(storage, at)?;
         *file = bytes.as_deref().map(ContentHash::of);
-        append_shard(text, bytes.as_deref());
+        append_shard(text, at, bytes.as_deref())?;
     }
     Ok(())
 }
 
-/// Adds the objects of a shard file to the text, on a line of their own.
-fn append_shard(text: &mut Vec<u8>, bytes: Option<&[u8]>) {
+/// Adds the text of the file `(path, bytes)`, checked as UTF-8.
+fn append_file(text: &mut String, (path, bytes): (&StoragePath, &[u8])) -> Result<(), SaveError> {
+    text.push_str(text_of(bytes, path)?);
+    Ok(())
+}
+
+/// Adds the objects of the shard file `at`, on a line of their own.
+fn append_shard(
+    text: &mut String,
+    at: &StoragePath,
+    bytes: Option<&[u8]>,
+) -> Result<(), SaveError> {
     let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
-        return;
+        return Ok(());
     };
-    if !text.is_empty() && !text.ends_with(b"\n") {
-        text.push(b'\n');
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
     }
-    text.extend_from_slice(bytes);
+    append_file(text, (at, bytes))
 }

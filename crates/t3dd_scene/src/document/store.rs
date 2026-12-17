@@ -14,7 +14,7 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
 use crate::document::referrers::Referrers;
-use crate::document::snapshot::MigratedOrigins;
+use crate::document::snapshot::{ChangeWatch, MigratedOrigins};
 use crate::document::walk::renumber_held;
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
@@ -388,6 +388,9 @@ pub struct Document {
     pub(crate) waste: Waste,
     /// The buffers of the changes and the lookups.
     pub(crate) work: Work,
+    /// The places of the objects changed since a save under another path that the session
+    /// follows took its copy: what the end of that save takes again from the document.
+    pub(crate) watch: ChangeWatch,
     /// A buffer is built again after a change when it has dead room and its length passes
     /// this factor times its live room (`scene.documents.compact_dead_factor`).
     pub(crate) compact_dead_factor: u32,
@@ -427,6 +430,7 @@ impl Document {
             revision: FIRST_REVISION,
             waste: Waste::default(),
             work: Work::default(),
+            watch: ChangeWatch::default(),
             compact_dead_factor: SceneDocumentsSettings::default().compact_dead_factor,
             origins: MigratedOrigins::default(),
             #[cfg(test)]
@@ -469,6 +473,7 @@ impl Document {
         self.waste = Waste::default();
         self.work.renewed.clear();
         self.work.renewed_text.clear();
+        self.watch = ChangeWatch::default();
     }
 
     // ---- the identity of the document ----

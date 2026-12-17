@@ -1048,16 +1048,17 @@ fn origin_text(
     file: &str,
     values: &ValueTree,
     node: u32,
-    walk: &mut Vec<WalkFrame>,
+    (walk, path): (&mut Vec<WalkFrame>, &mut String),
     texts: &mut String,
 ) -> Place {
     if let Some(place) = one_table_text(file, values, node) {
         return place;
     }
     let start = to_u32(texts.len());
-    let mut path = String::from("object.");
-    write_key(values.key(node), &mut path);
-    write_table_again((file, values), node, &mut path, false, walk, texts);
+    path.clear();
+    path.push_str("object.");
+    write_key(values.key(node), path);
+    write_table_again((file, values), node, path, false, walk, texts);
     Place::Own(start, to_u32(texts.len()))
 }
 
@@ -1222,6 +1223,9 @@ pub struct RecordReader {
     /// Whether a migrated block read from its file gives the text its file had
     /// (`RecordSink::migrated_from`, `scene.save.migrate = touched`).
     keep_origins: bool,
+    /// The header of a table written again by `origin_text`, its room kept from one block to
+    /// the next.
+    origin_path: String,
 }
 
 impl RecordReader {
@@ -1236,7 +1240,10 @@ impl RecordReader {
     /// Whether a migrated block read from its file gives the text its file had to the sink
     /// (`RecordSink::migrated_from`): only when its sink writes it again
     /// (`scene.save.migrate = touched`, `DocumentLimits::keeping_origins`). Off by default: the
-    /// text is not built.
+    /// text is given to no one, and built only where its steps could take it away — a block
+    /// of one table is a span of the file, built never and taken from the file when its steps
+    /// fail; a block of several tables is written again before its steps, which change its
+    /// tree, so that it is still the text kept when they fail.
     pub fn keep_origins(&mut self, keep: bool) {
         self.keep_origins = keep;
     }
@@ -1894,6 +1901,7 @@ impl RecordReader {
             translator,
             walk,
             keep_origins,
+            origin_path,
             ..
         } = self;
         let SyntaxReader {
@@ -1922,9 +1930,11 @@ impl RecordReader {
         if migrate && component.version < desc.version {
             // The text of the block before its steps, kept by the block it is when its steps
             // fail: with every comment, as its file had it, while no step of the object ran;
-            // otherwise as a kept block is. Given to the sink only when it keeps it.
+            // otherwise as a kept block is. Given to the sink only when it keeps it. A block of
+            // one table is a span of the file, nothing built; one of several tables is written
+            // again here, before the steps that change its tree.
             let origin = if from_file {
-                origin_text(file, values, node, walk, texts)
+                origin_text(file, values, node, (walk, origin_path), texts)
             } else {
                 table_text(file, values, node, walk, texts)
             };

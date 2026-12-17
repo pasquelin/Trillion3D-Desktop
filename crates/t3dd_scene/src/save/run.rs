@@ -24,18 +24,18 @@ use t3dd_ecs::FrozenTypes;
 use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot};
 use crate::index::DocumentIndex;
 use crate::save::error::SaveError;
-use crate::save::files::{OnDisk, SaveFile, check_unchanged, on_disk};
+use crate::save::files::{OnDisk, SaveFile, check_path_length, check_unchanged, on_disk};
 use crate::save::hints::{PathHint, apply_path_hints, refresh_path_hints};
 use crate::save::serialize::{SaveLimits, SaveSerializer};
 use crate::save::shards::{ShardLayout, ShardStamp, shard_count_of, shard_path};
 use crate::settings::SceneSaveSettings;
 
 /// The share of the nominal step `nominal_step` the snapshot of a save takes at the boundary
-/// (`scene.save.snapshot_budget_fraction`), as a duration.
+/// (`scene.save.snapshot_budget_fraction`, within the bounds its declaration gives), as a
+/// duration.
 pub fn snapshot_budget(settings: &SceneSaveSettings, nominal_step: NanoDuration) -> NanoDuration {
-    let fraction = settings.snapshot_budget_fraction.clamp(0.0, 1.0);
     NanoDuration(t3dd_base::noise::whole_of(
-        t3dd_base::noise::real(nominal_step.0) * fraction,
+        t3dd_base::noise::real(nominal_step.0) * settings.snapshot_budget_fraction,
     ))
 }
 
@@ -135,16 +135,22 @@ impl SavedState {
         self.path.as_ref()
     }
 
-    /// Applies the end of a save at the boundary: the identities of a copy the session follows
-    /// (`Document::take_renewed`), the path hints the save brought up to date, the revision
-    /// saved, the file and its hash; the blocks as their file had them of the objects removed
-    /// or touched since forgotten (`Document::purge_origins`). Whether `document` is now clean
-    /// (no edit came in between). A save under another path that leaves the session on the old
-    /// file (`switch: false`) changes nothing here.
-    pub fn record(&mut self, saved: &Saved, document: &mut Document) -> bool {
+    /// Applies the end of a save at the boundary: the copy a save under another path renewed,
+    /// which the session follows (`Document::take_renewed`, with `types`; taken out of `saved`),
+    /// the path hints the save brought up to date, the revision saved, the file and its hash;
+    /// the blocks as their file had them of the objects removed or touched since forgotten
+    /// (`Document::purge_origins`). Whether `document` is now clean (no edit came in between).
+    /// A save under another path that leaves the session on the old file (`switch: false`)
+    /// changes nothing here.
+    pub fn record(
+        &mut self,
+        saved: &mut Saved,
+        document: &mut Document,
+        types: &FrozenTypes,
+    ) -> Result<bool, SaveError> {
         if saved.followed {
-            if let Some(renewed) = &saved.renewed {
-                document.take_renewed(renewed);
+            if let Some(renewed) = &mut saved.renewed {
+                document.take_renewed(renewed, types)?;
             }
             apply_path_hints(document, &saved.hints);
             self.revision = Some(saved.revision);
@@ -153,7 +159,7 @@ impl SavedState {
             self.shards.clone_from(&saved.shards);
         }
         document.purge_origins();
-        self.is_clean(document)
+        Ok(self.is_clean(document))
     }
 }
 
@@ -191,26 +197,18 @@ pub enum SaveBegin {
 }
 
 /// Begins the save of `document` at the boundary of its edit track: `Unchanged` when it is clean
-/// (and the save is not under another path); refused when it has no file to go to.
+/// (and the save is not under another path); refused when it has no file to go to, or when a
+/// file it would write has a path too long for a system (`scene.path_too_long`) — before
+/// anything is copied, and before the document changes revision.
 pub fn begin_save(
     document: &mut Document,
-    saved: &SavedState,
+    saved: &mut SavedState,
     options: SaveOptions,
     settings: &SceneSaveSettings,
 ) -> Result<SaveBegin, SaveError> {
-    if options.save_as.is_none() && saved.is_clean(document) {
+    let clean = saved.is_clean(document);
+    if options.save_as.is_none() && clean {
         return Ok(SaveBegin::Unchanged);
-    }
-    // A save under another path the session follows renews the identities: the document moves
-    // to its next revision first, so that the objects of the last command are older than the
-    // copy and keep the places of identity the job finds, and a change made after the copy is
-    // told by its revision.
-    if options
-        .save_as
-        .as_ref()
-        .is_some_and(|save_as| save_as.switch)
-    {
-        document.advance_revision();
     }
     let (path, known, key) = match &options.save_as {
         Some(save_as) => (save_as.path.clone(), None, Some(save_as.key)),
@@ -220,6 +218,27 @@ pub fn begin_save(
             document.key(),
         ),
     };
+    check_path_length(&path)?;
+    // The names of the shards have one length: the last is as long as any.
+    if let Some(count) = shard_count_of(document) {
+        shard_path(&path, count.saturating_sub(1), count)?;
+    }
+    // A save under another path the session follows renews the identities: the document moves
+    // to its next revision first, so that the objects of the last command are older than the
+    // copy and keep the places of identity the job finds, and a change made after the copy is
+    // told by its revision. A document clean before stays clean: its file holds the revision it
+    // moves to as well, whether the save then goes through or is refused.
+    if options
+        .save_as
+        .as_ref()
+        .is_some_and(|save_as| save_as.switch)
+    {
+        let revision = document.advance_revision();
+        if clean {
+            saved.revision = Some(revision);
+        }
+        document.watch_changes();
+    }
     Ok(SaveBegin::Begun(Box::new(SaveRun {
         snapshot: SaveSnapshot::begin(document, settings),
         settings: settings.clone(),
@@ -354,6 +373,7 @@ impl SaveWork {
         limits: SaveLimits,
         storage: &mut dyn SaveStorage,
     ) -> Result<Saved, SaveError> {
+        let _zone = t3dd_profiling::cpu_zone!("scene.save.run");
         let (followed, renewed) = match self.plan.options.save_as.as_mut() {
             Some(save_as) => {
                 let renewed = self.copy.renew_identities(save_as.key, &mut save_as.ids);
@@ -368,6 +388,12 @@ impl SaveWork {
             Some(count) => self.run_in_shards(serializer, limits, storage, count)?,
             None => self.run_in_one_file(serializer, limits, storage)?,
         };
+        // The copy the session follows goes to the boundary whole: the open document takes it
+        // there, instead of renewing its own objects.
+        let renewed = renewed.map(|mut renewed| {
+            renewed.keep_copy(self.copy);
+            renewed
+        });
         Ok(Saved {
             hints: self.hints,
             document: self.plan.key,
@@ -446,8 +472,7 @@ impl SaveWork {
         // The files of the dirty shards only: a clean shard costs no path.
         let mut paths = Vec::new();
         for (shard, _) in (0_u32..).zip(&dirty).filter(|&(_, &dirty)| dirty) {
-            let path = shard_path(&self.plan.path, shard, count)
-                .ok_or_else(|| SaveError::BadPath(self.plan.path.clone()))?;
+            let path = shard_path(&self.plan.path, shard, count)?;
             paths.push((shard as usize, path));
         }
         let mut files = Vec::with_capacity(paths.len() + 1);
@@ -544,7 +569,7 @@ fn oversized(files: &[SaveFile<'_>], warn_bytes: u64) -> Vec<(StoragePath, u64)>
 }
 
 /// What a save did: the content of the event `scene.saved {document, revision, files, bytes}`.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Debug)]
 pub struct Saved {
     /// The path hints the save brought up to date: the open document takes them at the boundary
     /// (`SavedState::record`).
@@ -565,7 +590,8 @@ pub struct Saved {
     /// `switch: false`).
     pub followed: bool,
     /// A save under another path the session follows (`switch: true`): the identities the copy
-    /// gave, which the open document takes at the boundary (`SavedState::record`).
+    /// gave, and the copy renewed, which the open document takes at the boundary
+    /// (`SavedState::record`).
     pub renewed: Option<Renewed>,
     /// The files written larger than `scene.file.shard_warn_bytes`, and their size: a warning,
     /// the files written all the same (a document to lay out in shards, or in more shards).

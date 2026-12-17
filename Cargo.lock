@@ -3925,6 +3925,7 @@ dependencies = [
  "t3dd_frame",
  "t3dd_journal",
  "t3dd_math",
+ "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_scene",
  "t3dd_settings",

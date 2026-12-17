@@ -17,8 +17,9 @@ use crate::document::compact::{WithTexts, moved};
 use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
 use crate::document::store::{
-    CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot,
-    TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of, text_in,
+    AS_READ, CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord,
+    ObjectSlot, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of,
+    text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, renumber_held};
@@ -235,7 +236,8 @@ impl Document {
                 Some(_) => record.flags | flag::NAMED,
                 None => record.flags & !flag::NAMED,
             } & !flag::SHARED_NAME;
-            record.revision = revision;
+            let before = core::mem::replace(&mut record.revision, revision);
+            self.watch.note(at, before);
         }
         self.compact_if_wasteful();
         Ok(())
@@ -630,7 +632,8 @@ impl Document {
         let aux = match self.records.get_mut(at as usize) {
             Some(record) => {
                 record.parent = parent_at;
-                record.revision = revision;
+                let before = core::mem::replace(&mut record.revision, revision);
+                self.watch.note(at, before);
                 record.aux
             }
             None => NONE,
@@ -653,7 +656,8 @@ impl Document {
             record.order = range;
             // A key of its own from now on.
             record.flags &= !flag::SHARED_ORDER;
-            record.revision = revision;
+            let before = core::mem::replace(&mut record.revision, revision);
+            self.watch.note(at, before);
         }
     }
 
@@ -857,13 +861,16 @@ impl Document {
             Some(at) => {
                 if let Some(slot) = self.records.get_mut(at as usize) {
                     record.generation = slot.generation;
+                    let before = slot.revision;
                     *slot = record;
+                    self.watch.note(at, before);
                 }
                 at
             }
             None => {
                 let at = to_u32(self.records.len());
                 self.records.push(record);
+                self.watch.note(at, AS_READ);
                 at
             }
         };
@@ -877,7 +884,8 @@ impl Document {
     pub(crate) fn touch(&mut self, at: u32) {
         let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
-            record.revision = revision;
+            let before = core::mem::replace(&mut record.revision, revision);
+            self.watch.note(at, before);
         }
     }
 
@@ -931,16 +939,22 @@ impl Document {
         self.unlink(top);
         self.remove_descendants(parent, size);
         for &at in subtree {
-            // From the last component: each one taken off leaves the others in place.
-            while let Some(key) = self
-                .records
-                .get(at as usize)
-                .and_then(|record| self.links_of(record).last())
-                .map(|link| link.key)
-            {
-                self.drop_component(at, key)?;
-            }
+            self.drop_components(at)?;
             self.free_record(at);
+        }
+        Ok(())
+    }
+
+    /// Takes every component off the record `at`, from the last: each one taken off leaves the
+    /// others in place.
+    pub(crate) fn drop_components(&mut self, at: u32) -> Result<(), DocumentError> {
+        while let Some(key) = self
+            .records
+            .get(at as usize)
+            .and_then(|record| self.links_of(record).last())
+            .map(|link| link.key)
+        {
+            self.drop_component(at, key)?;
         }
         Ok(())
     }
@@ -1097,8 +1111,42 @@ impl Document {
     }
 
     /// Frees the record `at`: its identity forgotten, its room dead, its slot given again with
-    /// a new generation, or retired at the last one.
+    /// a new generation, or retired at the last one; marked changed at the revision of the
+    /// document, as any change.
     fn free_record(&mut self, at: u32) {
+        self.drop_record_room(at);
+        let revision = self.revision;
+        let Some(record) = self.records.get_mut(at as usize) else {
+            return;
+        };
+        record.flags = 0;
+        record.first_child = NONE;
+        record.next_sibling = NONE;
+        record.prev_sibling = NONE;
+        record.parent = NONE;
+        record.aux = NONE;
+        let before = core::mem::replace(&mut record.revision, revision);
+        let retired = match record.generation.checked_add(1) {
+            Some(next) => {
+                record.generation = next;
+                false
+            }
+            None => {
+                record.flags = flag::RETIRED;
+                true
+            }
+        };
+        self.watch.note(at, before);
+        if !retired {
+            self.free.push(at);
+        }
+    }
+
+    /// Counts dead the room of the record `at` — its name, its order key, its auxiliary record
+    /// and what it holds, its object by syntax — empties its auxiliary record and forgets its
+    /// identity in the index; its components are taken off before (`drop_components`), its
+    /// place in the hierarchy is the caller's.
+    pub(crate) fn drop_record_room(&mut self, at: u32) {
         let Some(record) = self.records.get(at as usize).copied() else {
             return;
         };
@@ -1141,31 +1189,8 @@ impl Document {
                 *entry = ObjectAux::EMPTY;
             }
         }
-        let Some(record) = self.records.get_mut(at as usize) else {
-            return;
-        };
-        let id = record.id;
-        record.flags = 0;
-        record.first_child = NONE;
-        record.next_sibling = NONE;
-        record.prev_sibling = NONE;
-        record.parent = NONE;
-        record.aux = NONE;
-        let retired = match record.generation.checked_add(1) {
-            Some(next) => {
-                record.generation = next;
-                false
-            }
-            None => {
-                record.flags = flag::RETIRED;
-                true
-            }
-        };
-        if self.index.get(&id) == Some(&at) {
-            self.index.remove(&id);
-        }
-        if !retired {
-            self.free.push(at);
+        if self.index.get(&record.id) == Some(&at) {
+            self.index.remove(&record.id);
         }
     }
 

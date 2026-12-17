@@ -13,8 +13,9 @@ use t3dd_command::Revision;
 use t3dd_command::persist::{StorageCalls, StorageError, StoragePath, copies_of};
 
 use crate::document::{Document, DocumentKey, DocumentRead};
-use crate::format::{ParseProblem, ReadReport, RecordReader, SceneError, SourceSpot};
+use crate::format::{ReadReport, RecordReader};
 use crate::save::error::SaveError;
+use crate::save::files::into_text;
 use crate::save::run::{FileStamp, SaveStorage, SavedState};
 use crate::save::serialize::SaveLimits;
 use crate::save::shards::{ShardStamp, read_shards, shard_count_in};
@@ -104,11 +105,12 @@ impl ReloadWork {
         storage: &mut dyn SaveStorage,
         (context, limits): (&DocumentRead<'_>, SaveLimits),
     ) -> Result<Reloaded, SaveError> {
+        let _zone = t3dd_profiling::cpu_zone!("scene.reload.run");
         let mut files = storage.files()?;
         // The interrupted write of the file is not asked: a reload does not say it.
         let current = files.read(&self.path).map_err(StorageError::into_command)?;
         let hash = ContentHash::of(&current);
-        let (bytes, shards, from_backup) = match self.backup {
+        let (text, shards, from_backup) = match self.backup {
             None => {
                 let unchanged = Some(hash) == self.known;
                 let mut shards = Vec::new();
@@ -117,7 +119,7 @@ impl ReloadWork {
                         // The shards hashed first, under a header unchanged: put together only
                         // when one differs. A header changed puts it together always.
                         let known = unchanged.then_some(self.shards.as_slice());
-                        let mut text = Vec::new();
+                        let mut text = String::new();
                         let header = (current.as_slice(), known);
                         if !read_shards(
                             &mut files,
@@ -132,7 +134,7 @@ impl ReloadWork {
                         text
                     }
                     None if unchanged => return Ok(Reloaded::Unchanged),
-                    None => current,
+                    None => into_text(current, &self.path)?,
                 };
                 (text, shards, false)
             }
@@ -143,15 +145,10 @@ impl ReloadWork {
                         in_shards: true,
                     });
                 }
-                (kept_copy(&mut files, &self.path, rank)?, Vec::new(), true)
+                let (copy, bytes) = kept_copy(&mut files, &self.path, rank)?;
+                (into_text(bytes, &copy)?, Vec::new(), true)
             }
         };
-        let text = core::str::from_utf8(&bytes).map_err(|_| {
-            SaveError::Write(SceneError::ParseFailed(
-                SourceSpot::default(),
-                ParseProblem::Syntax,
-            ))
-        })?;
         let mut document = Document::new();
         let mut report = ReadReport::new();
         let context = DocumentRead {
@@ -159,7 +156,7 @@ impl ReloadWork {
             migrations: context.migrations,
             limits: limits.reading(context.limits),
         };
-        document.read(text, &context, &mut RecordReader::new(), &mut report)?;
+        document.read(&text, &context, &mut RecordReader::new(), &mut report)?;
         let mut stamps = Vec::new();
         if !from_backup {
             ShardStamp::of_files(&document, &shards, &mut stamps);
@@ -178,12 +175,12 @@ impl ReloadWork {
     }
 }
 
-/// The bytes of the kept copy of rank `rank` of `path`, 1 the most recent.
+/// The kept copy of rank `rank` of `path`, 1 the most recent: its path and its bytes.
 fn kept_copy(
     files: &mut StorageCalls<'_>,
     path: &StoragePath,
     rank: u32,
-) -> Result<Vec<u8>, SaveError> {
+) -> Result<(StoragePath, Vec<u8>), SaveError> {
     let copies = copies_of(files, path)?;
     let copy = usize::try_from(rank)
         .ok()
@@ -194,7 +191,8 @@ fn kept_copy(
             rank,
             in_shards: false,
         })?;
-    Ok(files.read(copy).map_err(StorageError::into_command)?)
+    let bytes = files.read(copy).map_err(StorageError::into_command)?;
+    Ok((copy.clone(), bytes))
 }
 
 impl ReloadedDocument {
