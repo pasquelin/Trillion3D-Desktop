@@ -97,6 +97,17 @@ impl ShaderConfig {
         self.keep_bytes
             .unwrap_or(self.development || self.reload || self.policy != AfterLoadPolicy::Never)
     }
+
+    /// Whether this host creates after the loading: a host of development, or a policy that
+    /// creates (`background`, `wait_offline`). The one rule a request and `shader.prepare.run`
+    /// read after the loading.
+    pub(crate) fn creates_after_load(&self) -> bool {
+        self.development
+            || matches!(
+                self.policy,
+                AfterLoadPolicy::Background | AfterLoadPolicy::WaitOffline
+            )
+    }
 }
 
 /// One stage of a variant: its artifact, its stage and its entry point.
@@ -308,6 +319,8 @@ pub(crate) struct FilledLine {
     pub(crate) push_bytes: u32,
     /// The state it fixes.
     pub(crate) fixed: FixedState,
+    /// The targets its recipe declares: how many of `fixed.blend` it writes.
+    pub(crate) targets: TargetShape,
     /// How long its creation took here, in microseconds, once ended.
     pub(crate) took_us: Option<u64>,
 }
@@ -455,6 +468,11 @@ pub struct ShaderSystem {
     by_folded: FastMap<PipelineKey, usize>,
     owners: FastMap<OwnerKey, Vec<PipelineId>>,
     queue: PrepareQueue,
+    /// The creations `shader.prepare.run` queued after the loading: outside the gate, held by the
+    /// pause, created as places free once the queue of the gate is empty.
+    later: PrepareQueue,
+    /// The keys of `later`, each once.
+    later_keys: FastSet<u64>,
     queued: FastSet<u64>,
     in_flight: Vec<usize>,
     /// The neutral matters of each slot (family, pass), in the order of their loadings, kept with
@@ -640,6 +658,8 @@ impl ShaderSystem {
             by_folded: FastMap::default(),
             owners: FastMap::default(),
             queue: PrepareQueue::default(),
+            later: PrepareQueue::default(),
+            later_keys: FastSet::default(),
             queued: FastSet::default(),
             in_flight: Vec::new(),
             neutrals: FastMap::default(),
@@ -942,6 +962,14 @@ impl ShaderSystem {
             if !keep {
                 queued.remove(&item.key);
                 gate.leave(false);
+            }
+            keep
+        });
+        let later_keys = &mut self.later_keys;
+        self.later.retain(|item| {
+            let keep = !gone.contains(&item.recipe);
+            if !keep {
+                later_keys.remove(&item.key);
             }
             keep
         });
@@ -1287,6 +1315,7 @@ impl ShaderSystem {
             constants: variant.constants.len(),
             push_bytes: decl.push_bytes,
             fixed: decl.fixed,
+            targets: decl.targets,
             took_us: made.took_us,
         })
     }
@@ -1387,16 +1416,28 @@ impl ShaderSystem {
         self.queue_inventory(None)
     }
 
-    /// `shader.prepare.run` of the scope `build`: [`Self::prepare_inventory`], refused after the
-    /// loading in a shipped game, where nothing is created after it (C-3).
+    /// Whether `shader.prepare.run` is refused now, read only (its plan reads it too): after the
+    /// loading, in a host that creates nothing after it (`ShaderConfig::creates_after_load`).
     ///
     /// # Errors
     ///
-    /// `shader.prepare_after_load` after the loading, outside a host of development.
-    pub(crate) fn prepare_run(&mut self) -> Result<u32, ShaderError> {
-        if self.loading_done && !self.config.development {
+    /// `shader.prepare_after_load` then.
+    pub(crate) fn prepare_run_allowed(&self) -> Result<(), ShaderError> {
+        if self.loading_done && !self.config.creates_after_load() {
             return Err(ShaderError::PrepareAfterLoad);
         }
+        Ok(())
+    }
+
+    /// `shader.prepare.run` of the scope `build`: [`Self::prepare_inventory`], when
+    /// [`Self::prepare_run_allowed`] allows it. Queued after the loading, its creations are
+    /// outside the gate: the gate does not close again, and the pause holds them.
+    ///
+    /// # Errors
+    ///
+    /// `shader.prepare_after_load` after the loading, in a host that creates nothing after it.
+    pub(crate) fn prepare_run(&mut self) -> Result<u32, ShaderError> {
+        self.prepare_run_allowed()?;
         Ok(self.prepare_inventory())
     }
 
@@ -1423,6 +1464,7 @@ impl ShaderSystem {
                 if (!line.shipped && !self.config.development)
                     || self.by_key.contains_key(&(line.recipe, line.variant))
                     || self.queued.contains(&key)
+                    || self.later_keys.contains(&key)
                 {
                     continue;
                 }
@@ -1454,6 +1496,12 @@ impl ShaderSystem {
             }
         }
         let added = t3dd_base::saturated_u32(items.len());
+        if self.loading_done {
+            // After the loading: outside the gate, which never closes again for them.
+            self.later_keys.extend(items.iter().map(|item| item.key));
+            self.later.extend(items, self.config.order);
+            return added;
+        }
         for item in &items {
             self.queued.insert(item.key);
             self.gate.enter();
@@ -1474,6 +1522,7 @@ impl ShaderSystem {
     fn release_if_due(&mut self) {
         if self.release_due
             && self.queue.is_empty()
+            && self.later.is_empty()
             && self.parked_needs.is_empty()
             && self.in_flight.is_empty()
         {
@@ -1785,11 +1834,7 @@ impl ShaderSystem {
             self.join_gate(rank, gate);
             return Ok(self.own(rank, owner, quality));
         }
-        let creates = !self.loading_done
-            || matches!(
-                self.config.policy,
-                AfterLoadPolicy::Background | AfterLoadPolicy::WaitOffline
-            );
+        let creates = !self.loading_done || self.config.creates_after_load();
         if !creates {
             // The policy first: nothing is read again for a creation it refuses.
             self.counts.refused_after_load += 1;
@@ -1824,8 +1869,17 @@ impl ShaderSystem {
                 BytesFor::Refused => {}
             }
         }
-        match self.by_key.get(&(recipe, branching)).copied() {
-            Some(rank) => Ok(self.own(rank, owner, PipelineQuality::Branching)),
+        // Not created: the chain of fallback, the variant with branches, then the neutral matter
+        // of its slot that is made.
+        if let Some(rank) = self.by_key.get(&(recipe, branching)).copied() {
+            return Ok(self.own(rank, owner, PipelineQuality::Branching));
+        }
+        let neutral = self
+            .recipe(recipe)
+            .filter(|decl| !decl.neutral)
+            .and_then(|decl| self.made_neutral(decl.slot.as_ref()?));
+        match neutral {
+            Some(rank) => Ok(self.own(rank, owner, PipelineQuality::Neutral)),
             None => Err(ShaderError::NotPrepared),
         }
     }
@@ -1858,6 +1912,16 @@ impl ShaderSystem {
     /// in the index of the neutral matters.
     fn neutral_in(&self, slot: &Slot) -> Option<&DeclaredRecipe> {
         self.recipe(*self.neutrals.get(slot)?.last()?)
+    }
+
+    /// The rank of the neutral matter of `slot` that is made, the last loaded first: what is drawn
+    /// with now. A neutral matter loaded later and never made does not hide an earlier one made;
+    /// a creation takes [`Self::neutral_in`].
+    fn made_neutral(&self, slot: &Slot) -> Option<usize> {
+        self.neutrals.get(slot)?.iter().rev().find_map(|recipe| {
+            let decl = self.recipe(*recipe)?;
+            self.by_key.get(&(decl.id, decl.branching)).copied()
+        })
     }
 
     /// Adds `owner` to the pipeline of `rank`.
@@ -2248,12 +2312,54 @@ impl ShaderSystem {
                 BytesFor::Refused => self.gate.leave(true),
             }
         }
+        self.serve_later(device, limit);
         self.release_if_due();
         let recipes = &self.recipes;
         let drained = self.known.drain(&self.unforeseen, |recipe| {
             recipe_in(recipes, recipe).map(|decl| decl.name_id)
         });
         (core::mem::take(&mut self.changed), drained)
+    }
+
+    /// Hands the creations `shader.prepare.run` queued after the loading to the layer, outside the
+    /// gate, as `limit` allows once the queue of the gate is empty; none while paused.
+    fn serve_later(&mut self, device: &GpuDevice, limit: usize) {
+        if self.paused || !self.queue.is_empty() {
+            return;
+        }
+        while self.in_flight.len() + self.parked_counted < limit {
+            let Some(item) = self.later.take_next() else {
+                break;
+            };
+            self.later_keys.remove(&item.key);
+            let variant = usize::try_from(t3dd_base::high_half(item.key)).unwrap_or(usize::MAX);
+            // Its recipe gone, or its pipeline made meanwhile: nothing to create.
+            if self.recipe(item.recipe).is_none()
+                || self.by_key.contains_key(&(item.recipe, variant))
+            {
+                continue;
+            }
+            match self.bytes_for(item.recipe) {
+                BytesFor::Held => {
+                    let _ = self.create(
+                        device,
+                        item.recipe,
+                        variant,
+                        Need::ForLoad,
+                        GateEntry::Outside,
+                    );
+                }
+                // Its bytes read again first: it goes back to the queue, which waits for them, so
+                // that no more leave it than the places in flight allow.
+                BytesFor::ReadAgain(packages) => {
+                    self.ask_rereads(packages);
+                    self.later_keys.insert(item.key);
+                    self.later.put_back(item);
+                    break;
+                }
+                BytesFor::Refused => {}
+            }
+        }
     }
 
     /// What the table of the variants is built from now: each recipe with its fallbacks, each
@@ -2271,12 +2377,11 @@ impl ShaderSystem {
                 .by_key
                 .get(&(decl.id, decl.branching))
                 .map(|rank| candidate(&self.made[*rank]));
-            let neutral = decl.slot.as_ref().and_then(|slot| {
-                let other = self.neutral_in(slot)?;
-                self.by_key
-                    .get(&(other.id, other.branching))
-                    .map(|rank| candidate(&self.made[*rank]))
-            });
+            let neutral = decl
+                .slot
+                .as_ref()
+                .and_then(|slot| self.made_neutral(slot))
+                .map(|rank| candidate(&self.made[rank]));
             builder.recipe(decl.id, branching, neutral);
         }
         // Every variant made answers its own values, the variant with branches and the variants
@@ -2315,10 +2420,16 @@ impl ShaderSystem {
         self.queue.items().map(|item| item.recipe).collect()
     }
 
-    /// The creations still waiting in the queue of the gate, and those in flight.
+    /// The creations still waiting in the queue of the gate and in the one after the loading,
+    /// and those in flight.
     pub(crate) fn waiting(&self) -> (u32, u32) {
         (
-            t3dd_base::saturated_u32(self.queue.len().saturating_add(self.parked_counted)),
+            t3dd_base::saturated_u32(
+                self.queue
+                    .len()
+                    .saturating_add(self.later.len())
+                    .saturating_add(self.parked_counted),
+            ),
             t3dd_base::saturated_u32(self.in_flight.len()),
         )
     }

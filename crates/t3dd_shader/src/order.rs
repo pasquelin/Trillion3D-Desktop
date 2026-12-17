@@ -138,6 +138,12 @@ impl PrepareQueue {
         self.items.pop_front()
     }
 
+    /// Puts `item`, just taken, back at the head: it waits there for what it needs. No
+    /// allocation: its place was just freed.
+    pub fn put_back(&mut self, item: PrepareItem) {
+        self.items.push_front(item);
+    }
+
     /// Moves the creation of `key` to the head: a need that grew urgent. Whether it waited here.
     pub fn escalate(&mut self, key: u64) -> bool {
         let Some(position) = self.items.iter().position(|item| item.key == key) else {

@@ -532,15 +532,26 @@ fn a_queued_creation_waits_for_its_neutral_matter() {
         let gate = system.load_gate();
         let _ = system.serve(device);
         assert_eq!(system.take_reread(), vec![(neutral, PathBuf::from(PATH))]);
-        assert_eq!(gate.failed(), 0);
-        assert!(!gate.is_open(), "it waits with its place in the gate");
+        // After the loading it waits outside the gate, in its queue.
+        assert_eq!(system.waiting(), (1, 0));
+        assert_eq!(system.counts().created, 0);
         assert_eq!(
             system.restore_bytes(neutral, reread_package(neutral_bytes())),
             Ok(())
         );
-        until_open(&mut system, device, host);
-        assert_eq!(gate.failed(), 0);
+        let settled = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            let _ = system.serve(device);
+            system.waiting() == (0, 0)
+        });
+        assert!(settled);
+        assert_eq!((gate.closings(), gate.failed()), (0, 0));
         assert_eq!(system.counts().failed, 0);
+        assert_eq!(
+            system.counts().ready,
+            2,
+            "the neutral matter and the drawn variant"
+        );
     });
 }
 
@@ -602,11 +613,17 @@ fn parked_creations_keep_to_the_limit() {
             Ok(())
         );
         let _ = system.serve(device);
-        let (queued, in_flight) = system.waiting();
-        assert_eq!(queued, 1, "the second waits for a place in flight");
-        assert!(in_flight >= 1);
-        until_open(&mut system, device, host);
-        assert_eq!(gate.failed(), 0);
+        let (_, in_flight) = system.waiting();
+        assert_eq!(in_flight, 1, "one place in flight, the others wait");
+        let settled = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            let _ = system.serve(device);
+            let (_, in_flight) = system.waiting();
+            assert!(in_flight <= 1, "never past the limit");
+            system.waiting() == (0, 0)
+        });
+        assert!(settled);
+        assert_eq!((gate.closings(), gate.failed()), (0, 0));
         assert_eq!(system.counts().failed, 0);
     });
 }
@@ -829,15 +846,13 @@ fn failed_outside_gate(
     asked.pipeline
 }
 
-/// Two creations of one variant parked for the bytes of its neutral matter, given back, one from
-/// the queue of the gate and one from a request, in either order: the one served first takes the
-/// place of the other in the gate, so that the gate waits for the pipeline while it is pending and
-/// counts its failure. Fault seen failing: the request created it outside the gate, and the entry
-/// of the queue, finding it made, gave its place back as ended: the gate open on a pending
-/// pipeline, its failure unseen.
+/// After the loading, a run and a request of one variant that wait for the bytes of its neutral
+/// matter, in either order, make one pipeline, outside the gate: the gate never closes again, and
+/// the failure of that pipeline is counted once, by the module. Fault seen failing: two creations
+/// of one variant; the gate closed again after the loading.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
-fn parked_twins_keep_one_place_in_the_gate() {
+fn a_run_and_a_request_after_the_loading_make_one_pipeline() {
     on_device(|shaders, device, host| {
         for queue_first in [false, true] {
             let mut system = system_of(ShaderConfig {
@@ -888,13 +903,20 @@ fn parked_twins_keep_one_place_in_the_gate() {
                 system.restore_bytes(neutral, reread_package(neutral_bytes())),
                 Ok(())
             );
-            let _ = system.serve(device);
-            assert!(!gate.is_open(), "the gate waits for the pipeline pending");
-            until_open(&mut system, device, host);
+            let settled = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                host();
+                let _ = system.serve(device);
+                system.waiting() == (0, 0)
+            });
+            assert!(settled);
             let counts = system.counts();
             // The neutral matter and the drawn variant, each created once.
-            assert_eq!((counts.created, counts.failed), (2, 1));
-            assert_eq!(gate.failed(), 1, "queue first: {queue_first}");
+            assert_eq!(
+                (counts.created, counts.failed),
+                (2, 1),
+                "queue first: {queue_first}"
+            );
+            assert_eq!((gate.closings(), gate.failed()), (0, 0));
         }
     });
 }
@@ -1042,5 +1064,103 @@ fn the_pause_holds_a_request_for_the_loading_after_it() {
             "created at the resumption"
         );
         assert!(system.load_gate().is_open());
+    });
+}
+
+/// A neutral matter loaded after the loading and never made hides nothing: the table and a
+/// request take the last neutral matter of the slot that is made. Fault seen failing: the last
+/// one loaded taken whether made or not, the drawn recipe left without its neutral fallback.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_late_neutral_matter_never_made_hides_nothing() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let _ = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![slotted(shaders, "test.neutral_made", true)],
+                vec![shipped(0, 0, 10)],
+            ),
+        );
+        assert_eq!(system.prepare_inventory(), 1);
+        until_open(&mut system, device, host);
+        system.mark_loading_done();
+        let Some(made) = system.recipe_named("test.neutral_made") else {
+            panic!("the first neutral matter is declared");
+        };
+        let Ok(made) = system.request(device, made, AxisValues(0), Need::OnDemand, OwnerKey(1))
+        else {
+            panic!("the first neutral matter is made");
+        };
+        // A second neutral matter of the same slot, and the drawn recipe, after the loading:
+        // nothing of them is created (policy `never`).
+        let _ = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![
+                    slotted(shaders, "test.neutral_late", true),
+                    slotted(shaders, "test.drawn", false),
+                ],
+                Vec::new(),
+            ),
+        );
+        let Some(drawn) = system.recipe_named("test.drawn") else {
+            panic!("the drawn recipe is declared");
+        };
+        let (builder, fallback, capture) = system.table_builder();
+        let table = builder.build(fallback, capture, system.unforeseen_queue());
+        let Some(resolved) = table.get(drawn, AxisValues(0)) else {
+            panic!("the drawn recipe falls back to the neutral matter made");
+        };
+        assert_eq!(
+            (resolved.pipeline, resolved.quality),
+            (made.pipeline, PipelineQuality::Neutral)
+        );
+        let Ok(asked) = system.request(device, drawn, AxisValues(0), Need::OnDemand, OwnerKey(2))
+        else {
+            panic!("a request falls back to the neutral matter made");
+        };
+        assert_eq!(
+            (asked.pipeline, asked.quality),
+            (made.pipeline, PipelineQuality::Neutral)
+        );
+    });
+}
+
+/// In a host of development, `shader.prepare.run` after the loading queues outside the gate: the
+/// gate never closes again, the pause holds the creations, and they are made at the resumption.
+/// Fault seen failing: the gate closed again after the loading, its creations going on through
+/// the pause, and the late gate said.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_run_after_the_loading_stays_outside_the_gate() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(ShaderConfig {
+            development: true,
+            ..config()
+        });
+        let _ = load(&mut system, device, package_of(shaders));
+        system.mark_loading_done();
+        let gate = system.load_gate();
+        system.pause(true);
+        assert_eq!(system.prepare_run(), Ok(3));
+        assert_eq!((gate.pending(), gate.closings()), (0, 0));
+        host();
+        let _ = system.serve(device);
+        assert_eq!(system.counts().created, 0, "held by the pause");
+        assert_eq!(system.waiting(), (3, 0));
+        system.pause(false);
+        let settled = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            let _ = system.serve(device);
+            system.waiting() == (0, 0)
+        });
+        assert!(settled);
+        assert_eq!(system.counts().ready, 3);
+        assert_eq!((gate.pending(), gate.closings()), (0, 0));
     });
 }

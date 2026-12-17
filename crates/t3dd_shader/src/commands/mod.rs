@@ -540,7 +540,7 @@ mod set {
                     .collect(),
                 constants: t3dd_base::saturated_u32(filled.constants),
                 push_bytes: filled.push_bytes,
-                fixed: fixed_text(&filled.fixed),
+                fixed: fixed_text(&filled.fixed, &filled.targets),
                 creation_us: filled.took_us,
                 ..PipelineDetail::default()
             };
@@ -927,11 +927,15 @@ mod set {
     #[plan]
     fn shader_prepare_run_plan(
         args: &PrepareArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         scope_checked(&args.scope)?;
+        // The refusal the run would give, read without changing anything.
+        ctx.with_module_state::<ShaderState, _>(|state| {
+            state.system.prepare_run_allowed().map_err(refusal)
+        })??;
         Ok(Plan {
-            summary: "every entry of the inventory not yet made would be queued and created at the points of service; refused after the loading of a shipped game (shader.prepare_after_load)".to_owned(),
+            summary: "every entry of the inventory not yet made would be queued and created at the points of service, outside the gate after the loading; refused after the loading of a host that creates nothing after it (shader.prepare_after_load)".to_owned(),
             ..Plan::default()
         })
     }

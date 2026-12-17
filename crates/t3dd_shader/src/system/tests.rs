@@ -344,3 +344,35 @@ fn prepare_run_refused_after_the_loading_of_a_shipped_game() {
     development.mark_loading_done();
     assert_eq!(development.prepare_run(), Ok(0));
 }
+
+/// One rule says whether a host creates after the loading, read by a request and by
+/// `shader.prepare.run`, and by the plan of the run without changing anything: a host of
+/// development, or a policy that creates. Fault seen failing: a run refused under `background`,
+/// where a request creates; a plan that said yes where the run refuses.
+#[test]
+fn one_rule_creates_after_the_loading() {
+    for (development, policy, creates) in [
+        (false, AfterLoadPolicy::Never, false),
+        (false, AfterLoadPolicy::FastLink, false),
+        (false, AfterLoadPolicy::Background, true),
+        (true, AfterLoadPolicy::Never, true),
+    ] {
+        let config = ShaderConfig {
+            development,
+            policy,
+            ..config()
+        };
+        assert_eq!(config.creates_after_load(), creates, "{policy:?}");
+        let mut system = system_of(config);
+        assert_eq!(system.prepare_run_allowed(), Ok(()));
+        system.mark_loading_done();
+        let expected = if creates {
+            Ok(())
+        } else {
+            Err(ShaderError::PrepareAfterLoad)
+        };
+        // The plan's reading and the run agree.
+        assert_eq!(system.prepare_run_allowed(), expected, "{policy:?}");
+        assert_eq!(system.prepare_run().map(|_| ()), expected, "{policy:?}");
+    }
+}

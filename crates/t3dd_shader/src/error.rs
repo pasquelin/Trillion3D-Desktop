@@ -49,9 +49,10 @@ pub mod codes {
         /// A file the command would write exists, and `replace` is false: nothing is overwritten
         /// in silence. What to do: name another path, or pass `"replace": true`.
         pub FILE_EXISTS = "shader.file_exists";
-        /// `shader.prepare.run` asked after the loading in a shipped game: nothing is created
-        /// after the loading there (C-3). What to do: prepare before the loading ends, or in a
-        /// host of development.
+        /// `shader.prepare.run` asked after the loading in a host that creates nothing after it:
+        /// neither a host of development nor under a policy that creates (`background`,
+        /// `wait_offline`) (C-3). What to do: prepare before the loading ends, in a host of
+        /// development, or under a policy that creates.
         pub PREPARE_AFTER_LOAD = "shader.prepare_after_load";
     }
 
@@ -220,7 +221,7 @@ impl fmt::Display for ShaderError {
             Self::NoDevice => f.write_str("the module gpu has no device"),
             Self::NotPrepared => f.write_str("that combination of values was not prepared"),
             Self::PrepareAfterLoad => f.write_str(
-                "a shipped game creates no pipeline after its loading: shader.prepare.run is refused",
+                "this host creates no pipeline after its loading (neither a host of development nor a policy that creates, background or wait_offline): shader.prepare.run is refused",
             ),
             Self::UnknownEntry { stage } => write!(
                 f,

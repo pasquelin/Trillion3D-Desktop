@@ -38,7 +38,7 @@ module `gpu`.
   waiting for bytes read again) is waited for while it is pending, and its failure is counted once
   per pipeline. After the loading, a request or a shape enters nothing, and a package loaded
   then only declares its recipes: it creates nothing (`shader.package.load` creates no pipeline);
-  only `shader.prepare.run` queues an inventory then, into the gate.
+  only `shader.prepare.run` queues an inventory then, outside the gate.
 
 ## The words
 
@@ -58,12 +58,12 @@ module `gpu`.
 |---------|--------------|
 | `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, the policies, the paths blocked |
 | `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners), in the order they were made, a page at a time (`cursor`, `limit`; `next_cursor` 0 at the end); the cursor is the number of a creation, so a package unloaded between two pages makes no entry skipped or repeated; its native state is at `gpu.pipeline.list` |
-| `shader.pipeline.get` | one pipeline: the description the module filled (sort, stages and entry points, constants, pushed bytes, fixed state, each part said by a word of its own), and its state, targets (formats by name), reflection (the fields of the indices it reads, the layouts it reads by index) and fallbacks, read from the layer at the answer |
+| `shader.pipeline.get` | one pipeline: the description the module filled (sort, stages and entry points, constants, pushed bytes, fixed state, the stencil and the blending of each target written included, each part said by a word of its own), and its state, targets (formats by name, at their ranks), reflection (the fields of the indices it reads, the layouts it reads by index) and fallbacks, read from the layer at the answer |
 | `shader.recipe.list`, `shader.recipe.get` | the recipes, their axes; one recipe with its pipelines and each variant's statistics (its entry of the inventory and what was measured there, its pipeline, its state, how long its creation took here) |
 | `shader.inventory.get` | the inventory per API (shipped, development, measured, their sum and the longest), and the capture of the session |
 | `shader.inventory.export` | writes the unforeseen cases captured to a file, in the background; refused when the file exists unless `"replace": true` (`shader.file_exists`) |
 | `shader.inventory.clear` | forgets the capture of the session; cannot be undone |
-| `shader.prepare.run` | queues the whole inventory not yet made (`{"scope":"build"}`); after the loading, a shipped game refuses it (`shader.prepare_after_load`) |
+| `shader.prepare.run` | queues the whole inventory not yet made (`{"scope":"build"}`); after the loading, only a host that creates then (a host of development, or the policy `background` or `wait_offline`) prepares, outside the gate (it never closes again; the pause holds those creations); any other host refuses it (`shader.prepare_after_load`) |
 | `shader.prepare.status` | what the preparation has left, what is ready, what failed, and per need the pipelines asked, ready, failed |
 | `shader.prepare.pause`, `shader.prepare.resume` | suspends or resumes the creations outside the gate of loading (asked after the loading, ahead, for a reconfiguration); those of the gate always go on |
 | `shader.fallback.list` | the unforeseen cases captured, each with what it is drawn with now (`specialized`, `branching`, `neutral`, `skipped`, `gone`) and its uses in fallback |
