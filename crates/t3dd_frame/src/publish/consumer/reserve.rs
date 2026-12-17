@@ -231,8 +231,15 @@ pub struct ConsumerReserve {
     /// slot asked one.
     shape: Option<FamilyShape>,
     /// The last shape every package took: what a package made later is given, so that a
-    /// package added after the shapes converged is never short of it.
+    /// package added after the shapes converged is never short of it; brought down with the
+    /// shape a trim brings down.
     floor: Option<FamilyShape>,
+    /// The track whose slots ask shapes, while one track alone asks them: only a smaller shape
+    /// of that track is the mark of a trim (`want_shape`).
+    shape_track: Option<TrackId>,
+    /// Whether slots of two tracks asked a shape (a consumer of every track): no smaller shape
+    /// is then the mark of a trim, the shapes only covered.
+    tracks_asked: bool,
     /// The images a package of it was lent at, its reserve short.
     short: u64,
     /// Whether an image found it short since the conductor last grew it.
@@ -300,6 +307,8 @@ impl ConsumerReserve {
             account,
             shape: None,
             floor: None,
+            shape_track: None,
+            tracks_asked: false,
             short: 0,
             short_now: false,
             reshape: false,
@@ -382,14 +391,26 @@ impl ConsumerReserve {
     #[inline]
     pub(crate) fn take_empty(
         &mut self,
+        track: TrackId,
         steps: usize,
         shape: Option<FamilyShape>,
     ) -> Option<Package> {
+        if shape.is_some() && self.shape_track != Some(track) {
+            self.note_track(track);
+        }
         if let Some(package) = self.empty.last()
             && package.holds_steps(steps)
         {
             if !package.holds_shape(shape) {
                 return self.take_short_of(steps, shape);
+            }
+            if let Some(shape) = shape
+                && self.floor.is_some_and(|floor| shape.room < floor.room)
+                && !self.tracks_asked
+            {
+                // A trim of the track brought its shape under the floor: the floor follows, so
+                // that a package made later is never made at the peak gone.
+                self.floor = Some(shape);
             }
             return self.empty.pop();
         }
@@ -421,20 +442,40 @@ impl ConsumerReserve {
     }
 
     /// The cold path of `take_empty`: `shape`, larger than the family of the package taken,
-    /// joins the shape every empty package is given at the next point of service of its stage;
-    /// a shape of a smaller room than the one asked, which only a trim brings, takes its place
-    /// instead, never covered by a peak gone. The shape asked is forgotten once every package
-    /// holds it.
+    /// joins the shape every empty package is given at the next point of service of its stage.
+    /// A shape of a smaller room than the one asked, while one track alone asks shapes, which
+    /// only a trim of that track brings, takes its place instead, and that of the floor, never
+    /// covered by a peak gone; once two tracks asked (a consumer of every track), shapes are
+    /// only covered, so that no family is made too small for a track. The shape asked is
+    /// forgotten once every package holds it.
     #[cold]
     #[inline(never)]
     fn want_shape(&mut self, shape: Option<FamilyShape>) {
         if let Some(shape) = shape {
-            self.shape = Some(match self.shape {
-                Some(asked) if shape.room < asked.room => shape,
-                asked => shape.covering(asked),
-            });
+            let trimmed = !self.tracks_asked
+                && self
+                    .shape
+                    .or(self.floor)
+                    .is_some_and(|asked| shape.room < asked.room);
+            if trimmed {
+                self.shape = Some(shape);
+                self.floor = Some(shape);
+            } else {
+                self.shape = Some(shape.covering(self.shape));
+            }
         }
         self.reshape = true;
+    }
+
+    /// The cold path of `take_empty`: a slot of `track` asks a shape, the first or of a track
+    /// other than the one that asked before.
+    #[cold]
+    #[inline(never)]
+    fn note_track(&mut self, track: TrackId) {
+        if self.shape_track.is_some() {
+            self.tracks_asked = true;
+        }
+        self.shape_track = Some(track);
     }
 
     /// Whether a package taken since it last grew had a family of the transforms smaller than
@@ -663,7 +704,7 @@ mod tests {
             kept: 1,
             room: 64,
         });
-        let taken = reserve.take_empty(steps, shape);
+        let taken = reserve.take_empty(TrackId::MAIN, steps, shape);
         assert!(taken.is_some(), "taken all the same");
         assert!(reserve.reshape_now());
         reserve.hold(taken.into_iter());
@@ -716,12 +757,12 @@ mod tests {
             kept: 1,
             room: 64,
         });
-        let taken = reserve.take_empty(steps, shape);
+        let taken = reserve.take_empty(TrackId::MAIN, steps, shape);
         reserve.hold(taken.into_iter());
         reserve.grow(0, steps, 1);
         // The package in flight comes back short, last among the empty ones.
         assert_eq!(reserve.release_through(FrameIndex(0)), 1);
-        let taken = reserve.take_empty(steps, shape);
+        let taken = reserve.take_empty(TrackId::MAIN, steps, shape);
         assert!(taken.is_some_and(|package| package.holds_shape(shape)));
     }
 
@@ -749,7 +790,7 @@ mod tests {
             kept: 1,
             room: 4_096,
         };
-        let taken = reserve.take_empty(steps, Some(peak));
+        let taken = reserve.take_empty(TrackId::MAIN, steps, Some(peak));
         reserve.hold(taken.into_iter());
         let _ = reserve.release_through(FrameIndex(0));
         reserve.grow(0, steps, 4);
@@ -769,9 +810,51 @@ mod tests {
             kept: 2,
             room: 64,
         };
-        let taken = reserve.take_empty(steps, Some(small));
+        let taken = reserve.take_empty(TrackId::MAIN, steps, Some(small));
         assert!(taken.is_some());
         assert_eq!(reserve.shape, Some(small), "never covered by the peak");
+        assert_eq!(reserve.floor, Some(small), "the floor follows the trim");
+    }
+
+    /// A consumer of every track: a smaller shape asked by another track than the one that
+    /// asked the shape before is covered, never taken for a trim, and never brings the floor
+    /// down, so that no family is made too small for the first track.
+    #[test]
+    fn a_smaller_shape_of_another_track_is_no_trim() {
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("scene")),
+            module: ModuleName("reserve_unit"),
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let (Some(one), Some(four)) = (NonZeroU32::new(1), NonZeroU32::new(4)) else {
+            panic!("counts");
+        };
+        let steps = 4;
+        let mut reserve =
+            ConsumerReserve::new(&wants, four, one).unwrap_or_else(|error| panic!("{error}"));
+        reserve.grow(0, steps, 4);
+        let large = FamilyShape {
+            lanes: steps,
+            kept: 1,
+            room: 1_024,
+        };
+        let small = FamilyShape { room: 64, ..large };
+        let other = TrackId::from_raw(1);
+        let _first = reserve.take_empty(TrackId::MAIN, steps, Some(large));
+        let _second = reserve.take_empty(other, steps, Some(small));
+        assert_eq!(reserve.shape, Some(large), "covered, not replaced");
+        // Converged on the large shape; the smaller shape of the other track, which the packages
+        // hold, never brings the floor down under what the main track asks.
+        reserve.grow(0, steps, 4);
+        assert_eq!(reserve.floor, Some(large));
+        let _third = reserve.take_empty(other, steps, Some(small));
+        assert_eq!(
+            reserve.floor,
+            Some(large),
+            "the floor of the main track kept"
+        );
     }
 
     /// A reserve below its bound asks to grow at each image found short; at its bound, a slot
@@ -793,15 +876,15 @@ mod tests {
             ConsumerReserve::new(&wants, one, one).unwrap_or_else(|error| panic!("{error}"));
         // Said one package, bound two: one image more at most.
         reserve.grow(0, steps, 1);
-        let taken = reserve.take_empty(steps, None);
+        let taken = reserve.take_empty(TrackId::MAIN, steps, None);
         reserve.hold(taken.into_iter());
-        assert!(reserve.take_empty(steps, None).is_none());
+        assert!(reserve.take_empty(TrackId::MAIN, steps, None).is_none());
         assert!(reserve.note_short(), "below its bound, said");
         assert!(reserve.short_now(), "below its bound, grown");
         reserve.grow(1, steps, 1);
-        let taken = reserve.take_empty(steps, None);
+        let taken = reserve.take_empty(TrackId::MAIN, steps, None);
         reserve.hold(taken.into_iter());
-        assert!(reserve.take_empty(steps, None).is_none());
+        assert!(reserve.take_empty(TrackId::MAIN, steps, None).is_none());
         assert!(reserve.note_short(), "said once as it reaches its bound");
         assert!(!reserve.short_now(), "at its bound, no growth asked");
         assert!(!reserve.note_short(), "never said again");

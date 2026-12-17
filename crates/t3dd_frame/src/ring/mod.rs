@@ -225,10 +225,12 @@ impl FrameSlot {
         self.publication.release_capacity_keeping(share)
     }
 
-    /// `release_capacity_keeping`, with what the lanes of its two families kept, for the reserve
-    /// of the publication of the track (`LaneReserve::trim`, `frame.md` amendment 71): the most
-    /// lanes one step of its last lot wrote, and the least room a lane in use at that lot kept;
-    /// none for a family without a lane in use, or a trim that gave nothing.
+    /// `release_capacity_keeping`, with what the last lot of the slot needed of its two families,
+    /// read before the trim empties them, for the reserve of the publication of the track
+    /// (`LaneReserve::lower_marks`, `frame.md` amendment 71): the most lanes one step of that
+    /// lot wrote, and the most values a lane in use held. None for a family when no step of the
+    /// lot entered the index (a lot refused, or failed before its first step closed: its lanes
+    /// were never a step's), or when its lanes in use hold nothing (a family a consumer took).
     pub(crate) fn release_capacity_measured(
         &mut self,
         keep_permille: u32,
@@ -240,21 +242,13 @@ impl FrameSlot {
             sets = sets.max(step.ends.sets.saturating_sub(before.sets));
             before = step.ends;
         }
-        let in_use = (
-            self.publication.transforms().in_use_count(),
-            self.publication.sets().in_use_count(),
+        let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
+        let needed = (
+            self.publication.transforms().needed(width(transforms)),
+            self.publication.sets().needed(width(sets)),
         );
         let given = self.release_capacity_keeping(keep_permille);
-        let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
-        (
-            given,
-            self.publication
-                .transforms()
-                .kept_after_trim(width(transforms), in_use.0),
-            self.publication
-                .sets()
-                .kept_after_trim(width(sets), in_use.1),
-        )
+        (given, needed.0, needed.1)
     }
 
     /// Starts the slot again from step `first`, empty: when a lot of steps takes a free slot.

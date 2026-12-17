@@ -129,6 +129,9 @@ pub struct TrackLot {
     /// The lanes the publication of its steps keeps ready (`frame.md` amendment 71): marked by
     /// node 10 of each step, brought down by the trim of its lot of service, off the steps.
     pub(crate) reserves: crate::publish::PublishReserves,
+    /// The publication of the graph of steps the track last published by, held by node 10:
+    /// what the trim of its lot of service brings the cases of (`PublishFeed::bring_cases`).
+    pub(crate) publication: Option<std::sync::Arc<crate::publish::PublishFeed>>,
 }
 
 impl TrackLot {
@@ -170,6 +173,7 @@ impl TrackLot {
             history: None,
             awake_by: crate::idle::AwakeBy::default(),
             reserves: crate::publish::PublishReserves::default(),
+            publication: None,
         }
     }
 

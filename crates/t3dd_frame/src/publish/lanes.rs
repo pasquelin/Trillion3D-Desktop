@@ -132,30 +132,47 @@ impl<T> LaneFamily<T> {
         }
     }
 
-    /// The least room a lane of the first `used` holds: what a trim kept of the lanes in use at
-    /// the last lot of the slot (`LaneReserve::trim`); none without a lane in use.
-    pub(crate) fn least_room(&self, used: usize) -> Option<usize> {
-        self.lanes
+    /// The most values a lane in use at the last lot of the slot holds, before a trim empties
+    /// them: the need of that lot (`LaneReserve::lower_marks`). The empty lanes of the steps closed
+    /// before that a family taken by a consumer left (`hold_closed_steps`) hold nothing.
+    pub(crate) fn longest_in_use(&self) -> usize {
+        self.in_use()
             .iter()
-            .take(used)
-            .map(FrameBuffer::capacity)
-            .min()
+            .map(FrameBuffer::len)
+            .max()
+            .unwrap_or(0)
     }
 
-    /// The lanes in use at the last lot, before a trim empties them.
-    #[inline]
-    pub(crate) fn in_use_count(&self) -> usize {
-        self.used.min(self.lanes.len())
+    /// At the trim of the lot of service, off the steps, the lanes of a free slot brought to the
+    /// marks of `reserve` (`LaneReserve::lower_marks`): the lanes past its width given back to its
+    /// spares when they hold the room and a place is left, freed otherwise; each lane it keeps
+    /// made again at the room when below it, given back down to it when past twice it. What was
+    /// freed and made, in bytes. Nothing for a reserve no step marked yet, which has no marks to
+    /// bring the lanes to.
+    pub(crate) fn bring_to(&mut self, reserve: &mut LaneReserve<T>) -> TrimBytes {
+        let mut bytes = TrimBytes::default();
+        if reserve.account.is_none() {
+            return bytes;
+        }
+        while self.lanes.len() > reserve.width {
+            if let Some(lane) = self.lanes.pop() {
+                bytes.freed += reserve.take_back_or_free(lane);
+            }
+        }
+        for lane in &mut self.lanes {
+            bytes.add(reserve.bring(lane));
+        }
+        bytes
     }
 
     /// At a step of a slot whose family holds no lane in use (a slot started again, or whose
     /// steps wrote none of this family): the lanes past the width of `reserve` (the most lanes
-    /// one step wrote) go back to its spares, emptied, while they hold the room and the spares
-    /// have a place; one below the room, of a room the need since raised, is freed; one at the
-    /// room the spares have no place for stays in the slot, which the next trim of the lot of
-    /// service reaches (nothing a trim brings is freed nor shrunk in a step); each lane kept
-    /// below the room takes a spare in its place, a lane being made only when no spare is left,
-    /// after the room rose with the need; the vector is made ready to hold `lanes` lanes, the
+    /// one step wrote), each of them, go back to its spares, emptied, while they hold the room
+    /// and the spares have a place; one below the room, of a room the need since raised, is
+    /// freed; one at the room the spares have no place for stays in the slot, which the next
+    /// trim of the lot of service reaches (nothing a trim brings is freed nor shrunk in a step);
+    /// each lane kept below the room takes a spare in its place, a lane being made only when no
+    /// spare is left, after the room rose with the need; the vector is made ready to hold `lanes` lanes, the
     /// most a slot holds, so that no exchange grows it. A step where the family is ready pays one
     /// comparison per lane kept, and two of lengths.
     #[inline]
@@ -164,21 +181,18 @@ impl<T> LaneFamily<T> {
             return;
         }
         let room = reserve.room();
-        while self.lanes.len() > reserve.width {
-            let Some(last) = self.lanes.last() else {
-                break;
-            };
-            if reserve.takes_back(last) {
-                if let Some(lane) = self.lanes.pop() {
-                    reserve.give_back(lane);
-                }
-            } else if last.capacity() < room {
+        let mut at = reserve.width;
+        while let Some(lane) = self.lanes.get(at) {
+            if reserve.takes_back(lane) {
+                let lane = self.lanes.swap_remove(at);
+                reserve.give_back(lane);
+            } else if lane.capacity() < room {
                 // A lane of an older room, below the room the need raised it to: freed, never
-                // left to go round and be raised in a step later (a trim never sets the room
-                // above what a lane kept, so that what it frees here holds nothing).
-                drop(self.lanes.pop());
+                // left to go round and be raised in a step later (the trim brings every lane of
+                // the slots it trims to the room, so that none it leaves is below it).
+                drop(self.lanes.swap_remove(at));
             } else {
-                break;
+                at += 1;
             }
         }
         for lane in self.lanes.iter_mut().take(reserve.width) {
@@ -316,15 +330,17 @@ pub(crate) const ROOM_SLACK: usize = 2;
 /// between the cases, the lanes of the slots, the families of the consumers and these spares:
 /// once the world has its size, none is made, none grows. In a step, the marks only rise, with
 /// what a step wrote; the trim of the lot of service, off the steps, brings them down to what the
-/// slots it trims kept, and the spares with them (`trim`). Carried by the input of the lots of
-/// the track (`TrackLot`), which the steps and the lot of service reach in turn.
+/// last lots of the slots it trims needed, and the spares with them (`lower_marks`,
+/// `settle_spares`). Carried by the input of the lots of the track (`TrackLot`), which the steps
+/// and the lot of service reach in turn.
 pub(crate) struct LaneReserve<T> {
     spares: Vec<FrameBuffer<T>>,
     /// The most values one lane of this family held since the reserve was made or last trimmed.
     need: usize,
     /// The room every lane and spare is raised to: the need rounded up to a power of two when
     /// it rose past it, as a growing vector doubles, so that a need that wavers under it never
-    /// grows a lane; brought down by a trim to what the slots it trimmed kept, never above it.
+    /// grows a lane; brought down by a trim to the power of two above the need of the slots it
+    /// trimmed.
     room: usize,
     /// The most lanes of this family one step wrote: what a family keeps as its own.
     width: usize,
@@ -382,7 +398,7 @@ impl<T> LaneReserve<T> {
 
     /// Puts in place of `lane`, below the room, a spare, owed, or a buffer made at the room when
     /// none is left: the lane, emptied, is freed. Only after the room rose with the need, never
-    /// after a trim, which never sets the room above what the slots kept.
+    /// after a trim, which brings every lane of the slots it trims to the room.
     #[cold]
     #[inline(never)]
     fn raise(&mut self, lane: &mut FrameBuffer<T>) {
@@ -407,7 +423,7 @@ impl<T> LaneReserve<T> {
         self.width = self.width.max(width);
         self.need = self.need.max(need);
         if self.need > self.room {
-            self.room = self.need.checked_next_power_of_two().unwrap_or(self.need);
+            self.room = room_above(self.need);
         }
         if self.account.is_none() {
             self.account = Some(account);
@@ -415,32 +431,81 @@ impl<T> LaneReserve<T> {
     }
 
     /// The trim of the lot of service, off the steps (`frame.md` amendment 71): the slots it
-    /// trimmed kept `kept` (`KeptLanes`, none when no slot it trimmed had published), and the
-    /// marks only come down — the width to the most lanes one of their steps wrote, the room and
-    /// the need to the least room a lane they kept holds, so that no lane kept is raised in a
-    /// step after —; the spares past the room give back what passes it, those past the steps of
-    /// spares asked are freed, the missing ones made at the room. Returns the bytes given back.
-    pub(crate) fn trim(&mut self, kept: Option<KeptLanes>) -> u64 {
+    /// trimmed kept `kept` (`KeptLanes`, none when no slot it trimmed had published a step of
+    /// its own), and the marks only come down — the width to the most lanes one of their steps
+    /// wrote, the need to the most values a lane of their last lots held, the room to the power
+    /// of two above that need, the margin a growing vector keeps, so that a step that writes a
+    /// few more values than the last lot raises nothing —; the vector of the spares made to hold
+    /// the spares asked. The lanes of the slots are then brought to the marks (`bring_to`), and
+    /// the spares last (`settle_spares`).
+    pub(crate) fn lower_marks(&mut self, kept: Option<KeptLanes>) {
         if let Some(kept) = kept {
             self.width = self.width.min(kept.width);
-            self.room = self.room.min(kept.room);
-            self.need = self.need.min(self.room);
+            self.need = self.need.min(kept.need);
+            self.room = self.room.min(room_above(kept.need));
         }
-        let before: usize = self.spares.iter().map(FrameBuffer::capacity).sum();
+        self.owed = 0;
         let wanted = self.steps.saturating_mul(self.width);
-        let room = self.room;
-        self.spares.truncate(wanted);
-        for spare in &mut self.spares {
-            if spare.capacity() / ROOM_SLACK > room {
-                spare.release_capacity(room);
+        self.spares
+            .reserve_exact(wanted.saturating_sub(self.spares.len()));
+    }
+
+    /// Takes `lane`, emptied, back among the spares when it holds the room and a place is left,
+    /// given back down to the room when past twice it; frees it otherwise. Off the steps. The
+    /// bytes freed.
+    fn take_back_or_free(&mut self, mut lane: FrameBuffer<T>) -> u64 {
+        if !self.takes_back(&lane) {
+            return bytes_of::<T>(lane.capacity());
+        }
+        lane.recycle();
+        let freed = if lane.capacity() / ROOM_SLACK > self.room {
+            lane.release_capacity(self.room)
+        } else {
+            0
+        };
+        self.spares.push(lane);
+        u64::try_from(freed).unwrap_or(u64::MAX)
+    }
+
+    /// Brings `lane`, emptied, to the room: made again at it when below, given back down to it
+    /// when past twice it. Off the steps. What was freed and made.
+    pub(crate) fn bring(&self, lane: &mut FrameBuffer<T>) -> TrimBytes {
+        lane.recycle();
+        let mut bytes = TrimBytes::default();
+        if lane.capacity() < self.room {
+            if let Some(account) = self.account {
+                bytes.freed = bytes_of::<T>(lane.capacity());
+                *lane = FrameBuffer::new(account, self.room);
+                bytes.made = bytes_of::<T>(lane.capacity());
+            }
+        } else if lane.capacity() / ROOM_SLACK > self.room {
+            bytes.freed = u64::try_from(lane.release_capacity(self.room)).unwrap_or(u64::MAX);
+        }
+        bytes
+    }
+
+    /// The end of the trim, off the steps: the spares past the spares asked freed, those past
+    /// twice the room given back down to it, the missing ones made at it. What was freed and
+    /// made.
+    pub(crate) fn settle_spares(&mut self) -> TrimBytes {
+        let mut bytes = TrimBytes::default();
+        let wanted = self.steps.saturating_mul(self.width);
+        while self.spares.len() > wanted {
+            if let Some(spare) = self.spares.pop() {
+                bytes.freed += bytes_of::<T>(spare.capacity());
             }
         }
-        self.spares.shrink_to(wanted);
-        self.owed = 0;
+        let room = self.room;
+        for spare in &mut self.spares {
+            if spare.capacity() / ROOM_SLACK > room {
+                bytes.freed += u64::try_from(spare.release_capacity(room)).unwrap_or(u64::MAX);
+            }
+        }
+        let before: usize = self.spares.iter().map(FrameBuffer::capacity).sum();
         self.make_spares(wanted, true);
         let after: usize = self.spares.iter().map(FrameBuffer::capacity).sum();
-        u64::try_from(before.saturating_sub(after).saturating_mul(size_of::<T>()))
-            .unwrap_or(u64::MAX)
+        bytes.made += bytes_of::<T>(after.saturating_sub(before));
+        bytes
     }
 
     /// The shape of the family every slot of `steps` steps keeps.
@@ -512,28 +577,62 @@ impl<T> LaneReserve<T> {
     }
 }
 
-/// What the lanes of one family of the slots a trim gave back kept: the most lanes one of their
-/// steps wrote, and the least room a lane they kept holds (`LaneReserve::trim`).
+/// What the last lots of the slots a trim gave back needed of one family: the most lanes one of
+/// their steps wrote, and the most values a lane in use held (`LaneReserve::lower_marks`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KeptLanes {
     /// The most lanes one step of the last lot of a slot wrote.
     pub(crate) width: usize,
-    /// The least room a lane in use at that lot kept.
-    pub(crate) room: usize,
+    /// The most values a lane in use at that lot held.
+    pub(crate) need: usize,
 }
 
 impl KeptLanes {
-    /// What `one` and `other` kept together: the most lanes, the least room; either alone when
-    /// the other kept none.
+    /// What `one` and `other` needed together: the most lanes, the most values; either alone
+    /// when the other needed none.
     #[inline]
     pub(crate) fn join(one: Option<Self>, other: Option<Self>) -> Option<Self> {
         match (one, other) {
             (Some(one), Some(other)) => Some(Self {
                 width: one.width.max(other.width),
-                room: one.room.min(other.room),
+                need: one.need.max(other.need),
             }),
             (one, other) => one.or(other),
         }
+    }
+}
+
+/// What a trim of the lot of service freed and made, in bytes: said apart in the journal, so
+/// that a buffer made again never hides one given back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TrimBytes {
+    /// The bytes given back to the system.
+    pub(crate) freed: u64,
+    /// The bytes made.
+    pub(crate) made: u64,
+}
+
+impl TrimBytes {
+    /// Adds `other`.
+    #[inline]
+    pub(crate) fn add(&mut self, other: Self) {
+        self.freed = self.freed.saturating_add(other.freed);
+        self.made = self.made.saturating_add(other.made);
+    }
+}
+
+/// The bytes `values` values of `T` hold.
+fn bytes_of<T>(values: usize) -> u64 {
+    u64::try_from(values.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX)
+}
+
+/// The room of a need of `need` values: the power of two above it, as a growing vector doubles;
+/// none for none.
+fn room_above(need: usize) -> usize {
+    if need == 0 {
+        0
+    } else {
+        need.checked_next_power_of_two().unwrap_or(need)
     }
 }
 
@@ -576,11 +675,11 @@ impl FamilyShape {
                 .all(|lane| lane.capacity() >= self.room)
     }
 
-    /// Gives `family` this shape, its lanes made under `account`: the lanes past those it keeps
-    /// freed, room for every lane a slot holds, and its own lanes at the room, those below it
-    /// made again, those past twice it given back down to it. Off the image.
+    /// Gives `family` this shape, its lanes made under `account`: room for every lane a slot
+    /// holds, and every lane at the room, those below it made again, those past twice it given
+    /// back down to it, none dropped (a lane past those it keeps goes round with the family, at
+    /// the room, never missed by the reserve of the slots it goes to). Off the image.
     pub(crate) fn give_to<T>(&self, family: &mut Vec<FrameBuffer<T>>, account: MemoryAccount) {
-        family.truncate(self.kept);
         family.reserve_exact(self.lanes.saturating_sub(family.len()));
         for lane in family.iter_mut() {
             if lane.capacity() < self.room {
@@ -662,18 +761,19 @@ impl Lanes {
         self.shape = Some(shape);
     }
 
-    /// What its lanes kept after a trim, the last lot of the slot having written at most
-    /// `width` lanes in one step, `used` lanes in all (`LaneReserve::trim`): none without a lane
-    /// in use.
-    pub(crate) fn kept_after_trim(&self, width: usize, used: usize) -> Option<KeptLanes> {
-        self.family
-            .least_room(used)
-            .map(|room| KeptLanes { width, room })
+    /// What the last lot of the slot needed of the family, before a trim empties it, its steps
+    /// having written at most `width` lanes in one step (`LaneReserve::lower_marks`): none when
+    /// no step of its own wrote a lane, or when its lanes in use hold nothing (a family a
+    /// consumer took, for empty lanes of its own).
+    pub(crate) fn needed(&self, width: usize) -> Option<KeptLanes> {
+        let need = self.family.longest_in_use();
+        (width > 0 && need > 0).then_some(KeptLanes { width, need })
     }
 
-    /// The lanes in use at the last lot, before a trim empties them.
-    pub(crate) fn in_use_count(&self) -> usize {
-        self.family.in_use_count()
+    /// Brings the lanes to the marks of `reserve`, at the trim of the lot of service
+    /// (`LaneFamily::bring_to`).
+    pub(crate) fn bring_to(&mut self, reserve: &mut LaneReserve<TransformRecord>) -> TrimBytes {
+        self.family.bring_to(reserve)
     }
 
     /// Exchanges the vector of the lanes against `lanes` (`LaneFamily::take_family`).
@@ -1333,9 +1433,9 @@ mod tests {
         need: usize,
         steps: usize,
     ) {
-        reserve.note_step(1, need, lanes_account());
+        reserve.note_step(1, need, case.account());
         if reserve.fill(steps - 1) && case.capacity() < reserve.room() {
-            *case = FrameBuffer::new(lanes_account(), reserve.room());
+            *case = FrameBuffer::new(case.account(), reserve.room());
         }
     }
 
@@ -1394,44 +1494,134 @@ mod tests {
         assert_eq!(grown(&slots), before, "no lane made past the highest mark");
     }
 
-    /// The trim of the lot of service brings the reserve down to what the slots it trimmed
-    /// kept, off the steps: the width to the most lanes one step of their last lot wrote, never
-    /// the lanes of all its steps; the room never above what a lane kept; and the steps after it
-    /// free, shrink and make nothing (`frame.md` amendment 71).
+    /// The trim of the lot of service brings the reserve down off the steps, to what the last
+    /// lots of the slots it trimmed needed: the width to the lanes of one step, never those of
+    /// the whole lot; the room to the power of two above the most values a lane held, so that
+    /// counts that vary from step to step under it raise nothing; and the steps after it make,
+    /// free and resize no buffer (`frame.md` amendment 71).
     #[test]
     fn a_trim_brings_the_reserve_down_off_the_steps() {
         const STEPS: usize = 4;
+        let Ok(account) = declare_account("test.frame.trim_down") else {
+            panic!("an account");
+        };
         let mut slots: Vec<crate::ring::FrameSlot> = (0..3)
             .map(|_| crate::ring::FrameSlot::new(t3dd_base::TrackId::MAIN, STEPS))
             .collect();
-        let mut case = FrameBuffer::new(lanes_account(), 0);
+        let mut case = FrameBuffer::new(account, 0);
         let mut reserve = LaneReserve::default();
         for slot in &mut slots {
             slot_lot(slot, &mut case, &mut reserve, &[4_096; 2]);
         }
         assert_eq!(reserve.room(), 4_096);
-        // The peak is over: lots of several steps of 100, then the trim of the free slots.
+        // The peak is over: lots of several steps of counts that vary, then the trim of the
+        // free slots, as node S5 plays it.
         for slot in &mut slots {
-            slot_lot(slot, &mut case, &mut reserve, &[100; 3]);
+            slot_lot(slot, &mut case, &mut reserve, &[90, 100, 95]);
         }
         let mut kept = None;
         for slot in &mut slots {
             let (_, transforms, _) = slot.release_capacity_measured(1_000);
             kept = KeptLanes::join(kept, transforms);
         }
-        // The spares of the peak are out in the slots the trim gave back: the reserve makes
-        // its spares again at the room left.
-        let _given = reserve.trim(kept);
+        reserve.lower_marks(kept);
+        let mut bytes = TrimBytes::default();
+        for slot in &mut slots {
+            bytes.add(
+                slot.publication_mut()
+                    .transforms_mut()
+                    .bring_to(&mut reserve),
+            );
+        }
+        bytes.add(reserve.settle_spares());
+        bytes.add(reserve.bring(&mut case));
+        assert!(bytes.freed > 0, "the room of the peak given back");
         assert_eq!(reserve.width, 1, "the lanes of one step, not of the lot");
-        assert!((100..4_096).contains(&reserve.room()), "{}", reserve.room());
+        assert_eq!(reserve.room(), 128, "the power of two above the need");
         assert_eq!(reserve.spares(), STEPS - 1);
+        let held = |account: MemoryAccount| {
+            let stats = account.stats();
+            (stats.blocks, stats.reserved_bytes)
+        };
+        let before = held(account);
         let counted = t3dd_base::test_support::allocations_of!(|| {
             for slot in &mut slots {
-                slot_lot(slot, &mut case, &mut reserve, &[100; 3]);
-                slot_lot(slot, &mut case, &mut reserve, &[100]);
+                slot_lot(slot, &mut case, &mut reserve, &[97, 100, 93]);
+                slot_lot(slot, &mut case, &mut reserve, &[99]);
             }
         });
         assert_eq!(counted, 0, "nothing made after the trim");
+        assert_eq!(
+            held(account),
+            before,
+            "nothing freed nor resized after the trim"
+        );
+    }
+
+    /// The trim measures only the lanes a step of the last lot of a slot wrote: the empty lanes
+    /// a consumer's family left hold nothing, and a slot whose lot closed no step measures
+    /// nothing — never a room nor a width of 0 that would make the reserve again in a step.
+    #[test]
+    fn a_trim_measures_only_what_steps_wrote() {
+        const STEPS: usize = 4;
+        let mut slot = crate::ring::FrameSlot::new(t3dd_base::TrackId::MAIN, STEPS);
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        let mut reserve = LaneReserve::default();
+        slot_lot(&mut slot, &mut case, &mut reserve, &[100; 2]);
+        // A consumer takes the family: the slot holds its empty lanes.
+        let mut given: Vec<FrameBuffer<TransformRecord>> = (0..2)
+            .map(|_| FrameBuffer::new(lanes_account(), 0))
+            .collect();
+        slot.publication_mut()
+            .transforms_mut()
+            .take_family(&mut given);
+        let (_, transforms, _) = slot.release_capacity_measured(1_000);
+        assert_eq!(
+            transforms, None,
+            "the empty lanes of a consumer hold no need"
+        );
+        // A lot whose step never closed: no step of its own wrote a lane.
+        slot.restart(t3dd_base::TickIndex(0));
+        let lanes = slot.publication_mut().transforms_mut();
+        lanes.settle(&mut reserve, STEPS);
+        case.recycle();
+        case.push(TransformRecord::default());
+        lanes.exchange_reserved(&mut case, &mut reserve);
+        let (_, transforms, _) = slot.release_capacity_measured(1_000);
+        assert_eq!(
+            transforms, None,
+            "a lot that closed no step measures nothing"
+        );
+    }
+
+    /// `settle` walks every lane past the width: one below the room behind one at the room the
+    /// spares have no place for is freed all the same, never left to be raised in a step.
+    #[test]
+    fn settle_walks_every_lane_past_the_width() {
+        let mut lanes = Lanes::default();
+        let mut reserve = LaneReserve::default();
+        reserve.note_step(1, 64, lanes_account());
+        // A family of one lane of its own, then a small lane, then one at the room.
+        let mut family: Vec<FrameBuffer<TransformRecord>> = [64, 1, 64]
+            .into_iter()
+            .map(|room| FrameBuffer::new(lanes_account(), room))
+            .collect();
+        lanes.take_family(&mut family);
+        lanes.settle(&mut reserve, 4);
+        assert!(
+            lanes
+                .family
+                .lanes
+                .iter()
+                .all(|lane| lane.capacity() >= reserve.room()),
+            "{:?}",
+            lanes
+                .family
+                .lanes
+                .iter()
+                .map(FrameBuffer::capacity)
+                .collect::<Vec<_>>()
+        );
     }
 
     /// A spare a consumer took away for good (it left with the family that held it) is made
@@ -1480,11 +1670,11 @@ mod tests {
         assert!(case.capacity() >= reserve.room(), "{}", case.capacity());
     }
 
-    /// A family given a shape keeps only its own lanes, at the room: those past them freed,
-    /// those below raised, those past twice the room given back down to it; and room for every
-    /// lane a slot holds.
+    /// A family given a shape keeps every lane, at the room: none dropped (a lane past those it
+    /// keeps goes round with the family, never missed by a reserve), those below raised, those
+    /// past twice the room given back down to it; and room for every lane a slot holds.
     #[test]
-    fn a_family_given_a_shape_keeps_its_own_lanes_at_the_room() {
+    fn a_family_given_a_shape_has_every_lane_at_the_room() {
         let shape = FamilyShape {
             lanes: 8,
             kept: 2,
@@ -1495,7 +1685,11 @@ mod tests {
             .map(|room| FrameBuffer::new(lanes_account(), room))
             .collect();
         shape.give_to(&mut family, lanes_account());
-        assert_eq!(family.len(), 2);
+        assert_eq!(
+            family.len(),
+            3,
+            "no lane dropped: each goes round at the room"
+        );
         assert!(family.capacity() >= 8);
         assert!(
             family

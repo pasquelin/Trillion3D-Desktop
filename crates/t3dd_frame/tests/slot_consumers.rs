@@ -826,8 +826,9 @@ fn publication_memory() -> Vec<(u64, u64)> {
 
 /// A trim of the lot of service in the middle of the play brings the reserve of the publication
 /// down off the steps (node S5): the steps and the images after it make, free and resize no
-/// buffer of the publication nor of the consumers (`frame.md` amendment 71); with a consumer
-/// that takes the slots, and without one, whose slots the trim brings down to their need.
+/// buffer of the publication nor of the consumers (`frame.md` amendment 71), the count of the
+/// records published varying from step to step; with a consumer that takes the slots, and
+/// without one, whose slots the trim brings down to their need.
 #[test]
 fn the_steps_after_a_trim_make_no_buffer() {
     for consumed in [false, true] {
@@ -835,11 +836,51 @@ fn the_steps_after_a_trim_make_no_buffer() {
     }
 }
 
+/// Fixed (test): the least entities born at a step of `play_varying`, and how many more a step
+/// may bear: the records a step publishes (the births, the disappearances of the step before)
+/// vary from step to step, always past the power of two under them, so that the room a trim
+/// leaves (the power of two above the need of the last lots) holds every step after it.
+const BORN_LEAST: u64 = 40;
+const BORN_SPREAD: u64 = 20;
+
+/// Plays `steps` of `track` from `start`, one at a time, the entities born at the step before
+/// destroyed and a count of them born at home before each, varying from step to step.
+fn play_varying(
+    rig: &mut Rig,
+    track: TrackId,
+    start: Nanos,
+    steps: core::ops::Range<u64>,
+    born: &mut Vec<EntityHandle>,
+) {
+    for step in steps {
+        let world = &mut rig.home_lot(track).world;
+        for entity in born.drain(..) {
+            assert!(world.destroy_now(entity).is_ok());
+        }
+        for rank in 0..BORN_LEAST + step % BORN_SPREAD {
+            let placed = Placement {
+                position: WorldPosition::from_array([
+                    0.0,
+                    f64::from(u32::try_from(rank).unwrap_or(0)),
+                    0.0,
+                ]),
+                ..Placement::default()
+            };
+            match world.create_now(&mut ReflectedValues(&[
+                (Placement::DECL, &placed),
+                (GlobalPlacement::DECL, &GlobalPlacement::default()),
+            ])) {
+                Ok(entity) => born.push(entity),
+                Err(error) => panic!("an entity born: {error}"),
+            }
+        }
+        trial::play(rig, start, step..step + 1);
+    }
+}
+
 /// `the_steps_after_a_trim_make_no_buffer`, a consumer taking the slots when `consumed`.
 fn after_a_trim(consumed: bool) {
-    // A count of movers off a power of two: the room of the publication, its need rounded up,
-    // passes what a trim keeps of the need.
-    let (world, _, _) = scene(100);
+    let (world, _, _) = scene(16);
     // The graph of service of a track, with its node S5.
     let mut rig = Rig::new(2, &FrameSettings::default());
     let service = trial::service_graph(&rig, t3dd_frame::service::ServiceTemplate::track());
@@ -867,7 +908,8 @@ fn after_a_trim(consumed: bool) {
         };
         inscribe(&mut rig, output, generation, shape, start)
     });
-    trial::play(&mut rig, start, 0..24);
+    let mut born = Vec::new();
+    play_varying(&mut rig, track, start, 0..24, &mut born);
     let trimmed = start.saturating_add(NanoDuration(24 * STEP_120));
     let said = l2_common::journal::journal_lines_after(0, t3dd_frame::CHANNEL, TRIM_SAID);
     let mut facade = l2_common::TrimOnce { track: Some(track) };
@@ -885,7 +927,7 @@ fn after_a_trim(consumed: bool) {
         "the lot of service trimmed"
     );
     let before = publication_memory();
-    trial::play(&mut rig, start, 25..85);
+    play_varying(&mut rig, track, start, 25..85, &mut born);
     assert_eq!(
         publication_memory(),
         before,

@@ -56,7 +56,7 @@ use t3dd_tasks::{
 };
 
 use super::channel_out::ChannelRounds;
-use super::lanes::{KeptLanes, LaneReserve, SlotPublication};
+use super::lanes::{KeptLanes, LaneReserve, SlotPublication, TrimBytes};
 use super::record::{TransformRecord, flags};
 use super::sets::{CpuInterpolated, LatePresented};
 use crate::ring::FrameSlot;
@@ -269,25 +269,39 @@ pub(crate) struct PublishReserves {
 }
 
 impl PublishReserves {
-    /// The trim of the lot of service, node S5, off the steps: the free slots it trimmed kept
-    /// `transforms` and `sets` (`FrameSlot::release_capacity_measured`); each family of the
-    /// reserve comes down to them (`LaneReserve::trim`), and each slot of `slots` is given the
-    /// shape the families its consumers give it must have now. Returns the bytes given back.
+    /// The trim of the lot of service, node S5, off the steps (`frame.md` amendment 71): the
+    /// last lots of the free slots it trimmed needed `transforms` and `sets`
+    /// (`FrameSlot::release_capacity_measured`); the marks of each family come down to them
+    /// (`LaneReserve::lower_marks`), the lanes of each slot of `slots` are brought to them
+    /// (`LaneFamily::bring_to`), the spares last (`LaneReserve::settle_spares`); then the cases of
+    /// the publication `feed` the track last published by (`PublishFeed::bring_cases`); and each
+    /// slot is given the shape the families its consumers give it must have now. Every buffer the
+    /// trim frees, shrinks or makes, here, never in a step. What was freed and made.
     pub(crate) fn trim(
         &mut self,
         transforms: Option<KeptLanes>,
         sets: Option<KeptLanes>,
         slots: &mut [FrameSlot],
-    ) -> u64 {
-        let given = self
-            .transforms
-            .trim(transforms)
-            .saturating_add(self.sets.trim(sets));
+        feed: Option<&PublishFeed>,
+    ) -> TrimBytes {
+        self.transforms.lower_marks(transforms);
+        self.sets.lower_marks(sets);
+        let mut bytes = TrimBytes::default();
+        for slot in slots.iter_mut() {
+            let publication = slot.publication_mut();
+            bytes.add(publication.transforms_mut().bring_to(&mut self.transforms));
+            bytes.add(publication.sets_mut().bring_to(&mut self.sets));
+        }
+        bytes.add(self.transforms.settle_spares());
+        bytes.add(self.sets.settle_spares());
+        if let Some(feed) = feed {
+            bytes.add(feed.bring_cases(self));
+        }
         for slot in slots {
             let shape = self.transforms.shape(slot.capacity());
             slot.publication_mut().transforms_mut().set_shape(shape);
         }
-        given
+        bytes
     }
 }
 
@@ -346,10 +360,6 @@ pub(crate) struct PublishFeed {
     /// cleared their bit, so the round handed over next carries their jump. Grown only after a
     /// fault.
     carried: AtomicRefCell<FrameBuffer<u32>>,
-    /// The cases the closing node could not raise to the room of the reserve, their output
-    /// borrowed, a fault of construction: counted, the step goes on; such a case grows in a walk
-    /// later at worst.
-    cases_unraised: AtomicU64,
     /// The cursor (`PublishCursor`): the version of the last publication handed over, what the
     /// next walk keeps the rows changed after.
     published: AtomicU64,
@@ -400,7 +410,6 @@ impl PublishFeed {
             planned: AtomicU64::new(0),
             round: AtomicU32::new(0),
             carried: AtomicRefCell::new(FrameBuffer::new(account, 0)),
-            cases_unraised: AtomicU64::new(0),
             published: AtomicU64::new(PublishCursor::NEVER.raw()),
             fresh: AtomicBool::new(true),
             account,
@@ -629,8 +638,11 @@ impl PublishFeed {
         // A mark moved: the spares made again, and the cases of the round raised to the room,
         // before the round closes; a case not raised is counted, never a fault of the step.
         let made = reserves.transforms.fill(spare_steps) | reserves.sets.fill(spare_steps);
-        if made && self.raise_cases(reserves, parts).is_err() {
-            self.cases_unraised.fetch_add(1, Ordering::Relaxed);
+        if made {
+            let raised = self.raise_cases(reserves, parts);
+            // A case still borrowed is a fault of construction: the step goes on, such a case
+            // grows in a walk later at worst.
+            debug_assert!(raised.is_ok(), "a case of the round still borrowed");
         }
         // The jumps carried are in the slot: the next round carries none.
         if let Some(carried) = carried.as_mut() {
@@ -656,6 +668,29 @@ impl PublishFeed {
             RESERVE_AUTO => most,
             set => usize::try_from(set).map_or(most, |set| set.min(most)),
         }
+    }
+
+    /// The trim of the lot of service, node S5, off the steps: every case of the publication
+    /// brought to the room of `reserves` (`LaneReserve::bring`): one past twice it, from a peak,
+    /// that never writes again, gives its room back here. Nothing when a round is left open (a
+    /// step that failed after node 9, whose cases the next plan throws). What was freed and made.
+    pub(crate) fn bring_cases(&self, reserves: &PublishReserves) -> TrimBytes {
+        let mut bytes = TrimBytes::default();
+        if self.output.cases() != 0 {
+            return bytes;
+        }
+        let cases = self.output.capacity();
+        if self.output.begin(cases).is_err() {
+            return bytes;
+        }
+        for part in 0..cases {
+            let _brought = self.output.write(part, |case| {
+                bytes.add(reserves.transforms.bring(&mut case.transforms));
+                bytes.add(reserves.sets.bring(&mut case.sets));
+            });
+        }
+        self.close_round();
+        bytes
     }
 
     /// Raises the first `parts` cases, emptied, to the room of `reserves` (`PartCase::raise_to`).

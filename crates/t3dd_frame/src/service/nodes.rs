@@ -20,7 +20,7 @@ use crate::conductor::{
     ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
 };
 use crate::history::{FRAME_HISTORY, HistoryWaits};
-use crate::publish::{KeptLanes, PublishReserves};
+use crate::publish::{KeptLanes, PublishFeed, PublishReserves, TrimBytes};
 use crate::ring::{FrameRing, FrameSlot};
 use crate::settings::{FramePipelineSettings, FrameServiceSettings, read_copy};
 use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
@@ -476,17 +476,24 @@ impl ExclusiveTask for ServiceTrim {
         }
         let stores = lot.world.take_trimmed_by_nodes();
         let world = trim_world(&mut lot.world);
-        let slots = trim_slots(&lot.world, &mut lot.service.trim_slots, &mut lot.reserves);
+        let (slots, reserve) = trim_slots(
+            &lot.world,
+            &mut lot.service.trim_slots,
+            &mut lot.reserves,
+            lot.publication.as_deref(),
+        );
+        let slots = slots.saturating_add(reserve.freed);
         let given = stores.saturating_add(world).saturating_add(slots);
         t3dd_journal::journal!(
             info,
             crate::CHANNEL,
-            "the trim of the track {} gave back {} bytes: {} by the nodes of the stores, {} by the world, {} by its free slots",
+            "the trim of the track {} gave back {} bytes: {} by the nodes of the stores, {} by the world, {} by its free slots and the reserve of its publication, which made {} bytes again at its room",
             lot.track().to_raw(),
             given,
             stores,
             world,
-            slots
+            slots,
+            reserve.made
         );
         if given > 0 {
             lot.service.progress = lot.service.progress.saturating_add(1);
@@ -520,9 +527,14 @@ fn trim_world(world: &mut World) -> u64 {
 /// (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim frees, shrinks or makes
 /// is freed, shrunk or made here, off the steps. None lent — memory never returns to the system
 /// here — and nothing is read. The bytes given back.
-fn trim_slots(world: &World, slots: &mut [FrameSlot], reserves: &mut PublishReserves) -> u64 {
+fn trim_slots(
+    world: &World,
+    slots: &mut [FrameSlot],
+    reserves: &mut PublishReserves,
+    feed: Option<&PublishFeed>,
+) -> (u64, TrimBytes) {
     if slots.is_empty() {
-        return 0;
+        return (0, TrimBytes::default());
     }
     let keep = read_copy(world, FramePipelineSettings::DECL, |copy| {
         copy.read(FramePipelineSettings::TRIM_KEEP_PERMILLE.field)
@@ -537,7 +549,7 @@ fn trim_slots(world: &World, slots: &mut [FrameSlot], reserves: &mut PublishRese
         kept.1 = KeptLanes::join(kept.1, sets);
         given.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     });
-    given.saturating_add(reserves.trim(kept.0, kept.1, slots))
+    (given, reserves.trim(kept.0, kept.1, slots, feed))
 }
 
 /// Node S6, the binding and the end of the lot, out of a step: the reload of the clock the lot

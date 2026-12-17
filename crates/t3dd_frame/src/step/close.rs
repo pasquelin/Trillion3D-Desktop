@@ -57,6 +57,7 @@ impl ExclusiveTask for ClosingNode {
         };
         // What node 9 wrote, exchanged against the lanes of the slot, in the order of its parts.
         if let Some(publication) = &self.publication {
+            hold_publication(lot, publication);
             publication
                 .hand_over(lot.slot.as_mut(), lot.world.step(), &mut lot.reserves)
                 .map_err(|error| TaskFault { code: error.code() })?;
@@ -101,6 +102,21 @@ impl ExclusiveTask for ClosingNode {
             lot.resumed = false;
         }
         Ok(count_down(lot))
+    }
+}
+
+/// Makes `publication` the one the lot of the track holds, for the trim of its lot of service
+/// (`TrackLot::publication`): one comparison of two words when it already is; a graph of steps
+/// that takes the place of another sets it once, an atomic count of a shared pointer, nothing
+/// allocated.
+#[inline]
+fn hold_publication(lot: &mut TrackLot, publication: &Arc<PublishFeed>) {
+    if !lot
+        .publication
+        .as_ref()
+        .is_some_and(|held| Arc::ptr_eq(held, publication))
+    {
+        lot.publication = Some(Arc::clone(publication));
     }
 }
 

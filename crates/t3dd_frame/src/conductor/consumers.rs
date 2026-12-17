@@ -473,7 +473,7 @@ impl ConsumerEntry {
             } else {
                 None
             };
-            match reserve.take_empty(slot.capacity(), shape) {
+            match reserve.take_empty(slot.track(), slot.capacity(), shape) {
                 Some(mut package) => {
                     package.take(slot, image, &self.taking);
                     let place = t3dd_base::saturated_u16(scratch.packages.len());
