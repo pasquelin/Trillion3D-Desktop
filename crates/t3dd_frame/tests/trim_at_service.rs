@@ -181,6 +181,7 @@ fn trimmed_rig(name: &str, returns_to_system: bool) -> (Rig, Arc<Seen>, TrackId,
 }
 
 /// Plays one lot of service of `track` that trims, at `now`, until it came back.
+#[track_caller]
 fn trim_once(rig: &mut Rig, track: TrackId, now: Nanos) {
     let mut facade = TrimOnce { track: Some(track) };
     // A cycle at each look, kept in the fact waited for.
@@ -225,6 +226,7 @@ const STORES_GAVE_NOTHING: &str = "bytes: 0 by the nodes of the stores";
 
 /// The batches each node of the trim of the stores of the graph of service of `track` ran in its
 /// last run, read from the scheduler.
+#[track_caller]
 fn store_batches(rig: &Rig, track: TrackId) -> Vec<u32> {
     let Some(slot) = rig.conductor.track_slots(track).map(|slots| slots.service) else {
         panic!("the slots of the track");
