@@ -55,6 +55,8 @@ pub struct WeighArgs {
     /// The position of the crate along its first axis rather than its mass: a field of a
     /// component without a text or a list, what a drag in the viewport writes.
     pub along: bool,
+    /// The label of the crate rather than its mass, when not empty: a field that holds a text.
+    pub label: String,
     /// The mass.
     #[reflect(range(0.0..=1000.0))]
     pub mass: f32,
@@ -76,7 +78,7 @@ mod weighing {
 
     /// Set the mass of a crate.
     #[command(name = "test.crate.mass.set", effect = edit, undo = step,
-              example(args = r#"{"document": "1v1", "second": false, "along": false, "mass": 3.0}"#))]
+              example(args = r#"{"document": "1v1", "second": false, "along": false, "label": "", "mass": 3.0}"#))]
     fn weigh(args: &WeighArgs, ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
         let object = if args.second { CRATE_2 } else { CRATE };
         let missing = || EditError::ComponentNotFound(object).to_command();
@@ -93,8 +95,11 @@ mod weighing {
             })
             .ok_or_else(missing)?;
         let mut field = t3dd_base::FieldPath::EMPTY;
+        let named = !args.label.is_empty();
         let rank = if args.along {
             super::super::POSITION
+        } else if named {
+            super::super::LABEL
         } else {
             super::super::MASS
         };
@@ -104,7 +109,13 @@ mod weighing {
             object,
             component,
             field,
-            value: if args.along { &position } else { &args.mass },
+            value: if args.along {
+                &position
+            } else if named {
+                &args.label
+            } else {
+                &args.mass
+            },
         };
         let document =
             DocumentId::parse(&args.document).map_err(|_| EditError::WrongTrack.to_command())?;
@@ -371,6 +382,15 @@ impl Bench {
             .position)
     }
 
+    /// The label of `object` in the world.
+    fn world_label(&self, object: StableId) -> Outcome<String> {
+        let world = &self.track.world;
+        let entity = world.find_stable(object).ok_or("the entity of the crate")?;
+        let key = world.types().key_of::<Crate>().ok_or("a crate")?;
+        let value = world.read_reflected(entity, key)?;
+        Ok(value_as::<Crate>(&*value).ok_or("a crate")?.label.clone())
+    }
+
     /// The mass of `object` in the world.
     fn world_mass(&self, object: StableId) -> Outcome<f32> {
         let world = &self.track.world;
@@ -387,7 +407,7 @@ fn an_edit_through_its_track_reaches_the_world() -> Outcome {
     assert_eq!(bench.world_mass(CRATE)?, 2.0);
     let weighed = bench.call(
         "test.crate.mass.set",
-        r#"{"document": "1v1", "second": false, "along": false, "mass": 7.5}"#,
+        r#"{"document": "1v1", "second": false, "along": false, "label": "", "mass": 7.5}"#,
     )?;
     assert_eq!(weighed.status, Status::Done, "{:?}", weighed.error);
     assert!(weighed.undo.is_some(), "the envelope names its step");
@@ -397,7 +417,7 @@ fn an_edit_through_its_track_reaches_the_world() -> Outcome {
     assert_eq!(undone.status, Status::Done, "{:?}", undone.error);
     let other = bench.call(
         "test.crate.mass.set",
-        r#"{"document": "1v1", "second": true, "along": false, "mass": 1.25}"#,
+        r#"{"document": "1v1", "second": true, "along": false, "label": "", "mass": 1.25}"#,
     )?;
     assert_eq!(other.status, Status::Done, "{:?}", other.error);
     assert_eq!(bench.world_mass(CRATE)?, 2.0);
@@ -410,7 +430,7 @@ fn an_edit_of_a_document_edited_elsewhere_is_refused() -> Outcome {
     let mut bench = Bench::open()?;
     let refused = bench.call(
         "test.crate.mass.set",
-        r#"{"document": "2v1", "second": false, "along": false, "mass": 7.5}"#,
+        r#"{"document": "2v1", "second": false, "along": false, "label": "", "mass": 7.5}"#,
     )?;
     let error = refused.error.ok_or("a refusal")?;
     assert_eq!(error.0.code.as_str(), "scene.wrong_track");
@@ -421,7 +441,7 @@ fn an_edit_of_a_document_edited_elsewhere_is_refused() -> Outcome {
 #[test]
 fn the_same_value_again_walks_no_projection() -> Outcome {
     let mut bench = Bench::open()?;
-    let weigh = r#"{"document": "1v1", "second": false, "along": false, "mass": 7.5}"#;
+    let weigh = r#"{"document": "1v1", "second": false, "along": false, "label": "", "mass": 7.5}"#;
     let weighed = bench.call("test.crate.mass.set", weigh)?;
     assert_eq!(weighed.status, Status::Done, "{:?}", weighed.error);
     // The same mass again, out of a gesture, nothing left to follow: the plan and the write
@@ -442,8 +462,11 @@ fn a_gesture_going_on_through_its_track_allocates_nothing() -> Outcome {
     assert_eq!(opened.status, Status::Done, "{:?}", opened.error);
     // A drag of the crate: the first value makes the step of the gesture; the next ones warm
     // the buffers of the document, of its projection and of the world.
-    let drag =
-        |x: f32| format!(r#"{{"document": "1v1", "second": false, "along": true, "mass": {x}}}"#);
+    let drag = |x: f32| {
+        format!(
+            r#"{{"document": "1v1", "second": false, "along": true, "label": "", "mass": {x}}}"#
+        )
+    };
     for x in [1.0, 2.0, 3.0, 4.0] {
         let dragged = bench.call("test.crate.mass.set", &drag(x))?;
         assert_eq!(dragged.status, Status::Done, "{:?}", dragged.error);
@@ -460,5 +483,26 @@ fn a_gesture_going_on_through_its_track_allocates_nothing() -> Outcome {
          world following it included"
     );
     assert_eq!(bench.world_position(CRATE)?, [5.0, 0.0, 0.0]);
+    // A field that holds a text, renamed letter by letter: once started, a new label that fits
+    // the room of the old one is written in place everywhere — the copy, the document, the
+    // buffer of the projection, the world — and allocates nothing. A longer one grows each of
+    // those texts once.
+    let name = |label: &str| {
+        format!(
+            r#"{{"document": "1v1", "second": false, "along": false, "label": "{label}", "mass": 0.0}}"#
+        )
+    };
+    for label in ["crate 1", "crate 2", "crate 3", "crate 4"] {
+        let named = bench.call("test.crate.mass.set", &name(label))?;
+        assert_eq!(named.status, Status::Done, "{:?}", named.error);
+    }
+    EDIT_ALLOCATIONS.with(|cell| cell.set(None));
+    let named = bench.call("test.crate.mass.set", &name("crate 5"))?;
+    assert_eq!(named.status, Status::Done, "{:?}", named.error);
+    let counted = EDIT_ALLOCATIONS
+        .with(Cell::take)
+        .ok_or("the edit ran on the thread of the test")?;
+    assert_eq!(counted, 0, "a text that fits its room is written in place");
+    assert_eq!(bench.world_label(CRATE)?, "crate 5");
     Ok(())
 }

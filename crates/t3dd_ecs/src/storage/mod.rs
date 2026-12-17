@@ -904,6 +904,26 @@ impl Change<'_> {
         Ok(())
     }
 
+    /// Writes `value` into the row `row` of the column of `key`, in place
+    /// (`ErasedColumns::assign_reflected`): `Ok(false)`, nothing written, for a value of
+    /// another type, which the caller stages.
+    pub(crate) fn assign_reflected(
+        &mut self,
+        key: ComponentKey,
+        archetype: ArchetypeId,
+        row: Row,
+        value: &dyn Reflect,
+    ) -> Result<bool, EcsError> {
+        let version = self.version;
+        let written = self
+            .store(key)?
+            .assign_reflected(archetype, row, value, version)?;
+        if written {
+            self.stores.raise_type_version(key, version);
+        }
+        Ok(written)
+    }
+
     /// Moves the row `row` of `from` to the row `to_row` (just taken) of `to`: each column of
     /// `from` that `to` also has moves its value, but `replaced`, whose new value is pushed
     /// after; the others drop theirs. The last row of the group of `row` takes its place in

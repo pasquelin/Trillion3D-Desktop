@@ -983,7 +983,11 @@ impl World {
 
     /// Gives `entity` the component of type `key` made from `value` (of the type, or of the
     /// carrier of its kind), its bounds checked: the value is built from the starting value of
-    /// the type, then filled field by field. A component it already has is replaced.
+    /// the type, then filled field by field. A component it already has is replaced; given a
+    /// value of the type itself, it is written in place, its bounds checked first, field by
+    /// field: no value made, a text or a list keeping its room (one allocation when the new one
+    /// is longer than that room), the fields the reflection skips keeping theirs
+    /// (docs/design/ecs.md amendment 80). A group key is never written in place.
     pub fn insert_reflected(
         &mut self,
         entity: EntityHandle,
@@ -2517,6 +2521,20 @@ fn insert_dense(
         return Ok(Inserted::default());
     }
     let replaced = had && replaces_row(change, decl, key, location, &source)?;
+    // A reflected value of the type, over a value the entity has, is written in place: no
+    // value made, a text or a list keeping its room (docs/design/ecs.md amendment 80). A group
+    // key moves the row to the group of its value: never in place.
+    if had
+        && has_store
+        && !decl.group_key
+        && let BundleValue::Reflected(value) = &source
+        && change.assign_reflected(key, location.archetype, location.row, *value)?
+    {
+        return Ok(Inserted {
+            kind: replaced.then_some(StructureKind::Replace),
+            companion: None,
+        });
+    }
     if has_store {
         change.stage(key, source)?;
     }

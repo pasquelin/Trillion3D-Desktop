@@ -21,7 +21,9 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::change::marks::{ChunkMarks, WORD_BITS, WORD_ROWS};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::{BundleValue, GroupOf};
-use crate::registry::detached::{DetachedColumn, DetachedVec, stage_from_source, taken_value};
+use crate::registry::detached::{
+    DetachedColumn, DetachedVec, assign_in_place, stage_from_source, taken_value,
+};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::storage::{ColumnCells, Row, Switches, as_index};
 
@@ -389,6 +391,16 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
         row: Row,
         version: u64,
     ) -> Result<(), EcsError>;
+    /// Writes `value` into the value at `row`, in place, changed at `version`
+    /// (`assign_in_place`): `Ok(false)`, nothing written, for a value of another type, which
+    /// the caller stages as a new value.
+    fn assign_reflected(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        value: &dyn Reflect,
+        version: u64,
+    ) -> Result<bool, EcsError>;
     /// The value at `row`, to write.
     fn value_mut(&mut self, archetype: ArchetypeId, row: Row) -> Option<&mut dyn Reflect>;
     /// Calls `f` with the value at `row`, its chunk borrowed in shared mode.
@@ -647,6 +659,26 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
     ) -> Result<(), EcsError> {
         let value = self.staged.take().ok_or(EcsError::NoComponent)?;
         self.assign_at(archetype, row, version, value)
+    }
+
+    fn assign_reflected(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        value: &dyn Reflect,
+        version: u64,
+    ) -> Result<bool, EcsError> {
+        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
+        let slot = chunk
+            .rows
+            .get_mut(as_index(offset))
+            .ok_or(EcsError::NoSuchRow)?;
+        if !assign_in_place(slot, value)? {
+            return Ok(false);
+        }
+        chunk.meta.marks.mark(as_index(offset), version);
+        raise(column_version, version);
+        Ok(true)
     }
 
     fn value_mut(&mut self, archetype: ArchetypeId, row: Row) -> Option<&mut dyn Reflect> {

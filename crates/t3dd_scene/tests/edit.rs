@@ -157,6 +157,8 @@ const LAMP: StableId = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2c);
 
 /// The rank of `position` in a placement.
 const POSITION: u32 = 0;
+/// The rank of `label` in a crate.
+const LABEL: u32 = 0;
 /// The rank of `mass` in a crate.
 const MASS: u32 = 1;
 

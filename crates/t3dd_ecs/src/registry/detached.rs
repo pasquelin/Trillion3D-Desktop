@@ -30,6 +30,14 @@ pub trait DetachedColumn: Any + Send + Sync {
     /// Removes every row in one call, keeping the capacity: a column used again is emptied
     /// without a call per row.
     fn clear(&mut self);
+    /// Writes `value` into the value of `row`, in place: its bounds checked first, then each
+    /// of its fields assigned (`Reflect::set_from`, a `clone_from` for a text or a list, which
+    /// keeps the room of the value written into); no value is made. A text or a list longer
+    /// than the room of the old one grows it, one allocation, as `clone_from` does. The fields
+    /// the reflection skips keep their values. `Ok(false)`, nothing written, for a value of
+    /// another type (the carrier of its kind): the caller makes a new value
+    /// (`push_reflected`). Nothing is written on a refusal.
+    fn assign_reflected(&mut self, row: u32, value: &dyn Reflect) -> Result<bool, EcsError>;
     /// Appends a copy of each of `rows`, in order, to `dest`, a column of the same type.
     /// `NotCopyable` when the type is not `Clone`; nothing is copied on a refusal.
     fn copy_rows_to(&self, rows: &[u32], dest: &mut dyn DetachedColumn) -> Result<(), EcsError>;
@@ -115,6 +123,14 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
         push_ranked(&mut self.rows, made_from_reflected::<T>(value)?)
     }
 
+    fn assign_reflected(&mut self, row: u32, value: &dyn Reflect) -> Result<bool, EcsError> {
+        let slot = usize::try_from(row)
+            .ok()
+            .and_then(|at| self.rows.get_mut(at))
+            .ok_or(EcsError::NoSuchRow)?;
+        assign_in_place(slot, value)
+    }
+
     fn row(&self, row: u32) -> Option<&dyn Reflect> {
         self.rows
             .get(usize::try_from(row).ok()?)
@@ -174,6 +190,24 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
     }
 }
 
+/// Writes `value` into `slot`, in place, when it is a value of `T`: its bounds checked first,
+/// then each field assigned through the reflection (`Reflect::set_from`: `clone_from` for a
+/// text or a list, which reuses the room of `slot`); `Ok(false)`, nothing written, for a value
+/// of another type (the carrier of the kind of `T`), which the caller makes into a new value.
+/// The one write in place of a reflected value of the crate: a detached column and the columns
+/// of the world (docs/design/ecs.md amendment 80).
+pub(crate) fn assign_in_place<T: Reflected>(
+    slot: &mut T,
+    value: &dyn Reflect,
+) -> Result<bool, EcsError> {
+    if !value.type_desc().same_type(T::TYPE_DESC) {
+        return Ok(false);
+    }
+    check_value_bounds(value)?;
+    slot.set_from(value)?;
+    Ok(true)
+}
+
 /// A value of `T` made from `value`, of `T` or of the carrier of its kind, its bounds checked.
 pub(crate) fn made_from_reflected<T: Reflected>(value: &dyn Reflect) -> Result<T, EcsError> {
     let made = T::from_reflected(value)
@@ -220,6 +254,52 @@ mod tests {
     #[reflect(name = "test.level")]
     struct Level {
         value: u32,
+    }
+
+    /// A label and a bounded number.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.tag")]
+    struct Tag {
+        label: String,
+        #[reflect(range(0..=10))]
+        weight: u32,
+    }
+
+    /// A value written in place keeps the room of its text, refuses a value out of its bounds
+    /// before writing anything, and leaves a value of another type to the caller.
+    #[test]
+    fn a_value_assigned_in_place_keeps_its_room() -> Result<(), EcsError> {
+        let mut column = detached_cloned_for::<Tag>();
+        let row = column.push_reflected(&Tag {
+            label: "a long first label".into(),
+            weight: 1,
+        })?;
+        let shorter = Tag {
+            label: "short".into(),
+            weight: 2,
+        };
+        let mut written = Ok(false);
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            written = column.assign_reflected(row, &shorter);
+        });
+        assert!(written?);
+        assert_eq!(counted, 0, "the text fits the room of the old one");
+        assert_eq!(
+            column.row(row).and_then(t3dd_reflect::value_as::<Tag>),
+            Some(&shorter)
+        );
+        let refused = Tag {
+            label: "refused".into(),
+            weight: 11,
+        };
+        assert!(column.assign_reflected(row, &refused).is_err());
+        assert_eq!(
+            column.row(row).and_then(t3dd_reflect::value_as::<Tag>),
+            Some(&shorter)
+        );
+        assert!(!column.assign_reflected(row, &Level { value: 3 })?);
+        assert!(column.assign_reflected(9, &shorter).is_err());
+        Ok(())
     }
 
     #[test]

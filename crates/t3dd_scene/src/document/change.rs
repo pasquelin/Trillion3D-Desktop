@@ -375,6 +375,20 @@ impl Document {
             .get(at as usize)
             .and_then(|record| self.links_of(record).iter().find(|link| link.key == key))
             .map(|link| link.row);
+        // Over a value of the type, written in place: no value made, a text or a list keeping
+        // its room (docs/design/ecs.md amendment 80); the references it names are read again.
+        if let Some(old) = existing
+            && self
+                .column_mut(types, key)?
+                .values
+                .assign_reflected(old, value)?
+        {
+            self.forget(at, key);
+            for &target in named {
+                self.referrers.add(target, at, key);
+            }
+            return Ok(());
+        }
         let row = self.column_mut(types, key)?.values.push_reflected(value)?;
         match existing {
             Some(old) => {
