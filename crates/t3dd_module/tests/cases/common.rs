@@ -813,7 +813,7 @@ pub fn said_host(
 }
 
 /// The host of `said_host`, running with `values`.
-pub fn said_host_with(
+fn said_host_with(
     present: &[&'static PresentModule],
     all_on: bool,
     scheduler: &Scheduler,
@@ -862,10 +862,7 @@ pub fn place(host: &ModuleHost, name: &str) -> Outcome<u64> {
 
 /// Serves until nothing is pending: the rest of the host. Whether it came.
 pub fn rest(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> bool {
-    until(|| {
-        serve(host, ctx);
-        !host.board().pending()
-    })
+    served_until(host, ctx, |host| !host.board().pending())
 }
 
 /// Serves until `name` is in `state`: whether it came.
@@ -1564,12 +1561,11 @@ impl Bench {
         let Self {
             scheduler,
             host,
-            world,
             commands,
+            ..
         } = self;
         drop(commands);
         let gone = closed(host);
-        drop(world);
         scheduler.stop();
         gone
     }

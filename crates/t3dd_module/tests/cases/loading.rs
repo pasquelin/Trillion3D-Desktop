@@ -415,10 +415,9 @@ fn window_never_closes_on_a_timer() -> Outcome {
     assert!(rest(&mut bench.host, &mut ctx));
     let opened = Instant::now();
     assert!(
-        served_until(&mut bench.host, &mut ctx, |_| heard
-            .late
-            .load(Ordering::Acquire)
-            > 0),
+        served_until(&mut bench.host, &mut ctx, |_| {
+            heard.late.load(Ordering::Acquire) > 0
+        }),
         "the window was never said late"
     );
     // Many times its delay: never closed, said late once.
