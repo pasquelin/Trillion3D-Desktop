@@ -438,6 +438,8 @@ pub(crate) struct FrameState<'a> {
     pub(crate) scene: &'a str,
     /// The counts of the status bar, written.
     pub(crate) counts: &'a str,
+    /// Whether the entry point of the host serves: what the status bar says of the bridge.
+    pub(crate) link_open: bool,
 }
 
 /// Fixed (structure): the lines of the menu of the chooser of the project.
@@ -1116,6 +1118,16 @@ impl RailLay {
 /// editor's.
 const BRIDGE_GLYPH: Icon = Icon::Bot;
 
+/// What the status bar says of the entry point of the host, and in which ink: open while it serves
+/// (a terminal, an agent or a tool reaches the editor by it), cut otherwise.
+fn bridge_words(open: bool) -> (Label, Pixel) {
+    if open {
+        (Label::BridgeOn, theme::chart().success)
+    } else {
+        (Label::BridgeOff, theme::chart().muted)
+    }
+}
+
 /// Paints the status bar at `rect` (§1.3): on its left, the buttons of the low zone and where
 /// the browser is; on its right, the counts, the bridge of the agents, the history; gives where
 /// the images shown are written, before the counts, over each image as they change
@@ -1224,13 +1236,10 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         );
         right = face.x - between;
     }
+    let (said, ink) = bridge_words(state.link_open);
     let bridge = t3dd_controls::widgets::Tagged {
-        glyph: (BRIDGE_GLYPH, theme::chart().muted),
-        words: (
-            paint.word(Label::BridgeOff),
-            Style::Label,
-            theme::chart().muted,
-        ),
+        glyph: (BRIDGE_GLYPH, ink),
+        words: (paint.word(said), Style::Label, ink),
         sizes: (small, glyph_gap),
     };
     let icon_x = paint.tagged_right(&bridge, (right, line.y, line.h));
@@ -1311,29 +1320,11 @@ mod tests {
     /// editor at its opening: its zones, the place of its readout, and where its settings and its
     /// chooser of the project are.
     fn painted_header(scale: f64) -> (crate::editor::Zones, ReadoutPlace, Rect, Rect) {
-        let editor = Editor::new(crate::history::DEPTH);
-        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-        let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
-        let text = crate::test_kit::text(scale);
-        let mut canvas = test_canvas(size.0, size.1);
-        let mut ui = crate::ui::Ui::new();
-        let mut inputs = crate::ui::Inputs::new();
-        inputs.look = crate::test_kit::look(scale);
-        let state = FrameState {
-            editor: &editor,
-            project: "sample-project",
-            scene: "Main",
-            counts: "",
-        };
-        let mut paint = Paint {
-            canvas: &mut canvas,
-            text: &text,
-            scale,
-            language: Language::French,
-            ui: &mut ui,
-            inputs: &mut inputs,
-        };
+        let mut frame = crate::test_kit::OpeningFrame::new(scale);
+        let zones = frame.zones;
+        let (mut paint, state) = frame.paint();
         let readout = header(&mut paint, zones.header, &state);
+        let ui = &frame.ui;
         let settings = ui.rect_of(Hit::Act(Action::Settings(true)));
         let (Some(settings), Some(project)) = (settings, ui.rect_of(Hit::Project)) else {
             panic!("the settings and the chooser of the project in the header");
@@ -1878,6 +1869,22 @@ mod tests {
     #[test]
     fn the_bridge_of_the_agents_wears_the_head_of_a_robot() {
         assert_eq!(BRIDGE_GLYPH, Icon::Bot);
+    }
+
+    /// The status bar says what the entry point of the host does: open, in the ink of success,
+    /// while it serves; cut, muted, otherwise. Fault caught: a fixed word whatever the link does.
+    #[test]
+    fn the_bridge_says_whether_the_link_of_the_host_serves() {
+        assert_eq!(
+            bridge_words(true),
+            (Label::BridgeOn, theme::chart().success)
+        );
+        assert_eq!(
+            bridge_words(false),
+            (Label::BridgeOff, theme::chart().muted)
+        );
+        assert_eq!(Label::BridgeOn.text(Language::French), "IA : pont ouvert");
+        assert_eq!(Label::BridgeOff.text(Language::French), "IA : pont coupé");
     }
 
     #[test]

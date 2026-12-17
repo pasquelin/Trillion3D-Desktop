@@ -468,6 +468,16 @@ mod tests {
     /// Every share a test lays a split at: the ends, the middle, and two between.
     const SHARES: [f64; 5] = [0.0, 0.25, 0.5, 0.731, 1.0];
 
+    /// Two panes side by side at `share` in a room of 1000 pixels and a gutter by 400, and the
+    /// point on the gutter at 100 down, which the tests of a drag press.
+    fn side_by_side(share: f64) -> (super::Look, Rect, PaneSplit, (f32, f32)) {
+        let look = look(1.0);
+        let rect = Rect::new(0, 0, 1000 + look.gutter, 400);
+        let split = PaneSplit::new(PaneLayout::SideBySide, share);
+        let gutter = split.lay(&look, rect).gutters()[0].1;
+        (look, rect, split, (gutter.x as f32, 100.0))
+    }
+
     /// Each pixel of `rect` covered once by the panes and the gutters of `split`, none outside:
     /// the count of the pixels covered other than once, and of those covered outside.
     fn holes_and_overlaps(split: &PaneSplit, scale: f64, rect: Rect) -> (usize, usize) {
@@ -575,11 +585,7 @@ mod tests {
     /// share as it moves, then once let go; an arrow steps a handle with the focus.
     #[test]
     fn a_gutter_dragged_moves_its_boundary_within_the_least_side_of_a_pane() {
-        let look = look(1.0);
-        let rect = Rect::new(0, 0, 1000 + look.gutter, 400);
-        let mut split = PaneSplit::new(PaneLayout::SideBySide, 0.5);
-        let gutter = split.lay(&look, rect).gutters()[0].1;
-        let (x, y) = (gutter.x as f32, 100.0);
+        let (look, rect, mut split, (x, y)) = side_by_side(0.5);
         assert_eq!(
             split.event(Event::Down((x, y), NONE), &look, rect),
             SplitIntent::None
@@ -640,11 +646,7 @@ mod tests {
     /// left gives the share kept; a layout that loses the boundary lets its handle go.
     #[test]
     fn a_handle_held_keeps_its_bar_moves_by_whole_pixels_and_lets_go_with_its_boundary() {
-        let look = look(1.0);
-        let rect = Rect::new(0, 0, 1000 + look.gutter, 400);
-        let mut split = PaneSplit::new(PaneLayout::SideBySide, 0.5);
-        let gutter = split.lay(&look, rect).gutters()[0].1;
-        let (x, y) = (gutter.x as f32, 100.0);
+        let (look, rect, mut split, (x, y)) = side_by_side(0.5);
         let far = (10.0, 10.0);
         assert_eq!(split.cursor_at(far, &look, rect), None);
         split.event(Event::Down((x, y), NONE), &look, rect);
@@ -692,11 +694,7 @@ mod tests {
     /// was lost, a new press and a release with no move write nothing either.
     #[test]
     fn a_press_and_a_release_with_no_move_write_no_share() {
-        let look = look(1.0);
-        let rect = Rect::new(0, 0, 1000 + look.gutter, 400);
-        let mut split = PaneSplit::new(PaneLayout::SideBySide, 0.0);
-        let gutter = split.lay(&look, rect).gutters()[0].1;
-        let (x, y) = (gutter.x as f32, 100.0);
+        let (look, rect, mut split, (x, y)) = side_by_side(0.0);
         split.event(Event::Down((x, y), NONE), &look, rect);
         assert_eq!(
             split.event(Event::Up((x, y), NONE), &look, rect),

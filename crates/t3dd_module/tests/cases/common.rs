@@ -1305,7 +1305,10 @@ pub fn launched(
     commands: &Arc<Registry>,
 ) -> Outcome<(ModuleHost, World)> {
     let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
+    world.install_settings(
+        service.registry_mut().track_born(TrackId::MAIN, None, None),
+        service.registry().decl_index(),
+    )?;
     let mut host = prepared_host(present, all_on, scheduler, commands)?;
     let set_count = service.registry().set_count();
     host.launch_recipe(launch_target(&world)?, set_count)?;
@@ -1433,9 +1436,8 @@ impl SteppedJob for Holder {
 }
 
 /// Places of the table of the jobs a test holds: the flag that lets them go, raised by the
-/// guard the test takes before it holds them (`Lift::releasing(places.let_go())`), so that a
-/// test that fails before it lets them go never keeps the worker of service waiting; and the
-/// holders a worker took.
+/// guard `hold` gives before it holds them, so that a test that fails before it lets them go
+/// never keeps the worker of service waiting; and the holders a worker took.
 #[derive(Default)]
 pub struct HeldPlaces {
     go: Arc<AtomicBool>,
@@ -1443,20 +1445,16 @@ pub struct HeldPlaces {
 }
 
 impl HeldPlaces {
-    /// The flag that lets the places go, for the guard of the test.
-    pub fn let_go(&self) -> &AtomicBool {
-        &self.go
-    }
-
     /// The holders a worker took: begun, and holding it.
     pub fn started(&self) -> u32 {
         self.started.load(Ordering::Acquire)
     }
 
     /// Holds `places` places of the table of the jobs of `scheduler`, behind the one worker of
-    /// service, once every job before has given its place back, until the flag of `let_go` is
-    /// raised.
-    pub fn hold(&self, scheduler: &Scheduler, places: u32) -> Outcome {
+    /// service, once every job before has given its place back, until the guard it gives falls:
+    /// taken before the first holder, it lets them go though the hold fails half-way.
+    pub fn hold(&self, scheduler: &Scheduler, places: u32) -> Outcome<Lift<'_>> {
+        let let_go = Lift::releasing(&self.go);
         if !until(|| scheduler.status().jobs.in_use == 0) {
             return Err("the table of the jobs never emptied".into());
         }
@@ -1476,7 +1474,16 @@ impl HeldPlaces {
                 traits,
             )?;
         }
-        Ok(())
+        Ok(let_go)
+    }
+
+    /// [`hold`](Self::hold) one place, once a worker took its holder.
+    pub fn hold_one(&self, scheduler: &Scheduler) -> Outcome<Lift<'_>> {
+        let let_go = self.hold(scheduler, 1)?;
+        if !until(|| self.started() == 1) {
+            return Err("the worker of service never took the holder".into());
+        }
+        Ok(let_go)
     }
 }
 

@@ -39,6 +39,8 @@ pub(crate) enum Probe {
     RoomWordRead,
     /// A pop tried on the queue of the changes of players dated for a group, by node 1.
     DatedChangePop,
+    /// A take of the lock of the overflow of the outbound queue to put an answer there.
+    OverflowLock,
 }
 
 t3dd_base::define_choice_table!(pub(crate) Probe {
@@ -57,7 +59,8 @@ t3dd_base::define_choice_table!(pub(crate) Probe {
     SleeperArrival,
     RoomVisit,
     RoomWordRead,
-    DatedChangePop
+    DatedChangePop,
+    OverflowLock
 });
 
 /// The number of probes.

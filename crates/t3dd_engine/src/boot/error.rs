@@ -146,6 +146,16 @@ pub fn declaration(set: &str, refusal: &SettingsError) -> EngineError {
     )
 }
 
+/// The keys of the set of keys `keys` refused by the declarations they are made of (two types of
+/// link that give one key, a key that is no name): a declaration to correct, as a set refused.
+pub fn declared_keys(keys: &str, refusal: &dyn core::fmt::Display) -> EngineError {
+    refused(
+        DECLARATION_REFUSED,
+        &DECLARATION,
+        format!("the keys `{keys}` are refused: {refusal}"),
+    )
+}
+
 /// The folder of the project unreadable.
 pub fn project(path: &str, why: &str) -> EngineError {
     refused(

@@ -156,10 +156,7 @@ impl Scene {
     /// Plays `steps` steps from the conductor's start; the instant after them.
     fn play(&mut self, steps: u64) -> Nanos {
         let start = self.rig.conductor.time();
-        for step in 0..steps {
-            self.rig
-                .settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        self.rig.play_steps(start, 0, steps);
         start.saturating_add(NanoDuration(steps * STEP_120))
     }
 }
@@ -765,16 +762,12 @@ fn status_board_sees_every_change() {
         scene.probe.sleep_after.store(false, Ordering::Release);
         now = now.saturating_add(NanoDuration(STEP_120));
         let state = |scene: &Scene, track: TrackId| {
-            scene
-                .rig
-                .conductor
-                .tracks()
-                .get(track)
-                .map(|sim| (sim.state, sim.steps_slept()))
+            let sim = scene.rig.sim(track);
+            (sim.state, sim.steps_slept())
         };
         assert!(matches!(
             state(&scene, first),
-            Some((TrackState::Asleep { .. }, 0))
+            (TrackState::Asleep { .. }, 0)
         ));
         says_what_the_conductor_holds(&scene, &registry, &stages, "asleep");
         // Asleep until two steps ahead, set by hand: the conductor wakes it when they come.
@@ -789,7 +782,7 @@ fn status_board_sees_every_change() {
             now = now.saturating_add(NanoDuration(STEP_120));
         }
         assert!(
-            matches!(state(&scene, first), Some((TrackState::Awake, slept)) if slept > 0),
+            matches!(state(&scene, first), (TrackState::Awake, slept) if slept > 0),
             "woken past the steps it slept"
         );
         says_what_the_conductor_holds(&scene, &registry, &stages, "woken");

@@ -71,6 +71,10 @@ t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
 # The channel `gpu` of the journal: what the preparation says it chose.
 t3dd_journal = { path = "../t3dd_journal" }
+# The timelines of the card in the profiler, one per native queue, fed by the ranges of timing
+# at the service point; in no public signature, and nothing without the option
+# `instrumentation` of the profiler.
+t3dd_profiling = { path = "../t3dd_profiling" }
 # The lowest bound of `task.max_participants`, read from its declaration by the rule of
 # `gpu.pools.max_per_queue`; the nodes of an image and the output ranged by block their parts
 # write; the tests take from it the scheduler the preparations run on.

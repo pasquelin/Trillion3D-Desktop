@@ -109,7 +109,7 @@ const INITIAL_STATE_PARTS: (&str, &str) =
 
 /// Whether the module `module` starts on: `module.<name>.initial_state`, as the registry resolved
 /// it for the launch.
-pub(super) fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
+pub(crate) fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
     let name = format!(
         "{head}{module}{tail}",
         head = INITIAL_STATE_PARTS.0,
@@ -490,11 +490,12 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     // The lines of its files their sets refused: the journal says them, as at the birth of
     // any other track.
     copies.journal_refused();
-    conductor
+    let world = &mut conductor
         .track_lot(main)
         .ok_or_else(|| error::part("the main track", &"its lot is out at its birth"))?
-        .world
-        .install_settings(copies)
+        .world;
+    world
+        .install_settings(copies, service.registry().decl_index())
         .map_err(|refused| error::part("the copies of the main world", &refused))?;
     conductor.open_boundary(main)?;
     conductor.set_status_board(status_board);

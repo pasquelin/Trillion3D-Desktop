@@ -384,6 +384,28 @@ fn needy_blocked(
     Ok((host, commands, service))
 }
 
+/// The fact the needy module misses comes into `service`, and `host` is served until the module
+/// runs.
+fn fact_comes_then_on(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    service: &mut SettingsService,
+    commands: &Registry,
+) {
+    put_facts(
+        service,
+        commands,
+        FactSet::new().with(NEEDED_FACT, FactValue::Text(Box::from("test"))),
+    );
+    assert!(
+        until(|| {
+            serve_with(host, ctx, service);
+            host.board().state_of("needy") == Some(ModuleState::On)
+        }),
+        "the needy module never ran once its fact came"
+    );
+}
+
 /// A module whose needed fact is absent waits blocked, its code not run: `module.list` and
 /// `module.status` say it blocked with the fact it misses, its switch-on waits on it, and a second
 /// switch-on is refused `module.blocked`, dry run included.
@@ -457,15 +479,7 @@ fn a_blocked_module_wakes_when_its_fact_comes() -> Outcome {
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     let (mut host, commands, mut service) = needy_blocked(&P_WOKEN, &scheduler, &mut ctx)?;
-    put_facts(
-        &mut service,
-        &commands,
-        FactSet::new().with(NEEDED_FACT, FactValue::Text(Box::from("test"))),
-    );
-    assert!(until(|| {
-        serve_with(&mut host, &mut ctx, &mut service);
-        host.board().state_of("needy") == Some(ModuleState::On)
-    }));
+    fact_comes_then_on(&mut host, &mut ctx, &mut service, &commands);
     assert_eq!(WOKEN_LOG.of(Step::Install), ["needy"]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -498,15 +512,7 @@ fn a_fact_that_comes_during_the_preparation_wakes_its_module() -> Outcome {
         host.board().state_of("needy") == Some(ModuleState::Starting)
     }));
     // The fact comes before the host takes the outcome of that preparation.
-    put_facts(
-        &mut service,
-        &commands,
-        FactSet::new().with(NEEDED_FACT, FactValue::Text(Box::from("test"))),
-    );
-    assert!(until(|| {
-        serve_with(&mut host, &mut ctx, &mut service);
-        host.board().state_of("needy") == Some(ModuleState::On)
-    }));
+    fact_comes_then_on(&mut host, &mut ctx, &mut service, &commands);
     assert_eq!(LATE_LOG.of(Step::Install), ["needy"]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();

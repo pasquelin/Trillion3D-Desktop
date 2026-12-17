@@ -31,11 +31,12 @@ use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
     BackgroundRunner, BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, CallRequest,
-    CallSource, CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope,
-    EventPayload, EventSorter, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts,
-    JobId, JobPoll, JobPriority, JobTask, NoDocuments, PlayLimits, PlayerTable, Registry,
-    RegistryBuilder, SentCommandSink, ShippedOutput, SourceId, SpawnRefused, Status, StepSink,
-    TopicId, TrackCommands, apply_global_writes, apply_surface_writes,
+    CallSource, CallTicket, Capabilities, CommandError, CommandId, CommandSet,
+    CommandSettingsValues, Envelope, EventPayload, EventSorter, GlobalCommands, Grants, HeldCall,
+    HeldEnd, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll, JobPriority, JobTask,
+    NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SentCommandSink,
+    ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId, TrackCommands,
+    apply_global_writes, apply_surface_writes,
 };
 
 pub mod surface_modules;
@@ -738,19 +739,21 @@ impl TestServiceLot {
     /// The service lot of `registry`, its main track playing the steps a second of its host: the
     /// main track and node S2 opened.
     pub fn open(registry: &Registry) -> Result<Self, String> {
-        Self::open_with(registry, Vec::new())
+        Self::open_holding(registry, Vec::new(), 0)
     }
 
     /// [`TestServiceLot::open`], the world of its boundary holding `more` after its table of
-    /// reads and its table of players.
-    pub fn open_with(
+    /// reads and its table of players, its main track opened with `held_places` places for the
+    /// answers its handlers hold (`Registry::open_track_holding`), as the loop opens its tracks.
+    pub fn open_holding(
         registry: &Registry,
         more: Vec<Box<dyn Any + Send + Sync>>,
+        held_places: usize,
     ) -> Result<Self, String> {
         let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
         let limits = PlayLimits::with_rules(rate);
         let main = registry
-            .open_track(TrackId::MAIN, &limits)
+            .open_track_holding(TrackId::MAIN, &limits, held_places)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
         let mut players = PlayerTable::new(&limits)
             .map_err(|error| format!("the table of the players: {error:?}"))?;
@@ -784,7 +787,7 @@ impl TestServiceLot {
 
     /// One lot: the boundary of the main track, then node S2 on `lent`; the calls each applied.
     pub fn run(&mut self, registry: &Registry, lent: &mut dyn WorldAccess) -> (u32, u32) {
-        let boundary = self.apply_boundary(registry, None);
+        let boundary = self.apply_boundary(registry, None, None);
         let global = apply_global_writes(
             registry,
             self.global
@@ -806,13 +809,43 @@ impl TestServiceLot {
         registry: &Registry,
         hook: Option<&mut dyn BoundaryHook>,
     ) -> u32 {
-        let applied = self.apply_boundary(registry, hook);
+        let applied = self.apply_boundary(registry, hook, None);
         self.tick += 1;
         applied
     }
 
-    /// The boundary of the main track at the step of the lot, with `hook`: the calls applied.
-    fn apply_boundary(&mut self, registry: &Registry, hook: Option<&mut dyn BoundaryHook>) -> u32 {
+    /// [`TestServiceLot::run_boundary`], its handlers lent `owner_state`, as the loop lends them
+    /// the cell of control of the track (`BoundaryInput::owner_state`).
+    pub fn run_boundary_lending(
+        &mut self,
+        registry: &Registry,
+        owner_state: &mut (dyn Any + Send),
+    ) -> u32 {
+        let applied = self.apply_boundary(registry, None, Some(owner_state));
+        self.tick += 1;
+        applied
+    }
+
+    /// Gives the answer held of `held` at the step the next lot plays, before its boundary, as
+    /// the holder of a track does (`TrackCommands::answer_held`).
+    pub fn answer_held(
+        &mut self,
+        registry: &Registry,
+        held: HeldCall,
+        end: HeldEnd<'_>,
+    ) -> Result<(), CommandError> {
+        self.main
+            .answer_held(registry, TickIndex(self.tick), held, end)
+    }
+
+    /// The boundary of the main track at the step of the lot, with `hook`, its handlers lent
+    /// `owner_state`: the calls applied.
+    fn apply_boundary(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn BoundaryHook>,
+        owner_state: Option<&mut (dyn Any + Send)>,
+    ) -> u32 {
         apply_surface_writes(
             registry,
             BoundaryInput {
@@ -829,6 +862,7 @@ impl TestServiceLot {
                     Some(hook) => Some(&mut *hook),
                     None => None,
                 },
+                owner_state,
             },
         )
         .applied

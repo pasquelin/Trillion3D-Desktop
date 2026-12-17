@@ -22,6 +22,7 @@ use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, allocations_of, held_
 use attach_answer::AttachAnswer;
 use l2_common::{one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
+use t3dd_tasks::test_support::frame_family;
 use t3dd_tasks::test_support::{
     DOES_NOTHING, WithoutTimekeeper, WorkerRole, start_without_workers, worker_role_of,
 };
@@ -128,13 +129,8 @@ fn caller_that_may_not_block_never_waits() {
             .attach_current_thread(AttachedRole::Participant("page"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
-        let held = Arc::clone(&release);
         // A task of service the caller never takes, held until the test lets it go.
-        let handle = scheduler.spawn_boxed(
-            Band::Deferred,
-            TaskTraits::default(),
-            Box::new(move |_| held_until(&held)),
-        )?;
+        let handle = post_held(&scheduler, Band::Deferred, &release)?;
         for _ in 0..1_000 {
             assert_eq!(me.wait_task(handle)?, WaitReport::NotYet);
         }
@@ -504,13 +500,8 @@ fn two_threads_that_wait_for_one_task_never_hang() {
         let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
-        let held = Arc::clone(&release);
         // A task of service no attached participant takes, held until the test lets it go.
-        let task = scheduler.spawn_boxed(
-            Band::Service,
-            TaskTraits::default(),
-            Box::new(move |_| held_until(&held)),
-        )?;
+        let task = post_held(&scheduler, Band::Service, &release)?;
         let answers = std::thread::scope(|scope| {
             let waiters: Vec<_> = ["first", "second"]
                 .into_iter()
@@ -633,12 +624,7 @@ fn a_burst_posted_while_an_attached_thread_waits_wakes_the_workers() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
-        let held = Arc::clone(&release);
-        let task = scheduler.spawn_boxed(
-            Band::Service,
-            TaskTraits::default(),
-            Box::new(move |_| held_until(&held)),
-        )?;
+        let task = post_held(&scheduler, Band::Service, &release)?;
         std::thread::scope(|scope| {
             let waiter = scope.spawn(|| {
                 let mut me = scheduler.attach_current_thread(
@@ -822,17 +808,8 @@ fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() 
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
-        let held = Arc::clone(&release);
-        let task = scheduler.spawn_boxed(
-            Band::Service,
-            TaskTraits::default(),
-            Box::new(move |_| held_until(&held)),
-        )?;
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
+        let task = post_held(&scheduler, Band::Service, &release)?;
+        let frame_family = frame_family();
         std::thread::scope(|scope| {
             let scheduler = &scheduler;
             let waiter = scope.spawn(move || {
@@ -903,11 +880,7 @@ fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
         // Both workers busy before any attached thread comes: none of these is theirs.
         assert!(until(|| running.load(Ordering::Acquire) == 2));
         let second = held(&release, Band::Service)?;
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
+        let frame_family = frame_family();
         let outcome = std::thread::scope(|scope| {
             let scheduler = &scheduler;
             let waiters: Vec<_> = [("first", first), ("second", second)]
@@ -1013,6 +986,17 @@ fn hold(
     hold_with(scheduler, band, TaskTraits::default(), release)
 }
 
+/// Posts a task of `band` on `scheduler` that holds its worker until `release`, without waiting
+/// for it to run: it may wait in its queue, taken by no one, while the test looks. Let go by the
+/// guard of the test, as `hold`.
+fn post_held(
+    scheduler: &Scheduler,
+    band: Band,
+    release: &Arc<AtomicBool>,
+) -> Result<TaskHandle, TaskError> {
+    held::post_held(scheduler, band, TaskTraits::default(), release).map(|(handle, _)| handle)
+}
+
 /// `hold`, for a task of `traits`.
 fn hold_with(
     scheduler: &Scheduler,
@@ -1032,23 +1016,35 @@ fn settles(scheduler: &Scheduler, count: Counter) -> bool {
     })
 }
 
-/// The machine of a test of the tail rule: two levels, where the rule is on by itself — a
+/// The scheduler of a test of the tail rule: one worker of frame, one of service that helps the
+/// frame — the slow helper —, on a machine of two levels, where the rule is on by itself — a
 /// configuration may not force it, `task.tail_fast_only` offers `auto` and `off` only. The
 /// service of the standard class: these tests watch the slow helper sleep and run, which the
 /// lowest class may keep off the cores of a loaded machine.
-fn tail_machine() -> t3dd_topology::CpuTopology {
-    t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)])
+fn tail_scheduler() -> Result<Scheduler, TaskError> {
+    let mut config = quiet_config();
+    config.frame_workers = Count::Set(1);
+    config.service_workers = Count::Set(1);
+    config.service_helps_frame = t3dd_tasks::Choice::On;
+    config.service_class = Some(t3dd_topology::ThreadClass::Standard);
+    Scheduler::start(
+        &config,
+        &t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]),
+    )
+}
+
+/// Waits until the worker of service of `scheduler` sleeps: whether it did, and the wakes
+/// received so far.
+fn service_asleep(scheduler: &Scheduler) -> (bool, u64) {
+    let service = Family::Service.rank();
+    let asleep = until(|| scheduler.status().asleep[service] >= 1);
+    (asleep, scheduler.status().counter(Counter::WakesReceived))
 }
 
 #[test]
 fn a_slow_worker_does_not_turn_before_a_single_frame_task() {
     within(|| {
-        let mut config = quiet_config();
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
-        config.service_helps_frame = t3dd_tasks::Choice::On;
-        config.service_class = Some(t3dd_topology::ThreadClass::Standard);
-        let scheduler = Scheduler::start(&config, &tail_machine())?;
+        let scheduler = tail_scheduler()?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         // The frame worker busy; one task of a frame waits: the slow worker of service leaves
@@ -1127,11 +1123,7 @@ fn a_frame_family_gone_never_leaves_a_step_waiting() {
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
+        let frame_family = frame_family();
         let step = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?;
         std::thread::sleep(Duration::from_millis(50));
         let waited = !scheduler.is_finished(step);
@@ -1237,19 +1229,12 @@ fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
 #[test]
 fn a_single_frame_task_wakes_no_slow_helper() {
     within(|| {
-        let mut config = quiet_config();
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
-        config.service_helps_frame = t3dd_tasks::Choice::On;
-        config.service_class = Some(t3dd_topology::ThreadClass::Standard);
-        let scheduler = Scheduler::start(&config, &tail_machine())?;
+        let scheduler = tail_scheduler()?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         // The frame worker busy, the worker of service asleep.
         let busy = hold(&scheduler, Band::Frame, &release)?;
-        let service = Family::Service.rank();
-        let asleep = until(|| scheduler.status().asleep[service] >= 1);
-        let before = scheduler.status().counter(Counter::WakesReceived);
+        let (asleep, before) = service_asleep(&scheduler);
         // One task of a frame: the slow helper leaves the last task to the fast family, so
         // the post does not wake it.
         scheduler.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Frame)?;
@@ -1287,18 +1272,11 @@ static HELPED_TASK: TaskKind = TaskKind {
 /// go (amendment 11 point 3).
 fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
     let at = usize::from(own_queue);
-    let mut config = quiet_config();
-    config.frame_workers = Count::Set(1);
-    config.service_workers = Count::Set(1);
-    config.service_helps_frame = t3dd_tasks::Choice::On;
-    config.service_class = Some(t3dd_topology::ThreadClass::Standard);
-    let scheduler = Scheduler::start(&config, &tail_machine())?;
+    let scheduler = tail_scheduler()?;
     let release = Arc::new(AtomicBool::new(false));
     let released = Lift::releasing(&release);
     let busy = hold(&scheduler, Band::Frame, &release)?;
-    let service = Family::Service.rank();
-    let asleep = until(|| scheduler.status().asleep[service] >= 1);
-    let before = scheduler.status().counter(Counter::WakesReceived);
+    let (asleep, before) = service_asleep(&scheduler);
     let payload = TaskPayload([u64::from(own_queue), 0, 0, 0]);
     let ran = std::thread::scope(|scope| {
         let scheduler = &scheduler;
@@ -1565,16 +1543,9 @@ fn wait_inside_task_refused() {
         // The task runs here, and gives the hand back while the task waited for is still held.
         let ran = me.pump(NanoDuration(u64::MAX)).map(|report| report.ran);
         assert_eq!(ran, Ok(1));
-        assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
-        assert!(!scheduler.is_finished(held));
-        // No thread slept, none was attached by a task: the two attachments of the test only.
-        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
+        // None was attached by a task: the two attachments of the test only.
         assert_eq!(scheduler.thread_list().len(), threads + 2);
-        drop(released);
-        let Some((mut second, held)) = SECOND.take() else {
-            panic!("the second attachment is kept");
-        };
-        assert_eq!(second.wait_task(held)?, WaitReport::Done);
+        refused_then_the_second_waits(&scheduler, held, released)?;
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -1648,6 +1619,25 @@ fn wait_on_worker_refused() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// The wait a task asked of the second attachment of its thread was refused at once by
+/// `task.wait_inside_task`, the task `held` still held and no thread asleep; once `released`
+/// falls, the second attachment kept waits for it to its end.
+fn refused_then_the_second_waits(
+    scheduler: &Scheduler,
+    held: TaskHandle,
+    released: Lift<'_>,
+) -> Result<(), TaskError> {
+    assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
+    assert!(!scheduler.is_finished(held));
+    assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
+    drop(released);
+    let Some((mut second, held)) = SECOND.take() else {
+        panic!("the second attachment is kept");
+    };
+    assert_eq!(second.wait_task(held)?, WaitReport::Done);
+    Ok(())
+}
+
 /// EX-9, §3.10: a timer is a task — run by an attached thread as the keeper of time (no worker
 /// of service), the timer asks another attachment of the same thread to wait for a task still
 /// held: refused at once by `task.wait_inside_task`, no thread asleep.
@@ -1677,14 +1667,7 @@ fn wait_inside_timer_task_refused() {
             me.pump(NanoDuration(u64::MAX))
                 .is_ok_and(|report| report.ran >= 1)
         );
-        assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
-        assert!(!scheduler.is_finished(held));
-        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
-        drop(released);
-        let Some((mut second, held)) = SECOND.take() else {
-            panic!("the second attachment is kept");
-        };
-        assert_eq!(second.wait_task(held)?, WaitReport::Done);
+        refused_then_the_second_waits(&scheduler, held, released)?;
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -1727,14 +1710,7 @@ fn wait_inside_priming_task_refused() {
         // Attached next, this place plays it at its attach, and the second attachment is asked.
         let _me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
-        assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
-        assert!(!scheduler.is_finished(held));
-        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
-        drop(released);
-        let Some((mut second, held)) = SECOND.take() else {
-            panic!("the second attachment is kept");
-        };
-        assert_eq!(second.wait_task(held)?, WaitReport::Done);
+        refused_then_the_second_waits(&scheduler, held, released)?;
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

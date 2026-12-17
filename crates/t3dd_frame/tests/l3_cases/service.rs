@@ -160,9 +160,7 @@ fn version_dated_at_first_unplanned_step() {
         let start = rig.conductor.time();
         // Three steps played first: the version is born when the track's step 3 is the first
         // it has not planned.
-        for step in 0..3 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 3);
         rig.ask_service(main);
         rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         let dated = rig
@@ -218,9 +216,7 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
             false,
         );
         let start = rig.conductor.time();
-        for step in 0..3 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 3);
         // The second track takes a lot of three steps, 3 to 5, and is held in its first.
         // Lifted even if an assertion below fails: the worker never spins forever.
         let lift = Lift::holding(&HOLD);
@@ -244,12 +240,7 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
         drop(lift);
         rig.settle(now);
         // Dated at the first step the lot in flight had not planned: 6, never 3.
-        let next = rig
-            .conductor
-            .tracks()
-            .get(other)
-            .map(|sim| sim.clock.next_tick());
-        assert_eq!(next, Some(TickIndex(6)));
+        assert_eq!(rig.track_clock(other).next_tick(), TickIndex(6));
         let dated = rig
             .conductor
             .track_lot(other)
@@ -334,17 +325,9 @@ fn global_version_dated_for_each_track() {
         let start = rig.conductor.time();
         rig.settle(start);
         // The second track pauses at its step 1; the main track plays on.
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(other) {
-            let _ = sim.pause(start);
-        }
-        for step in 1..4 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
-        let main_next = rig
-            .conductor
-            .tracks()
-            .get(main)
-            .map(|sim| sim.clock.next_tick());
+        let _ = rig.sim_mut(other).pause(start);
+        rig.play_steps(start, 1, 3);
+        let main_next = rig.track_clock(main).next_tick();
         rig.ask_service(main);
         rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
         // One buffer of the global version for each track, each dated at its own first step
@@ -356,8 +339,8 @@ fn global_version_dated_for_each_track() {
             .map(|lot| waiting(&mut lot.mailbox))
             .unwrap_or_default();
         assert_eq!(in_main.len(), 1);
-        assert_eq!(in_main.first().map(|(_, at)| *at), main_next);
-        assert_ne!(main_next, Some(TickIndex(1)));
+        assert_eq!(in_main.first().map(|(_, at)| *at), Some(main_next));
+        assert_ne!(main_next, TickIndex(1));
         assert_eq!(
             world_value(
                 &rig.home_lot(other).world,
