@@ -22,6 +22,18 @@ fn limits(
     }
 }
 
+/// A pool of 64 KiB blocks under a 96 GiB ceiling, with room for 10 000 to start.
+fn blocks_sizing() -> PoolSizing {
+    PoolSizing {
+        layout: PoolLayout::Blocks,
+        overflow: PoolOverflow::GrowAndReport,
+        block_bytes: 64 * KIB,
+        min_slots_per_block: 16,
+        max_bytes: 96 * GIB,
+        initial_slots: 10_000,
+    }
+}
+
 /// Inserts each of `values`, in order; returns their handles.
 fn fill(pool: &mut Pool<u32>, values: core::ops::Range<u32>) -> Result<Vec<RawHandle>, String> {
     values
@@ -289,14 +301,7 @@ fn the_capacity_follows_the_blocks_held() -> Outcome {
 
 #[test]
 fn limits_from_sizing() -> Outcome {
-    let sizing = PoolSizing {
-        layout: PoolLayout::Blocks,
-        overflow: PoolOverflow::GrowAndReport,
-        block_bytes: 64 * KIB,
-        min_slots_per_block: 16,
-        max_bytes: 96 * GIB,
-        initial_slots: 10_000,
-    };
+    let sizing = blocks_sizing();
     let limits = PoolLimits::for_type::<[u64; 8]>(&sizing)?;
     let slot = Pool::<[u64; 8]>::slot_bytes() as u64;
     assert!(limits.slots_per_block.is_power_of_two());
@@ -347,14 +352,7 @@ fn new_limits_are_refused_only_for_a_flat_pool_asked_to_grow() -> Outcome {
 
 #[test]
 fn a_ceiling_under_the_initial_blocks_is_refused_not_raised() -> Outcome {
-    let sizing = PoolSizing {
-        layout: PoolLayout::Blocks,
-        overflow: PoolOverflow::GrowAndReport,
-        block_bytes: 64 * KIB,
-        min_slots_per_block: 16,
-        max_bytes: 96 * GIB,
-        initial_slots: 10_000,
-    };
+    let sizing = blocks_sizing();
     let fits = PoolLimits::for_type::<[u64; 8]>(&sizing)?;
     let slot = Pool::<[u64; 8]>::slot_bytes() as u64;
     let start_bytes = u64::from(fits.initial_blocks) * u64::from(fits.slots_per_block) * slot;
@@ -502,10 +500,7 @@ fn a_block_taken_back_keeps_its_retired_slots_out() -> Outcome {
         limits(PoolLayout::Blocks, 16, 1, 1, PoolOverflow::GrowAndReport),
     )?;
     // Bring one occupant to the last generation, then remove it: its slot retires.
-    let first = pool.insert(0).map_err(|full| full.to_string())?;
-    let last = spend(&mut pool, first)?;
-    assert_eq!(pool.remove(last), Some(0));
-    assert_eq!(pool.stats().retired_slots, 1);
+    let (first, _) = retire_one(&mut pool)?;
     assert!(pool.release_free_blocks() > 0);
     assert_eq!(pool.stats().retired_slots, 1);
     // Taken back: 15 slots serve, the retired one never.
@@ -528,6 +523,16 @@ fn spend<T>(pool: &mut Pool<T>, handle: RawHandle) -> Outcome<RawHandle> {
     Ok(spent.ok_or("the occupant is found")?)
 }
 
+/// Inserts one occupant, brings it to the last generation and removes it, so its slot
+/// retires; returns its first and last handles.
+fn retire_one(pool: &mut Pool<u32>) -> Outcome<(RawHandle, RawHandle)> {
+    let first = pool.insert(0).map_err(|full| full.to_string())?;
+    let last = spend(pool, first)?;
+    assert_eq!(pool.remove(last), Some(0));
+    assert_eq!(pool.stats().retired_slots, 1);
+    Ok((first, last))
+}
+
 /// `handle` with another generation.
 fn with_generation(handle: RawHandle, generation: u32) -> Outcome<RawHandle> {
     let generation = core::num::NonZeroU32::new(generation).ok_or("a generation is not zero")?;
@@ -541,10 +546,7 @@ fn a_retired_slot_of_a_flat_pool_never_serves_again() -> Outcome {
         account,
         limits(PoolLayout::Flat, 16, 1, 1, PoolOverflow::Refuse),
     )?;
-    let first = pool.insert(0_u32).map_err(|full| full.to_string())?;
-    let last = spend(&mut pool, first)?;
-    assert_eq!(pool.remove(last), Some(0));
-    assert_eq!(pool.stats().retired_slots, 1);
+    let (first, last) = retire_one(&mut pool)?;
     assert_eq!(pool.get(last), None);
     // 15 slots serve, the retired one never.
     for value in 1..16 {
