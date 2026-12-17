@@ -23,7 +23,7 @@ use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
     Band, CoreOccupancy, Count, HelperSet, InPlayMode, JobSpawner, JobTraits, PreparationWindow,
     Scheduler, SchedulerConfig, SteppedJob, SteppedJobState, TaskContext, TaskError, ThreadKind,
-    WindowKind,
+    ThreadRecord, WindowKind,
 };
 use t3dd_topology::ThreadClass;
 
@@ -124,12 +124,38 @@ fn preparing() -> Result<(Scheduler, JobSpawner, PreparationWindow), TaskError> 
 }
 
 /// The helpers listed of `set`.
-fn helpers_of(scheduler: &Scheduler, set: HelperSet) -> Vec<t3dd_tasks::ThreadRecord> {
+fn helpers_of(scheduler: &Scheduler, set: HelperSet) -> Vec<ThreadRecord> {
     scheduler
         .thread_list()
         .into_iter()
         .filter(|record| record.kind == ThreadKind::Preparation(set))
         .collect()
+}
+
+/// Whether `count` helpers of `set` are listed, every one of them passing `each`.
+fn helpers_are(
+    scheduler: &Scheduler,
+    set: HelperSet,
+    count: usize,
+    each: impl Fn(&ThreadRecord) -> bool,
+) -> bool {
+    let listed = helpers_of(scheduler, set);
+    listed.len() == count && listed.iter().all(each)
+}
+
+/// Waits until [`helpers_are`] holds; whether it came within the bound of a wait.
+fn helpers_become(
+    scheduler: &Scheduler,
+    set: HelperSet,
+    count: usize,
+    each: impl Fn(&ThreadRecord) -> bool,
+) -> bool {
+    until(|| helpers_are(scheduler, set, count, &each))
+}
+
+/// What [`helpers_are`] asks of every helper: the class `class` requested.
+fn asked(class: ThreadClass) -> impl Fn(&ThreadRecord) -> bool {
+    move |record| record.requested == class
 }
 
 /// In a window, the helpers take the steps of preparation; an indivisible step not marked, never:
@@ -249,17 +275,21 @@ fn helpers_are_listed_and_not_counted_as_dedicated_threads() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         // `P − s`: three helpers on four cores with one worker of service.
-        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
-            .len()
-            == 3));
-        let listed = helpers_of(&scheduler, HelperSet::LoadingScreen);
-        assert!(listed.iter().all(|record| record.name.starts_with(HELPER)));
+        assert!(helpers_become(
+            &scheduler,
+            HelperSet::LoadingScreen,
+            3,
+            |_| true
+        ));
         assert!(
-            listed
-                .iter()
-                .all(|record| record.occupancy == CoreOccupancy::Sleeping)
+            helpers_are(&scheduler, HelperSet::LoadingScreen, 3, |record| {
+                record.name.starts_with(HELPER)
+                    && record.occupancy == CoreOccupancy::Sleeping
+                    && record.participant.is_some()
+            }),
+            "{:?}",
+            helpers_of(&scheduler, HelperSet::LoadingScreen)
         );
-        assert!(listed.iter().all(|record| record.participant.is_some()));
         window.close();
         Ok::<(), TaskError>(())
     })
@@ -366,20 +396,13 @@ fn free_threads_takes_only_free_threads_at_the_lowest() {
         let window = scheduler.open_preparation_window(WindowKind::InPlay);
         // `P − (f + s + occ)`: 6 − 3.
         assert_eq!(scheduler.preparation_width(), 1 + 3);
-        assert!(until(
-            || helpers_of(&scheduler, HelperSet::InPlay).len() == 3
-        ));
-        let in_play = helpers_of(&scheduler, HelperSet::InPlay);
+        assert!(helpers_become(&scheduler, HelperSet::InPlay, 3, |_| true));
         assert!(
-            in_play
-                .iter()
-                .all(|record| record.occupancy == CoreOccupancy::Yielding)
-        );
-        assert!(
-            in_play
-                .iter()
-                .all(|record| record.requested == ThreadClass::Idle),
-            "{in_play:?}"
+            helpers_are(&scheduler, HelperSet::InPlay, 3, |record| {
+                record.occupancy == CoreOccupancy::Yielding && asked(ThreadClass::Idle)(record)
+            }),
+            "{:?}",
+            helpers_of(&scheduler, HelperSet::InPlay)
         );
         // The screen of loading has its own set: none of its threads is one of play.
         assert!(helpers_of(&scheduler, HelperSet::LoadingScreen).is_empty());
@@ -626,9 +649,12 @@ fn a_waited_step_goes_to_its_waited_worker_beside_the_helpers() {
         let spawner = scheduler.job_spawner();
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         // The helpers born and free, every one of them asleep beside the waited worker.
-        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
-            .len()
-            == 3));
+        assert!(helpers_become(
+            &scheduler,
+            HelperSet::LoadingScreen,
+            3,
+            |_| true
+        ));
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
@@ -716,19 +742,21 @@ fn a_class_changed_in_a_window_makes_the_set_again() {
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
-            .len()
-            == 3));
+        assert!(helpers_become(
+            &scheduler,
+            HelperSet::LoadingScreen,
+            3,
+            |_| true
+        ));
         let mut lower = config;
         lower.preparation.helper_class = Some(ThreadClass::Idle);
         scheduler.apply(&lower, &topology)?;
-        assert!(until(|| {
-            let listed = helpers_of(&scheduler, HelperSet::LoadingScreen);
-            listed.len() == 3
-                && listed
-                    .iter()
-                    .all(|record| record.requested == ThreadClass::Idle)
-        }));
+        assert!(helpers_become(
+            &scheduler,
+            HelperSet::LoadingScreen,
+            3,
+            asked(ThreadClass::Idle)
+        ));
         window.close();
         Ok::<(), TaskError>(())
     })
@@ -844,21 +872,20 @@ fn a_helper_never_raises_its_priority() {
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
-            .len()
-            == 3));
-        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
-            .iter()
-            .all(|record| record.requested == ThreadClass::Economy)));
+        assert!(helpers_become(
+            &scheduler,
+            HelperSet::LoadingScreen,
+            3,
+            asked(ThreadClass::Economy)
+        ));
         config.preparation.helper_class = Some(ThreadClass::Standard);
         scheduler.apply(&config, &topology)?;
-        assert!(until(|| {
-            let listed = helpers_of(&scheduler, HelperSet::LoadingScreen);
-            listed.len() == 3
-                && listed
-                    .iter()
-                    .all(|record| record.requested == ThreadClass::Standard)
-        }));
+        assert!(helpers_become(
+            &scheduler,
+            HelperSet::LoadingScreen,
+            3,
+            asked(ThreadClass::Standard)
+        ));
         window.close();
         Ok::<(), TaskError>(())
     })
@@ -873,9 +900,12 @@ fn a_helper_never_raises_its_priority() {
 fn helpers_stop_under_critical_pressure() {
     within(|| {
         let (scheduler, spawner, window) = preparing()?;
-        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
-            .len()
-            == 3));
+        assert!(helpers_become(
+            &scheduler,
+            HelperSet::LoadingScreen,
+            3,
+            |_| true
+        ));
         window.set_memory(MemoryPressure::Critical, 64 << 30, 0);
         assert_eq!(scheduler.preparation_width(), 1, "`H` at zero, `M` at one");
         let release = Arc::new(AtomicBool::new(false));
