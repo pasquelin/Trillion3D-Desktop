@@ -1586,6 +1586,22 @@ mod measure_tests {
         }
     }
 
+    /// A scheduler of `config` on `topology` that did not wait for its workers, their threads
+    /// held until the flag returned is set; the caller lets them go by a guard
+    /// (`Lift::releasing`) declared after the scheduler.
+    fn start_held(
+        config: &SchedulerConfig,
+        topology: &CpuTopology,
+    ) -> Result<(Scheduler, Arc<AtomicBool>), TaskError> {
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let scheduler = Scheduler::start_with(config, topology, Box::new(provider))?;
+        Ok((scheduler, go))
+    }
+
     /// Two workers of frame, none of service, the probe on (it is by default).
     fn two_of_frame() -> SchedulerConfig {
         SchedulerConfig {
@@ -1655,12 +1671,7 @@ mod measure_tests {
     fn a_measure_asked_at_a_start_that_did_not_wait_never_runs_with_the_calibration()
     -> Result<(), TaskError> {
         let topology = CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
-        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&two_of_frame(), &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
@@ -1691,12 +1702,7 @@ mod measure_tests {
     fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_with_the_spinning()
     -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
-        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&two_of_frame(), &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
@@ -1732,12 +1738,7 @@ mod measure_tests {
     fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_during_an_image()
     -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
-        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&two_of_frame(), &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
@@ -1817,13 +1818,7 @@ mod measure_tests {
     fn a_probe_turned_on_during_the_spinning_leaves_its_loop_to_a_worker() -> Result<(), TaskError>
     {
         let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
-        let scheduler =
-            Scheduler::start_with(&probe_off(two_of_frame()), &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&probe_off(two_of_frame()), &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
