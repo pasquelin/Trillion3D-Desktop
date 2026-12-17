@@ -323,10 +323,10 @@ fn drag(round: i32) -> DragArgs {
     }
 }
 
-/// A registry of the settings `local_settings(SMALL_RING, most)`, its main track open, a
-/// source that keeps its envelopes, and the answers kept.
-fn small_reserve(most: u32) -> Outcome<(Registry, Track, CallSource, KeptAnswers)> {
-    let registry = local_registry(&local_settings(SMALL_RING, most))?;
+/// A registry of the settings `local_settings(ring, most)`, its main track open, a source that
+/// keeps its envelopes, and the answers kept.
+fn keeping_setup(ring: u64, most: u32) -> Outcome<(Registry, Track, CallSource, KeptAnswers)> {
+    let registry = local_registry(&local_settings(ring, most))?;
     let track = Track::open(&registry, TrackId::MAIN)?;
     let source = keeping_source(&registry);
     Ok((registry, track, source, KeptAnswers::default()))
@@ -421,7 +421,7 @@ fn canonical(args: &dyn Reflect) -> Outcome<Vec<u8>> {
 
 #[test]
 fn a_local_call_allocates_nothing_once_warm() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 8)?;
     let mut args = drag(0);
     for round in 0..1000 {
         args.x = f64::from(round);
@@ -455,7 +455,7 @@ fn a_local_call_allocates_nothing_once_warm() -> Outcome {
 
 #[test]
 fn a_non_finite_float_is_refused() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 8)?;
     // No field of the arguments of a command admits an infinity (JSON, the form of the journal
     // and of a replay, has none): each float that is not finite is refused at the gate, as in
     // JSON, the field named; nothing runs, nothing is written in the journal.
@@ -494,7 +494,7 @@ fn a_non_finite_float_is_refused() -> Outcome {
 
 #[test]
 fn a_typed_argument_out_of_its_range_is_refused() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 8)?;
     let wide = DragArgs {
         x: 2.0e6,
         ..drag(1)
@@ -531,10 +531,7 @@ fn args_written_in_place_equal_the_canonical_copy() -> Outcome {
         .map(field_of_kind)
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(kinds.len(), 18, "a kind without its field: {kinds:?}");
-    let registry = local_registry(&local_settings(SMALL_RING * 8, 8))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING * 8, 8)?;
     let args = KindsArgs {
         on: true,
         count: -3,
@@ -617,7 +614,7 @@ fn the_ring_turns_and_every_kept_entry_reads_back() -> Outcome {
 
 #[test]
 fn an_argument_past_the_ring_leaves_the_old_entries_whole() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 8)?;
     let mut kept = Vec::new();
     for round in 0..10 {
         let args = drag(round);
@@ -654,7 +651,7 @@ fn an_argument_past_the_ring_leaves_the_old_entries_whole() -> Outcome {
 
 #[test]
 fn a_reused_envelope_carries_nothing_of_its_last_call() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 8)?;
     let refused = MarkArgs {
         which: 0,
         value: -1,
@@ -700,7 +697,7 @@ fn a_reused_envelope_carries_nothing_of_its_last_call() -> Outcome {
 
 #[test]
 fn a_reused_result_starts_from_its_default() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 8)?;
     for (round, which) in (0..6).zip([0, 1].into_iter().cycle()) {
         let args = MarkArgs {
             which,
@@ -737,10 +734,7 @@ fn a_reused_result_starts_from_its_default() -> Outcome {
 
 #[test]
 fn a_reserve_of_zero_keeps_today_s_path() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING * 8, 0))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING * 8, 0)?;
     for round in 0..4 {
         let args = drag(round);
         let ticket = registry.call(&mut source, CallRequest::lent("gi.view.set", &args));
@@ -763,7 +757,7 @@ fn a_reserve_of_zero_keeps_today_s_path() -> Outcome {
 
 #[test]
 fn a_full_reserve_drops_and_counts() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(2)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 2)?;
     let drags: Vec<DragArgs> = (0..3).map(drag).collect();
     given_back_in_order(
         &registry,
@@ -862,10 +856,7 @@ fn gesture_step(
 
 #[test]
 fn several_commands_up_to_the_reserve_allocate_nothing_once_warm() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING * 8, 4))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING * 8, 4)?;
     let mut drag_args = drag(1);
     let mut mark = MarkArgs { which: 0, value: 1 };
     let mut far = FarArgs { far: 1.0 };
@@ -901,7 +892,7 @@ fn several_commands_up_to_the_reserve_allocate_nothing_once_warm() -> Outcome {
 
 #[test]
 fn a_full_reserve_gives_its_oldest_to_another_command() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(2)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 2)?;
     let drag_args = drag(1);
     let mark = MarkArgs { which: 0, value: 1 };
     let far = FarArgs { far: 1.0 };
@@ -924,7 +915,7 @@ fn a_full_reserve_gives_its_oldest_to_another_command() -> Outcome {
 
 #[test]
 fn an_unknown_name_takes_no_kept_envelope() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(1)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 1)?;
     let drag_args = drag(1);
     let request = CallRequest::lent("gi.view.set", &drag_args);
     gesture_step(&registry, &mut track, &mut source, &mut answers, request)?;
@@ -971,7 +962,7 @@ fn reserve_envelopes_makes_the_ring_whole_ahead() -> Outcome {
 
 #[test]
 fn a_kept_box_that_takes_no_copy_gives_way_to_a_new_one() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 8)?;
     let args = drag(2);
     let mut answer = lent_call(
         &registry,
@@ -1077,7 +1068,7 @@ fn a_call_refused_after_its_arguments_keeps_their_box() -> Outcome {
 
 #[test]
 fn a_call_refused_before_its_name_is_checked_keeps_its_command() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 8)?;
     let args = drag(1);
     let request = CallRequest::lent("gi.view.set", &args);
     gesture_step(&registry, &mut track, &mut source, &mut answers, request)?;
@@ -1101,7 +1092,7 @@ fn a_call_refused_before_its_name_is_checked_keeps_its_command() -> Outcome {
 
 #[test]
 fn a_full_reserve_keeps_the_envelopes_given_back_last() -> Outcome {
-    let (registry, mut track, mut source, mut answers) = small_reserve(2)?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 2)?;
     let drag_args = drag(1);
     let mark = MarkArgs { which: 0, value: 1 };
     let far = FarArgs { far: 1.0 };

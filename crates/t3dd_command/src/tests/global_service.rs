@@ -1930,14 +1930,18 @@ fn ends_registry() -> Outcome<(Registry, std::sync::Arc<HeldJobs>)> {
     Ok((registry, runner))
 }
 
-/// Starts the job of `name`: its envelope says it is pending.
-fn start_job(registry: &Registry, source: &mut CallSource, name: &str) -> Outcome {
+/// Starts the job of `name`: its envelope says it is pending. Its job.
+fn start_job(
+    registry: &Registry,
+    source: &mut CallSource,
+    name: &str,
+) -> Outcome<crate::ids::JobId> {
     let started = registry
         .call(source, CallRequest::json(name, "{}"))
         .ready()
         .ok_or("a job answers pending at once")?;
     assert_eq!(started.status, Status::Pending, "{started:?}");
-    Ok(())
+    Ok(started.job.ok_or("a job")?)
 }
 
 #[test]
@@ -2707,15 +2711,6 @@ fn ends_waiting_room(registry: &Registry, track: TrackId) -> usize {
         .map_or(0, |inbound| inbound.ends_waiting_room.len())
 }
 
-/// Starts the job of `gi.track.run` from `source`: its job.
-fn start_track_job(registry: &Registry, source: &mut CallSource) -> Outcome<crate::ids::JobId> {
-    Ok(registry
-        .call(source, CallRequest::json("gi.track.run", "{}"))
-        .ready()
-        .and_then(|envelope| envelope.job)
-        .ok_or("a job")?)
-}
-
 /// The queue of the main track filled, then one turn of `runner`: the end of the job it runs
 /// finds no room and sleeps, listed in the ends that wait for room. The place of the main track.
 #[track_caller]
@@ -2837,11 +2832,7 @@ fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     main.step(&registry);
     drain(&registry);
     // A job kept aside by the registry, as a script that waits for its next line is.
-    let job = registry
-        .call(&mut source, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .and_then(|envelope| envelope.job)
-        .ok_or("a job")?;
+    let job = start_job(&registry, &mut source, "demo.run")?;
     runner.run_once(&registry);
     registry.pause_job(job)?;
     runner.run_once(&registry);
@@ -2870,7 +2861,7 @@ fn a_job_asleep_is_listed_once() -> Outcome {
     let (registry, runner) = ends_registry()?;
     let mut main = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
-    let job = start_track_job(&registry, &mut source)?;
+    let job = start_job(&registry, &mut source, "gi.track.run")?;
     // Its end finds the queue of the main track full: listed, asleep.
     let inbound = end_asleep_the_queue_full(&registry, &runner)?;
     // Taken up before any boundary (as when it saw room, then lost it), it finds the queue
@@ -4422,7 +4413,7 @@ fn a_job_end_left_at_the_closing_ends_its_job() -> Outcome {
     let (registry, runner) = ends_registry()?;
     let main = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
-    let job = start_track_job(&registry, &mut source)?;
+    let job = start_job(&registry, &mut source, "gi.track.run")?;
     // Its end enters the queue of the track.
     runner.run_once(&registry);
     let running = registry.job_info(job).map(|info| info.state);
@@ -4443,7 +4434,7 @@ fn a_job_end_waiting_room_ends_at_the_closing() -> Outcome {
     let (registry, runner) = ends_registry()?;
     let main = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
-    let job = start_track_job(&registry, &mut source)?;
+    let job = start_job(&registry, &mut source, "gi.track.run")?;
     let inbound = end_asleep_the_queue_full(&registry, &runner)?;
     // Read before the closing: once closed, the track is no longer found open.
     let room = &inbound.ends_waiting_room;
@@ -4489,7 +4480,7 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
         .job_max_running
         .store(1, std::sync::atomic::Ordering::Relaxed);
     let mut source = interface();
-    let job = start_track_job(&registry, &mut source)?;
+    let job = start_job(&registry, &mut source, "gi.track.run")?;
     runner.run_once(&registry);
     let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
     let mut end = inbound.inbound.pop().ok_or("its end in the queue")?;
@@ -4523,7 +4514,7 @@ fn a_job_end_of_a_track_removed_is_never_applied_to_the_track_born_at_its_place(
     let (registry, runner) = ends_registry()?;
     let main = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
-    let job = start_track_job(&registry, &mut source)?;
+    let job = start_job(&registry, &mut source, "gi.track.run")?;
     // The track removed, its job not run yet; a track born at its place.
     registry.close_track_for_good(main.commands, None);
     let mut born = Track::open(&registry, TrackId::MAIN)?;
@@ -4557,7 +4548,7 @@ fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
         .store(1, std::sync::atomic::Ordering::Relaxed);
     let first = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
-    let job = start_track_job(&registry, &mut source)?;
+    let job = start_job(&registry, &mut source, "gi.track.run")?;
     registry.close_track_for_good(first.commands, None);
     let second = Track::open(&registry, TrackId::MAIN)?;
     registry.close_track_for_good(second.commands, None);
@@ -4597,7 +4588,7 @@ fn a_job_of_a_track_not_open_belongs_to_its_next_table() -> Outcome {
     let removed = main.commands.generation();
     registry.close_track_for_good(main.commands, None);
     let mut source = interface();
-    let job = start_track_job(&registry, &mut source)?;
+    let job = start_job(&registry, &mut source, "gi.track.run")?;
     let mut born = Track::open(&registry, TrackId::MAIN)?;
     assert_eq!(born.commands.generation(), removed + 1);
     runner.run_once(&registry);
