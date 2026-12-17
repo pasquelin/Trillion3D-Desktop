@@ -12,11 +12,17 @@ use t3dd_frame::commands::{
 
 use super::bench::{Bench, result_of};
 use crate::l2_common::within;
+use t3dd_base::test_support::allocations_of;
 
 /// What `frame.wait` answers at once to `args`.
 fn wait_now(bench: &Bench, args: &str) -> Result<WaitResult, String> {
     result_now(&bench.status, FrameWaitCommand::NAME, args)
 }
+
+/// Fixed (test): the steps of time played before a count, so that every reserve is made.
+const WARM: u32 = 6;
+/// Fixed (test): the steps of time a count of the allocations covers.
+const SAID: u32 = 4;
 
 #[test]
 fn the_board_says_steps_and_a_pause_with_its_call() {
@@ -29,8 +35,14 @@ fn the_board_says_steps_and_a_pause_with_its_call() {
             SourceId::live(7),
         )
         .unwrap_or_else(|said| panic!("{said}"));
-        bench.steps_of_time(6);
+        bench.steps_of_time(WARM);
+        // The steps said while a listener is subscribed, then the pause said: nothing allocated
+        // on the conductor's thread.
+        let counted = allocations_of!(|| bench.steps_of_time(SAID));
+        assert_eq!(counted, 0, "the conductor allocated to say the steps");
         let pause = bench.call(track, FramePauseCommand::NAME, "{}");
+        let counted = allocations_of!(|| bench.steps_of_time(SAID));
+        assert_eq!(counted, 0, "the conductor allocated to say the pause");
         let _ = bench.final_answer(pause);
         bench.steps_of_time(2);
         bench.status.sort_events(&mut sorter);
@@ -91,7 +103,7 @@ fn wait_never_answers_false() {
     within(|| {
         let mut bench = Bench::new();
         let track = bench.track("l6b.topics.published", false);
-        bench.steps_of_time(2);
+        bench.steps_of_time(WARM);
         let (topics, mut sorter) =
             listen(&bench.status, &[STATE_PUBLISHED.name], SourceId::live(8))
                 .unwrap_or_else(|said| panic!("{said}"));
@@ -103,8 +115,10 @@ fn wait_never_answers_false() {
             &format!(r#"{{"track":"{raw}","ticks":3,"wait_ms":60000}}"#),
         );
         assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
-        // The cycle after the wait says the state published, once.
-        bench.step();
+        // The cycle after the wait says the state published, once, with nothing allocated on
+        // the conductor's thread.
+        let counted = allocations_of!(|| bench.step());
+        assert_eq!(counted, 0, "the conductor allocated to publish its state");
         bench.status.sort_events(&mut sorter);
         let published = bench.status.read_events(&topics, 0, usize::MAX).events;
         assert_eq!(

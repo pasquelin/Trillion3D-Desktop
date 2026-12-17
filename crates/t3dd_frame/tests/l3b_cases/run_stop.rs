@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use t3dd_base::NanoDuration;
+use t3dd_base::test_support::allocations_of;
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::FrameRunSettings;
 use t3dd_frame::step::StepSystem;
@@ -38,6 +39,19 @@ const LATE_MS: u64 = 500;
 fn write(service: &mut SettingsService, name: &str, value: u64) {
     let entry = named_session_write(name, SettingValue::Unsigned(value));
     assert!(service.push(entry).is_ok());
+}
+
+/// A run of the loop of `rig` that stops by itself, its allocations on the conductor's thread
+/// counted: the count. No stopper of the tests beside it (its thread would be counted): a run
+/// that never stops is cut by the bound of the test.
+fn counted_run(rig: &mut Rig) -> u64 {
+    let mut ran = None;
+    let counted =
+        allocations_of!(|| ran = Some(rig.conductor.run(&rig.scheduler, &mut rig.services)));
+    if let Some(Err(error)) = ran {
+        panic!("the loop failed: {error}");
+    }
+    counted
 }
 
 /// The steps the main track `main` of `rig` played.
@@ -101,6 +115,18 @@ fn a_loop_stops_after_its_time() {
             ran >= Duration::from_millis(MS),
             "it stopped no sooner than its time: {ran:?}"
         );
+        // A second run, every reserve made by the first: its stop by its time allocates nothing
+        // on the conductor's thread.
+        let began = Instant::now();
+        let counted = counted_run(&mut rig);
+        assert!(
+            began.elapsed() >= Duration::from_millis(MS),
+            "the second run counted its own time"
+        );
+        assert_eq!(
+            counted, 0,
+            "the conductor allocated in a run stopped by its time"
+        );
     });
 }
 
@@ -118,9 +144,13 @@ fn a_second_run_counts_its_own_steps() {
         rig.run_until(BOUND, || false);
         let first = played(&rig, main);
         assert!(first >= STEPS, "the first run played its steps: {first}");
-        let began = Instant::now();
-        rig.run_until(BOUND, || false);
-        assert!(began.elapsed() < BOUND, "the second run stopped by itself");
+        // The second run, every reserve made by the first: its stop by its steps allocates
+        // nothing on the conductor's thread.
+        let counted = counted_run(&mut rig);
+        assert_eq!(
+            counted, 0,
+            "the conductor allocated in a run stopped by its steps"
+        );
         let second = played(&rig, main) - first;
         assert!(
             second >= STEPS,

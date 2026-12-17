@@ -139,8 +139,16 @@ fn a_stalled_control_ends() {
         let stall = FrameCommandSettings::default().hold_stall_ms;
         // A track alone: its steps never come either.
         let alone = bench.track("l6b.stalled.alone", true);
+        bench.steps_of_time(WARM);
         let step = bench.call(alone, FrameStepCommand::NAME, r#"{"steps":2}"#);
-        let answer = bench.final_answer_within(step, steps_of_ms(stall) * 2);
+        // From the call to the end posted, past the delay of a stall: nothing allocated on the
+        // conductor's thread.
+        let counted = allocations_of!(|| bench.steps_of_time(steps_of_ms(stall) * 2));
+        assert_eq!(
+            counted, 0,
+            "the conductor allocated for the stall of a track alone"
+        );
+        let answer = bench.final_answer(step);
         assert_eq!(answer.status, Status::Failed, "{answer:?}");
         assert_eq!(answer.error_code(), Some(control_codes::CONTROL_STALLED));
         assert_eq!(bench.state(alone), TrackState::Paused { at: TickIndex(0) });
@@ -151,8 +159,14 @@ fn a_stalled_control_ends() {
         let first = bench.track("l6b.stalled.first", true);
         let second = bench.track("l6b.stalled.second", true);
         bench.group(&[first, second], None);
+        bench.steps_of_time(WARM);
         let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":2}"#);
-        let answer = bench.final_answer_within(step, steps_of_ms(stall) * 2);
+        let counted = allocations_of!(|| bench.steps_of_time(steps_of_ms(stall) * 2));
+        assert_eq!(
+            counted, 0,
+            "the conductor allocated for the stall of a group"
+        );
+        let answer = bench.final_answer(step);
         assert_eq!(answer.status, Status::Failed, "{answer:?}");
         assert_eq!(answer.error_code(), Some(control_codes::CONTROL_STALLED));
         for track in [first, second] {

@@ -28,6 +28,7 @@ use super::clock::running_at;
 use super::commands::project_write;
 use super::service::{served, two_tracks_served, two_tracks_with};
 use super::trial::{SECOND, service_graph};
+use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::{ImageProbe, Rig, STEP_120, TestStage, image_graph, within};
 
 /// Fixed (test): the span written, the shortest the setting takes: 120 steps at 120 Hz.
@@ -259,6 +260,9 @@ const FAILING_CYCLES: u64 = 240;
 /// default: one per doubling from a step to a second, then one a second, with room.
 const FAILURES_MOST: u64 = 16;
 
+/// Fixed (format): the words of the journal that say the wait after a lot of service failed.
+const FAIL_WAIT_SAID: &str = "its next lot of service waits";
+
 /// A lot of service that fails every time is tried again after a wait that doubles, never at
 /// each cycle and never given up; served again, the count starts over (`docs/design/frame.md`
 /// amendment 69 point 18).
@@ -291,11 +295,19 @@ fn a_lot_of_service_that_fails_waits_longer_each_time() {
             )
         };
         let mut at = WARM;
-        for _ in 0..FAILING_CYCLES {
-            rig.ask_service(main);
-            rig.settle(start.saturating_add(NanoDuration(at * STEP_120)));
-            at += 1;
-        }
+        let said = || journal_lines_after(0, t3dd_frame::CHANNEL, FAIL_WAIT_SAID);
+        let said_before = said();
+        // The failures, their waits and the lines of the journal that say them: nothing
+        // allocated on the conductor's thread.
+        let counted = allocations_of!(|| {
+            for _ in 0..FAILING_CYCLES {
+                rig.ask_service(main);
+                rig.settle(start.saturating_add(NanoDuration(at * STEP_120)));
+                at += 1;
+            }
+        });
+        assert_eq!(counted, 0, "the conductor allocated for the failures");
+        assert!(said() > said_before, "the waits are said in the journal");
         let failed = failures(&rig) - before;
         assert!(
             (2..=FAILURES_MOST).contains(&failed),
