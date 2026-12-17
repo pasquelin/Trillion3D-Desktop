@@ -4,11 +4,12 @@
 //! wait, node S6 of each lot of service reserves the rings of its track anew, and that of the
 //! main track the rings of the images of the stages; once every ring is of the new reserve, the
 //! conductor says the rings reloaded and the values run. The numbers of the history go on from
-//! one ring to the next.
+//! one ring to the next. No ring is reserved nor given back on the thread of the conductor: a
+//! reload in a steady state allocates nothing there.
 
 use std::sync::Arc;
 
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_command::Registry;
 use t3dd_frame::commands::{FRAME_SET, FrameHistoryReadCommand, HistoryPage, StatusBoard};
 use t3dd_frame::settings::FrameHistorySettings;
@@ -27,6 +28,28 @@ const SPAN_MS: u64 = 1_000;
 const CEILING_HZ: u64 = 30;
 /// Fixed (test): the steps played after the writes, past what either new ring holds.
 const STEPS: u64 = 300;
+/// Fixed (test): the steps played before the writes, for the conductor to reach its steady
+/// state.
+const WARM: u64 = 300;
+
+/// The writes of the span and of the ceiling of the tests, pushed to `service`.
+fn write_spans(service: &mut t3dd_settings::commands::SettingsService) {
+    for (at, (name, value)) in [
+        (FrameHistorySettings::SPAN_MS_NAME, SPAN_MS),
+        (FrameHistorySettings::IMAGE_RATE_CEILING_HZ_NAME, CEILING_HZ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let entry = project_write(
+            service.registry().decl_index(),
+            name,
+            SettingValue::Unsigned(value),
+            u64::try_from(at).unwrap_or(u64::MAX) + 1,
+        );
+        assert!(service.push(entry).is_ok());
+    }
+}
 
 /// The running value of the common setting `name`, as the settings service of the main track
 /// says.
@@ -54,23 +77,7 @@ fn rings_are_reserved_anew_when_their_span_changes() {
     within(|| {
         let (mut rig, main, _) = two_tracks_with(
             &[("frame", FrameHistorySettings::DECL)],
-            |service| {
-                for (at, (name, value)) in [
-                    (FrameHistorySettings::SPAN_MS_NAME, SPAN_MS),
-                    (FrameHistorySettings::IMAGE_RATE_CEILING_HZ_NAME, CEILING_HZ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let entry = project_write(
-                        service.registry().decl_index(),
-                        name,
-                        SettingValue::Unsigned(value),
-                        u64::try_from(at).unwrap_or(u64::MAX) + 1,
-                    );
-                    assert!(service.push(entry).is_ok());
-                }
-            },
+            write_spans,
             None,
             &[StepSystem::core(&SECOND)],
             |rig| service_graph(rig, ServiceTemplate::track()),
@@ -128,5 +135,40 @@ fn rings_are_reserved_anew_when_their_span_changes() {
             shown.images.len()
         );
         assert!(shown.lost > 0, "a ring of 30 images lost some: {shown:?}");
+    });
+}
+
+#[test]
+fn a_reload_of_the_rings_allocates_nothing_on_the_conductor_thread() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks_with(
+            &[("frame", FrameHistorySettings::DECL)],
+            |_| {},
+            None,
+            &[StepSystem::core(&SECOND)],
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        let images = Arc::new(ImageProbe::default());
+        let start = rig.conductor.time();
+        let graph = image_graph(&rig.scheduler, &images);
+        rig.add_stage(name_key("history_stage"), TestStage::new(graph, 60, start));
+        served(&mut rig, &[main], start, 0..WARM);
+        write_spans(super::home_settings::home_settings(&mut rig));
+        let counted = allocations_of!(|| served(&mut rig, &[main], start, WARM..WARM + STEPS));
+        // The reload happened in the counted window.
+        for (name, value) in [
+            (FrameHistorySettings::SPAN_MS_NAME, SPAN_MS),
+            (FrameHistorySettings::IMAGE_RATE_CEILING_HZ_NAME, CEILING_HZ),
+        ] {
+            assert_eq!(
+                running(&mut rig, name),
+                Some(SettingValue::Unsigned(value)),
+                "{name} runs once the rings are reloaded"
+            );
+        }
+        assert_eq!(
+            counted, 0,
+            "a reload of the rings allocates nothing on the thread of the conductor"
+        );
     });
 }

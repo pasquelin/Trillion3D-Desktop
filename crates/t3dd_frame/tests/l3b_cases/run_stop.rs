@@ -1,6 +1,7 @@
 //! The loop that stops by itself (`docs/design/frame.md` amendment 17 point 164):
 //! `frame.run.stop_after_ticks` stops it once its main track played that many steps, read by the
-//! conductor in the copies of the main track after a version; at 0, it runs until it is told.
+//! conductor in the copies of the main track after a version; `frame.run.stop_after_ms` stops it
+//! that long after its first cycle; at 0, it runs until it is told.
 
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,8 @@ use crate::l2_common::within;
 
 /// Fixed (test): the steps after which the loop stops.
 const STEPS: u64 = 30;
+/// Fixed (test): the milliseconds after which the loop stops.
+const MS: u64 = 300;
 /// Fixed (test): how long the test lets the loop run before it asks the stop itself.
 const BOUND: Duration = Duration::from_secs(60);
 
@@ -42,6 +45,35 @@ fn a_loop_stops_after_its_steps() {
         assert!(
             played >= STEPS,
             "it stopped once its steps were played: {played}"
+        );
+    });
+}
+
+#[test]
+fn a_loop_stops_after_its_time() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks_of(
+            &[("frame", FrameRunSettings::DECL)],
+            |service| {
+                let entry = named_session_write(
+                    FrameRunSettings::STOP_AFTER_MS_NAME,
+                    SettingValue::Unsigned(MS),
+                );
+                assert!(service.push(entry).is_ok());
+            },
+            None,
+        );
+        rig.ask_service(main);
+        let began = Instant::now();
+        rig.run_until(BOUND, || false);
+        let ran = began.elapsed();
+        assert!(
+            ran < BOUND,
+            "the loop stopped by itself, before the test asked it"
+        );
+        assert!(
+            ran >= Duration::from_millis(MS),
+            "it stopped no sooner than its time: {ran:?}"
         );
     });
 }
