@@ -764,6 +764,17 @@ mod tests {
         at
     }
 
+    /// Calm periods of climb, of images of `work_ms`, from `at` until `until_ms`: where they end,
+    /// and the most `guard` allowed at the end of one.
+    fn most_allowed(guard: &Guard, work_ms: u64, mut at: u64, until_ms: u64) -> (u64, u32) {
+        let mut most = 0;
+        while at < until_ms {
+            at = calm(guard, u64::from(config().climb_images), work_ms, at);
+            most = most.max(guard.allows());
+        }
+        (at, most)
+    }
+
     /// Converged after a blame, the guard probes above `H_safe` only on a change of the load: the
     /// same stages working as much, it stays there however long the calm lasts (amendment 72
     /// point 4 bis (d), amendment 76 round 4 G2). Fault planted before it: a probe after every
@@ -776,23 +787,13 @@ mod tests {
         assert!(judge(&guard, report(GuardStage::Output, 40, 16, at)));
         let safe = guard.status().safe;
         // The same load, four periods of memory: never above `H_safe`.
-        let mut at = at;
-        let mut most = 0;
-        while at < 4 * memory_ms {
-            at = calm(&guard, u64::from(config().climb_images), 8, at);
-            most = most.max(guard.allows());
-        }
+        let (at, most) = most_allowed(&guard, 8, at, 4 * memory_ms);
         assert!(
             most <= safe,
             "{most} above `H_safe` {safe} without a change of the load"
         );
         // The load changes: a probe above `H_safe`.
-        let mut most = 0;
-        let until = at + memory_ms;
-        while at < until {
-            at = calm(&guard, u64::from(config().climb_images), 4, at);
-            most = most.max(guard.allows());
-        }
+        let (_, most) = most_allowed(&guard, 4, at, at + memory_ms);
         assert!(most > safe, "no probe on a change of the load");
     }
 
@@ -806,15 +807,11 @@ mod tests {
         let memory_ms = config().memory.0 / MS;
         let at = climb_to(&guard, 6, 0);
         let failed = guard.allows();
-        let mut at = at + 16;
+        let at = at + 16;
         assert!(judge(&guard, report(GuardStage::Output, 40, 16, at)));
         // Within the memory: never at the level that failed.
         let blamed_at = at;
-        let mut most = 0;
-        while at < blamed_at + memory_ms - 1000 {
-            at = calm(&guard, u64::from(config().climb_images), 8, at);
-            most = most.max(guard.allows());
-        }
+        let (mut at, most) = most_allowed(&guard, 8, at, blamed_at + memory_ms - 1000);
         assert!(
             most < failed,
             "{most} at the level that failed, {failed}, within the memory"
@@ -947,12 +944,7 @@ mod tests {
         let at = calm(&guard, images - 1, 14, at) + 16;
         assert!(judge(&guard, report(GuardStage::Output, 40, 16, at)));
         let safe = guard.status().safe;
-        let mut at = at;
-        let mut most = 0;
-        while at < 4 * memory_ms {
-            at = calm(&guard, images, 8, at);
-            most = most.max(guard.allows());
-        }
+        let (_, most) = most_allowed(&guard, 8, at, 4 * memory_ms);
         assert!(
             most <= safe,
             "{most} above `H_safe` {safe} under a steady load"
