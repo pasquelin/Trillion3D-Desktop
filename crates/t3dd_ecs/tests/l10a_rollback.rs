@@ -529,3 +529,22 @@ fn family_cursor_rolls_back_with_world() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn capture_nodes_one_per_predicted_store_then_the_close() -> Outcome {
+    let world = rewind_world()?;
+    let nodes = t3dd_ecs::rollback::capture_nodes(world.id(), world.types());
+    // The speed, the load, the placement, the global placement and the parent: the types
+    // `predicted` with a column; then one exclusive node that closes the step.
+    assert_eq!(nodes.stores.len(), 5);
+    assert!(
+        nodes
+            .stores
+            .iter()
+            .all(|node| node.name == "ecs.rollback.photo.store")
+    );
+    assert_eq!(nodes.close.name, "ecs.rollback.photo.close");
+    let mut spec = t3dd_tasks::GraphSpec::default();
+    assert_eq!(nodes.append_to(&mut spec), 0..6);
+    Ok(())
+}
