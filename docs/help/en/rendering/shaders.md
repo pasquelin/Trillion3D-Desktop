@@ -33,8 +33,10 @@ module `gpu`.
   targets once. A structure of another layout is named by its ranks in the package (its
   interface and its place there); one the package does not read refuses the declaration
   (`shader.package_refused`).
-- **A failure is never missed by the gate.** A creation of the loading that finds its pipeline
-  made already, and failed, counts that failure in the gate once.
+- **A failure is never missed by the gate, and counted once.** A creation of the loading that
+  finds its pipeline made already (shared by its key, asked again, admitted with a shape, or
+  waiting for bytes read again) is waited for while it is pending, and its failure is counted once
+  per pipeline. Nothing enters the gate after the loading.
 
 ## The words
 
@@ -88,7 +90,8 @@ closing; the loading goes on). Each is said at a point of service of the module.
 | `shader.unforeseen.queue_slots` | 256 | the places of the queue of the unforeseen cases of one image |
 | `shader.unforeseen.distinct_slots` | 4,096 | the distinct cases captured |
 | `shader.prepare.order` | `longest_first` | the order of the creations of the gate: `longest_first`, `first_use`, `declared` |
-| `shader.prepare.in_flight` | empty: twice the allowed cores | the creations handed to the layer at once |
+| `shader.prepare.in_flight` | empty: `shader.prepare.in_flight_per_core` times the allowed cores | the creations handed to the layer at once |
+| `shader.prepare.in_flight_per_core` | 2 (not measured yet) | the creations in flight per allowed core when `shader.prepare.in_flight` is empty: one running and one waiting (1 to 16) |
 | `shader.prepare.warn_after_ms` | 10,000 | how long the gate may stay closed before it is said (`shader.gate_late`) |
 | `shader.prepare.poll_ms` | 10 | how often the creations in flight are read, while one is |
 | `shader.inventory.capture` | empty: on in development, off in a shipped game | whether the unforeseen cases are captured |
@@ -122,8 +125,8 @@ closing; the loading goes on). Each is said at a point of service of the module.
   device in the layer.
 - `shader.package.dir` empty reads nothing at the opening, and `shader.package.load` takes a path
   of the system, until a module is given the folder of its project.
-- `shader.prepare.in_flight` empty is twice the allowed cores (the rule of Metal); the rule of
-  Vulkan and Direct3D 12 comes with their realizations.
+- `shader.prepare.in_flight` empty is `shader.prepare.in_flight_per_core` (2) times the allowed
+  cores (the rule of Metal); the rule of Vulkan and Direct3D 12 comes with their realizations.
 - No shared structure is compiled in the game yet: every layout of a package is taken until the
   generated declarations of the structures exist.
 - A file of a package starts with a fixed header (a mark, the version of the format, the BLAKE3

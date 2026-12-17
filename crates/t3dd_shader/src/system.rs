@@ -1017,10 +1017,11 @@ impl ShaderSystem {
     }
 
     /// Forgets the pipelines of the recipes `gone` selects, and every index to them; one still
-    /// pending leaves the gate as ended without failure. A pipeline another live recipe shares (by
+    /// pending leaves the gate as ended without failure, and is no longer counted as asked. A pipeline another live recipe shares (by
     /// its folded key) stays, now that recipe's.
     fn forget_made(&mut self, gone: impl Fn(RecipeId) -> bool) {
         let gate = &self.gate;
+        let per_need = &mut self.counts.per_need;
         self.made.retain_mut(|made| {
             made.aliases.retain(|(recipe, _)| !gone(*recipe));
             if !gone(made.recipe) {
@@ -1031,8 +1032,14 @@ impl ShaderSystem {
                 made.variant = variant;
                 return true;
             }
-            if made.in_gate && made.state == MadeState::Pending {
-                gate.leave(false);
+            if made.state == MadeState::Pending {
+                // Its end will never be read: no longer asked, so that asked stays ready plus
+                // failed under its need.
+                let asked = &mut per_need[made.need.rank()].requested;
+                *asked = asked.saturating_sub(1);
+                if made.in_gate {
+                    gate.leave(false);
+                }
             }
             false
         });
@@ -1562,16 +1569,31 @@ impl ShaderSystem {
             _ => {}
         }
         self.unpark(parked);
-        match bytes {
-            Some(BytesFor::Held) => {
-                let gate = GateEntry::of(parked.counted, need == Need::ForLoad);
-                let _ = self.create(device, parked.recipe, parked.variant, need, gate);
+        // Its place in the gate, or that of a twin parked from the queue, taken with it.
+        let made = self
+            .recipe(parked.recipe)
+            .and(self.by_key.get(&(parked.recipe, parked.variant)).copied());
+        if made.is_some() || bytes == Some(BytesFor::Held) {
+            let queued = parked.counted || self.take_queued(parked.recipe, parked.variant);
+            let gate = GateEntry::of(queued, self.enters_gate(need));
+            match made {
+                // Made meanwhile: it counts in the gate as a creation would, by the one rule.
+                Some(rank) => self.join_gate(rank, gate),
+                None => {
+                    let _ = self.create(device, parked.recipe, parked.variant, need, gate);
+                }
             }
+        } else if parked.counted {
             // Gone, or its bytes will never come back: it is not created.
-            _ if parked.counted => self.gate.leave(bytes == Some(BytesFor::Refused)),
-            _ => {}
+            self.gate.leave(bytes == Some(BytesFor::Refused));
         }
         false
+    }
+
+    /// Whether a creation asked for `need` enters the gate: asked for the loading, while it lasts.
+    /// Nothing enters it after the loading.
+    fn enters_gate(&self, need: Need) -> bool {
+        need == Need::ForLoad && !self.loading_done
     }
 
     /// Asks each of `packages` read again, once ([`Self::ask_reread`]).
@@ -1727,7 +1749,8 @@ impl ShaderSystem {
         if let Some(rank) = self.by_key.get(&(recipe, variant)).copied() {
             self.counts.reused += 1;
             // Asked for the loading, it counts in the gate as a creation would.
-            let gate = GateEntry::of(self.take_queued(recipe, variant), need == Need::ForLoad);
+            let queued = self.take_queued(recipe, variant);
+            let gate = GateEntry::of(queued, self.enters_gate(need));
             self.join_gate(rank, gate);
             return Ok(self.own(rank, owner, quality));
         }
@@ -1753,7 +1776,7 @@ impl ShaderSystem {
                 }
                 BytesFor::Held => {
                     let queued = self.take_queued(recipe, variant);
-                    let gate = GateEntry::of(queued, need == Need::ForLoad);
+                    let gate = GateEntry::of(queued, self.enters_gate(need));
                     let rank = self.create(device, recipe, variant, need, gate)?;
                     self.wake();
                     return Ok(self.own(rank, owner, quality));
@@ -1969,8 +1992,14 @@ impl ShaderSystem {
                     self.gate.enter();
                 }
             }
-            // Counted already: given back, as its pipeline ended or is waited for once.
-            (state, GateEntry::Counted) => self.gate.leave(state == MadeState::Failed),
+            // Counted already: given back, as its pipeline ended or is waited for once; its
+            // failure counted only if the gate never saw it, so that one pipeline counts one
+            // failure whatever the order of its sharers.
+            (state, GateEntry::Counted) => {
+                let seen = made.in_gate;
+                made.in_gate = true;
+                self.gate.leave(state == MadeState::Failed && !seen);
+            }
             // Failed outside the gate: it enters and leaves at once, its failure seen once.
             (MadeState::Failed, GateEntry::Enter) if !made.in_gate => {
                 made.in_gate = true;
@@ -2071,10 +2100,9 @@ impl ShaderSystem {
             .collect::<Option<Vec<usize>>>()
             .ok_or(ShaderError::UnknownPipeline { owner: owner.0 })?;
         for rank in ranks {
-            let made = &mut self.made[rank];
-            if !self.loading_done && made.state == MadeState::Pending && !made.in_gate {
-                made.in_gate = true;
-                self.gate.enter();
+            // During the loading, by the one rule: waited for while pending, its failure counted.
+            if !self.loading_done {
+                self.join_gate(rank, GateEntry::Enter);
             }
             let quality = self.made[rank].quality;
             let _ = self.own(rank, owner, quality);

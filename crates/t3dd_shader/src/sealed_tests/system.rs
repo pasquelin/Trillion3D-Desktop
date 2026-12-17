@@ -808,3 +808,214 @@ fn the_recipes_are_found_by_their_names() {
         assert!(system.recipes_by_name().is_empty());
     });
 }
+
+/// The triangle of the test shaders whose creations the layer refuses (more pushed bytes than any
+/// device carries), its variants folded to one key when `twins`, and `inventory`.
+fn failing_package(
+    shaders: &TestShaders,
+    twins: bool,
+    inventory: Vec<t3dd_shader_package::format::InventoryEntry>,
+) -> t3dd_shader_package::PackageBytes {
+    let mut recipes = test_recipes(shaders);
+    if twins {
+        recipes[0].variants = vec![same_triangle(shaders, 0), same_triangle(shaders, 1)];
+    }
+    let mut package = package_value(shaders, recipes, inventory);
+    package.interfaces[0].push_bytes = u32::MAX;
+    written(&package)
+}
+
+/// Two creations of one variant parked for the bytes of its neutral matter, given back, one from
+/// the queue of the gate and one from a request, in either order: the one served first takes the
+/// place of the other in the gate, so that the gate waits for the pipeline while it is pending and
+/// counts its failure. Fault seen failing: the request created it outside the gate, and the entry
+/// of the queue, finding it made, gave its place back as ended: the gate open on a pending
+/// pipeline, its failure unseen.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn parked_twins_keep_one_place_in_the_gate() {
+    on_device(|shaders, device, host| {
+        for queue_first in [false, true] {
+            let mut system = system_of(ShaderConfig {
+                keep_bytes: Some(false),
+                ..config()
+            });
+            let neutral_bytes = || {
+                package_with(
+                    shaders,
+                    vec![slotted(shaders, "test.neutral", true)],
+                    Vec::new(),
+                )
+            };
+            let neutral = load(&mut system, device, neutral_bytes());
+            system.mark_loading_done();
+            let _ = system.serve(device);
+            assert_eq!(system.packages()[0].held_bytes, 0);
+            // A creation after the loading may now be asked; the bytes of the next package stay.
+            let late = ShaderConfig {
+                policy: AfterLoadPolicy::Background,
+                ..config()
+            };
+            assert_eq!(system.configure(late, true), Ok(()));
+            // The drawn recipe, whose creations the layer refuses.
+            let mut drawn = package_value(
+                shaders,
+                vec![slotted(shaders, "test.drawn", false)],
+                vec![shipped(0, 0, 10)],
+            );
+            drawn.interfaces[0].push_bytes = u32::MAX;
+            let _ = load(&mut system, device, written(&drawn));
+            let Some(recipe) = system.recipe_named("test.drawn") else {
+                panic!("the drawn recipe is declared");
+            };
+            let gate = system.load_gate();
+            let request = |system: &mut ShaderSystem| {
+                let _ = system.request(device, recipe, AxisValues(0), Need::OnDemand, OwnerKey(1));
+            };
+            if !queue_first {
+                request(&mut system);
+            }
+            assert_eq!(system.prepare_inventory(), 1);
+            let _ = system.serve(device);
+            if queue_first {
+                request(&mut system);
+            }
+            assert_eq!(system.take_reread(), vec![(neutral, PathBuf::from(PATH))]);
+            assert_eq!(
+                system.restore_bytes(neutral, reread_package(neutral_bytes())),
+                Ok(())
+            );
+            let _ = system.serve(device);
+            assert!(!gate.is_open(), "the gate waits for the pipeline pending");
+            until_open(&mut system, device, host);
+            let counts = system.counts();
+            // The neutral matter and the drawn variant, each created once.
+            assert_eq!((counts.created, counts.failed), (2, 1));
+            assert_eq!(gate.failed(), 1, "queue first: {queue_first}");
+        }
+    });
+}
+
+/// After the loading, a request for the loading enters nothing in the gate: neither a pipeline it
+/// creates nor one made already and pending. Fault seen failing: the gate closed again after the
+/// loading by a request.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn nothing_enters_the_gate_after_the_loading() {
+    on_device(|shaders, device, _host| {
+        let mut system = system_of(ShaderConfig {
+            policy: AfterLoadPolicy::Background,
+            ..config()
+        });
+        let _ = load(&mut system, device, package_of(shaders));
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the recipe of the triangle is declared");
+        };
+        system.mark_loading_done();
+        assert_eq!(
+            system.configure(
+                ShaderConfig {
+                    policy: AfterLoadPolicy::Background,
+                    ..config()
+                },
+                true
+            ),
+            Ok(())
+        );
+        let gate = system.load_gate();
+        for (values, need) in [(0, Need::OnDemand), (0, Need::ForLoad), (1, Need::ForLoad)] {
+            let asked = system.request(device, triangle, AxisValues(values), need, OwnerKey(1));
+            assert!(asked.is_ok(), "{asked:?}");
+        }
+        assert_eq!(system.counts().created, 2);
+        assert_eq!((gate.pending(), gate.closings()), (0, 0));
+    });
+}
+
+/// One pipeline that two variants share by their folded key counts one failure in the gate,
+/// whether the second variant takes it while it is pending or once it failed. Fault seen failing:
+/// two failures for one pipeline, its own end and the place given back by the second variant.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_shared_pipeline_fails_once_in_the_gate() {
+    on_device(|shaders, device, host| {
+        // The variant 0 the longest, made and failed before the variant 1 is taken; then the
+        // variant 1 the longest, which takes the variant 0 while it is pending.
+        for (zero, one) in [(20, 10), (10, 20)] {
+            let mut system = system_of(config());
+            let inventory = vec![shipped(0, 0, zero), shipped(0, 1, one)];
+            let _ = load(
+                &mut system,
+                device,
+                failing_package(shaders, true, inventory),
+            );
+            assert_eq!(system.prepare_inventory(), 2);
+            let gate = system.load_gate();
+            until_open(&mut system, device, host);
+            let counts = system.counts();
+            assert_eq!(
+                (counts.created, counts.deduplicated, counts.failed),
+                (1, 1, 1)
+            );
+            assert_eq!(gate.failed(), 1, "lengths {zero} and {one}");
+        }
+    });
+}
+
+/// A compiled shape admitted during the loading whose pipeline failed outside the gate counts that
+/// failure in the gate. Fault seen failing: only a pending pipeline entered, the failure unseen.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_shape_admitted_sees_a_failure_made_before() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let _ = load(
+            &mut system,
+            device,
+            failing_package(shaders, false, Vec::new()),
+        );
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the recipe of the triangle is declared");
+        };
+        let Ok(asked) =
+            system.request(device, triangle, AxisValues(0), Need::OnDemand, OwnerKey(1))
+        else {
+            panic!("the triangle is asked");
+        };
+        let failed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            let _ = system.serve(device);
+            system.counts().failed == 1
+        });
+        assert!(failed, "the creation fails");
+        let gate = system.load_gate();
+        assert_eq!(gate.failed(), 0);
+        assert_eq!(system.admit_shape(&[asked.pipeline], OwnerKey(2)), Ok(()));
+        assert_eq!((gate.pending(), gate.failed()), (0, 1));
+    });
+}
+
+/// A package unloaded while a creation of the gate is pending leaves the count of the pipelines
+/// asked equal to those ready plus those failed, under every need. Fault seen failing: the pipeline
+/// forgotten still counted as asked, its end never read.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn an_unloading_keeps_asked_equal_to_ended() {
+    on_device(|shaders, device, _host| {
+        let mut system = system_of(config());
+        let package = load(&mut system, device, package_of(shaders));
+        assert_eq!(system.prepare_inventory(), 3);
+        let _ = system.serve(device);
+        assert_eq!(system.waiting(), (2, 1));
+        assert_eq!(system.counts().per_need[Need::ForLoad.rank()].requested, 1);
+        assert_eq!(system.unload_package(package), Ok(()));
+        for need in Need::ALL {
+            let counted = system.counts().per_need[need.rank()];
+            assert_eq!(
+                counted.requested,
+                counted.ready + counted.failed,
+                "{need:?}"
+            );
+        }
+    });
+}

@@ -180,6 +180,14 @@ pub(crate) struct ShaderPrepareSettings {
               sources = "project, user", writer = author)]
     pub in_flight: Option<u32>,
 
+    /// The creations in flight per allowed core under the rule `auto` of
+    /// `shader.prepare.in_flight` (when it is empty).
+    #[reflect(range(1..=16), unit = "count(creations)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: (§3.8, §9): the compiler of pipelines of Metal spreads over its own threads; one creation running and one waiting per core, so that a thread that ends finds the next at once; to measure by bench/pipelines-chargement on each API",
+              sources = "project, platform, user", writer = author)]
+    pub in_flight_per_core: u32,
+
     /// How long the gate may stay closed before it is said.
     #[reflect(range(100..=600_000), unit = "ms")]
     #[setting(default = 10_000, machine = none,
@@ -382,11 +390,6 @@ setting_sets! {
     commands: ShaderCommandsSettings,
 }
 
-/// Fixed (structure): the creations in flight per allowed core under the rule `auto` of
-/// `shader.prepare.in_flight` (Metal, §9): one that runs and one that waits, so that a thread of
-/// the compiler of the system that ends finds the next at once.
-const IN_FLIGHT_PER_UNIT: u32 = 2;
-
 /// What the rules of the settings read of the host and of the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HostRules {
@@ -442,7 +445,11 @@ impl ShaderSettings {
             in_flight: self
                 .prepare
                 .in_flight
-                .unwrap_or_else(|| rules.allowed_units.saturating_mul(IN_FLIGHT_PER_UNIT))
+                .unwrap_or_else(|| {
+                    rules
+                        .allowed_units
+                        .saturating_mul(self.prepare.in_flight_per_core)
+                })
                 .max(1),
             policy: match self.after_load.policy {
                 PolicyChoice::Never => AfterLoadPolicy::Never,
@@ -500,6 +507,11 @@ mod tests {
         // Fault seen failing: an empty `shader.reload.enabled` read as off in the editor.
         assert!(settings.config(rules).reload);
         assert!(!settings.config(shipped).reload);
+        // The factor of the rule `auto` is a setting: three per core gives three times the cores.
+        // Fault seen failing: a factor written in the code, which no project could change.
+        let mut three = ShaderSettings::default();
+        three.prepare.in_flight_per_core = 3;
+        assert_eq!(three.config(shipped).in_flight, 24);
     }
 
     /// The bytes are kept in a shipped game as soon as a creation may come after the gate.
