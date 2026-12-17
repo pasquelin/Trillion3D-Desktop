@@ -402,10 +402,10 @@ impl ConsumerReserve {
     }
 
     /// The cold path of `take_empty` when its last empty package is short of `shape`: an empty
-    /// package that holds it and the index of `steps` steps, if any (one given back since the shape was given, from an image in
-    /// flight then), taken first, so that no slot gets a family short of its shape; otherwise the
-    /// last one, all the same, the shape asked (`want_shape`). A walk of the empty packages, no
-    /// allocation.
+    /// package that holds it and the index of `steps` steps, if any (one given back since the
+    /// shape was given, from an image in flight then), taken first, so that no slot gets a family
+    /// short of its shape; otherwise the last one, all the same, the shape asked (`want_shape`).
+    /// A walk of the empty packages, no allocation.
     #[cold]
     #[inline(never)]
     fn take_short_of(&mut self, steps: usize, shape: Option<FamilyShape>) -> Option<Package> {

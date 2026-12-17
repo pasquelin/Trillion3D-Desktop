@@ -67,7 +67,7 @@ impl<T> LaneFamily<T> {
     #[inline]
     pub(crate) fn exchange(&mut self, case: &mut FrameBuffer<T>) {
         if self.used >= self.lanes.len() {
-            self.grow(case);
+            self.grow(case, 0);
         }
         if let Some(lane) = self.lanes.get_mut(self.used) {
             core::mem::swap(lane, case);
@@ -75,23 +75,16 @@ impl<T> LaneFamily<T> {
         }
     }
 
-    /// The cold path of `exchange`: one more lane than ever before, made with the capacity of
-    /// `case`, which it gets in the exchange: one allocation, and the case keeps its room, so
-    /// that the walk that fills it next never grows it again. The room past the need goes back
-    /// at the trim of the lot of service (`FrameSlot::release_capacity_keeping`, node S5). A
-    /// family whose lanes a consumer took for a shorter vector (`take_family`) while the slot
-    /// goes on gets empty lanes for the steps closed before, which it no longer holds.
+    /// The cold path of `exchange` and `exchange_reserved`: one more lane than ever before, made
+    /// with the capacity of `case` or `room`, the larger, which the case gets in the exchange: one
+    /// allocation, and neither the lane nor the case is short of the room, so that the walk that
+    /// fills the case next never grows it again. The room past the need goes back at the trim of
+    /// the lot of service (`FrameSlot::release_capacity_keeping`, node S5). A family whose lanes
+    /// a consumer took for a shorter vector (`take_family`) while the slot goes on gets empty
+    /// lanes for the steps closed before, which it no longer holds.
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, case: &FrameBuffer<T>) {
-        self.grow_to(case, 0);
-    }
-
-    /// `grow`, the lane made with the room of `case` or `room`, the larger: one allocation, so
-    /// that neither the lane nor the case it goes back to is short of the room.
-    #[cold]
-    #[inline(never)]
-    fn grow_to(&mut self, case: &FrameBuffer<T>, room: usize) {
+    fn grow(&mut self, case: &FrameBuffer<T>, room: usize) {
         self.hold_closed_steps(case.account());
         self.lanes
             .push(FrameBuffer::new(case.account(), case.capacity().max(room)));
@@ -127,7 +120,7 @@ impl<T> LaneFamily<T> {
                     self.hold_closed_steps(case.account());
                     self.lanes.push(spare);
                 }
-                None => self.grow_to(case, reserve.room()),
+                None => self.grow(case, reserve.room()),
             }
         }
         if let Some(lane) = self.lanes.get_mut(self.used) {
@@ -160,11 +153,11 @@ impl<T> LaneFamily<T> {
     /// one step wrote) go back to its spares, emptied, while they hold the room and the spares
     /// have a place; one below the room, of a room the need since raised, is freed; one at the
     /// room the spares have no place for stays in the slot, which the next trim of the lot of
-    /// service reaches (nothing a trim brings is freed nor shrunk in a step); each lane kept below the room takes a
-    /// spare in its place, a lane being made only when no spare is left, after the room rose
-    /// with the need; the vector is made ready to hold `lanes` lanes, the most a slot holds, so
-    /// that no exchange grows it. A step where the family is ready pays one comparison per lane
-    /// kept, and two of lengths.
+    /// service reaches (nothing a trim brings is freed nor shrunk in a step); each lane kept
+    /// below the room takes a spare in its place, a lane being made only when no spare is left,
+    /// after the room rose with the need; the vector is made ready to hold `lanes` lanes, the
+    /// most a slot holds, so that no exchange grows it. A step where the family is ready pays one
+    /// comparison per lane kept, and two of lengths.
     #[inline]
     pub(crate) fn settle(&mut self, reserve: &mut LaneReserve<T>, lanes: usize) {
         if self.used != 0 {
@@ -530,15 +523,16 @@ pub(crate) struct KeptLanes {
 }
 
 impl KeptLanes {
-    /// The lanes both `self` and `other` kept: the most lanes, the least room.
+    /// What `one` and `other` kept together: the most lanes, the least room; either alone when
+    /// the other kept none.
     #[inline]
-    pub(crate) fn with(self, other: Option<Self>) -> Self {
-        match other {
-            Some(other) => Self {
-                width: self.width.max(other.width),
-                room: self.room.min(other.room),
-            },
-            None => self,
+    pub(crate) fn join(one: Option<Self>, other: Option<Self>) -> Option<Self> {
+        match (one, other) {
+            (Some(one), Some(other)) => Some(Self {
+                width: one.width.max(other.width),
+                room: one.room.min(other.room),
+            }),
+            (one, other) => one.or(other),
         }
     }
 }
@@ -1423,7 +1417,7 @@ mod tests {
         let mut kept = None;
         for slot in &mut slots {
             let (_, transforms, _) = slot.release_capacity_measured(1_000);
-            kept = transforms.map(|lanes| lanes.with(kept)).or(kept);
+            kept = KeptLanes::join(kept, transforms);
         }
         // The spares of the peak are out in the slots the trim gave back: the reserve makes
         // its spares again at the room left.

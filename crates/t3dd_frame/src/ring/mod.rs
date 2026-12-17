@@ -205,7 +205,24 @@ impl FrameSlot {
     /// so that a lot of the shape before grows none; below, it gives back down to that share of
     /// its room, at 0 everything.
     pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
-        self.release_capacity_measured(keep_permille).0
+        let whole = t3dd_base::PERMILLE_U32;
+        let share = match self.trimmed_at {
+            None if self.steps.is_empty() && keep_permille >= whole => return 0,
+            None if self.steps.is_empty() => TrimShare::OfRoom {
+                keep_permille,
+                kept_permille: whole,
+            },
+            None => TrimShare::OfNeed { keep_permille },
+            Some(kept_permille) if keep_permille < kept_permille => TrimShare::OfRoom {
+                keep_permille,
+                kept_permille,
+            },
+            Some(_) => return 0,
+        };
+        self.trimmed_at = Some(keep_permille);
+        self.steps.clear();
+        self.last_changed = None;
+        self.publication.release_capacity_keeping(share)
     }
 
     /// `release_capacity_keeping`, with what the lanes of its two families kept, for the reserve
@@ -227,7 +244,7 @@ impl FrameSlot {
             self.publication.transforms().in_use_count(),
             self.publication.sets().in_use_count(),
         );
-        let given = self.release_capacity_trimmed(keep_permille);
+        let given = self.release_capacity_keeping(keep_permille);
         let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
         (
             given,
@@ -238,28 +255,6 @@ impl FrameSlot {
                 .sets()
                 .kept_after_trim(width(sets), in_use.1),
         )
-    }
-
-    /// The body of `release_capacity_keeping`.
-    fn release_capacity_trimmed(&mut self, keep_permille: u32) -> usize {
-        let whole = t3dd_base::PERMILLE_U32;
-        let share = match self.trimmed_at {
-            None if self.steps.is_empty() && keep_permille >= whole => return 0,
-            None if self.steps.is_empty() => TrimShare::OfRoom {
-                keep_permille,
-                kept_permille: whole,
-            },
-            None => TrimShare::OfNeed { keep_permille },
-            Some(kept_permille) if keep_permille < kept_permille => TrimShare::OfRoom {
-                keep_permille,
-                kept_permille,
-            },
-            Some(_) => return 0,
-        };
-        self.trimmed_at = Some(keep_permille);
-        self.steps.clear();
-        self.last_changed = None;
-        self.publication.release_capacity_keeping(share)
     }
 
     /// Starts the slot again from step `first`, empty: when a lot of steps takes a free slot.

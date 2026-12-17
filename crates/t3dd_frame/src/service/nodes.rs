@@ -533,8 +533,8 @@ fn trim_slots(world: &World, slots: &mut [FrameSlot], reserves: &mut PublishRese
     let mut kept: (Option<KeptLanes>, Option<KeptLanes>) = (None, None);
     let given = slots.iter_mut().fold(0_u64, |given, slot| {
         let (bytes, transforms, sets) = slot.release_capacity_measured(keep);
-        kept.0 = transforms.map(|lanes| lanes.with(kept.0)).or(kept.0);
-        kept.1 = sets.map(|lanes| lanes.with(kept.1)).or(kept.1);
+        kept.0 = KeptLanes::join(kept.0, transforms);
+        kept.1 = KeptLanes::join(kept.1, sets);
         given.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     });
     given.saturating_add(reserves.trim(kept.0, kept.1, slots))
