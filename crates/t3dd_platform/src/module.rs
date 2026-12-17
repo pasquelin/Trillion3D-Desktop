@@ -726,12 +726,15 @@ mod tests {
         switched(host, ctx, true, 2, state)
     }
 
+    /// The loop the door was given.
+    fn given_loop(given: &Given) -> Outcome<Box<dyn MainThreadLoop>> {
+        Ok(given.locked().pop().ok_or("a loop was given")?)
+    }
+
     /// The loop the door was given, run on a thread of its own as the main thread of an engine
     /// runs it: whether it left without an error, once joined.
     fn started_loop(given: &Given) -> Outcome<std::thread::JoinHandle<bool>> {
-        let Some(run) = given.locked().pop() else {
-            return Err("a loop was given".into());
-        };
+        let run = given_loop(given)?;
         Ok(std::thread::spawn(move || run.run(&NoEnd).is_ok()))
     }
 
@@ -922,9 +925,7 @@ mod tests {
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
         assert!(switched(&mut host, &mut ctx, false, 1, ModuleState::Off)?);
-        let Some(run) = given.locked().pop() else {
-            return Err("a loop was given".into());
-        };
+        let run = given_loop(&given)?;
         // The places taken by threads of a scope, held until the loop left.
         std::thread::scope(|scope| {
             let (fillers, full) = take_every_attached_place(scope, &scheduler)?;
