@@ -47,6 +47,20 @@ use crate::tape::kept::KeptTape;
 /// count the tasks inside, far more than a process runs threads.
 const CLOSED: u32 = 1 << 31;
 
+/// A device, by its number in its module (`docs/design/gpu.md` amendment 78 line 4): what the
+/// commands and the modules above the layer name a device by, the same number as the group of its
+/// images (`ImageAccess::device`). Two devices of two identical cards have two numbers. A device
+/// opened outside a module has a number of its own, which no device of a module shares. Said by a
+/// command as the number itself.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
+pub struct DeviceId(pub u32);
+
+impl core::fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// The gate of the image of one device: made at its opening, held by the device, by its watcher
 /// and by every `ImageAccess`.
 pub(crate) struct ImageGate {
@@ -58,8 +72,8 @@ pub(crate) struct ImageGate {
     /// watcher starts.
     watcher: OnceLock<Thread>,
     /// The number of the device in its module (the index of its watcher): the group of its
-    /// images.
-    group: AtomicU32,
+    /// images, and its `DeviceId`.
+    device_number: AtomicU32,
     /// `gpu.device.image_exit_warn_ms`: the wait past which a task late to leave is said.
     exit_warn_ms: AtomicU32,
     /// `gpu.device.kept_max`: the places of the box of the devices kept, read at the first
@@ -97,7 +111,7 @@ impl ImageGate {
             word: AtomicU32::new(0),
             device: OnceLock::new(),
             watcher: OnceLock::new(),
-            group: AtomicU32::new(0),
+            device_number: AtomicU32::new(0),
             exit_warn_ms: AtomicU32::new(watch.image_exit_warn_ms()?),
             kept_max: AtomicU32::new(watch.kept_max()?),
             close_wait_ms: watch.close_wait_ms()?,
@@ -113,9 +127,15 @@ impl ImageGate {
     /// Notes the number of the device in its module, the group of its images: before its
     /// watcher starts, so before any access is given.
     pub(crate) fn note_group(&self, index: u32) {
-        // Relaxed: read by `ImageAccess::group`, off the image, after the access is given, which
-        // `running()` (`SeqCst`) orders after the start of the watcher.
-        self.group.store(index, Ordering::Relaxed);
+        // Relaxed: read by `device`, off the image, after the access is given, which `running()`
+        // (`SeqCst`) orders after the start of the watcher.
+        self.device_number.store(index, Ordering::Relaxed);
+    }
+
+    /// The device, by its number in its module: the group of its images (amendment 78 line 4).
+    pub(crate) fn device(&self) -> DeviceId {
+        // Relaxed: noted before the watcher starts, which every reader comes after.
+        DeviceId(self.device_number.load(Ordering::Relaxed))
     }
 
     /// Notes the watcher as it starts: the thread the last task to leave wakes.
@@ -306,11 +326,10 @@ impl ImageAccess {
         })
     }
 
-    /// The group of the images of the device: its number in its module. Two outputs of one
-    /// group never have two images out.
+    /// The group of the images of the device: its number in its module (`GpuDevice::id`). Two
+    /// outputs of one group never have two images out.
     pub fn group(&self) -> u32 {
-        // Relaxed: set before the access is given.
-        self.gate.group.load(Ordering::Relaxed)
+        self.gate.device().0
     }
 
     /// Whether `other` names the device of this gate.
@@ -367,6 +386,12 @@ impl Drop for GateExit<'_> {
 }
 
 impl GpuDevice {
+    /// The device, by its number in its module (amendment 78 line 4): the group of its images.
+    /// Noted before its watcher starts; one relaxed load.
+    pub fn id(&self) -> DeviceId {
+        self.gate.device()
+    }
+
     /// The gate of the image of this device, given to whoever builds the graph of an image, off
     /// the image: the nodes of the card are made through it. A use of it never keeps the device
     /// alive past a task.

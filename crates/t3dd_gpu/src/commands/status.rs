@@ -7,13 +7,13 @@ use core::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use t3dd_base::HasErrorCode;
-use t3dd_ecs::{Resource, ResourceSet, World};
+use t3dd_ecs::{Resource, ResourceRead, ResourceSet, World};
 use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::backend::objects::NativeQueue;
 use crate::device::GpuDevice;
-use crate::image_gate::devices_kept;
+use crate::image_gate::{DeviceId, devices_kept};
 use crate::memory::heap::TrimReport;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
@@ -613,6 +613,46 @@ pub(crate) struct GpuState {
     /// once at the preparation, that keeps nothing alive; `None` in a host that opens no device.
     #[reflect(skip)]
     device: Option<Weak<GpuDevice>>,
+    /// The number of that device in the module, read once at the preparation, after its watcher
+    /// started: what `module_devices` gives without reaching the device.
+    #[reflect(skip)]
+    device_id: DeviceId,
+}
+
+/// The devices of the module `gpu` in a world, each by its number in the module and a weak
+/// reference that keeps nothing alive (`docs/design/gpu.md` amendment 78 line 4): what
+/// `module_devices` gives. A concrete type, read from the state of the module, without an
+/// allocation; one device today, several with the lot of the several GPUs.
+pub struct ModuleDevices<'a> {
+    /// The state read, while devices are left to give.
+    state: Option<ResourceRead<'a, GpuState>>,
+}
+
+impl Iterator for ModuleDevices<'_> {
+    type Item = (DeviceId, Weak<GpuDevice>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let state = self.state.take()?;
+        let device = state.device.clone()?;
+        Some((state.device_id, device))
+    }
+}
+
+impl core::fmt::Debug for ModuleDevices<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ModuleDevices").finish_non_exhaustive()
+    }
+}
+
+/// The devices of the module `gpu` in `world`, each by its number (`DeviceId`) and a weak
+/// reference, as `module_device` gives the first: none when `world` holds no state of the module
+/// or when the host opens no device. One read of a resource of the world, then one copy of a weak
+/// reference per device; never on the path of an image. The same rules as `module_device` hold
+/// for a tool that upgrades a reference.
+pub fn module_devices(world: &World) -> ModuleDevices<'_> {
+    ModuleDevices {
+        state: world.resource::<GpuState>().ok(),
+    }
 }
 
 /// The device of the module `gpu` in `world`, for code outside the layer that needs it off the
@@ -663,6 +703,7 @@ impl GpuState {
             capabilities: CapabilityList::default(),
             asked: Asked::default(),
             device: None,
+            device_id: DeviceId::default(),
         }
     }
 
@@ -713,6 +754,7 @@ impl GpuState {
                 ring_trim: false,
             },
             device: Some(Arc::downgrade(device)),
+            device_id: device.id(),
         }
     }
 

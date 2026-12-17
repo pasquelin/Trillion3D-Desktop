@@ -5,9 +5,11 @@
 //! targets, its fallbacks, its error, its times). The counters of C-3; the watchers of the ends
 //! of the creations.
 //!
-//! **A pipeline is kept** until its owner gives it back (no eviction by a timer, SHD-F9); this lot
-//! writes no giving back (none in the design of this lot): a slot is taken once, its generation
-//! never moves, and a handle never names another pipeline.
+//! **A pipeline is kept** until its owner gives it back (no eviction by a timer, SHD-F9;
+//! `GpuDevice::release_pipeline`, amendment 78 line 2). Given back, its slot reads "released" at
+//! once, its generation advanced, so that every handle of before is stale; a pipeline made keeps
+//! its native object until the queue of the retirements gives it back, after the last submission
+//! that may bind it, and only then is its slot taken again. A handle never names another pipeline.
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -19,6 +21,7 @@ use t3dd_base::{NanoDuration, RawHandle};
 use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_journal::journal;
+use t3dd_module::ServiceRequester;
 
 use crate::backend::objects::NativeSlot;
 use crate::model::error::GpuError;
@@ -47,6 +50,12 @@ const PENDING: u64 = 1;
 const READY: u64 = 2;
 /// Fixed (format): a creation that failed.
 const FAILED: u64 = 3;
+/// Fixed (format): a pipeline given back whose native object waits for the card: its generation
+/// already advanced, its slot not yet free.
+const RELEASING: u64 = 4;
+/// Fixed (format): a free slot given back, of its next generation: the state of a slot never
+/// taken too.
+const FREE: u64 = 0;
 /// Fixed (format): where the state lies in the word of a slot, above its generation.
 const STATE_SHIFT: u32 = u32::BITS;
 
@@ -79,6 +88,21 @@ fn generation_of(word: u64) -> u32 {
     t3dd_base::low_half(word).wrapping_add(1)
 }
 
+/// Whether `word` holds a pipeline: pending, ready or failed; neither free nor given back.
+#[inline]
+const fn held(word: u64) -> bool {
+    matches!(state_of(word), PENDING | READY | FAILED)
+}
+
+/// Takes the memory of the native object of `entry` out of its account, when it counted any.
+fn give_back_bytes(entry: &PipelineEntry) {
+    if let Some(bytes) = entry.bytes {
+        entry
+            .account
+            .block_given_back(usize::try_from(bytes).unwrap_or(usize::MAX));
+    }
+}
+
 /// What the commands and the graph of rendering read of a pipeline, written at its request and at
 /// its end, never in an image.
 #[derive(Clone, Debug)]
@@ -103,6 +127,8 @@ pub(crate) struct PipelineEntry {
     pub(crate) bytes: Option<u64>,
     /// Why it failed, once it did.
     pub(crate) error: Option<GpuError>,
+    /// The pipelines held that name it as a fallback: given back only once none does.
+    pub(crate) fallback_users: u32,
 }
 
 /// The counters of the pipelines of a device (C-3).
@@ -116,6 +142,8 @@ pub(crate) struct PipelineCounts {
     pub(crate) failed: AtomicU64,
     /// Those asked after the end of the loading.
     pub(crate) after_load: AtomicU64,
+    /// Those given back.
+    pub(crate) released: AtomicU64,
 }
 
 /// What the counters say now, as `gpu.pipeline.status` reads them.
@@ -132,6 +160,17 @@ pub struct PipelineCountsReading {
     /// Those asked after the end of the loading (C-3: zero in a game that prepared its
     /// pipelines).
     pub after_load: u64,
+    /// Those given back (`GpuDevice::release_pipeline`).
+    pub released: u64,
+}
+
+/// What giving a pipeline back did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReleaseStep {
+    /// It had no native object (its creation failed): its slot is free already.
+    Freed,
+    /// Its native object waits for the queue of the retirements, under this handle of its slot.
+    Retiring(RawHandle),
 }
 
 /// The table of the pipelines of a device.
@@ -206,6 +245,9 @@ impl PipelineTable {
             if entries.len() <= slot {
                 entries.resize_with(slot + 1, || None);
             }
+            // Under the lock of the entries, as a giving back reads them: a fallback held now is
+            // never given back while this pipeline is held.
+            self.count_fallback_users(&mut entries, entry.fallbacks, true);
             entries[slot] = Some(entry);
         }
         let generation = NonZeroU32::new(generation_of(self.words[slot].load(Ordering::Relaxed)))
@@ -220,13 +262,158 @@ impl PipelineTable {
         PipelineId::from_raw(RawHandle::new(FULL_TABLE_SLOT, NonZeroU32::MIN))
     }
 
-    /// The word of `id`, when it is of its generation.
+    /// The word of `id`, when it is of its generation and held: pending, ready or failed. A slot
+    /// given back reads none, its native object waiting or not.
     #[inline]
     fn word(&self, id: PipelineId) -> Option<u64> {
         let raw = id.raw();
         // Acquire: a word read ready shows its native slot, written before it (release).
         let word = self.words.get(widen(raw.index()))?.load(Ordering::Acquire);
-        (generation_of(word) == raw.generation().get()).then_some(word)
+        (generation_of(word) == raw.generation().get() && held(word)).then_some(word)
+    }
+
+    /// The native slot packed for the slot `slot`.
+    #[inline]
+    fn native_of(&self, slot: usize) -> NativeSlot {
+        // Acquire: written before the word said it ready (release), read after it.
+        let packed = self.natives[slot].load(Ordering::Acquire);
+        NativeSlot::new(
+            t3dd_base::low_half(packed),
+            t3dd_base::high_half(packed),
+            self.device.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Adds (`add`) or takes away one user of each fallback of `fallbacks` the table holds now,
+    /// under the lock of the entries.
+    fn count_fallback_users(
+        &self,
+        entries: &mut [Option<PipelineEntry>],
+        fallbacks: PipelineFallbacks,
+        add: bool,
+    ) {
+        for fallback in [fallbacks.branching, fallbacks.neutral]
+            .into_iter()
+            .flatten()
+        {
+            if self.word(fallback).is_none() {
+                continue;
+            }
+            if let Some(Some(entry)) = entries.get_mut(widen(fallback.raw().index())) {
+                entry.fallback_users = if add {
+                    entry.fallback_users.saturating_add(1)
+                } else {
+                    entry.fallback_users.saturating_sub(1)
+                };
+            }
+        }
+    }
+
+    /// Gives `id` back (amendment 78 line 2): refused while its creation runs or while a pipeline
+    /// held names it as a fallback (`gpu.pipeline_in_use`). One that failed is freed at once; one
+    /// made reads "released" (its generation advanced: every handle of before is stale) and its
+    /// native object, which `retire` marks, is given back later by the queue of the retirements.
+    /// Off the image, under the lock of the entries.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle` for a handle no slot holds (the slot of the refusals of a full table
+    /// included); `gpu.pipeline_in_use`; what `retire` refused, the pipeline then held as before.
+    pub(crate) fn release(
+        &self,
+        id: PipelineId,
+        retire: impl FnOnce(NativeSlot) -> Result<(), GpuError>,
+    ) -> Result<ReleaseStep, GpuError> {
+        let stale = GpuError::StaleHandle { object: "pipeline" };
+        if id == Self::full_table_id() {
+            return Err(stale);
+        }
+        let mut entries = self.entries();
+        let word = self.word(id).ok_or(stale)?;
+        let raw = id.raw();
+        let slot = widen(raw.index());
+        if state_of(word) == PENDING {
+            return Err(GpuError::PipelineInUse { pending: true });
+        }
+        let fallbacks = match entries.get(slot).and_then(Option::as_ref) {
+            Some(entry) if entry.fallback_users > 0 => {
+                return Err(GpuError::PipelineInUse { pending: false });
+            }
+            Some(entry) => entry.fallbacks,
+            None => return Err(stale),
+        };
+        // Its next generation; at the last one, the slot keeps it and is never taken again.
+        let next = raw.generation().checked_add(1).unwrap_or(raw.generation());
+        let step = if state_of(word) == READY {
+            // Marked first, so that no recording takes it from now on, then retired by the
+            // realization; refused there, the mark is undone (`gpu.md` §3.12 point 1).
+            self.words[slot].store(word_of(next, RELEASING), Ordering::Release);
+            if let Err(refused) = retire(self.native_of(slot)) {
+                self.words[slot].store(word, Ordering::Release);
+                return Err(refused);
+            }
+            ReleaseStep::Retiring(RawHandle::new(raw.index(), next))
+        } else {
+            if let Some(entry) = entries.get_mut(slot) {
+                *entry = None;
+            }
+            self.free_slot(raw.index(), next);
+            ReleaseStep::Freed
+        };
+        self.count_fallback_users(&mut entries, fallbacks, false);
+        self.counts.released.fetch_add(1, Ordering::Relaxed);
+        Ok(step)
+    }
+
+    /// Writes the slot `index` free under `generation`, and gives its rank back unless it reached
+    /// its last generation, never taken again.
+    fn free_slot(&self, index: u32, generation: NonZeroU32) {
+        self.words[widen(index)].store(word_of(generation, FREE), Ordering::Release);
+        if generation.get() != u32::MAX {
+            self.ranks.give_back(index);
+        }
+    }
+
+    /// The native object of the pipeline given back under `handle`, while it waits for the queue
+    /// of the retirements; `None` once it is given back.
+    pub(crate) fn releasing(&self, handle: RawHandle) -> Option<NativeSlot> {
+        let word = self
+            .words
+            .get(widen(handle.index()))?
+            .load(Ordering::Acquire);
+        (word == word_of(handle.generation(), RELEASING))
+            .then(|| self.native_of(widen(handle.index())))
+    }
+
+    /// The native object of the pipeline given back under `handle` is gone: its memory leaves its
+    /// account, its slot is free. At the service point.
+    pub(crate) fn released(&self, handle: RawHandle) {
+        let mut entries = self.entries();
+        let index = widen(handle.index());
+        let releasing = self.words.get(index).is_some_and(|word| {
+            word.load(Ordering::Acquire) == word_of(handle.generation(), RELEASING)
+        });
+        if !releasing {
+            return;
+        }
+        if let Some(entry) = entries.get_mut(index).and_then(Option::take) {
+            give_back_bytes(&entry);
+        }
+        self.free_slot(handle.index(), handle.generation());
+    }
+
+    /// Takes the memory of every native object the table still holds out of its account: as the
+    /// device closes, its realization giving every native object back.
+    pub(crate) fn give_back_accounts(&self) {
+        let entries = self.entries();
+        for (slot, entry) in entries.iter().enumerate() {
+            let made = self.words.get(slot).is_some_and(|word| {
+                matches!(state_of(word.load(Ordering::Acquire)), READY | RELEASING)
+            });
+            if let (true, Some(entry)) = (made, entry) {
+                give_back_bytes(entry);
+            }
+        }
     }
 
     /// Whether `id` may be recorded: one acquire load, no lock, no allocation.
@@ -248,16 +435,7 @@ impl PipelineTable {
     pub(crate) fn live(&self, raw: RawHandle) -> Option<NativeSlot> {
         let id = PipelineId::from_raw(raw);
         let word = self.word(id)?;
-        if state_of(word) != READY {
-            return None;
-        }
-        // Acquire: written before the word said it ready (release), read after it.
-        let packed = self.natives[widen(raw.index())].load(Ordering::Acquire);
-        Some(NativeSlot::new(
-            t3dd_base::low_half(packed),
-            t3dd_base::high_half(packed),
-            self.device.load(Ordering::Relaxed),
-        ))
+        (state_of(word) == READY).then(|| self.native_of(widen(raw.index())))
     }
 
     /// What `id` is now: `Failed` with `gpu.stale_handle` for a handle no slot holds, with
@@ -333,6 +511,15 @@ impl PipelineTable {
                 entry.took = took;
                 entry.bytes = bytes;
                 entry.error = made.err();
+                // Its memory counts in its account from now until its native object is given
+                // back (amendment 78 line 2).
+                if made.is_ok()
+                    && let Some(bytes) = bytes
+                {
+                    entry
+                        .account
+                        .block_taken(usize::try_from(bytes).unwrap_or(usize::MAX));
+                }
             }
         }
         let generation = id.raw().generation();
@@ -372,6 +559,7 @@ impl PipelineTable {
             pending: asked.saturating_sub(ready).saturating_sub(failed),
             failed,
             after_load: self.counts.after_load.load(Ordering::Relaxed),
+            released: self.counts.released.load(Ordering::Relaxed),
         }
     }
 
@@ -391,7 +579,9 @@ impl PipelineTable {
                 continue;
             };
             let word = self.words[slot].load(Ordering::Acquire);
-            let Some(generation) = NonZeroU32::new(generation_of(word)) else {
+            // A pipeline given back, its native object waiting, is no longer listed.
+            let Some(generation) = NonZeroU32::new(generation_of(word)).filter(|_| held(word))
+            else {
                 continue;
             };
             let id = PipelineId::from_raw(RawHandle::new(index, generation));
@@ -419,7 +609,26 @@ pub(crate) struct EndsInbox {
     /// not one per end.
     woken: AtomicBool,
     /// What wakes the watcher.
-    wake: WakeHandle,
+    wake: EndWake,
+}
+
+/// What an end wakes: a thread, or the service point of a module, which has no thread of its own
+/// (amendment 78 line 1).
+pub(crate) enum EndWake {
+    /// A thread, woken.
+    Thread(WakeHandle),
+    /// The service of a module, asked: one atomic load, one store and one or, no lock, no
+    /// allocation.
+    Service(ServiceRequester),
+}
+
+impl EndWake {
+    fn wake(&self) {
+        match self {
+            Self::Thread(wake) => wake.wake(),
+            Self::Service(requester) => requester.request(),
+        }
+    }
 }
 
 /// What watches the ends of the creations of a device (`GpuDevice::watch_pipeline_ends`): the
@@ -492,7 +701,7 @@ impl EndWatchers {
     }
 
     /// A new watcher of `places` ends at once, woken by `wake`; the watchers dropped leave.
-    pub(crate) fn watch(&self, places: NonZeroUsize, wake: WakeHandle) -> PipelineEnds {
+    pub(crate) fn watch(&self, places: NonZeroUsize, wake: EndWake) -> PipelineEnds {
         let inbox = Arc::new(EndsInbox {
             ended: BoundedQueue::new(places),
             reread: AtomicBool::new(false),
