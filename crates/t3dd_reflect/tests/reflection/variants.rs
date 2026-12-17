@@ -248,7 +248,8 @@ fn known_color_spaces_and_units_are_read_by_name_in_a_list() -> Outcome {
 }
 
 /// An enumeration whose variants with data have no starting value: written by hand, it refuses
-/// to become one of them, as a type whose field cannot be made from nothing does.
+/// to become one of them, as a type whose field cannot be made from nothing does, unless it
+/// takes a whole value of the type.
 #[derive(Clone, Debug, PartialEq, Default)]
 enum Latch {
     #[default]
@@ -317,6 +318,12 @@ impl Reflect for Latch {
             Self::Shut { .. } => 1,
             Self::Held(_) => 2,
         })
+    }
+
+    /// A whole value of the type, its variant with data included, built from `source`: what
+    /// the copy that puts the value back is made with.
+    fn adopt_variant(&mut self, source: &dyn Reflect) -> Result<(), ReflectError> {
+        set_by_clone(self, source)
     }
 
     /// A variant with data only when it already is the current one.
