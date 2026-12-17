@@ -518,8 +518,6 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
     let mut branch = Branch::default();
     let dot = [E::Text("dot")];
     let mut stacks = ReaderStacks::new();
-    // The first values grow the stacks, make the copies of the array and of the shape, intern
-    // the name, and give the values read their texts.
     // The spawn read from `events`, then each of the other values: the failures met.
     let mut read_all = |events: &[E<'static>]| {
         read_reusing(&mut spawn, events, &mut stacks, 1)
@@ -529,6 +527,8 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
             + read_reusing(&mut branch, &BRANCHES, &mut stacks, 0)
     };
     let mut failures = 0;
+    // The first values grow the stacks, make the copies of the array and of the shape, intern
+    // the name, and give the values read their texts.
     for events in [&sphere, &segment] {
         failures += read_all(events);
     }
