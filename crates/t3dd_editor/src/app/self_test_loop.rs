@@ -426,7 +426,7 @@ impl App {
             Gesture::DragAxis => self.drag_axis(),
             Gesture::Stage(name, words) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                let config = running.config.as_mut().ok_or("no window of settings")?;
+                let (config, ..) = running.settings_window()?;
                 if !config.stage(name, words) {
                     return Err(format!("no line {name} in the window of settings"));
                 }
@@ -442,11 +442,7 @@ impl App {
             }
             Gesture::InWindow(kind, part) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                let index = running
-                    .windows
-                    .iter()
-                    .position(|window| window.kind == kind)
-                    .ok_or("the window is not open")?;
+                let index = running.place_of_window(kind)?;
                 running.windows[index].reveal((&running.text, &running.inputs.look), part);
                 let point = running.windows[index]
                     .middle_of((&running.text, &running.inputs.look), part)
@@ -487,10 +483,7 @@ impl App {
                 if running.focus != Some(Hit::Shelves) {
                     return Err("the panel of things to place did not take the focus".to_owned());
                 }
-                let mut sign = [0_u8; crate::command::UTF8_MOST];
-                for letter in words.chars() {
-                    running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
-                }
+                running.type_letters(words);
                 let mods = widgets::Mods::default();
                 running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
                 self.key(
@@ -503,11 +496,7 @@ impl App {
             }
             Gesture::CloseWindowBySystem(kind) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                let index = running
-                    .windows
-                    .iter()
-                    .position(|window| window.kind == kind)
-                    .ok_or("the window is not open")?;
+                let index = running.place_of_window(kind)?;
                 running.close_window_by_system(index);
                 Ok(())
             }
@@ -552,29 +541,23 @@ impl App {
             Gesture::LibraryTile(kind) => self.choose_in_library(kind),
             Gesture::OpenList(name) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                let config = running.config.as_mut().ok_or("no window of settings")?;
-                let setup = (&running.text, &running.inputs.look);
-                if !config.press(name, setup, &running.session) {
+                let (config, setup, session) = running.settings_window()?;
+                if !config.press(name, setup, session) {
                     return Err(format!("no line {name} shown whole"));
                 }
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.stale = true;
-                }
+                running.settings_stale();
                 Ok(())
             }
             Gesture::Shortcut(action, slot, combination) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                let config = running.config.as_mut().ok_or("no window of settings")?;
-                let setup = (&running.text, &running.inputs.look);
-                if !config.press_shortcut((action, slot), setup, &running.session) {
+                let (config, setup, session) = running.settings_window()?;
+                if !config.press_shortcut((action, slot), setup, session) {
                     return Err(format!("no shortcut of {action:?} shown whole"));
                 }
                 if let Some((key, mods)) = combination {
                     running.give_settings(widgets::Event::Key(key, mods));
                 }
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.stale = true;
-                }
+                running.settings_stale();
                 Ok(())
             }
             Gesture::DragEdge(edge, across, down) => {
@@ -628,26 +611,20 @@ impl App {
             }
             Gesture::ReplaceShortcut => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                let config = running.config.as_mut().ok_or("no window of settings")?;
-                let setup = (&running.text, &running.inputs.look);
-                if !config.press_replace(setup, &running.session) {
+                let (config, setup, session) = running.settings_window()?;
+                if !config.press_replace(setup, session) {
                     return Err("no warning of a shortcut held shown".to_owned());
                 }
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.stale = true;
-                }
+                running.settings_stale();
                 Ok(())
             }
             Gesture::ResetShortcut(action) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                let config = running.config.as_mut().ok_or("no window of settings")?;
-                let setup = (&running.text, &running.inputs.look);
-                if !config.press_shortcut_reset(action, setup, &running.session) {
+                let (config, setup, session) = running.settings_window()?;
+                if !config.press_shortcut_reset(action, setup, session) {
                     return Err(format!("no line of the shortcut of {action:?} shown whole"));
                 }
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.stale = true;
-                }
+                running.settings_stale();
                 Ok(())
             }
             Gesture::Leave => {
@@ -959,10 +936,7 @@ impl App {
                 widgets::Mods::default(),
             ));
         }
-        let mut sign = [0_u8; crate::command::UTF8_MOST];
-        for letter in words.chars() {
-            running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
-        }
+        running.type_letters(words);
         self.key(
             &Key::Named(leave.0),
             PhysicalKey::Code(leave.1),
@@ -1049,6 +1023,38 @@ impl App {
 }
 
 impl Running {
+    /// The window of settings open, and what it is pressed with: the text and the look of the
+    /// editor, and the session.
+    fn settings_window(
+        &mut self,
+    ) -> Result<(&mut Config, (&Text, &widgets::Look), &Session), String> {
+        let config = self.config.as_mut().ok_or("no window of settings")?;
+        Ok((config, (&self.text, &self.inputs.look), &self.session))
+    }
+
+    /// The window of settings to draw again, if it shows.
+    fn settings_stale(&mut self) {
+        if let Some(pane) = self.settings_pane.as_mut() {
+            pane.stale = true;
+        }
+    }
+
+    /// The place of the window of `kind` among the windows open.
+    fn place_of_window(&self, kind: crate::session::WindowKind) -> Result<usize, String> {
+        self.windows
+            .iter()
+            .position(|window| window.kind == kind)
+            .ok_or_else(|| "the window is not open".to_owned())
+    }
+
+    /// `words` typed letter by letter into the control that has the focus.
+    fn type_letters(&mut self, words: &str) {
+        let mut sign = [0_u8; crate::command::UTF8_MOST];
+        for letter in words.chars() {
+            self.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
+        }
+    }
+
     /// The windows of the system that present while they show, the floating ones left out: the
     /// main one and [`Self::presenting_panes`].
     fn presenting_windows(&self) -> impl Iterator<Item = &Window> {
