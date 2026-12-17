@@ -230,18 +230,27 @@ impl SchedulerControl {
         self.shared.topology.locked().clone()
     }
 
-    /// The cache domain of each frame worker in its place and not asked to leave, by its index in
-    /// `CpuTopology::domains` of the topology it runs on: the plan of workers as it is applied
-    /// (`WorkerPlan::frame_domains` for the workers that run). Read on the words of the places,
-    /// without a lock; off the frame: it allocates.
-    pub fn frame_worker_domains(&self) -> Vec<u16> {
+    /// The unit each frame worker in its place and not asked to leave is given by the plan of
+    /// workers as it is applied: the one its domain and its rank give it among the units of the
+    /// frame (`WorkerPlan::frame_domains`, `WorkerPlan::frame_units`), as the placement `core`
+    /// fixes it (`worker_placement`); under another placement, the unit it stands for. What
+    /// tells the level of each frame worker. The plan, then the topology, read under their locks
+    /// in the order of every reader; off the frame: it allocates.
+    pub fn frame_worker_units(&self) -> Vec<u16> {
         let shared = &self.shared;
+        let plan = shared.plan.locked();
+        let topology = shared.topology.locked();
         shared.slots[..shared.worker_places]
             .iter()
             .filter(|slot| {
                 slot.occupant() == Occupant::FrameWorker && !slot.state.departure_asked()
             })
-            .filter_map(|slot| u16::try_from(slot.state.domain.load(Ordering::Relaxed)).ok())
+            .filter_map(|slot| {
+                let rank = usize::try_from(slot.state.rank.load(Ordering::Relaxed)).ok()?;
+                worker_placement(&topology, &plan, Placement::Core, true, rank)?
+                    .units
+                    .first()
+            })
             .collect()
     }
 

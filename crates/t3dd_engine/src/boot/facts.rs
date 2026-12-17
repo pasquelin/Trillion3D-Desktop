@@ -107,25 +107,22 @@ pub fn topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
 }
 
 /// The fact `cpu.levels` of `topology` with, for each level, the frame workers the scheduler
-/// placed on it: `frame_domains`, the cache domain of each frame worker that runs
-/// (`SchedulerControl::frame_worker_domains`), each taken to its level by `topology` — the
-/// fastest level whose permitted units meet the domain, the units of the frame workers being
-/// those of the fastest levels. Never supposed of a machine (DEC-148): counted from the plan
-/// applied. Off the frame: it allocates.
-pub fn frame_worker_facts(facts: &mut FactSet, topology: &CpuTopology, frame_domains: &[u16]) {
+/// placed on it: `frame_units`, the unit the plan applied gives each frame worker that runs
+/// (`SchedulerControl::frame_worker_units`), each counted on the level that holds it — a domain
+/// over several levels splits its workers as their units do. A unit no level permits counts
+/// nowhere. Never supposed of a machine (DEC-148): counted from the plan applied. Off the frame:
+/// it allocates.
+pub fn frame_worker_facts(facts: &mut FactSet, topology: &CpuTopology, frame_units: &[u16]) {
     let levels = topology.levels();
     let units_of_levels: Vec<UnitSet> = levels
         .iter()
         .map(|level| topology.permitted_units_of_level(level.rank))
         .collect();
     let mut counts = vec![0_u32; levels.len()];
-    for domain in frame_domains {
-        let Some(domain) = topology.domains().get(usize::from(*domain)) else {
-            continue;
-        };
+    for unit in frame_units {
         if let Some(count) = units_of_levels
             .iter()
-            .position(|units| units.meets(&domain.units))
+            .position(|units| units.contains(*unit))
             .and_then(|rank| counts.get_mut(rank))
         {
             *count += 1;
@@ -292,10 +289,12 @@ pub fn energy_of(facts: &FactSet, read: &EnergyState) -> EnergyState {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::Placement;
     use t3dd_settings::fact_names::CPU_LEVELS;
     use t3dd_settings::{FactSet, FactValue};
     use t3dd_topology::{
-        CpuTopology, DomainDescription, LevelDescription, TopologyDescription, UnitSet,
+        CpuTopology, DomainDescription, LevelDescription, TopologyDescription, UnitSet, WorkerPlan,
+        worker_placement,
     };
 
     /// Fixed (test): the cores of each of the two levels of the machine of the test.
@@ -304,9 +303,9 @@ mod tests {
     /// Fixed (test): the cache line and the page of the machine of the test, in bytes.
     const LINE_AND_PAGE: (u32, u32) = (64, 4_096);
 
-    /// A machine of two levels of `CORES` cores, each in a cache domain of its own: domain 0
-    /// over the fast level, domain 1 over the slow one.
-    fn two_levels() -> CpuTopology {
+    /// A machine of two levels of `CORES` cores, units `0..CORES` the fast one; each level in a
+    /// cache domain of its own (domain 0 the fast one) when `split`, else one domain over both.
+    fn two_levels(split: bool) -> CpuTopology {
         let mut description = TopologyDescription::of_levels(
             vec![
                 LevelDescription::cores("performance", CORES),
@@ -320,12 +319,30 @@ mod tests {
             last_level_bytes: None,
             memory_node: 0,
         };
-        description.domains = vec![
-            domain(UnitSet::range(0, CORES)),
-            domain(UnitSet::range(CORES, CORES)),
-        ];
+        if split {
+            description.domains = vec![
+                domain(UnitSet::range(0, CORES)),
+                domain(UnitSet::range(CORES, CORES)),
+            ];
+        }
         CpuTopology::from_description(&description)
             .unwrap_or_else(|refused| panic!("the machine of the test: {refused}"))
+    }
+
+    /// A plan of frame workers in `domains`, over the units of the frame `frame_units`.
+    fn plan(domains: &[u16], frame_units: UnitSet) -> WorkerPlan {
+        WorkerPlan {
+            frame: t3dd_base::saturated_u32(domains.len()),
+            service: 1,
+            blocking: 1,
+            oversubscribed: false,
+            units: u32::from(CORES) * 2,
+            fast_units: u32::from(CORES),
+            frame_domains: domains.to_vec(),
+            service_domains: Vec::new(),
+            frame_units,
+            kept_free: UnitSet::default(),
+        }
     }
 
     /// The frame workers of each level `cpu.levels` says in `facts`.
@@ -336,28 +353,56 @@ mod tests {
         levels.iter().map(|level| level.frame_workers).collect()
     }
 
-    /// The frame workers of each level `cpu.levels` says, the frame workers in `domains`.
-    fn frame_workers(topology: &CpuTopology, domains: &[u16]) -> Vec<u32> {
+    /// The frame workers of each level `cpu.levels` says, the frame workers of `plan` on their
+    /// units, as `SchedulerControl::frame_worker_units` gives them.
+    fn frame_workers(topology: &CpuTopology, plan: &WorkerPlan) -> Vec<u32> {
+        let units: Vec<u16> = (0..plan.frame_domains.len())
+            .filter_map(|rank| {
+                worker_placement(topology, plan, Placement::Core, true, rank)?
+                    .units
+                    .first()
+            })
+            .collect();
         let mut facts = FactSet::new();
-        super::frame_worker_facts(&mut facts, topology, domains);
+        super::frame_worker_facts(&mut facts, topology, &units);
         said(&facts)
     }
 
     /// `cpu.levels` says, for each level, the frame workers the scheduler placed there: none
-    /// before a plan, on one level, then on both; a domain the topology does not hold counts
-    /// nowhere.
+    /// before a plan, on one level, then on both; a domain over both levels splits its workers
+    /// as their units do; a unit no level permits counts nowhere.
     #[test]
     fn cpu_levels_say_the_frame_workers_of_each_level() {
-        let topology = two_levels();
+        let split = two_levels(true);
         let mut facts = FactSet::new();
-        super::topology_facts(&mut facts, &topology);
+        super::topology_facts(&mut facts, &split);
         assert_eq!(said(&facts), [0, 0], "the topology alone says none");
-        assert_eq!(frame_workers(&topology, &[0, 0, 0]), [3, 0], "on one level");
-        assert_eq!(frame_workers(&topology, &[0, 0, 1]), [2, 1], "on both");
+        let fast = UnitSet::range(0, CORES);
+        let all = UnitSet::range(0, CORES * 2);
         assert_eq!(
-            frame_workers(&topology, &[0, u16::MAX]),
+            frame_workers(&split, &plan(&[0, 0, 0], fast)),
+            [3, 0],
+            "on one level"
+        );
+        assert_eq!(
+            frame_workers(&split, &plan(&[0, 0, 1], all.clone())),
+            [2, 1],
+            "on both"
+        );
+        // One domain over both levels, the units of the frame all the units allowed: the
+        // workers past the fast cores are on the slow ones.
+        let shared = two_levels(false);
+        assert_eq!(
+            frame_workers(&shared, &plan(&[0; 6], all)),
+            [4, 2],
+            "a domain over both levels splits its workers by their units"
+        );
+        let mut facts = FactSet::new();
+        super::frame_worker_facts(&mut facts, &split, &[0, u16::MAX]);
+        assert_eq!(
+            said(&facts),
             [1, 0],
-            "a domain the topology does not hold counts nowhere"
+            "a unit no level permits counts nowhere"
         );
     }
 }

@@ -1126,6 +1126,9 @@ pub(crate) struct StartParts {
     pub(crate) play: t3dd_command::PlayLimits,
     pub(crate) base: crate::settings::Foundation,
     pub(crate) topology: CpuTopology,
+    /// Whether the person gives `cpu.levels` (`--fact`, a file of facts): it wins over every
+    /// reading, the frame workers the facade counts included.
+    pub(crate) levels_given: bool,
     pub(crate) resolution_ns: u64,
     pub(crate) reads: MachineReads,
     pub(crate) state: Arc<HostState>,
@@ -1480,6 +1483,7 @@ fn common_start(
         budget,
         play,
         base,
+        levels_given: !matches!(machine.given.get(CPU_LEVELS), FactValue::Absent),
         topology: machine.topology,
         resolution_ns: machine.resolution_ns,
         reads: machine.reads,
@@ -1510,6 +1514,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         energy,
         pressure,
         memory_values: _,
+        levels_given: _,
         next_pressure,
         record,
         global,

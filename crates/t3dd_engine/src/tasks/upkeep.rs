@@ -496,9 +496,10 @@ struct Pump {
     /// The configuration the scheduler took last: a topology read again whose facts move
     /// nothing in the registry goes to the scheduler with it.
     in_force: SchedulerConfig,
-    /// The cache domain of each frame worker, as `cpu.levels` says them last
-    /// (`SchedulerControl::frame_worker_domains`).
-    frame_domains: Vec<u16>,
+    /// The unit of each frame worker, as `cpu.levels` says them last
+    /// (`SchedulerControl::frame_worker_units`); `None` when the person gives `cpu.levels`
+    /// (`--fact`, a file of facts): the pump never says the frame workers over it.
+    frame_units: Option<Vec<u16>>,
 }
 
 /// The pump of the host that runs a conductor, while it runs.
@@ -545,6 +546,9 @@ pub(crate) struct PumpParts<'a> {
     pub(crate) board: Arc<ModuleBoard>,
     /// Wakes the conductor.
     pub(crate) wake: WakeHandle,
+    /// The unit of each frame worker, as the start wrote them in `cpu.levels`; `None` when the
+    /// person gives `cpu.levels`, which wins over them.
+    pub(crate) frame_units: Option<Vec<u16>>,
 }
 
 /// Puts the pump of a host with a conductor in its cell, on the configuration and the ratio of
@@ -559,6 +563,7 @@ pub(crate) fn start_pump(parts: PumpParts<'_>) -> Arc<UpkeepOut> {
         resolution_ns,
         board,
         wake,
+        frame_units,
     } = parts;
     let ratio = task_sets(settings).topology.same_level_ratio;
     let out = Arc::new(UpkeepOut::new(wake, ratio, board));
@@ -578,8 +583,7 @@ pub(crate) fn start_pump(parts: PumpParts<'_>) -> Arc<UpkeepOut> {
         out: Arc::clone(&out),
         pending: None,
         in_force: scheduler_config(settings, &memory_sets(settings), resolution_ns),
-        // Those the start wrote in `cpu.levels` (`run::start`).
-        frame_domains: scheduler.control().frame_worker_domains(),
+        frame_units,
     });
     out
 }
@@ -620,6 +624,35 @@ pub(crate) fn trial_refused_read() {
             .topology_waits
             .store(TopologyWait::Refused.byte(), Ordering::Release);
     }
+}
+
+/// For the tests: a rereading ended that read the topology the pump runs on, the same machine,
+/// taken by the pump; the fact `cpu.levels` it leaves to push, and the frame workers the pump
+/// holds as said.
+#[cfg(test)]
+pub(crate) fn trial_same_machine_reread() -> Option<(t3dd_settings::FactValue, Option<Vec<u16>>)> {
+    let mut cell = PUMP.locked();
+    let pump = cell.as_mut()?;
+    let read = Arc::new(OnceLock::new());
+    let energy = EnergyState {
+        low_power: None,
+        thermal: None,
+        absent: Vec::new(),
+    };
+    let _first = read.set(Ok((pump.upkeep.topology.clone(), energy)));
+    pump.upkeep.reread = Some(read);
+    pump.take_reread();
+    let levels = pump.pending.as_ref()?.get(fact_names::CPU_LEVELS).clone();
+    Some((levels, pump.frame_units.clone()))
+}
+
+/// For the tests: the fact `cpu.levels` the pump holds to push, if any.
+#[cfg(test)]
+pub(crate) fn trial_levels_pending() -> Option<t3dd_settings::FactValue> {
+    let cell = PUMP.locked();
+    let pending = cell.as_ref()?.pending.as_ref()?;
+    Some(pending.get(fact_names::CPU_LEVELS).clone())
+        .filter(|levels| !matches!(levels, t3dd_settings::FactValue::Absent))
 }
 
 /// For the tests: whether a topology read again waits, and where it stands.
@@ -733,21 +766,29 @@ fn pump(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
 
 impl Pump {
     /// The frame workers of each level told again in `cpu.levels` (docs/design/core.md amendment
-    /// 49 point 3), once the scheduler took a plan: when it placed them otherwise than the fact
-    /// says — the facts of a topology read again say none, `take_reread` forgets them —, or when
-    /// `retold`: the scheduler runs on another machine, whose domains are other ones. The fact goes with the next pass of the
-    /// pump; its pass in the registry recomputes the settings that read it. Off the frame: it
-    /// allocates.
-    fn tell_frame_workers(&mut self, domains: Vec<u16>, retold: bool) {
-        if !retold && domains == self.frame_domains {
+    /// 49 point 3), once the scheduler took a plan, on the units `units` it gives them: when it
+    /// placed them otherwise than the fact says — the facts of another machine read again say
+    /// none, `take_reread` forgets them —, or when `retold`: the scheduler runs on another
+    /// machine, whose levels are other ones. Nothing while a topology read again waits for the
+    /// scheduler (the application that takes it says them, on its levels), nor when the person
+    /// gives `cpu.levels`. The fact goes with the next pass of the pump; its pass in the registry
+    /// recomputes the settings that read it. Off the frame: it allocates.
+    fn tell_frame_workers(&mut self, units: Vec<u16>, retold: bool) {
+        if self.upkeep.topology_read.is_some() {
+            return;
+        }
+        let Some(said) = self.frame_units.as_mut() else {
+            return;
+        };
+        if !retold && units == *said {
             return;
         }
         frame_worker_facts(
             self.pending.get_or_insert_with(FactSet::new),
             &self.upkeep.topology,
-            &domains,
+            &units,
         );
-        self.frame_domains = domains;
+        *said = units;
         self.out.wants_the_pump();
     }
 
@@ -791,14 +832,22 @@ impl Pump {
     /// once, by the job of `task.*`, with the configuration in force.
     fn take_reread(&mut self) {
         self.upkeep.take_reread(&mut self.pending);
-        if self.upkeep.topology_waits == TopologyWait::Facts {
-            // The facts of the topology read again say no frame worker: the next application
-            // tells those the scheduler placed (`tell_frame_workers`).
-            self.frame_domains.clear();
-        }
         let Some(read) = &self.upkeep.topology_read else {
             return;
         };
+        if self.upkeep.topology_waits == TopologyWait::Facts
+            && let Some(said) = self.frame_units.as_mut()
+        {
+            if read.same_machine(&self.upkeep.topology) {
+                // The same machine: its levels keep the frame workers the scheduler placed, and
+                // `cpu.levels` does not change for nothing.
+                frame_worker_facts(self.pending.get_or_insert_with(FactSet::new), read, said);
+            } else {
+                // Another machine: its facts say no frame worker; the application that takes it
+                // tells those the scheduler placed (`tell_frame_workers`).
+                said.clear();
+            }
+        }
         let (mut now, mut before) = (FactSet::new(), FactSet::new());
         topology_facts(&mut now, read);
         topology_facts(&mut before, &self.upkeep.topology);
@@ -851,7 +900,7 @@ pub(crate) fn apply_task_values(
     let changed = !after.same_machine(&before);
     // Where the frame workers are now, read out of the cell: a growth refused part way may have
     // placed some all the same.
-    let domains = control.frame_worker_domains();
+    let units = control.frame_worker_units();
     let mut cell = PUMP.locked();
     let Some(pump) = cell.as_mut() else {
         return changed.then_some(after);
@@ -907,8 +956,7 @@ pub(crate) fn apply_task_values(
             changed.then_some(after)
         }
     };
-    // Another machine: its domains are other ones, whatever their indices (a topology read again
-    // and taken is one, or the same machine, whose levels the forgotten domains tell again).
-    pump.tell_frame_workers(domains, changed);
+    // Another machine: its levels are other ones, whatever the units of the workers.
+    pump.tell_frame_workers(units, changed);
     told
 }

@@ -1966,6 +1966,7 @@ mod tests {
             resolution_ns,
             board: Arc::clone(&board),
             wake: counter.handle.clone(),
+            frame_units: Some(scheduler.control().frame_worker_units()),
         });
         let sink = CoreSink {
             socle,
@@ -3340,6 +3341,47 @@ mod tests {
             Some((true, crate::tasks::upkeep::TopologyWait::Refused)),
             "the topology refused still waits"
         );
+    }
+
+    /// While a topology read again waits for the scheduler, an application of `task.*` that does
+    /// not take it says no frame worker over its levels: the application that takes it says them
+    /// (`core.md` amendment 118 point 2).
+    #[test]
+    fn a_waiting_reread_is_not_told_over() {
+        let harness = harness();
+        crate::tasks::upkeep::trial_refused_read();
+        let fewer = t3dd_tasks::SchedulerConfig {
+            frame_workers: t3dd_tasks::Count::Set(1),
+            ..t3dd_tasks::SchedulerConfig::default()
+        };
+        crate::tasks::upkeep::apply_task_values(&harness.services.scheduler.control(), Some(fewer));
+        assert_eq!(
+            crate::tasks::upkeep::trial_levels_pending(),
+            None,
+            "no frame worker said while the topology read waits"
+        );
+    }
+
+    /// A rereading of the same machine leaves the frame workers of `cpu.levels` as they are: its
+    /// facts carry the workers the scheduler placed, never 0 for a while (`core.md` amendment
+    /// 118 point 2).
+    #[test]
+    fn a_reread_of_the_same_machine_keeps_the_frame_workers() {
+        let harness = harness();
+        let units = harness.services.scheduler.control().frame_worker_units();
+        let Some((levels, said)) = crate::tasks::upkeep::trial_same_machine_reread() else {
+            panic!("the pump takes the rereading");
+        };
+        let t3dd_settings::FactValue::Levels(levels) = levels else {
+            panic!("the rereading writes cpu.levels: {levels:?}");
+        };
+        let counted: u32 = levels.iter().map(|level| level.frame_workers).sum();
+        assert_eq!(
+            usize::try_from(counted).ok(),
+            Some(units.len()),
+            "cpu.levels keeps each frame worker"
+        );
+        assert_eq!(said, Some(units), "the frame workers said are kept");
     }
 
     /// Once the stop began, the return of a lot posts no compilation, and arms no timer of the

@@ -280,6 +280,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         record,
         global,
         topology,
+        levels_given,
         resolution_ns,
         memory_values,
         journal_wake,
@@ -304,14 +305,13 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     })?;
     // The frame workers of each level, from the plan the scheduler applied, in `cpu.levels` before
     // any module reads the facts or the main world is made (docs/design/core.md amendment 49
-    // point 3).
-    let mut workers = FactSet::new();
-    frame_worker_facts(
-        &mut workers,
-        &topology,
-        &scheduler.control().frame_worker_domains(),
-    );
-    apply_facts(service.registry_mut(), workers);
+    // point 3); never over the levels the person gives, which win over every reading.
+    let frame_units = (!levels_given).then(|| scheduler.control().frame_worker_units());
+    if let Some(units) = &frame_units {
+        let mut workers = FactSet::new();
+        frame_worker_facts(&mut workers, &topology, units);
+        apply_facts(service.registry_mut(), workers);
+    }
     let registry = service.registry();
     // The role first: a role the program cannot play makes nothing of the conductor.
     let role = resolved::<EngineSettings>(registry, EngineSettings::DECL).role;
@@ -400,6 +400,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         resolution_ns,
         board: Arc::clone(&board),
         wake: conductor.wake_handle(),
+        frame_units,
     });
     // Until the facade holds the pump: a start refused from here takes it from its cell, with its
     // holds of the scheduler and of the registry.

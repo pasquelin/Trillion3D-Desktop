@@ -257,6 +257,37 @@ fn types_reload_finds_the_published_declarations() {
     );
 }
 
+/// The frame workers `cpu.levels` says, all levels together, in the answer of
+/// `setting.fact.list` `facts`.
+fn frame_workers_said(facts: &serde_json::Value) -> u64 {
+    let levels = facts["result"]["facts"]
+        .as_array()
+        .and_then(|facts| facts.iter().find(|fact| fact["name"] == "cpu.levels"))
+        .unwrap_or_else(|| panic!("cpu.levels is listed: {facts}"));
+    serde_json::from_str::<serde_json::Value>(
+        levels["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("cpu.levels has a value: {levels}")),
+    )
+    .ok()
+    .and_then(|value| value.as_array().cloned())
+    .unwrap_or_else(|| panic!("cpu.levels is a list: {levels}"))
+    .iter()
+    .filter_map(|level| level["frame_workers"].as_u64())
+    .sum()
+}
+
+/// The frame workers that run and do not leave, in the answer of `task.worker.list` `workers`.
+fn frame_workers_running(workers: &serde_json::Value) -> u64 {
+    let running = workers["result"]["workers"]
+        .as_array()
+        .unwrap_or_else(|| panic!("task.worker.list gives its workers: {workers}"))
+        .iter()
+        .filter(|worker| worker["role"] == "frame" && worker["state"] != "leaving")
+        .count();
+    u64::try_from(running).unwrap_or(u64::MAX)
+}
+
 /// A running host says in `cpu.levels` the frame workers its scheduler placed: as many as it
 /// runs, whatever their levels.
 #[test]
@@ -270,31 +301,54 @@ fn a_running_host_says_its_frame_workers_in_its_levels() {
             answered(registry, "task.worker.list", "{}"),
         )
     });
-    let levels = facts["result"]["facts"]
-        .as_array()
-        .and_then(|facts| facts.iter().find(|fact| fact["name"] == "cpu.levels"))
-        .unwrap_or_else(|| panic!("cpu.levels is listed: {facts}"));
-    let said: u64 = serde_json::from_str::<serde_json::Value>(
-        levels["value"]
-            .as_str()
-            .unwrap_or_else(|| panic!("cpu.levels has a value: {levels}")),
-    )
-    .ok()
-    .and_then(|value| value.as_array().cloned())
-    .unwrap_or_else(|| panic!("cpu.levels is a list: {levels}"))
-    .iter()
-    .filter_map(|level| level["frame_workers"].as_u64())
-    .sum();
-    let running = workers["result"]["workers"]
-        .as_array()
-        .unwrap_or_else(|| panic!("task.worker.list gives its workers: {workers}"))
-        .iter()
-        .filter(|worker| worker["role"] == "frame" && worker["state"] != "leaving")
-        .count();
+    let running = frame_workers_running(&workers);
     assert!(running > 0, "the host runs frame workers: {workers}");
     assert_eq!(
-        said,
-        u64::try_from(running).unwrap_or(u64::MAX),
-        "cpu.levels says each frame worker on its level: {levels}"
+        frame_workers_said(&facts),
+        running,
+        "cpu.levels says each frame worker on its level: {facts}"
+    );
+}
+
+/// Fixed (test): the frame workers the person gives in `cpu.levels`, more than the host runs.
+const GIVEN_FRAME_WORKERS: u64 = 13;
+
+/// Fixed (test): one level of sixteen cores given by the person, with `GIVEN_FRAME_WORKERS` frame
+/// workers on it.
+const GIVEN_LEVELS: &str = r#"--fact=cpu.levels=[{"name":"p","available":16,"max":16,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4,"frame_workers":13}]"#;
+
+/// The frame workers the person gives in `cpu.levels` win over those the scheduler placed: at
+/// the start, and after `task.frame_workers` written in a running host.
+#[test]
+fn frame_workers_given_by_the_person_are_kept() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent) = engine(&project, &[GIVEN_LEVELS]);
+    let (at_start, after_write) = during_run(engine, lent, |registry| {
+        let at_start = answered(registry, "setting.fact.list", "{}");
+        let written = answered(
+            registry,
+            "setting.set",
+            r#"{"name":"task.frame_workers","value":"1"}"#,
+        );
+        assert_eq!(written["status"], "done", "{written}");
+        wait_for_value("one frame worker", || {
+            (frame_workers_running(&answered(registry, "task.worker.list", "{}")) == 1)
+                .then_some(())
+        });
+        // Two passes of service after the workers changed: any fact the pump would push is
+        // taken by then.
+        let _first = answered(registry, "setting.fact.list", "{}");
+        (at_start, answered(registry, "setting.fact.list", "{}"))
+    });
+    assert_eq!(
+        frame_workers_said(&at_start),
+        GIVEN_FRAME_WORKERS,
+        "{at_start}"
+    );
+    assert_eq!(
+        frame_workers_said(&after_write),
+        GIVEN_FRAME_WORKERS,
+        "{after_write}"
     );
 }
