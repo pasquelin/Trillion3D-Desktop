@@ -11,16 +11,18 @@ pub use mix::mix;
 pub use t3dd_ecs::test_support::reflected;
 pub use t3dd_ecs::test_support::type_key;
 
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_ecs::test_support::give;
 pub use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
-    BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError, EntityHandle,
-    Event, EventDecl, FrozenTypes, OnTargetDestroyed, QueryFilter, RelationDecl, RelationOrder,
-    RelationTargets, Resource, ResourceDecl, ResourceSet, StableIdentity, Storage, TypeRegistry,
-    World,
+    BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentKey, ComponentSet, EcsError,
+    EntityHandle, Event, EventDecl, FrozenTypes, OnTargetDestroyed, QueryFilter, RelationDecl,
+    RelationOrder, RelationTargets, Resource, ResourceDecl, ResourceSet, StableIdentity, Storage,
+    TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
+
+use crate::script::Census;
 
 /// A place, of the role `authored`: marked by row.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
@@ -416,10 +418,10 @@ impl<T> Recorder<T> {
 /// that `count` sources link to it by `part_of` and each aims at it.
 pub fn whole_aimed_by_its_parts(
     world: &World,
-    census: &crate::script::Census,
-    (aims, part_of): (t3dd_ecs::ComponentKey, t3dd_ecs::ComponentKey),
+    census: &Census,
+    (aims, part_of): (ComponentKey, ComponentKey),
     count: usize,
-) -> t3dd_base::test_support::Outcome<EntityHandle> {
+) -> Outcome<EntityHandle> {
     let mut whole = EntityHandle::DANGLING;
     for entity in census.live() {
         if !world.has(entity, aims)? {
