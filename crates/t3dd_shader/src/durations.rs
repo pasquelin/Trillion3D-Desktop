@@ -141,14 +141,13 @@ mod tests {
         })) {
             let bucket = bucket_of(micros);
             assert!(bucket < BUCKETS, "{micros}");
+            if micros < SUB_BUCKETS {
+                assert_eq!(u64::try_from(bucket).ok(), Some(micros));
+            }
             assert!(bucket >= before, "{micros}");
             before = bucket;
             assert!(within(middle_of(bucket), micros), "{micros}");
         }
-        assert_eq!(
-            bucket_of(SUB_BUCKETS - 1),
-            usize::try_from(SUB_BUCKETS - 1).unwrap_or(0)
-        );
         assert_eq!(bucket_of(u64::MAX), BUCKETS - 1);
         let mut durations = Durations::default();
         durations.record(u64::MAX);

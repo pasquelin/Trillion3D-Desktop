@@ -1121,16 +1121,17 @@ impl ShaderSystem {
         }
         for (name, hash) in recipe.structures {
             // Named by its ranks in the package: its interface, and its place there.
-            let held = t3dd_collections::find_name(name)
-                .and_then(|name| found.structures.iter().position(|(held, _)| *held == name));
-            let Some(rank) = held else {
+            let held = t3dd_collections::find_name(name).and_then(|name| {
+                found
+                    .structures
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (held, _))| *held == name)
+            });
+            let Some((rank, (_, layout))) = held else {
                 return Err(refused("shared structure the package does not read"));
             };
-            if found
-                .structures
-                .get(rank)
-                .is_some_and(|(_, layout)| layout != hash)
-            {
+            if layout != hash {
                 return Err(ShaderError::LayoutMismatch {
                     interface: found.interface,
                     structure: t3dd_base::saturated_u32(rank),
@@ -1226,9 +1227,7 @@ impl ShaderSystem {
     ) -> impl Iterator<Item = (u64, PipelineLine)> + '_ {
         // Kept in the order of their numbers: an unloading removes, it never reorders.
         let first = self.made.partition_point(|made| made.serial < from);
-        self.made
-            .get(first..)
-            .unwrap_or_default()
+        self.made[first..]
             .iter()
             .map(move |made| (made.serial, self.line_of_made(made)))
     }
@@ -1781,6 +1780,10 @@ impl ShaderSystem {
     /// Takes the creation of `variant` of `recipe` out of the queue of the gate, if it waits there:
     /// escalated, it is created now, its place in the gate kept. Whether it waited.
     fn take_queued(&mut self, recipe: RecipeId, variant: usize) -> bool {
+        // After the loading nothing waits: no hash taken on the path of a request.
+        if self.queued.is_empty() {
+            return false;
+        }
         let key = queue_key(recipe, variant);
         let queued = self.queued.remove(&key);
         if queued && self.queue.escalate(key) {

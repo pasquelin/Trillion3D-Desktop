@@ -59,6 +59,17 @@ enum Miss {
     Skipped,
 }
 
+impl Miss {
+    /// What it adds to the counters: the lookups answered by a fallback, and those skipped.
+    fn counts(self) -> (u64, u64) {
+        match self {
+            Self::None => (0, 0),
+            Self::Fallback => (1, 0),
+            Self::Skipped => (0, 1),
+        }
+    }
+}
+
 /// A pipeline the table may give, and whether it is ready.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Candidate {
@@ -231,22 +242,22 @@ impl VariantTable {
     /// combination the table does not hold is deposited as unforeseen while the capture is on.
     /// No allocation, no lock.
     pub fn get(&self, recipe: RecipeId, values: AxisValues) -> Option<Resolved> {
-        let (answer, miss) = self.lookup(recipe, values)?;
+        let (answer, miss) = self.lookup(recipe, values);
         // Counted on a miss only, one relaxed add: no lock, no allocation.
-        match miss {
-            Miss::None => {}
-            Miss::Fallback => self.unforeseen.add_misses(1, 0),
-            Miss::Skipped => self.unforeseen.add_misses(0, 1),
-        }
+        let (fallbacks, skipped) = miss.counts();
+        self.unforeseen.add_misses(fallbacks, skipped);
         answer
     }
 
     /// The chain of [`Self::get`], its unforeseen case deposited, its miss said rather than
     /// counted: a list counts its misses once (`fill_list`).
-    fn lookup(&self, recipe: RecipeId, values: AxisValues) -> Option<(Option<Resolved>, Miss)> {
-        let (answer, held) = self.chain(recipe, values)?;
+    /// The recipe gone: nothing, and no miss.
+    fn lookup(&self, recipe: RecipeId, values: AxisValues) -> (Option<Resolved>, Miss) {
+        let Some((answer, held)) = self.chain(recipe, values) else {
+            return (None, Miss::None);
+        };
         if answer.is_some_and(|resolved| resolved.quality == PipelineQuality::Specialized) {
-            return Some((answer, Miss::None));
+            return (answer, Miss::None);
         }
         if !held && self.snapshot.capture {
             self.unforeseen.deposit(Unforeseen { recipe, values });
@@ -256,7 +267,7 @@ impl VariantTable {
         } else {
             Miss::Skipped
         };
-        Some((answer, miss))
+        (answer, miss)
     }
 
     /// What [`Self::get`] answers for `values` of `recipe`, read only: nothing deposited, nothing
@@ -307,12 +318,10 @@ impl VariantTable {
         let mut fill = ListFill::Ready;
         for (index, (recipe, values)) in slots.iter().enumerate() {
             let place = out.get_mut(index);
-            let (answer, miss) = self.lookup(*recipe, *values).unwrap_or((None, Miss::None));
-            match miss {
-                Miss::None => {}
-                Miss::Fallback => fallbacks += 1,
-                Miss::Skipped => skipped += 1,
-            }
+            let (answer, miss) = self.lookup(*recipe, *values);
+            let (fallback, skip) = miss.counts();
+            fallbacks += fallback;
+            skipped += skip;
             match (place, answer) {
                 (Some(place), Some(resolved)) => *place = resolved.pipeline,
                 _ => {

@@ -41,7 +41,7 @@ const PACKAGE_ALIGNMENT: usize = AlignedVec::<16>::ALIGNMENT;
 const PACKAGE_MARK: [u8; 12] = *b"T3DD.SHADERS";
 
 /// Fixed (format): the bytes of the version in the fixed header, a word of 32 bits.
-const VERSION_BYTES: usize = 4;
+const VERSION_BYTES: usize = PACKAGE_FORMAT_VERSION.to_le_bytes().len();
 
 /// Fixed (format): where the version ends in the fixed header (a word of 32 bits, little endian,
 /// after the mark).
