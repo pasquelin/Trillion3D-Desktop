@@ -10,7 +10,10 @@ use core::num::NonZeroU32;
 
 use t3dd_base::{BaseError, FieldPath, IdSource, RawHandle, StableId};
 use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes, ReferenceJudgments};
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{
+    FieldDesc, Reflect, ReflectError, check_bounds_keeping_infinities, fields_of, resolve,
+    resolve_mut,
+};
 
 use crate::document::Document;
 use crate::document::compact::{WithTexts, moved};
@@ -332,6 +335,130 @@ impl Document {
         self.touch(at);
         self.compact_if_wasteful();
         Ok(())
+    }
+
+    /// Writes `value` into the field `field` of the component `key` of `slot`, in place:
+    /// `before` hears the value the field holds first, then the bounds of that field alone are
+    /// checked, then the field is written once, through the reflection, in the row the object
+    /// holds — no copy of the component, no copy back. For a type that can hold a reference,
+    /// the references of the value are read before anything changes (as `set_component` reads
+    /// them), and those of the component counted again after. A field whose type is not
+    /// assigned whole (`TypeDesc::assigns_whole`: an item that could not be made, a field the
+    /// reflection skips), or the whole component (an empty path), goes through a copy of the
+    /// component given to `set_component`, all or nothing as before. What the write takes away
+    /// goes into `replaced`, as for `set_component`. `Ok(false)`, nothing changed, when the
+    /// object has no component `key`.
+    ///
+    /// # Errors
+    ///
+    /// The object read only; a path the component does not have, a value its field refuses or
+    /// one out of its bounds (`Ecs(Reflect(..))`), nothing changed.
+    pub fn set_field(
+        &mut self,
+        slot: ObjectSlot,
+        types: &FrozenTypes,
+        (key, field): (ComponentKey, &FieldPath),
+        value: &dyn Reflect,
+        before: &mut dyn FnMut(&dyn Reflect) -> Result<(), ReflectError>,
+        replaced: &mut Replaced,
+    ) -> Result<bool, DocumentError> {
+        replaced.clear();
+        let at = self.writable(slot)?;
+        let refused = |error: ReflectError| DocumentError::Ecs(EcsError::Reflect(error));
+        let Some(row) = self
+            .records
+            .get(at as usize)
+            .and_then(|record| self.links_of(record).iter().find(|link| link.key == key))
+            .map(|link| link.row)
+        else {
+            return Ok(false);
+        };
+        let current = self
+            .column(key)
+            .and_then(|column| column.values.row(row))
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+        let held = resolve(current, field).map_err(refused)?;
+        before(held).map_err(refused)?;
+        let whole = field_desc_at(current, field).filter(|desc| (desc.kind)().assigns_whole());
+        let Some(desc) = whole else {
+            // Through a copy, given whole: all or nothing.
+            let mut copy = types.decl(key)?.detached();
+            let made = copy.push_reflected(current)?;
+            let place = copy
+                .row_mut(made)
+                .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+            write_field(resolve_mut(place, field).map_err(refused)?, value).map_err(refused)?;
+            let written = copy
+                .row(made)
+                .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+            self.set_component(slot, types, written, replaced)?;
+            return Ok(true);
+        };
+        check_bounds_keeping_infinities(desc, value).map_err(refused)?;
+        let holds = types.may_hold_references(key);
+        let mut named = core::mem::take(&mut self.work.named);
+        named.clear();
+        // The references the new value names, judged before anything changes.
+        let judged = self.read_named(holds, value, &mut named);
+        if let Err(error) = judged {
+            self.work.named = named;
+            return Err(error);
+        }
+        let written = self
+            .columns
+            .get_mut(usize::from(key.raw()))
+            .and_then(Option::as_mut)
+            .and_then(|column| column.values.row_mut(row))
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))
+            .and_then(|place| {
+                let place = resolve_mut(place, field).map_err(refused)?;
+                write_field(place, value).map_err(refused)
+            });
+        if let Err(error) = written {
+            self.work.named = named;
+            return Err(error);
+        }
+        if holds {
+            // The references of the whole component, counted again.
+            named.clear();
+            self.forget(at, key);
+            let Self {
+                references,
+                work,
+                columns,
+                ..
+            } = self;
+            let component = columns
+                .get(usize::from(key.raw()))
+                .and_then(Option::as_ref)
+                .and_then(|column| column.values.row(row));
+            let counted = match component {
+                Some(component) => each_handle_at(
+                    component,
+                    (&mut ReferenceJudgments::new(), &mut work.walk_path),
+                    &mut |handle, _| {
+                        if let Some(target) = references.id_of_handle(handle) {
+                            named.push(target);
+                        }
+                    },
+                )
+                .map_err(DocumentError::from),
+                None => Ok(()),
+            };
+            for &target in &named {
+                self.referrers.add(target, at, key);
+            }
+            self.work.named = named;
+            counted?;
+        } else {
+            self.work.named = named;
+        }
+        let name = types.decl(key)?.desc.stable_name;
+        self.drop_kept(at, name, replaced);
+        self.drop_unknown(at, key, Within::Value, replaced);
+        self.touch(at);
+        self.compact_if_wasteful();
+        Ok(true)
     }
 
     /// Reads the references of `value`, given whole, when its type can hold one (`holds`):
@@ -1628,6 +1755,34 @@ fn copy_within<T: Clone>(list: &mut Vec<T>, (start, end): (u32, u32)) -> (u32, u
         list.extend_from_within(start as usize..end as usize);
     }
     (from, to_u32(list.len()))
+}
+
+/// The description of the field at `path` of `value`, read along the value itself: the field
+/// of a structure or a tuple, of the current variant of an enumeration, or the item of a list
+/// or an optional value. `None` for an empty path, or one the value does not have.
+fn field_desc_at(value: &dyn Reflect, path: &FieldPath) -> Option<&'static FieldDesc> {
+    let mut node = value;
+    let mut found = None;
+    for rank in path.steps() {
+        let rank = usize::try_from(rank).ok()?;
+        let desc = match node.type_desc().item() {
+            Some(item) => item,
+            None => fields_of(node).get(rank)?,
+        };
+        found = Some(desc);
+        node = node.field(rank)?;
+    }
+    found
+}
+
+/// Writes `value` into `place`: copied field by field when of its type, else made from it
+/// (a value of the carrier of its kind).
+fn write_field(place: &mut dyn Reflect, value: &dyn Reflect) -> Result<(), ReflectError> {
+    if place.type_desc().same_type(value.type_desc()) {
+        t3dd_reflect::copy_value(place, value)
+    } else {
+        place.set_from(value)
+    }
 }
 
 #[cfg(test)]

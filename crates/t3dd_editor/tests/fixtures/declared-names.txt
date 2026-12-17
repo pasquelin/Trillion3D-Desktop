@@ -952,6 +952,7 @@ setting scene.diff.max_entries
 setting scene.documents.capacity
 setting scene.documents.compact_dead_factor
 setting scene.documents.limit
+setting scene.edit.projection_kept_rows
 setting scene.edit.step_arena_block_bytes
 setting scene.index.roots
 setting scene.load.max_reported_errors

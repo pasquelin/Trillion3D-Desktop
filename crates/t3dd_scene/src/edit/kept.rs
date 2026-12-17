@@ -42,10 +42,10 @@ macro_rules! plain_values {
                 None
             }
 
-            /// Writes the value into `target`, a value of the same type.
-            fn put(&self, target: &mut dyn Reflect) -> Result<(), ReflectError> {
+            /// The value, reflected.
+            fn value(&self) -> &dyn Reflect {
                 match self {
-                    $(Self::$variant(value) => target.set_from(value),)+
+                    $(Self::$variant(value) => value,)+
                 }
             }
 
@@ -193,11 +193,11 @@ impl KeptValue {
         }
     }
 
-    /// Writes the value kept into `target`, a value of the same type.
-    pub(crate) fn put(&self, target: &mut dyn Reflect) -> Result<(), ReflectError> {
+    /// The value kept, reflected.
+    pub(crate) fn value(&self) -> &dyn Reflect {
         match self {
-            Self::Plain(plain) => plain.put(target),
-            Self::Copied(copy) => copy_value(target, &**copy),
+            Self::Plain(plain) => plain.value(),
+            Self::Copied(copy) => &**copy,
         }
     }
 
@@ -319,7 +319,7 @@ mod tests {
         let kept = KeptValue::of(&Vec3::new(1.0, 2.0, 3.0))?;
         assert!(kept.is_plain());
         let mut target = Vec3::new(0.0, 0.0, 0.0);
-        kept.put(&mut target)?;
+        target.set_from(kept.value())?;
         assert_eq!(target, Vec3::new(1.0, 2.0, 3.0));
         Ok(())
     }
@@ -329,7 +329,7 @@ mod tests {
         let kept = KeptValue::of(&String::from("crate"))?;
         assert!(!kept.is_plain());
         let mut target = String::new();
-        kept.duplicate()?.put(&mut target)?;
+        target.set_from(kept.duplicate()?.value())?;
         assert_eq!(target, "crate");
         Ok(())
     }

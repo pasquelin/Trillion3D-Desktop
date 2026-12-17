@@ -641,7 +641,15 @@ pub struct TypeDesc {
     pub default_value: Option<fn() -> Box<dyn Reflect>>,
     /// The level "texts".
     pub texts: &'static TypeTexts,
+    /// Whether the type has fields the reflection skips (`#[reflect(skip)]`), its own or those
+    /// of a structure it flattens: a value assigned over another (`Reflect::set_from`) leaves
+    /// them as they were, where a value made anew gives them their starting value.
+    pub skips_fields: bool,
 }
+
+/// Fixed (structure): the depth `TypeDesc::assigns_whole` walks before it answers no: deeper
+/// than any type written by hand, and a type that holds itself stops there.
+const ASSIGN_WALK_DEPTH: u32 = 32;
 
 impl TypeDesc {
     /// The descriptor of a type made of the parts given, its shape computed, without a
@@ -667,6 +675,7 @@ impl TypeDesc {
             shape_hash: shape_hash(kind, value_kind, fields, variants),
             default_value: None,
             texts: &TypeTexts::NONE,
+            skips_fields: false,
         }
     }
 
@@ -796,6 +805,25 @@ impl TypeDesc {
         Self { texts, ..self }
     }
 
+    /// Saying whether it has fields the reflection skips (`skips_fields`).
+    pub const fn with_skipped_fields(self, skips_fields: bool) -> Self {
+        Self {
+            skips_fields,
+            ..self
+        }
+    }
+
+    /// Whether a value of the type assigned over another of the type (`Reflect::set_from`)
+    /// is written whole, or refused before anything changes, and leaves nothing of the old
+    /// one: no field the reflection skips, at any depth, and every item a list or an optional
+    /// value may have to make, and every field of a variant, of a type with a starting value
+    /// (a value made cannot be refused). A type that holds itself, or nests deeper than a walk
+    /// of `ASSIGN_WALK_DEPTH`, answers no. Walked once by whoever keeps the answer (the columns
+    /// of the world); never in a frame.
+    pub fn assigns_whole(&self) -> bool {
+        assigns_whole_at(self, 0)
+    }
+
     /// Whether the type wraps one field by rank, read and written as that field.
     pub fn is_wrapper(&self) -> bool {
         wraps_one_field(self.kind, self.fields)
@@ -861,6 +889,31 @@ fn rank_by_name<T: Named>(items: &[T], name: &str) -> Option<usize> {
         .iter()
         .position(|item| item.names().0 == name)
         .or_else(|| items.iter().position(|item| item.names().1.contains(&name)))
+}
+
+/// `TypeDesc::assigns_whole` of `desc`, met at `depth`.
+fn assigns_whole_at(desc: &TypeDesc, depth: u32) -> bool {
+    if desc.skips_fields || depth >= ASSIGN_WALK_DEPTH {
+        return false;
+    }
+    let made = |field: &FieldDesc| {
+        let item = (field.kind)();
+        item.default_value.is_some() && assigns_whole_at(item, depth + 1)
+    };
+    match desc.kind {
+        TypeKind::Struct | TypeKind::Tuple => desc
+            .fields
+            .iter()
+            .all(|field| assigns_whole_at((field.kind)(), depth + 1)),
+        TypeKind::Enum => desc
+            .variants
+            .iter()
+            .all(|variant| variant.fields.iter().all(made)),
+        TypeKind::Opaque => match desc.item() {
+            Some(item) => made(item),
+            None => true,
+        },
+    }
 }
 
 #[cfg(test)]

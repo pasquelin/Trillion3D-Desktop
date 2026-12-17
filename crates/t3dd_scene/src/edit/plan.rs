@@ -24,11 +24,36 @@ use crate::format::KeptReason;
 /// What the edit refuses: an object or a component absent, an object read only, a block kept
 /// read only of the type edited (amendment 21 point 12), a field the component does not have,
 /// a parent under the object it would hold, an identity already taken.
+///
+/// A plan made to be shown (a dry run, the answer of a command): a removal names the blocks
+/// kept read only that leave with it (`ChangeSet::leaving_blocks`); the plan an application
+/// makes for itself does not walk them (`Shown::No`).
 pub fn plan(
     document: &Document,
     types: &FrozenTypes,
     edit: &Edit<'_>,
     changes: &mut ChangeSet,
+) -> Result<(), EditError> {
+    plan_as(document, types, edit, changes, Shown::Yes)
+}
+
+/// Whether a plan is made to be shown: only then does a removal walk its subtree for the
+/// blocks kept read only that leave with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Shown {
+    /// A dry run, or the answer of a command.
+    Yes,
+    /// The plan an application makes for itself.
+    No,
+}
+
+/// `plan`, made to be shown or not.
+pub(crate) fn plan_as(
+    document: &Document,
+    types: &FrozenTypes,
+    edit: &Edit<'_>,
+    changes: &mut ChangeSet,
+    shown: Shown,
 ) -> Result<(), EditError> {
     changes.clear();
     match *edit {
@@ -239,7 +264,9 @@ pub fn plan(
                 object,
                 under.saturating_add(1),
             ));
-            name_leaving_blocks(document, slot, changes);
+            if shown == Shown::Yes {
+                name_leaving_blocks(document, slot, changes);
+            }
         }
         Edit::SetInclude {
             document: included, ..
@@ -276,7 +303,7 @@ pub fn plan(
             let file = file.try_borrow().map_err(|_| EditError::StepLost)?;
             let mut diff = RevertDiff::default();
             document.revert_diff(&file, &mut diff)?;
-            revert_changes(document, &file, &diff, changes);
+            revert_changes(document, &file, &diff, changes, shown);
         }
     }
     Ok(())
@@ -296,11 +323,12 @@ pub(crate) fn revert_changes(
     file: &Document,
     diff: &RevertDiff,
     changes: &mut ChangeSet,
+    shown: Shown,
 ) {
     changes.clear();
     for &object in diff.going() {
-        let under = document
-            .find(object)
+        let slot = document.find(object);
+        let under = slot
             .and_then(|slot| document.descendants(slot))
             .unwrap_or(0);
         changes.push(object_change(
@@ -308,6 +336,12 @@ pub(crate) fn revert_changes(
             object,
             under.saturating_add(1),
         ));
+        // What leaves with it, named for a plan shown, as for a removal.
+        if shown == Shown::Yes
+            && let Some(slot) = slot
+        {
+            name_leaving_blocks(document, slot, changes);
+        }
     }
     for &object in diff.changed() {
         let under = file

@@ -1,7 +1,7 @@
 //! The settings of the edits (`scene.edit.*`), declared by the lot scene-L5 with their reader
 //! (docs/design/scene.md §9): each once, here, its default and its bounds in its attributes.
 //! Their reader takes them from this set, never a number of its own: `EditedDocument::new`
-//! (the grain of the redo stack of a document).
+//! (the grain of the redo stack of a document, the rows the buffer of its projection keeps).
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
@@ -20,6 +20,16 @@ pub struct SceneEditSettings {
               origin = "to_measure: bench/scene-document B5; hundreds of steps of a field per block",
               sources = "project", writer = author)]
     pub step_arena_block_bytes: u64,
+    /// The rows of copies the buffer of the projection of a document keeps per type of
+    /// component, at the least, from one projection to the next: past twice what the last
+    /// projection used, or this, whichever is more, the rows go. A projection of a large edit
+    /// (a coming back to the file, an import) gives its memory back at the next small one,
+    /// while a gesture keeps its few rows, their texts and lists with their room.
+    #[reflect(range(1..=1_048_576), unit = "none")]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: a gesture or a small edit touches a few components per type; a large edit is rare and gives its rows back",
+              sources = "project", writer = author)]
+    pub projection_kept_rows: u32,
 }
 
 #[cfg(test)]

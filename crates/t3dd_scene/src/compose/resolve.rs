@@ -416,6 +416,8 @@ pub struct Resolver {
     extracting: bool,
     /// The buffers of the judgement of a move, kept from one to the next.
     fate_work: FateWork,
+    /// The chains of scopes a failed move has looked from, each once (`names_outside`).
+    outside_chains: FastSet<(u32, u32)>,
 }
 
 /// The buffers of the judgement of a move (`Walk::fate`): the overrides of its path, and the
@@ -2349,7 +2351,7 @@ impl<'a> Walk<'_, 'a> {
                 names_outside(
                     &*self.out,
                     &self.resolver.scopes,
-                    &mut self.resolver.ids,
+                    (&mut self.resolver.ids, &mut self.resolver.outside_chains),
                     entry,
                     to,
                 )
@@ -2722,12 +2724,12 @@ fn waits(document: &Document, slot: ObjectSlot) -> bool {
 /// (one it added under the instance among them), an object seen from an instance above (the
 /// chain goes on through another instance), or an object of the composition of another
 /// instance, the chain written from it. A chain that names nothing anywhere is a missing
-/// parent. Only on a failed move: one derivation per instance above and per other scope,
-/// into the buffer `ids`, which keeps its room.
+/// parent. Only on a failed move: one derivation per instance above and per chain of the other
+/// scopes, into the buffer `ids`, each chain once by the set `seen`; both keep their room.
 fn names_outside(
     out: &Resolution,
     scopes: &[Scope],
-    ids: &mut Vec<StableId>,
+    (ids, seen): (&mut Vec<StableId>, &mut FastSet<(u32, u32)>),
     entry: OverrideEntry,
     to: StableId,
 ) -> bool {
@@ -2768,14 +2770,14 @@ fn names_outside(
     if from_above {
         return true;
     }
-    // Written from another instance: its composition, each chain once in a row.
-    let mut last = None;
+    // Written from another instance: its composition, each chain once (the scopes of the
+    // inclusions of a composition share its chain), in a set kept warm.
+    seen.clear();
     scopes.iter().any(|scope| {
         let chain = out.chain(scope.chain);
-        if chain.is_empty() || last == Some(scope.chain) {
+        if chain.is_empty() || !seen.insert(scope.chain) {
             return false;
         }
-        last = Some(scope.chain);
         target_id(chain, text, ids).is_some_and(outside)
     })
 }

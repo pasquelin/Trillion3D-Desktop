@@ -835,6 +835,16 @@ fn derive_struct(
     };
     let mut type_desc = quote!(#r::TypeDesc::#constructor(
         ::core::any::TypeId::of::<Self>(), #stable_name, #version, #fields_desc, #boxed));
+    // Its own skipped fields, and those of the structures it flattens; joined by `|`, which a
+    // constant promoted in place takes, where `||` would not be.
+    let skips_own = fields.iter().any(|field| field.attrs.skip);
+    let flattened_types = reflected
+        .iter()
+        .filter(|field| field.attrs.flatten)
+        .map(|field| field.ty);
+    type_desc.extend(quote!(.with_skipped_fields(
+        #skips_own #(| <#flattened_types as #r::Reflected>::TYPE_DESC.skips_fields)*
+    )));
     let value_kind = mark_type(&r, attrs, &mut type_desc);
     type_desc.extend(type_texts(&r, attrs));
 
@@ -1140,6 +1150,8 @@ fn derive_enum(
     let mut select_with_arms = Vec::new();
     let mut adopt_arms = Vec::new();
     let mut chosen_arms = Vec::new();
+    // Whether a variant has a field the reflection skips.
+    let mut skips_fields = false;
     for (variant_rank, variant) in data.variants.iter().enumerate() {
         let variant_attrs = VariantAttrs::read(&variant.attrs)?;
         let (name, name_span) = match &variant_attrs.rename {
@@ -1179,6 +1191,7 @@ fn derive_enum(
                  holds",
             ));
         }
+        skips_fields |= fields.iter().any(|field| field.attrs.skip);
         let reflected: Vec<&FieldInfo> = fields.iter().filter(|field| !field.attrs.skip).collect();
         let label = format!("{owner}::{}", variant.ident);
         refuse_twice(
@@ -1272,6 +1285,9 @@ fn derive_enum(
         &[#(#variant_descs),*],
         #r::derive_support::DefaultProbe::<Self>::BOXED
     ));
+    if skips_fields {
+        type_desc.extend(quote!(.with_skipped_fields(true)));
+    }
     let value_kind = mark_type(&r, attrs, &mut type_desc);
     type_desc.extend(type_texts(&r, attrs));
 

@@ -12,18 +12,18 @@ use t3dd_collections::BoundedQueue;
 use t3dd_command::{
     ChangeKey, CommandError, DocumentAccess, EditExpectations, GestureId, Revision, UndoEntry,
 };
-use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
-use t3dd_reflect::{Reflect, ReflectError, resolve, resolve_mut};
+use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
+use t3dd_reflect::{Reflect, ReflectError};
 
 use crate::document::{
     Document, DocumentError, DocumentKey, HeadReplaced, KeysReplaced, LooseReplaced, ObjectSlot,
     OrderKeys, Removed, Replaced, RevertDiff,
 };
-use crate::edit::changes::{ChangeSet, Edit, IdentityScope, NewObject, WorldValue};
+use crate::edit::changes::{ChangeKind, ChangeSet, Edit, IdentityScope, NewObject, WorldValue};
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
-use crate::edit::plan::{found, plan, revert_changes, writable};
-use crate::edit::projection::{Mark, Projection, column_for, copy_over};
+use crate::edit::plan::{Shown, found, plan_as, revert_changes, writable};
+use crate::edit::projection::{Mark, Projection};
 use crate::edit::step::{
     Before, GestureGoesOn, OneOrMore, Place, Renewed, SceneStep, give_back_removed, set_instance,
 };
@@ -97,9 +97,6 @@ impl Applied {
 /// The buffers of the edits, kept from one edit to the next.
 #[derive(Default)]
 struct Work {
-    /// One column per type written by a field: in its first row, the copy of a component
-    /// being written, kept from one write to the next.
-    scratch: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
     /// What a change of a component took away.
     replaced: Replaced,
     /// The text of an order key.
@@ -129,7 +126,7 @@ pub struct EditedDocument {
     next_step: u64,
     gesture: Option<OpenGesture>,
     /// The keys of the open gesture's step.
-    gesture_keys: Vec<ChangeKey>,
+    gesture_keys: Vec<(ChangeKey, ChangeKind)>,
     /// What changed since the world of the track last followed: by edits, undos and redos.
     marks: Vec<Mark>,
     /// The buffer of the projection, taken out while the world takes it.
@@ -159,7 +156,7 @@ impl EditedDocument {
             gesture: None,
             gesture_keys: Vec::new(),
             marks: Vec::new(),
-            projection: Projection::default(),
+            projection: Projection::new(settings.projection_kept_rows),
             reserve: Arc::new(BoundedQueue::new(RESERVED_REMOVALS)),
         }
     }
@@ -177,7 +174,7 @@ impl EditedDocument {
     ///
     /// What the edit refuses (`plan`).
     pub fn plan(&mut self, edit: &Edit<'_>, changes: &mut ChangeSet) -> Result<(), EditError> {
-        self.planned(edit, changes)
+        self.planned(edit, changes, Shown::Yes)
     }
 
     /// Applies `edit`, made by the command `label`, inside the gesture `gesture` when one is
@@ -196,25 +193,26 @@ impl EditedDocument {
         ids: &mut IdSource,
         changes: &mut ChangeSet,
     ) -> Result<Applied, EditError> {
-        self.planned(edit, changes)?;
+        self.planned(edit, changes, Shown::No)?;
         self.apply_planned(edit, label, gesture, ids, changes)
     }
 
-    /// The plan of `edit` into `changes`, as `apply` makes it: the comparison with the file of
-    /// a coming back to it is kept for the application that follows.
+    /// The plan of `edit` into `changes`, made to be shown or not (`Shown`): the comparison
+    /// with the file of a coming back to it is kept for the application that follows.
     pub(crate) fn planned(
         &mut self,
         edit: &Edit<'_>,
         changes: &mut ChangeSet,
+        shown: Shown,
     ) -> Result<(), EditError> {
         match *edit {
             // The comparison with the file is the plan: made once.
             Edit::RevertTo { file } => {
                 let file = file.try_borrow().map_err(|_| EditError::StepLost)?;
                 self.document.revert_diff(&file, &mut self.work.diff)?;
-                revert_changes(&self.document, &file, &self.work.diff, changes);
+                revert_changes(&self.document, &file, &self.work.diff, changes, shown);
             }
-            _ => plan(&self.document, &self.types, edit, changes)?,
+            _ => plan_as(&self.document, &self.types, edit, changes, shown)?,
         }
         Ok(())
     }
@@ -253,23 +251,31 @@ impl EditedDocument {
         if changes.is_empty() {
             return Ok(Applied::Unchanged);
         }
-        // The gesture goes on over the fields its step already holds: write, keep nothing.
+        // The gesture goes on over the changes its step already holds, of the same kind: a
+        // field or a name is written keeping nothing; a component set again, or a move again,
+        // keeps nothing either when it took nothing away and renewed no key of a sibling
+        // (`goes_on_over_its_key`, read once the change is made), else it joins the step.
         let open = self.open_gesture(gesture);
-        if let Some(step) = open
-            && matches!(edit, Edit::SetField { .. } | Edit::Rename { .. })
+        let goes_on = open.is_some()
+            && matches!(
+                edit,
+                Edit::SetField { .. }
+                    | Edit::Rename { .. }
+                    | Edit::SetComponent { .. }
+                    | Edit::RemoveComponent { .. }
+                    | Edit::Move { .. }
+            )
             && changes
                 .changes()
                 .iter()
-                .all(|change| self.gesture_keys.contains(&change.key))
-        {
-            self.document.advance_revision();
+                .all(|change| self.gesture_keys.contains(&(change.key, change.kind)));
+        self.document.advance_revision();
+        if goes_on && matches!(edit, Edit::SetField { .. } | Edit::Rename { .. }) {
             self.drop_redo();
             self.change(edit, false, ids)?;
             self.mark_edit(edit);
-            debug_assert!(self.gesture.as_ref().is_some_and(|open| open.step == step));
             return Ok(Applied::GestureGoesOn);
         }
-        self.document.advance_revision();
         let made = match *edit {
             Edit::ImportFromWorld { values } => self.import(values, ids),
             Edit::RevertTo { file } => self.revert_to(file, ids),
@@ -298,6 +304,10 @@ impl EditedDocument {
         }
         // A new step drops what could be redone: the history drops those steps too.
         self.drop_redo();
+        if goes_on && matches!(parts.as_slice(), [before] if before.goes_on_over_its_key()) {
+            // The step holds the state of before already: this one is not kept.
+            return Ok(Applied::GestureGoesOn);
+        }
         let joins = match parts.as_slice() {
             [before] => open.filter(|_| before.joins_gesture()),
             _ => None,
@@ -314,8 +324,9 @@ impl EditedDocument {
             [one] => OneOrMore::One([one.key]),
             more => OneOrMore::More(more.iter().map(|change| change.key).collect()),
         };
-        // Only the keys of a change a gesture joins go on without a step: a move then a rename
-        // of the same object share a key, and the rename keeps its old name.
+        // Only the keys of a change a gesture joins go on without a step, each with the kind
+        // of its change: a move then a rename of the same object share a key, and the rename
+        // keeps its old name.
         let joinable = matches!(parts.as_slice(), [before] if before.goes_on_over_its_key());
         match (gesture, joins) {
             (Some(gesture), None) => {
@@ -324,19 +335,17 @@ impl EditedDocument {
                     step: number,
                 });
                 self.gesture_keys.clear();
-                if joinable {
-                    self.gesture_keys.extend_from_slice(keys.as_slice());
-                }
-            }
-            (Some(_), Some(_)) if joinable => {
-                for key in keys.as_slice() {
-                    if !self.gesture_keys.contains(key) {
-                        self.gesture_keys.push(*key);
-                    }
-                }
             }
             (Some(_), Some(_)) => {}
             (None, _) => self.gesture = None,
+        }
+        if gesture.is_some() && joinable {
+            for change in changes.changes() {
+                let held = (change.key, change.kind);
+                if !self.gesture_keys.contains(&held) {
+                    self.gesture_keys.push(held);
+                }
+            }
         }
         let reserve = parts
             .as_slice()
@@ -391,11 +400,11 @@ impl EditedDocument {
                 let slot = writable(&self.document, object)?;
                 // The old value is taken from the place the write reaches: one resolution.
                 let mut old = None;
-                self.write(slot, object, component, &field, &mut |place| {
+                self.write(slot, object, (component, &field), value, &mut |place| {
                     if keep {
                         old = Some(KeptValue::of(place)?);
                     }
-                    write_value(place, value)
+                    Ok(())
                 })?;
                 Ok(old.map(|old| Before::Field {
                     object,
@@ -746,41 +755,33 @@ impl EditedDocument {
         }
     }
 
-    /// Writes into the field `field` of the component `component` of `slot` by `put`, through
-    /// a copy of the component: the document takes the copy whole, its bounds checked, or
-    /// nothing changes. What the write took away is in `work.replaced`.
+    /// Writes `value` into the field `field` of the component `component` of `slot`, in place
+    /// (`Document::set_field`), `before` hearing the value the field holds first: the bounds of
+    /// the field checked, or nothing changes. What the write took away is in `work.replaced`.
     fn write(
         &mut self,
         slot: ObjectSlot,
         object: StableId,
-        component: ComponentKey,
-        field: &FieldPath,
-        put: &mut dyn FnMut(&mut dyn Reflect) -> Result<(), ReflectError>,
+        (component, field): (ComponentKey, &FieldPath),
+        value: &dyn Reflect,
+        before: &mut dyn FnMut(&dyn Reflect) -> Result<(), ReflectError>,
     ) -> Result<(), EditError> {
-        let Self {
-            document,
-            types,
-            work,
-            ..
-        } = self;
-        let (_, column) = column_for(&mut work.scratch, types, component)?;
-        let current = document
-            .component(slot, component)
-            .ok_or(EditError::ComponentNotFound(object))?;
-        // The copy goes in the first row, kept from one write to the next: assigned over the
-        // last copy, its texts and lists keep their room (a gesture on a component that holds
-        // one allocates nothing for its copy); made once, the first time.
-        let row = copy_over(column, 0, current)?;
-        let written = column
-            .row_mut(row)
-            .ok_or(EditError::ComponentNotFound(object))
-            .and_then(|copy| Ok(put(resolve_mut(copy, field)?)?));
-        written.and_then(|()| {
-            let copy = column
-                .row(row)
-                .ok_or(EditError::ComponentNotFound(object))?;
-            Ok(document.set_component(slot, types, copy, &mut work.replaced)?)
-        })
+        match self.document.set_field(
+            slot,
+            &self.types,
+            (component, field),
+            value,
+            before,
+            &mut self.work.replaced,
+        ) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(EditError::ComponentNotFound(object)),
+            // A refusal of the reflection: the value or its place.
+            Err(DocumentError::Ecs(EcsError::Reflect(error))) => {
+                Err(EditError::ValueRefused(error))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Moves `slot` to `place`, with an order key made for it: the keys of the siblings it
@@ -1290,14 +1291,18 @@ impl EditedDocument {
                 replaced,
             } => {
                 let slot = writable(&self.document, *object)?;
-                let current = self
-                    .document
-                    .component(slot, *component)
-                    .ok_or(EditError::ComponentNotFound(*object))?;
-                let after = KeptValue::of(resolve(current, field)?)?;
-                self.write(slot, *object, *component, field, &mut |place| {
-                    old.put(place)
-                })?;
+                let mut after = None;
+                self.write(
+                    slot,
+                    *object,
+                    (*component, field),
+                    old.value(),
+                    &mut |place| {
+                        after = Some(KeptValue::of(place)?);
+                        Ok(())
+                    },
+                )?;
+                let after = after.ok_or(EditError::StepLost)?;
                 if !replaced.is_empty() {
                     self.document.restore_component(slot, replaced)?;
                 }
@@ -1480,9 +1485,13 @@ impl EditedDocument {
                 After::Value(value),
             ) => {
                 let slot = writable(&self.document, *object)?;
-                self.write(slot, *object, *component, field, &mut |place| {
-                    value.put(place)
-                })?;
+                self.write(
+                    slot,
+                    *object,
+                    (*component, field),
+                    value.value(),
+                    &mut |_| Ok(()),
+                )?;
             }
             (
                 Before::Component {
@@ -1599,16 +1608,6 @@ impl EditedDocument {
             }
         }
         Ok(())
-    }
-}
-
-/// Writes `value` into `place`: by `set_from` for a scalar or a value of the type that carries
-/// its kind, by a copy through the reflection for a composite.
-fn write_value(place: &mut dyn Reflect, value: &dyn Reflect) -> Result<(), ReflectError> {
-    if place.type_desc().same_type(value.type_desc()) {
-        t3dd_reflect::copy_value(place, value)
-    } else {
-        place.set_from(value)
     }
 }
 

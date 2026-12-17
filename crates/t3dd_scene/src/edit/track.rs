@@ -16,6 +16,7 @@ use t3dd_ecs::World;
 use crate::edit::changes::Edit;
 use crate::edit::document::{Applied, EditedDocument};
 use crate::edit::error::EditError;
+use crate::edit::plan::Shown;
 use crate::edit::projection::{Projected, Projection};
 
 /// What the caller of an edit receives, besides its envelope (§3.15): the revision of the
@@ -54,7 +55,7 @@ pub fn edit_in_track(
     let count = with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
         let edited = edited(documents, document)?;
         let mut projection = edited.take_projection();
-        let planned = edited.planned(edit, &mut projection.changes);
+        let planned = edited.planned(edit, &mut projection.changes, Shown::No);
         let drawn = projection.changes.drawn();
         edited.put_projection(projection);
         planned.map(|()| drawn)

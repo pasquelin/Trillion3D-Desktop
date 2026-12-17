@@ -30,14 +30,19 @@ pub trait DetachedColumn: Any + Send + Sync {
     /// Removes every row in one call, keeping the capacity: a column used again is emptied
     /// without a call per row.
     fn clear(&mut self);
-    /// Writes `value` into the value of `row`, in place: its bounds checked first, then each
-    /// of its fields assigned (`Reflect::set_from`, a `clone_from` for a text or a list, which
-    /// keeps the room of the value written into); no value is made. A text or a list longer
-    /// than the room of the old one grows it, one allocation, as `clone_from` does. The fields
-    /// the reflection skips keep their values. `Ok(false)`, nothing written, for a value of
-    /// another type (the carrier of its kind): the caller makes a new value
-    /// (`push_reflected`). Nothing is written on a refusal.
+    /// Writes `value` into the value of `row`, in place (`assign_in_place`): its bounds
+    /// checked first, then each of its fields assigned (`Reflect::set_from`, a `clone_from`
+    /// for a text or a list, which keeps the room of the value written into); no value is
+    /// made. A text or a list longer than the room of the old one grows it, one allocation, as
+    /// `clone_from` does. `Ok(false)`, nothing written, for a value of another type (the
+    /// carrier of its kind) or of a type that is not assigned whole
+    /// (`TypeDesc::assigns_whole`: a field the reflection skips, an item that could not be
+    /// made): the caller makes a new value (`push_reflected`), as before. Nothing is written
+    /// on a refusal.
     fn assign_reflected(&mut self, row: u32, value: &dyn Reflect) -> Result<bool, EcsError>;
+    /// Keeps the first `len` rows, the others dropped, the room of the rows kept: what a
+    /// buffer that keeps its rows from one use to the next gives back past what it needs.
+    fn truncate(&mut self, len: u32);
     /// Appends a copy of each of `rows`, in order, to `dest`, a column of the same type.
     /// `NotCopyable` when the type is not `Clone`; nothing is copied on a refusal.
     fn copy_rows_to(&self, rows: &[u32], dest: &mut dyn DetachedColumn) -> Result<(), EcsError>;
@@ -56,6 +61,9 @@ pub(crate) struct DetachedVec<T> {
     rows: Vec<T>,
     /// The copy of a row, when `T` is `Clone`.
     clone_row: Option<fn(&T) -> T>,
+    /// Whether a value of `T` is assigned whole (`TypeDesc::assigns_whole`), read once, when
+    /// the column is made.
+    assigns_whole: bool,
 }
 
 impl<T> DetachedVec<T> {
@@ -103,6 +111,7 @@ pub(crate) fn detached_moved_for<T: Reflected>() -> Box<dyn DetachedColumn> {
     Box::new(DetachedVec::<T> {
         rows: Vec::new(),
         clone_row: None,
+        assigns_whole: T::TYPE_DESC.assigns_whole(),
     })
 }
 
@@ -111,6 +120,7 @@ pub(crate) fn detached_cloned_for<T: Reflected + Clone>() -> Box<dyn DetachedCol
     Box::new(DetachedVec::<T> {
         rows: Vec::new(),
         clone_row: Some(T::clone),
+        assigns_whole: T::TYPE_DESC.assigns_whole(),
     })
 }
 
@@ -128,7 +138,15 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
             .ok()
             .and_then(|at| self.rows.get_mut(at))
             .ok_or(EcsError::NoSuchRow)?;
+        if !self.assigns_whole {
+            return Ok(false);
+        }
         assign_in_place(slot, value)
+    }
+
+    fn truncate(&mut self, len: u32) {
+        self.rows
+            .truncate(usize::try_from(len).unwrap_or(usize::MAX));
     }
 
     fn row(&self, row: u32) -> Option<&dyn Reflect> {
@@ -194,8 +212,10 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
 /// then each field assigned through the reflection (`Reflect::set_from`: `clone_from` for a
 /// text or a list, which reuses the room of `slot`); `Ok(false)`, nothing written, for a value
 /// of another type (the carrier of the kind of `T`), which the caller makes into a new value.
-/// The one write in place of a reflected value of the crate: a detached column and the columns
-/// of the world (docs/design/ecs.md amendment 80).
+/// Only for a type assigned whole (`TypeDesc::assigns_whole`), which its caller knows: then
+/// nothing can refuse once the bounds hold, and nothing of the old value stays. The one write
+/// in place of a reflected value of the crate: a detached column and the columns of the world
+/// (docs/design/ecs.md amendment 80).
 pub(crate) fn assign_in_place<T: Reflected>(
     slot: &mut T,
     value: &dyn Reflect,
@@ -299,6 +319,61 @@ mod tests {
         );
         assert!(!column.assign_reflected(row, &Level { value: 3 })?);
         assert!(column.assign_reflected(9, &shorter).is_err());
+        Ok(())
+    }
+
+    /// A value with a field the reflection skips.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.cached")]
+    struct Cached {
+        value: u32,
+        #[reflect(skip)]
+        cache: u32,
+    }
+
+    /// An item without a starting value.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.bare")]
+    struct Bare {
+        value: u32,
+    }
+
+    /// A list of items without a starting value: an assignment that grows it cannot make them.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.bare_list")]
+    struct BareList {
+        items: Vec<Bare>,
+    }
+
+    /// A type with a skipped field, or whose assignment could be refused midway, is never
+    /// written in place: `Ok(false)`, nothing written, and the caller makes a new value, whose
+    /// skipped fields take their starting value as before (docs/design/ecs.md amendment 80).
+    #[test]
+    fn a_type_not_assigned_whole_is_never_written_in_place() -> Result<(), EcsError> {
+        assert!(!Cached::TYPE_DESC.assigns_whole());
+        assert!(!BareList::TYPE_DESC.assigns_whole());
+        assert!(Tag::TYPE_DESC.assigns_whole());
+        let mut cached = detached_cloned_for::<Cached>();
+        let row = cached.push_reflected(&Cached { value: 1, cache: 0 })?;
+        if let Some(held) = cached
+            .row_mut(row)
+            .and_then(|row| (row as &mut dyn core::any::Any).downcast_mut::<Cached>())
+        {
+            held.cache = 7;
+        }
+        let next = Cached { value: 2, cache: 9 };
+        assert!(!cached.assign_reflected(row, &next)?);
+        assert_eq!(
+            cached.row(row).and_then(t3dd_reflect::value_as::<Cached>),
+            Some(&Cached { value: 1, cache: 7 }),
+            "nothing written"
+        );
+        let mut list = detached_cloned_for::<BareList>();
+        let row = list.push_reflected(&BareList { items: Vec::new() })?;
+        let longer = BareList {
+            items: vec![Bare { value: 3 }],
+        };
+        assert!(!list.assign_reflected(row, &longer)?);
         Ok(())
     }
 

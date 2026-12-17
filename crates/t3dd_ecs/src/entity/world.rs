@@ -2520,21 +2520,30 @@ fn insert_dense(
     if had && !has_store {
         return Ok(Inserted::default());
     }
-    let replaced = had && replaces_row(change, decl, key, location, &source)?;
     // A reflected value of the type, over a value the entity has, is written in place: no
-    // value made, a text or a list keeping its room (docs/design/ecs.md amendment 80). A group
-    // key moves the row to the group of its value: never in place.
+    // value made, a text or a list keeping its room (docs/design/ecs.md amendment 80); the row
+    // is reached once, the bits of before compared there for a type that records its
+    // replacements. A group key moves the row to the group of its value: never in place.
     if had
         && has_store
         && !decl.group_key
         && let BundleValue::Reflected(value) = &source
-        && change.assign_reflected(key, location.archetype, location.row, *value)?
     {
-        return Ok(Inserted {
-            kind: replaced.then_some(StructureKind::Replace),
-            companion: None,
-        });
+        let mut replaced = false;
+        let mut compare = |held: &dyn Reflect| replaced = changes_bits(decl, held, &source);
+        let before: crate::storage::HeardBefore<'_> = if decl.replace_recorded {
+            Some(&mut compare)
+        } else {
+            None
+        };
+        if change.assign_reflected(key, location.archetype, location.row, *value, before)? {
+            return Ok(Inserted {
+                kind: replaced.then_some(StructureKind::Replace),
+                companion: None,
+            });
+        }
     }
+    let replaced = had && replaces_row(change, decl, key, location, &source)?;
     if has_store {
         change.stage(key, source)?;
     }

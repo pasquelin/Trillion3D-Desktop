@@ -309,13 +309,15 @@ impl Before {
         )
     }
 
-    /// Whether a gesture that writes its key again keeps nothing more (`GestureGoesOn`): a
-    /// field that took nothing away, a name. A structural change keeps its key out: a move
-    /// then a rename of the same object share a key, and the rename keeps its old name.
+    /// Whether a gesture that makes the same change again, of the same kind, keeps nothing more
+    /// (`GestureGoesOn`): a field or a component that took nothing away, a name, a move that
+    /// renewed no key of a sibling. The others keep their key out, and each of them joins the
+    /// step: what they took away, or the keys they renewed, come back with its undo.
     pub(crate) fn goes_on_over_its_key(&self) -> bool {
         match self {
-            Self::Field { replaced, .. } => replaced.is_empty(),
+            Self::Field { replaced, .. } | Self::Component { replaced, .. } => replaced.is_empty(),
             Self::Name { .. } => true,
+            Self::Place { renewed, .. } => renewed.is_empty(),
             _ => false,
         }
     }

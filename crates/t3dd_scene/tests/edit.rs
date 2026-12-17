@@ -809,8 +809,29 @@ fn destroy_lists_read_only_blocks() -> Outcome {
         .edited()?
         .plan(&Edit::DestroyObject { object: CRATE }, &mut changes)?;
     assert_eq!(changes.leaving_blocks().count(), 0);
-    // Permitted, and undone with the block.
+    // A coming back to the file, the floor taken out of it, names them too, in its plan.
+    let file =
+        core::cell::RefCell::new(open_document(&text, &bench.types, &MigrationRegistry::new())?.0);
+    {
+        let mut without = file.borrow_mut();
+        let floor = without.find(FLOOR).ok_or("the floor")?;
+        let types = bench.types.clone();
+        without.remove_subtree(floor, &types, &mut t3dd_scene::document::Removed::default())?;
+    }
+    bench
+        .edited()?
+        .plan(&Edit::RevertTo { file: &file }, &mut changes)?;
+    assert_eq!(
+        changes
+            .leaving_blocks()
+            .map(|block| block.object)
+            .collect::<Vec<_>>(),
+        vec![LAMP]
+    );
+    // Permitted, and undone with the block; the plan an application makes for itself walks
+    // nothing for them.
     assert!(bench.call(&Edit::DestroyObject { object: FLOOR }, StepGroup::Call)?);
+    assert_eq!(bench.changes.leaving_blocks().count(), 0);
     assert!(!bench.text()?.contains("test.lamp"));
     bench.undo()?;
     assert_eq!(bench.text()?, before);
@@ -859,6 +880,55 @@ fn a_structural_change_in_a_gesture_joins_its_step() -> Outcome {
     assert_eq!(bench.text()?, before, "the whole gesture is one step");
     bench.redo()?;
     assert_eq!(bench.text()?, after, "its redo gives all of it again");
+    Ok(())
+}
+
+/// The same structural change made again and again in a gesture — a component set at each
+/// frame, a move back and forth — keeps a step of bounded size: each one after the first that
+/// took nothing away and renewed no key goes on over its key (amendment 29 point 31). One undo
+/// gives back the state from before the gesture.
+#[test]
+fn a_structural_change_repeated_in_a_gesture_keeps_a_bounded_step() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let before = bench.text()?;
+    let gesture = StepGroup::Gesture(GestureId(1));
+    let mut sizes = Vec::new();
+    for frame in 0..600_u16 {
+        let value = Crate {
+            label: "Old crate".into(),
+            mass: f32::from(frame),
+        };
+        bench.call(
+            &Edit::SetComponent {
+                object: CRATE,
+                value: &value,
+            },
+            gesture,
+        )?;
+        let (parent, after) = if frame % 2 == 0 {
+            (None, Some(FLOOR))
+        } else {
+            (Some(FLOOR), None)
+        };
+        bench.call(
+            &Edit::Move {
+                object: CRATE,
+                parent,
+                after,
+            },
+            gesture,
+        )?;
+        if frame == 9 || frame == 599 {
+            sizes.push(bench.history.bytes(bench.id));
+        }
+    }
+    assert_eq!(
+        sizes.first(),
+        sizes.last(),
+        "the step does not grow: {sizes:?}"
+    );
+    bench.undo()?;
+    assert_eq!(bench.text()?, before, "the whole gesture is one step");
     Ok(())
 }
 

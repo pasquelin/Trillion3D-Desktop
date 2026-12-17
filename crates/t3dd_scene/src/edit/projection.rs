@@ -96,6 +96,8 @@ pub(crate) struct Projection {
     /// and lists keeping their room.
     columns: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
     used: Vec<u32>,
+    /// The rows a column keeps at the least past a projection (`scene.edit.projection_kept_rows`).
+    kept_rows: u32,
     /// The identities the values copied refer to.
     ids: Vec<StableId>,
     /// The rank in `ids` of each identity there.
@@ -349,9 +351,25 @@ impl Projection {
         Ok(projected)
     }
 
-    /// Empties the buffer, its room kept.
+    /// The buffer of a document, its columns keeping `kept_rows` rows at the least from one
+    /// projection to the next.
+    pub(crate) fn new(kept_rows: u32) -> Self {
+        Self {
+            kept_rows,
+            ..Self::default()
+        }
+    }
+
+    /// Empties the buffer, its room kept: each column keeps twice the rows this projection
+    /// used, or `kept_rows`, whichever is more; the rows past them go, with what they hold.
     fn clear(&mut self) {
         self.ops.clear();
+        for ((_, column), used) in self.columns.iter_mut().zip(&self.used) {
+            let window = used.saturating_mul(2).max(self.kept_rows);
+            if column.len() > window {
+                column.truncate(window);
+            }
+        }
         self.used.fill(0);
         self.ids.clear();
         self.id_ranks.clear();
@@ -459,6 +477,47 @@ mod tests {
         assert_eq!(marks, vec![Mark::Name(object)]);
         projection.fill(&document, &unknown, &mut marks)?;
         assert!(marks.is_empty());
+        Ok(())
+    }
+
+    /// A large projection, then small ones: the rows past what the small ones use, and past
+    /// the rows kept at the least, go (`scene.edit.projection_kept_rows`).
+    #[test]
+    fn a_large_projection_then_small_ones_give_their_rows_back() -> Outcome {
+        let types = types_of(&[&WEIGHTS])?;
+        let key = types.key_of::<Weight>().ok_or("a weight")?;
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let mut ids = IdSource::new(SessionSeed(47), 1)?;
+        let mut order = String::new();
+        let mut objects = Vec::new();
+        for _ in 0..200 {
+            let object = ids.next();
+            document.order_key_for(None, None, &mut order)?;
+            let slot = document.insert_object(object, None, None, None, &order)?;
+            document.set_component(slot, &types, &Weight::default(), &mut Replaced::default())?;
+            objects.push(object);
+        }
+        let mark = |object| Mark::Component {
+            object,
+            component: key,
+        };
+        let rows = |projection: &Projection| -> u32 {
+            projection
+                .columns
+                .iter()
+                .map(|(_, column)| column.len())
+                .sum()
+        };
+        let mut projection = Projection::new(4);
+        let mut marks: Vec<Mark> = objects.iter().copied().map(mark).collect();
+        projection.fill(&document, &types, &mut marks)?;
+        projection.apply_nowhere();
+        assert_eq!(rows(&projection), 200, "the large one keeps what it used");
+        let first = *objects.first().ok_or("an object")?;
+        marks.push(mark(first));
+        projection.fill(&document, &types, &mut marks)?;
+        projection.apply_nowhere();
+        assert_eq!(rows(&projection), 4, "a small one gives the others back");
         Ok(())
     }
 }
