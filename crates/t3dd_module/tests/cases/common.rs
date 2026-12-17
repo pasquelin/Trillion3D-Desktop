@@ -765,23 +765,6 @@ fn registry_of_board(
     Ok(builder.freeze()?)
 }
 
-/// A host of `present` whose board is published with a registry of the commands that holds the
-/// set `module.*`, so that its events are said: declared, prepared on `scheduler` — every module
-/// asked on under `all_on`, none otherwise —, the registry attached; running with `values`.
-fn said_host_with(
-    present: &[&'static PresentModule],
-    all_on: bool,
-    scheduler: &Scheduler,
-    values: ModuleHostValues,
-) -> Outcome<(ModuleHost, Arc<Registry>)> {
-    let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
-    // The registry on the clock of the host, as in the facade.
-    let commands = Arc::new(registry_of_board(&host, NO_MODULES, Some(clock))?);
-    prepare_and_attach(&mut host, all_on, scheduler, &commands, clock)?;
-    Ok((host, commands))
-}
-
 /// The switch on or off — under `cascade` too — of a test, for the invocation `invocation`, the
 /// scope `admin` held: a direct caller of the board.
 pub fn switch_of(on: bool, cascade: bool, invocation: u64) -> Switch {
@@ -1425,7 +1408,7 @@ pub fn declaring(
 // --- The bench of a test: a host opened and closed in one writing -------------------------------
 
 /// A host of a test on its own scheduler, with its world and the registry of its commands: said
-/// (`said`, `said_off`), its board published with the commands `module.*` (`said_host_with`) so
+/// (`said`, `said_off`), its board published with the commands `module.*` (`said_asking`) so
 /// that its events are said; or prepared on the registry of the tests without a command
 /// (`prepared`), its world reading the sets of a settings service (`launched`, `installed`); or
 /// prepared on the registry given (`prepared_by`), or running with the values given
@@ -1468,15 +1451,20 @@ impl Bench {
         Self::said_asking(present, false, scheduler, values())
     }
 
-    /// The bench of `present` on `scheduler`, running with `values`: every module asked on under
-    /// `all_on`, none otherwise.
+    /// The bench of `present` on `scheduler`, running with `values`, its board published with a
+    /// registry of the commands that holds the set `module.*`, so that its events are said: every
+    /// module asked on under `all_on`, none otherwise, the registry attached.
     fn said_asking(
         present: &[&'static PresentModule],
         all_on: bool,
         scheduler: Scheduler,
         values: ModuleHostValues,
     ) -> Outcome<Self> {
-        let (host, commands) = said_host_with(present, all_on, &scheduler, values)?;
+        let clock = MonotonicClock::start();
+        let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
+        // The registry on the clock of the host, as in the facade.
+        let commands = Arc::new(registry_of_board(&host, NO_MODULES, Some(clock))?);
+        prepare_and_attach(&mut host, all_on, &scheduler, &commands, clock)?;
         Ok(Self {
             scheduler,
             host,
@@ -1546,15 +1534,21 @@ impl Bench {
         service: &mut SettingsService,
     ) -> Outcome<Self> {
         let mut bench = Self::prepared(present, all_on)?;
-        bench.world.install_settings(
-            service.registry_mut().track_born(TrackId::MAIN, None, None),
-            service.registry().decl_index(),
-        )?;
+        bench.reads_settings(service)?;
         let set_count = service.registry().set_count();
         bench
             .host
             .launch_recipe(launch_target(&bench.world)?, set_count)?;
         Ok(bench)
+    }
+
+    /// The world of the bench reads the sets of `service`, born for the main track.
+    pub fn reads_settings(&mut self, service: &mut SettingsService) -> Outcome {
+        self.world.install_settings(
+            service.registry_mut().track_born(TrackId::MAIN, None, None),
+            service.registry().decl_index(),
+        )?;
+        Ok(())
     }
 
     /// The bench of `launched`, every module asked on and installed with `service` lent.

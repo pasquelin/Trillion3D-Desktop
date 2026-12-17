@@ -128,7 +128,8 @@ fn compiled(
 /// Why a lot of the settings makes no value running, when the test says nothing more.
 const NOTHING_RUNNING: &str = "no value made running";
 
-/// The settings service a test lends node S3, and the registry of the commands its lots begin on.
+/// The settings service a test lends node S3, and a handle on the registry of the bench, which its
+/// lots begin on; everything else reads `bench.commands`.
 struct LentSettings {
     service: SettingsService,
     commands: Arc<t3dd_command::Registry>,
@@ -159,10 +160,7 @@ type Launched = (Bench, LentSettings, usize);
 fn passes_host(present: &[&'static PresentModule]) -> Outcome<Launched> {
     let mut bench = Bench::prepared(present, false)?;
     let mut service = spatial_service()?;
-    bench.world.install_settings(
-        service.registry_mut().track_born(TrackId::MAIN, None, None),
-        service.registry().decl_index(),
-    )?;
+    bench.reads_settings(&mut service)?;
     let target = launch_target(&bench.world, &service);
     let launch = bench
         .host
@@ -191,7 +189,7 @@ fn a_second_recipe_keeps_the_passes_of_the_propagation() -> Outcome {
     assert!(report.recipe_built, "{report:?}");
     let second = taken(&bench.host, None)?;
     assert_eq!(
-        propagation_nodes(&second, &bench.scheduler, &settings.commands)?,
+        propagation_nodes(&second, &bench.scheduler, &bench.commands)?,
         declared
     );
     bench.host.board().give_recipe_back(second);
@@ -401,7 +399,7 @@ fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Out
     assert_eq!(older.generation(), newer.generation());
     assert_ne!(older.id(), newer.id());
     assert_eq!(
-        propagation_nodes(&newer, &bench.scheduler, &settings.commands)?,
+        propagation_nodes(&newer, &bench.scheduler, &bench.commands)?,
         usize::try_from(written)?
     );
     // The graphs of the older recipe come in force: nothing reloaded by graphs that do not hold
@@ -444,7 +442,7 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
         "not out of date at its generation"
     );
     assert_eq!(
-        propagation_nodes(&recipe, &bench.scheduler, &settings.commands)?,
+        propagation_nodes(&recipe, &bench.scheduler, &bench.commands)?,
         usize::try_from(written)?
     );
     // Compiled, not in force yet: the value still waits, a lot after as well.
@@ -485,7 +483,7 @@ fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> O
     let recipe = taken(&bench.host, None)?;
     assert_eq!(recipe.authority(), Some(written));
     // The graphs, which hold the board by their node of service, go at once.
-    let carried = compiled(&recipe, &bench.scheduler, &settings.commands, None)?.authority;
+    let carried = compiled(&recipe, &bench.scheduler, &bench.commands, None)?.authority;
     assert_eq!(carried, Some(written), "the graphs carry the new mode");
     assert_eq!(
         running_and_effective(&settings.service, setting)?,
@@ -848,7 +846,7 @@ fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
     assert!(!report.recipe_built, "the main world is not compiled again");
     let recipe = taken(&bench.host, Some(OTHER))?;
     assert_eq!(recipe.authority(), Some(written));
-    let graphs = compiled(&recipe, &bench.scheduler, &settings.commands, None)?;
+    let graphs = compiled(&recipe, &bench.scheduler, &bench.commands, None)?;
     assert_eq!(
         graphs.authority,
         Some(written),
@@ -899,11 +897,11 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
     let other = taken(&bench.host, Some(OTHER))?;
     let count = usize::try_from(written)?;
     assert_eq!(
-        propagation_nodes(&main, &bench.scheduler, &settings.commands)?,
+        propagation_nodes(&main, &bench.scheduler, &bench.commands)?,
         count
     );
     assert_eq!(
-        propagation_nodes(&other, &bench.scheduler, &settings.commands)?,
+        propagation_nodes(&other, &bench.scheduler, &bench.commands)?,
         count
     );
     // The graphs of the main world in force: the other world keeps the former count, so the
@@ -1065,10 +1063,9 @@ fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
 fn a_host_without_the_launch_holds_no_world() -> Outcome {
     let mut bench = Bench::prepared(&[], false)?;
     let mut service = spatial_service()?;
-    let other = world()?;
     let refused = bench
         .host
-        .hold_world_graph(OTHER, launch_target(&other, &service));
+        .hold_world_graph(OTHER, launch_target(&bench.world, &service));
     assert_eq!(
         refused.err().map(|error| error.code),
         Some(codes::WORLD_NOT_HELD)
@@ -1191,7 +1188,7 @@ fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
     );
     let after = taken(&bench.host, None)?;
     assert_eq!(after.authority(), None);
-    let graphs = compiled(&after, &bench.scheduler, &settings.commands, None)?;
+    let graphs = compiled(&after, &bench.scheduler, &bench.commands, None)?;
     bench.host.board().give_recipe_back(after);
     // The graph of service holds the board by its node of the modules: it goes at once.
     drop(graphs.service);
