@@ -112,6 +112,6 @@ pub struct FrameServiceSettings {
     pub fail_retry_max_ms: u32,
 }
 
-/// Setting bound (frame.service.fail_retry_ms, frame.service.fail_retry_max_ms): a minute at
-/// most between two tries of a lot of service that failed.
+/// Setting bound (frame.service.fail_retry_max_ms): a minute at most between two tries of a lot
+/// of service that failed, the most of `frame.service.fail_retry_ms` too.
 pub const SERVICE_FAIL_RETRY_MOST_MS: u32 = 60_000;

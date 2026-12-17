@@ -338,9 +338,16 @@ impl TrackAsked {
     }
 }
 
+/// Fixed (format): the names a word of `TrackAwake` holds, one in each half of 32 bits.
+const NAMES_PER_WORD: usize = 2;
+
 /// Fixed (format): the words of the names of the systems that keep a track awake, two names to
 /// a word.
-const AWAKE_WORDS: usize = AWAKE_NAMES_SAID.div_ceil(2);
+const AWAKE_WORDS: usize = AWAKE_NAMES_SAID.div_ceil(NAMES_PER_WORD);
+
+/// Fixed (format): the words an event of the board carries, the first ones of its payload, the
+/// others zero.
+const BOARD_EVENT_WORDS: usize = 4;
 
 /// Fixed (format): the half of a word of names where no name is.
 const NO_NAME: u64 = u32::MAX as u64;
@@ -362,7 +369,7 @@ impl TrackAwake {
     /// What `by` says.
     pub(crate) fn of(by: &AwakeBy) -> Self {
         let mut names = [NO_NAME | (NO_NAME << 32); AWAKE_WORDS];
-        for (word, pair) in names.iter_mut().zip(by.names.chunks(2)) {
+        for (word, pair) in names.iter_mut().zip(by.names.chunks(NAMES_PER_WORD)) {
             let half =
                 |name: Option<&Option<u32>>| name.copied().flatten().map_or(NO_NAME, u64::from);
             *word = half(pair.first()) | (half(pair.get(1)) << 32);
@@ -1228,7 +1235,7 @@ impl BoardTopics {
         topic: Option<TopicId>,
         (track, tick): (TrackId, u64),
         invocation: InvocationId,
-        words: [u64; 4],
+        words: [u64; BOARD_EVENT_WORDS],
     ) {
         let Some(topic) = topic else {
             return;
@@ -1244,7 +1251,7 @@ impl BoardTopics {
     }
 
     /// Emits `words` on `topic` for the whole loop: on the main track, at no step, for no call.
-    fn emit_loop(&self, topic: Option<TopicId>, words: [u64; 4]) {
+    fn emit_loop(&self, topic: Option<TopicId>, words: [u64; BOARD_EVENT_WORDS]) {
         self.emit(topic, (TrackId::MAIN, 0), InvocationId::NONE, words);
     }
 
@@ -1316,7 +1323,7 @@ impl BoardTopics {
     ) {
         let track = u64::from(now.track);
         let next = now.progress.next_tick;
-        let emit = |topic: Option<TopicId>, invocation, words: [u64; 4]| {
+        let emit = |topic: Option<TopicId>, invocation, words: [u64; BOARD_EVENT_WORDS]| {
             self.emit(topic, (id, next), invocation, words);
         };
         if next > before.progress.next_tick {

@@ -69,7 +69,30 @@ const SLOTS_SHIFT: u32 = 9;
 /// Fixed (format): where the steps skipped begin in the packed word.
 const SKIPPED_SHIFT: u32 = 25;
 
+/// Fixed (format): the rank of the word of the number of the image in a record of
+/// `t3dd.frame.image.v1`.
+const IMAGE_WORD_NUMBER: usize = 0;
+/// Fixed (format): the rank of the word of the instant an image started at, likewise.
+const IMAGE_WORD_AT: usize = 1;
+/// Fixed (format): the rank of the word of the delay of display, likewise.
+const IMAGE_WORD_DELAY: usize = 2;
+/// Fixed (format): the rank of the word of the place of the instant in its step, likewise.
+const IMAGE_WORD_FRACTION: usize = 3;
+/// Fixed (format): the rank of the packed word (case, starved, slots, skipped), likewise.
+const IMAGE_WORD_PACKED: usize = 4;
+/// Fixed (format): the rank of the word of the first step taken, likewise.
+const IMAGE_WORD_FIRST: usize = 5;
+/// Fixed (format): the rank of the word of the last step taken, likewise.
+const IMAGE_WORD_LAST: usize = 6;
+/// Fixed (format): the rank of the word of the time on the processor, likewise.
+const IMAGE_WORD_CPU: usize = 7;
+/// Fixed (format): the rank of the word of the time on the graphics card, likewise.
+const IMAGE_WORD_GPU: usize = 8;
+/// Fixed (format): the rank of the word of the period, likewise.
+const IMAGE_WORD_PERIOD: usize = 9;
+
 impl FixedRecord for ImageRecord {
+    /// Fixed (format): the words of a record of `t3dd.frame.image.v1`.
     const WORDS: usize = 10;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
@@ -79,18 +102,17 @@ impl FixedRecord for ImageRecord {
             | (u64::from(self.starved) << STARVED_SHIFT)
             | (u64::from(self.slots) << SLOTS_SHIFT)
             | (u64::from(self.skipped) << SKIPPED_SHIFT);
-        let words = [
-            self.image,
-            self.at.0,
-            word_of(self.delay_ns),
-            word_of(self.fraction.map(f64::to_bits)),
-            packed,
-            word_of(self.first),
-            word_of(self.last),
-            self.cpu_ns,
-            word_of(self.gpu_ns),
-            self.period_ns,
-        ];
+        let mut words = Self::EMPTY_WORDS;
+        words[IMAGE_WORD_NUMBER] = self.image;
+        words[IMAGE_WORD_AT] = self.at.0;
+        words[IMAGE_WORD_DELAY] = word_of(self.delay_ns);
+        words[IMAGE_WORD_FRACTION] = word_of(self.fraction.map(f64::to_bits));
+        words[IMAGE_WORD_PACKED] = packed;
+        words[IMAGE_WORD_FIRST] = word_of(self.first);
+        words[IMAGE_WORD_LAST] = word_of(self.last);
+        words[IMAGE_WORD_CPU] = self.cpu_ns;
+        words[IMAGE_WORD_GPU] = word_of(self.gpu_ns);
+        words[IMAGE_WORD_PERIOD] = self.period_ns;
         for (out, word) in out.iter_mut().zip(words) {
             *out = word;
         }
@@ -98,22 +120,22 @@ impl FixedRecord for ImageRecord {
 
     fn from_words(words: &[u64]) -> Self {
         let word = |at: usize| words.get(at).copied().unwrap_or_default();
-        let packed = word(4);
+        let packed = word(IMAGE_WORD_PACKED);
         let case = packed & 0xFF;
         Self {
-            image: word(0),
-            at: Nanos(word(1)),
-            delay_ns: value_of(word(2)),
-            fraction: value_of(word(3)).map(f64::from_bits),
+            image: word(IMAGE_WORD_NUMBER),
+            at: Nanos(word(IMAGE_WORD_AT)),
+            delay_ns: value_of(word(IMAGE_WORD_DELAY)),
+            fraction: value_of(word(IMAGE_WORD_FRACTION)).map(f64::from_bits),
             case: (case != NO_CASE).then_some(case as u8),
             starved: (packed >> STARVED_SHIFT) & 1 == 1,
             slots: ((packed >> SLOTS_SHIFT) & 0xFFFF) as u16,
             skipped: (packed >> SKIPPED_SHIFT) as u32,
-            first: value_of(word(5)),
-            last: value_of(word(6)),
-            cpu_ns: word(7),
-            gpu_ns: value_of(word(8)),
-            period_ns: word(9),
+            first: value_of(word(IMAGE_WORD_FIRST)),
+            last: value_of(word(IMAGE_WORD_LAST)),
+            cpu_ns: word(IMAGE_WORD_CPU),
+            gpu_ns: value_of(word(IMAGE_WORD_GPU)),
+            period_ns: word(IMAGE_WORD_PERIOD),
         }
     }
 }
@@ -127,14 +149,25 @@ pub(crate) const CASE_NAMES: [&str; 5] = [
     "follow_sim",
 ];
 
+/// Fixed (format): the rank of `locked` in a record and in `CASE_NAMES`.
+const CASE_LOCKED: u8 = 0;
+/// Fixed (format): the rank of `images_per_step`, likewise.
+const CASE_IMAGES_PER_STEP: u8 = 1;
+/// Fixed (format): the rank of `steps_per_image`, likewise.
+const CASE_STEPS_PER_IMAGE: u8 = 2;
+/// Fixed (format): the rank of `measured`, likewise.
+const CASE_MEASURED: u8 = 3;
+/// Fixed (format): the rank of `follow_sim`, likewise.
+const CASE_FOLLOW_SIM: u8 = 4;
+
 /// The rank of `case` in a record, the place of its name in `CASE_NAMES`.
 pub(crate) const fn case_rank(case: CadenceCase) -> u8 {
     match case {
-        CadenceCase::Locked => 0,
-        CadenceCase::ImagesPerStep(_) => 1,
-        CadenceCase::StepsPerImage(_) => 2,
-        CadenceCase::Measured => 3,
-        CadenceCase::FollowSim => 4,
+        CadenceCase::Locked => CASE_LOCKED,
+        CadenceCase::ImagesPerStep(_) => CASE_IMAGES_PER_STEP,
+        CadenceCase::StepsPerImage(_) => CASE_STEPS_PER_IMAGE,
+        CadenceCase::Measured => CASE_MEASURED,
+        CadenceCase::FollowSim => CASE_FOLLOW_SIM,
     }
 }
 

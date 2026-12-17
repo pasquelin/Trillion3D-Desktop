@@ -301,7 +301,8 @@ pub struct FrameRunSettings {
     pub stop_after_ms: u64,
 }
 
-/// Setting bound (frame.history.read_limit, frame.history.read_limit_max): the longest read.
+/// Setting bound (frame.history.read_limit_max): the longest read, the most of
+/// `frame.history.read_limit` too.
 pub const HISTORY_READ_MOST: u32 = 1_000_000;
 
 /// `frame.history.read_limit` stays at or below `frame.history.read_limit_max`.

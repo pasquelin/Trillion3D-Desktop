@@ -104,6 +104,23 @@ pub(crate) const FLAG_CUT: u8 = 1 << 2;
 /// Fixed (format): the flag of the record of a pass of the global commands (node S2).
 pub(crate) const FLAG_SERVICE: u8 = 1 << 3;
 
+/// Fixed (format): the rank of the word of the step in a record of `t3dd.frame.record.v1`.
+const STEP_WORD_TICK: usize = 0;
+/// Fixed (format): the rank of the word of the instant a step was due at, likewise.
+const STEP_WORD_DUE: usize = 1;
+/// Fixed (format): the rank of the word of the hour a step began, likewise.
+const STEP_WORD_START: usize = 2;
+/// Fixed (format): the rank of the word of the hour a step ended, likewise.
+const STEP_WORD_END: usize = 3;
+/// Fixed (format): the rank of the packed word (flags, rank, calls), likewise.
+const STEP_WORD_PACKED: usize = 4;
+/// Fixed (format): the rank of the word of the number of the lot, likewise.
+const STEP_WORD_LOT: usize = 5;
+/// Fixed (format): the rank of the word of the steps skipped asleep, likewise.
+const STEP_WORD_SLEPT: usize = 6;
+/// Fixed (format): the rank of the word of the duration of a step, likewise.
+const STEP_WORD_DURATION: usize = 7;
+
 /// One record of the history of a track (`t3dd.frame.record.v1`, eight words): a step played,
 /// a step a pause cut, or a pass of the global commands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -149,6 +166,7 @@ fn at_of(word: u64) -> Option<Nanos> {
 }
 
 impl FixedRecord for StepRecord {
+    /// Fixed (format): the words of a record of `t3dd.frame.record.v1`.
     const WORDS: usize = 8;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
@@ -157,16 +175,15 @@ impl FixedRecord for StepRecord {
         let packed = u64::from(self.flags)
             | (u64::from(self.rank) << RANK_SHIFT)
             | (u64::from(self.commands) << COMMANDS_SHIFT);
-        let words = [
-            self.tick,
-            word_of(self.due.map(|at| at.0)),
-            word_of(self.start.map(|at| at.0)),
-            word_of(self.end.map(|at| at.0)),
-            packed,
-            self.lot,
-            self.slept,
-            self.duration_ns,
-        ];
+        let mut words = Self::EMPTY_WORDS;
+        words[STEP_WORD_TICK] = self.tick;
+        words[STEP_WORD_DUE] = word_of(self.due.map(|at| at.0));
+        words[STEP_WORD_START] = word_of(self.start.map(|at| at.0));
+        words[STEP_WORD_END] = word_of(self.end.map(|at| at.0));
+        words[STEP_WORD_PACKED] = packed;
+        words[STEP_WORD_LOT] = self.lot;
+        words[STEP_WORD_SLEPT] = self.slept;
+        words[STEP_WORD_DURATION] = self.duration_ns;
         for (out, word) in out.iter_mut().zip(words) {
             *out = word;
         }
@@ -174,21 +191,25 @@ impl FixedRecord for StepRecord {
 
     fn from_words(words: &[u64]) -> Self {
         let word = |at: usize| words.get(at).copied().unwrap_or_default();
-        let packed = word(4);
+        let packed = word(STEP_WORD_PACKED);
         Self {
-            tick: word(0),
-            due: at_of(word(1)),
-            start: at_of(word(2)),
-            end: at_of(word(3)),
+            tick: word(STEP_WORD_TICK),
+            due: at_of(word(STEP_WORD_DUE)),
+            start: at_of(word(STEP_WORD_START)),
+            end: at_of(word(STEP_WORD_END)),
             flags: (packed & 0xFF) as u8,
             rank: ((packed >> RANK_SHIFT) & 0xFFFF) as u16,
             commands: (packed >> COMMANDS_SHIFT) as u32,
-            lot: word(5),
-            slept: word(6),
-            duration_ns: word(7),
+            lot: word(STEP_WORD_LOT),
+            slept: word(STEP_WORD_SLEPT),
+            duration_ns: word(STEP_WORD_DURATION),
         }
     }
 }
+
+/// Fixed (structure): the turns of a post at most: the one writer frees the place it fills, so
+/// the second turn always finds it.
+const POST_TURNS: usize = 2;
 
 /// A ring handed to the readers, with the number its first record follows: the numbers of
 /// the history go on from one ring to the next.
@@ -312,8 +333,7 @@ impl<R: FixedRecord> HistoryPost<R> {
     /// Hands `ring`, whose first record follows `base`, to the readers. The writer is alone:
     /// a ring no read took yet is taken back first, and its records are said lost.
     fn post(&self, mut ring: PostedRing<R>) {
-        // Two turns at most: the one writer frees the place it fills.
-        for _ in 0..2 {
+        for _ in 0..POST_TURNS {
             match self.fresh.push(ring) {
                 Ok(()) => return,
                 Err(back) => {

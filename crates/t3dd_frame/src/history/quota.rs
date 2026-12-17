@@ -28,6 +28,8 @@ pub(crate) struct QuotaRecord {
 const QUOTA_SHIFT: u32 = 16;
 
 impl FixedRecord for QuotaRecord {
+    /// Fixed (format): the words of a record of `t3dd.frame.quota.v1`: the step, then the
+    /// family and its quota packed.
     const WORDS: usize = 2;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];

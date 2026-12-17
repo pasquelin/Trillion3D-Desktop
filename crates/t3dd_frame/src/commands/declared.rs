@@ -2015,6 +2015,15 @@ mod set {
         pub lost: u64,
     }
 
+    /// Fixed (format): the rank of the argument `track` of `frame.history.read`.
+    const HISTORY_ARG_TRACK: u8 = 0;
+    /// Fixed (format): the rank of the argument `output`, likewise.
+    const HISTORY_ARG_OUTPUT: u8 = 1;
+    /// Fixed (format): the rank of the argument `limit`, likewise.
+    const HISTORY_ARG_LIMIT: u8 = 3;
+    /// Fixed (format): the rank of the argument `kind`, likewise.
+    const HISTORY_ARG_KIND: u8 = 4;
+
     /// The field of the argument at `rank` of `frame.history.read`.
     fn history_field(rank: u8) -> t3dd_base::FieldPath {
         let mut field = t3dd_base::FieldPath::EMPTY;
@@ -2036,7 +2045,7 @@ mod set {
                                     hint = t3dd_base::joined_text!("raise ", crate::settings::FrameHistorySettings::READ_LIMIT_MAX_NAME);
                                     hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
             )
-            .at_field(history_field(3)));
+            .at_field(history_field(HISTORY_ARG_LIMIT)));
         }
         Ok(usize::try_from(limit).unwrap_or(usize::MAX))
     }
@@ -2121,7 +2130,7 @@ mod set {
                     t3dd_command::codes::INVALID_ARGUMENTS,
                     t3dd_base::message!("kind is tick, image or quota"),
                 )
-                .at_field(history_field(4)));
+                .at_field(history_field(HISTORY_ARG_KIND)));
             }
         };
         let images = matches!(kind, Kind::Image);
@@ -2130,14 +2139,14 @@ mod set {
                 t3dd_command::codes::INVALID_ARGUMENTS,
                 t3dd_base::message!("output names a stage, read with the kind image only"),
             )
-            .at_field(history_field(1)));
+            .at_field(history_field(HISTORY_ARG_OUTPUT)));
         }
         if images && args.track.is_some() {
             return Err(CommandError::new(
                 t3dd_command::codes::INVALID_ARGUMENTS,
                 t3dd_base::message!("track names a track, read with the kind tick or quota"),
             )
-            .at_field(history_field(0)));
+            .at_field(history_field(HISTORY_ARG_TRACK)));
         }
         let reader = reader_of(ctx)?;
         let mut page = HistoryPage {
@@ -2234,9 +2243,12 @@ mod set {
         pub lost: u64,
     }
 
-    /// Fixed (format): the conditions of `frame.wait`, as the words of its wait hold them.
+    /// Fixed (format): the condition of `frame.wait` that waits for a step, as the words of its
+    /// wait hold it.
     const WAIT_UNTIL_TICK: u64 = 0;
+    /// Fixed (format): the condition that waits for the track asleep, likewise.
     const WAIT_UNTIL_ASLEEP: u64 = 1;
+    /// Fixed (format): the condition that waits for the track paused, likewise.
     const WAIT_UNTIL_PAUSED: u64 = 2;
 
     /// The condition of `frame.wait`, judged on the board the host published
@@ -2279,7 +2291,7 @@ mod set {
         }
     }
 
-    /// The states of a track, by the word a wait keeps them as.
+    /// Fixed (format): the states of a track, by the word a wait keeps them as.
     const WAIT_STATES: [StateWord; 3] = [StateWord::Awake, StateWord::Asleep, StateWord::Paused];
 
     impl TopicCondition for WaitCondition {
@@ -2319,8 +2331,9 @@ mod set {
                     .unwrap_or(StateWord::Awake)
             };
             // Not reached: the state read now, as the condition judged it last.
-            let [next, word, reached, _] =
-                found.unwrap_or_else(|| Self::read(registry, args).map_or([0; 4], Self::words));
+            let [next, word, reached, _] = found.unwrap_or_else(|| {
+                Self::read(registry, args).map_or_else(TopicWaitWords::default, Self::words)
+            });
             Box::new(WaitResult {
                 reached: reached != 0,
                 tick: next,
