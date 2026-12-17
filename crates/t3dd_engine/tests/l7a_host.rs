@@ -318,7 +318,7 @@ fn p1_settings_host_is_unchanged() {
         "{page}"
     );
     assert!(!host.commands().track_ready(TrackId::MAIN));
-    assert_eq!(set(&mut host, "probe.count", "4").status, Status::Done);
+    set_done(&mut host, "probe.count", "4");
 }
 
 #[test]
@@ -506,7 +506,7 @@ fn foundation_settings_take_effect_at_the_next_lot() {
         &default,
     );
     // Journal: its file, at once.
-    let file = project.root().join("journal.log");
+    let (file, _) = project.journal_file();
     set_done(&mut host, JournalSettings::FILE_NAME, &text(&file));
     t3dd_journal::journal!(warn, t3dd_engine::CHANNEL, "a record of the test");
     // Drained by a task of the service the next lot posts.
@@ -1134,7 +1134,7 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
         MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
         MemoryPressureSettings::IDLE_POLL_MAX_MS_NAME,
     ] {
-        assert_eq!(set(&mut host, name, &shortest).status, Status::Done);
+        set_done(&mut host, name, &shortest);
     }
     let reading = probe_allocations();
     let lot = host.service_loop();

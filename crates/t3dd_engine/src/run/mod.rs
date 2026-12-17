@@ -23,7 +23,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::{ArgValue, EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TrackId};
+use t3dd_base::{
+    ArgValue, EngineError, HostKind, HostProfile, KnownModule, NO_MODULES, SessionSeed, TrackId,
+};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_frame::conductor::{ConductorStatus, FrameConductor};
@@ -136,7 +138,7 @@ const NO_MARK: BuildMark = BuildMark("");
 fn conductor_without_modules() -> ConductorLaunch {
     ConductorLaunch {
         present: &[],
-        directory: &[],
+        directory: NO_MODULES,
         mark: NO_MARK,
         seed: None,
         host_offers: Vec::new(),
@@ -674,8 +676,7 @@ mod tests {
 
     /// An engine of `launch`, without a module, started on the calling thread.
     pub(super) fn engine_of(launch: &HostLaunch) -> super::LocalEngine {
-        let conductor = super::conductor_without_modules();
-        let parts = started_parts(launch, &conductor);
+        let parts = started_parts(launch, &super::conductor_without_modules());
         super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
     }
@@ -1382,8 +1383,7 @@ mod tests {
         // Removed whatever ends the test.
         let folder = TestFolder::new("t3dd-boot-order");
         let launch = launch_in(folder.path(), None);
-        let conductor = super::conductor_without_modules();
-        let parts = started_parts(&launch, &conductor);
+        let parts = started_parts(&launch, &super::conductor_without_modules());
         let steps = parts.steps.clone();
         assert!(parts.modules.is_some(), "the host of the modules is born");
         drop(super::start::with_conductor(parts));
