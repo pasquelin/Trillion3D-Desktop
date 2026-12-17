@@ -7034,8 +7034,15 @@ impl Running {
     /// The handle under the pointer at `at` (none away from the view or from a handle) is lit:
     /// the view is drawn again when that changed.
     fn light_axis(&mut self, at: Option<(f64, f64)>) {
+        let under = at.and_then(|at| self.ui.at(at));
+        self.light_axis_under(at, under);
+    }
+
+    /// [`Running::light_axis`], `under` the piece of the window already found under the pointer
+    /// at `at`: a handle is lit only where no piece lies.
+    fn light_axis_under(&mut self, at: Option<(f64, f64)>, under: Option<Hit>) {
         let lit = at
-            .filter(|at| self.ui.at(*at).is_none() && self.in_scene(*at))
+            .filter(|at| under.is_none() && self.in_scene(*at))
             .and_then(|at| self.axis_at(at))
             .map(|(_, axis, _)| axis);
         if lit != self.axis_lit {
@@ -7989,6 +7996,11 @@ impl Running {
     /// changed.
     fn hover(&mut self) {
         let under = self.cursor.and_then(|at| self.ui.at(at));
+        self.hover_under(under);
+    }
+
+    /// [`Running::hover`], `under` the piece of the window already found under the pointer.
+    fn hover_under(&mut self, under: Option<Hit>) {
         if under != self.ui.hovered {
             // Only what shows the piece left and the piece under the pointer is drawn again.
             let left = std::mem::replace(&mut self.ui.hovered, under);
@@ -8025,39 +8037,40 @@ impl Running {
         // one to go to it: then the controls are told the pointer is gone, not that they lost the
         // focus, which would close it.
         let lost = left_event(self.surface.owner().is_some(), mods_of(self.modifiers));
-        if std::mem::take(&mut self.over_shelves) {
+        // Each piece is over nothing now: the one the pointer was over hears it left.
+        if hovered(false, &mut self.over_shelves) {
             self.give_shelves(lost);
         }
-        if std::mem::take(&mut self.over_tree) {
+        if hovered(false, &mut self.over_tree) {
             self.give_tree(lost);
         }
-        if std::mem::take(&mut self.over_folders) {
+        if hovered(false, &mut self.over_folders) {
             self.give_folders(lost);
         }
-        if std::mem::take(&mut self.over_crumbs) {
+        if hovered(false, &mut self.over_crumbs) {
             self.give_crumbs(lost);
         }
-        if let Some(place) = self.over_bar.take() {
+        for place in hovered_place(None, &mut self.over_bar) {
             self.give_bar(place, lost);
         }
-        if std::mem::take(&mut self.over_log_bar) {
+        if hovered(false, &mut self.over_log_bar) {
             self.give_log_bar(lost);
         }
-        if std::mem::take(&mut self.over_project)
+        if hovered(false, &mut self.over_project)
             && let Some(rect) = self.ui.rect_of(Hit::Project)
         {
             self.give_project(lost, rect);
         }
-        if let Some(hit) = self.over_tabs_or_tiles.take() {
+        for hit in hovered_place(None, &mut self.over_tabs_or_tiles) {
             self.give_tabs_or_tiles(hit, lost);
         }
         // A line of a vector being edited keeps its edit.
-        if let Some(place) = self.over_vector.take()
-            && self.focus != Some(Hit::Vector(place))
-        {
-            self.give_vector(place, lost);
+        for place in hovered_place(None, &mut self.over_vector) {
+            if self.focus != Some(Hit::Vector(place)) {
+                self.give_vector(place, lost);
+            }
         }
-        if let Some(bar) = self.over_tools.take() {
+        for bar in hovered_place(None, &mut self.over_tools) {
             let state = (view_tools::Held::of(&self.session.editor), self.language);
             let setup = (&self.text, &self.inputs.look);
             let _ = self.tools.event(bar, lost, setup, state);
@@ -9986,7 +9999,8 @@ impl App {
             }
             (None, Some(at)) => {
                 // The piece under the pointer and the move told to those that follow it, found
-                // once for every piece below (none of them changes what lies where).
+                // once for the whole move: the pieces below, the handle lit and the piece lit
+                // (none of them changes what lies where).
                 let under = running.ui.at(at);
                 let event = widgets::Event::Move(point_of(at), mods_of(running.modifiers));
                 // The panel of things to place lights the line under the pointer, and lets it
@@ -10073,7 +10087,7 @@ impl App {
                 }
                 running.over_tools = tools;
                 // The handle of the entity chosen under the pointer is lit.
-                running.light_axis(Some(at));
+                running.light_axis_under(Some(at), under);
                 // The item under the pointer, for the tooltip that names it.
                 running.tool_tip = tools.and_then(|bar| {
                     let state = (
@@ -10089,7 +10103,7 @@ impl App {
                     running.overlays_stale = true;
                     running.woken = true;
                 }
-                running.hover();
+                running.hover_under(under);
             }
             _ => running.hover(),
         }
