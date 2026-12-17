@@ -2795,15 +2795,12 @@ impl Planner<'_> {
         // 82, draft).
         let fate = if self.hooks.any_sink {
             let columns = self.graph.get(location.archetype)?.columns();
-            let mut sinks = self.hooks.sinks(self.cells);
-            sinks.keep_switches(
+            self.hooks.sinks(self.cells).fate(
                 &mut self.change,
-                location.archetype,
+                (location.archetype, location.row),
                 columns,
-                location.row,
                 entity,
-            )?;
-            sinks.fate(location.archetype, columns, entity)?
+            )?
         } else {
             IndexFate::Free
         };

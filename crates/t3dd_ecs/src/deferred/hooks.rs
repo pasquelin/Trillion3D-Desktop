@@ -176,39 +176,17 @@ pub(crate) struct SinkTarget<'h> {
 }
 
 impl SinkTarget<'_> {
-    /// Notes the switch of each type of `columns` that has one, of the row `row` of `archetype`
-    /// that `entity` is about to leave, read through `change` before the row goes: the
-    /// graveyard gives it back with the entity. Nothing when the graveyard takes no death.
-    pub(crate) fn keep_switches(
-        &mut self,
-        change: &mut crate::storage::Change<'_>,
-        archetype: ArchetypeId,
-        columns: &[ComponentKey],
-        row: crate::storage::Row,
-        entity: EntityHandle,
-    ) -> Result<(), EcsError> {
-        #[cfg(feature = "rollback")]
-        if let Some(switches) = self.switches.as_deref_mut() {
-            for &key in columns {
-                if self.cells.types.decl(key)?.toggle {
-                    let on = change.switch(key, archetype, row)?;
-                    switches.push((entity, key, on));
-                }
-            }
-        }
-        #[cfg(not(feature = "rollback"))]
-        let _ = (change, archetype, columns, row, entity);
-        Ok(())
-    }
-
     /// What the sinks of the stores of `columns` (the columns of `archetype`, the archetype
-    /// `entity` leaves) say of its index: held when one holds it, freed otherwise; a slot taken
-    /// out of its cell is asked where it is. An entity held is noted with its archetype, for
-    /// the graveyard of the rollback. Asked before the row goes, so that a cell borrowed
-    /// elsewhere (`Busy`) refuses the destruction before anything changes.
+    /// `entity` leaves from its row `row`) say of its index: held when one holds it, freed
+    /// otherwise; a slot taken out of its cell is asked where it is. An entity held is noted,
+    /// for the graveyard of the rollback, with its archetype, then the switch of each of its
+    /// types that has one, read through `change`: its switches follow its death, in the same
+    /// order. Asked before the row goes, so that a cell borrowed elsewhere (`Busy`) refuses the
+    /// destruction before anything changes.
     pub(crate) fn fate(
         &mut self,
-        archetype: ArchetypeId,
+        change: &mut crate::storage::Change<'_>,
+        (archetype, row): (ArchetypeId, crate::storage::Row),
         columns: &[ComponentKey],
         entity: EntityHandle,
     ) -> Result<IndexFate, EcsError> {
@@ -232,12 +210,18 @@ impl SinkTarget<'_> {
         }
         #[cfg(feature = "rollback")]
         if fate == IndexFate::Hold
-            && let Some(deaths) = self.deaths.as_deref_mut()
+            && let (Some(deaths), Some(switches)) =
+                (self.deaths.as_deref_mut(), self.switches.as_deref_mut())
         {
             deaths.push((entity, archetype));
+            for &key in columns {
+                if self.cells.types.decl(key)?.toggle {
+                    switches.push((entity, key, change.switch(key, archetype, row)?));
+                }
+            }
         }
         #[cfg(not(feature = "rollback"))]
-        let _ = archetype;
+        let _ = (change, archetype, row);
         Ok(fate)
     }
 

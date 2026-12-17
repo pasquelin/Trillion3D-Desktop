@@ -386,13 +386,14 @@ impl World {
             let Some(Some(photo)) = cells.rollback.photos.get(key.index()) else {
                 continue;
             };
+            let decl = cells.types.decl(key)?;
             let cx = RestoreCx {
                 stores: &cells.stores,
                 layouts: &layouts,
                 entities: &entities,
                 key,
-                replace_recorded: cells.types.decl(key)?.replace_recorded,
-                toggle: cells.types.decl(key)?.toggle,
+                replace_recorded: decl.replace_recorded,
+                toggle: decl.toggle,
                 version: self.version,
             };
             given = given.saturating_add(photo.exclusive()?.undo(&cx, label, records)?);

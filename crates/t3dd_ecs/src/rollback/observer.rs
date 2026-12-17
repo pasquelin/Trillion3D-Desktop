@@ -65,7 +65,12 @@ impl World {
         let marked = self.rollback.scope == RollbackScope::Marked;
         // The deaths the sinks held: followed, kept with the archetype they left and their
         // switches; otherwise given back at once, and their values dropped from the graveyard.
+        // The switches of each death follow it, in the same order (`SinkTarget::fate`).
+        let mut rest = switches;
         for &(entity, archetype) in deaths {
+            let count = rest.iter().take_while(|(dead, ..)| *dead == entity).count();
+            let (own, after) = rest.split_at(count);
+            rest = after;
             let followed = if marked {
                 self.marked_followed(index_of(entity))
             } else {
@@ -77,14 +82,10 @@ impl World {
                     label: OPEN,
                     item: Death { entity, archetype },
                 });
-                for &(dead, key, on) in switches.iter().filter(|(dead, ..)| *dead == entity) {
+                for &(entity, key, on) in own {
                     self.rollback.switches.push_back(Labelled {
                         label: OPEN,
-                        item: SwitchKept {
-                            entity: dead,
-                            key,
-                            on,
-                        },
+                        item: SwitchKept { entity, key, on },
                     });
                 }
             } else {
@@ -197,13 +198,12 @@ impl World {
                 // that destroys its source with its target touched an entity followed (a going
                 // back that undoes the birth of the target takes the target alone, never its
                 // sources).
-                StructureKind::Relate | StructureKind::Unrelate => {
-                    link = Some(record.kind());
-                    if self.link_left_whole(record, link, index, followed) {
-                        self.rollback.left_whole_pending = true;
+                kind @ (StructureKind::Relate
+                | StructureKind::Unrelate
+                | StructureKind::LinkTarget) => {
+                    if kind != StructureKind::LinkTarget {
+                        link = Some(kind);
                     }
-                }
-                StructureKind::LinkTarget => {
                     if self.link_left_whole(record, link, index, followed) {
                         self.rollback.left_whole_pending = true;
                     }

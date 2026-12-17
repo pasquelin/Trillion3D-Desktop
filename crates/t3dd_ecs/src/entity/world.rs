@@ -2873,8 +2873,7 @@ fn destroy_one(
     // amendment 82, draft).
     let fate = match &mut leaves {
         Leaves::Dropped(Some(sinks)) => {
-            sinks.keep_switches(change, location.archetype, columns, location.row, entity)?;
-            sinks.fate(location.archetype, columns, entity)?
+            sinks.fate(change, (location.archetype, location.row), columns, entity)?
         }
         _ => IndexFate::Free,
     };
