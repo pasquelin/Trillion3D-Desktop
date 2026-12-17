@@ -563,26 +563,29 @@ mod tests {
     /// would fit in one tree are not merged into it.
     #[test]
     fn two_groups_each_end_their_tree() -> Result<(), EcsError> {
-        let leaves: Vec<Leaf> = (0..5)
-            .map(|chunk| (0, 3, chunk))
-            .chain((5..13).map(|chunk| (0, 9, chunk)))
-            .collect();
-        let wanted = by_levels(&leaves, |a, b| a.1 == b.1);
-        let merged = by_levels(&leaves, |_, _| true);
-        assert_ne!(wanted.map(f32::to_bits), merged.map(f32::to_bits));
-        assert_eq!(reduce(&leaves)?.map(f32::to_bits), wanted.map(f32::to_bits));
-        Ok(())
+        each_ends_its_tree((0, 3), (0, 9), |a, b| a.1 == b.1)
     }
 
     /// Each archetype ends its own tree, even under one group, the archetypes added in their
     /// order.
     #[test]
     fn two_archetypes_each_end_their_tree() -> Result<(), EcsError> {
+        each_ends_its_tree((1, 7), (4, 7), |a, b| a.0 == b.0)
+    }
+
+    /// Five chunks of the archetype and group `first`, then eight of `second`: the sum is the
+    /// one where each run of leaves `same` keeps together ends its own tree, never the one tree
+    /// of all the leaves, which differs from it.
+    fn each_ends_its_tree(
+        first: (u32, u128),
+        second: (u32, u128),
+        same: impl Fn(&Leaf, &Leaf) -> bool,
+    ) -> Result<(), EcsError> {
         let leaves: Vec<Leaf> = (0..5)
-            .map(|chunk| (1, 7, chunk))
-            .chain((5..13).map(|chunk| (4, 7, chunk)))
+            .map(|chunk| (first.0, first.1, chunk))
+            .chain((5..13).map(|chunk| (second.0, second.1, chunk)))
             .collect();
-        let wanted = by_levels(&leaves, |a, b| a.0 == b.0);
+        let wanted = by_levels(&leaves, same);
         let merged = by_levels(&leaves, |_, _| true);
         assert_ne!(wanted.map(f32::to_bits), merged.map(f32::to_bits));
         assert_eq!(reduce(&leaves)?.map(f32::to_bits), wanted.map(f32::to_bits));

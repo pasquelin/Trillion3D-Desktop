@@ -1025,6 +1025,7 @@ fn judge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deferred::test_chains::nested_chain;
     use crate::{Component, ComponentDecl, ComponentSet, World};
 
     /// Whether no value of `desc` holds a reference, by a judgment of its own.
@@ -1135,28 +1136,9 @@ mod tests {
         number: DeepNumber,
     }
 
-    /// A chain of distinct structures, each but the last holding the next twice, the last
-    /// holding a number: no reference anywhere.
-    macro_rules! chain {
-        ($last:ident $last_name:tt) => {
-            #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-            #[reflect(name = $last_name)]
-            struct $last {
-                value: u32,
-            }
-        };
-        ($first:ident $first_name:tt, $next:ident $next_name:tt $(, $rest:ident $rest_name:tt)*) => {
-            #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-            #[reflect(name = $first_name)]
-            struct $first {
-                left: $next,
-                right: $next,
-            }
-            chain!($next $next_name $(, $rest $rest_name)*);
-        };
-    }
-
-    chain!(C00 "test.chain_00", C01 "test.chain_01", C02 "test.chain_02", C03 "test.chain_03", C04 "test.chain_04", C05 "test.chain_05", C06 "test.chain_06", C07 "test.chain_07", C08 "test.chain_08", C09 "test.chain_09", C10 "test.chain_10", C11 "test.chain_11", C12 "test.chain_12", C13 "test.chain_13", C14 "test.chain_14", C15 "test.chain_15", C16 "test.chain_16", C17 "test.chain_17", C18 "test.chain_18", C19 "test.chain_19", C20 "test.chain_20", C21 "test.chain_21", C22 "test.chain_22", C23 "test.chain_23", C24 "test.chain_24", C25 "test.chain_25", C26 "test.chain_26", C27 "test.chain_27", C28 "test.chain_28", C29 "test.chain_29", C30 "test.chain_30");
+    // A chain of distinct structures, each but the last holding the next twice, the last
+    // holding a number: no reference anywhere.
+    nested_chain!(#[derive(Clone, Debug, Default, PartialEq)] [left, right] { value: u32 } C00 "test.chain_00", C01 "test.chain_01", C02 "test.chain_02", C03 "test.chain_03", C04 "test.chain_04", C05 "test.chain_05", C06 "test.chain_06", C07 "test.chain_07", C08 "test.chain_08", C09 "test.chain_09", C10 "test.chain_10", C11 "test.chain_11", C12 "test.chain_12", C13 "test.chain_13", C14 "test.chain_14", C15 "test.chain_15", C16 "test.chain_16", C17 "test.chain_17", C18 "test.chain_18", C19 "test.chain_19", C20 "test.chain_20", C21 "test.chain_21", C22 "test.chain_22", C23 "test.chain_23", C24 "test.chain_24", C25 "test.chain_25", C26 "test.chain_26", C27 "test.chain_27", C28 "test.chain_28", C29 "test.chain_29", C30 "test.chain_30");
 
     /// A list of numbers, and nothing else.
     #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]

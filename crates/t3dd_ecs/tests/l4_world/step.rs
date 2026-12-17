@@ -204,13 +204,19 @@ fn a_reader_at_the_boundary_misses_nothing() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn written_in_cases() -> Outcome {
+/// A world of chunks of 4 KiB and 100 entities, placed at their ranks.
+fn hundred_placed() -> Result<World, EcsError> {
     let mut world = world(4096)?;
-    let position = world.types().key_of::<Position>().ok_or("position")?;
     for rank in 0..100_u16 {
         world.create_now(&mut Bundle::at(f32::from(rank)))?;
     }
+    Ok(world)
+}
+
+#[test]
+fn written_in_cases() -> Outcome {
+    let mut world = hundred_placed()?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
     world.declare_node_writes(NodeRank(2), &[position])?;
     // A second declaration of a rank replaces the first.
     world.declare_node_writes(NodeRank(3), &[position])?;
@@ -334,11 +340,8 @@ fn clear_node_writes_forgets_the_declared_writers() -> Outcome {
 
 #[test]
 fn written_in_allocates_nothing() -> Outcome {
-    let mut world = world(4096)?;
+    let mut world = hundred_placed()?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
-    for rank in 0..100_u16 {
-        world.create_now(&mut Bundle::at(f32::from(rank)))?;
-    }
     world.declare_node_writes(NodeRank(2), &[position])?;
     let ran = executed(&[1, 2, 3]);
     let mut base = 10_u64;
@@ -364,10 +367,7 @@ fn written_in_allocates_nothing() -> Outcome {
 
 #[test]
 fn a_stepping_world_changes_its_structure_without_allocating() -> Outcome {
-    let mut world = world(4096)?;
-    for rank in 0..100_u16 {
-        world.create_now(&mut Bundle::at(f32::from(rank)))?;
-    }
+    let mut world = hundred_placed()?;
     let ran = executed(&[3]);
     let mut made = [EntityHandle::DANGLING; 16];
     // Each step creates and destroys entities at once, without a reserve of the log.
