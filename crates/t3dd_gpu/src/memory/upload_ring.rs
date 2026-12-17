@@ -1439,11 +1439,19 @@ mod tests {
         budget: &'static AtomicU64,
         open: impl FnOnce(&'static AtomicU64) -> GpuDevice,
     ) -> GpuDevice {
+        // Open before the device too, whose opening may read it.
         budget.store(OPEN_BUDGET, Ordering::SeqCst);
         let device = open(budget);
-        device.serve_objects();
-        device.serve_upload_ring(false);
+        open_budget(&device, budget, false);
         device
+    }
+
+    /// Sets the budget `budget` reads open, then serves the objects of `device` and its upload
+    /// ring, shrunk when `shrink`.
+    fn open_budget(device: &GpuDevice, budget: &AtomicU64, shrink: bool) {
+        budget.store(OPEN_BUDGET, Ordering::SeqCst);
+        device.serve_objects();
+        device.serve_upload_ring(shrink);
     }
 
     /// Sets the budget `budget` reads so that `room` bytes are left under the critical
@@ -1590,9 +1598,7 @@ mod tests {
             );
             // The budget open again, no upload refused since, the region maybe still sealed:
             // the ring does not grow.
-            BUDGET.store(OPEN_BUDGET, Ordering::SeqCst);
-            device.serve_objects();
-            device.serve_upload_ring(false);
+            open_budget(&device, &BUDGET, false);
             assert_eq!(
                 (ring.region_bytes(), ring.switched()),
                 (set, 0),
@@ -1634,9 +1640,7 @@ mod tests {
         held();
         assert_eq!((ring.growth_held(), ring.region_bytes()), (1, grown));
         // A return to the size of its setting ends the run: the next held growth is said again.
-        BUDGET.store(OPEN_BUDGET, Ordering::SeqCst);
-        device.serve_objects();
-        device.serve_upload_ring(true);
+        open_budget(&device, &BUDGET, true);
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
         device.serve_upload_ring(false);
         held();

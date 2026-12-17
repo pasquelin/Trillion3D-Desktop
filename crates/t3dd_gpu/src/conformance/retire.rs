@@ -27,12 +27,30 @@ const TARGET_WORD: u32 = 0x0303_0303;
 /// one that retires it and one that releases it.
 const SERVICE_POINTS_OF_A_RELEASE: usize = 2;
 
+/// The failure of a buffer given back before every queue reached its last use.
+const GIVEN_BACK_AFTER_ITS_LAST_USE: &str =
+    "a buffer is never given back before every queue reached its last use";
+
 /// Destroys `buffer` on the device of the stage.
 fn destroy(stage: &Stage<'_>, buffer: BufferId) -> Result<(), CaseFailure> {
     stage
         .device
         .destroy(DeviceObject::Buffer(buffer))
         .map_err(|error| CaseFailure::refused("a buffer is destroyed", error))
+}
+
+/// A tape that fills `filled` with `word` on the main queue.
+fn fill_of(stage: &Stage<'_>, filled: BufferId, word: u32) -> Result<CommandTape, CaseFailure> {
+    stage.copies(QueueRole::Main, |pass| {
+        pass.fill_buffer(whole(filled, BUFFER_BYTES), word);
+        Ok(())
+    })
+}
+
+/// Pushes the entry of `kept` in `list`.
+fn hold_kept(list: &mut BatchList, kept: &KeptBatch) -> Result<(), CaseFailure> {
+    list.push_kept(kept)
+        .map_err(|error| CaseFailure::refused("a list holds a kept form", error))
 }
 
 /// What the handles of the stage resolve `buffer` to.
@@ -100,7 +118,7 @@ pub(super) fn retired_outlives_its_queue(
         }
         holds(
             resolved(stage, buffer) == Resolved::Retiring,
-            "a buffer is never given back before every queue reached its last use",
+            GIVEN_BACK_AFTER_ITS_LAST_USE,
         )?;
     }
     drop(held);
@@ -110,7 +128,7 @@ pub(super) fn retired_outlives_its_queue(
             Resolved::Stale => {
                 holds(
                     points.iter().all(|point| stage.device.reached(*point)),
-                    "a buffer is never given back before every queue reached its last use",
+                    GIVEN_BACK_AFTER_ITS_LAST_USE,
                 )?;
                 break;
             }
@@ -178,10 +196,7 @@ pub(super) fn use_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
 /// then verified again: refused as stale, never resubmitted. Its form is given back after.
 pub(super) fn kept_form_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let filled = stage.copy_buffer(BUFFER_BYTES)?;
-    let tape = stage.copies(QueueRole::Main, |pass| {
-        pass.fill_buffer(whole(filled, BUFFER_BYTES), SOURCE_WORD);
-        Ok(())
-    })?;
+    let tape = fill_of(stage, filled, SOURCE_WORD)?;
     let Some(kept) = first_kept(stage, &tape)? else {
         return Ok(KEPT_FORMS_BLOCKED);
     };
@@ -238,14 +253,8 @@ fn give_back(stage: &Stage<'_>, slot: NativeSlot) -> Result<(), CaseFailure> {
 /// waits for no token: its entry names a generation given back, whose token is nothing.
 pub(super) fn discarded_kept_entry(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let filled = stage.copy_buffer(BUFFER_BYTES)?;
-    let given = stage.copies(QueueRole::Main, |pass| {
-        pass.fill_buffer(whole(filled, BUFFER_BYTES), TARGET_WORD);
-        Ok(())
-    })?;
-    let taking = stage.copies(QueueRole::Main, |pass| {
-        pass.fill_buffer(whole(filled, BUFFER_BYTES), SOURCE_WORD);
-        Ok(())
-    })?;
+    let given = fill_of(stage, filled, TARGET_WORD)?;
+    let taking = fill_of(stage, filled, SOURCE_WORD)?;
     let Some(first) = first_kept(stage, &given)? else {
         return Ok(KEPT_FORMS_BLOCKED);
     };
@@ -278,8 +287,7 @@ fn discard_then_run(
     let queue = stage.native(QueueRole::Main);
     let backend = stage.device.backend_ref();
     let mut list = BatchList::with_places(0, 1);
-    list.push_kept(first)
-        .map_err(|error| CaseFailure::refused("a list holds a kept form", error))?;
+    hold_kept(&mut list, first)?;
     // The reservoir filled: the form given back leaves the one free place.
     loop {
         match stage.encode_kept(given)? {
@@ -359,8 +367,7 @@ fn run_kept(
     filled: BufferId,
     runs: &'static str,
 ) -> Result<Vec<u8>, CaseFailure> {
-    list.push_kept(kept)
-        .map_err(|error| CaseFailure::refused("a list holds a kept form", error))?;
+    hold_kept(list, kept)?;
     let value = stage
         .device
         .backend_ref()

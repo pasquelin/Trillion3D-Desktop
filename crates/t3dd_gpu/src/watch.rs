@@ -1877,6 +1877,36 @@ pub(crate) mod tests {
         thread::spawn(move || call(&device))
     }
 
+    /// What `call` answers on `device` on a thread of the standard library of its own, or the
+    /// failure of a thread that panicked.
+    fn on_plain_thread<T: Send + 'static>(
+        device: &Arc<GpuDevice>,
+        call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
+    ) -> Outcome<T> {
+        Ok(on_own_thread(device, call)
+            .join()
+            .map_err(|_| "the thread of the standard library panicked")?)
+    }
+
+    /// What `call` answers on `device` in a task of the frame band of `scheduler`, played by a
+    /// frame worker, within the bound of a wait of the tests.
+    fn on_frame_worker<T: Send + 'static>(
+        scheduler: &Scheduler,
+        device: &Arc<GpuDevice>,
+        call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
+    ) -> Outcome<T> {
+        let (sender, receiver) = mpsc::channel();
+        let on_worker = Arc::clone(device);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                let _ = sender.send(call(&on_worker));
+            }),
+        )?;
+        Ok(receiver.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?)
+    }
+
     /// `call` on `device`, on a thread of its own, and the time it took.
     fn timed_on_own_thread<T: Send + 'static>(
         device: &Arc<GpuDevice>,
@@ -1910,12 +1940,24 @@ pub(crate) mod tests {
         woken: Arc<AtomicBool>,
         /// The thread.
         thread: thread::JoinHandle<()>,
-        /// Its wake handle.
-        handle: WakeHandle,
     }
 
-    /// A thread that gives its wake handle, then sleeps until it is woken.
-    fn parked_sleeper() -> Result<Sleeper, mpsc::RecvTimeoutError> {
+    impl Sleeper {
+        /// Whether the thread is woken within the bound of a step.
+        fn is_woken(&self) -> bool {
+            until(|| self.woken.load(Ordering::SeqCst))
+        }
+
+        /// The end of the thread, or the failure of a thread that panicked.
+        fn join(self) -> Outcome {
+            self.thread.join().map_err(|_| "the sleeper panicked")?;
+            Ok(())
+        }
+    }
+
+    /// A thread that gives its wake handle, which `device` arms at `point`, then sleeps until
+    /// it is woken.
+    fn armed_sleeper(device: &GpuDevice, point: TimelinePoint) -> Outcome<Sleeper> {
         let woken = Arc::new(AtomicBool::new(false));
         let (handle_out, handle_in) = mpsc::channel();
         let thread = {
@@ -1926,12 +1968,8 @@ pub(crate) mod tests {
                 woken.store(sent.is_ok(), Ordering::SeqCst);
             })
         };
-        let handle = handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?;
-        Ok(Sleeper {
-            woken,
-            thread,
-            handle,
-        })
+        device.arm_wake(point, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
+        Ok(Sleeper { woken, thread })
     }
 
     /// The waits for a value admitted now.
@@ -1984,18 +2022,9 @@ pub(crate) mod tests {
         let point = submitted(&device);
         let mut readings = Vec::new();
         // A frame worker.
-        let (sender, receiver) = mpsc::channel();
-        let on_worker = Arc::clone(&device);
-        scheduler.spawn_boxed(
-            Band::Frame,
-            TaskTraits::default(),
-            Box::new(move |_ctx| {
-                let _ = sender.send(both_waits(&on_worker));
-            }),
-        )?;
         readings.push((
             "a frame worker",
-            receiver.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?,
+            on_frame_worker(&scheduler, &device, both_waits)?,
         ));
         // The conductor.
         let conductor =
@@ -2040,11 +2069,9 @@ pub(crate) mod tests {
         }
         // On a thread of the standard library, a value reached returns at once.
         reach(&device, point);
-        let plain = on_own_thread(&device, move |device| {
+        let plain = on_plain_thread(&device, move |device| {
             device.wait_until(point, TEST_DEVICE_WAIT)
-        })
-        .join()
-        .map_err(|_| "the thread of the standard library panicked")?;
+        })?;
         assert_eq!(plain, Ok(()));
         drop(device);
         scheduler.stop();
@@ -2075,16 +2102,7 @@ pub(crate) mod tests {
         // The background region opened: a lease passes outside the threads of the image.
         let _ = device.serve_upload_ring(false);
         let before = device.last_submitted(device.queues().native(QueueRole::Main));
-        let (sender, receiver) = mpsc::channel();
-        let on_worker = Arc::clone(&device);
-        scheduler.spawn_boxed(
-            Band::Frame,
-            TaskTraits::default(),
-            Box::new(move |_ctx| {
-                let _ = sender.send(background_work(&on_worker));
-            }),
-        )?;
-        let in_frame = receiver.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?;
+        let in_frame = on_frame_worker(&scheduler, &device, background_work)?;
         let refused = Some(codes::BACKGROUND_IN_FRAME);
         assert_eq!(
             in_frame,
@@ -2095,9 +2113,7 @@ pub(crate) mod tests {
         assert_eq!(device.last_submitted(main), before, "nothing encoded");
         // On a thread of the standard library, each passes; the wait for a service point ends
         // at its deadline, which is not a failure.
-        let plain = on_own_thread(&device, background_work)
-            .join()
-            .map_err(|_| "the thread of the standard library panicked")?;
+        let plain = on_plain_thread(&device, background_work)?;
         assert_eq!(plain, [None; 4]);
         drop(device);
         scheduler.stop();
@@ -2269,20 +2285,16 @@ pub(crate) mod tests {
         assert_eq!(device.value_waits_refused(), 1);
         // An arm of the image takes no place of the box.
         let armed = submitted(&device);
-        let sleeper = parked_sleeper()?;
-        device.arm_wake(armed, &sleeper.handle);
+        let sleeper = armed_sleeper(&device, armed)?;
         reach(&device, armed);
-        assert!(
-            until(|| sleeper.woken.load(Ordering::SeqCst)),
-            "the handle is woken"
-        );
+        assert!(sleeper.is_woken(), "the handle is woken");
         let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
         assert_eq!(result, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
             "woken before its deadline: {took:?}"
         );
-        sleeper.thread.join().map_err(|_| "the sleeper panicked")?;
+        sleeper.join()?;
         // Its place given back: a third wait is admitted, and lapses at its deadline.
         let third = submitted(&device);
         let admitted_again = until(|| {
@@ -2598,18 +2610,17 @@ pub(crate) mod tests {
         let scheduler = scheduler()?;
         let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
         let [first, second, _] = three_held(&device);
-        let sleeper = parked_sleeper()?;
-        device.arm_wake(first, &sleeper.handle);
+        let sleeper = armed_sleeper(&device, first)?;
         // The arm wakes the wait: the watcher takes the first value, long before a hang.
         let takes_the_first = until(|| publishes(&device, first));
         assert!(takes_the_first, "the watcher waits for the value armed");
         reach(&device, first);
         assert!(
-            until(|| sleeper.woken.load(Ordering::SeqCst)),
+            sleeper.is_woken(),
             "the handle is woken at its value, before the second and before a hang"
         );
         assert!(!device.reached(second), "the second is not reached");
-        sleeper.thread.join().map_err(|_| "the sleeper panicked")?;
+        sleeper.join()?;
         drop(device);
         scheduler.stop();
         Ok(())
@@ -2671,15 +2682,14 @@ pub(crate) mod tests {
             role: QueueRole::Main,
             value: held.value + 1,
         };
-        let sleeper = parked_sleeper()?;
-        device.arm_wake(beyond, &sleeper.handle);
+        let sleeper = armed_sleeper(&device, beyond)?;
         assert!(
-            until(|| sleeper.woken.load(Ordering::SeqCst)),
+            sleeper.is_woken(),
             "the handle is woken at once, before its value is even submitted"
         );
         assert!(device.watch.served(), "the watcher still watches");
         assert!(!device.reached(held), "the card still holds the value");
-        sleeper.thread.join().map_err(|_| "the sleeper panicked")?;
+        sleeper.join()?;
         reach(&device, held);
         drop(device);
         scheduler.stop();
