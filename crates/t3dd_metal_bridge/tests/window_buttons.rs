@@ -178,11 +178,14 @@ mod apple {
     /// and full screen need a window on the screen.
     const NEEDS_SHOWN: &str = "needs a shown window: run with `--shown`";
 
-    /// The body of a test of this binary: one that receives the session (its windows), or one that
-    /// opens no window and runs without it, even where the system sees no screen.
+    /// The body of a test of this binary: one that receives the session (its windows); one that
+    /// receives it only when its windows are shown (the focus, a sheet, full screen), and is
+    /// skipped with [`NEEDS_SHOWN`] otherwise; or one that opens no window and runs without it,
+    /// even where the system sees no screen.
     #[derive(Clone, Copy)]
     enum Body {
         WithSession(fn(&mut Session) -> Ran),
+        Shown(fn(&mut Session) -> Ran),
         Alone(fn() -> Ran),
     }
 
@@ -247,22 +250,22 @@ mod apple {
         Test {
             name: "system_buttons_kept_across_focus_change",
             allocation: false,
-            body: Body::WithSession(system_buttons_kept_across_focus_change),
+            body: Body::Shown(system_buttons_kept_across_focus_change),
         },
         Test {
             name: "system_buttons_back_after_sheet",
             allocation: false,
-            body: Body::WithSession(system_buttons_back_after_sheet),
+            body: Body::Shown(system_buttons_back_after_sheet),
         },
         Test {
             name: "system_buttons_left_alone_in_full_screen",
             allocation: false,
-            body: Body::WithSession(system_buttons_left_alone_in_full_screen),
+            body: Body::Shown(system_buttons_left_alone_in_full_screen),
         },
         Test {
             name: "system_buttons_back_after_full_screen",
             allocation: false,
-            body: Body::WithSession(system_buttons_back_after_full_screen),
+            body: Body::Shown(system_buttons_back_after_full_screen),
         },
         Test {
             name: "system_buttons_restore_after_resize",
@@ -287,67 +290,67 @@ mod apple {
         Test {
             name: "full_screen_head_buttons_on_the_row",
             allocation: false,
-            body: Body::WithSession(full_screen_head_buttons_on_the_row),
+            body: Body::Shown(full_screen_head_buttons_on_the_row),
         },
         Test {
             name: "full_screen_head_hides_the_bar",
             allocation: false,
-            body: Body::WithSession(full_screen_head_hides_the_bar),
+            body: Body::Shown(full_screen_head_hides_the_bar),
         },
         Test {
             name: "full_screen_head_second_call_writes_nothing",
             allocation: false,
-            body: Body::WithSession(full_screen_head_second_call_writes_nothing),
+            body: Body::Shown(full_screen_head_second_call_writes_nothing),
         },
         Test {
             name: "full_screen_head_raise_undone",
             allocation: false,
-            body: Body::WithSession(full_screen_head_raise_undone),
+            body: Body::Shown(full_screen_head_raise_undone),
         },
         Test {
             name: "full_screen_head_signs_follow_the_pointer",
             allocation: false,
-            body: Body::WithSession(full_screen_head_signs_follow_the_pointer),
+            body: Body::Shown(full_screen_head_signs_follow_the_pointer),
         },
         Test {
             name: "full_screen_head_given_back_then_system_buttons_back",
             allocation: false,
-            body: Body::WithSession(full_screen_head_given_back_then_system_buttons_back),
+            body: Body::Shown(full_screen_head_given_back_then_system_buttons_back),
         },
         Test {
             name: "full_screen_exit_leaves_one_set_of_buttons_and_the_frame",
             allocation: false,
-            body: Body::WithSession(full_screen_exit_leaves_one_set_of_buttons_and_the_frame),
+            body: Body::Shown(full_screen_exit_leaves_one_set_of_buttons_and_the_frame),
         },
         Test {
             name: "full_screen_bar_back_after_a_put_away",
             allocation: false,
-            body: Body::WithSession(full_screen_bar_back_after_a_put_away),
+            body: Body::Shown(full_screen_bar_back_after_a_put_away),
         },
         Test {
             name: "full_screen_head_released_in_full_screen_puts_nothing_away",
             allocation: false,
-            body: Body::WithSession(full_screen_head_released_in_full_screen_puts_nothing_away),
+            body: Body::Shown(full_screen_head_released_in_full_screen_puts_nothing_away),
         },
         Test {
             name: "full_screen_bar_window_left_on_screen_is_put_away",
             allocation: false,
-            body: Body::WithSession(full_screen_bar_window_left_on_screen_is_put_away),
+            body: Body::Shown(full_screen_bar_window_left_on_screen_is_put_away),
         },
         Test {
             name: "full_screen_head_dropped_after_the_exit_puts_nothing_away",
             allocation: false,
-            body: Body::WithSession(full_screen_head_dropped_after_the_exit_puts_nothing_away),
+            body: Body::Shown(full_screen_head_dropped_after_the_exit_puts_nothing_away),
         },
         Test {
             name: "full_screen_exit_asked_during_the_entry_is_kept",
             allocation: false,
-            body: Body::WithSession(full_screen_exit_asked_during_the_entry_is_kept),
+            body: Body::Shown(full_screen_exit_asked_during_the_entry_is_kept),
         },
         Test {
             name: "leave_full_screen_never_enters",
             allocation: false,
-            body: Body::WithSession(leave_full_screen_never_enters),
+            body: Body::Shown(leave_full_screen_never_enters),
         },
         Test {
             name: "window_closed_by_the_loop_destroyed_and_freed",
@@ -357,27 +360,27 @@ mod apple {
         Test {
             name: "full_screen_head_given_back_after_close",
             allocation: false,
-            body: Body::WithSession(full_screen_head_given_back_after_close),
+            body: Body::Shown(full_screen_head_given_back_after_close),
         },
         Test {
             name: "full_screen_head_dropped_gives_back_all_the_same",
             allocation: false,
-            body: Body::WithSession(full_screen_head_dropped_gives_back_all_the_same),
+            body: Body::Shown(full_screen_head_dropped_gives_back_all_the_same),
         },
         Test {
             name: "full_screen_head_buttons_act",
             allocation: false,
-            body: Body::WithSession(full_screen_head_buttons_act),
+            body: Body::Shown(full_screen_head_buttons_act),
         },
         Test {
             name: "full_screen_head_second_call_allocates_nothing",
             allocation: true,
-            body: Body::WithSession(full_screen_head_second_call_allocates_nothing),
+            body: Body::Shown(full_screen_head_second_call_allocates_nothing),
         },
         Test {
             name: "full_screen_head_signs_allocate_nothing",
             allocation: true,
-            body: Body::WithSession(full_screen_head_signs_allocate_nothing),
+            body: Body::Shown(full_screen_head_signs_allocate_nothing),
         },
         Test {
             name: "title_bar_guard_round_trip_exact",
@@ -607,6 +610,26 @@ mod apple {
         /// A window of the editor's options, of `size` points, shown and laid out.
         fn editor_window(&mut self, size: LogicalSize<f64>) -> Result<Made, String> {
             self.open(editor_attributes(size))
+        }
+
+        /// A window of the editor's options, of [`SIZE`] points, shown and laid out, and the
+        /// frames of its title bar as it opened.
+        fn editor_window_seen(&mut self) -> Result<(Made, Seen), String> {
+            let made = self.editor_window(SIZE)?;
+            let opened = seen(&made.appkit)?;
+            Ok((made, opened))
+        }
+
+        /// A window without decorations, of [`SIZE`] points, shown and laid out, and the frames of
+        /// its title bar as it opened, if it has one.
+        fn bare_window_seen(&mut self) -> Result<(Made, Option<Seen>), String> {
+            let bare = self.open(
+                Window::default_attributes()
+                    .with_inner_size(SIZE)
+                    .with_decorations(false),
+            )?;
+            let opened = seen(&bare.appkit).ok();
+            Ok((bare, opened))
         }
 
         /// The window `attributes` describe, shown and laid out.
@@ -1612,8 +1635,7 @@ mod apple {
     /// A window placed at the row, checked; the system's frames read before, the group answered,
     /// and the place before.
     fn placed_window(session: &mut Session) -> Result<PlacedWindow, String> {
-        let made = session.editor_window(SIZE)?;
-        let system = seen(&made.appkit)?;
+        let (made, system) = session.editor_window_seen()?;
         let (group, moved, before) = placed(session.place(&made, &ROW)?)?;
         check!(moved, "the first placement wrote nothing")?;
         let before = before.ok_or("a placement that wrote gave no place")?;
@@ -1663,8 +1685,7 @@ mod apple {
     /// A row not finite, negative, lower than a button, or a tolerance of zero, is refused, and no
     /// frame moved before the refusal.
     fn button_row_invalid_is_refused(session: &mut Session) -> Ran {
-        let made = session.editor_window(SIZE)?;
-        let system = seen(&made.appkit)?;
+        let (made, system) = session.editor_window_seen()?;
         let low = system.buttons[0].height - 1.0;
         let rows = [
             (
@@ -1782,12 +1803,7 @@ mod apple {
     /// A window without decorations, then a window whose buttons are hidden: `NoButtons`, and no
     /// frame moved.
     fn system_buttons_absent_without_title_bar(session: &mut Session) -> Ran {
-        let bare = session.open(
-            Window::default_attributes()
-                .with_inner_size(SIZE)
-                .with_decorations(false),
-        )?;
-        let before = seen(&bare.appkit).ok();
+        let (bare, before) = session.bare_window_seen()?;
         let answer = session.place(&bare, &ROW)?;
         check!(
             matches!(answer, ButtonsPlacement::NoButtons),
@@ -1900,8 +1916,7 @@ mod apple {
     /// it); the fault it catches: the second row placed without the putting back (the container
     /// stays at 52).
     fn system_buttons_lower_row_after_restore_frees_the_header(session: &mut Session) -> Ran {
-        let made = session.editor_window(SIZE)?;
-        let system = seen(&made.appkit)?;
+        let (made, system) = session.editor_window_seen()?;
         let system_bar = system
             .bar
             .ok_or("the container of the system is not found")?;
@@ -2002,9 +2017,6 @@ mod apple {
     /// The focus lost to a second window, then given back, and the call again: the buttons are at
     /// the row; a note says whether the call had to move them.
     fn system_buttons_kept_across_focus_change(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         let id = made.window.id();
         session.windows.focus.clear();
@@ -2037,9 +2049,6 @@ mod apple {
     /// An alert shown as a sheet, then ended, and the call again: the buttons are at the row; a
     /// note says whether the call had to move them.
     fn system_buttons_back_after_sheet(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         let alert = NSAlert::new(session.main);
         alert.beginSheetModalForWindow_completionHandler(&made.appkit, None);
@@ -2057,9 +2066,6 @@ mod apple {
     /// In full screen, the function answers `SystemPlaced` and writes nothing. The window leaves
     /// full screen before any failure is given back.
     fn system_buttons_left_alone_in_full_screen(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let PlacedWindow { made, .. } = placed_window(session)?;
         let (before, answer, after) = session.through_full_screen(&made, |session| {
             let before = seen(&made.appkit)?;
@@ -2077,9 +2083,6 @@ mod apple {
 
     /// Out of full screen, and the call again: the buttons are at the row.
     fn system_buttons_back_after_full_screen(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         session.through_full_screen(&made, |_| Ok(()))?;
         let kept = at_row(&seen(&made.appkit)?, &system).is_ok();
@@ -2273,8 +2276,7 @@ mod apple {
     /// without decorations `NoButtons`; no head is held and no frame moved. Runs in hidden windows
     /// too. Red if an answer is another, a head is held, or a frame moved.
     fn full_screen_head_answers_out_of_full_screen(session: &mut Session) -> Ran {
-        let made = session.editor_window(SIZE)?;
-        let before = seen(&made.appkit)?;
+        let (made, before) = session.editor_window_seen()?;
         let mut head = None;
         let answer = session.hold(&made, &mut head)?;
         check!(
@@ -2287,12 +2289,7 @@ mod apple {
             "a frame moved out of full screen"
         )?;
         drop(made);
-        let bare = session.open(
-            Window::default_attributes()
-                .with_inner_size(SIZE)
-                .with_decorations(false),
-        )?;
-        let before = seen(&bare.appkit).ok();
+        let (bare, before) = session.bare_window_seen()?;
         let answer = session.hold(&bare, &mut head)?;
         check!(
             matches!(answer, HeadAnswer::NoButtons),
@@ -2436,11 +2433,7 @@ mod apple {
     /// at the gaps of the system; each takes the hit test of the content view at its centre. Red
     /// if one of those is not so.
     fn full_screen_head_buttons_on_the_row(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
-        let made = session.editor_window(SIZE)?;
-        let system = seen(&made.appkit)?;
+        let (made, system) = session.editor_window_seen()?;
         session.with_head(&made, |_, _, answer| {
             let (group, bar, wrote) = held(answer)?;
             println!("    note: held: the bar {bar:?}, wrote {wrote}, the group {group:?}");
@@ -2465,9 +2458,6 @@ mod apple {
     /// it existed at the call that follows the entry. Red if one of those is not so (the stop of
     /// presentation.md 16.12 (a)).
     fn full_screen_head_hides_the_bar(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.editor_window(SIZE)?;
         session.with_head_and_originals(&made, |_, _, answer, originals| {
             let (_, bar, _) = held(answer)?;
@@ -2493,11 +2483,7 @@ mod apple {
     /// call: `InWindow`, presentation.md 16.16 (a)), or a frame moved. (Its allocations:
     /// `full_screen_head_second_call_allocates_nothing`.)
     fn full_screen_head_second_call_writes_nothing(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
-        let made = session.editor_window(SIZE)?;
-        let system = seen(&made.appkit)?;
+        let (made, system) = session.editor_window_seen()?;
         session.with_head(&made, |session, head, answer| {
             let _ = held(answer)?;
             let buttons = made_buttons(&made.appkit, system.side())?;
@@ -2560,9 +2546,6 @@ mod apple {
     /// read back, and the order of the children of the content view, read again, is the one of
     /// before the call. Red if the rank is not undone, or if the buttons were never put above.
     fn full_screen_head_raise_undone(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.editor_window(SIZE)?;
         session.with_head(&made, |session, head, answer| {
             let _ = held(answer)?;
@@ -2615,9 +2598,6 @@ mod apple {
     /// (presentation.md 16.16 (a)). Red if the path is another, or if they allocate (a test of
     /// allocation, without debug assertions: the step `bridge-alloc`, with `--shown`).
     fn full_screen_head_second_call_allocates_nothing(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.editor_window(SIZE)?;
         let handle = handle_of(&made.window)?;
         let main = session.main;
@@ -2652,11 +2632,7 @@ mod apple {
     /// conversion of `objc2`, never through the head. Red if one of those is not so. (The sign
     /// itself is looked at by hand; its allocations: `full_screen_head_signs_allocate_nothing`.)
     fn full_screen_head_signs_follow_the_pointer(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
-        let made = session.editor_window(SIZE)?;
-        let system = seen(&made.appkit)?;
+        let (made, system) = session.editor_window_seen()?;
         let main = session.main;
         session.with_head(&made, |_, head, answer| {
             let _ = held(answer)?;
@@ -2688,9 +2664,6 @@ mod apple {
     /// nothing. Red if it does (a test of allocation, without debug assertions: the step
     /// `bridge-alloc`, with `--shown`).
     fn full_screen_head_signs_allocate_nothing(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.editor_window(SIZE)?;
         let main = session.main;
         session.with_head(&made, |_, head, answer| {
@@ -2719,9 +2692,6 @@ mod apple {
     /// screen and before the giving back, the hidden view came back with the bar into our window
     /// (presentation.md 16.12 (f)), and whether close is still there.
     fn full_screen_head_given_back_then_system_buttons_back(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         let (head, buttons, close, bar_content) =
             session.through_full_screen(&made, |session| {
@@ -2803,9 +2773,6 @@ mod apple {
     /// the place of the buttons of AppKit, the one F35 gave before the entry, and each change of
     /// it from F35 to the stillness, with its turn and its time since the « out ».
     fn full_screen_exit_leaves_one_set_of_buttons_and_the_frame(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let mut faults = Vec::new();
         for start in [Start::Smaller, Start::Maximized] {
             for exit in [Exit::Click, Exit::Toggle, Exit::Command] {
@@ -2956,9 +2923,6 @@ mod apple {
     /// the mouse. Skipped after the giving back if the window of the bar is not on the screen even
     /// once put back.
     fn full_screen_bar_back_after_a_put_away(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.started(Start::Smaller)?;
         session.full_screen(&made, true)?;
         let first = bar_window_held(&made)?;
@@ -3041,9 +3005,6 @@ mod apple {
     /// the bridge did not read our window, in full screen (its mask), for the plan: the plan
     /// refuses on that mask whatever the caller says of the exit, and only the bridge reads it.
     fn full_screen_head_released_in_full_screen_puts_nothing_away(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.started(Start::Smaller)?;
         session.through_full_screen(&made, |session| {
             let (_, content) =
@@ -3082,9 +3043,6 @@ mod apple {
     /// if it is still on the screen, or if more than one button that closes is seen. Skipped if
     /// AppKit does not put that window back on the screen.
     fn full_screen_bar_window_left_on_screen_is_put_away(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.started(Start::Smaller)?;
         let close = {
             let [close, ..] = buttons_of(&made.appkit)?;
@@ -3130,9 +3088,6 @@ mod apple {
     /// then takes it off the screen itself (`orderOut`), so that no test after it sees its buttons.
     /// Skipped if AppKit does not put that window back on the screen.
     fn full_screen_head_dropped_after_the_exit_puts_nothing_away(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.started(Start::Smaller)?;
         session.full_screen(&made, true)?;
         let bar = bar_window_held(&made);
@@ -3179,9 +3134,6 @@ mod apple {
     /// says « skipped », and the whole test says it only in hidden windows. The faults of each
     /// part are said in [`KeptExit::faults`] and [`ExitOfAppKit::faults`].
     fn full_screen_exit_asked_during_the_entry_is_kept(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let mut faults = Vec::new();
         for start in [Start::Smaller, Start::Maximized] {
             for entry in [Entry::ByWinit, Entry::ByAppKit] {
@@ -3854,9 +3806,6 @@ mod apple {
     /// the window leaves it (winit and the mask out within [`FULL_SCREEN_SETTLE_LIMIT`]). Each call
     /// inside the loop. The window taken out of the full screen whatever failed.
     fn leave_full_screen_never_enters(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.started(Start::Smaller)?;
         let handle = handle_of(&made.window)?;
         let out_of_it = session.leave_once(&handle);
@@ -3950,9 +3899,6 @@ mod apple {
     /// out, then closed: a fault the close and the giving back leave behind in AppKit, which would
     /// bring the binary down at the next full screen, falls in this test, not in the next one.
     fn full_screen_head_given_back_after_close(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let mut head = None;
         let (window, entered, closed) = autoreleasepool(|_| {
             let made = session.editor_window(SIZE)?;
@@ -4040,9 +3986,6 @@ mod apple {
     /// runtime of Objective-C (`weak_reference_still_gives_only_its_object`), and by the plan
     /// (presentation.md 16.16, the bar replaced in part).
     fn full_screen_head_dropped_gives_back_all_the_same(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
         let made = session.editor_window(SIZE)?;
         let side = seen(&made.appkit)?.side();
         session.through_full_screen(&made, |session| {
@@ -4091,11 +4034,7 @@ mod apple {
     /// 16.12 (c); red too if a button of the window so read is one of the head's (compared by
     /// address). The click itself is looked at by hand.
     fn full_screen_head_buttons_act(session: &mut Session) -> Ran {
-        if !session.shown {
-            return Ok(Some(NEEDS_SHOWN));
-        }
-        let made = session.editor_window(SIZE)?;
-        let system = seen(&made.appkit)?;
+        let (made, system) = session.editor_window_seen()?;
         session.with_head_and_originals(&made, |_, _, answer, originals| {
             let _ = held(answer)?;
             let buttons = made_buttons(&made.appkit, system.side())?;
@@ -4329,6 +4268,11 @@ mod apple {
         })
     }
 
+    /// A test of [`Body::Shown`] run with its windows hidden: skipped, said why.
+    fn needs_shown(_: &mut Session) -> Ran {
+        Ok(Some(NEEDS_SHOWN))
+    }
+
     /// Runs the tests the arguments choose, each with the session if it needs one (without a
     /// screen, those are said ignored), in this process; the code of the process. The session goes
     /// before the process ends, on the main thread.
@@ -4337,6 +4281,7 @@ mod apple {
         let code = main_thread_runner::run(&arguments, &TESTS, move |body| match body {
             Body::Alone(test) => test(),
             Body::WithSession(test) => with_session(test, shown),
+            Body::Shown(test) => with_session(if shown { test } else { needs_shown }, shown),
         });
         drop(SESSION.take());
         code

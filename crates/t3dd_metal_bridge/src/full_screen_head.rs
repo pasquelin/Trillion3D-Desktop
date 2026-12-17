@@ -1851,6 +1851,25 @@ mod tests {
     }
 
     /// A call on `double`, by `plan`, the head lending `held`.
+    /// Whether `answer` holds the buttons, the bar in `bar`, and says the call wrote.
+    fn held_written(answer: &Result<HeadAnswer, BridgeError>, bar: BarState) -> bool {
+        matches!(answer, Ok(HeadAnswer::Held { bar: is, wrote: true, .. }) if *is == bar)
+    }
+
+    /// The answer of a call that keeps what `held` holds: the frames of its buttons read in
+    /// `double`, the bar hidden, nothing written.
+    fn kept_unwritten(
+        double: &Double,
+        held: &HeadHeld<usize, usize>,
+    ) -> Result<HeadAnswer, BridgeError> {
+        let buttons_pt = held.buttons.map(|button| double.state.frames[button]);
+        Ok(HeadAnswer::Held {
+            buttons_pt,
+            bar: BarState::Hidden,
+            wrote: false,
+        })
+    }
+
     fn call(
         double: &mut Double,
         plan: &mut TestPlan,
@@ -2130,14 +2149,7 @@ mod tests {
             }));
             let (answer, _) = call(&mut double, &mut plan, Some(&held));
             assert!(
-                matches!(
-                    answer,
-                    Ok(HeadAnswer::Held {
-                        bar: BarState::Hidden,
-                        wrote: true,
-                        ..
-                    })
-                ),
+                held_written(&answer, BarState::Hidden),
                 "{case}: the call that follows: {answer:?}"
             );
             let read = plan
@@ -2398,14 +2410,7 @@ mod tests {
             .unwrap_or_else(|| panic!("the plan was not asked"));
         assert!(read.made && read.minimise_enabled && read.covered == [false; BUTTONS]);
         assert_eq!(read.bar, DetachedBarReading::Guarded(SHOWN));
-        assert!(matches!(
-            answer,
-            Ok(HeadAnswer::Held {
-                bar: BarState::Hidden,
-                wrote: true,
-                ..
-            })
-        ));
+        assert!(held_written(&answer, BarState::Hidden));
         let held = made.unwrap_or_else(|| panic!("no buttons held"));
         assert!(
             !double.state.enabled[held.buttons[MINIMIZE]],
@@ -2414,15 +2419,7 @@ mod tests {
         double.writes.set(0);
         let mut keep = TestPlan::answering(HeadDecision::Keep);
         let (answer, again) = call(&mut double, &mut keep, Some(&held));
-        let buttons_pt = held.buttons.map(|button| double.state.frames[button]);
-        assert_eq!(
-            answer,
-            Ok(HeadAnswer::Held {
-                buttons_pt,
-                bar: BarState::Hidden,
-                wrote: false
-            })
-        );
+        assert_eq!(answer, kept_unwritten(&double, &held));
         assert!(again.is_none() && double.writes.get() == 0);
         assert_eq!(double.state.frames.len(), BUTTONS, "buttons made again");
         let read = keep
@@ -2446,17 +2443,7 @@ mod tests {
     fn originals_kept_from_the_call_that_made_the_buttons() {
         let mut double = Double::new();
         let (answer, made) = call(&mut double, &mut TestPlan::writing(), None);
-        assert!(
-            matches!(
-                answer,
-                Ok(HeadAnswer::Held {
-                    bar: BarState::Hidden,
-                    wrote: true,
-                    ..
-                })
-            ),
-            "{answer:?}"
-        );
+        assert!(held_written(&answer, BarState::Hidden), "{answer:?}");
         assert_eq!(
             double.searches.get(),
             1,
@@ -2486,15 +2473,7 @@ mod tests {
             kept: SHOWN,
         };
         assert_eq!(read.held_bar, same);
-        let buttons_pt = held.buttons.map(|button| double.state.frames[button]);
-        assert_eq!(
-            answer,
-            Ok(HeadAnswer::Held {
-                buttons_pt,
-                bar: BarState::Hidden,
-                wrote: false
-            })
-        );
+        assert_eq!(answer, kept_unwritten(&double, &held));
         assert_eq!(double.searches.get(), 0, "looked for by their kind");
         assert_eq!(double.writes.get(), 0);
     }
@@ -2557,34 +2536,14 @@ mod tests {
         double.found = None;
         double.elsewhere = DetachedBarReading::InWindow;
         let (answer, made) = call(&mut double, &mut TestPlan::writing(), None);
-        assert!(
-            matches!(
-                answer,
-                Ok(HeadAnswer::Held {
-                    bar: BarState::InWindow,
-                    wrote: true,
-                    ..
-                })
-            ),
-            "{answer:?}"
-        );
+        assert!(held_written(&answer, BarState::InWindow), "{answer:?}");
         let held = made.unwrap_or_else(|| panic!("no buttons held"));
 
         double.found = Some((FIRST, FIRST));
         double.searches.set(0);
         let mut plan = TestPlan::writing();
         let (answer, _) = call(&mut double, &mut plan, Some(&held));
-        assert!(
-            matches!(
-                answer,
-                Ok(HeadAnswer::Held {
-                    bar: BarState::Hidden,
-                    wrote: true,
-                    ..
-                })
-            ),
-            "{answer:?}"
-        );
+        assert!(held_written(&answer, BarState::Hidden), "{answer:?}");
         let read = plan
             .read
             .unwrap_or_else(|| panic!("the plan was not asked"));
