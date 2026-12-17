@@ -980,18 +980,6 @@ mod tests {
             seen.dedup();
             assert_eq!(seen.len(), MEMORY_CANDIDATES.len());
         }
-        assert_eq!(
-            (0..3)
-                .map(|r| bench_runner::share_of_run(21, 3, r))
-                .sum::<u64>(),
-            21
-        );
-        assert_eq!(
-            (0..3)
-                .map(|r| bench_runner::share_of_run(10, 3, r))
-                .collect::<Vec<_>>(),
-            vec![4, 3, 3]
-        );
     }
 
     #[test]

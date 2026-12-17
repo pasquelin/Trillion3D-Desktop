@@ -357,15 +357,6 @@ fn with_mark(text: &str, mark: u64) -> Option<String> {
     Some(format!("{}{mark}{}", &text[..start], &text[end..]))
 }
 
-/// The level the minimal program is built at: the `target-cpu` of the root's
-/// `.cargo/config.toml`, which its copy takes; its comments left out.
-fn floor_cpu(config: &str) -> Option<&str> {
-    config
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .find_map(|l| Some(l.split_once("target-cpu=")?.1.split_once('"')?.0))
-}
-
 /// The sizes of the sections of the program at `path`, segment by segment, as `size -m` gives
 /// them (bytes, sections filled with zeros left out: they take no room in the file); and their
 /// total.
@@ -700,8 +691,15 @@ impl Bench for PrepReglagesFormats {
         }
         let config = copy.join(REPOSITORY_CARGO_CONFIG);
         let config = std::fs::read_to_string(&config).map_err(bench_runner::failed_on(&config))?;
-        self.floor_cpu = floor_cpu(&config)
-            .ok_or_else(|| Stop::Failed(format!("{REPOSITORY_CARGO_CONFIG}: no target-cpu")))?
+        // The level the minimal program is built at: the floor of the host in the root's
+        // configuration, which its copy takes.
+        self.floor_cpu = bench_runner::floor_cpu(&config, &cpu.host)
+            .ok_or_else(|| {
+                Stop::Failed(format!(
+                    "{REPOSITORY_CARGO_CONFIG}: no target-cpu for {}",
+                    cpu.host
+                ))
+            })?
             .to_owned();
         let copied_toolchain = text_in(&copy, "rustc", &["-vV"]).map_err(Stop::Failed)?;
         if copied_toolchain != cpu.version {
@@ -1044,16 +1042,6 @@ mod tests {
     }
 
     #[test]
-    fn the_level_of_the_minimal_program_is_the_floor_of_the_root() {
-        let config = std::fs::read_to_string(
-            bench_runner::test_support::repository_root().join(REPOSITORY_CARGO_CONFIG),
-        )
-        .unwrap_or_default();
-        assert_eq!(floor_cpu(&config), Some("apple-m1"));
-        assert_eq!(floor_cpu("# \"target-cpu=apple-m2\"\nx = 1\n"), None);
-    }
-
-    #[test]
     fn the_sections_are_read_segment_by_segment() {
         let text = "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 32768\n\tSection __text: 15384\n\tSection __const: 269\n\ttotal 15653\nSegment __DATA: 16384\n\tSection __data: 32\n\tSection __bss: 344 (zerofill)\n\ttotal 376\nSegment __LINKEDIT: 32768\ntotal 4295065600\n";
         let sections = sections_of(text);
@@ -1111,30 +1099,6 @@ mod tests {
         assert!(!built_as_asked(base, &compiled(false, false, true, false)));
         assert!(!built_as_asked(base, &compiled(true, false, true, true)));
         assert!(!built_as_asked(base, &json!({})));
-    }
-
-    #[test]
-    fn the_builds_take_turns_and_share_the_samples() {
-        assert_eq!(
-            bench_runner::variant_order(2, 0).collect::<Vec<_>>(),
-            vec![0, 1]
-        );
-        assert_eq!(
-            bench_runner::variant_order(2, 1).collect::<Vec<_>>(),
-            vec![1, 0]
-        );
-        assert_eq!(
-            (0..3)
-                .map(|r| bench_runner::share_of_run(30, 3, r))
-                .sum::<u64>(),
-            30
-        );
-        assert_eq!(
-            (0..4)
-                .map(|r| bench_runner::share_of_run(30, 4, r))
-                .collect::<Vec<_>>(),
-            vec![8, 8, 7, 7]
-        );
     }
 
     #[test]
