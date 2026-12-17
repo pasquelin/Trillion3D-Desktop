@@ -829,10 +829,10 @@ impl Rig {
         });
     }
 
-    /// One cycle at the instant the clock of the scheduler reads, and what it did.
-    pub fn cycle_now(&mut self) -> CycleReport {
+    /// One cycle at the instant the clock of the scheduler reads.
+    pub fn cycle_now(&mut self) {
         let now = self.scheduler.clock().now();
-        self.cycle(now)
+        self.cycle(now);
     }
 
     /// Cycles at `now` until no lot is in flight: what `now` makes due is played, and taken
