@@ -1,7 +1,7 @@
 //! The cases of retirement: an object destroyed outlives every submission that names it, a
 //! command naming it is skipped, and a kept form naming it is refused.
 
-use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait, NotYet, Released};
+use crate::backend::objects::{NativeSlot, NativeWait, NotYet, Released};
 use crate::backend::submit::{BatchList, KeptBatch, KeptStale, SkipReason};
 use crate::conformance::cuts::AFTER_COPY;
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
@@ -319,7 +319,6 @@ fn discard_then_run(
     })?;
     run_kept(
         stage,
-        queue,
         &mut list,
         &kept,
         filled,
@@ -340,14 +339,7 @@ fn run_then_refuse(
         .verify_kept(queue, kept)
         .map_err(|_| CaseFailure::because("a kept form of live objects is received"))?;
     let mut list = BatchList::with_places(0, 1);
-    let bytes = run_kept(
-        stage,
-        queue,
-        &mut list,
-        kept,
-        filled,
-        "a kept form runs its tape",
-    )?;
+    let bytes = run_kept(stage, &mut list, kept, filled, "a kept form runs its tape")?;
     destroy(stage, filled)?;
     holds(
         backend.verify_kept(queue, kept) == Err(KeptStale::Stale),
@@ -356,12 +348,11 @@ fn run_then_refuse(
     Ok(bytes)
 }
 
-/// Pushes `kept`, a form of a fill of `filled` with the source word, in `list`, submits the list
-/// on `queue`, waits for the main queue to reach it and reads `filled`: the bytes read, which
-/// hold the source word, or the failure `runs` names.
+/// Pushes `kept`, a form of a fill of `filled` with the source word made for the main queue, in
+/// `list`, submits the list on the main queue, waits for it to reach it and reads `filled`: the
+/// bytes read, which hold the source word, or the failure `runs` names.
 fn run_kept(
     stage: &Stage<'_>,
-    queue: NativeQueue,
     list: &mut BatchList,
     kept: &KeptBatch,
     filled: BufferId,
@@ -371,7 +362,7 @@ fn run_kept(
     let value = stage
         .device
         .backend_ref()
-        .submit(queue, list, &[])
+        .submit(stage.native(QueueRole::Main), list, &[])
         .map_err(|error| CaseFailure::refused("a kept form is submitted", error))?;
     stage.reach(QueueRole::Main, value)?;
     let bytes = stage.read_buffer(whole(filled, BUFFER_BYTES))?;
