@@ -1516,8 +1516,12 @@ pub(crate) mod tests {
             waited += step;
             assert!(waited < FAULT_DELAY, "the GPU never reached {value}");
         }
+        // The feedback, then the floor of the returns it raises a moment after: what a reading of
+        // the device (`completed`, a readback slot) compares.
         let start = std::time::Instant::now();
-        while !opened.device.timelines().feedback_up_to(queue, value) {
+        while !opened.device.timelines().feedback_up_to(queue, value)
+            || opened.device.completed(queue) < value
+        {
             assert!(start.elapsed() < FAULT_DELAY, "no feedback up to {value}");
             std::thread::yield_now();
         }
