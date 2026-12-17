@@ -490,8 +490,8 @@ pub struct ShaderSystem {
     /// The number of the last building of the table published (`table_published`).
     published: u64,
     /// A giving back is owed at the next point of service: a table published that no longer
-    /// names pipelines forgotten, or some left by the last giving back (still pending, a
-    /// fallback held, or the queue of the retirements of the layer full).
+    /// names pipelines forgotten, or some left by the last giving back (a fallback held, or the
+    /// queue of the retirements of the layer full; one still pending asks at its end).
     give_back_due: bool,
     /// The neutral matters of each slot (family, pass), in the order of their loadings, kept with
     /// the declarations and the unloadings: a creation finds the last one loaded without walking
@@ -1098,11 +1098,10 @@ impl ShaderSystem {
     /// pending leaves the gate as ended without failure, and is no longer counted as asked. A
     /// pipeline another live recipe shares (by its folded key) stays, now that recipe's.
     fn forget_made(&mut self, gone: impl Fn(RecipeId) -> bool) {
+        let excluded_from = self.next_build();
         let gate = &self.gate;
         let per_need = &mut self.counts.per_need;
         let forgotten = &mut self.forgotten;
-        // The next building of the table is the first that no longer names them.
-        let excluded_from = self.counts.tables_built + 1;
         self.made.retain_mut(|made| {
             made.aliases.retain(|(recipe, _)| !gone(*recipe));
             if !gone(made.recipe) {
@@ -1129,6 +1128,12 @@ impl ShaderSystem {
         self.reindex();
     }
 
+    /// The number of the next building of the table (`table_builder`): the first that no longer
+    /// names a pipeline forgotten now.
+    const fn next_build(&self) -> u64 {
+        self.counts.tables_built + 1
+    }
+
     /// Whether the pipeline forgotten under `excluded_from` may be given back: a table that no
     /// longer names it is published.
     const fn unnamed(excluded_from: u64, published: u64) -> bool {
@@ -1136,14 +1141,15 @@ impl ShaderSystem {
     }
 
     /// The table of the building `build` (`table_builder`) is published, the one the passes read
-    /// now: the pipelines forgotten before it are owed to the layer.
+    /// now: the pipelines forgotten before it are owed to the layer. The list is in the order of
+    /// the forgettings, their numbers never decreasing: its first says whether any is owed.
     pub(crate) fn table_published(&mut self, build: u64) {
         self.published = self.published.max(build);
         let published = self.published;
         self.give_back_due |= self
             .forgotten
-            .iter()
-            .any(|(_, excluded_from)| Self::unnamed(*excluded_from, published));
+            .first()
+            .is_some_and(|(_, excluded_from)| Self::unnamed(*excluded_from, published));
     }
 
     /// Whether a giving back is owed: what the module retries after `shader.prepare.retry_ms`
@@ -1155,10 +1161,12 @@ impl ShaderSystem {
     /// Gives back to the layer the pipelines forgotten that no published table names, in passes
     /// until one gives nothing back, so that a pipeline that falls back on another goes first;
     /// one still pending, one a held pipeline falls back on, or one the queue of the retirements
-    /// of the layer has no place for, stays, and the giving back stays owed. Off the image.
+    /// of the layer has no place for, stays. The giving back stays owed for the last two only:
+    /// the end of a creation pending asks the service itself (`serve`). Off the image.
     fn give_back_forgotten(&mut self, device: &GpuDevice) {
         let published = self.published;
         let mut full = false;
+        let mut held = false;
         loop {
             let before = self.forgotten.len();
             self.forgotten.retain(|(pipeline, excluded_from)| {
@@ -1166,7 +1174,10 @@ impl ShaderSystem {
                     return true;
                 }
                 match device.release_pipeline(*pipeline) {
-                    Err(GpuError::PipelineInUse { .. }) => true,
+                    Err(GpuError::PipelineInUse { pending }) => {
+                        held |= !pending;
+                        true
+                    }
                     Err(GpuError::RetireFull { .. }) => {
                         full = true;
                         true
@@ -1179,10 +1190,7 @@ impl ShaderSystem {
                 break;
             }
         }
-        self.give_back_due = self
-            .forgotten
-            .iter()
-            .any(|(_, excluded_from)| Self::unnamed(*excluded_from, published));
+        self.give_back_due = full || held;
     }
 
     /// Forgets the pipelines no content asks any more (`shader.trim`), to give them back to the
@@ -1200,7 +1208,7 @@ impl ShaderSystem {
             .flat_map(|loaded| loaded.inventory.iter())
             .map(|line| (line.recipe, line.variant))
             .collect();
-        let excluded_from = self.counts.tables_built + 1;
+        let excluded_from = self.next_build();
         let forgotten = &mut self.forgotten;
         let before = self.made.len();
         self.made.retain(|made| {

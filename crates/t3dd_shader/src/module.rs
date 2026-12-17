@@ -452,7 +452,11 @@ impl<T: Copy + PartialEq> Pacing<T> {
     /// Wants a point of service `shader.prepare.retry_ms` after `now` at the latest: a step was
     /// refused and nothing of the module's own may ask its service again.
     fn retry_from(&mut self, now: u64) {
-        let at = now.saturating_add(self.retry_ns);
+        self.due_by(now.saturating_add(self.retry_ns));
+    }
+
+    /// Wants a point of service at `at` at the latest: the nearest due kept.
+    fn due_by(&mut self, at: u64) {
         self.due = Some(self.due.map_or(at, |due| due.min(at)));
     }
 
@@ -533,7 +537,7 @@ impl<T: Copy + PartialEq> Pacing<T> {
             return Some((now - since) / NS_PER_MS);
         }
         self.gate = GateWatch::Closed { since, closing };
-        self.due = Some(self.due.map_or(warn_at, |due| due.min(warn_at)));
+        self.due_by(warn_at);
         None
     }
 }
