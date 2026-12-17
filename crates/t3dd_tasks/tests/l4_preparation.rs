@@ -332,12 +332,10 @@ fn a_playing_track_turns_the_window_to_play_off_by_default() {
             InPlayMode::Off,
             "no platform is measured yet"
         );
-        let scheduler = started(1, 1, 4)?;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let (scheduler, spawner, window) = preparing()?;
         assert_eq!(scheduler.preparation_width(), 4);
         window.set_tracks_playing(true);
         assert_eq!(scheduler.preparation_width(), 1, "the rule of play, `off`");
-        let spawner = scheduler.job_spawner();
         let notes = Notes::new();
         for _ in 0..8 {
             spawner.spawn_job(notes.job(Duration::ZERO), preparation())?;
@@ -767,8 +765,7 @@ fn preparation_classes_are_judged_against_the_service_resolved() {
 #[test]
 fn the_last_close_forgets_the_tracks() {
     within(|| {
-        let scheduler = started(1, 1, 4)?;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let (scheduler, _, window) = preparing()?;
         window.set_tracks_playing(true);
         assert_eq!(scheduler.preparation_width(), 1);
         window.close();

@@ -18,7 +18,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use l4_common::{one_level, until, within};
-use l4_runs::{a_lane_stopped, held_run, held_run_config};
+use l4_runs::{held_run, held_run_config};
 use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
@@ -151,6 +151,16 @@ static RECORD_START: TaskKind = TaskKind {
 /// Elements behind the head stopped.
 const BEHIND: u64 = 20;
 
+/// Waits until a lane of `scheduler` is stopped, its head waiting for a run: whether one was.
+fn a_lane_stopped(scheduler: &Scheduler) -> bool {
+    until(|| {
+        scheduler
+            .lane_list()
+            .iter()
+            .any(|lane| lane.activity.stopped)
+    })
+}
+
 /// A lane of `max` places whose head waits for a run held open: nothing runs, the head first
 /// once the run closes, then every element.
 fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
@@ -167,7 +177,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     for at in 1..=BEHIND {
         lane.push(&RECORD_START, TaskPayload([at, test_word, 0, 0]), None)?;
     }
-    assert!(a_lane_stopped(&scheduler, |done| until(done)));
+    assert!(a_lane_stopped(&scheduler));
     // Nothing started, the head included: an element that overtook it and still runs counts.
     assert_eq!(
         STARTS[test].load(Ordering::Acquire),
@@ -223,7 +233,7 @@ fn lane_resumes_when_its_run_closes() {
         lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
         // Every worker but the one that holds the run goes back to sleep: then nothing wakes
         // while the lane waits — no polling, no timer.
-        assert!(a_lane_stopped(&scheduler, |done| until(done)));
+        assert!(a_lane_stopped(&scheduler));
         let read = || {
             let status = scheduler.status();
             (
@@ -285,7 +295,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         let (me, released, ticket) = held_run(&scheduler, &release)?;
         let lane = scheduler.open_lane(spec("test.full", 1, 4, Band::Deferred))?;
         lane.push(&NEVER_KIND, TaskPayload::default(), Some(ticket))?;
-        assert!(a_lane_stopped(&scheduler, |done| until(done)));
+        assert!(a_lane_stopped(&scheduler));
         for _ in 0..4 {
             lane.push(&NEVER_KIND, TaskPayload::default(), None)?;
         }

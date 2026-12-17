@@ -316,6 +316,16 @@ impl Bench {
         heard
     }
 
+    /// Opens the first window of loading of the host, told to `CountsLate`: how many modules the
+    /// window said late named.
+    fn counting_late(&mut self) -> Arc<AtomicU32> {
+        let late = Arc::new(AtomicU32::new(0));
+        self.host.open_first_loading(Box::new(CountsLate {
+            late: Arc::clone(&late),
+        }));
+        late
+    }
+
     /// Ends the test: the host stopped, the openers let go, the scheduler stopped; whether the
     /// board went with the host.
     fn end(self, ctx: &mut ServiceContext<'_>, seen: &[&Seen]) -> bool {
@@ -1395,10 +1405,7 @@ fn late_said_without_allocation(
 #[test]
 fn a_late_window_is_said_without_allocation() -> Outcome {
     let mut bench = Bench::of(&[&P_LATE])?;
-    let late = Arc::new(AtomicU32::new(0));
-    bench.host.open_first_loading(Box::new(CountsLate {
-        late: Arc::clone(&late),
-    }));
+    let late = bench.counting_late();
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut bench.host, &mut ctx));
@@ -1437,15 +1444,12 @@ static P_MANY_POSTER: PresentModule = present("load_many_poster", &[], &MANY_POS
 #[test]
 fn a_taker_of_three_depots_is_said_late_once_without_allocation() -> Outcome {
     let mut bench = Bench::of(&[&P_MANY_TAKER, &P_MANY_POSTER])?;
-    let late = Arc::new(AtomicU32::new(0));
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut bench.host, &mut ctx));
     // The taker says the window done; its poster does not.
     MANY_TAKER_SEEN.ready.store(true, Ordering::Release);
-    bench.host.open_first_loading(Box::new(CountsLate {
-        late: Arc::clone(&late),
-    }));
+    let late = bench.counting_late();
     late_said_without_allocation(&mut bench.host, &mut ctx, &late);
     assert_eq!(
         late.load(Ordering::Acquire),

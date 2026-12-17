@@ -197,8 +197,7 @@ fn served_past_the_grace(
     service: &mut SettingsService,
     grace_ms: u64,
 ) {
-    let stopped = Instant::now();
-    assert!(past(stopped, grace_ms));
+    assert!(past(Instant::now(), grace_ms));
     for _ in 0..SERVICE_POINTS_PAST {
         serve_with(host, ctx, service);
     }

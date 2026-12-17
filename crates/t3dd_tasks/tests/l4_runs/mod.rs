@@ -1,5 +1,4 @@
-//! For the tests of the lanes of lot L4: a run of a graph held open until it is let go, and
-//! the wait for a lane it stopped.
+//! For the tests of the lanes of lot L4: a run of a graph held open until it is let go.
 
 use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -59,16 +58,6 @@ pub fn held_run<'a>(
         Ok(ticket) => Ok((me, released, ticket)),
         Err(error) => panic!("the run starts: {error}"),
     }
-}
-
-/// Waits until a lane of `scheduler` is stopped, its head waiting for a run: whether one was.
-pub fn a_lane_stopped(scheduler: &Scheduler, until: fn(&mut dyn FnMut() -> bool) -> bool) -> bool {
-    until(&mut || {
-        scheduler
-            .lane_list()
-            .iter()
-            .any(|lane| lane.activity.stopped)
-    })
 }
 
 /// The settings of a test that holds a run open: `frame` workers of frame and `service` of
