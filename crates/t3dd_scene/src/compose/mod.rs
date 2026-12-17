@@ -71,112 +71,60 @@ use crate::format::SceneError;
 
 /// The codes of the compositions.
 pub mod codes {
-    use t3dd_base::ErrorCode;
-
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A composition that would contain itself, directly or through a chain: the chain
         /// is given.
-        pub COMPOSITION_CYCLE = "scene.composition_cycle"
-    );
-    t3dd_base::error_code!(
+        pub COMPOSITION_CYCLE = "scene.composition_cycle";
         /// Compositions nested deeper than `scene.composition.max_depth`: the chain is given.
-        pub DEPTH_EXCEEDED = "scene.depth_exceeded"
-    );
-    t3dd_base::error_code!(
+        pub DEPTH_EXCEEDED = "scene.depth_exceeded";
         /// More open documents than `scene.documents.limit`: a composition that would open
         /// without end. Nothing is opened half.
-        pub TOO_MANY_DOCUMENTS = "scene.too_many_documents"
-    );
-    t3dd_base::error_code!(
+        pub TOO_MANY_DOCUMENTS = "scene.too_many_documents";
         /// Overrides of an instance whose target is no longer in its source: kept in their
         /// document, listed, applied again when the target comes back.
-        pub OVERRIDES_ORPHANED = "scene.overrides_orphaned"
-    );
-    t3dd_base::error_code!(
+        pub OVERRIDES_ORPHANED = "scene.overrides_orphaned";
         /// The catalog of the documents passed the room reserved for it, and doubled: the
         /// new capacity is given.
-        pub CATALOG_GROWN = "scene.catalog_grown"
-    );
-    t3dd_base::error_code!(
+        pub CATALOG_GROWN = "scene.catalog_grown";
         /// A document included or instanced carries settings of the scene: only those of the
         /// document opened count.
-        pub SETTINGS_IGNORED = "scene.settings_ignored"
-    );
-    t3dd_base::error_code!(
+        pub SETTINGS_IGNORED = "scene.settings_ignored";
         /// An instance chooses a variant its composition does not declare: resolved without
         /// it, said once per instance.
-        pub VARIANT_UNKNOWN = "scene.variant_unknown"
-    );
-    t3dd_base::error_code!(
+        pub VARIANT_UNKNOWN = "scene.variant_unknown";
         /// Overrides of an instance kept without applying: a table or a value that cannot be
         /// read, or a change this version does not apply (a new parent). Kept as written,
         /// said once per instance.
-        pub OVERRIDES_NOT_APPLIED = "scene.overrides_not_applied"
-    );
-    t3dd_base::error_code!(
+        pub OVERRIDES_NOT_APPLIED = "scene.overrides_not_applied";
         /// The object named is not an instance of the document resolved: nothing to detach.
-        pub NOT_AN_INSTANCE = "scene.not_an_instance"
-    );
-    t3dd_base::error_code!(
+        pub NOT_AN_INSTANCE = "scene.not_an_instance";
         /// A detachment would cut an object of the composition that is deferred, not
         /// projected: load it first.
-        pub DETACH_DEFERRED = "scene.detach_deferred"
-    );
-    t3dd_base::error_code!(
+        pub DETACH_DEFERRED = "scene.detach_deferred";
         /// A detachment refused midway could not be given back whole: the document is left
         /// changed. The two errors are named.
-        pub DETACH_REVERT_FAILED = "scene.detach_revert_failed"
-    );
-    t3dd_base::error_code!(
+        pub DETACH_REVERT_FAILED = "scene.detach_revert_failed";
         /// A detachment would cut an object of the composition, removed or deferred, that an
         /// object added waits under: it would come back as a root. Remove that object, or
         /// bring its parent back, first.
-        pub DETACH_HELD = "scene.detach_held"
-    );
-    t3dd_base::error_code!(
+        pub DETACH_HELD = "scene.detach_held";
         /// A detachment would cut from its parent an object a document included adds under
         /// an object of the instance: move it first (amendment 16 point 6).
-        pub DETACH_FOREIGN_CHILD = "scene.detach_foreign_child"
-    );
-    t3dd_base::error_code!(
+        pub DETACH_FOREIGN_CHILD = "scene.detach_foreign_child";
+        /// A detachment took away the overrides of the instance that did not apply, orphaned
+        /// or replaced, with its link: their count and their targets; the undo gives them
+        /// back (amendment 16 points 7 and 12).
+        pub DETACH_DROPPED_OVERRIDES = "scene.detach_dropped_overrides";
         /// A detachment would cut an object of the instance that a document included names,
         /// by a value or an override: its reference would hang. Remove or change the
         /// reference first (amendment 16 point 12).
-        pub DETACH_INCLUDED_REFERENCE = "scene.detach_included_reference"
-    );
-    t3dd_base::error_code!(
+        pub DETACH_INCLUDED_REFERENCE = "scene.detach_included_reference";
         /// A detachment would cut an object of the instance that an override of another
         /// instance names in its text, an override that cannot be read: nothing can write it
         /// again, its reference would hang. Correct or remove that override first (amendment
         /// 16 point 15).
-        pub DETACH_UNREADABLE_REFERENCE = "scene.detach_unreadable_reference"
-    );
-    t3dd_base::error_code!(
-        /// A detachment took away the overrides of the instance that did not apply, orphaned
-        /// or replaced, with its link: their count and their targets; the undo gives them
-        /// back (amendment 16 points 7 and 12).
-        pub DETACH_DROPPED_OVERRIDES = "scene.detach_dropped_overrides"
-    );
-
-    /// Every code of the compositions.
-    pub static ALL: &[&ErrorCode] = &[
-        &COMPOSITION_CYCLE,
-        &DEPTH_EXCEEDED,
-        &TOO_MANY_DOCUMENTS,
-        &OVERRIDES_ORPHANED,
-        &CATALOG_GROWN,
-        &SETTINGS_IGNORED,
-        &VARIANT_UNKNOWN,
-        &OVERRIDES_NOT_APPLIED,
-        &NOT_AN_INSTANCE,
-        &DETACH_DEFERRED,
-        &DETACH_REVERT_FAILED,
-        &DETACH_HELD,
-        &DETACH_FOREIGN_CHILD,
-        &DETACH_DROPPED_OVERRIDES,
-        &DETACH_INCLUDED_REFERENCE,
-        &DETACH_UNREADABLE_REFERENCE,
-    ];
+        pub DETACH_UNREADABLE_REFERENCE = "scene.detach_unreadable_reference";
+    }
 }
 
 /// What a composition refuses. Small and `Copy`: the chain of a cycle or of a nesting too

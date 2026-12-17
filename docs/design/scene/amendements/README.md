@@ -34,3 +34,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [025.md](025.md) | 5 | Amendement 25, « Ce que le code de l'amendement 23 a précisé » (2026-12-07 ; écrit par l'implémenteur de lot/P1-audit-scene ; validé par : DEC-233, … |
 | [026.md](026.md) | 15 | Amendement 26, « Le refus d'une valeur trop profonde » (2026-12-08 ; écrit par l'implémenteur de lot/ecs-verdicts-par-type d'après la conformité de … |
 | [027.md](027.md) | 24 | Amendement 27, « Ce que l'écriture de scene-L4 a précisé » (2026-12-08 ; écrit par l'implémenteur de lot/scene-L4, repris après les tours 1 à 7 de sa … |
+| [030.md](030.md) | 10 | Amendement 30, « Les codes de la scène déclarés une fois, par `error_codes!` » — à valider par le mainteneur (questionnaire). (2026-12-17 ; lot doublons-92) |
