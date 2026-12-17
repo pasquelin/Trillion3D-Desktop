@@ -9,7 +9,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
-    Heard, Inert, closed, command_settings, commands, host_facts, install_launch, prepared_host,
+    Bench, Heard, Inert, closed, command_settings, host_facts, install_launch, prepared_host,
     present, scheduler, switch_and_serve, world,
 };
 use t3dd_base::{EngineError, ErrorCode, ModuleName, NO_MODULES, TrackId};
@@ -295,18 +295,14 @@ static P_UNMERGED: PresentModule = present("emits", &[], &UNMERGED);
 /// emitter: `command.not_found`, not a topic of another module.
 #[test]
 fn a_topic_the_registry_does_not_hold_is_not_found() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let host = prepared_host(&[&P_UNMERGED], true, &scheduler, &commands)?;
-    assert!(commands.topic(PLUGGED.name).is_none());
+    let bench = Bench::prepared(&[&P_UNMERGED], true)?;
+    assert!(bench.commands.topic(PLUGGED.name).is_none());
     let asked = UNMERGED_ASKED
         .locked()
         .take()
         .ok_or("the module was never prepared")?;
     assert_eq!(asked, Some(t3dd_command::codes::NOT_FOUND));
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 

@@ -5,9 +5,7 @@
 use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
 
-use super::common::{
-    Log, Witness, commands, launch_target, prepared_host, present, scheduler, witness, world,
-};
+use super::common::{Bench, Log, Witness, launch_target, present, witness};
 use t3dd_module::PresentModule;
 
 static KEPT_LOG: Log = Log::new();
@@ -18,11 +16,12 @@ static P_KEPT: PresentModule = present("kept_recipe", &[], &KEPT);
 /// it holds no longer hold the board, and nothing else does.
 #[test]
 fn a_host_dropped_after_a_recipe_given_back_gives_its_board_back() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let world = world()?;
-    let mut host = prepared_host(&[&P_KEPT], false, &scheduler, &commands)?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
+    let mut bench = Bench::prepared(&[&P_KEPT], false)?;
+    let launch = bench.host.launch_recipe(launch_target(&bench.world)?, 0)?;
+    // The drop of the host is what the test looks at: done by hand, the scheduler stopped after.
+    let Bench {
+        host, scheduler, ..
+    } = bench;
     host.board().give_recipe_back(launch);
     let board = Arc::downgrade(&host.board());
     drop(host);
@@ -39,11 +38,12 @@ static P_LATE: PresentModule = present("late_recipe", &[], &LATE);
 /// the session — drops as it comes: the board is given back with the last hold on it.
 #[test]
 fn a_recipe_given_back_after_its_host_dropped_gives_the_board_back() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let world = world()?;
-    let mut host = prepared_host(&[&P_LATE], false, &scheduler, &commands)?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
+    let mut bench = Bench::prepared(&[&P_LATE], false)?;
+    let launch = bench.host.launch_recipe(launch_target(&bench.world)?, 0)?;
+    // The drop of the host is what the test looks at: done by hand, the scheduler stopped after.
+    let Bench {
+        host, scheduler, ..
+    } = bench;
     let board = host.board();
     let weak = Arc::downgrade(&board);
     drop(host);

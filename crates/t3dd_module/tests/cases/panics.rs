@@ -8,10 +8,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Step, Witness, ask, closed,
-    commands, head_of, history, install_launch, open_thread, place, prepared_host, present,
-    present_now, remove_nothing, said_host, scheduler, serve, serve_with, settings_service,
-    trim_panics_if, until, witness, world,
+    Bench, CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Step, Witness, ask,
+    head_of, history, install_launch, open_thread, place, present, present_now, remove_nothing,
+    serve, serve_with, settings_service, trim_panics_if, until, witness,
 };
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -190,23 +189,25 @@ static P_SERVE_STEADY: PresentModule = present("steady", &[], &SERVE_STEADY);
 /// the other module runs on, and the next service point serves.
 #[test]
 fn a_panicking_serve_turns_its_module_off() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_SERVE_FRAGILE, &P_SERVE_STEADY], true, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.stopped"])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    let place = host
+    let mut bench = Bench::said(&[&P_SERVE_FRAGILE, &P_SERVE_STEADY])?;
+    let mut heard = Heard::of(&bench.commands, &["module.stopped"])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    let place = bench
+        .host
         .board()
         .place_of("fragile")
         .ok_or("fragile is present")?;
-    let wanted = host.board().wanted_generation();
+    let wanted = bench.host.board().wanted_generation();
     let opener = SERVE_HELD.opener.take()?;
     opener.request_service();
-    let report = serve(&mut host, &mut ctx);
+    let report = serve(&mut bench.host, &mut ctx);
     assert_eq!((report.failed, report.served), (1, 0), "{report:?}");
-    assert_eq!(host.board().state_of("fragile"), Some(ModuleState::Off));
-    assert!(!present_now(&host, "fragile"));
+    assert_eq!(
+        bench.host.board().state_of("fragile"),
+        Some(ModuleState::Off)
+    );
+    assert!(!present_now(&bench.host, "fragile"));
     assert_eq!(SERVE_HELD.removed.load(Ordering::Relaxed), 1);
     assert_eq!(
         SERVE_HELD.stopped(),
@@ -221,15 +222,15 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
         "the opener of a life torn down still opens"
     );
     assert!(
-        host.board().wanted_generation() > wanted,
+        bench.host.board().wanted_generation() > wanted,
         "the module left the set wanted"
     );
     let place_word = u32::try_from(place)?;
     assert_eq!(
-        history(&host).last(),
+        history(&bench.host).last(),
         Some(&(place_word, ChangeCause::Failure))
     );
-    let said = heard.said(&commands);
+    let said = heard.said(&bench.commands);
     let [(0, words)] = said.as_slice() else {
         return Err(format!("one stop said: {said:?}").into());
     };
@@ -240,16 +241,14 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
         [CAUSE_FAILURE, head_of(codes::PANICKED.as_str())]
     );
     assert!(SERVE_LOG.of(Step::Stop).is_empty());
-    assert_eq!(host.board().state_of("steady"), Some(ModuleState::On));
+    assert_eq!(bench.host.board().state_of("steady"), Some(ModuleState::On));
     let mut trimmed = TrimReport::new();
-    assert!(host.trim(TrimScope::All, &mut trimmed, None));
+    assert!(bench.host.trim(TrimScope::All, &mut trimmed, None));
     assert_eq!(SERVE_LOG.of(Step::Trim), ["steady"]);
-    assert_eq!(serve(&mut host, &mut ctx).failed, 0);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
+    assert_eq!(serve(&mut bench.host, &mut ctx).failed, 0);
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     drop(opener);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -278,22 +277,27 @@ const PANICKING_INSTALL_INVOCATION: u64 = 21;
 /// says the invocation that asked it and the code of a panic. The other module runs on.
 #[test]
 fn a_panicking_install_fails_the_start() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) =
-        said_host(&[&P_INSTALL_FRAGILE, &P_INSTALL_STEADY], false, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.start_failed", "module.started"])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "steady", true, PANICKING_INSTALL_INVOCATION - 1)?;
-    ask(&host, "fragile", true, PANICKING_INSTALL_INVOCATION)?;
+    let mut bench = Bench::said_off(&[&P_INSTALL_FRAGILE, &P_INSTALL_STEADY])?;
+    let mut heard = Heard::of(&bench.commands, &["module.start_failed", "module.started"])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(
+        &bench.host,
+        "steady",
+        true,
+        PANICKING_INSTALL_INVOCATION - 1,
+    )?;
+    ask(&bench.host, "fragile", true, PANICKING_INSTALL_INVOCATION)?;
     let mut failed = 0;
     assert!(until(|| {
-        failed += serve(&mut host, &mut ctx).failed;
-        failed > 0 && host.board().state_of("steady") == Some(ModuleState::On)
+        failed += serve(&mut bench.host, &mut ctx).failed;
+        failed > 0 && bench.host.board().state_of("steady") == Some(ModuleState::On)
     }));
     assert_eq!(failed, 1);
-    assert_eq!(host.board().state_of("fragile"), Some(ModuleState::Off));
-    assert!(!present_now(&host, "fragile"));
+    assert_eq!(
+        bench.host.board().state_of("fragile"),
+        Some(ModuleState::Off)
+    );
+    assert!(!present_now(&bench.host, "fragile"));
     assert_eq!(INSTALL_HELD.removed.load(Ordering::Relaxed), 1);
     assert_eq!(
         INSTALL_HELD.stopped(),
@@ -304,9 +308,9 @@ fn a_panicking_install_fails_the_start() -> Outcome {
         || INSTALL_HELD.thread_ended.load(Ordering::Relaxed) == 1
     ));
     assert!(revoked(&INSTALL_HELD.opener.take()?));
-    let place = place(&host, "fragile")?;
+    let place = place(&bench.host, "fragile")?;
     let failures: Vec<[u64; 4]> = heard
-        .said(&commands)
+        .said(&bench.commands)
         .iter()
         .filter(|(topic, _)| *topic == 0)
         .map(|(_, words)| [words[0], words[1], words[2], words[3]])
@@ -320,10 +324,7 @@ fn a_panicking_install_fails_the_start() -> Outcome {
             head_of(codes::PANICKED.as_str())
         ]]
     );
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -353,36 +354,32 @@ static P_DOWN_ASIDE: PresentModule = present("aside", &[], &DOWN_ASIDE);
 /// itself. A module that does not require it runs on.
 #[test]
 fn a_panicking_module_takes_its_dependents_down() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(
-        &[
-            &P_DOWN_FRAGILE,
-            &P_DOWN_CHILD,
-            &P_DOWN_GRANDCHILD,
-            &P_DOWN_ASIDE,
-        ],
-        true,
-        &scheduler,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    let before = history(&host).len();
+    let mut bench = Bench::said(&[
+        &P_DOWN_FRAGILE,
+        &P_DOWN_CHILD,
+        &P_DOWN_GRANDCHILD,
+        &P_DOWN_ASIDE,
+    ])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    let before = history(&bench.host).len();
     DOWN_HELD.opener.take()?.request_service();
-    let report = serve(&mut host, &mut ctx);
+    let report = serve(&mut bench.host, &mut ctx);
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(DOWN_LOG.of(Step::Stop), ["grandchild", "child"]);
     for name in ["fragile", "child", "grandchild"] {
         assert_eq!(
-            host.board().state_of(name),
+            bench.host.board().state_of(name),
             Some(ModuleState::Off),
             "{name}"
         );
-        assert!(!present_now(&host, name), "{name}");
+        assert!(!present_now(&bench.host, name), "{name}");
     }
-    assert_eq!(host.board().state_of("aside"), Some(ModuleState::On));
+    assert_eq!(bench.host.board().state_of("aside"), Some(ModuleState::On));
     let place = |name| {
-        host.board()
+        bench
+            .host
+            .board()
             .place_of(name)
             .and_then(|place| u32::try_from(place).ok())
     };
@@ -390,7 +387,7 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
         .into_iter()
         .map(|name| (place(name), ChangeCause::Failure))
         .collect();
-    let recorded: Vec<(Option<u32>, ChangeCause)> = history(&host)[before..]
+    let recorded: Vec<(Option<u32>, ChangeCause)> = history(&bench.host)[before..]
         .iter()
         .map(|&(at, cause)| (Some(at), cause))
         .collect();
@@ -402,10 +399,7 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
         "the stop of the module that panicked is not called"
     );
     assert!(until(|| DOWN_HELD.thread_ended.load(Ordering::Relaxed) == 1));
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -456,12 +450,10 @@ static P_FACTS_CHILD: PresentModule = present("t3dd_topology", &["facade"], &FAC
 /// absent.
 #[test]
 fn a_panicking_module_makes_its_facts_absent() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_FACTS_FRAGILE, &P_FACTS_CHILD], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    let board = host.board();
+    let mut bench = Bench::said(&[&P_FACTS_FRAGILE, &P_FACTS_CHILD])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    let board = bench.host.board();
     let mut published = FactSet::new();
     board.take_facts(&mut published);
     let given = [fact_names::OS, fact_names::CPU_MODEL];
@@ -469,9 +461,9 @@ fn a_panicking_module_makes_its_facts_absent() -> Outcome {
         assert_eq!(published.get(name), &FactValue::Bool(true), "{name}");
     }
     FACTS_HELD.opener.take()?.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).failed, 1);
+    assert_eq!(serve(&mut bench.host, &mut ctx).failed, 1);
     assert_eq!(
-        host.board().state_of("t3dd_topology"),
+        bench.host.board().state_of("t3dd_topology"),
         Some(ModuleState::Off)
     );
     let mut absent = FactSet::new();
@@ -480,11 +472,8 @@ fn a_panicking_module_makes_its_facts_absent() -> Outcome {
     for name in given {
         assert_eq!(absent.get(name), &FactValue::Absent, "{name}");
     }
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
     drop(board);
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -526,23 +515,24 @@ const TRIM_CHILD_OFF: u64 = 23;
 /// « unchanged »: the child ran, and it is off.
 #[test]
 fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_TRIM_FRAGILE, &P_TRIM_CHILD], true, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    let before = history(&host).len();
-    ask(&host, "child", false, TRIM_CHILD_OFF)?;
+    let mut bench = Bench::said(&[&P_TRIM_FRAGILE, &P_TRIM_CHILD])?;
+    let mut heard = Heard::of(&bench.commands, &["module.start_failed", "module.stopped"])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    let before = history(&bench.host).len();
+    ask(&bench.host, "child", false, TRIM_CHILD_OFF)?;
     let mut trimmed = TrimReport::new();
-    host.trim(TrimScope::All, &mut trimmed, None);
+    bench.host.trim(TrimScope::All, &mut trimmed, None);
     for name in ["fragile", "child"] {
-        assert!(!present_now(&host, name), "{name} absent before node S3");
+        assert!(
+            !present_now(&bench.host, name),
+            "{name} absent before node S3"
+        );
     }
     let mut failed = 0;
     assert!(until(|| {
-        failed += serve(&mut host, &mut ctx).failed;
-        !host.board().pending()
+        failed += serve(&mut bench.host, &mut ctx).failed;
+        !bench.host.board().pending()
     }));
     assert_eq!(failed, 2);
     assert_eq!(TRIM_CHILD_HELD.stopped(), 0, "the child was stopped");
@@ -550,16 +540,21 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     assert_eq!(TRIM_CHILD_HELD.removed.load(Ordering::Relaxed), 1);
     for name in ["fragile", "child"] {
         assert_eq!(
-            host.board().state_of(name),
+            bench.host.board().state_of(name),
             Some(ModuleState::Off),
             "{name}"
         );
     }
-    assert_eq!(history(&host).len(), before + 2, "{:?}", history(&host));
-    let said = heard.said(&commands);
+    assert_eq!(
+        history(&bench.host).len(),
+        before + 2,
+        "{:?}",
+        history(&bench.host)
+    );
+    let said = heard.said(&bench.commands);
     assert!(said.iter().all(|(topic, _)| *topic == 1), "{said:?}");
-    let child = place(&host, "child")?;
-    let fragile = place(&host, "fragile")?;
+    let child = place(&bench.host, "child")?;
+    let fragile = place(&bench.host, "fragile")?;
     let asked: Vec<[u64; 3]> = said
         .iter()
         .filter(|(_, words)| words[0] == child && words[2] == TRIM_CHILD_OFF)
@@ -582,11 +577,9 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
         "{said:?}"
     );
     assert_eq!(said.len(), 3, "{said:?}");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     drop((TRIM_HELD.opener.take()?, TRIM_CHILD_HELD.opener.take()?));
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -632,8 +625,6 @@ fn module_on(service: &t3dd_settings::commands::SettingsService, key: &str) -> O
 /// settings says the module is off.
 #[test]
 fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = settings_service(
         &[
             ("tuned", super::settings::TunedSettings::DECL),
@@ -643,15 +634,12 @@ fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
         t3dd_settings::FactSet::new(),
         &[],
     )?;
-    let mut host = prepared_host(
-        &[&P_TUNED_FRAGILE, &P_TUNED_CHILD],
-        true,
-        &scheduler,
-        &commands,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).installed, 2);
+    let mut bench = Bench::prepared(&[&P_TUNED_FRAGILE, &P_TUNED_CHILD], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).installed,
+        2
+    );
     for key in ["tuned.width", "linger.wait_ms"] {
         assert!(
             module_on(&service, key)?,
@@ -659,10 +647,13 @@ fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
         );
     }
     TUNED_HELD.opener.take()?.request_service();
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).failed, 1);
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).failed,
+        1
+    );
     for name in ["tuned", "linger"] {
         assert_eq!(
-            host.board().state_of(name),
+            bench.host.board().state_of(name),
             Some(ModuleState::Off),
             "{name}"
         );
@@ -673,11 +664,9 @@ fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
             "{key}: torn down, the module is still on"
         );
     }
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     drop(service);
     drop(TUNED_CHILD_HELD.opener.take()?);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

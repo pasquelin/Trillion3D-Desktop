@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::common::{
-    Gate, Log, Witness, ask, board_registry, call, closed, command_settings, host_facts,
-    prepare_and_attach, prepared_host, present, result, said_host, scheduler, serve, serve_until,
+    Bench, Gate, Log, Witness, ask, board_registry, call, closed, command_settings, host_facts,
+    prepare_and_attach, prepared_host, present, result, scheduler, serve, serve_until,
     switch_and_serve, values, witness, world,
 };
 use t3dd_base::test_support::Outcome;
@@ -475,10 +475,8 @@ static P_CAUSED: PresentModule = present("caused_part", &[], &CAUSED);
 /// the host, then the command that switched it off.
 #[test]
 fn module_describe_says_the_last_cause() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_CAUSED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_CAUSED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let cause = |commands| -> Outcome<String> {
         let described: ModuleDescription = result(
             commands,
@@ -487,20 +485,17 @@ fn module_describe_says_the_last_cause() -> Outcome {
         )?;
         Ok(described.last_cause)
     };
-    serve(&mut host, &mut ctx);
-    assert_eq!(cause(&commands)?, "host_start");
-    ask(&host, "caused_part", false, 81)?;
+    serve(&mut bench.host, &mut ctx);
+    assert_eq!(cause(&bench.commands)?, "host_start");
+    ask(&bench.host, "caused_part", false, 81)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "caused_part",
         ModuleState::Off
     ));
-    assert_eq!(cause(&commands)?, "command");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(cause(&bench.commands)?, "command");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 

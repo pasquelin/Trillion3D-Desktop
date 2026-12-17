@@ -11,10 +11,10 @@ use t3dd_base::test_support::Outcome;
 use super::blocked::Kept;
 
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, Fault, Heard, Inert, Latch, Latched, Log, UNCHANGED, Witness,
-    ask, behind, board_registry, closed, head_of, history, place, prepare_on, present, rest,
-    said_host, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until, until,
-    values, witness, world,
+    Bench, CAUSE_COMMAND, CAUSE_FAILURE, Fault, Heard, Inert, Latch, Latched, Log, UNCHANGED,
+    Witness, ask, behind, board_registry, closed, head_of, history, place, prepare_on, present,
+    rest, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until, until,
+    values, witness,
 };
 use std::sync::Arc;
 use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
@@ -166,29 +166,36 @@ const ON_AGAIN: u64 = 32;
 /// installs it, under the invocation of the new switch-on.
 #[test]
 fn enable_while_a_failed_start_ends_is_played_at_its_outcome() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_AGAIN])?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let again_latch = AGAIN_LATCH.held();
-    let (mut host, commands) = said_host(&[&P_AGAIN], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let place = u32::try_from(host.board().place_of("fallen_again").ok_or("the module")?)?;
-    ask(&host, "fallen_again", true, 31)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let place = u32::try_from(
+        bench
+            .host
+            .board()
+            .place_of("fallen_again")
+            .ok_or("the module")?,
+    )?;
+    ask(&bench.host, "fallen_again", true, 31)?;
     // A lot with no graphs said in force: the switch-on waits for those the test refuses.
-    serve_only(&mut host, &mut ctx);
+    serve_only(&mut bench.host, &mut ctx);
     assert!(until(|| AGAIN_LATCH.prepared() == 1));
-    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
-    ask(&host, "fallen_again", true, ON_AGAIN)?;
+    bench.host.graphs_refused(
+        bench.host.board().wanted_generation(),
+        codes::GRAPHS_REFUSED,
+    );
+    ask(&bench.host, "fallen_again", true, ON_AGAIN)?;
     drop(again_latch);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "fallen_again",
         ModuleState::On
     ));
     assert_eq!(AGAIN_LATCH.prepared(), 1, "one preparation only");
     assert_eq!(
-        history(&host).last(),
+        history(&bench.host).last(),
         Some(&(
             place,
             ChangeCause::Command {
@@ -196,9 +203,7 @@ fn enable_while_a_failed_start_ends_is_played_at_its_outcome() -> Outcome {
             }
         ))
     );
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -251,39 +256,40 @@ const OFF_AT_LAST: u64 = 35;
 /// up again.
 #[test]
 fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_REBOUND])?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let rebound_first = REBOUND_FIRST.held();
     let rebound_second = REBOUND_SECOND.held();
-    let (mut host, commands) = said_host(&[&P_REBOUND], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let place = u32::try_from(host.board().place_of("rebound").ok_or("the module")?)?;
-    ask(&host, "rebound", true, 33)?;
-    serve_only(&mut host, &mut ctx);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let place = u32::try_from(bench.host.board().place_of("rebound").ok_or("the module")?)?;
+    ask(&bench.host, "rebound", true, 33)?;
+    serve_only(&mut bench.host, &mut ctx);
     assert!(until(|| REBOUND_PREPARED.load(Ordering::Acquire) == 1));
-    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
-    ask(&host, "rebound", true, 34)?;
+    bench.host.graphs_refused(
+        bench.host.board().wanted_generation(),
+        codes::GRAPHS_REFUSED,
+    );
+    ask(&bench.host, "rebound", true, 34)?;
     drop(rebound_first);
     assert!(
         until(|| {
-            serve(&mut host, &mut ctx);
+            serve(&mut bench.host, &mut ctx);
             REBOUND_PREPARED.load(Ordering::Acquire) == 2
         }),
         "the blocked module was never prepared again"
     );
-    let mut heard = Heard::of(&commands, &["module.stopped"])?;
-    ask(&host, "rebound", false, OFF_AT_LAST)?;
-    serve(&mut host, &mut ctx);
+    let mut heard = Heard::of(&bench.commands, &["module.stopped"])?;
+    ask(&bench.host, "rebound", false, OFF_AT_LAST)?;
+    serve(&mut bench.host, &mut ctx);
     drop(rebound_second);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "rebound",
         ModuleState::Off
     ));
     assert_eq!(
-        history(&host).last(),
+        history(&bench.host).last(),
         Some(&(
             place,
             ChangeCause::Command {
@@ -292,7 +298,7 @@ fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
         ))
     );
     let said: Vec<[u64; 2]> = heard
-        .switches(&commands)
+        .switches(&bench.commands)
         .iter()
         .map(|said| [said.cause, said.code])
         .collect();
@@ -303,9 +309,7 @@ fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
             head_of(codes::START_CANCELLED.as_str())
         ]]
     );
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -324,26 +328,36 @@ const OFF_ASKED: u64 = 42;
 /// switch-off, the module never having run; no second `module.start_failed`.
 #[test]
 fn disable_while_a_failed_start_ends_says_its_stop() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_OFF])?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let off_latch = OFF_LATCH.held();
-    let (mut host, commands) = said_host(&[&P_OFF], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let place = u32::try_from(host.board().place_of("fallen_off").ok_or("the module")?)?;
-    ask(&host, "fallen_off", true, 41)?;
-    serve_only(&mut host, &mut ctx);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let place = u32::try_from(
+        bench
+            .host
+            .board()
+            .place_of("fallen_off")
+            .ok_or("the module")?,
+    )?;
+    ask(&bench.host, "fallen_off", true, 41)?;
+    serve_only(&mut bench.host, &mut ctx);
     assert!(until(|| OFF_LATCH.prepared() == 1));
-    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
-    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
-    ask(&host, "fallen_off", false, OFF_ASKED)?;
+    let mut heard = Heard::of(&bench.commands, &["module.start_failed", "module.stopped"])?;
+    bench.host.graphs_refused(
+        bench.host.board().wanted_generation(),
+        codes::GRAPHS_REFUSED,
+    );
+    ask(&bench.host, "fallen_off", false, OFF_ASKED)?;
     drop(off_latch);
-    assert!(behind(&scheduler)?);
-    assert!(rest(&mut host, &mut ctx));
-    assert_eq!(history(&host).last(), Some(&(place, ChangeCause::Failure)));
+    assert!(behind(&bench.scheduler)?);
+    assert!(rest(&mut bench.host, &mut ctx));
+    assert_eq!(
+        history(&bench.host).last(),
+        Some(&(place, ChangeCause::Failure))
+    );
     let refused = head_of(codes::GRAPHS_REFUSED.as_str());
     assert_eq!(
-        said_in_order(&mut heard, &commands),
+        said_in_order(&mut heard, &bench.commands),
         [
             // The fall: its switch-on said failed once, by the invocation that asked it.
             [0, 41, 0, refused],
@@ -353,9 +367,7 @@ fn disable_while_a_failed_start_ends_says_its_stop() -> Outcome {
             [1, OFF_ASKED, CAUSE_COMMAND | UNCHANGED, 0],
         ]
     );
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -370,39 +382,41 @@ static P_LISTED: PresentModule = present("fallen_listed", &[], &LISTED);
 /// on, the module is listed stopping until its preparation ends, then off — never starting.
 #[test]
 fn a_module_whose_start_fell_is_listed_stopping() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_LISTED])?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let latch = LISTED_LATCH.held();
-    let (mut host, commands) = said_host(&[&P_LISTED], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let mut started = Heard::of(&commands, &["module.started"])?;
-    ask(&host, "fallen_listed", true, 51)?;
-    serve_only(&mut host, &mut ctx);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let mut started = Heard::of(&bench.commands, &["module.started"])?;
+    ask(&bench.host, "fallen_listed", true, 51)?;
+    serve_only(&mut bench.host, &mut ctx);
     assert!(until(|| LISTED_LATCH.prepared() == 1));
-    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
+    bench.host.graphs_refused(
+        bench.host.board().wanted_generation(),
+        codes::GRAPHS_REFUSED,
+    );
     assert_eq!(
-        host.board().state_of("fallen_listed"),
+        bench.host.board().state_of("fallen_listed"),
         Some(ModuleState::Stopping)
     );
     drop(latch);
-    assert!(behind(&scheduler)?);
-    assert!(rest(&mut host, &mut ctx));
+    assert!(behind(&bench.scheduler)?);
+    assert!(rest(&mut bench.host, &mut ctx));
     assert_eq!(
-        host.board().state_of("fallen_listed"),
+        bench.host.board().state_of("fallen_listed"),
         Some(ModuleState::Off)
     );
     // Never installed: no `module.started`, and the end recorded at its outcome is its fall.
-    let said = started.said(&commands);
+    let said = started.said(&bench.commands);
     assert!(
         said.is_empty(),
         "the fallen module was said started: {said:?}"
     );
-    let at = u32::try_from(place(&host, "fallen_listed")?)?;
-    assert_eq!(history(&host).last(), Some(&(at, ChangeCause::Failure)));
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    let at = u32::try_from(place(&bench.host, "fallen_listed")?)?;
+    assert_eq!(
+        history(&bench.host).last(),
+        Some(&(at, ChangeCause::Failure))
+    );
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -419,31 +433,34 @@ static P_AGAIN_OFF: PresentModule = present("fallen_on_then_off", &[], &AGAIN_OF
 /// done, the module never having run.
 #[test]
 fn enable_then_disable_while_a_failed_start_ends_says_the_start_cancelled() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_AGAIN_OFF])?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let latch = AGAIN_OFF_LATCH.held();
-    let (mut host, commands) = said_host(&[&P_AGAIN_OFF], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let place = u32::try_from(
-        host.board()
+        bench
+            .host
+            .board()
             .place_of("fallen_on_then_off")
             .ok_or("the module")?,
     )?;
-    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
-    ask(&host, "fallen_on_then_off", true, 31)?;
-    serve_only(&mut host, &mut ctx);
+    let mut heard = Heard::of(&bench.commands, &["module.start_failed", "module.stopped"])?;
+    ask(&bench.host, "fallen_on_then_off", true, 31)?;
+    serve_only(&mut bench.host, &mut ctx);
     assert!(until(|| AGAIN_OFF_LATCH.prepared() == 1));
-    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
-    ask(&host, "fallen_on_then_off", true, 34)?;
-    ask(&host, "fallen_on_then_off", false, 35)?;
+    bench.host.graphs_refused(
+        bench.host.board().wanted_generation(),
+        codes::GRAPHS_REFUSED,
+    );
+    ask(&bench.host, "fallen_on_then_off", true, 34)?;
+    ask(&bench.host, "fallen_on_then_off", false, 35)?;
     drop(latch);
-    assert!(behind(&scheduler)?);
-    assert!(rest(&mut host, &mut ctx));
+    assert!(behind(&bench.scheduler)?);
+    assert!(rest(&mut bench.host, &mut ctx));
     let refused = head_of(codes::GRAPHS_REFUSED.as_str());
     let cancelled = head_of(codes::START_CANCELLED.as_str());
     assert_eq!(
-        said_in_order(&mut heard, &commands),
+        said_in_order(&mut heard, &bench.commands),
         [
             [0, 31, 0, refused],
             [0, 34, 0, cancelled],
@@ -451,14 +468,15 @@ fn enable_then_disable_while_a_failed_start_ends_says_the_start_cancelled() -> O
             [1, 35, CAUSE_COMMAND | UNCHANGED, 0],
         ]
     );
-    assert_eq!(history(&host).last(), Some(&(place, ChangeCause::Failure)));
     assert_eq!(
-        host.board().state_of("fallen_on_then_off"),
+        history(&bench.host).last(),
+        Some(&(place, ChangeCause::Failure))
+    );
+    assert_eq!(
+        bench.host.board().state_of("fallen_on_then_off"),
         Some(ModuleState::Off)
     );
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -477,31 +495,32 @@ static P_FALLEN_ON_OFF: PresentModule = present("fallen_asked_on_off", &[], &STO
 /// a word.
 #[test]
 fn the_stop_of_the_host_says_a_start_asked_after_a_fall_cancelled() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_FALLEN_ON, &P_FALLEN_ON_OFF])?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let latch = STOPPED_FALLEN_LATCH.held();
-    let (mut host, commands) = said_host(&[&P_FALLEN_ON, &P_FALLEN_ON_OFF], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let (on, on_off) = (
-        place(&host, "fallen_asked_on")?,
-        place(&host, "fallen_asked_on_off")?,
+        place(&bench.host, "fallen_asked_on")?,
+        place(&bench.host, "fallen_asked_on_off")?,
     );
-    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
-    ask(&host, "fallen_asked_on", true, 31)?;
-    ask(&host, "fallen_asked_on_off", true, 41)?;
-    serve_only(&mut host, &mut ctx);
+    let mut heard = Heard::of(&bench.commands, &["module.start_failed", "module.stopped"])?;
+    ask(&bench.host, "fallen_asked_on", true, 31)?;
+    ask(&bench.host, "fallen_asked_on_off", true, 41)?;
+    serve_only(&mut bench.host, &mut ctx);
     // One worker: one preparation runs, the other waits for it; both are in flight.
     assert!(until(|| STOPPED_FALLEN_LATCH.prepared() == 1));
-    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
-    ask(&host, "fallen_asked_on", true, 34)?;
-    ask(&host, "fallen_asked_on_off", true, 44)?;
-    ask(&host, "fallen_asked_on_off", false, 45)?;
-    let before = heard.switches(&commands).len();
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    bench.host.graphs_refused(
+        bench.host.board().wanted_generation(),
+        codes::GRAPHS_REFUSED,
+    );
+    ask(&bench.host, "fallen_asked_on", true, 34)?;
+    ask(&bench.host, "fallen_asked_on_off", true, 44)?;
+    ask(&bench.host, "fallen_asked_on_off", false, 45)?;
+    let before = heard.switches(&bench.commands).len();
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     let refused = head_of(codes::GRAPHS_REFUSED.as_str());
     let cancelled = head_of(codes::START_CANCELLED.as_str());
-    let mut at_stop = switch_rows(&mut heard, &commands).split_off(before);
+    let mut at_stop = switch_rows(&mut heard, &bench.commands).split_off(before);
     // Topic by topic: the sorter does not keep the order across topics.
     at_stop.sort_by_key(|said| said[0]);
     // The reverse order of the sort: the later place first.
@@ -524,16 +543,14 @@ fn the_stop_of_the_host_says_a_start_asked_after_a_fall_cancelled() -> Outcome {
     assert_eq!(at_stop, expected);
     drop(latch);
     assert!(until(|| STOPPED_FALLEN_LATCH.prepared() == 2));
-    assert!(behind(&scheduler)?);
-    serve(&mut host, &mut ctx);
+    assert!(behind(&bench.scheduler)?);
+    serve(&mut bench.host, &mut ctx);
     assert_eq!(
-        heard.switches(&commands).len(),
+        heard.switches(&bench.commands).len(),
         before + at_stop.len(),
         "an outcome after the stop was said"
     );
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -546,23 +563,27 @@ static P_REFUSED: PresentModule = present("refused_in_play", &[], &REFUSED);
 /// drops it without a word — no failure, no event, nothing recorded —; then node S3 rests.
 #[test]
 fn a_job_refused_in_play_drops_its_outcome_in_one_quiet_lot() -> Outcome {
-    let scheduler = scheduler_refusing_preparations()?;
-    let (mut host, commands) = said_host(&[&P_REFUSED], false, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "refused_in_play", true, 51)?;
-    assert!(host.board().pending());
-    assert_eq!(serve_only(&mut host, &mut ctx).failed, 1);
-    assert!(host.board().pending(), "the refused job woke nobody");
-    let said = heard.said(&commands).len();
-    let recorded = history(&host).len();
-    assert_eq!(serve_only(&mut host, &mut ctx).failed, 0);
-    assert_eq!(heard.said(&commands).len(), said, "the outcome was said");
-    assert_eq!(history(&host).len(), recorded, "the outcome was recorded");
-    assert!(!host.board().pending(), "a lot more is asked");
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    let mut bench = Bench::said_off_on(&[&P_REFUSED], scheduler_refusing_preparations()?)?;
+    let mut heard = Heard::of(&bench.commands, &["module.start_failed", "module.stopped"])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "refused_in_play", true, 51)?;
+    assert!(bench.host.board().pending());
+    assert_eq!(serve_only(&mut bench.host, &mut ctx).failed, 1);
+    assert!(bench.host.board().pending(), "the refused job woke nobody");
+    let said = heard.said(&bench.commands).len();
+    let recorded = history(&bench.host).len();
+    assert_eq!(serve_only(&mut bench.host, &mut ctx).failed, 0);
+    assert_eq!(
+        heard.said(&bench.commands).len(),
+        said,
+        "the outcome was said"
+    );
+    assert_eq!(
+        history(&bench.host).len(),
+        recorded,
+        "the outcome was recorded"
+    );
+    assert!(!bench.host.board().pending(), "a lot more is asked");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
