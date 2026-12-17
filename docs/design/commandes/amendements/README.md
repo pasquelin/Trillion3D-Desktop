@@ -141,3 +141,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [110.md](110.md) | 14 | Amendement 110, « L'essai des noms d'un ensemble et le réveil par le registre, écrits une fois » — validé par le mainteneur le 2026-12-16 (questionnaire). (2026-12-16 ; lot doublons-62) |
 | [114.md](114.md) | 11 | Amendement 114, « Un geste ouvert, lu par une édition d'un autre appel » — brouillon, à valider par l'agent qui conduit (DEC-233). (2026-12-16 ; lot scene-L5) |
 | [115.md](115.md) | 13 | Amendement 115, « L'échéance de la frontière, lue par une édition et par un pas d'annulation » — brouillon, à valider par l'agent qui conduit (DEC-233). (2026-12-16 ; lot scene-L5) |
+| [116.md](116.md) | 11 | Amendement 116, « La taille d'un pas, relue après son annulation et sa réfection » — brouillon, à valider par l'agent qui conduit (DEC-233). (2026-12-17 ; lot scene-L5) |
