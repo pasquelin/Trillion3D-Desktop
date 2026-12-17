@@ -502,7 +502,7 @@ mod tests {
 
     use super::{MAIN_THREAD_CAPABILITY, WindowModule};
     use crate::backend::{WindowBackend, WindowError};
-    use crate::client::{WindowMode, WindowSpec};
+    use crate::client::WindowSpec;
     use crate::commands::WindowState;
     use crate::conformance::{NativeLog, ReferenceBackend};
 
@@ -686,21 +686,100 @@ mod tests {
         })
     }
 
-    /// Switches `name` on or off by the board, for the invocation `invocation`.
-    fn switch(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
+    /// Switches the module `window` on or off by the board, for the invocation `invocation`, then
+    /// serves `host` until it is in `state`: whether it came within `TEST_WAIT_LIMIT`.
+    fn switched(
+        host: &mut ModuleHost,
+        ctx: &mut ServiceContext<'_>,
+        on: bool,
+        invocation: u64,
+        state: ModuleState,
+    ) -> Outcome<bool> {
         let sense = if on {
             SwitchSense::On
         } else {
             SwitchSense::Off { cascade: false }
         };
         drop(host.board().request(
-            name,
+            WINDOW,
             Switch {
                 sense,
                 admin: true,
                 invocation,
             },
         )?);
+        Ok(serve_until(host, ctx, WINDOW, state))
+    }
+
+    /// The module `window` switched off (invocation 1), seen off, then on again (invocation 2):
+    /// whether it came to `state` within `TEST_WAIT_LIMIT`.
+    #[track_caller]
+    fn off_then_on(
+        host: &mut ModuleHost,
+        ctx: &mut ServiceContext<'_>,
+        state: ModuleState,
+    ) -> Outcome<bool> {
+        assert!(
+            switched(host, ctx, false, 1, ModuleState::Off)?,
+            "the module is switched off"
+        );
+        switched(host, ctx, true, 2, state)
+    }
+
+    /// The loop the door was given, run on a thread of its own as the main thread of an engine
+    /// runs it: whether it left without an error, once joined.
+    fn started_loop(given: &Given) -> Outcome<std::thread::JoinHandle<bool>> {
+        let Some(run) = given.locked().pop() else {
+            return Err("a loop was given".into());
+        };
+        Ok(std::thread::spawn(move || run.run(&NoEnd).is_ok()))
+    }
+
+    /// Whether the loop of `link` runs, its waker set, within `TEST_WAIT_LIMIT`.
+    fn loop_runs(link: &crate::client::LoopLink) -> bool {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            link.waker.get().is_some()
+        })
+    }
+
+    /// Fixed (test): the size of the windows the tests of the module ask.
+    const SMALL_PX: [u32; 2] = [320, 200];
+
+    /// A small window of the tests, titled `title`.
+    fn small_spec(title: &str) -> WindowSpec {
+        WindowSpec::windowed_for_tests(title, Some(SMALL_PX))
+    }
+
+    /// Asks the loop to leave by the door's `asker`.
+    fn ask_leave(asker: Option<LeaveAsker>) -> Outcome {
+        let Some(asker) = asker else {
+            return Err("the door is published".into());
+        };
+        asker.ask();
+        Ok(())
+    }
+
+    /// The host stopped, then its scheduler.
+    fn stop(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, scheduler: t3dd_tasks::Scheduler) {
+        host.stop_all(ctx, ChangeCause::HostStop);
+        scheduler.stop();
+    }
+
+    /// The loop `main` asked to leave and left without an error, then the host stopped.
+    #[track_caller]
+    fn leave(
+        host: &mut ModuleHost,
+        ctx: &mut ServiceContext<'_>,
+        asker: Option<LeaveAsker>,
+        main: std::thread::JoinHandle<bool>,
+        scheduler: t3dd_tasks::Scheduler,
+    ) -> Outcome {
+        ask_leave(asker)?;
+        assert!(
+            main.join().unwrap_or(false),
+            "the loop leaves without an error"
+        );
+        stop(host, ctx, scheduler);
         Ok(())
     }
 
@@ -740,10 +819,7 @@ mod tests {
         assert_eq!(loops.len(), 1, "one loop passed the door");
         // Asked to leave before it runs, the loop leaves as it starts: no loop of the system is
         // made, no window, no attachment of the thread.
-        let Some(asker) = asker else {
-            return Err("the door is published".into());
-        };
-        asker.ask();
+        ask_leave(asker)?;
         let Some(run) = loops.pop() else {
             return Err("a loop was given".into());
         };
@@ -759,21 +835,12 @@ mod tests {
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
-        let Some(run) = given.locked().pop() else {
-            return Err("a loop was given".into());
-        };
-        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        let main = started_loop(&given)?;
         // The loop runs before the module is switched off, as in an engine, where it starts with
         // the engine: its waker set.
         let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
-        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
-            .waker
-            .get()
-            .is_some()));
-        switch(&host, WINDOW, false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
-        switch(&host, WINDOW, true, 2)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
+        assert!(loop_runs(&link));
+        assert!(off_then_on(&mut host, &mut ctx, ModuleState::On)?);
         // No second loop at the door: the new life went to the loop already running.
         assert!(given.locked().is_empty());
         made_then_left(&mut host, &mut ctx, asker, main, scheduler, "second life")
@@ -791,12 +858,8 @@ mod tests {
         let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
-        switch(&host, WINDOW, false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
-        let Some(run) = given.locked().pop() else {
-            return Err("a loop was given".into());
-        };
-        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        assert!(switched(&mut host, &mut ctx, false, 1, ModuleState::Off)?);
+        let main = started_loop(&given)?;
         assert!(
             until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
                 .waker
@@ -810,8 +873,7 @@ mod tests {
             "the loop runs without a life, no fault"
         );
         assert_eq!(link.main_class(), None, "nothing attached by a life ended");
-        switch(&host, WINDOW, true, 2)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
+        assert!(switched(&mut host, &mut ctx, true, 2, ModuleState::On)?);
         made_then_left(&mut host, &mut ctx, asker, main, scheduler, "a life after")
     }
 
@@ -859,8 +921,7 @@ mod tests {
         let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
-        switch(&host, WINDOW, false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
+        assert!(switched(&mut host, &mut ctx, false, 1, ModuleState::Off)?);
         let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
@@ -868,35 +929,20 @@ mod tests {
         std::thread::scope(|scope| {
             let (fillers, full) = take_every_attached_place(scope, &scheduler)?;
             let main = std::thread::spawn(move || run.run(&NoEnd).err().map(|error| error.code));
-            assert!(
-                until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
-                    .waker
-                    .get()
-                    .is_some()),
-                "the loop runs without a life"
-            );
-            switch(&host, WINDOW, true, 2)?;
-            assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
+            assert!(loop_runs(&link), "the loop runs without a life");
+            assert!(switched(&mut host, &mut ctx, true, 2, ModuleState::On)?);
             let left = main.join().map_err(|_| "the loop ran")?;
             assert_eq!(left, Some(full), "the loop leaves on the refusal");
             assert!(link.failed.load(Ordering::Acquire), "the clients refuse");
             let client = ctx.world.resource::<WindowState>()?.client.clone();
-            let spec = WindowSpec {
-                title: "never made".into(),
-                size_px: Some([320, 200]),
-                mode: WindowMode::Windowed,
-                decorations: true,
-                ime: false,
-            };
             assert!(
-                client.request_create(&spec).is_err(),
+                client.request_create(&small_spec("never made")).is_err(),
                 "a window asked of the life refused is refused"
             );
             drop(fillers);
             Outcome::Ok(())
         })?;
-        host.stop_all(&mut ctx, ChangeCause::HostStop);
-        scheduler.stop();
+        stop(&mut host, &mut ctx, scheduler);
         Ok(())
     }
 
@@ -910,41 +956,18 @@ mod tests {
         let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
-        let Some(run) = given.locked().pop() else {
-            return Err("a loop was given".into());
-        };
-        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
-        assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || link
-            .waker
-            .get()
-            .is_some()));
-        switch(&host, WINDOW, false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
-        let Some(asker) = asker else {
-            return Err("the door is published".into());
-        };
-        asker.ask();
+        let main = started_loop(&given)?;
+        assert!(loop_runs(&link));
+        assert!(switched(&mut host, &mut ctx, false, 1, ModuleState::Off)?);
+        ask_leave(asker)?;
         assert!(main.join().unwrap_or(false), "it leaves without an error");
-        switch(&host, WINDOW, true, 2)?;
         assert!(
-            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
-                let wanted = host.board().wanted_generation();
-                host.graphs_in_force(wanted);
-                host.serve(
-                    &mut ctx,
-                    ServeLent {
-                        settings: None,
-                        budget: None,
-                    },
-                );
-                host.board().state_of(WINDOW) == Some(ModuleState::On)
-            }),
+            switched(&mut host, &mut ctx, true, 2, ModuleState::On)?,
             "the module prepares a next life: {:?}",
             host.board().state_of(WINDOW)
         );
         assert!(link.next.pop().is_none(), "no life kept in the link");
-        host.stop_all(&mut ctx, ChangeCause::HostStop);
-        scheduler.stop();
+        stop(&mut host, &mut ctx, scheduler);
         Ok(())
     }
 
@@ -974,15 +997,8 @@ mod tests {
                 .main_thread_class,
             "critical"
         );
-        let spec = WindowSpec {
-            title: title.into(),
-            size_px: Some([320, 200]),
-            mode: WindowMode::Windowed,
-            decorations: true,
-            ime: false,
-        };
         let id = client
-            .request_create(&spec)
+            .request_create(&small_spec(title))
             .map_err(|refused| refused.to_string())?;
         assert!(
             until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || client
@@ -990,14 +1006,7 @@ mod tests {
                 .is_ok_and(|view| view.created)),
             "the loop serves the life running"
         );
-        let Some(asker) = asker else {
-            return Err("the door is published".into());
-        };
-        asker.ask();
-        assert!(main.join().unwrap_or(false));
-        host.stop_all(ctx, ChangeCause::HostStop);
-        scheduler.stop();
-        Ok(())
+        leave(host, ctx, asker, main, scheduler)
     }
 
     #[test]
@@ -1007,21 +1016,15 @@ mod tests {
         let (mut host, given, asker, scheduler) = prepared_with(&P_WINDOW_NOTED, true, true)?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext::main(&mut world);
-        let Some(run) = given.locked().pop() else {
-            return Err("a loop was given".into());
-        };
-        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        let main = started_loop(&given)?;
         // The loop runs, as in an engine, where it starts with the engine: its thread attached,
         // its realisation made, the module not installed yet.
         assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             CANCELLED_LOOP_MADE.load(Ordering::SeqCst)
         }));
         assert_eq!(host.board().state_of(WINDOW), Some(ModuleState::Starting));
-        switch(&host, WINDOW, false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
-        switch(&host, WINDOW, true, 2)?;
         assert!(
-            serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On),
+            off_then_on(&mut host, &mut ctx, ModuleState::On)?,
             "the second start takes the ring the first gave back"
         );
         made_then_left(
@@ -1040,10 +1043,7 @@ mod tests {
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
-        let Some(run) = given.locked().pop() else {
-            return Err("a loop was given".into());
-        };
-        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        let main = started_loop(&given)?;
         assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             BARE_LOOP_MADE.load(Ordering::SeqCst)
         }));
@@ -1052,30 +1052,18 @@ mod tests {
         assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
         }));
-        switch(&host, WINDOW, false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
-        switch(&host, WINDOW, true, 2)?;
-        assert!(serve_until(
+        assert!(off_then_on(
             &mut host,
             &mut ctx,
-            WINDOW,
             ModuleState::Blocked {
                 capability: super::DISPLAY_CAPABILITY
             }
-        ));
+        )?);
         assert!(client.shared.link.awaits_display());
         // Switched off while blocked: the wait forgotten, nothing read for it any more.
-        switch(&host, WINDOW, false, 3)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
+        assert!(switched(&mut host, &mut ctx, false, 3, ModuleState::Off)?);
         assert!(!client.shared.link.awaits_display());
-        let Some(asker) = asker else {
-            return Err("the door is published".into());
-        };
-        asker.ask();
-        assert!(main.join().unwrap_or(false));
-        host.stop_all(&mut ctx, ChangeCause::HostStop);
-        scheduler.stop();
-        Ok(())
+        leave(&mut host, &mut ctx, asker, main, scheduler)
     }
 
     /// The module asked on without a display waits blocked: its commands are refused at the gate
@@ -1088,25 +1076,18 @@ mod tests {
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
-        let Some(run) = given.locked().pop() else {
-            return Err("a loop was given".into());
-        };
-        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        let main = started_loop(&given)?;
         let client = ctx.world.resource::<WindowState>()?.client.clone();
         assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
         }));
-        switch(&host, WINDOW, false, 1)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
-        switch(&host, WINDOW, true, 2)?;
-        assert!(serve_until(
+        assert!(off_then_on(
             &mut host,
             &mut ctx,
-            WINDOW,
             ModuleState::Blocked {
                 capability: super::DISPLAY_CAPABILITY
             }
-        ));
+        )?);
         let status = t3dd_command::test_support::answered_now(
             &commands,
             &mut t3dd_command::test_support::local_person(false),
@@ -1123,16 +1104,8 @@ mod tests {
             .map(|error| error.0.to_string())
             .unwrap_or_default();
         assert!(said.contains(super::DISPLAY_CAPABILITY), "{said}");
-        switch(&host, WINDOW, false, 3)?;
-        assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::Off));
-        let Some(asker) = asker else {
-            return Err("the door is published".into());
-        };
-        asker.ask();
-        assert!(main.join().unwrap_or(false));
-        host.stop_all(&mut ctx, ChangeCause::HostStop);
-        scheduler.stop();
-        Ok(())
+        assert!(switched(&mut host, &mut ctx, false, 3, ModuleState::Off)?);
+        leave(&mut host, &mut ctx, asker, main, scheduler)
     }
 
     #[test]
@@ -1195,23 +1168,13 @@ mod tests {
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
-        let Some(run) = given.locked().pop() else {
-            return Err("a loop was given".into());
-        };
-        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        let main = started_loop(&given)?;
         let client = ctx.world.resource::<WindowState>()?.client.clone();
         client
             .register_line(Box::new(SlowLine))
             .map_err(|refused| refused.to_string())?;
-        let spec = WindowSpec {
-            title: "slow".into(),
-            size_px: Some([320, 200]),
-            mode: WindowMode::Windowed,
-            decorations: true,
-            ime: false,
-        };
         let id = client
-            .request_create(&spec)
+            .request_create(&small_spec("slow"))
             .map_err(|refused| refused.to_string())?;
         assert!(until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || client
             .window(id)
@@ -1247,13 +1210,6 @@ mod tests {
             1,
             "said once to the journal"
         );
-        let Some(asker) = asker else {
-            return Err("the door is published".into());
-        };
-        asker.ask();
-        assert!(main.join().unwrap_or(false));
-        host.stop_all(&mut ctx, ChangeCause::HostStop);
-        scheduler.stop();
-        Ok(())
+        leave(&mut host, &mut ctx, asker, main, scheduler)
     }
 }
