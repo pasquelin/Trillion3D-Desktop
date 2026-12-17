@@ -8,6 +8,7 @@ use t3dd_gpu::{
 };
 
 use crate::compile::cuts::FormCut;
+use crate::compile::memory::Placed;
 use crate::compile::replay::{ReplayFinding, replay};
 use crate::compile::{
     CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, OrderMode,
@@ -18,7 +19,9 @@ use crate::declare::{
     ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
-use crate::nodes_tests::Nothing;
+use crate::test_kit::{
+    Nothing, blit_pass, clear_pass, copy_pass, declared, position, scaled, texel_bytes, whole,
+};
 use crate::version::VersionCell;
 
 /// Fixed (test): the alignment of every resource of the footprints of the tests.
@@ -32,24 +35,8 @@ struct Texels;
 
 impl FootprintSource for Texels {
     fn footprint(&self, shape: &ResourceShape) -> Footprint {
-        let bytes = match *shape {
-            ResourceShape::Texture {
-                extent,
-                mips,
-                layers,
-                samples,
-                format,
-                ..
-            } => {
-                u64::from(extent[0])
-                    * u64::from(extent[1])
-                    * u64::from(mips * layers * samples)
-                    * format.texel_bytes()
-            }
-            ResourceShape::Buffer { bytes } => bytes,
-        };
         Footprint {
-            bytes: bytes.div_ceil(ALIGN) * ALIGN,
+            bytes: texel_bytes(shape).div_ceil(ALIGN) * ALIGN,
             align: ALIGN,
         }
     }
@@ -64,17 +51,6 @@ fn input(api: ApiFamily) -> CompileInput {
         limit_passes: 4_096,
         limit_resources: 16_384,
         ..crate::image_tests::small_input(api)
-    }
-}
-
-/// A texture of the output's extent, one level.
-fn whole(format: TextureFormat) -> DeclaredTextureDesc {
-    DeclaredTextureDesc {
-        extent: Extent::OutputScaled { permille: 1_000 },
-        format,
-        mips: 1,
-        layers: 1,
-        samples: 1,
     }
 }
 
@@ -96,26 +72,137 @@ fn compiled(set: PassSet, input: &CompileInput) -> Result<CompiledRenderGraph, R
     compile(&[set], input, &Texels)
 }
 
-/// A clear of `target` by the pass `name`.
+/// A clear of `target` by the pass `name`, recording nothing.
 fn clear(builder: &mut PassSetBuilder, name: &str, target: DeclaredTexture) {
-    let mut pass = builder.pass(name_key(name));
-    pass.color(target, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Nothing));
+    clear_pass(builder, name, target, Box::new(Nothing));
 }
 
-/// A copy of `from` into `to` by the pass `name`.
+/// A copy of `from` into `to` by the pass `name`, recording nothing.
 fn copy(builder: &mut PassSetBuilder, name: &str, from: DeclaredTexture, to: DeclaredTexture) {
-    let mut pass = builder.pass(name_key(name));
-    pass.copy_from(DeclaredResource::Texture(from));
-    pass.copy_to(DeclaredResource::Texture(to));
-    pass.record(Box::new(Nothing));
+    copy_pass(builder, name, from, to, Box::new(Nothing));
 }
 
-/// The position of the pass `name` in the form.
-fn position(form: &CompiledRenderGraph, name: &str) -> usize {
-    form.pass_names()
-        .position(|pass| pass == name_key(name))
-        .unwrap_or_else(|| panic!("the pass {name} is in the form"))
+/// The transients `one`, `two` and `three`, each made from the one before by a pass of its own,
+/// the last copied into the output: the first and the third of lives apart.
+fn chain_of_three() -> Result<PassSet, RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let one = builder.texture(name_key("one"), &whole(TextureFormat::Rgba8Unorm));
+    let two = builder.texture(name_key("two"), &whole(TextureFormat::Rgba8Unorm));
+    let three = builder.texture(name_key("three"), &whole(TextureFormat::Rgba8Unorm));
+    clear(&mut builder, "make_one", one);
+    blit_pass(&mut builder, "middle", one, two);
+    blit_pass(&mut builder, "last", two, three);
+    copy(&mut builder, "present", three, out);
+    builder.finish()
+}
+
+/// The range of the resource `name` of `form` in its arena.
+#[track_caller]
+fn placed(form: &CompiledRenderGraph, name: &str) -> Placed {
+    let found = form
+        .resources
+        .iter()
+        .find(|resource| resource.name == name_key(name))
+        .and_then(|resource| resource.placed);
+    match found {
+        Some(placed) => placed,
+        None => panic!("{name} is placed"),
+    }
+}
+
+/// The halves `joined`, cleared together, read together into a half `middle` that a texture of
+/// the whole extent `big` grows from, copied into the output; compiled in the declared order
+/// under D3D12: `big` takes bytes the halves held before. The form, and the rank of `big`.
+fn half_alias_form(joined: &[&str]) -> Result<(CompiledRenderGraph, u32), RenderGraphError> {
+    let half = scaled(TextureFormat::Rgba8Unorm, 500);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let halves: Vec<DeclaredTexture> = joined
+        .iter()
+        .map(|name| builder.texture(name_key(name), &half))
+        .collect();
+    let middle = builder.texture(name_key("middle"), &half);
+    let big = builder.texture(name_key("big"), &whole(TextureFormat::Rgba16Float));
+    let mut make = builder.pass(name_key("make"));
+    for &one in &halves {
+        make.color(one, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    }
+    make.record(Box::new(Nothing));
+    let mut join = builder.pass(name_key("join"));
+    for &one in &halves {
+        join.sample(one, ReadStage::Fragment, None);
+    }
+    join.color(middle, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    join.record(Box::new(Nothing));
+    blit_pass(&mut builder, "grow", middle, big);
+    copy(&mut builder, "present", big, out);
+    let form = compiled(
+        builder.finish()?,
+        &CompileInput {
+            order: OrderMode::Declared,
+            ..input(ApiFamily::D3d12)
+        },
+    )?;
+    // The output, the halves, the middle, then the big one.
+    let big = t3dd_base::saturated_u32(halves.len() + 2);
+    Ok((form, big))
+}
+
+/// The occupant the cut of alias of `big` at the pass `grow` names: `Some(None)` when it names
+/// none and waits for everything before.
+fn grow_alias(form: &CompiledRenderGraph, big: u32) -> Option<Option<u32>> {
+    form.entry_at(position(form, "grow"))
+        .iter()
+        .find_map(|cut| match cut {
+            FormCut::Alias { before, after } if *after == big => Some(*before),
+            _ => None,
+        })
+}
+
+/// A buffer `vertices` exported, filled by the pass `fill` — written whole first then read and
+/// written by `grow` when `written_first`, read and written at once otherwise — then read with
+/// indirect arguments imported by a draw into `scene`, read at the same pixel by a pass into the
+/// output.
+fn buffers_and_local_read(written_first: bool) -> Result<PassSet, RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let args = builder.import_buffer(
+        name_key("args"),
+        crate::declare::ImportedBuffer::Fixed {
+            buffer: t3dd_gpu::BufferId::from_raw(handle_at(3)),
+            version: VersionCell::new(),
+        },
+        Use::IndirectArgs,
+        Use::IndirectArgs,
+    );
+    let vertices = builder.buffer(
+        name_key("vertices"),
+        &crate::declare::DeclaredBufferDesc { bytes: 1_024 },
+    );
+    builder.export_buffer(vertices, Use::VertexIndex)?;
+    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
+    let mut fill = builder.pass(name_key("fill"));
+    if written_first {
+        fill.storage_write_buffer(vertices, ReadStage::Compute);
+        fill.record(Box::new(Nothing));
+        let mut grow = builder.pass(name_key("grow"));
+        grow.storage_rw_buffer(vertices, ReadStage::Compute);
+        grow.record(Box::new(Nothing));
+    } else {
+        fill.storage_rw_buffer(vertices, ReadStage::Compute);
+        fill.record(Box::new(Nothing));
+    }
+    let mut draw = builder.pass(name_key("draw"));
+    draw.indirect_args(args);
+    draw.vertex_or_index(vertices);
+    draw.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    draw.record(Box::new(Nothing));
+    let mut shade = builder.pass(name_key("shade"));
+    shade.local_read(scene);
+    shade.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    shade.record(Box::new(Nothing));
+    builder.finish()
 }
 
 /// A clear, a blur reading it at `stage`, a copy into the output: three passes, two transients.
@@ -130,9 +217,7 @@ fn chain(stage: ReadStage) -> PassSet {
     blur.color(blurred, LoadAction::DontCare, StoreAction::Store);
     blur.record(Box::new(Nothing));
     copy(&mut builder, "present", blurred, out);
-    builder
-        .finish()
-        .unwrap_or_else(|error| panic!("declared: {error}"))
+    declared(builder)
 }
 
 /// The kind of a pass follows from its uses. Fault seen failing: a pass with a target taken for
@@ -299,10 +384,7 @@ fn memory_order_lowers_the_peak() -> Result<(), RenderGraphError> {
         // Declared: both big ones made first, then each read.
         clear(&mut builder, "make_a", big_a);
         clear(&mut builder, "make_b", big_b);
-        let mut use_a = builder.pass(name_key("use_a"));
-        use_a.sample(big_a, ReadStage::Fragment, None);
-        use_a.color(small, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-        use_a.record(Box::new(Nothing));
+        blit_pass(&mut builder, "use_a", big_a, small);
         let mut use_b = builder.pass(name_key("use_b"));
         use_b.sample(big_b, ReadStage::Fragment, None);
         use_b.color(small, LoadAction::Load, StoreAction::Store);
@@ -381,35 +463,16 @@ fn aliased_transients_share_ranges_on_every_backend() -> Result<(), RenderGraphE
             .map(|scope| (api, scope))
         })
     {
-        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-        let out = output(&mut builder);
-        let one = builder.texture(name_key("one"), &whole(TextureFormat::Rgba8Unorm));
-        let two = builder.texture(name_key("two"), &whole(TextureFormat::Rgba8Unorm));
-        let three = builder.texture(name_key("three"), &whole(TextureFormat::Rgba8Unorm));
-        clear(&mut builder, "make_one", one);
-        let mut middle = builder.pass(name_key("middle"));
-        middle.sample(one, ReadStage::Fragment, None);
-        middle.color(two, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-        middle.record(Box::new(Nothing));
-        let mut last = builder.pass(name_key("last"));
-        last.sample(two, ReadStage::Fragment, None);
-        last.color(three, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-        last.record(Box::new(Nothing));
-        copy(&mut builder, "present", three, out);
         let form = compiled(
-            builder.finish()?,
+            chain_of_three()?,
             &CompileInput {
                 arena: scope,
                 ..input(api)
             },
         )?;
-        let placed = |rank: u32| form.resource(rank).and_then(|entry| entry.placed);
-        let (Some(first), Some(third)) = (placed(1), placed(3)) else {
-            panic!("the transients are placed");
-        };
         assert!(
-            first.overlaps(third),
-            "one and three share their range under {api:?}"
+            placed(&form, "one").overlaps(placed(&form, "three")),
+            "one and three share their range under {api:?}, {scope:?}"
         );
         let named = match scope {
             crate::policy::ArenaScope::Image => Some(1),
@@ -853,10 +916,7 @@ fn a_change_of_layout_waits_like_a_write() -> Result<(), RenderGraphError> {
     let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
     let blurred = builder.texture(name_key("blurred"), &whole(TextureFormat::Rgba8Unorm));
     clear(&mut builder, "draw", scene);
-    let mut blur = builder.pass(name_key("blur"));
-    blur.sample(scene, ReadStage::Fragment, None);
-    blur.color(blurred, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    blur.record(Box::new(Nothing));
+    blit_pass(&mut builder, "blur", scene, blurred);
     let mut both = builder.pass(name_key("both"));
     both.copy_from(DeclaredResource::Texture(scene));
     both.copy_from(DeclaredResource::Texture(blurred));
@@ -899,54 +959,11 @@ fn a_change_of_layout_waits_like_a_write() -> Result<(), RenderGraphError> {
 /// the other left unordered.
 #[test]
 fn an_alias_over_two_occupants_names_none() -> Result<(), RenderGraphError> {
-    let half = DeclaredTextureDesc {
-        extent: Extent::OutputScaled { permille: 500 },
-        ..whole(TextureFormat::Rgba8Unorm)
-    };
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = output(&mut builder);
-    let one = builder.texture(name_key("one"), &half);
-    let two = builder.texture(name_key("two"), &half);
-    let middle = builder.texture(name_key("middle"), &half);
-    let big = builder.texture(name_key("big"), &whole(TextureFormat::Rgba16Float));
-    let mut make = builder.pass(name_key("make"));
-    make.color(one, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    make.color(two, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    make.record(Box::new(Nothing));
-    let mut join = builder.pass(name_key("join"));
-    join.sample(one, ReadStage::Fragment, None);
-    join.sample(two, ReadStage::Fragment, None);
-    join.color(middle, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    join.record(Box::new(Nothing));
-    let mut grow = builder.pass(name_key("grow"));
-    grow.sample(middle, ReadStage::Fragment, None);
-    grow.color(big, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    grow.record(Box::new(Nothing));
-    copy(&mut builder, "present", big, out);
-    let form = compiled(
-        builder.finish()?,
-        &CompileInput {
-            order: OrderMode::Declared,
-            ..input(ApiFamily::D3d12)
-        },
-    )?;
-    let placed = |name: &str| {
-        form.resources
-            .iter()
-            .find(|resource| resource.name == name_key(name))
-            .and_then(|resource| resource.placed)
-            .unwrap_or_else(|| panic!("{name} is placed"))
-    };
+    let (form, big) = half_alias_form(&["one", "two"])?;
+    let placed = |name| placed(&form, name);
     assert!(placed("big").overlaps(placed("one")) && placed("big").overlaps(placed("two")));
-    let alias = form
-        .entry_at(position(&form, "grow"))
-        .iter()
-        .find_map(|cut| match cut {
-            FormCut::Alias { before, after } if *after == 4 => Some(*before),
-            _ => None,
-        });
     assert_eq!(
-        alias,
+        grow_alias(&form, big),
         Some(None),
         "{:?}",
         form.entry_at(position(&form, "grow"))
@@ -964,10 +981,7 @@ fn a_resource_read_last_leaves_with_its_writes() -> Result<(), RenderGraphError>
     let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
     builder.export_texture(view, Use::CopySource)?;
     clear(&mut builder, "draw", view);
-    let mut show = builder.pass(name_key("show"));
-    show.sample(view, ReadStage::Fragment, None);
-    show.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    show.record(Box::new(Nothing));
+    blit_pass(&mut builder, "show", view, out);
     let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
     let carried = form
         .exit_at(position(&form, "show"))
@@ -1253,10 +1267,7 @@ fn a_rewriting_leave_waits_for_every_read_since_the_write() -> Result<(), Render
     let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
     builder.export_texture(view, Use::StorageWrite(ReadStage::Compute))?;
     clear(&mut builder, "draw", view);
-    let mut first = builder.pass(name_key("first"));
-    first.sample(view, ReadStage::Fragment, None);
-    first.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    first.record(Box::new(Nothing));
+    blit_pass(&mut builder, "first", view, out);
     let mut second = builder.pass(name_key("second"));
     second.sample(view, ReadStage::Vertex, None);
     second.color(out, LoadAction::Load, StoreAction::Store);
@@ -1281,49 +1292,11 @@ fn a_rewriting_leave_waits_for_every_read_since_the_write() -> Result<(), Render
 /// unordered after what held them in the image before.
 #[test]
 fn an_alias_names_an_occupant_only_of_all_its_bytes() -> Result<(), RenderGraphError> {
-    let half = DeclaredTextureDesc {
-        extent: Extent::OutputScaled { permille: 500 },
-        ..whole(TextureFormat::Rgba8Unorm)
-    };
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = output(&mut builder);
-    let one = builder.texture(name_key("one"), &half);
-    let middle = builder.texture(name_key("middle"), &half);
-    let big = builder.texture(name_key("big"), &whole(TextureFormat::Rgba16Float));
-    clear(&mut builder, "make", one);
-    let mut join = builder.pass(name_key("join"));
-    join.sample(one, ReadStage::Fragment, None);
-    join.color(middle, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    join.record(Box::new(Nothing));
-    let mut grow = builder.pass(name_key("grow"));
-    grow.sample(middle, ReadStage::Fragment, None);
-    grow.color(big, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    grow.record(Box::new(Nothing));
-    copy(&mut builder, "present", big, out);
-    let form = compiled(
-        builder.finish()?,
-        &CompileInput {
-            order: OrderMode::Declared,
-            ..input(ApiFamily::D3d12)
-        },
-    )?;
-    let placed = |name: &str| {
-        form.resources
-            .iter()
-            .find(|resource| resource.name == name_key(name))
-            .and_then(|resource| resource.placed)
-            .unwrap_or_else(|| panic!("{name} is placed"))
-    };
+    let (form, big) = half_alias_form(&["one"])?;
+    let placed = |name| placed(&form, name);
     assert!(placed("big").overlaps(placed("one")) && !placed("one").covers(placed("big")));
-    let alias = form
-        .entry_at(position(&form, "grow"))
-        .iter()
-        .find_map(|cut| match cut {
-            FormCut::Alias { before, after } if *after == 3 => Some(*before),
-            _ => None,
-        });
     assert_eq!(
-        alias,
+        grow_alias(&form, big),
         Some(None),
         "{:?}",
         form.entry_at(position(&form, "grow"))
@@ -1380,23 +1353,8 @@ fn an_arena_per_image_has_its_objects_per_case() -> Result<(), RenderGraphError>
     );
     assert_eq!(form.passes.first().map(|pass| pass.kept_places), Some(3));
     assert!(replay(&form).is_empty(), "{:?}", replay(&form));
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = output(&mut builder);
-    let one = builder.texture(name_key("one"), &whole(TextureFormat::Rgba8Unorm));
-    let two = builder.texture(name_key("two"), &whole(TextureFormat::Rgba8Unorm));
-    let three = builder.texture(name_key("three"), &whole(TextureFormat::Rgba8Unorm));
-    clear(&mut builder, "make_one", one);
-    let mut middle = builder.pass(name_key("middle"));
-    middle.sample(one, ReadStage::Fragment, None);
-    middle.color(two, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    middle.record(Box::new(Nothing));
-    let mut last = builder.pass(name_key("last"));
-    last.sample(two, ReadStage::Fragment, None);
-    last.color(three, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    last.record(Box::new(Nothing));
-    copy(&mut builder, "present", three, out);
     let shared = compiled(
-        builder.finish()?,
+        chain_of_three()?,
         &CompileInput {
             alias: true,
             ..per_image
@@ -1496,75 +1454,13 @@ fn aliased_transients_on_two_queues_never_overlap_in_time() -> Result<(), Render
 /// waiting at the shaders rather than at the reading of the arguments.
 #[test]
 fn the_uses_of_buffers_and_of_a_local_read_give_their_access() -> Result<(), RenderGraphError> {
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = output(&mut builder);
-    let args = builder.import_buffer(
-        name_key("args"),
-        crate::declare::ImportedBuffer::Fixed {
-            buffer: t3dd_gpu::BufferId::from_raw(handle_at(3)),
-            version: VersionCell::new(),
-        },
-        Use::IndirectArgs,
-        Use::IndirectArgs,
-    );
-    let vertices = builder.buffer(
-        name_key("vertices"),
-        &crate::declare::DeclaredBufferDesc { bytes: 1_024 },
-    );
-    builder.export_buffer(vertices, Use::VertexIndex)?;
-    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
-    let mut fill = builder.pass(name_key("fill"));
-    fill.storage_rw_buffer(vertices, ReadStage::Compute);
-    fill.record(Box::new(Nothing));
-    let mut draw = builder.pass(name_key("draw"));
-    draw.indirect_args(args);
-    draw.vertex_or_index(vertices);
-    draw.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    draw.record(Box::new(Nothing));
-    let mut shade = builder.pass(name_key("shade"));
-    shade.local_read(scene);
-    shade.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    shade.record(Box::new(Nothing));
-    let set = builder.finish();
     // A buffer written read and written at its first pass, never initialized: refused.
     assert!(matches!(
-        set.and_then(|set| compiled(set, &input(ApiFamily::Vulkan))),
+        buffers_and_local_read(false).and_then(|set| compiled(set, &input(ApiFamily::Vulkan))),
         Err(RenderGraphError::AliasedReadUninitialized { .. })
             | Err(RenderGraphError::ReadBeforeWrite { .. })
     ));
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = output(&mut builder);
-    let args = builder.import_buffer(
-        name_key("args"),
-        crate::declare::ImportedBuffer::Fixed {
-            buffer: t3dd_gpu::BufferId::from_raw(handle_at(3)),
-            version: VersionCell::new(),
-        },
-        Use::IndirectArgs,
-        Use::IndirectArgs,
-    );
-    let vertices = builder.buffer(
-        name_key("vertices"),
-        &crate::declare::DeclaredBufferDesc { bytes: 1_024 },
-    );
-    builder.export_buffer(vertices, Use::VertexIndex)?;
-    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
-    let mut fill = builder.pass(name_key("fill"));
-    fill.storage_write_buffer(vertices, ReadStage::Compute);
-    fill.record(Box::new(Nothing));
-    let mut grow = builder.pass(name_key("grow"));
-    grow.storage_rw_buffer(vertices, ReadStage::Compute);
-    grow.record(Box::new(Nothing));
-    let mut draw = builder.pass(name_key("draw"));
-    draw.indirect_args(args);
-    draw.vertex_or_index(vertices);
-    draw.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    draw.record(Box::new(Nothing));
-    let mut shade = builder.pass(name_key("shade"));
-    shade.local_read(scene);
-    shade.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    shade.record(Box::new(Nothing));
-    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let form = compiled(buffers_and_local_read(true)?, &input(ApiFamily::Vulkan))?;
     let draw = position(&form, "draw");
     let stages: Vec<StageMask> = form
         .uses_at(draw)

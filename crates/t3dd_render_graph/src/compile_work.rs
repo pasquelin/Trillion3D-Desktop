@@ -259,6 +259,14 @@ pub(crate) mod fake {
     }
 
     impl FakePoster {
+        /// A poster that refuses every post with `code`, while its refusal is set.
+        pub(crate) fn refusing(code: ErrorCode) -> Self {
+            Self {
+                refuse: Some(code),
+                ..Self::default()
+            }
+        }
+
         /// The oldest work posted, run here as its step would: its ticket and its end.
         pub(crate) fn play_first(&mut self) -> Option<(BackgroundTicket, CompileEnd)> {
             if self.posted.is_empty() {
@@ -374,11 +382,7 @@ mod tests {
             t3dd_gpu::LoadAction::Clear([0.0; 4]),
             t3dd_gpu::StoreAction::Store,
         );
-        pass.record(Box::new(crate::nodes_tests::Clear {
-            log: Arc::default(),
-            stamp: Arc::default(),
-            block: None,
-        }));
+        pass.record(crate::nodes_tests::Clear::stamped(&Arc::default(), 0));
         let set = builder.finish().unwrap_or_else(|error| panic!("{error}"));
         Arc::new(vec![set])
     }
