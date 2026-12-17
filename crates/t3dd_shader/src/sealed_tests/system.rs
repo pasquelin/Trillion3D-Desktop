@@ -212,6 +212,16 @@ fn bytes_read_again_for_a_late_creation() {
         };
         assert_eq!(created.quality, PipelineQuality::Specialized);
         assert_eq!(system.counts().created, 3);
+        // Given back again once the creation that waited for them is out. Fault seen failing:
+        // the bytes read again kept for good, against `keep_bytes`.
+        let ended = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            let _ = system.serve(device);
+            system.waiting() == (0, 0)
+        });
+        assert!(ended);
+        let _ = system.serve(device);
+        assert_eq!(system.packages()[0].held_bytes, 0);
     });
 }
 
@@ -275,7 +285,17 @@ fn the_declared_order_spans_the_packages() {
             ..config()
         });
         let first = load(&mut system, device, package_of(shaders));
-        let _ = load(&mut system, device, package_of(shaders));
+        // The same recipes under other names: a name is loaded once.
+        let mut renamed = test_recipes(shaders);
+        for recipe in &mut renamed {
+            recipe.name.push_str(".second");
+        }
+        let inventory = vec![shipped(0, 0, 10), shipped(0, 1, 20), shipped(1, 0, 900)];
+        let _ = load(
+            &mut system,
+            device,
+            package_with(shaders, renamed, inventory),
+        );
         system.pause(true);
         assert_eq!(system.prepare_inventory(), 6);
         let of_first: Vec<RecipeId> = system
@@ -424,5 +444,120 @@ fn the_neutral_matter_bytes_are_read_again() {
         let reread = system.take_reread();
         assert_eq!(reread.len(), 1);
         assert_eq!(reread[0].0, neutral);
+    });
+}
+
+/// A reading again refused (here, a file changed since its loading) is not asked again at each
+/// request, until a setting changes. Fault seen failing: the package read again, refused and
+/// counted at every image, without end.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_refused_reading_again_is_not_asked_again() {
+    on_device(|shaders, device, host| {
+        let config = ShaderConfig {
+            keep_bytes: Some(false),
+            policy: AfterLoadPolicy::Background,
+            ..config()
+        };
+        let mut system = system_of(config);
+        let inventory = || vec![shipped(0, 0, 10), shipped(1, 0, 900)];
+        let package = load(
+            &mut system,
+            device,
+            package_with(shaders, test_recipes(shaders), inventory()),
+        );
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the recipe of the triangle is declared");
+        };
+        assert_eq!(system.prepare_inventory(), 2);
+        until_open(&mut system, device, host);
+        system.mark_loading_done();
+        let ask = |system: &mut ShaderSystem| {
+            let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
+            system.take_reread().len()
+        };
+        assert_eq!(ask(&mut system), 1);
+        // Another package at its path: its hash is not the one loaded.
+        let changed = package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)]);
+        assert!(
+            system
+                .restore_bytes(package, reread_package(changed))
+                .is_err()
+        );
+        assert_eq!(ask(&mut system), 0);
+        assert_eq!(ask(&mut system), 0);
+        assert_eq!(system.configure(config, true), Ok(()));
+        assert_eq!(ask(&mut system), 1);
+    });
+}
+
+/// A creation of the queue of the gate whose neutral matter's package gave its bytes back waits
+/// for them, read again, with its place in the gate; once they are back it is created, and the
+/// gate opens without a failure. Fault seen failing: the creation failed in the gate, and nothing
+/// asked the package read again.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_queued_creation_waits_for_its_neutral_matter() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(ShaderConfig {
+            keep_bytes: Some(false),
+            ..config()
+        });
+        let neutral_bytes = || {
+            package_with(
+                shaders,
+                vec![slotted(shaders, "test.neutral", true)],
+                Vec::new(),
+            )
+        };
+        let neutral = load(&mut system, device, neutral_bytes());
+        system.mark_loading_done();
+        let _ = system.serve(device);
+        assert_eq!(system.packages()[0].held_bytes, 0);
+        assert_eq!(system.configure(config(), true), Ok(()));
+        let _ = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![slotted(shaders, "test.drawn", false)],
+                vec![shipped(0, 1, 10)],
+            ),
+        );
+        assert_eq!(system.prepare_inventory(), 1);
+        let gate = system.load_gate();
+        let _ = system.serve(device);
+        assert_eq!(system.take_reread(), vec![(neutral, PathBuf::from(PATH))]);
+        assert_eq!(gate.failed(), 0);
+        assert!(!gate.is_open(), "it waits with its place in the gate");
+        assert_eq!(
+            system.restore_bytes(neutral, reread_package(neutral_bytes())),
+            Ok(())
+        );
+        until_open(&mut system, device, host);
+        assert_eq!(gate.failed(), 0);
+        assert_eq!(system.counts().failed, 0);
+    });
+}
+
+/// A recipe name loaded already from another package is refused at the loading: a recipe is
+/// known by its name. Fault seen failing: two recipes of one name, their captured cases mixed.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_recipe_name_loads_once() {
+    on_device(|shaders, device, _host| {
+        let mut system = system_of(config());
+        let _ = load(&mut system, device, package_of(shaders));
+        let Ok(prepared) = prepare_package(Path::new(PATH), package_of(shaders), system.layouts())
+        else {
+            panic!("the package is prepared");
+        };
+        assert_eq!(
+            system.load_package(device, prepared),
+            Err(ShaderError::PackageRefused {
+                part: "recipe name loaded already"
+            })
+        );
+        assert_eq!(system.packages().len(), 1);
     });
 }

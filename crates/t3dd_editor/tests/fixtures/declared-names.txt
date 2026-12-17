@@ -1002,6 +1002,7 @@ setting shader.inventory.capture
 setting shader.package.dir
 setting shader.package.keep_bytes
 setting shader.package.max_bytes
+setting shader.package.parallel_hash_bytes
 setting shader.pieces.mode
 setting shader.prepare.in_flight
 setting shader.prepare.order

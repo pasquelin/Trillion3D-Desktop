@@ -3,13 +3,15 @@
 //! in place, without deserializing anything.
 
 use core::fmt;
+use core::ops::Range;
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
 use rkyv::rancor;
 use rkyv::util::AlignedVec;
 use t3dd_base::{ErrorCode, HasErrorCode};
-use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
+use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash, ContentPart, content_parts};
 
 use crate::codes;
 use crate::format::{
@@ -59,6 +61,64 @@ pub(crate) fn fixed_header(archived: &[u8]) -> [u8; HEADER_BYTES] {
 /// keeps them as long as the package lives, or gives them back after the gate (§3.10).
 pub struct PackageBytes {
     bytes: AlignedVec<PACKAGE_ALIGNMENT>,
+    /// The hash of its archived form, joined from its parts hashed apart (`join_hash`): its
+    /// reading does not hash it again.
+    joined: Option<ContentHash>,
+}
+
+/// Opens `path` for its reading, the file only: under Unix without waiting (a named pipe opened
+/// waits for a writer forever otherwise) and, unless `follow`, refusing a link.
+#[cfg(unix)]
+fn open_file(path: &Path, follow: bool) -> Result<File, PackageError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = if follow {
+        libc::O_NONBLOCK
+    } else {
+        libc::O_NONBLOCK | libc::O_NOFOLLOW
+    };
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+        .map_err(unreadable)
+}
+
+/// Fixed (format of the system): the flag of Windows that opens a link itself, not what it names
+/// (`FILE_FLAG_OPEN_REPARSE_POINT`).
+#[cfg(windows)]
+const OPEN_THE_LINK: u32 = 0x0020_0000;
+
+/// Opens `path` for its reading, the file only: under Windows, what it names is asked first on a
+/// handle opened without any access (a pipe or a device is not read), then it is opened to be read;
+/// unless `follow`, a link is opened itself, and refused as no file.
+#[cfg(windows)]
+fn open_file(path: &Path, follow: bool) -> Result<File, PackageError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let flags = if follow { 0 } else { OPEN_THE_LINK };
+    let probe = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(flags)
+        .open(path)
+        .map_err(unreadable)?;
+    if !probe.metadata().map_err(unreadable)?.is_file() {
+        return Err(PackageError::NotAFile);
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+        .map_err(unreadable)
+}
+
+/// Opens `path` for its reading, elsewhere: its handle is checked after.
+#[cfg(not(any(unix, windows)))]
+fn open_file(path: &Path, _follow: bool) -> Result<File, PackageError> {
+    File::open(path).map_err(unreadable)
+}
+
+/// The refusal of an error of the system.
+fn unreadable(error: io::Error) -> PackageError {
+    PackageError::Unreadable { kind: error.kind() }
 }
 
 impl PackageBytes {
@@ -72,14 +132,33 @@ impl PackageBytes {
     /// `shader.package_unreadable` when the path is not a file, when the file is longer than
     /// `max_bytes`, or when it cannot be opened or read whole.
     pub fn read_file(path: &Path, max_bytes: u64) -> Result<Self, PackageError> {
-        let unreadable = |error: io::Error| PackageError::Unreadable { kind: error.kind() };
+        Self::read(path, max_bytes, true)
+    }
+
+    /// `read_file` for a file listed in a folder: a link is refused (`NotAFile`), never followed,
+    /// so that the listing reads the files of its folder only.
+    ///
+    /// # Errors
+    ///
+    /// As `read_file`.
+    pub fn read_listed_file(path: &Path, max_bytes: u64) -> Result<Self, PackageError> {
+        Self::read(path, max_bytes, false)
+    }
+
+    /// `read_file`, following a link or not.
+    fn read(path: &Path, max_bytes: u64, follow: bool) -> Result<Self, PackageError> {
         // What the path names, before it is opened: opening a folder is refused by some systems
-        // (an access denied), and opening a named pipe waits for a writer forever.
-        if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        // (an access denied), and opening a named pipe may wait for a writer.
+        let named = if follow {
+            std::fs::metadata(path)
+        } else {
+            std::fs::symlink_metadata(path)
+        };
+        if !named.map_err(unreadable)?.is_file() {
             return Err(PackageError::NotAFile);
         }
-        let file = std::fs::File::open(path).map_err(unreadable)?;
-        // What was opened, again: the path may name another thing since.
+        let file = open_file(path, follow)?;
+        // The decision is taken on the handle opened: the path may name another thing since.
         let metadata = file.metadata().map_err(unreadable)?;
         if !metadata.is_file() {
             return Err(PackageError::NotAFile);
@@ -104,7 +183,40 @@ impl PackageBytes {
                 kind: io::ErrorKind::UnexpectedEof,
             });
         }
-        Ok(Self { bytes })
+        Ok(Self {
+            bytes,
+            joined: None,
+        })
+    }
+
+    /// Its archived form: what follows its fixed header (nothing when it is shorter).
+    fn archived_form(&self) -> &[u8] {
+        self.bytes
+            .as_slice()
+            .get(HEADER_BYTES..)
+            .unwrap_or_default()
+    }
+
+    /// The parts its archived form is hashed in, each on a worker of its own, when it is longer
+    /// than `part_bytes` (`shader.package.parallel_hash_bytes`): ranges of the archived form; one,
+    /// the whole, when it is not, and then its reading hashes it in one pass.
+    pub fn hash_parts(&self, part_bytes: usize) -> Vec<Range<usize>> {
+        content_parts(self.archived_form().len(), part_bytes)
+    }
+
+    /// The value of `part`, one of `hash_parts`: off the image, on any thread. `None` for a range
+    /// outside its archived form.
+    pub fn hash_part(&self, part: Range<usize>) -> Option<ContentPart> {
+        let start = part.start;
+        Some(ContentHash::part(self.archived_form().get(part)?, start))
+    }
+
+    /// Joins the values of its `parts`, cut by `hash_parts(part_bytes)`, in their order, and keeps
+    /// the hash: its reading (`read_package`) compares it with its fixed header without hashing
+    /// again. Whether they joined.
+    pub fn join_hash(&mut self, part_bytes: usize, parts: &[ContentPart]) -> bool {
+        self.joined = ContentHash::join(self.archived_form().len(), part_bytes, parts);
+        self.joined.is_some()
     }
 
     /// The bytes of `slice`, copied into an aligned buffer.
@@ -112,7 +224,10 @@ impl PackageBytes {
     pub(crate) fn copy_of(slice: &[u8]) -> Self {
         let mut bytes = AlignedVec::<PACKAGE_ALIGNMENT>::with_capacity(slice.len());
         bytes.extend_from_slice(slice);
-        Self { bytes }
+        Self {
+            bytes,
+            joined: None,
+        }
     }
 
     /// Its bytes.
@@ -128,7 +243,10 @@ impl PackageBytes {
             AlignedVec::<PACKAGE_ALIGNMENT>::with_capacity(HEADER_BYTES + archived.len());
         bytes.extend_from_slice(&fixed_header(archived));
         bytes.extend_from_slice(archived);
-        Self { bytes }
+        Self {
+            bytes,
+            joined: None,
+        }
     }
 }
 
@@ -243,7 +361,8 @@ pub fn read_package(bytes: &PackageBytes) -> Result<PackageView<'_>, PackageErro
     }
     #[cfg(test)]
     tests::count_check();
-    let hash = ContentHash::of(archived);
+    // Joined from its parts hashed apart, or hashed here in one pass.
+    let hash = bytes.joined.unwrap_or_else(|| ContentHash::of(archived));
     if head[VERSION_END..] != hash.0 {
         return Err(malformed("content hash", 0, None));
     }

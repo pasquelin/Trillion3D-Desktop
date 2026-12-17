@@ -6,17 +6,21 @@
 //! passes read, the settings as last applied. **The packages** are read and checked by a work of
 //! the background (`ReadWork`), one file at a time, never at a point of service: the memory a
 //! reading holds is that of one package; their seal is verified and their recipes declared when
-//! the work ends. **The table of the variants** is built again by another work (`TableWork`) when
+//! the work ends; a package longer than `shader.package.parallel_hash_bytes` is hashed in parts,
+//! one work of the background each, then joined and checked by a last work (`HashWork`).
+//! **The table of the variants** is built again by another work (`TableWork`) when
 //! what it is built from changed, and published at the end of that work: the point of service
 //! only copies what it is built from.
 
 use core::num::NonZeroUsize;
+use core::ops::Range;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos};
+use t3dd_collections::ContentPart;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_gpu::GpuDevice;
 use t3dd_module::{
@@ -27,7 +31,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_shader_package::{PACKAGE_EXTENSION, PackageBytes};
+use t3dd_shader_package::{PACKAGE_EXTENSION, PackageBytes, PackageError};
 
 use crate::error::ShaderError;
 use crate::known::Drained;
@@ -253,6 +257,7 @@ impl PreparedModule for Prepared {
             clock: self.clock,
             pacing: self.pacing,
             reading: Reading::Path,
+            hashing: None,
         }))
     }
 }
@@ -294,6 +299,8 @@ enum Ended {
     Table,
     /// A reading; `lost` when it was cancelled or interrupted before its end.
     Read { lost: bool },
+    /// The hashing of a part of the package read; `lost` as for a reading.
+    Hash { lost: bool },
     /// A work the module does not know.
     Other,
 }
@@ -329,6 +336,9 @@ struct Pacing<T> {
     warn_after_ns: u64,
     /// The reading in flight: one at a time, so that a reading holds one package.
     reading: Option<T>,
+    /// The hashings in flight of the parts of the package read, between its reading and its
+    /// check: of one package at a time too.
+    hashes: Vec<T>,
     /// The building of the table in flight.
     table: Option<T>,
     /// The table must be built (again): what it is built from changed while one was in flight,
@@ -349,6 +359,7 @@ impl<T: Copy + PartialEq> Pacing<T> {
             period_ns: 0,
             warn_after_ns: 0,
             reading: None,
+            hashes: Vec::new(),
             table: None,
             table_again: false,
             opening: true,
@@ -376,9 +387,17 @@ impl<T: Copy + PartialEq> Pacing<T> {
         } else if self.reading == Some(ticket) {
             self.reading = None;
             Ended::Read { lost: !finished }
+        } else if let Some(rank) = self.hashes.iter().position(|hash| *hash == ticket) {
+            let _ = self.hashes.swap_remove(rank);
+            Ended::Hash { lost: !finished }
         } else {
             Ended::Other
         }
+    }
+
+    /// Whether a package is being read: its reading, or the hashing of its parts, in flight.
+    fn busy(&self) -> bool {
+        self.reading.is_some() || !self.hashes.is_empty()
     }
 
     /// Whether a building of the table is to be posted now: what it is built from `changed`, or
@@ -411,7 +430,7 @@ impl<T: Copy + PartialEq> Pacing<T> {
         closed: Option<u32>,
     ) -> ServiceEnd {
         let mut end = ServiceEnd::default();
-        if self.opening && nothing_asked && self.reading.is_none() && closed.is_none() {
+        if self.opening && nothing_asked && !self.busy() && closed.is_none() {
             self.opening = false;
             end.loading_done = true;
         }
@@ -454,6 +473,22 @@ struct Running {
     clock: MonotonicClock,
     pacing: Pacing<BackgroundTicket>,
     /// What the reading in flight reads.
+    reading: Reading,
+    /// The package read whose parts are being hashed.
+    hashing: Option<Hashing>,
+}
+
+/// A package read whose parts are hashed apart, each by a work of its own (`HashWork`), before
+/// the work that joins their values and checks it.
+struct Hashing {
+    /// Its bytes, shared in reading with the works that hash them: taken back whole once they
+    /// all ended.
+    bytes: Arc<PackageBytes>,
+    /// The size of its parts (`shader.package.parallel_hash_bytes`).
+    part_bytes: usize,
+    /// The value of each part, as its work ends.
+    values: Vec<Option<ContentPart>>,
+    path: PathBuf,
     reading: Reading,
 }
 
@@ -504,7 +539,9 @@ impl Running {
     fn post_reading(&mut self, state: &mut ShaderState) {
         let layouts = state.system.layouts();
         let max_bytes = state.settings.package.max_bytes;
-        while self.pacing.reading.is_none() {
+        let part_bytes =
+            usize::try_from(state.settings.package.parallel_hash_bytes).unwrap_or(usize::MAX);
+        while !self.pacing.busy() {
             let Some(asked) = state.asked.pop_front() else {
                 return;
             };
@@ -513,6 +550,8 @@ impl Running {
                 reading: asked.reading,
                 layouts,
                 max_bytes,
+                part_bytes,
+                given: None,
                 outcome: None,
             };
             match self.opener.spawn_background(Box::new(work), traits(true)) {
@@ -535,11 +574,104 @@ impl Running {
         }
     }
 
-    /// Takes the end of a reading: a folder's packages asked in its place, a package prepared
-    /// loaded (or its bytes given back), each refusal said. Bytes read again for a package
-    /// unloaded meanwhile are let go in silence.
-    fn read_ended(&self, work: ReadWork, device: Option<&GpuDevice>, state: &mut ShaderState) {
-        let prepared = match work.outcome {
+    /// Posts the hashing of each part of `bytes`, read by `work`: one work of the background each.
+    /// One that cannot be posted loses the reading.
+    fn hash_parts(&mut self, state: &mut ShaderState, work: ReadWork, bytes: PackageBytes) {
+        let bytes = Arc::new(bytes);
+        let parts = bytes.hash_parts(work.part_bytes);
+        for (rank, part) in parts.iter().enumerate() {
+            let hash = HashWork {
+                bytes: Arc::clone(&bytes),
+                part: part.clone(),
+                rank,
+                value: None,
+            };
+            match self.opener.spawn_background(Box::new(hash), traits(false)) {
+                Ok(ticket) => self.pacing.hashes.push(ticket),
+                Err(_) => {
+                    for ticket in self.pacing.hashes.drain(..) {
+                        let _ = self.opener.cancel_background(ticket);
+                    }
+                    return self.lost(state, work.reading, false);
+                }
+            }
+        }
+        self.hashing = Some(Hashing {
+            bytes,
+            part_bytes: work.part_bytes,
+            values: vec![None; parts.len()],
+            path: work.path,
+            reading: work.reading,
+        });
+    }
+
+    /// Takes the end of the hashing of a part: its value kept; once every part is hashed, the
+    /// values joined and the package checked by a last work. A part lost loses the reading.
+    fn hash_ended(&mut self, state: &mut ShaderState, value: Option<(usize, ContentPart)>) {
+        let kept = match (value, self.hashing.as_mut()) {
+            (Some((rank, value)), Some(hashing)) => hashing
+                .values
+                .get_mut(rank)
+                .map(|slot| *slot = Some(value))
+                .is_some(),
+            _ => false,
+        };
+        if !kept {
+            for ticket in self.pacing.hashes.drain(..) {
+                let _ = self.opener.cancel_background(ticket);
+            }
+            if let Some(hashing) = self.hashing.take() {
+                self.lost(state, hashing.reading, false);
+            }
+            return;
+        }
+        if !self.pacing.hashes.is_empty() {
+            return;
+        }
+        let Some(hashing) = self.hashing.take() else {
+            return;
+        };
+        let values: Option<Vec<ContentPart>> = hashing.values.iter().copied().collect();
+        // Every work of a part ended and was dropped: the bytes are whole again.
+        let joined = values
+            .zip(Arc::into_inner(hashing.bytes))
+            .and_then(|(values, mut bytes)| {
+                bytes
+                    .join_hash(hashing.part_bytes, &values)
+                    .then_some(bytes)
+            });
+        let Some(bytes) = joined else {
+            return self.lost(state, hashing.reading, false);
+        };
+        let work = ReadWork {
+            path: hashing.path,
+            reading: hashing.reading,
+            layouts: state.system.layouts(),
+            max_bytes: state.settings.package.max_bytes,
+            part_bytes: hashing.part_bytes,
+            given: Some(bytes),
+            outcome: None,
+        };
+        match self.opener.spawn_background(Box::new(work), traits(false)) {
+            Ok(ticket) => {
+                self.pacing.reading = Some(ticket);
+                self.reading = hashing.reading;
+            }
+            Err(_) => self.lost(state, hashing.reading, false),
+        }
+    }
+
+    /// Takes the end of a reading: a folder's packages asked in its place, a package long enough
+    /// hashed in parts, a package prepared loaded (or its bytes given back), each refusal said.
+    /// Bytes read again for a package unloaded meanwhile are let go in silence.
+    fn read_ended(
+        &mut self,
+        mut work: ReadWork,
+        device: Option<&GpuDevice>,
+        state: &mut ShaderState,
+    ) {
+        let prepared = match work.outcome.take() {
+            Some(ReadOutcome::Hash(bytes)) => return self.hash_parts(state, work, *bytes),
             Some(ReadOutcome::Listed(files)) => {
                 for path in files.into_iter().rev() {
                     state.asked.push_front(Asked {
@@ -620,7 +752,9 @@ impl RunningModule for Running {
         };
         let (work, finished): (Option<Box<dyn core::any::Any>>, bool) = match done.end {
             BackgroundEnd::Finished(work) => (Some(work), true),
-            BackgroundEnd::Cancelled(_) | BackgroundEnd::Interrupted => (None, false),
+            // A work cancelled gives back what it holds: a listing lost is told apart.
+            BackgroundEnd::Cancelled(work) => (Some(work), false),
+            BackgroundEnd::Interrupted => (None, false),
         };
         match self.pacing.ended(done.ticket, finished) {
             Ended::Table => {
@@ -645,6 +779,16 @@ impl RunningModule for Running {
                     }
                 }
                 // The next reading posted now, without waiting for a point of service.
+                self.post_reading(&mut state);
+                state.ask_service();
+            }
+            Ended::Hash { lost } => {
+                // The work dropped here: it shares the bytes no more.
+                let value = work
+                    .and_then(|work| work.downcast::<HashWork>().ok())
+                    .filter(|_| !lost)
+                    .and_then(|hash| Some((hash.rank, hash.value?)));
+                self.hash_ended(&mut state, value);
                 self.post_reading(&mut state);
                 state.ask_service();
             }
@@ -708,7 +852,13 @@ impl RunningModule for Running {
 
     /// Its state taken out of the world and dropped; its works cancelled.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
-        for ticket in self.pacing.reading.iter().chain(self.pacing.table.iter()) {
+        for ticket in self
+            .pacing
+            .reading
+            .iter()
+            .chain(self.pacing.table.iter())
+            .chain(self.pacing.hashes.iter())
+        {
             let _ = self.opener.cancel_background(*ticket);
         }
         context.remove_resource(STATE_RESOURCE);
@@ -728,6 +878,9 @@ pub(crate) enum ReadOutcome {
         package: PackageId,
         reread: Result<RereadPackage, ShaderError>,
     },
+    /// A file longer than `shader.package.parallel_hash_bytes`: read, its parts to hash apart
+    /// before it is checked.
+    Hash(Box<PackageBytes>),
 }
 
 /// The reading of one path, in the background: the packages a folder holds, or the one package of
@@ -739,25 +892,46 @@ pub(crate) struct ReadWork {
     layouts: &'static [(&'static str, t3dd_collections::ContentHash)],
     /// The most bytes of a file read (`shader.package.max_bytes`).
     max_bytes: u64,
+    /// The size of the parts of a long package hashed apart (`shader.package.parallel_hash_bytes`).
+    part_bytes: usize,
+    /// The bytes read already, their hash joined from their parts: checked only.
+    given: Option<PackageBytes>,
     pub(crate) outcome: Option<ReadOutcome>,
 }
 
 impl ReadWork {
-    /// Reads `self.path`: the list of the packages of a folder, or the package of a file.
+    /// Reads `self.path`: the list of the packages of a folder, or the package of a file; a long
+    /// one handed back to be hashed in parts; bytes given, checked only.
     pub(crate) fn run(&mut self) {
-        let listed = match self.reading {
-            Reading::Restore(package) => {
-                let reread = PackageBytes::read_file(&self.path, self.max_bytes)
-                    .map_err(ShaderError::from)
-                    .and_then(reread_package);
-                self.outcome = Some(ReadOutcome::Reread { package, reread });
-                return;
-            }
-            Reading::Path => std::fs::read_dir(&self.path).ok(),
-            Reading::File => None,
+        if let Some(bytes) = self.given.take() {
+            self.outcome = Some(self.checked(Ok(bytes)));
+            return;
+        }
+        let bytes = match self.reading {
+            Reading::Path => match std::fs::metadata(&self.path) {
+                Ok(named) if named.is_dir() => {
+                    self.outcome = Some(self.listed());
+                    return;
+                }
+                _ => PackageBytes::read_file(&self.path, self.max_bytes),
+            },
+            // Listed in a folder: a link is not followed.
+            Reading::File => PackageBytes::read_listed_file(&self.path, self.max_bytes),
+            Reading::Restore(_) => PackageBytes::read_file(&self.path, self.max_bytes),
         };
-        self.outcome = Some(match listed {
-            Some(entries) => {
+        self.outcome = Some(match bytes {
+            Ok(bytes) if bytes.hash_parts(self.part_bytes).len() > 1 => {
+                ReadOutcome::Hash(Box::new(bytes))
+            }
+            read => self.checked(read.map_err(ShaderError::from)),
+        });
+    }
+
+    /// The packages of the folder `self.path`, its regular files only; a folder that cannot be
+    /// listed is unreadable, with the kind of its error.
+    fn listed(&self) -> ReadOutcome {
+        match std::fs::read_dir(&self.path) {
+            Ok(entries) => {
                 // Regular files only: a folder, a link or a pipe named as a package is not read.
                 let mut files: Vec<PathBuf> = entries
                     .filter_map(Result::ok)
@@ -771,13 +945,25 @@ impl ReadWork {
                 files.sort();
                 ReadOutcome::Listed(files)
             }
-            None => ReadOutcome::Read(
-                PackageBytes::read_file(&self.path, self.max_bytes)
-                    .map_err(ShaderError::from)
-                    .and_then(|bytes| prepare_package(&self.path, bytes, self.layouts))
+            Err(error) => ReadOutcome::Read(Err(ShaderError::from(PackageError::Unreadable {
+                kind: error.kind(),
+            }))),
+        }
+    }
+
+    /// The check of the bytes `read`: the package prepared, or the bytes read again for a loaded
+    /// one.
+    fn checked(&self, read: Result<PackageBytes, ShaderError>) -> ReadOutcome {
+        match self.reading {
+            Reading::Restore(package) => ReadOutcome::Reread {
+                package,
+                reread: read.and_then(reread_package),
+            },
+            Reading::Path | Reading::File => ReadOutcome::Read(
+                read.and_then(|bytes| prepare_package(&self.path, bytes, self.layouts))
                     .map(Box::new),
             ),
-        });
+        }
     }
 }
 
@@ -790,6 +976,35 @@ impl BackgroundWork for ReadWork {
 
     fn name(&self) -> &'static str {
         "shader.read_packages"
+    }
+}
+
+/// The hashing of one part of a package read, in the background: its value, which the module joins
+/// with those of the other parts.
+pub(crate) struct HashWork {
+    bytes: Arc<PackageBytes>,
+    part: Range<usize>,
+    /// The rank of its part.
+    rank: usize,
+    pub(crate) value: Option<ContentPart>,
+}
+
+impl HashWork {
+    /// Hashes its part.
+    pub(crate) fn run(&mut self) {
+        self.value = self.bytes.hash_part(self.part.clone());
+    }
+}
+
+impl BackgroundWork for HashWork {
+    fn step(&mut self, _ctx: &BackgroundContext<'_>) -> BackgroundStep {
+        let _zone = t3dd_profiling::cpu_zone!("shader.hash_package");
+        self.run();
+        BackgroundStep::Done
+    }
+
+    fn name(&self) -> &'static str {
+        "shader.hash_package"
     }
 }
 

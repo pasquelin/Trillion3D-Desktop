@@ -48,6 +48,19 @@ pub(crate) fn system() -> ShaderSystem {
 /// A package whose one interface reads [`DRAW_PUSH`] with the layout `hash`, and whose signature
 /// no key holds.
 pub(crate) fn package(hash: [u8; 32]) -> PackageBytes {
+    package_sized(hash, 0)
+}
+
+/// [`package`] with one artifact of `artifact_bytes` bytes when it is not 0, read by no recipe.
+pub(crate) fn package_sized(hash: [u8; 32], artifact_bytes: usize) -> PackageBytes {
+    let artifacts = if artifact_bytes == 0 {
+        Vec::new()
+    } else {
+        vec![Artifact {
+            bytes: (0..artifact_bytes).map(|at| (at % 241) as u8).collect(),
+            interface: 0,
+        }]
+    };
     let package = Package {
         header: Header {
             api: PackageApi::Metal,
@@ -57,7 +70,7 @@ pub(crate) fn package(hash: [u8; 32]) -> PackageBytes {
             table: vec![1, 0, 0, 0, 0, 0, 0, 0],
             signature: [0; SIGNATURE_BYTES],
         },
-        artifacts: Vec::new(),
+        artifacts,
         interfaces: vec![Interface {
             structures: vec![SharedStructure {
                 name: DRAW_PUSH.to_owned(),

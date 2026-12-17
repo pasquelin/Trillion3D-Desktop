@@ -534,6 +534,7 @@ mod set {
                 .system
                 .recipe_line(id)
                 .ok_or_else(super::unknown_recipe)?;
+            let name = state.system.recipe_name_id(id);
             Ok(RecipeDetail {
                 recipe: recipe_entry(&line),
                 pipelines: state
@@ -546,7 +547,7 @@ mod set {
                     .system
                     .known_cases()
                     .cases()
-                    .filter(|(name, _, _)| t3dd_collections::name_text(*name) == line.name)
+                    .filter(|(case, _, _)| Some(*case) == name)
                     .map(|(_, _, uses)| uses)
                     .sum(),
             })

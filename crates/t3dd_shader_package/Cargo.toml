@@ -28,6 +28,11 @@ rkyv = { workspace = true }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 
+# The flags of the opening of a file under Unix (`O_NONBLOCK`, `O_NOFOLLOW`): constants only, read
+# by `OpenOptionsExt::custom_flags`, without any call into the system of our own.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [features]
 # The one writing of a package (`write_package`): turned on by the tool that builds packages and by
 # the tooling only, never by the game nor by the module `shader`, so that a shipped game holds no

@@ -8,7 +8,7 @@ use t3dd_module::ModuleDefinition;
 
 use super::*;
 use crate::recipe::{AxisValues, RecipeId};
-use crate::system::tests::{package, system};
+use crate::system::tests::{package, package_sized, system};
 use crate::variants::Candidate;
 
 /// The module declares its settings, its codes, its state and its commands, twice the same.
@@ -26,6 +26,8 @@ fn reading(path: PathBuf) -> ReadWork {
         reading: Reading::Path,
         layouts: system().layouts(),
         max_bytes: u64::MAX,
+        part_bytes: usize::MAX,
+        given: None,
         outcome: None,
     }
 }
@@ -109,6 +111,82 @@ fn a_folder_lists_its_files_only() {
     assert!(matches!(
         file.outcome,
         Some(ReadOutcome::Read(Err(ShaderError::Package(_))))
+    ));
+}
+
+/// A package longer than the size of a part is handed back to be hashed in parts; each part
+/// hashed by its own work, the values joined, the package is checked and prepared without being
+/// hashed again; a folder that cannot be listed is unreadable. Fault seen failing: no hashing in
+/// parts, a hash joined that its check refused.
+#[test]
+fn a_long_package_is_hashed_in_parts() {
+    let folder = std::env::temp_dir().join(format!("t3dd_shader_hash_{}", std::process::id()));
+    let file = folder.join(format!("long.{PACKAGE_EXTENSION}"));
+    let Ok(()) = std::fs::create_dir_all(&folder) else {
+        panic!("a folder of the test");
+    };
+    let written = std::fs::write(&file, package_sized([3; 32], 9_000).as_slice());
+    let mut work = ReadWork {
+        part_bytes: 1_024,
+        ..reading(file.clone())
+    };
+    work.run();
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(written.is_ok(), "a file of the test");
+    let Some(ReadOutcome::Hash(bytes)) = work.outcome.take() else {
+        panic!("a long package is hashed in parts");
+    };
+    let bytes = Arc::new(*bytes);
+    let parts = bytes.hash_parts(1_024);
+    assert!(parts.len() > 2);
+    let values: Option<Vec<ContentPart>> = parts
+        .iter()
+        .enumerate()
+        .map(|(rank, part)| {
+            let mut hash = HashWork {
+                bytes: Arc::clone(&bytes),
+                part: part.clone(),
+                rank,
+                value: None,
+            };
+            assert_eq!(hash.name(), "shader.hash_package");
+            hash.run();
+            hash.value
+        })
+        .collect();
+    let Some((values, mut bytes)) = values.zip(Arc::into_inner(bytes)) else {
+        panic!("every part hashed, the bytes whole again");
+    };
+    assert!(bytes.join_hash(1_024, &values));
+    let mut checked = ReadWork {
+        given: Some(bytes),
+        ..reading(file)
+    };
+    checked.run();
+    assert!(matches!(checked.outcome, Some(ReadOutcome::Read(Ok(_)))));
+}
+
+/// A folder that cannot be listed is unreadable, with the kind of its error. Fault seen failing:
+/// a folder not listed read as a file, its error lost.
+#[cfg(unix)]
+#[test]
+fn a_folder_not_listed_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir().join(format!("t3dd_shader_shut_{}", std::process::id()));
+    let Ok(()) = std::fs::create_dir_all(&folder) else {
+        panic!("a folder of the test");
+    };
+    let shut = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000));
+    let mut work = reading(folder.clone());
+    work.run();
+    let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(shut.is_ok());
+    assert!(matches!(
+        work.outcome,
+        Some(ReadOutcome::Read(Err(ShaderError::Package(
+            PackageError::Unreadable { .. }
+        ))))
     ));
 }
 

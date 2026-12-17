@@ -335,6 +335,12 @@ pub struct ShaderSystem {
     reread: Vec<PackageId>,
     /// The packages taken by `take_reread` whose reading has not ended.
     rereading: Vec<PackageId>,
+    /// The packages whose reading again was refused (a file removed, unreadable, or changed since
+    /// its loading): not asked again until they are unloaded, loaded again, or a setting changes.
+    reread_refused: Vec<PackageId>,
+    /// The creations that wait for bytes given back, read again: created at the point of service
+    /// that finds them, before the bytes go back again.
+    parked: Vec<Parked>,
     /// What asks a point of service of the module: a creation or a reading again asked by a
     /// request.
     wake: Option<Box<dyn Fn() + Send + Sync>>,
@@ -343,6 +349,40 @@ pub struct ShaderSystem {
     known: KnownCases,
     changed: bool,
     counts: ShaderCounts,
+}
+
+/// A creation that waits for bytes given back, read again (§3.10).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Parked {
+    recipe: RecipeId,
+    variant: usize,
+    need: Need,
+    /// It came from the queue of the gate, its place in the gate kept.
+    counted: bool,
+}
+
+/// What a creation finds of the bytes it is made from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BytesFor {
+    /// Held: it is created now.
+    Held,
+    /// Given back: these packages are read again, and it waits.
+    ReadAgain([Option<PackageId>; 2]),
+    /// Given back, and their reading again was refused: it is not created.
+    Refused,
+}
+
+/// What becomes of a creation parked, at a point of service.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ParkedEnd {
+    /// It still waits.
+    Waits,
+    /// Its recipe is gone, or its pipeline was made meanwhile: nothing to create.
+    Gone,
+    /// Its bytes will never come back: it is not created.
+    Refused,
+    /// Its bytes are back: it is created now.
+    Create,
 }
 
 /// How a creation stands with the gate of loading.
@@ -449,6 +489,8 @@ impl ShaderSystem {
             release_due: false,
             reread: Vec::new(),
             rereading: Vec::new(),
+            reread_refused: Vec::new(),
+            parked: Vec::new(),
             wake: None,
             paused: false,
             unforeseen,
@@ -482,6 +524,8 @@ impl ShaderSystem {
             self.known.reserve();
         }
         self.config = ShaderConfig { policy, ..config };
+        // A setting changed: a reading again refused may be asked again.
+        self.reread_refused.clear();
         // Due when the bytes go back under the configuration in force, and no longer due when
         // they stay.
         self.release_due = self.loading_done && !self.config.keeps_bytes();
@@ -560,6 +604,17 @@ impl ShaderSystem {
         prepared: PreparedPackage,
     ) -> Result<PackageId, ShaderError> {
         let refused = |part: &'static str| ShaderError::PackageRefused { part };
+        // A recipe is known by its name (its captured cases, its commands): a name loaded already
+        // from another package is refused, before anything is taken.
+        let names: HashSet<NameId> = prepared.decls.iter().map(|decl| decl.name_id).collect();
+        if self
+            .recipes
+            .iter()
+            .flatten()
+            .any(|decl| names.contains(&decl.name_id))
+        {
+            return Err(refused("recipe name loaded already"));
+        }
         let table = prepared
             .bytes
             .as_slice()
@@ -709,6 +764,17 @@ impl ShaderSystem {
         });
         self.reread.retain(|reread| *reread != package);
         self.rereading.retain(|reread| *reread != package);
+        self.reread_refused.retain(|refused| *refused != package);
+        let queued = &mut self.queued;
+        let gate = &self.gate;
+        self.parked.retain(|parked| {
+            let keep = !gone.contains(&parked.recipe);
+            if !keep && parked.counted {
+                queued.remove(&queue_key(parked.recipe, parked.variant));
+                gate.leave(false);
+            }
+            keep
+        });
         let queued = &mut self.queued;
         let gate = &self.gate;
         self.queue.retain(|item| {
@@ -783,6 +849,11 @@ impl ShaderSystem {
     /// The name of a live recipe.
     pub(crate) fn recipe_name(&self, recipe: RecipeId) -> Option<&str> {
         self.recipe(recipe).map(|decl| decl.name.as_str())
+    }
+
+    /// The interned name of a live recipe: what its captured cases are known by.
+    pub(crate) fn recipe_name_id(&self, recipe: RecipeId) -> Option<NameId> {
+        self.recipe(recipe).map(|decl| decl.name_id)
     }
 
     /// The loaded packages, counted without a line.
@@ -954,7 +1025,11 @@ impl ShaderSystem {
     /// Gives the bytes of the artifacts back when they are due and nothing waits to be created
     /// from them: at the end of the loading, or at the point of service that empties the queue.
     fn release_if_due(&mut self) {
-        if self.release_due && self.queue.is_empty() && self.in_flight.is_empty() {
+        if self.release_due
+            && self.queue.is_empty()
+            && self.parked.is_empty()
+            && self.in_flight.is_empty()
+        {
             self.release_due = false;
             for loaded in self.packages.iter_mut().flatten() {
                 loaded.bytes = None;
@@ -981,9 +1056,83 @@ impl ShaderSystem {
         [self.given_back(recipe), neutral]
     }
 
-    /// Asks `package` read again, once: not while it is asked or read again already.
+    /// What the creation of `recipe` finds of the bytes it is made from.
+    fn bytes_for(&self, recipe: RecipeId) -> BytesFor {
+        let given_back = self.bytes_given_back(recipe);
+        if given_back.iter().all(Option::is_none) {
+            BytesFor::Held
+        } else if given_back
+            .iter()
+            .flatten()
+            .any(|package| self.reread_refused.contains(package))
+        {
+            BytesFor::Refused
+        } else {
+            BytesFor::ReadAgain(given_back)
+        }
+    }
+
+    /// Parks `parked` until the bytes of `packages` are read again, each asked once.
+    fn park(&mut self, parked: Parked, packages: [Option<PackageId>; 2]) {
+        for package in packages.into_iter().flatten() {
+            self.ask_reread(package);
+        }
+        if !self.parked.contains(&parked) {
+            self.parked.push(parked);
+        }
+    }
+
+    /// The creations parked, at the point of service: those whose bytes are back created, those
+    /// whose bytes will not come back let go (as failed in the gate), the others waiting. In place.
+    fn serve_parked(&mut self, device: &GpuDevice) {
+        let mut at = 0;
+        while let Some(parked) = self.parked.get(at).copied() {
+            let end = if self.recipe(parked.recipe).is_none()
+                || self.by_key.contains_key(&(parked.recipe, parked.variant))
+            {
+                ParkedEnd::Gone
+            } else {
+                match self.bytes_for(parked.recipe) {
+                    BytesFor::Held => ParkedEnd::Create,
+                    BytesFor::Refused => ParkedEnd::Refused,
+                    // A reading again lost is asked again.
+                    BytesFor::ReadAgain(packages) => {
+                        for package in packages.into_iter().flatten() {
+                            self.ask_reread(package);
+                        }
+                        ParkedEnd::Waits
+                    }
+                }
+            };
+            if end == ParkedEnd::Waits {
+                at += 1;
+                continue;
+            }
+            let _ = self.parked.remove(at);
+            if parked.counted {
+                self.queued
+                    .remove(&queue_key(parked.recipe, parked.variant));
+            }
+            match end {
+                ParkedEnd::Create => {
+                    let gate = GateEntry::of(parked.counted, parked.need == Need::ForLoad);
+                    let _ = self.create(device, parked.recipe, parked.variant, parked.need, gate);
+                }
+                ParkedEnd::Gone | ParkedEnd::Refused if parked.counted => {
+                    self.gate.leave(end == ParkedEnd::Refused);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Asks `package` read again, once: not while it is asked or read again already, nor after
+    /// its reading again was refused.
     fn ask_reread(&mut self, package: PackageId) {
-        if !self.reread.contains(&package) && !self.rereading.contains(&package) {
+        if !self.reread.contains(&package)
+            && !self.rereading.contains(&package)
+            && !self.reread_refused.contains(&package)
+        {
             self.reread.push(package);
             self.wake();
         }
@@ -1023,8 +1172,10 @@ impl ShaderSystem {
 
     /// Gives `package` its bytes again, read again from its file: the same package, byte for byte
     /// (the hash of its archived form unchanged: its signed table, its signature and every artifact
-    /// at the same place). The next request creates from them. Its reading again ended, whatever
-    /// `reread` holds: a next request may ask another.
+    /// at the same place). The creations parked for them are made at the next point of service;
+    /// then the bytes go back again when they are due. Its reading again ended, whatever `reread`
+    /// holds; refused, it is not asked again until the package is unloaded, loaded again, or a
+    /// setting changes.
     ///
     /// # Errors
     ///
@@ -1037,17 +1188,30 @@ impl ShaderSystem {
     ) -> Result<(), ShaderError> {
         self.reread_lost(package);
         let index = self.package_slot(package)?;
-        let reread = reread?;
         let loaded = self.packages[index]
             .as_mut()
             .ok_or(ShaderError::UnknownPackage)?;
-        if reread.hash != loaded.hash {
-            return Err(ShaderError::PackageRefused {
-                part: "package changed since its loading",
-            });
+        let same = reread.and_then(|reread| {
+            if reread.hash == loaded.hash {
+                Ok(reread)
+            } else {
+                Err(ShaderError::PackageRefused {
+                    part: "package changed since its loading",
+                })
+            }
+        });
+        match same {
+            Ok(reread) => {
+                loaded.bytes = Some(reread.bytes);
+                // Given back again once the creations that waited for them are out.
+                self.release_due = self.loading_done && !self.config.keeps_bytes();
+                Ok(())
+            }
+            Err(error) => {
+                self.reread_refused.push(package);
+                Err(error)
+            }
         }
-        loaded.bytes = Some(reread.bytes);
-        Ok(())
     }
 
     /// Suspends the creations handed from the queue (`shader.prepare.pause`).
@@ -1109,18 +1273,26 @@ impl ShaderSystem {
             // The policy first: nothing is read again for a creation it refuses.
             self.counts.refused_after_load += 1;
         } else {
-            let given_back = self.bytes_given_back(recipe);
-            if given_back.iter().all(Option::is_none) {
-                let queued = self.take_queued(recipe, variant);
-                let gate = GateEntry::of(queued, need == Need::ForLoad);
-                let rank = self.create(device, recipe, variant, need, gate)?;
-                self.wake();
-                return Ok(self.own(rank, owner, quality));
-            }
-            // Bytes it needs were given back after the gate: read again in the background, the
-            // next request creates from them.
-            for package in given_back.into_iter().flatten() {
-                self.ask_reread(package);
+            match self.bytes_for(recipe) {
+                BytesFor::Held => {
+                    let queued = self.take_queued(recipe, variant);
+                    let gate = GateEntry::of(queued, need == Need::ForLoad);
+                    let rank = self.create(device, recipe, variant, need, gate)?;
+                    self.wake();
+                    return Ok(self.own(rank, owner, quality));
+                }
+                // Bytes it needs were given back after the gate: read again in the background,
+                // and the creation made at the point of service that finds them.
+                BytesFor::ReadAgain(packages) => {
+                    let parked = Parked {
+                        recipe,
+                        variant,
+                        need,
+                        counted: false,
+                    };
+                    self.park(parked, packages);
+                }
+                BytesFor::Refused => {}
             }
         }
         match self.by_key.get(&(recipe, branching)).copied() {
@@ -1136,6 +1308,11 @@ impl ShaderSystem {
         let queued = self.queued.remove(&key);
         if queued && self.queue.escalate(key) {
             let _ = self.queue.take_next();
+        } else if queued {
+            // Parked from the queue for its bytes, now held: taken out of the parked.
+            self.parked.retain(|parked| {
+                !(parked.counted && queue_key(parked.recipe, parked.variant) == key)
+            });
         }
         queued
     }
@@ -1410,6 +1587,9 @@ impl ShaderSystem {
             *changed = true;
             false
         });
+        if !self.paused {
+            self.serve_parked(device);
+        }
         let limit = usize::try_from(self.config.in_flight).unwrap_or(usize::MAX);
         while !self.paused && self.in_flight.len() < limit {
             let Some(item) = self.queue.take_next() else {
@@ -1424,14 +1604,31 @@ impl ShaderSystem {
                 || self.by_key.contains_key(&(item.recipe, variant))
             {
                 self.gate.leave(false);
-            } else {
-                let _ = self.create(
-                    device,
-                    item.recipe,
-                    variant,
-                    Need::ForLoad,
-                    GateEntry::Counted,
-                );
+                continue;
+            }
+            match self.bytes_for(item.recipe) {
+                BytesFor::Held => {
+                    let _ = self.create(
+                        device,
+                        item.recipe,
+                        variant,
+                        Need::ForLoad,
+                        GateEntry::Counted,
+                    );
+                }
+                // Its bytes, or those of its neutral matter, were given back: read again, it
+                // waits for them with its place in the gate.
+                BytesFor::ReadAgain(packages) => {
+                    self.queued.insert(item.key);
+                    let parked = Parked {
+                        recipe: item.recipe,
+                        variant,
+                        need: Need::ForLoad,
+                        counted: true,
+                    };
+                    self.park(parked, packages);
+                }
+                BytesFor::Refused => self.gate.leave(true),
             }
         }
         self.release_if_due();
@@ -1492,7 +1689,7 @@ impl ShaderSystem {
     /// The creations still waiting in the queue of the gate, and those in flight.
     pub fn waiting(&self) -> (u32, u32) {
         (
-            t3dd_base::saturated_u32(self.queue.len()),
+            t3dd_base::saturated_u32(self.queue.len().saturating_add(self.parked.len())),
             t3dd_base::saturated_u32(self.in_flight.len()),
         )
     }

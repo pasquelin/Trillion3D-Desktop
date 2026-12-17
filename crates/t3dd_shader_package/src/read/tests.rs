@@ -486,3 +486,48 @@ fn a_named_pipe_is_refused_unopened() {
         Err(PackageError::NotAFile)
     );
 }
+
+/// A package hashed in parts then joined is read as the one hashed in one pass, and a part changed
+/// is refused by its hash; a listed file that is a link is refused. Fault seen failing: a joined
+/// hash that differs from the one of one pass, or a link followed out of its folder.
+#[test]
+fn a_package_hashed_in_parts_reads_as_one_pass() {
+    let mut package = sample();
+    package.artifacts[0].bytes = (0..40_000_u32).map(|at| (at % 249) as u8).collect();
+    let mut bytes = written(&package);
+    let parts = bytes.hash_parts(4_096);
+    assert!(parts.len() > 2);
+    let values: Vec<_> = parts
+        .iter()
+        .filter_map(|part| bytes.hash_part(part.clone()))
+        .collect();
+    assert!(bytes.join_hash(4_096, &values));
+    assert!(read_package(&bytes).is_ok());
+    let mut changed = values.clone();
+    changed.swap(0, 1);
+    assert!(bytes.join_hash(4_096, &changed));
+    assert_eq!(
+        read_package(&bytes).map(|_| ()),
+        Err(malformed("content hash", 0, None))
+    );
+    assert!(!bytes.join_hash(4_096, &values[1..]));
+    assert!(read_package(&bytes).is_ok());
+}
+
+/// A file listed in a folder that is a link is refused, never followed. Fault seen failing: the
+/// link followed to a file out of its folder.
+#[cfg(unix)]
+#[test]
+fn a_listed_link_is_refused() {
+    let folder = TestFolder::new("link");
+    let file = folder.0.join(format!("file.{PACKAGE_EXTENSION}"));
+    let link = folder.0.join(format!("link.{PACKAGE_EXTENSION}"));
+    assert!(std::fs::write(&file, written(&sample()).as_slice()).is_ok());
+    assert!(std::os::unix::fs::symlink(&file, &link).is_ok());
+    assert!(PackageBytes::read_file(&link, u64::MAX).is_ok());
+    assert_eq!(
+        PackageBytes::read_listed_file(&link, u64::MAX).map(|_| ()),
+        Err(PackageError::NotAFile)
+    );
+    assert!(PackageBytes::read_listed_file(&file, u64::MAX).is_ok());
+}
