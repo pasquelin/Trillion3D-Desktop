@@ -305,6 +305,9 @@ fn joined<T>(handle: std::thread::JoinHandle<T>, what: &str) -> Result<T, String
         .map_err(|_| format!("{what}: the thread panicked"))
 }
 
+/// The number of the agent of the tests, the source of their calls.
+const TEST_AGENT: u32 = 7;
+
 /// The source of the connection of the tests: of the origin `link`, made by an agent, with
 /// every class granted out of confirmation; `approve` kept when `terminal` says so, which only a
 /// terminal keeps.
@@ -341,21 +344,20 @@ fn gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
 
 /// A gate over `registry` for the agent of the tests, its router started on `threads`.
 fn agent_gate_on(registry: &Arc<Registry>, threads: &dyn ServeThreads) -> io::Result<GateHost> {
-    gate_on(registry, agent_source(7, false), threads)
+    gate_on(registry, agent_source(TEST_AGENT, false), threads)
 }
 
 /// The token of the answer `asked` of a call that waits for a person; a failure of the test,
-/// said, when the call was answered otherwise.
+/// said, when the call was answered otherwise or without its token.
 #[track_caller]
 fn waiting_for_a_person(asked: &Value) -> Outcome<String> {
     assert_eq!(
         asked["error"]["code"], "command.needs_confirmation",
         "{asked}"
     );
-    Ok(asked["error"]["details"]["token"]
-        .as_str()
-        .ok_or("a token")?
-        .to_owned())
+    let token = asked["error"]["details"]["token"].as_str();
+    assert!(token.is_some(), "a token in {asked}");
+    Ok(token.unwrap_or_default().to_owned())
 }
 
 /// A gate over `registry` for `source`, with the settings by default, its router started on
@@ -380,7 +382,11 @@ fn confirming_gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
     let grants = Grants::NONE
         .grant(Effect::Observe)
         .under_confirmation(Effect::Control);
-    gate_on(registry, agent_source_with(7, grants, false), &StdThreads)
+    gate_on(
+        registry,
+        agent_source_with(TEST_AGENT, grants, false),
+        &StdThreads,
+    )
 }
 
 /// A call of `relay.value.set` carrying `value` (queued for the boundary) through `gate`, on a
@@ -1347,7 +1353,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
         Some("command.permission_denied")
     );
     // Given to the gate, `approve` is taken from it: only a person approves.
-    let gate = gate_on(&registry, agent_source(7, true), &StdThreads)?;
+    let gate = gate_on(&registry, agent_source(TEST_AGENT, true), &StdThreads)?;
     let refused = json_of(&gate.call(&HostCall::new("confirmation.approve", &approve)))?;
     assert_eq!(
         refused["error"]["code"], "command.permission_denied",
@@ -1363,7 +1369,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
     assert_eq!(applied.origin, CallOrigin::Link.byte());
     assert_eq!(
         applied.invocation().source,
-        agent_source(7, false).id(),
+        agent_source(TEST_AGENT, false).id(),
         "the call went by the source given"
     );
     Ok(())
@@ -1704,7 +1710,7 @@ fn served_gate_on(
     router: &dyn ServeThreads,
 ) -> Outcome<(Serving, GateHost, SettingsInbox)> {
     // The source of an agent with the scopes of the settings, as the host gives it.
-    let source = agent_source_with(7, settings.grants(), false);
+    let source = agent_source_with(TEST_AGENT, settings.grants(), false);
     let gate = GateHost::new(Arc::clone(registry), source, &settings, router)?;
     let server = McpServer::new(Box::new(gate.clone()), settings);
     let inbox = server.settings_inbox();
