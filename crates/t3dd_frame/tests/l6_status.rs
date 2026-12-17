@@ -29,7 +29,7 @@ use t3dd_command::{CallRequest, Envelope, Registry, codes as command_codes};
 use t3dd_ecs::{TypeRegistry, WorldId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{
-    FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
+    FRAME_SET, FrameStatus, STATE_PUBLISHED, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow, LotKind,
@@ -180,6 +180,13 @@ fn frame_commands_reachable() {
             assert!(decl.plan.is_none(), "{name} changes nothing: no plan");
             assert!(!decl.examples.is_empty(), "{name}: an example");
         }
+        // The event a wait follows beside its own (`frame.md` amendment 19 point 176), declared
+        // with the set: a subscriber reaches it.
+        assert!(
+            none.topic(STATE_PUBLISHED.name).is_some(),
+            "{} is a topic of the registry",
+            STATE_PUBLISHED.name
+        );
         // No frame loop in the host: nothing to read, said.
         let envelope = call(&none, FrameStatusCommand::NAME, "{}");
         assert_eq!(envelope.error_code(), Some(command_codes::UNAVAILABLE));

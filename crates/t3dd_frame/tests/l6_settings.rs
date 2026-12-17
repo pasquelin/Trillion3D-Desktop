@@ -139,6 +139,18 @@ fn frame_settings_declared() {
             Scope::Track,
         ),
         (
+            t3dd_frame::settings::FrameRunSettings::STOP_AFTER_TICKS_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameRunSettings::STOP_AFTER_MS_NAME,
+            Scope::Global,
+        ),
+        (
+            t3dd_frame::settings::FrameWaitSettings::TIMER_SLACK_NS_NAME,
+            Scope::Global,
+        ),
+        (
             FrameInterpolationBlendSettings::BLEND_SPAN_MS_NAME,
             Scope::Output,
         ),
@@ -173,6 +185,14 @@ fn frame_settings_declared() {
         )))
     );
     assert_eq!(interpolation.blend_ticks, None);
+    // A loop runs until it is told to stop, and the timer slack is the system's: 0 each.
+    for name in [
+        t3dd_frame::settings::FrameRunSettings::STOP_AFTER_TICKS_NAME,
+        t3dd_frame::settings::FrameRunSettings::STOP_AFTER_MS_NAME,
+        t3dd_frame::settings::FrameWaitSettings::TIMER_SLACK_NS_NAME,
+    ] {
+        assert_eq!(value(name), Some(SettingValue::Unsigned(0)), "{name}");
+    }
     // Declared twice, the sets are refused: one name has one owner.
     let mut twice = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     twice.declare_keys(FAMILY_KEYS, &[]);
