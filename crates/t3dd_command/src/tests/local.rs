@@ -323,6 +323,78 @@ fn drag(round: i32) -> DragArgs {
     }
 }
 
+/// A registry of the settings `local_settings(SMALL_RING, most)`, its main track open, a
+/// source that keeps its envelopes, and the answers kept.
+fn small_reserve(most: u32) -> Outcome<(Registry, Track, CallSource, KeptAnswers)> {
+    let registry = local_registry(&local_settings(SMALL_RING, most))?;
+    let track = Track::open(&registry, TrackId::MAIN)?;
+    let source = keeping_source(&registry);
+    Ok((registry, track, source, KeptAnswers::default()))
+}
+
+/// Calls each of `requests` from `source`, all in flight at once, plays the boundary, then gives
+/// each answer back, in the order of the calls.
+fn given_back_in_order<'a>(
+    registry: &Registry,
+    track: &mut Track,
+    source: &mut CallSource,
+    answers: &mut KeptAnswers,
+    requests: impl IntoIterator<Item = CallRequest<'a>>,
+) -> Outcome {
+    let mut calls = Vec::new();
+    for request in requests {
+        match registry.call(source, request) {
+            CallTicket::Queued(invocation) => calls.push(invocation),
+            CallTicket::Ready(envelope) => return Err(format!("{envelope:?}").into()),
+        }
+    }
+    track.step(registry);
+    for invocation in calls {
+        let answer = answer_to(answers, registry, invocation)?;
+        source.give_back(answer);
+    }
+    Ok(())
+}
+
+/// The script of `session.export_script`, answered at once by `ticket`.
+pub(super) fn exported_script(ticket: CallTicket) -> Outcome<String> {
+    Ok(ticket
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| result.script.clone())
+        })
+        .ok_or("a script")?)
+}
+
+/// Replays `script` by `script.run`, as fast as it can, called from `source`, `runner` and
+/// `track` turned until its report, which says it done: the lines it played, and the call of
+/// the run.
+#[track_caller]
+pub(super) fn replayed_asap(
+    registry: &Registry,
+    runner: &HeldJobs,
+    track: &mut Track,
+    source: &mut CallSource,
+    script: &str,
+) -> Outcome<(usize, crate::ids::InvocationId)> {
+    let replay = serde_json::json!({"script": script, "timing": "asap"}).to_string();
+    let pending = registry
+        .call(source, CallRequest::json("script.run", &replay))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    let (report, _) =
+        super::lot::run_until_answered(registry, runner, track, pending.invocation, 400);
+    let report = report.ok_or("a report")?;
+    let lines = report
+        .result_as::<crate::scripts::ScriptReport>()
+        .ok_or("the report")?;
+    assert_eq!(lines.status, "done", "{report:?}");
+    Ok((lines.lines.len(), pending.invocation))
+}
+
 /// Calls `name` with `args` lent, plays the boundary, and takes its answer.
 fn lent_call(
     registry: &Registry,
@@ -349,10 +421,7 @@ fn canonical(args: &dyn Reflect) -> Outcome<Vec<u8>> {
 
 #[test]
 fn a_local_call_allocates_nothing_once_warm() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
     let mut args = drag(0);
     for round in 0..1000 {
         args.x = f64::from(round);
@@ -386,10 +455,7 @@ fn a_local_call_allocates_nothing_once_warm() -> Outcome {
 
 #[test]
 fn a_non_finite_float_is_refused() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
     // No field of the arguments of a command admits an infinity (JSON, the form of the journal
     // and of a replay, has none): each float that is not finite is refused at the gate, as in
     // JSON, the field named; nothing runs, nothing is written in the journal.
@@ -428,10 +494,7 @@ fn a_non_finite_float_is_refused() -> Outcome {
 
 #[test]
 fn a_typed_argument_out_of_its_range_is_refused() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
     let wide = DragArgs {
         x: 2.0e6,
         ..drag(1)
@@ -554,10 +617,7 @@ fn the_ring_turns_and_every_kept_entry_reads_back() -> Outcome {
 
 #[test]
 fn an_argument_past_the_ring_leaves_the_old_entries_whole() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
     let mut kept = Vec::new();
     for round in 0..10 {
         let args = drag(round);
@@ -594,10 +654,7 @@ fn an_argument_past_the_ring_leaves_the_old_entries_whole() -> Outcome {
 
 #[test]
 fn a_reused_envelope_carries_nothing_of_its_last_call() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
     let refused = MarkArgs {
         which: 0,
         value: -1,
@@ -643,10 +700,7 @@ fn a_reused_envelope_carries_nothing_of_its_last_call() -> Outcome {
 
 #[test]
 fn a_reused_result_starts_from_its_default() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
     for (round, which) in (0..6).zip([0, 1].into_iter().cycle()) {
         let args = MarkArgs {
             which,
@@ -709,23 +763,17 @@ fn a_reserve_of_zero_keeps_today_s_path() -> Outcome {
 
 #[test]
 fn a_full_reserve_drops_and_counts() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 2))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
-    let mut calls = Vec::new();
-    for round in 0..3 {
-        let args = drag(round);
-        match registry.call(&mut source, CallRequest::lent("gi.view.set", &args)) {
-            CallTicket::Queued(invocation) => calls.push(invocation),
-            CallTicket::Ready(envelope) => return Err(format!("{envelope:?}").into()),
-        }
-    }
-    track.step(&registry);
-    for invocation in calls {
-        let answer = answer_to(&mut answers, &registry, invocation)?;
-        source.give_back(answer);
-    }
+    let (registry, mut track, mut source, mut answers) = small_reserve(2)?;
+    let drags: Vec<DragArgs> = (0..3).map(drag).collect();
+    given_back_in_order(
+        &registry,
+        &mut track,
+        &mut source,
+        &mut answers,
+        drags
+            .iter()
+            .map(|args| CallRequest::lent("gi.view.set", args)),
+    )?;
     let counts = source.reserve_counts();
     assert_eq!((counts.kept, counts.dropped), (2, 1));
     Ok(())
@@ -785,33 +833,13 @@ fn export_script_replays_a_gesture_written_in_place() -> Outcome {
     }
     let reached = track.world.value;
     assert!(source.reserve_counts().hits >= 99);
-    let script = registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", "{}"),
-        )
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| result.script.clone())
-        })
-        .ok_or("a script")?;
+    let script = exported_script(registry.call(
+        &mut source,
+        CallRequest::json("session.export_script", "{}"),
+    ))?;
     track.world.value = 0;
-    let replay = serde_json::json!({"script": script, "timing": "asap"}).to_string();
-    let pending = registry
-        .call(&mut source, CallRequest::json("script.run", &replay))
-        .ready()
-        .ok_or("now")?;
-    assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    let (report, _) =
-        super::lot::run_until_answered(&registry, &runner, &mut track, pending.invocation, 400);
-    let report = report.ok_or("a report")?;
-    let lines = report
-        .result_as::<crate::scripts::ScriptReport>()
-        .ok_or("the report")?;
-    assert_eq!(lines.status, "done", "{report:?}");
-    assert_eq!(lines.lines.len(), 100);
+    let (lines, _) = replayed_asap(&registry, &runner, &mut track, &mut source, &script)?;
+    assert_eq!(lines, 100);
     assert_eq!(track.world.value, reached);
     Ok(())
 }
@@ -873,10 +901,7 @@ fn several_commands_up_to_the_reserve_allocate_nothing_once_warm() -> Outcome {
 
 #[test]
 fn a_full_reserve_gives_its_oldest_to_another_command() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 2))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(2)?;
     let drag_args = drag(1);
     let mark = MarkArgs { which: 0, value: 1 };
     let far = FarArgs { far: 1.0 };
@@ -899,10 +924,7 @@ fn a_full_reserve_gives_its_oldest_to_another_command() -> Outcome {
 
 #[test]
 fn an_unknown_name_takes_no_kept_envelope() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 1))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(1)?;
     let drag_args = drag(1);
     let request = CallRequest::lent("gi.view.set", &drag_args);
     gesture_step(&registry, &mut track, &mut source, &mut answers, request)?;
@@ -949,10 +971,7 @@ fn reserve_envelopes_makes_the_ring_whole_ahead() -> Outcome {
 
 #[test]
 fn a_kept_box_that_takes_no_copy_gives_way_to_a_new_one() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
     let args = drag(2);
     let mut answer = lent_call(
         &registry,
@@ -1058,10 +1077,7 @@ fn a_call_refused_after_its_arguments_keeps_their_box() -> Outcome {
 
 #[test]
 fn a_call_refused_before_its_name_is_checked_keeps_its_command() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(8)?;
     let args = drag(1);
     let request = CallRequest::lent("gi.view.set", &args);
     gesture_step(&registry, &mut track, &mut source, &mut answers, request)?;
@@ -1085,30 +1101,22 @@ fn a_call_refused_before_its_name_is_checked_keeps_its_command() -> Outcome {
 
 #[test]
 fn a_full_reserve_keeps_the_envelopes_given_back_last() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING, 2))?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
+    let (registry, mut track, mut source, mut answers) = small_reserve(2)?;
     let drag_args = drag(1);
     let mark = MarkArgs { which: 0, value: 1 };
     let far = FarArgs { far: 1.0 };
     // Three calls in flight, given back in this order: the drag, the mark, the distance.
-    let mut calls = Vec::new();
-    for request in [
-        CallRequest::lent("gi.view.set", &drag_args),
-        CallRequest::lent("gi.mark.set", &mark),
-        CallRequest::lent("gi.far.set", &far),
-    ] {
-        match registry.call(&mut source, request) {
-            CallTicket::Queued(invocation) => calls.push(invocation),
-            CallTicket::Ready(envelope) => return Err(format!("{envelope:?}").into()),
-        }
-    }
-    track.step(&registry);
-    for invocation in calls {
-        let answer = answer_to(&mut answers, &registry, invocation)?;
-        source.give_back(answer);
-    }
+    given_back_in_order(
+        &registry,
+        &mut track,
+        &mut source,
+        &mut answers,
+        [
+            CallRequest::lent("gi.view.set", &drag_args),
+            CallRequest::lent("gi.mark.set", &mark),
+            CallRequest::lent("gi.far.set", &far),
+        ],
+    )?;
     // Full at the third: the oldest, the drag's, went; the last two stay.
     let counts = source.reserve_counts();
     assert_eq!((counts.kept, counts.dropped), (2, 1), "{counts:?}");
