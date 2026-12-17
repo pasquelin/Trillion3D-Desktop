@@ -97,7 +97,7 @@ fn replay_with(
     args: serde_json::Value,
 ) -> Outcome<ScriptReport> {
     let pending = start(registry, script, args)?;
-    let (report, _) = run_until_answered(registry, runner, track, pending.invocation, 16);
+    let report = run_until_answered(registry, runner, track, pending.invocation, 16);
     let report = report.ok_or("a report")?;
     Ok(report
         .result_as::<ScriptReport>()

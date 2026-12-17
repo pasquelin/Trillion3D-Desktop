@@ -2230,7 +2230,7 @@ fn write_resumed_emitted() -> Outcome {
     }
     let mut source = interface();
     let pending = called_at_once(&registry, &mut source, "persist.pending.resume", "{}")?;
-    let (answer, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 8);
+    let answer = run_until_answered(&registry, &runner, &mut track, pending.invocation, 8);
     assert_eq!(answer.map(|answer| answer.status), Some(Status::Done));
     registry.sort_events(&mut sorter);
     assert_eq!(registry.read_events(&resumed, 0, 16).events.len(), 1);
@@ -2346,7 +2346,7 @@ fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
         r#"{"path":"project:replay.jsonl"}"#,
     )?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    let (refused, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 8);
+    let refused = run_until_answered(&registry, &runner, &mut track, pending.invocation, 8);
     assert_eq!(
         refused.and_then(|answer| answer.error_code()),
         Some(codes::PERMISSION_DENIED)
@@ -2360,7 +2360,7 @@ fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
         "script.run",
         r#"{"path":"project:replay.jsonl"}"#,
     )?;
-    let (done, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
+    let done = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
     assert_eq!(done.map(|answer| answer.status), Some(Status::Done));
     assert_eq!(track.world.value, 1);
     Ok(())

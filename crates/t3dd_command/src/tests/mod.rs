@@ -1175,6 +1175,7 @@ pub(crate) fn called_at_once(
 
 /// Subscribes `source` to `topics` (the arguments of `event.subscribe`) by a call, answered at
 /// once and done.
+#[track_caller]
 pub(crate) fn subscribe_by_call(
     registry: &Registry,
     source: &mut CallSource,
@@ -1214,28 +1215,28 @@ pub(crate) fn exported_script(registry: &Registry, source: &mut CallSource) -> O
 }
 
 /// Runs jobs and steps, at most `rounds` times, until the envelope of `invocation` comes
-/// back over; gives it back with the turns of jobs taken.
+/// back over; gives it back.
 pub(crate) fn run_until_answered(
     registry: &Registry,
     runner: &HeldJobs,
     track: &mut Track,
     invocation: crate::ids::InvocationId,
     rounds: usize,
-) -> (Option<Box<Envelope>>, usize) {
-    let mut turns = 0;
+) -> Option<Box<Envelope>> {
     let mut answers = KeptAnswers::default();
     for _ in 0..rounds {
-        turns += runner.run_once(registry);
+        runner.run_once(registry);
         track.step(registry);
         if let Some(envelope) = answers.take_final(registry, invocation) {
-            return (Some(envelope), turns);
+            return Some(envelope);
         }
     }
-    (None, turns)
+    None
 }
 
 /// Runs `script` by `script.run` as soon as it can (`asap`), checked pending, then jobs and
 /// steps at most `rounds` times until its report: the report.
+#[track_caller]
 pub(crate) fn run_script_asap(
     registry: &Registry,
     runner: &HeldJobs,
@@ -1251,6 +1252,6 @@ pub(crate) fn run_script_asap(
         crate::envelope::Status::Pending,
         "{pending:?}"
     );
-    let (report, _) = run_until_answered(registry, runner, track, pending.invocation, rounds);
+    let report = run_until_answered(registry, runner, track, pending.invocation, rounds);
     Ok(report.ok_or("a report")?)
 }
