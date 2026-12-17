@@ -7,6 +7,7 @@ use core::ops::Range;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rkyv::rancor;
 use rkyv::util::AlignedVec;
@@ -67,7 +68,7 @@ pub struct HashPart {
     range: Range<usize>,
     rank: usize,
     part_bytes: usize,
-    source: (usize, usize),
+    source: (u64, usize),
 }
 
 /// The value of one part, made only by `PackageBytes::hash_part`: what `PackageBytes::join_hash`
@@ -77,7 +78,7 @@ pub struct HashedPart {
     value: ContentPart,
     rank: usize,
     part_bytes: usize,
-    source: (usize, usize),
+    source: (u64, usize),
 }
 
 impl HashedPart {
@@ -94,6 +95,16 @@ pub struct PackageBytes {
     /// The hash of its archived form, joined from its parts hashed apart (`join_hash`): its
     /// reading does not hash it again.
     joined: Option<ContentHash>,
+    /// A number drawn at its making, its own in the process: what its parts and their values
+    /// carry, so that no value of other bytes joins with them (an address may be used again by
+    /// bytes made after these are dropped; this number is not).
+    token: u64,
+}
+
+/// The next number of a `PackageBytes`, drawn once each: one atomic addition.
+fn next_token() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Opens `path` for its reading, the file only: under Unix without waiting (a named pipe opened
@@ -208,6 +219,7 @@ impl PackageBytes {
         Ok(Self {
             bytes,
             joined: None,
+            token: next_token(),
         })
     }
 
@@ -219,10 +231,10 @@ impl PackageBytes {
             .unwrap_or_default()
     }
 
-    /// What names these bytes to their parts: where their buffer lies and its length. A part
-    /// and its value carry it, so that no value of other bytes joins with them.
-    fn source(&self) -> (usize, usize) {
-        (self.bytes.as_ptr().addr(), self.bytes.len())
+    /// What names these bytes to their parts: their number and their length. A part and its
+    /// value carry it, so that no value of other bytes joins with them.
+    fn source(&self) -> (u64, usize) {
+        (self.token, self.bytes.len())
     }
 
     /// The parts its archived form is hashed in, each on a worker of its own, when it is longer
@@ -291,6 +303,7 @@ impl PackageBytes {
         Self {
             bytes,
             joined: None,
+            token: next_token(),
         }
     }
 
@@ -310,6 +323,7 @@ impl PackageBytes {
         Self {
             bytes,
             joined: None,
+            token: next_token(),
         }
     }
 }

@@ -8,7 +8,7 @@ use t3dd_base::HasErrorCode as _;
 use t3dd_command::CommandError;
 
 use crate::error::ShaderError;
-use crate::recipe::{Need, PackageId, PipelineQuality, RecipeId};
+use crate::recipe::{NEEDS, PackageId, PipelineQuality, RecipeId};
 
 /// Fixed (format): the longest text of an identifier, `<slot>v<generation>`.
 pub(crate) const ID_BYTES: u32 = 24;
@@ -33,11 +33,33 @@ fn raw_of(text: &str) -> Option<t3dd_base::RawHandle> {
     ))
 }
 
-/// The refusal `error` of the module as a command gives it: its code, and a sentence.
+/// The refusal `error` of the module as a command gives it: its code, and what it says.
 fn refusal(error: ShaderError) -> CommandError {
     CommandError::new(
         error.code(),
-        t3dd_base::message!("the module shader refused the command; its code says why"),
+        t3dd_base::message!("{why}", why = error.to_string()),
+    )
+}
+
+/// The refusal of a package held (`shader.package_in_use`), naming who holds it: the owners of
+/// its pipelines and the recipes that draw with a neutral matter only it holds.
+fn in_use(state: &crate::module::ShaderState, package: PackageId) -> CommandError {
+    let Ok((owners, recipes)) = state.system.package_holders(package) else {
+        return unknown_package();
+    };
+    let owners: Vec<String> = owners.iter().map(|owner| owner.0.to_string()).collect();
+    let recipes: Vec<&str> = recipes
+        .iter()
+        .map(|name| t3dd_collections::name_text(*name))
+        .collect();
+    CommandError::new(
+        crate::codes::PACKAGE_IN_USE,
+        t3dd_base::message!(
+            "the package is held by the owners [{owners}] and drawn with by the recipes [{recipes}]",
+            owners = owners.join(", "),
+            recipes = recipes.join(", ");
+            hint = "release its owners, or unload the packages of those recipes, then unload it"
+        ),
     )
 }
 
@@ -82,21 +104,27 @@ fn package_of(text: &str) -> Result<PackageId, CommandError> {
         .ok_or_else(unknown_package)
 }
 
-pub(crate) use set::{GATE_LATE, PACKAGE_LOADED, PACKAGE_REFUSED, PIPELINE_READY, SET, UNFORESEEN};
+pub(crate) use set::{
+    FALLBACK_USED, GATE_LATE, LAYOUT_MISMATCH, PACKAGE_LOADED, PACKAGE_REFUSED, PACKAGE_UNLOADED,
+    PIPELINE_READY, PREPARE_DONE, PREPARE_PROGRESS, SET, UNFORESEEN,
+};
+
+/// The bytes of `bytes` in lower hexadecimal digits.
+fn hex_of(bytes: &[u8]) -> String {
+    use core::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing into a `String` does not fail.
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
 
 /// Fixed (format): the qualities of a pipeline `shader.pipeline.list` filters by, by their words.
 const QUALITIES: [PipelineQuality; 3] = [
     PipelineQuality::Specialized,
     PipelineQuality::Branching,
     PipelineQuality::Neutral,
-];
-
-/// Fixed (format): the needs `shader.pipeline.list` filters by, by their words.
-const NEEDS: [Need; 4] = [
-    Need::ForLoad,
-    Need::Ahead,
-    Need::Reconfigure,
-    Need::OnDemand,
 ];
 
 /// The one of `known` whose word (`word_of`) is `word`; refused when it is none of them
@@ -136,15 +164,17 @@ mod set {
     };
 
     use super::{
-        ID_BYTES, NAME_BYTES, NEEDS, PATH_BYTES, QUALITIES, id_text, known_word, package_of,
-        raw_of, recipe_of, refusal, unknown_package,
+        ID_BYTES, NAME_BYTES, NEEDS, PATH_BYTES, QUALITIES, hex_of, id_text, in_use, known_word,
+        package_of, raw_of, recipe_of, refusal, unknown_package,
     };
     use crate::codes::{
         FILE_EXISTS, PACKAGE_IN_USE, SCOPE_BLOCKED, UNKNOWN_PACKAGE, UNKNOWN_PIPELINE,
         UNKNOWN_RECIPE,
     };
+    use crate::error::ShaderError;
     use crate::module::ShaderState;
     use crate::recipe::{Need, PipelineQuality};
+    use crate::settings::LIST_LIMIT_HIGHEST;
 
     /// The arguments of `shader.pipeline.list`.
     #[t3dd_command::command_args]
@@ -158,6 +188,13 @@ mod set {
         /// `on_demand`).
         #[reflect(length(1..=16))]
         pub need: Option<String>,
+        /// The `next_cursor` of a page before; 0 for the first.
+        #[reflect(range(0..=t3dd_reflect::EXACT_JSON_INTEGER))]
+        pub cursor: u64,
+        /// The entries of the page; `shader.commands.list_limit` when 0, at most its highest
+        /// bound.
+        #[reflect(range(0..=LIST_LIMIT_HIGHEST))]
+        pub limit: u32,
     }
 
     /// The arguments of the commands that name one pipeline.
@@ -244,8 +281,14 @@ mod set {
         pub specialized: u32,
         /// The pipelines made, variants with branches.
         pub branching: u32,
+        /// The pipelines made, neutral matters.
+        pub neutral: u32,
         /// The pipelines made, first asked for the loading.
         pub for_load: u32,
+        /// The pipelines made, first asked ahead of a progressive loading.
+        pub ahead: u32,
+        /// The pipelines made, first asked for a reconfiguration.
+        pub reconfigure: u32,
         /// The pipelines made, first asked on demand.
         pub on_demand: u32,
         /// The creations the gate still waits for.
@@ -271,16 +314,17 @@ mod set {
     fn shader_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<StatusResult, CommandError> {
         ctx.with_module_state::<ShaderState, _>(|state| {
             let system = &state.system;
-            // The pipelines counted in one pass.
-            let mut counted = [0_usize; 4];
+            // The pipelines counted in one pass, by quality then by need.
+            let mut qualities = [0_usize; QUALITIES.len()];
+            let mut needs = [0_usize; NEEDS.len()];
             for line in system.pipelines() {
-                counted[0] += usize::from(line.quality == PipelineQuality::Specialized);
-                counted[1] += usize::from(line.quality == PipelineQuality::Branching);
-                counted[2] += usize::from(line.need == Need::ForLoad);
-                counted[3] += usize::from(line.need == Need::OnDemand);
+                if let Some(rank) = QUALITIES.iter().position(|quality| *quality == line.quality) {
+                    qualities[rank] += 1;
+                }
+                needs[line.need.rank()] += 1;
             }
-            let [specialized, branching, for_load, on_demand] =
-                counted.map(t3dd_base::saturated_u32);
+            let [specialized, branching, neutral] = qualities.map(t3dd_base::saturated_u32);
+            let [for_load, ahead, reconfigure, on_demand] = needs.map(t3dd_base::saturated_u32);
             let gate = system.load_gate();
             let config = system.config();
             StatusResult {
@@ -288,7 +332,10 @@ mod set {
                 recipes: t3dd_base::saturated_u32(system.recipe_count()),
                 specialized,
                 branching,
+                neutral,
                 for_load,
+                ahead,
+                reconfigure,
                 on_demand,
                 gate_pending: gate.pending(),
                 gate_failed: gate.failed(),
@@ -298,8 +345,10 @@ mod set {
                 fallback: config.fallback.as_str().to_owned(),
                 blocked: vec![
                     "fast_link: until the pieces by API (lot shader-morceaux); as never".to_owned(),
-                    "trim: the layer destroys no pipeline yet; nothing is given back".to_owned(),
+                    "trim: the layer destroys no pipeline yet (lot gpu-pipelines-vie); nothing is given back".to_owned(),
                     "wait_offline: no output whose clock is not real time yet".to_owned(),
+                    "device: one device per module until the identifier of a device (lot gpu-pipelines-vie)".to_owned(),
+                    "package.dir: empty reads nothing until a module is given the folder of its project".to_owned(),
                 ],
             }
         })
@@ -330,8 +379,10 @@ mod set {
     #[reflect(name = "shader.pipeline_list", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct PipelineList {
-        /// The pipelines.
+        /// The pipelines of the page.
         pub pipelines: Vec<PipelineEntry>,
+        /// The cursor of the next page; 0 at the end.
+        pub next_cursor: u64,
     }
 
     /// The entry of `line` of `state`.
@@ -363,31 +414,105 @@ mod set {
             PipelineQuality::as_str,
         )?;
         let need = known_word("need", args.need.as_deref(), &NEEDS, Need::as_str)?;
-        ctx.with_module_state::<ShaderState, _>(|state| PipelineList {
-            pipelines: state
+        let from = usize::try_from(args.cursor).unwrap_or(usize::MAX);
+        ctx.with_module_state::<ShaderState, _>(|state| {
+            let limit = match args.limit {
+                0 => state.settings.commands.list_limit,
+                asked => asked,
+            };
+            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            let mut kept = state
                 .system
                 .pipelines()
-                .filter(|line| {
+                .enumerate()
+                .skip(from)
+                .filter(|(_, line)| {
                     quality.is_none_or(|quality| quality == line.quality)
                         && need.is_none_or(|need| need == line.need)
-                })
-                .map(|line| entry_of(state, &line))
-                .collect(),
+                });
+            let pipelines = kept
+                .by_ref()
+                .take(limit)
+                .map(|(_, line)| entry_of(state, &line))
+                .collect();
+            PipelineList {
+                pipelines,
+                next_cursor: kept
+                    .next()
+                    .map_or(0, |(rank, _)| u64::try_from(rank).unwrap_or(u64::MAX)),
+            }
         })
     }
 
-    /// One pipeline, with the state the module last read of it.
+    /// One stage of a pipeline: its word and the name of its entry point.
+    #[t3dd_command::command_result]
+    #[reflect(name = "shader.stage_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct StageText {
+        /// `vertex`, `task`, `mesh`, `fragment`, `compute` or `tile`.
+        pub stage: String,
+        /// The name of its entry point.
+        pub entry: String,
+    }
+
+    /// One field of the indices of resources a pipeline reads, as the layer keeps it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "shader.read_field", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct ReadFieldText {
+        /// Where it lies: its block of pushed data, or a structure read by index.
+        pub source: String,
+        /// Its rank in its block or its structure.
+        pub field: u32,
+        /// Whether the pipeline reads it.
+        pub read: bool,
+        /// The bits of the stages that read it.
+        pub stages: u32,
+    }
+
+    /// One pipeline: what the list says, the description the module filled, and what the layer
+    /// says of it at the answer.
     #[t3dd_command::command_result]
     #[reflect(name = "shader.pipeline_detail", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct PipelineDetail {
         /// What the list says of it.
         pub entry: PipelineEntry,
-        /// `pending`, `ready` or `failed`, as the module last read it from the layer.
+        /// `pending`, `ready` or `failed`, read from the layer at the answer; `closed` without
+        /// the device.
         pub state: String,
+        /// The code of its failure, when it failed.
+        pub error: String,
+        /// `render`, `mesh`, `compute` or `tile`.
+        pub sort: String,
+        /// The size of a group of a computation; zeros otherwise.
+        pub group: Vec<u32>,
+        /// Its stages and their entry points.
+        pub stages: Vec<StageText>,
+        /// The constants its shaders are specialized with.
+        pub constants: u32,
+        /// The bytes of its block of pushed data.
+        pub push_bytes: u32,
+        /// The state it fixes, as filled.
+        pub fixed: String,
+        /// The targets it writes, read from the layer.
+        pub targets: String,
+        /// The fields of the indices of resources it reads, read from the layer (its reflection).
+        pub reads: Vec<ReadFieldText>,
+        /// The hashes of the layouts of the structures it reads by index, from the layer.
+        pub layouts: Vec<String>,
+        /// Its variant with branches given to the layer, from the layer.
+        pub fallback_branching: String,
+        /// Its neutral matter given to the layer, from the layer.
+        pub fallback_neutral: String,
+        /// How long its creation took, in microseconds, as the module saw its end.
+        pub creation_us: Option<u64>,
     }
 
-    /// One pipeline: what the list says, and its state as last read from the layer.
+    /// One pipeline: its description filled and its reflection.
+    ///
+    /// Its state, its targets, its reflection and its fallbacks are read from the layer at the
+    /// answer, never copied.
     #[command(name = "shader.pipeline.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_PIPELINE), example(args = "{\"pipeline\":\"0v1\"}"))]
     fn shader_pipeline_get(
         args: &PipelineArgs,
@@ -395,21 +520,76 @@ mod set {
     ) -> Result<PipelineDetail, CommandError> {
         let pipeline = raw_of(&args.pipeline).map(t3dd_gpu::PipelineId::from_raw);
         ctx.with_module_state::<ShaderState, _>(|state| {
-            let line = pipeline
-                .and_then(|pipeline| state.system.pipeline_line(pipeline))
-                .ok_or_else(|| {
-                    CommandError::new(
-                        UNKNOWN_PIPELINE,
-                        t3dd_base::message!(
-                            "the module made no pipeline of that identifier";
-                            hint = "shader.pipeline.list says which exist"
-                        ),
-                    )
-                })?;
-            Ok(PipelineDetail {
+            let unknown = || {
+                CommandError::new(
+                    UNKNOWN_PIPELINE,
+                    t3dd_base::message!(
+                        "the module made no pipeline of that identifier";
+                        hint = "shader.pipeline.list says which exist"
+                    ),
+                )
+            };
+            let pipeline = pipeline.ok_or_else(unknown)?;
+            let line = state.system.pipeline_line(pipeline).ok_or_else(unknown)?;
+            let filled = state
+                .system
+                .pipeline_description(pipeline)
+                .ok_or_else(unknown)?;
+            let mut detail = PipelineDetail {
                 entry: entry_of(state, &line),
-                state: line.state.as_str().to_owned(),
-            })
+                state: "closed".to_owned(),
+                sort: filled.sort.to_owned(),
+                group: filled.group.to_vec(),
+                stages: filled
+                    .stages
+                    .iter()
+                    .map(|(stage, entry)| StageText {
+                        stage: (*stage).to_owned(),
+                        entry: t3dd_collections::name_text(*entry).to_owned(),
+                    })
+                    .collect(),
+                constants: t3dd_base::saturated_u32(filled.constants),
+                push_bytes: filled.push_bytes,
+                fixed: format!("{:?}", filled.fixed),
+                creation_us: filled.took_us,
+                ..PipelineDetail::default()
+            };
+            if let Some(device) = state.device() {
+                use t3dd_base::HasErrorCode as _;
+                let (now, error) = match device.pipeline_state(pipeline) {
+                    t3dd_gpu::PipelineState::Pending => ("pending", String::new()),
+                    t3dd_gpu::PipelineState::Ready => ("ready", String::new()),
+                    t3dd_gpu::PipelineState::Failed { error } => {
+                        ("failed", error.code().as_str().to_owned())
+                    }
+                };
+                now.clone_into(&mut detail.state);
+                detail.error = error;
+                if let Ok(targets) = device.pipeline_targets(pipeline) {
+                    detail.targets = format!("{targets:?}");
+                }
+                if let Ok(reads) = device.pipeline_reads(pipeline) {
+                    detail.reads = reads
+                        .fields
+                        .iter()
+                        .map(|field| ReadFieldText {
+                            source: format!("{:?}", field.source),
+                            field: u32::from(field.field),
+                            read: field.read,
+                            stages: u32::from(field.stages.0),
+                        })
+                        .collect();
+                    detail.layouts = reads.layouts.iter().map(|hash| hex_of(&hash.0)).collect();
+                }
+                if let Ok(fallbacks) = device.pipeline_fallbacks(pipeline) {
+                    let text = |id: Option<t3dd_gpu::PipelineId>| {
+                        id.map(|id| id_text(id.raw())).unwrap_or_default()
+                    };
+                    detail.fallback_branching = text(fallbacks.branching);
+                    detail.fallback_neutral = text(fallbacks.neutral);
+                }
+            }
+            Ok(detail)
         })?
     }
 
@@ -520,6 +700,33 @@ mod set {
         pub pipelines: Vec<PipelineEntry>,
         /// Its unforeseen cases captured, with their uses in fallback.
         pub fallback_uses: u64,
+        /// Each of its variants, with its statistics.
+        pub variants: Vec<VariantEntry>,
+    }
+
+    /// One variant of a recipe and its statistics (§3.6).
+    #[t3dd_command::command_result]
+    #[reflect(name = "shader.variant_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct VariantEntry {
+        /// The values of its axes.
+        pub values: u64,
+        /// Whether it is the variant with branches.
+        pub branching: bool,
+        /// Its entry of the inventory: `shipped`, `development`, or `none`.
+        pub reach: String,
+        /// The duration of its creation the preparation measured, in microseconds; 0 unmeasured.
+        pub measured_micros: u64,
+        /// The first image it was drawn at, as measured; 0 unmeasured.
+        pub first_image: u64,
+        /// Its pipeline, when made; empty otherwise.
+        pub pipeline: String,
+        /// `pending`, `ready` or `failed`, as last read; empty when not made.
+        pub state: String,
+        /// The owners of its pipeline.
+        pub owners: u32,
+        /// How long its creation took here, in microseconds, once ended.
+        pub creation_us: Option<u64>,
     }
 
     /// One recipe: its variants, its variant with branches, its pipelines made.
@@ -535,6 +742,33 @@ mod set {
                 .recipe_line(id)
                 .ok_or_else(super::unknown_recipe)?;
             let name = state.system.recipe_name_id(id);
+            let variants = state
+                .system
+                .variant_lines(id)
+                .into_iter()
+                .map(|variant| VariantEntry {
+                    values: variant.values.0,
+                    branching: variant.branching,
+                    reach: match variant.shipped {
+                        Some(true) => "shipped",
+                        Some(false) => "development",
+                        None => "none",
+                    }
+                    .to_owned(),
+                    measured_micros: variant.measured_micros,
+                    first_image: variant.first_image,
+                    pipeline: variant
+                        .pipeline
+                        .map(|pipeline| id_text(pipeline.raw()))
+                        .unwrap_or_default(),
+                    state: variant
+                        .state
+                        .map(|state| state.as_str().to_owned())
+                        .unwrap_or_default(),
+                    owners: variant.owners,
+                    creation_us: variant.took_us,
+                })
+                .collect();
             Ok(RecipeDetail {
                 recipe: recipe_entry(&line),
                 pipelines: state
@@ -550,6 +784,7 @@ mod set {
                     .filter(|(case, _, _)| Some(*case) == name)
                     .map(|(_, _, uses)| uses)
                     .sum(),
+                variants,
             })
         })?
     }
@@ -565,6 +800,12 @@ mod set {
         pub shipped: u32,
         /// The entries of development only.
         pub development: u32,
+        /// The entries whose creation the preparation measured.
+        pub measured: u32,
+        /// The sum of their measured creations, in microseconds.
+        pub measured_micros: u64,
+        /// The longest of them, in microseconds.
+        pub longest_micros: u64,
     }
 
     /// The inventory of `shader.inventory.get`.
@@ -591,15 +832,18 @@ mod set {
                 .system
                 .inventory()
                 .iter()
-                .filter(|(api, _, _)| {
+                .filter(|line| {
                     args.api
                         .as_deref()
-                        .is_none_or(|asked| asked == api.as_str())
+                        .is_none_or(|asked| asked == line.api.as_str())
                 })
-                .map(|(api, shipped, development)| InventoryEntry {
-                    api: api.as_str().to_owned(),
-                    shipped: *shipped,
-                    development: *development,
+                .map(|line| InventoryEntry {
+                    api: line.api.as_str().to_owned(),
+                    shipped: line.shipped,
+                    development: line.development,
+                    measured: line.measured,
+                    measured_micros: line.measured_micros,
+                    longest_micros: line.longest_micros,
                 })
                 .collect(),
             captured: t3dd_base::saturated_u32(state.system.known_cases().distinct()),
@@ -620,7 +864,7 @@ mod set {
         pub ready: u64,
         /// The pipelines whose creation failed.
         pub failed: u64,
-        /// Whether the creations of the queue are suspended.
+        /// Whether the creations outside the gate are suspended.
         pub paused: bool,
     }
 
@@ -699,7 +943,10 @@ mod set {
         })
     }
 
-    /// Suspends the creations handed from the queue.
+    /// Suspends the creations outside the gate of loading.
+    ///
+    /// Those asked after the loading, ahead, or for a reconfiguration wait; those of the gate go
+    /// on.
     #[command(name = "shader.prepare.pause", effect = control, scope = global, example(args = "{}"))]
     fn shader_prepare_pause(
         _args: &NoArgs,
@@ -717,12 +964,12 @@ mod set {
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         Ok(Plan {
-            summary: "no creation would leave the queue until shader.prepare.resume".to_owned(),
+            summary: "the creations outside the gate of loading would wait until shader.prepare.resume; those of the gate go on".to_owned(),
             ..Plan::default()
         })
     }
 
-    /// Takes the creations of the queue up again.
+    /// Takes the creations outside the gate up again.
     #[command(name = "shader.prepare.resume", effect = control, scope = global, example(args = "{}"))]
     fn shader_prepare_resume(
         _args: &NoArgs,
@@ -744,7 +991,7 @@ mod set {
     ) -> Result<Plan, CommandError> {
         Ok(Plan {
             summary:
-                "the creations of the queue would be handed again at the next point of service"
+                "the creations outside the gate would be handed again at the next point of service"
                     .to_owned(),
             ..Plan::default()
         })
@@ -950,7 +1197,9 @@ mod set {
         pub recipe: String,
         /// The values asked.
         pub values: u64,
-        /// The fallback in force.
+        /// What it is drawn with now, by the chain of fallback: `specialized` once prepared,
+        /// `branching`, `neutral`, `skipped` when nothing of the chain is ready, `gone` when its
+        /// recipe is unloaded.
         pub level: String,
         /// Its uses in fallback.
         pub uses: u64,
@@ -971,21 +1220,18 @@ mod set {
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<FallbackList, CommandError> {
-        ctx.with_module_state::<ShaderState, _>(|state| {
-            let level = state.system.config().fallback.as_str();
-            FallbackList {
-                cases: state
-                    .system
-                    .known_cases()
-                    .cases()
-                    .map(|(name, values, uses)| FallbackEntry {
-                        recipe: t3dd_collections::name_text(name).to_owned(),
-                        values: values.0,
-                        level: level.to_owned(),
-                        uses,
-                    })
-                    .collect(),
-            }
+        ctx.with_module_state::<ShaderState, _>(|state| FallbackList {
+            cases: state
+                .system
+                .known_cases()
+                .cases()
+                .map(|(name, values, uses)| FallbackEntry {
+                    recipe: t3dd_collections::name_text(name).to_owned(),
+                    values: values.0,
+                    level: state.system.fallback_level(name, values).to_owned(),
+                    uses,
+                })
+                .collect(),
         })
     }
 
@@ -1008,6 +1254,8 @@ mod set {
         pub inventory: u32,
         /// The bytes of its artifacts held now.
         pub held_bytes: u64,
+        /// The signature of its table, verified by the layer at its loading, in hexadecimal.
+        pub signature: String,
     }
 
     /// The packages of `shader.package.list`.
@@ -1019,7 +1267,9 @@ mod set {
         pub packages: Vec<PackageEntry>,
     }
 
-    /// The packages loaded, their API and the bytes they hold; each was verified at its loading.
+    /// The packages loaded, their API, their signature and their bytes held.
+    ///
+    /// Each was verified at its loading.
     #[command(name = "shader.package.list", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn shader_package_list(
         _args: &NoArgs,
@@ -1038,6 +1288,7 @@ mod set {
                     recipes: line.recipes,
                     inventory: line.inventory,
                     held_bytes: line.held_bytes,
+                    signature: hex_of(&line.signature),
                 })
                 .collect(),
         })
@@ -1079,7 +1330,11 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let package = package_of(&args.package)?;
-        ctx.with_module_state::<ShaderState, _>(|state| state.unload(package).map_err(refusal))??;
+        ctx.with_module_state::<ShaderState, _>(|state| match state.unload(package) {
+            Ok(()) => Ok(()),
+            Err(ShaderError::PackageInUse { .. }) => Err(in_use(state, package)),
+            Err(error) => Err(refusal(error)),
+        })??;
         Ok(Applied::Done)
     }
 
@@ -1091,11 +1346,15 @@ mod set {
     ) -> Result<Plan, CommandError> {
         let package = package_of(&args.package)?;
         ctx.with_module_state::<ShaderState, _>(|state| {
-            state
+            let (owners, recipes) = state
                 .system
-                .has_package(package)
-                .then_some(())
-                .ok_or_else(unknown_package)
+                .package_holders(package)
+                .map_err(|_| unknown_package())?;
+            if owners.is_empty() && recipes.is_empty() {
+                Ok(())
+            } else {
+                Err(in_use(state, package))
+            }
         })??;
         Ok(Plan {
             summary: "the package and its recipes would be forgotten, refused if one of its pipelines has an owner; undone by shader.package.load".to_owned(),
@@ -1128,6 +1387,48 @@ mod set {
         pub tables_built: u64,
         /// Deposits of unforeseen cases lost to a full queue.
         pub deposits_lost: u64,
+        /// Variants that took a pipeline made for another variant of the same folded key.
+        pub deduplicated: u64,
+        /// Per need: the pipelines asked, ready and failed.
+        pub per_need: Vec<NeedStats>,
+        /// The pipelines the layer created after the end of the loading, read from it (C-3);
+        /// absent without the device.
+        pub created_after_load: Option<u64>,
+        /// The distinct unforeseen cases captured.
+        pub unforeseen_cases: u32,
+        /// The lookups answered by a fallback (the variant with branches or the neutral matter).
+        pub fallback_uses: u64,
+        /// The passes skipped: lookups answered by nothing ready.
+        pub skipped_passes: u64,
+        /// The median creation, in microseconds, as the module saw the ends.
+        pub creation_p50_us: u64,
+        /// The 99th centile of the creations, in microseconds.
+        pub creation_p99_us: u64,
+        /// The longest creation, in microseconds.
+        pub creation_max_us: u64,
+        /// The creations that entered the gate since the opening.
+        pub gate_entered: u32,
+        /// The creations of the gate that ended since the opening.
+        pub gate_ended: u32,
+        /// The creations the gate still waits for.
+        pub gate_pending: u32,
+        /// The creations of the gate that failed.
+        pub gate_failed: u32,
+    }
+
+    /// The counters of one need.
+    #[t3dd_command::command_result]
+    #[reflect(name = "shader.need_stats", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct NeedStats {
+        /// `for_load`, `ahead`, `reconfigure` or `on_demand`.
+        pub need: String,
+        /// The pipelines asked for it.
+        pub requested: u64,
+        /// Those made ready.
+        pub ready: u64,
+        /// Those whose creation failed.
+        pub failed: u64,
     }
 
     /// The counters of the module (§3.13).
@@ -1135,6 +1436,10 @@ mod set {
     fn shader_stats_read(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Stats, CommandError> {
         ctx.with_module_state::<ShaderState, _>(|state| {
             let counts = state.system.counts();
+            let queue = state.system.unforeseen_queue();
+            let gate = state.system.load_gate();
+            let (entered, ended) = gate.progress();
+            let (p50, p99, longest) = state.system.creation_micros();
             Stats {
                 packages_loaded: counts.packages_loaded,
                 packages_refused: counts.packages_refused,
@@ -1145,7 +1450,31 @@ mod set {
                 unforeseen_requests: counts.unforeseen_requests,
                 refused_after_load: counts.refused_after_load,
                 tables_built: counts.tables_built,
-                deposits_lost: state.system.unforeseen_queue().dropped(),
+                deposits_lost: queue.dropped(),
+                deduplicated: counts.deduplicated,
+                per_need: NEEDS
+                    .iter()
+                    .zip(counts.per_need)
+                    .map(|(need, counted)| NeedStats {
+                        need: need.as_str().to_owned(),
+                        requested: counted.requested,
+                        ready: counted.ready,
+                        failed: counted.failed,
+                    })
+                    .collect(),
+                created_after_load: state
+                    .device()
+                    .map(|device| device.pipeline_counts().after_load),
+                unforeseen_cases: t3dd_base::saturated_u32(state.system.known_cases().distinct()),
+                fallback_uses: queue.fallbacks(),
+                skipped_passes: queue.skipped(),
+                creation_p50_us: p50,
+                creation_p99_us: p99,
+                creation_max_us: longest,
+                gate_entered: entered,
+                gate_ended: ended,
+                gate_pending: gate.pending(),
+                gate_failed: gate.failed(),
             }
         })
     }
@@ -1219,11 +1548,62 @@ mod set {
     /// Its words: their count.
     #[event_topic(name = "shader.pipeline_ready")]
     pub(crate) type PipelineReady;
+
+    /// A package was unloaded by `shader.package.unload`.
+    ///
+    /// Its words: the package (its slot, its generation).
+    #[event_topic(name = "shader.package_unloaded")]
+    pub(crate) type PackageUnloaded;
+
+    /// The preparation moved: creations of the gate entered or ended since it was last said.
+    ///
+    /// Its words: the creations entered since the opening, those ended, those the gate still
+    /// waits for, those that failed.
+    #[event_topic(name = "shader.prepare.progress")]
+    pub(crate) type PrepareProgress;
+
+    /// The gate of loading opened: every creation of its closing ended. Said once per closing.
+    ///
+    /// Its words: the creations ended since the opening, those that failed, the number of the
+    /// closing.
+    #[event_topic(name = "shader.prepare.done")]
+    pub(crate) type PrepareDone;
+
+    /// Draws were answered by a fallback, or skipped, since it was last said.
+    ///
+    /// Its words: the lookups answered by a fallback since, the passes skipped since, then both
+    /// since the opening.
+    #[event_topic(name = "shader.fallback_used")]
+    pub(crate) type FallbackUsed;
+
+    /// A package was refused for the layout of a shared structure.
+    ///
+    /// The layout in the package differs from the one compiled in the game; the refusal is said by
+    /// `shader.package_refused` too.
+    ///
+    /// Its words: the rank of the interface in the package, the rank of the structure in it.
+    #[event_topic(name = "shader.layout_mismatch")]
+    pub(crate) type LayoutMismatch;
 }
 
 #[cfg(test)]
 mod tests {
     use super::set::{CAPTURE_FORMAT, capture_text};
+    use super::{ShaderError, refusal};
+
+    /// A refusal of the module carries its code and what the refusal says. Fault seen failing: a
+    /// fixed sentence that hid which part of a package was refused.
+    #[test]
+    fn a_refusal_says_what_was_refused() {
+        let refused = refusal(ShaderError::PackageRefused { part: "seal" });
+        assert_eq!(refused.code(), crate::codes::PACKAGE_REFUSED);
+        assert!(
+            refused
+                .to_string()
+                .contains("the package was refused: seal"),
+            "{refused}"
+        );
+    }
 
     /// `capture_text_is_sorted_and_named`: the capture written by `shader.inventory.export`
     /// names its form first, then one case per line, sorted, so that one capture always gives the

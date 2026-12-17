@@ -25,6 +25,12 @@ module `gpu`.
 - **Reading off the image.** The packages are read and checked by a work of the background; the
   table the passes look their variants up in is built by another, and published whole. A lookup
   of the table allocates nothing and takes no lock.
+- **One native object per key.** Two variants whose description the device folds to one key
+  (the states it sets at each draw left out) share one pipeline, created once.
+- **Declared once, in the code.** A recipe the code declares (generated from its manifest) is
+  bound to the recipe of the same name a loaded package declares by `ShaderSystem::declare`,
+  which checks its entry points, its shared structures, its axes, its fixed state and its
+  targets once.
 
 ## The words
 
@@ -42,24 +48,30 @@ module `gpu`.
 
 | Command | What it does |
 |---------|--------------|
-| `shader.status` | packages, recipes, pipelines by quality and need, the gate, the policies, the paths blocked |
-| `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners); its native state is at `gpu.pipeline.list` |
-| `shader.pipeline.get` | one pipeline, with its state as last read from the layer |
-| `shader.recipe.list`, `shader.recipe.get` | the recipes, their axes and variants |
-| `shader.inventory.get` | the inventory per API, and the capture of the session |
+| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, the policies, the paths blocked |
+| `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners), a page at a time (`cursor`, `limit`; `next_cursor` 0 at the end); its native state is at `gpu.pipeline.list` |
+| `shader.pipeline.get` | one pipeline: the description the module filled (sort, stages and entry points, constants, pushed bytes, fixed state), and its state, targets, reflection (the fields of the indices it reads, the layouts it reads by index) and fallbacks, read from the layer at the answer |
+| `shader.recipe.list`, `shader.recipe.get` | the recipes, their axes; one recipe with its pipelines and each variant's statistics (its entry of the inventory and what was measured there, its pipeline, its state, how long its creation took here) |
+| `shader.inventory.get` | the inventory per API (shipped, development, measured, their sum and the longest), and the capture of the session |
+| `shader.inventory.export` | writes the unforeseen cases captured to a file, in the background; refused when the file exists unless `"replace": true` (`shader.file_exists`) |
+| `shader.inventory.clear` | forgets the capture of the session; cannot be undone |
 | `shader.prepare.run` | queues the whole inventory not yet made (`{"scope":"build"}`) |
 | `shader.prepare.status` | what the preparation has left, what is ready, what failed |
-| `shader.prepare.pause`, `shader.prepare.resume` | suspends or resumes the creations of the queue |
-| `shader.fallback.list` | the unforeseen cases captured, with their uses in fallback |
-| `shader.package.list` | the packages loaded, their API and the bytes they hold |
+| `shader.prepare.pause`, `shader.prepare.resume` | suspends or resumes the creations outside the gate of loading (asked after the loading, ahead, for a reconfiguration); those of the gate always go on |
+| `shader.fallback.list` | the unforeseen cases captured, each with what it is drawn with now (`specialized`, `branching`, `neutral`, `skipped`, `gone`) and its uses in fallback |
+| `shader.package.list` | the packages loaded, their API, the signature of their table and the bytes they hold |
 | `shader.package.load` | reads a package, or every package of a folder (its regular files only), in the background |
-| `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot |
-| `shader.stats.read` | the counters of the module |
+| `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot; the refusal names those owners and recipes |
+| `shader.stats.read` | the counters of the module: per need, pipelines asked, ready, failed; created after the loading (read from the layer); unforeseen cases and uses in fallback; passes skipped; deposits lost; durations of creation (median, 99th centile, longest); progress of the gate |
 | `shader.trim` | counts the pipelines no content asks |
 
-Events: `shader.package_loaded`, `shader.package_refused`, `shader.unforeseen` (new cases,
-captured or not), `shader.pipeline_ready`, `shader.gate_late` (the gate closed past
-`shader.prepare.warn_after_ms`, once per closing; the loading goes on).
+Events: `shader.package_loaded`, `shader.package_refused`, `shader.package_unloaded`,
+`shader.layout_mismatch` (the ranks of the interface and the structure), `shader.unforeseen`
+(new cases, captured or not), `shader.pipeline_ready`, `shader.prepare.progress` (creations of
+the gate entered, ended, pending, failed, when it moved), `shader.prepare.done` (once per opening
+of the gate), `shader.fallback_used` (lookups answered by a fallback and passes skipped since it
+was last said), `shader.gate_late` (the gate closed past `shader.prepare.warn_after_ms`, once per
+closing; the loading goes on). Each is said at a point of service of the module.
 
 ## Settings
 
@@ -75,35 +87,50 @@ captured or not), `shader.pipeline_ready`, `shader.gate_late` (the gate closed p
 | `shader.prepare.warn_after_ms` | 10,000 | how long the gate may stay closed before it is said (`shader.gate_late`) |
 | `shader.prepare.poll_ms` | 10 | how often the creations in flight are read, while one is |
 | `shader.inventory.capture` | empty: on in development, off in a shipped game | whether the unforeseen cases are captured |
-| `shader.package.dir` | empty | the folder the packages are read from at the opening |
+| `shader.package.dir` | empty: the output of the preparation of the project, once a module is given the folder of its project; until then empty reads nothing at the opening | the folder the packages are read from at the opening |
 | `shader.package.keep_bytes` | empty: given back only when nothing can create after the gate (a shipped game, the policy in force `never`, no reloading) | whether the bytes of the artifacts stay after the gate; a creation that finds them given back reads its package again in the background, once at a time |
 | `shader.package.max_bytes` | 1 GiB | the most bytes a file of a package may hold; a longer file is refused unread |
 | `shader.package.parallel_hash_bytes` | 4 MiB (not measured yet) | a package longer than it is hashed in parts of that size, or larger so that there are no more parts than allowed cores, one background work each, then joined: the same hash as one pass; at least 128 KiB, below which hashing in parts is slower than one pass |
 | `shader.pieces.mode` | `auto` | whole pipelines or linked pieces (read by a later lot) |
-| `shader.reload.enabled`, `shader.reload.vulkan_shader_objects` | empty, `auto` | the reloading of shaders (read by a later lot) |
+| `shader.reload.enabled`, `shader.reload.vulkan_shader_objects` | empty: on in the editor, off elsewhere; `auto` | the reloading of shaders (read by a later lot); `enabled` already keeps the bytes of the artifacts (`shader.package.keep_bytes`) |
 | `shader.check.branching_tolerance`, `shader.check.branching_tolerance_relative` | 1, 2⁻¹⁰ | how far the variant with branches may differ (read by a later lot) |
+| `shader.commands.list_limit` | 100 | the entries of a page of `shader.pipeline.list` when the call names none (1 to 1,000) |
 
 ## Error codes
 
 `shader.unknown_recipe`, `shader.unknown_package`, `shader.unknown_pipeline`,
 `shader.layout_mismatch`, `shader.package_in_use`, `shader.package_refused`,
 `shader.wait_offline_refused`, `shader.no_device`, `shader.not_prepared`,
-`shader.scope_blocked`; and those of the format: `shader.package_unreadable`,
+`shader.scope_blocked`, `shader.file_exists`, `shader.unknown_entry`; and those of the format: `shader.package_unreadable`,
 `shader.package_malformed`, `shader.package_version`.
 
 ## Limits
 
-- Only the scope `build` of `shader.prepare.run` is written.
-- The layer destroys no pipeline yet: `shader.trim` counts, it gives nothing back.
+- Only the scope `build` of `shader.prepare.run` is written; `reconfigure` comes with the
+  creations ahead and of reconfiguration.
+- The layer destroys no pipeline yet: `shader.trim` counts, it gives nothing back, and an
+  unloaded package's pipelines stay with the layer until its device closes.
 - `fast_link` behaves as `never` until the pieces by API exist.
 - The ends of the creations are read by the point of service while one is in flight, every
-  `shader.prepare.poll_ms`.
+  `shader.prepare.poll_ms`, until the layer wakes the module at each end.
+- One device per module: the argument `device?` of the commands comes with the identifier of a
+  device in the layer.
+- `shader.package.dir` empty reads nothing at the opening, and `shader.package.load` takes a path
+  of the system, until a module is given the folder of its project.
+- `shader.prepare.in_flight` empty is twice the allowed cores (the rule of Metal); the rule of
+  Vulkan and Direct3D 12 comes with their realizations.
+- No shared structure is compiled in the game yet: every layout of a package is taken until the
+  generated declarations of the structures exist.
 - A file of a package starts with a fixed header (a mark, the version of the format, the BLAKE3
   hash of what follows): a package of another version is said so, a package changed since its
-  writing is refused before it is read. The name of a recipe is one word, without a blank.
+  writing is refused before it is read. The name of a recipe is one word, without a blank, and
+  appears once in a package.
 
 ## For the developers of the engine
 
 `crates/t3dd_shader_package/` (the format, its checked reading); `crates/t3dd_shader/src/`
-(`system.rs`, `variants.rs`, `gate.rs`, `order.rs`, `known.rs`, `module.rs`, `commands.rs`,
-`settings.rs`).
+(`system.rs`, `variants.rs`, `gate.rs`, `order.rs`, `known.rs`, `durations.rs`, `module.rs`,
+`commands.rs`, `settings.rs`). The public interface is `ShaderSystem` (`request`, `admit_shape`,
+`release`, `load_gate`, `unload_package`, `declare`), `ShaderState` (its `system` and its
+published `table`), `VariantTable` (`get`, `fill_list`), `LoadGate` (`pending`, `failed`),
+`RecipeDecl` and the handles and words of the recipes; nothing else leaves the crate.

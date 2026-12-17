@@ -42,6 +42,10 @@ pub mod codes {
         /// A scope of preparation whose way is not written yet (`scene`, `recipe`,
         /// `reconfigure`). What to do: prepare the whole inventory (`build`).
         pub SCOPE_BLOCKED = "shader.scope_blocked";
+        /// An entry point the code declares for a recipe that no variant of the loaded package
+        /// holds at that stage. What to do: prepare the package again from the same manifest
+        /// (`shader_build.run`).
+        pub UNKNOWN_ENTRY = "shader.unknown_entry";
         /// A file the command would write exists, and `replace` is false: nothing is overwritten
         /// in silence. What to do: name another path, or pass `"replace": true`.
         pub FILE_EXISTS = "shader.file_exists";
@@ -98,6 +102,11 @@ pub enum ShaderError {
     NoDevice,
     /// `shader.not_prepared`.
     NotPrepared,
+    /// `shader.unknown_entry`, naming the stage.
+    UnknownEntry {
+        /// The stage whose entry point is missing.
+        stage: &'static str,
+    },
 }
 
 impl HasErrorCode for ShaderError {
@@ -113,6 +122,7 @@ impl HasErrorCode for ShaderError {
             Self::WaitOfflineRefused => codes::WAIT_OFFLINE_REFUSED,
             Self::NoDevice => codes::NO_DEVICE,
             Self::NotPrepared => codes::NOT_PREPARED,
+            Self::UnknownEntry { .. } => codes::UNKNOWN_ENTRY,
         }
     }
 }
@@ -149,6 +159,10 @@ impl fmt::Display for ShaderError {
             }
             Self::NoDevice => f.write_str("the module gpu has no device"),
             Self::NotPrepared => f.write_str("that combination of values was not prepared"),
+            Self::UnknownEntry { stage } => write!(
+                f,
+                "the package holds no such entry point at the stage {stage}"
+            ),
         }
     }
 }

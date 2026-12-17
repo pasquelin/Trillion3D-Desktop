@@ -67,7 +67,25 @@ pub enum Need {
     OnDemand,
 }
 
+/// Fixed (format): every need, in the order of their rank (`Need::rank`).
+pub const NEEDS: [Need; 4] = [
+    Need::ForLoad,
+    Need::Ahead,
+    Need::Reconfigure,
+    Need::OnDemand,
+];
+
 impl Need {
+    /// Its rank among [`NEEDS`]: the index of its counters.
+    pub const fn rank(self) -> usize {
+        match self {
+            Self::ForLoad => 0,
+            Self::Ahead => 1,
+            Self::Reconfigure => 2,
+            Self::OnDemand => 3,
+        }
+    }
+
     /// Its word, as the commands say it.
     pub const fn as_str(self) -> &'static str {
         match self {

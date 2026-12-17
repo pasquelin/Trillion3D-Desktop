@@ -998,6 +998,7 @@ setting shader.after_load.creations
 setting shader.after_load.policy
 setting shader.check.branching_tolerance
 setting shader.check.branching_tolerance_relative
+setting shader.commands.list_limit
 setting shader.inventory.capture
 setting shader.package.dir
 setting shader.package.keep_bytes

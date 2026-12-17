@@ -15,7 +15,7 @@
 use core::num::NonZeroUsize;
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos};
@@ -45,6 +45,9 @@ pub const MODULE_NAME: ModuleName = ModuleName("shader");
 
 /// Fixed (format): the account of the memory of the pipelines the module asks.
 const ACCOUNT: &str = "shader.pipelines";
+
+/// Fixed (structure): the parts a package is hashed in at least: one is hashed in one pass.
+const LEAST_PARTS: usize = 2;
 
 /// A reading lost or not posted: its package refused.
 const LOST_READING: ShaderError = ShaderError::PackageRefused { part: "reading" };
@@ -90,7 +93,7 @@ pub struct ShaderState {
     pub table: VariantTable,
     /// The settings, as last applied.
     #[reflect(skip)]
-    pub settings: ShaderSettings,
+    pub(crate) settings: ShaderSettings,
     /// What the rules of the settings read of the host.
     #[reflect(skip)]
     rules: HostRules,
@@ -100,6 +103,14 @@ pub struct ShaderState {
     /// How a command asks the point of service.
     #[reflect(skip)]
     service: ServiceRequester,
+    /// The device of the module `gpu`, as the last point of service found it: what the commands
+    /// read the layer through at their answer, never a copy of its state.
+    #[reflect(skip)]
+    device: Option<Weak<GpuDevice>>,
+    /// The packages unloaded by a command, said by `shader.package_unloaded` at the next point
+    /// of service.
+    #[reflect(skip)]
+    unloaded: Vec<PackageId>,
 }
 
 impl core::fmt::Debug for ShaderState {
@@ -113,13 +124,13 @@ impl core::fmt::Debug for ShaderState {
 impl ShaderState {
     /// Asks the reading of the package of `path`: posted to a work of the background at the next
     /// point of service; its end is said by `shader.package_loaded` or `shader.package_refused`.
-    pub fn ask_load(&mut self, path: PathBuf) {
+    pub(crate) fn ask_load(&mut self, path: PathBuf) {
         self.asked.push_back(Asked::load(path));
         self.service.request();
     }
 
     /// Asks a point of service: a command that changed what the module serves.
-    pub fn ask_service(&self) {
+    pub(crate) fn ask_service(&self) {
         self.service.request();
     }
 
@@ -129,12 +140,18 @@ impl ShaderState {
     /// # Errors
     ///
     /// `shader.unknown_package`, `shader.package_in_use`.
-    pub fn unload(&mut self, package: PackageId) -> Result<(), ShaderError> {
+    pub(crate) fn unload(&mut self, package: PackageId) -> Result<(), ShaderError> {
         self.system.unload_package(package)?;
         self.asked
             .retain(|asked| asked.reading != Reading::Restore(package));
+        self.unloaded.push(package);
         self.service.request();
         Ok(())
+    }
+
+    /// The device of the module `gpu`, while it lives.
+    pub(crate) fn device(&self) -> Option<Arc<GpuDevice>> {
+        self.device.as_ref()?.upgrade()
     }
 }
 
@@ -192,7 +209,13 @@ impl ModuleDefinition for ShaderModule {
         let unforeseen = UnforeseenQueue::new(slots);
         let config = settings.config(rules);
         let table = VariantTableBuilder::new().build(config.fallback, config.capture, &unforeseen);
-        let mut system = ShaderSystem::new(config, COMPILED_LAYOUTS, account, unforeseen);
+        let mut system = ShaderSystem::new(
+            config,
+            COMPILED_LAYOUTS,
+            account,
+            unforeseen,
+            context.clock(),
+        );
         let service = context.opener().service_requester();
         let wake = service.clone();
         system.wake_with(Box::new(move || wake.request()));
@@ -209,6 +232,8 @@ impl ModuleDefinition for ShaderModule {
                 rules,
                 asked,
                 service,
+                device: None,
+                unloaded: Vec::new(),
             },
             opener: context.opener().clone(),
             clock: context.clock(),
@@ -219,6 +244,11 @@ impl ModuleDefinition for ShaderModule {
                 unforeseen: context.emitter(crate::commands::UNFORESEEN.name)?,
                 ready: context.emitter(crate::commands::PIPELINE_READY.name)?,
                 late: context.emitter(crate::commands::GATE_LATE.name)?,
+                unloaded: context.emitter(crate::commands::PACKAGE_UNLOADED.name)?,
+                progress: context.emitter(crate::commands::PREPARE_PROGRESS.name)?,
+                done: context.emitter(crate::commands::PREPARE_DONE.name)?,
+                fallback_used: context.emitter(crate::commands::FALLBACK_USED.name)?,
+                layout_mismatch: context.emitter(crate::commands::LAYOUT_MISMATCH.name)?,
             },
         }))
     }
@@ -256,6 +286,7 @@ impl PreparedModule for Prepared {
             pacing: self.pacing,
             reading: Reading::Path,
             hashing: None,
+            said: Said::default(),
         }))
     }
 }
@@ -267,14 +298,47 @@ struct Emitters {
     unforeseen: TopicEmitter,
     ready: TopicEmitter,
     late: TopicEmitter,
+    unloaded: TopicEmitter,
+    progress: TopicEmitter,
+    done: TopicEmitter,
+    fallback_used: TopicEmitter,
+    layout_mismatch: TopicEmitter,
 }
 
 impl Emitters {
-    /// Says a package refused, by the code of `error`.
+    /// Says a package refused, by the code of `error`; a layout that differs is said by its own
+    /// event too, with the ranks of its interface and its structure.
     fn refused(&self, error: &ShaderError) {
         let rank = crate::codes::rank_of(error.code());
         let _ = self.refused.emit([rank, 0, 0, 0, 0, 0]);
+        if let ShaderError::LayoutMismatch {
+            interface,
+            structure,
+        } = error
+        {
+            let _ = self.layout_mismatch.emit([
+                u64::from(*interface),
+                u64::from(*structure),
+                0,
+                0,
+                0,
+                0,
+            ]);
+        }
     }
+}
+
+/// What the module last said of the preparation and of the fallbacks: each event is said when
+/// what it carries changed since.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Said {
+    /// The creations of the gate entered and ended, as `shader.prepare.progress` last said them.
+    progress: (u32, u32),
+    /// The closing of the gate whose opening `shader.prepare.done` last said.
+    done: u32,
+    /// The lookups answered by a fallback, and the passes skipped, as `shader.fallback_used`
+    /// last said them.
+    fallbacks: (u64, u64),
 }
 
 /// The words of `shader.unforeseen` for what one emptying of the deposits found: said when a case
@@ -474,6 +538,8 @@ struct Running {
     reading: Reading,
     /// The package read whose parts are being hashed.
     hashing: Option<Hashing>,
+    /// What the events last said.
+    said: Said,
 }
 
 /// A package read whose parts are hashed apart, each by a work of its own (`HashWork`), before
@@ -620,12 +686,11 @@ impl Running {
     /// of the background each, posted as places free. A package of one part only, then, is
     /// checked at once, hashed in one pass; one whose works cannot be posted loses the reading.
     fn hash_parts(&mut self, state: &mut ShaderState, work: ReadWork, bytes: PackageBytes) {
-        // Two parts at least: one is hashed in one pass.
         let most_parts = usize::try_from(state.rules.allowed_units)
             .unwrap_or(usize::MAX)
-            .max(2);
+            .max(LEAST_PARTS);
         let parts = bytes.hash_parts(work.part_bytes, most_parts);
-        if parts.len() < 2 {
+        if parts.len() < LEAST_PARTS {
             return self.check(state, work.path, bytes);
         }
         let mut hashing = Hashing {
@@ -774,6 +839,53 @@ impl Running {
     }
 }
 
+impl Running {
+    /// Says the progress of the gate when it moved (`shader.prepare.progress`), its opening once
+    /// per closing (`shader.prepare.done`), and the lookups answered by a fallback or by nothing
+    /// since the last saying (`shader.fallback_used`).
+    fn say_preparation(&mut self, state: &ShaderState) {
+        let gate = state.system.load_gate();
+        let progress = gate.progress();
+        if progress != self.said.progress {
+            self.said.progress = progress;
+            let _ = self.emitters.progress.emit([
+                u64::from(progress.0),
+                u64::from(progress.1),
+                u64::from(gate.pending()),
+                u64::from(gate.failed()),
+                0,
+                0,
+            ]);
+        }
+        let closing = gate.closings();
+        if gate.is_open() && closing != self.said.done {
+            self.said.done = closing;
+            let _ = self.emitters.done.emit([
+                u64::from(progress.1),
+                u64::from(gate.failed()),
+                u64::from(closing),
+                0,
+                0,
+                0,
+            ]);
+        }
+        let queue = state.system.unforeseen_queue();
+        let fallbacks = (queue.fallbacks(), queue.skipped());
+        if fallbacks != self.said.fallbacks {
+            let words = [
+                fallbacks.0.saturating_sub(self.said.fallbacks.0),
+                fallbacks.1.saturating_sub(self.said.fallbacks.1),
+                fallbacks.0,
+                fallbacks.1,
+                0,
+                0,
+            ];
+            self.said.fallbacks = fallbacks;
+            let _ = self.emitters.fallback_used.emit(words);
+        }
+    }
+}
+
 impl RunningModule for Running {
     /// The pipelines stay resident (Q-10): the layer destroys none yet, so nothing is given back.
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
@@ -855,9 +967,22 @@ impl RunningModule for Running {
         let _zone = t3dd_profiling::cpu_zone!("shader.serve");
         let now = self.clock.now().0;
         let device = Self::device(ctx);
+        let weak = t3dd_gpu::module_device(ctx.world);
         let Ok(mut state) = ctx.world.resource_mut::<ShaderState>() else {
             return;
         };
+        state.device = weak;
+        for package in core::mem::take(&mut state.unloaded) {
+            let raw = package.raw();
+            let _ = self.emitters.unloaded.emit([
+                u64::from(raw.index()),
+                u64::from(raw.generation().get()),
+                0,
+                0,
+                0,
+                0,
+            ]);
+        }
         // The readings first: they need no device, and what is asked never waits on one.
         for (package, path) in state.system.take_reread() {
             state.asked.push_back(Asked {
@@ -889,6 +1014,7 @@ impl RunningModule for Running {
         if end.loading_done {
             state.system.mark_loading_done();
         }
+        self.say_preparation(&state);
         if let Some(late_ms) = end.late_ms {
             let _ = self.emitters.late.emit([
                 u64::from(gate.pending()),

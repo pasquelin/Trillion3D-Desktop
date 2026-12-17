@@ -3,9 +3,7 @@
 //! uses in fallback. Its room is reserved at the opening (`shader.unforeseen.distinct_slots`):
 //! past it, a new case is counted and not captured, and nothing allocates.
 
-use std::collections::HashMap;
-
-use t3dd_collections::NameId;
+use t3dd_collections::{FastMap, NameId};
 
 use crate::recipe::{AxisValues, RecipeId};
 use crate::variants::{Unforeseen, UnforeseenQueue};
@@ -23,7 +21,7 @@ pub struct Drained {
 /// by its handle: a package loaded again is the same case, counted once.
 #[derive(Debug)]
 pub struct KnownCases {
-    cases: HashMap<(NameId, AxisValues), u64>,
+    cases: FastMap<(NameId, AxisValues), u64>,
     room: usize,
     not_captured: u64,
 }
@@ -33,7 +31,7 @@ impl KnownCases {
     /// first turning on otherwise: a shipped game that captures nothing reserves nothing.
     pub fn new(room: usize, capture: bool) -> Self {
         let mut known = Self {
-            cases: HashMap::new(),
+            cases: FastMap::default(),
             room,
             not_captured: 0,
         };
@@ -131,7 +129,7 @@ mod tests {
     /// `unforeseen_counted_once`, its part without a card: a case drawn many times is one case,
     /// its uses counted; past the room, a new case is counted and not captured.
     #[test]
-    fn unforeseen_case_counted_once() {
+    fn unforeseen_counted_once() {
         let queue = UnforeseenQueue::new(NonZeroUsize::new(64).unwrap_or(NonZeroUsize::MIN));
         let mut builder = VariantTableBuilder::new();
         builder.recipe(recipe(), None, None);

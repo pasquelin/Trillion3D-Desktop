@@ -19,7 +19,7 @@ macro_rules! choice {
             t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
         )]
         #[reflect(name = $reflect)]
-        pub enum $name {
+        pub(crate) enum $name {
             $($(#[$vmeta])* $variant,)+
         }
     };
@@ -116,7 +116,7 @@ choice! {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "shader.after_load_settings", version = 1, default)]
 #[settings(domain = "shader.after_load", group = none)]
-pub struct ShaderAfterLoadSettings {
+pub(crate) struct ShaderAfterLoadSettings {
     /// What may be created after the loading.
     #[setting(default = CreationsChoice::None, machine = none,
               origin = "reasoning: (§3.8): C-3 as it is promised; nothing else is declared while question 1 is open",
@@ -136,7 +136,7 @@ pub struct ShaderAfterLoadSettings {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "shader.unforeseen_settings", version = 1, default)]
 #[settings(domain = "shader.unforeseen", group = none)]
-pub struct ShaderUnforeseenSettings {
+pub(crate) struct ShaderUnforeseenSettings {
     /// What an unforeseen case is drawn with.
     #[setting(default = FallbackChoice::Branching, machine = none,
               origin = "reasoning: (EX-21): the same image",
@@ -164,7 +164,7 @@ pub struct ShaderUnforeseenSettings {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "shader.prepare_settings", version = 1, default)]
 #[settings(domain = "shader.prepare", group = none)]
-pub struct ShaderPrepareSettings {
+pub(crate) struct ShaderPrepareSettings {
     /// The order of the creations of the gate.
     #[setting(default = OrderChoice::LongestFirst, machine = none,
               origin = "fact: Graham, 1969: the gate ends at most at 4/3 of the optimum with m creators; bench/pipelines-chargement compares the three orders",
@@ -201,7 +201,7 @@ pub struct ShaderPrepareSettings {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "shader.inventory_settings", version = 1, default)]
 #[settings(domain = "shader.inventory", group = none)]
-pub struct ShaderInventorySettings {
+pub(crate) struct ShaderInventorySettings {
     /// Whether the unforeseen cases are captured. Empty: the rule of the host, on in the editor
     /// and in a host of development, off in a shipped game.
     #[setting(default = None, machine = none,
@@ -214,11 +214,13 @@ pub struct ShaderInventorySettings {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "shader.package_settings", version = 1, default)]
 #[settings(domain = "shader.package", group = none)]
-pub struct ShaderPackageSettings {
-    /// The folder the packages are read from. Empty: the output of the preparation of the
-    /// project, read in the project; no package is read at the opening without it.
+pub(crate) struct ShaderPackageSettings {
+    /// The folder the packages are read from at the opening. Empty: the rule, the output of the
+    /// preparation of the project, which the module reads in its project once the host gives a
+    /// module the folder of its project; until then, empty reads no package at the opening, and a
+    /// folder named here, or `shader.package.load`, reads them.
     #[setting(default = None, machine = none,
-              origin = "reasoning: (§9): the output of the preparation of the project",
+              origin = "reasoning: (§9): the output of the preparation of the project; its folder is given to a module by a request of amendment 3 point 28",
               sources = "project", writer = author,
               takes_effect = reload(module, reason = "the packages are read at the opening of the module"))]
     pub dir: Option<String>,
@@ -255,7 +257,7 @@ pub struct ShaderPackageSettings {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "shader.pieces_settings", version = 1, default)]
 #[settings(domain = "shader.pieces", group = none)]
-pub struct ShaderPiecesSettings {
+pub(crate) struct ShaderPiecesSettings {
     /// Whole pipelines or linked pieces.
     #[setting(default = PiecesChoice::Auto, machine = none,
               origin = "to_measure: B-GPU-7 says whether the pieces win past the noise (DEC-130)",
@@ -264,12 +266,13 @@ pub struct ShaderPiecesSettings {
     pub mode: PiecesChoice,
 }
 
-/// The settings `shader.reload.*`. Read from the lot of the reloading: until then nothing
-/// reloads.
+/// The settings `shader.reload.*`. `enabled` is read now by the rule of
+/// `shader.package.keep_bytes` (a host that reloads keeps the bytes); the reloading itself, and
+/// `vulkan_shader_objects`, come with the lot of the reloading: until then nothing reloads.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "shader.reload_settings", version = 1, default)]
 #[settings(domain = "shader.reload", group = none)]
-pub struct ShaderReloadSettings {
+pub(crate) struct ShaderReloadSettings {
     /// Whether the shaders reload. Empty: the rule of the host, on in the editor, off
     /// elsewhere; absent from a shipped game (EX-17).
     #[setting(default = None, machine = none,
@@ -289,7 +292,7 @@ pub struct ShaderReloadSettings {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "shader.check_settings", version = 1, default)]
 #[settings(domain = "shader.check", group = none)]
-pub struct ShaderCheckSettings {
+pub(crate) struct ShaderCheckSettings {
     /// The steps of the target, per channel, the variant with branches may differ by.
     #[reflect(range(0..=255), unit = "count(steps)")]
     #[setting(default = 1, machine = none,
@@ -305,6 +308,25 @@ pub struct ShaderCheckSettings {
     pub branching_tolerance_relative: f32,
 }
 
+/// Setting bound (shader.commands.list_limit): one entry at least, so that a page moves forward.
+pub(crate) const LIST_LIMIT_LOWEST: u32 = 1;
+/// Setting bound (shader.commands.list_limit): the default of `command.list_limit_max`, which a
+/// crate of a module does not read.
+pub(crate) const LIST_LIMIT_HIGHEST: u32 = 1_000;
+
+/// The settings `shader.commands.*`: the page of the commands that list.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "shader.commands_settings", version = 1, default)]
+#[settings(domain = "shader.commands", group = none)]
+pub(crate) struct ShaderCommandsSettings {
+    /// The entries of a page of `shader.pipeline.list` when the call names none.
+    #[reflect(range(LIST_LIMIT_LOWEST..=LIST_LIMIT_HIGHEST), unit = "count(entries)")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: the page of command.list_limit, which a crate of a module does not read; an entry of shader.pipeline.list holds under 200 bytes in JSON, a page under 20 KiB",
+              sources = "project, platform, user, session", writer = author)]
+    pub list_limit: u32,
+}
+
 /// Declares, from one list of the sets of the module, each written once: the list of their
 /// declarations, the values the module holds (one field per set), the reading of them at the
 /// preparation, and the writing of one changed.
@@ -315,7 +337,7 @@ macro_rules! setting_sets {
 
         /// The settings the module holds, one value per set.
         #[derive(Clone, Debug, PartialEq, Default)]
-        pub struct ShaderSettings {
+        pub(crate) struct ShaderSettings {
             $($(#[$meta])* pub $field: $ty,)+
         }
 
@@ -356,22 +378,31 @@ setting_sets! {
     reload: ShaderReloadSettings,
     /// `shader.check.*`.
     check: ShaderCheckSettings,
+    /// `shader.commands.*`.
+    commands: ShaderCommandsSettings,
 }
+
+/// Fixed (rule, §9): the creations in flight per allowed core under the rule `auto` of
+/// `shader.prepare.in_flight` (Metal): one that runs and one that waits, so that a thread of the
+/// compiler of the system that ends finds the next at once.
+const IN_FLIGHT_PER_UNIT: u32 = 2;
 
 /// What the rules of the settings read of the host and of the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HostRules {
+pub(crate) struct HostRules {
     /// The host is an editor or a host of development: the unforeseen cases are captured, the
     /// entries of the inventory of development enter the gate.
     pub development: bool,
     /// The cores the process may use.
     pub allowed_units: u32,
+    /// The host is an editor: the shaders reload there (`shader.reload.enabled`).
+    pub editor: bool,
 }
 
 impl HostRules {
     /// The rules read from the facts of the machine: a host whose kind or profile is not said is
     /// taken as one of development (the capture costs little; a shipped game says its profile).
-    pub fn of(facts: &FactSet) -> Self {
+    pub(crate) fn of(facts: &FactSet) -> Self {
         let text = |name| match facts.get(name) {
             FactValue::Text(text) => Some(text),
             _ => None,
@@ -389,13 +420,14 @@ impl HostRules {
         Self {
             development: editor || !shipped,
             allowed_units,
+            editor,
         }
     }
 }
 
 impl ShaderSettings {
     /// The configuration of the system, the rules `auto` resolved by `rules`.
-    pub fn config(&self, rules: HostRules) -> ShaderConfig {
+    pub(crate) fn config(&self, rules: HostRules) -> ShaderConfig {
         ShaderConfig {
             fallback: match self.unforeseen.fallback {
                 FallbackChoice::Branching => UnforeseenFallback::Branching,
@@ -410,7 +442,7 @@ impl ShaderSettings {
             in_flight: self
                 .prepare
                 .in_flight
-                .unwrap_or_else(|| rules.allowed_units.saturating_mul(2))
+                .unwrap_or_else(|| rules.allowed_units.saturating_mul(IN_FLIGHT_PER_UNIT))
                 .max(1),
             policy: match self.after_load.policy {
                 PolicyChoice::Never => AfterLoadPolicy::Never,
@@ -425,7 +457,7 @@ impl ShaderSettings {
                 .package
                 .keep_bytes
                 .map(|choice| choice == KeepBytesChoice::Keep),
-            reload: self.reload.enabled == Some(true),
+            reload: self.reload.enabled.unwrap_or(rules.editor),
             distinct_slots: self.unforeseen.distinct_slots,
         }
     }
@@ -444,6 +476,7 @@ mod tests {
         let shipped = HostRules {
             development: false,
             allowed_units: 8,
+            editor: false,
         };
         let config = settings.config(shipped);
         assert!(!config.capture);
@@ -458,10 +491,15 @@ mod tests {
             rules,
             HostRules {
                 development: true,
-                allowed_units: 4
+                allowed_units: 4,
+                editor: true,
             }
         );
         assert!(settings.config(rules).capture);
+        // The reloading follows the host when it is empty: on in the editor, off elsewhere.
+        // Fault seen failing: an empty `shader.reload.enabled` read as off in the editor.
+        assert!(settings.config(rules).reload);
+        assert!(!settings.config(shipped).reload);
     }
 
     /// The bytes are kept in a shipped game as soon as a creation may come after the gate.
@@ -472,6 +510,7 @@ mod tests {
         let shipped = HostRules {
             development: false,
             allowed_units: 8,
+            editor: false,
         };
         let mut settings = ShaderSettings::default();
         assert!(!settings.config(shipped).keeps_bytes());

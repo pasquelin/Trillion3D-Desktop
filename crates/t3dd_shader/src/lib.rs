@@ -8,32 +8,28 @@ mod commands;
 // The crate of the module `gpu`, the dependency `requires` asks: named, never called.
 use t3dd_gpu_module as _;
 
-pub mod error;
-pub mod fill;
-pub mod gate;
-pub mod known;
-pub mod module;
-pub mod order;
-pub mod recipe;
+mod durations;
+mod error;
+mod fill;
+mod gate;
+mod known;
+mod module;
+mod order;
+mod recipe;
 pub mod settings;
-pub mod system;
-pub mod variants;
+mod system;
+mod variants;
 
 #[cfg(test)]
 mod sealed_tests;
 
-pub use error::{ShaderError, codes};
+// The interface of §4 of the design, and the module a game names: nothing else leaves the crate.
+pub use error::ShaderError;
+use error::codes;
 pub use gate::LoadGate;
-pub use known::{Drained, KnownCases};
-pub use order::{PrepareItem, PrepareOrder, PrepareQueue};
+pub use module::{MODULE, MODULE_NAME, ShaderModule, ShaderState};
 pub use recipe::{
-    AxisKind, AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId, Resolved, axis_kind,
+    AxisKind, AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId, Resolved,
 };
-pub use system::{
-    AfterLoadPolicy, AxisDecl, MadeState, PackageLine, PipelineLine, RecipeLine, ShaderConfig,
-    ShaderCounts, ShaderSystem,
-};
-pub use variants::{
-    Candidate, ListFill, Unforeseen, UnforeseenFallback, UnforeseenQueue, VariantTable,
-    VariantTableBuilder,
-};
+pub use system::{RecipeDecl, ShaderSystem};
+pub use variants::{ListFill, VariantTable};

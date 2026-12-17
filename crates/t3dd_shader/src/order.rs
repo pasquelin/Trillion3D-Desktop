@@ -11,7 +11,9 @@
 //! the bytes alone when nothing is measured at all). The programs of the engine always come first: without
 //! them, no image.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+
+use t3dd_collections::FastMap;
 
 use crate::recipe::RecipeId;
 
@@ -63,7 +65,7 @@ impl PrepareItem {
 /// every package when its own measured none); when the measured ones hold no byte, their mean
 /// time, so that two units are never compared; the bytes alone when nothing is measured at all.
 fn lengths(items: &[PrepareItem]) -> impl Fn(&PrepareItem) -> u128 + use<> {
-    let mut per_package: HashMap<u32, (u128, u128)> = HashMap::new();
+    let mut per_package: FastMap<u32, (u128, u128)> = FastMap::default();
     let mut all = (0_u128, 0_u128);
     let mut measured = 0_u128;
     for item in items.iter().filter(|item| item.measured_micros > 0) {

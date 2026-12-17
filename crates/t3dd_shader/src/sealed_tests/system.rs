@@ -22,10 +22,10 @@ use crate::system::{AfterLoadPolicy, ShaderConfig, ShaderSystem, prepare_package
 use crate::variants::{UnforeseenFallback, UnforeseenQueue};
 
 /// Fixed (format): the path the packages of these tests are said read from.
-const PATH: &str = "test.t3dshaders";
+pub(super) const PATH: &str = "test.t3dshaders";
 
 /// The configuration of these tests: one creation at a time, the bytes kept.
-fn config() -> ShaderConfig {
+pub(super) fn config() -> ShaderConfig {
     ShaderConfig {
         fallback: UnforeseenFallback::Branching,
         order: PrepareOrder::LongestFirst,
@@ -40,7 +40,7 @@ fn config() -> ShaderConfig {
 }
 
 /// A system of `config`.
-fn system_of(config: ShaderConfig) -> ShaderSystem {
+pub(super) fn system_of(config: ShaderConfig) -> ShaderSystem {
     let Ok(account) = t3dd_alloc::declare_account("shader.sealed_system") else {
         panic!("an account of the test");
     };
@@ -49,11 +49,12 @@ fn system_of(config: ShaderConfig) -> ShaderSystem {
         &[],
         account,
         UnforeseenQueue::new(NonZeroUsize::MIN.saturating_add(15)),
+        t3dd_base::MonotonicClock::start(),
     )
 }
 
 /// Loads `bytes` into `system`: its identifier.
-fn load(
+pub(super) fn load(
     system: &mut ShaderSystem,
     device: &GpuDevice,
     bytes: t3dd_shader_package::PackageBytes,
@@ -70,7 +71,7 @@ fn load(
 
 /// Runs `test` on the device the module `gpu` opens on the reference backend, with a point of
 /// service of the host to call; skipped, said, without the sealed test shaders.
-fn on_device(test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut())) {
+pub(super) fn on_device(test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut())) {
     let Some(shaders) = TestShaders::read() else {
         return;
     };
@@ -98,7 +99,7 @@ fn on_device(test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut())) {
 }
 
 /// Serves `system` and the host until the gate is open.
-fn until_open(system: &mut ShaderSystem, device: &GpuDevice, host: &mut dyn FnMut()) {
+pub(super) fn until_open(system: &mut ShaderSystem, device: &GpuDevice, host: &mut dyn FnMut()) {
     let gate = system.load_gate();
     let opened = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
         host();
@@ -226,7 +227,7 @@ fn bytes_read_again_for_a_late_creation() {
 }
 
 /// The recipe `name` of the triangle drawing for the slot `slot`, a neutral matter or not.
-fn slotted(shaders: &TestShaders, name: &str, neutral: bool) -> Recipe {
+pub(super) fn slotted(shaders: &TestShaders, name: &str, neutral: bool) -> Recipe {
     let Some(mut recipe) = test_recipes(shaders).into_iter().next() else {
         panic!("the recipes of the test");
     };

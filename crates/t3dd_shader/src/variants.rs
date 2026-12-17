@@ -82,6 +82,10 @@ pub struct Unforeseen {
 pub struct UnforeseenQueue {
     queue: BoundedQueue<Unforeseen>,
     dropped: AtomicU64,
+    /// The lookups answered by a fallback (the variant with branches or the neutral matter).
+    fallbacks: AtomicU64,
+    /// The lookups answered by nothing ready: each a pass skipped with its group.
+    skipped: AtomicU64,
 }
 
 impl UnforeseenQueue {
@@ -90,6 +94,8 @@ impl UnforeseenQueue {
         Arc::new(Self {
             queue: BoundedQueue::new(slots),
             dropped: AtomicU64::new(0),
+            fallbacks: AtomicU64::new(0),
+            skipped: AtomicU64::new(0),
         })
     }
 
@@ -106,8 +112,18 @@ impl UnforeseenQueue {
     }
 
     /// The deposits lost to a full queue since the module opened (`shader.unforeseen.dropped`).
-    pub fn dropped(&self) -> u64 {
+    pub(crate) fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// The lookups answered by a fallback since the module opened (`shader.fallback_used`).
+    pub(crate) fn fallbacks(&self) -> u64 {
+        self.fallbacks.load(Ordering::Relaxed)
+    }
+
+    /// The passes skipped since the module opened: lookups answered by nothing ready.
+    pub(crate) fn skipped(&self) -> u64 {
+        self.skipped.load(Ordering::Relaxed)
     }
 }
 
@@ -121,6 +137,10 @@ struct RecipeRow {
     /// The neutral matter of its family and pass.
     neutral: Option<Candidate>,
 }
+
+/// Fixed (structure): the slots of the probing per variant held, at least: a table at most half
+/// full, so that a linear probing meets an empty slot within a few steps.
+const SLOTS_PER_VARIANT: usize = 2;
 
 /// Fixed (structure): the word of a slot of the probing that no key holds. A handle's word is
 /// never 0, its generation starting at 1.
@@ -212,11 +232,19 @@ impl VariantTable {
             row.neutral
                 .and_then(|candidate| candidate.when_ready(PipelineQuality::Neutral))
         };
-        match snapshot.fallback {
+        let answer = match snapshot.fallback {
             UnforeseenFallback::Branching => branching().or_else(neutral),
             UnforeseenFallback::Neutral => neutral(),
             UnforeseenFallback::Skip => None,
-        }
+        };
+        // Counted on a miss only, one relaxed add: no lock, no allocation.
+        let counter = if answer.is_some() {
+            &self.unforeseen.fallbacks
+        } else {
+            &self.unforeseen.skipped
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        answer
     }
 
     /// Fills `out` for a list of pipelines the card chooses from: each slot the best ready
@@ -326,7 +354,7 @@ impl VariantTableBuilder {
             .variants
             .len()
             .max(1)
-            .saturating_mul(2)
+            .saturating_mul(SLOTS_PER_VARIANT)
             .checked_next_power_of_two()
             .unwrap_or(1 << (usize::BITS - 1));
         let mask = count - 1;
