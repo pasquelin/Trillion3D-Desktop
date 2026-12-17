@@ -1316,19 +1316,36 @@ mod tests {
         (ends, ways, screen, turns)
     }
 
+    /// A thread turned by the test, turned once on an update with nothing to present: never a
+    /// fault, nothing presented asked.
+    fn turned_on_an_update() -> (ThreadEnds<TestScreen>, Ways, TestScreen, Turns<u8>) {
+        let (ends, ways, mut screen, mut turns) = turned();
+        ways.update();
+        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        (ends, ways, screen, turns)
+    }
+
+    /// One turn of the thread, never a fault, and the image it presented, if any.
+    fn turned_image(
+        turns: &mut Turns<u8>,
+        screen: &mut TestScreen,
+        ends: &ThreadEnds<TestScreen>,
+        ways: &Ways,
+    ) -> Result<u8, TryRecvError> {
+        assert_eq!(turns.turn(screen, ends), Ok(()), "no fault");
+        ways.seen.try_recv().map(|(image, ..)| image)
+    }
+
     /// The fault: the image of an update with nothing to present was let go at once, and an image
     /// handed over a moment later waited a whole period for the next update. Now it is presented
     /// into the image of the update, whose time is not past.
     #[test]
     fn an_image_handed_over_after_an_update_with_nothing_is_presented_without_waiting() {
-        let (ends, ways, mut screen, mut turns) = turned();
-        ways.update();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        let (ends, ways, mut screen, mut turns) = turned_on_an_update();
         std::thread::sleep(Duration::from_millis(2));
         ways.hand(7, SMALL);
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(
-            ways.seen.try_recv().map(|(image, ..)| image),
+            turned_image(&mut turns, &mut screen, &ends, &ways),
             Ok(7),
             "it waited for the next update"
         );
@@ -1350,8 +1367,7 @@ mod tests {
         );
         screen.display_in = TEST_WAIT_LIMIT;
         ways.update();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
-        assert_eq!(ways.seen.try_recv().map(|(image, ..)| image), Ok(7));
+        assert_eq!(turned_image(&mut turns, &mut screen, &ends, &ways), Ok(7));
     }
 
     /// The fault: the thread woken late, past the time of the update it reads, let go the image
@@ -1363,9 +1379,8 @@ mod tests {
         screen.display_in = Duration::ZERO;
         ways.hand(7, SMALL);
         ways.update();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(
-            ways.seen.try_recv().map(|(image, ..)| image),
+            turned_image(&mut turns, &mut screen, &ends, &ways),
             Ok(7),
             "the image waiting was let go with the update read late"
         );
@@ -1377,17 +1392,14 @@ mod tests {
     /// presented into it.
     #[test]
     fn an_image_let_go_for_its_size_keeps_the_image_of_the_update() {
-        let (ends, ways, mut screen, mut turns) = turned();
-        ways.update();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        let (ends, ways, mut screen, mut turns) = turned_on_an_update();
         ways.hand(5, LARGE);
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(ends.shared.unfit.load(Ordering::Relaxed), 1, "let go");
         assert_eq!(ways.free.try_recv(), Ok(5), "given back");
         ways.hand(6, SMALL);
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(
-            ways.seen.try_recv().map(|(image, ..)| image),
+            turned_image(&mut turns, &mut screen, &ends, &ways),
             Ok(6),
             "it waited for the next update"
         );
@@ -1398,9 +1410,7 @@ mod tests {
     /// gave no image, counted. The image waits for the next update.
     #[test]
     fn a_surface_made_at_a_new_size_asks_no_image_it_let_go() {
-        let (ends, ways, mut screen, mut turns) = turned();
-        ways.update();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
+        let (ends, ways, mut screen, mut turns) = turned_on_an_update();
         ends.shared.lend.store(true, Ordering::Release);
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(ways.home.try_recv(), Ok(SMALL), "lent");
@@ -1409,8 +1419,7 @@ mod tests {
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert!(ways.seen.try_recv().is_err(), "no image to present into");
         ways.update();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
-        assert_eq!(ways.seen.try_recv().map(|(image, ..)| image), Ok(8));
+        assert_eq!(turned_image(&mut turns, &mut screen, &ends, &ways), Ok(8));
         assert_eq!(ends.shared.no_image.load(Ordering::Relaxed), 0);
     }
 
@@ -1476,8 +1485,7 @@ mod tests {
         let first = ends.shared.busy_retries.load(Ordering::Relaxed);
         screen.busy = 2;
         ways.update();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
-        assert_eq!(ways.seen.try_recv().map(|(image, ..)| image), Ok(7));
+        assert_eq!(turned_image(&mut turns, &mut screen, &ends, &ways), Ok(7));
         assert_eq!(ends.shared.presented.load(Ordering::Relaxed), 1);
         assert_eq!(
             ends.shared.longest_busy_run.load(Ordering::Relaxed),
@@ -1540,8 +1548,7 @@ mod tests {
         screen.display_in = Duration::ZERO;
         ways.hand(7, SMALL);
         ways.update();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no fault");
-        assert_eq!(ways.seen.try_recv().map(|(image, ..)| image), Ok(7));
+        assert_eq!(turned_image(&mut turns, &mut screen, &ends, &ways), Ok(7));
         assert_eq!(ends.shared.busy_put_off.load(Ordering::Relaxed), 0);
         assert_eq!(ends.shared.busy_retries.load(Ordering::Relaxed), 1);
     }

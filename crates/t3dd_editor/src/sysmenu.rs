@@ -776,6 +776,27 @@ mod tests {
     use crate::labels::Label;
     use crate::shell::MENU_COUNT;
 
+    /// Every line of the bar, menu by menu, those of a submenu in its place.
+    fn every_line() -> impl Iterator<Item = &'static Line> {
+        let menus: &'static [(Label, &[Line]); MENU_COUNT] = &MENUS;
+        menus
+            .iter()
+            .flat_map(|(_, lines)| lines.iter())
+            .flat_map(|line| match line.row {
+                Row::Sub(lines) => lines.iter(),
+                _ => std::slice::from_ref(line).iter(),
+            })
+    }
+
+    /// The row of the bar that plays `action`, if one does.
+    fn menu_line(action: crate::command::Action) -> Option<&'static Line> {
+        let menus: &'static [(Label, &[Line]); MENU_COUNT] = &MENUS;
+        menus
+            .iter()
+            .flat_map(|(_, lines)| lines.iter())
+            .find(|line| line.row == Row::Act(action))
+    }
+
     /// Each menu as the editor of the style lists it with the scene in front, in French: a rule
     /// is `—`, a heading starts with `#`, a row that hangs is indented under its parent, a
     /// greyed row ends with `(grey)`, a row the web editor has not ends with `(wanted gap)` (a
@@ -1182,37 +1203,29 @@ mod tests {
     fn every_key_a_row_shows_plays_that_row_and_those_a_row_keeps_play_nothing() {
         let shortcuts = Shortcuts::new();
         let mut checked = (0, 0);
-        for (_, lines) in &MENUS {
-            for line in *lines {
-                let hung: &[Line] = match line.row {
-                    Row::Sub(lines) => lines,
-                    _ => std::slice::from_ref(line),
-                };
-                for one in hung {
-                    let words = one.text(Language::French);
-                    let played = match one.row {
-                        Row::Act(action) if command::plays(action) => Some(action),
-                        _ => None,
-                    };
-                    if played.is_some() {
-                        assert!(one.keys.is_empty(), "{words}: its keys written twice");
-                    }
-                    let keys = shown_keys(one);
-                    for signature in keys.split(" / ").filter(|keys| !keys.is_empty()) {
-                        let (key, place, held) = press_of(signature);
-                        let plays = shortcuts.action_of(&key, place, held);
-                        assert_eq!(plays, played, "{words}: {signature}");
-                        match played {
-                            Some(_) => checked.0 += 1,
-                            None => checked.1 += 1,
-                        }
-                        let Some(combination) = table_combination(signature) else {
-                            continue;
-                        };
-                        let kept = kept_by_bar(combination).is_some();
-                        assert_eq!(kept, played.is_none(), "{words}: {signature} kept");
-                    }
+        for one in every_line() {
+            let words = one.text(Language::French);
+            let played = match one.row {
+                Row::Act(action) if command::plays(action) => Some(action),
+                _ => None,
+            };
+            if played.is_some() {
+                assert!(one.keys.is_empty(), "{words}: its keys written twice");
+            }
+            let keys = shown_keys(one);
+            for signature in keys.split(" / ").filter(|keys| !keys.is_empty()) {
+                let (key, place, held) = press_of(signature);
+                let plays = shortcuts.action_of(&key, place, held);
+                assert_eq!(plays, played, "{words}: {signature}");
+                match played {
+                    Some(_) => checked.0 += 1,
+                    None => checked.1 += 1,
                 }
+                let Some(combination) = table_combination(signature) else {
+                    continue;
+                };
+                let kept = kept_by_bar(combination).is_some();
+                assert_eq!(kept, played.is_none(), "{words}: {signature} kept");
             }
         }
         assert!(checked.0 > 10 && checked.1 > 30, "{checked:?}");
@@ -1221,26 +1234,18 @@ mod tests {
     #[test]
     fn every_key_the_bar_holds_is_read_by_the_system() {
         let mut held = 0;
-        for (_, lines) in &MENUS {
-            for line in *lines {
-                let hung: &[Line] = match line.row {
-                    Row::Sub(lines) => lines,
-                    _ => std::slice::from_ref(line),
-                };
-                for one in hung {
-                    let played = matches!(one.row, Row::Act(action) if command::plays(action));
-                    if played {
-                        // The shortcuts of the session hold it, never the keys of the table.
-                        assert!(accelerator(one).is_none(), "{}", one.keys);
-                    } else if one.keys.split('+').any(|part| part == "Meta")
-                        && !FIELD_KEYS.contains(&one.keys)
-                    {
-                        assert!(accelerator(one).is_some(), "{}", one.keys);
-                        held += 1;
-                    } else {
-                        assert!(accelerator(one).is_none(), "{}", one.keys);
-                    }
-                }
+        for one in every_line() {
+            let played = matches!(one.row, Row::Act(action) if command::plays(action));
+            if played {
+                // The shortcuts of the session hold it, never the keys of the table.
+                assert!(accelerator(one).is_none(), "{}", one.keys);
+            } else if one.keys.split('+').any(|part| part == "Meta")
+                && !FIELD_KEYS.contains(&one.keys)
+            {
+                assert!(accelerator(one).is_some(), "{}", one.keys);
+                held += 1;
+            } else {
+                assert!(accelerator(one).is_none(), "{}", one.keys);
             }
         }
         assert!(held > 0);
@@ -1253,13 +1258,7 @@ mod tests {
     fn a_row_of_the_bar_holds_the_shortcut_the_session_gives_its_action() {
         use crate::command::Held;
         use t3dd_controls::widgets::{Key, Mods};
-        let row = |action| {
-            MENUS
-                .iter()
-                .flat_map(|(_, lines)| lines.iter())
-                .find(|line| line.row == Row::Act(action))
-                .copied()
-        };
+        let row = |action| menu_line(action).copied();
         let (Some(undo), Some(quit), Some(remove)) = (
             row(crate::command::Action::Undo),
             row(crate::command::Action::Quit),
@@ -1345,11 +1344,7 @@ mod tests {
     fn a_row_of_the_bar_never_holds_a_key_a_field_or_another_row_keeps() {
         use crate::command::{Action, Held};
         use t3dd_controls::widgets::{Key, Mods};
-        let Some(remove) = MENUS
-            .iter()
-            .flat_map(|(_, lines)| lines.iter())
-            .find(|line| line.row == Row::Act(Action::Remove))
-        else {
+        let Some(remove) = menu_line(Action::Remove) else {
             panic!("the row of removing");
         };
         let command = Mods::NONE.with_command(true);
@@ -1558,10 +1553,7 @@ mod tests {
     fn a_row_that_plays_is_greyed_while_its_action_has_nothing_to_do() {
         use crate::command::Action;
         let row = |action| {
-            MENUS
-                .iter()
-                .flat_map(|(_, lines)| lines.iter())
-                .find(|line| line.row == Row::Act(action))
+            menu_line(action)
                 .copied()
                 .unwrap_or_else(|| panic!("a row plays {action:?}"))
         };

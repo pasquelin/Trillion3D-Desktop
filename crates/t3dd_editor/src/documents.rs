@@ -588,10 +588,7 @@ mod tests {
     /// same whatever lies under the view.
     #[test]
     fn under_the_scene_the_documents_touch_no_pixel_of_the_view() {
-        let text = crate::test_kit::text(2.0);
-        let mut ui = crate::ui::Ui::new();
-        let mut inputs = crate::ui::Inputs::new();
-        inputs.look = crate::test_kit::look(2.0);
+        let (mut inputs, mut ui, text) = at_scale_two();
         assert!(
             inputs.documents.scene_shown(),
             "the scene in front at the opening"
@@ -632,10 +629,7 @@ mod tests {
     /// the header does, and only it; the band is laid with the mark until it is drawn again.
     #[test]
     fn the_tab_of_the_scene_edited_wears_the_mark_of_a_document_not_saved() {
-        let text = crate::test_kit::text(2.0);
-        let mut ui = crate::ui::Ui::new();
-        let mut inputs = crate::ui::Inputs::new();
-        inputs.look = crate::test_kit::look(2.0);
+        let (mut inputs, mut ui, text) = at_scale_two();
         inputs.documents.open_document(2);
         let setup = (&text, &crate::test_kit::look(2.0));
         let band = Rect::new(0, 0, 2000, setup.1.control);
@@ -674,15 +668,36 @@ mod tests {
         assert_eq!(still, other);
     }
 
-    /// The welcome painted at 2 pixels a point, the tab of the scene closed: what it laid, the
-    /// image, the text.
-    fn welcome() -> (crate::ui::Inputs, crate::ui::Ui, Text) {
+    /// What the documents lay, the image and the text, at 2 pixels a point.
+    fn at_scale_two() -> (crate::ui::Inputs, crate::ui::Ui, Text) {
         let text = crate::test_kit::text(2.0);
         let ui = crate::ui::Ui::new();
         let mut inputs = crate::ui::Inputs::new();
         inputs.look = crate::test_kit::look(2.0);
+        (inputs, ui, text)
+    }
+
+    /// The welcome painted at 2 pixels a point, the tab of the scene closed: what it laid, the
+    /// image, the text.
+    fn welcome() -> (crate::ui::Inputs, crate::ui::Ui, Text) {
+        let (mut inputs, ui, text) = at_scale_two();
         inputs.documents.close(0);
         (inputs, ui, text)
+    }
+
+    /// The documents of `inputs` painted, as `painted` paints them: the image, the look, and the
+    /// column of the library of the welcome.
+    fn library_column(
+        inputs: &mut crate::ui::Inputs,
+        ui: &mut crate::ui::Ui,
+        text: &Text,
+    ) -> (Canvas, Look, Rect) {
+        let canvas = painted(inputs, ui, text);
+        let look = inputs.look;
+        let Some(column) = ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)) else {
+            panic!("the welcome shows the library");
+        };
+        (canvas, look, column)
     }
 
     /// The pixels of `canvas` in the band `line` from `from` to `to` across.
@@ -726,11 +741,7 @@ mod tests {
     fn each_kind_of_the_library_wears_its_color_and_its_count_of_templates() {
         let (mut inputs, mut ui, text) = welcome();
         inputs.documents.kept.recent.clear();
-        let canvas = painted(&mut inputs, &mut ui, &text);
-        let look = inputs.look;
-        let Some(column) = ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)) else {
-            panic!("the welcome shows the library");
-        };
+        let (canvas, look, column) = library_column(&mut inputs, &mut ui, &text);
         let kinds = &inputs.documents.start.kinds;
         for (index, kind) in NEW_KINDS.iter().enumerate().take(3) {
             let line = kinds.line_rect(&look, column, (NEW_KINDS.len(), index));
@@ -752,11 +763,7 @@ mod tests {
     #[test]
     fn the_welcome_lists_its_recent_documents_first_with_their_count() {
         let (mut inputs, mut ui, text) = welcome();
-        let canvas = painted(&mut inputs, &mut ui, &text);
-        let look = inputs.look;
-        let Some(column) = ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)) else {
-            panic!("the welcome shows the library");
-        };
+        let (canvas, look, column) = library_column(&mut inputs, &mut ui, &text);
         let lines = NEW_KINDS.len() + 1;
         let kinds = &inputs.documents.start.kinds;
         let first = kinds.line_rect(&look, column, (lines, 0));
@@ -798,11 +805,7 @@ mod tests {
     fn the_recent_documents_chosen_show_their_tiles_a_click_picks_one_a_double_click_opens_it() {
         let (mut inputs, mut ui, text) = welcome();
         let place = LibraryPlace::Start;
-        painted(&mut inputs, &mut ui, &text);
-        let look = inputs.look;
-        let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
-            panic!("the welcome shows the library");
-        };
+        let (_, look, column) = library_column(&mut inputs, &mut ui, &text);
         let family =
             inputs
                 .documents
@@ -885,11 +888,7 @@ mod tests {
     fn the_card_of_a_recent_document_shows_only_while_the_recent_documents_are_in_front() {
         let (mut inputs, mut ui, text) = welcome();
         let place = LibraryPlace::Start;
-        let canvas = painted(&mut inputs, &mut ui, &text);
-        let look = inputs.look;
-        let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
-            panic!("the welcome shows the library");
-        };
+        let (canvas, look, column) = library_column(&mut inputs, &mut ui, &text);
         // Opened on the scenes, their first template chosen: its card and its button that creates.
         let Some(create) = ui.first_inert() else {
             panic!("the card of the template chosen and its button");

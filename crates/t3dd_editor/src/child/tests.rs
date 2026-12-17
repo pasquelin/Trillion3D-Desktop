@@ -57,6 +57,19 @@ fn children(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic
     (Children::new(setup, wake), woken)
 }
 
+/// The launch `(view, launch)` of `children` on `backend`, in a pane of the tests: never refused.
+fn launch_at(children: &mut Children, at: (u32, u32), backend: BackendChoice) {
+    assert_eq!(children.launch(at, (backend, said_bytes()), pane()), Ok(()));
+}
+
+/// The launches of `program`, writing under `folder`, whose wakes are counted; the first launch
+/// of the first view made, on the reference backend.
+fn launched(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic::AtomicU32>) {
+    let (mut children, woken) = children(program, folder);
+    launch_at(&mut children, (1, 1), BackendChoice::Reference);
+    (children, woken)
+}
+
 /// A pane of 300 by 200 pixels, and the look of the editor at one pixel a point.
 fn pane() -> (Look, Rect) {
     (crate::test_kit::look(1.0), Rect::new(0, 0, 300, 200))
@@ -107,9 +120,7 @@ fn the_test_image_shown_is_the_file_the_example_wrote() {
     let rgba = fixture(&file, (width, height));
     let body = format!("cp '{}' \"$2/$4\"", file.display());
     let program = script(folder.path(), "image", &body);
-    let (mut children, woken) = children(program, folder.path());
-    let launched = children.launch((1, 1), (BackendChoice::Reference, said_bytes()), pane());
-    assert_eq!(launched, Ok(()));
+    let (mut children, woken) = launched(program, folder.path());
     let came = delivered(&mut children);
     assert!(woken.load(Ordering::Relaxed) >= 1, "the loop is woken");
     let [one] = came.as_slice() else {
@@ -173,11 +184,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
         "fails",
         "echo 'the device would not open' >&2\nexit 3",
     );
-    let (mut children, _) = children(program, folder.path());
-    assert_eq!(
-        children.launch((1, 1), (BackendChoice::Reference, said_bytes()), pane()),
-        Ok(())
-    );
+    let (mut children, _) = launched(program, folder.path());
     let came = delivered(&mut children);
     let Some(why) = came.first().and_then(|one| one.image.as_ref().err()) else {
         panic!("the launch failed");
@@ -197,10 +204,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
         folder: folder.path().join("images"),
     };
     let mut lost = Children::new(missing, Arc::new(|| {}));
-    assert_eq!(
-        lost.launch((2, 1), (BackendChoice::Reference, said_bytes()), pane()),
-        Ok(())
-    );
+    launch_at(&mut lost, (2, 1), BackendChoice::Reference);
     let refused = delivered(&mut lost)
         .first()
         .and_then(|one| one.image.as_ref().err())
@@ -211,10 +215,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
         "{refused}"
     );
     // The editor goes on: another launch delivers.
-    assert_eq!(
-        children.launch((3, 1), (BackendChoice::Reference, said_bytes()), pane()),
-        Ok(())
-    );
+    launch_at(&mut children, (3, 1), BackendChoice::Reference);
     assert_eq!(delivered(&mut children).len(), 1);
 }
 
@@ -228,11 +229,7 @@ fn closing_the_test_image_removes_its_file() {
     fixture(&file, (4, 4));
     let body = format!("cp '{}' \"$2/$4\"\nexec sleep 30", file.display());
     let program = script(folder.path(), "slow", &body);
-    let (mut children, _) = children(program, folder.path());
-    assert_eq!(
-        children.launch((1, 1), (BackendChoice::Reference, said_bytes()), pane()),
-        Ok(())
-    );
+    let (mut children, _) = launched(program, folder.path());
     let launch = folder.path().join("images").join("1-1");
     let written = until_within(BOUND, PAUSE, &mut || launch.join(IMAGE_FILE).exists());
     assert!(written, "the program wrote its file");
@@ -246,10 +243,7 @@ fn closing_the_test_image_removes_its_file() {
         &format!("cp '{}' \"$2/$4\"", file.display()),
     );
     let (mut children, _) = self::children(quick, folder.path());
-    assert_eq!(
-        children.launch((2, 1), (BackendChoice::Reference, said_bytes()), pane()),
-        Ok(())
-    );
+    launch_at(&mut children, (2, 1), BackendChoice::Reference);
     delivered(&mut children);
     assert!(!folder.path().join("images").join("2-1").exists());
     drop(children);
@@ -283,10 +277,7 @@ fn no_child_outlives_the_editor() {
     );
     let program = script(folder.path(), "long", &body);
     let (mut children, _) = children(program, folder.path());
-    assert_eq!(
-        children.launch((1, 1), (BackendChoice::Metal, said_bytes()), pane()),
-        Ok(())
-    );
+    launch_at(&mut children, (1, 1), BackendChoice::Metal);
     let started = until_within(BOUND, PAUSE, &mut || pid.exists() && args.exists());
     assert!(started, "the program started");
     let pid = std::fs::read_to_string(&pid).unwrap_or_default();
@@ -327,10 +318,7 @@ fn the_editor_never_waits_on_a_child() {
     for (run, (launched, stopped)) in launches.iter_mut().zip(&mut stops).enumerate() {
         let view = u32::try_from(run).unwrap_or(u32::MAX);
         let started = std::time::Instant::now();
-        assert_eq!(
-            children.launch((view, 1), (BackendChoice::Reference, said_bytes()), pane()),
-            Ok(())
-        );
+        launch_at(&mut children, (view, 1), BackendChoice::Reference);
         *launched = started.elapsed();
         let running = folder
             .path()
@@ -367,10 +355,7 @@ fn the_editor_never_waits_on_a_child() {
         &format!("cp '{}' \"$2/$4\"", file.display()),
     );
     let (mut children, _) = self::children(quick, folder.path());
-    assert_eq!(
-        children.launch((2, 1), (BackendChoice::Reference, said_bytes()), pane()),
-        Ok(())
-    );
+    launch_at(&mut children, (2, 1), BackendChoice::Reference);
     let mut came = None;
     let arrived = until_within(BOUND, PAUSE, &mut || {
         let counted = allocation_counter::measure(|| {
@@ -405,10 +390,7 @@ fn the_reference_and_metal_test_images_open_side_by_side() {
             panic!("a test image");
         };
         assert!(view.plays(), "{backend:?} plays here");
-        assert_eq!(
-            children.launch((view.id, view.launches), (backend, said_bytes()), pane()),
-            Ok(())
-        );
+        launch_at(&mut children, (view.id, view.launches), backend);
     }
     assert!(views[0] != views[1]);
     let both = until_within(BOUND, PAUSE, &mut || {
