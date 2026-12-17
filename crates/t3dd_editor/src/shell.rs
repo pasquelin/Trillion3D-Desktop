@@ -1321,22 +1321,15 @@ mod tests {
     /// chooser of the project are.
     fn painted_header(scale: f64) -> (crate::editor::Zones, ReadoutPlace, Rect, Rect) {
         let mut frame = crate::test_kit::OpeningFrame::new(scale);
-        let state = crate::test_kit::sample_frame_state(&frame.editor);
-        let mut paint = Paint {
-            canvas: &mut frame.canvas,
-            text: &frame.text,
-            scale,
-            language: Language::French,
-            ui: &mut frame.ui,
-            inputs: &mut frame.inputs,
-        };
-        let readout = header(&mut paint, frame.zones.header, &state);
+        let zones = frame.zones;
+        let (mut paint, state) = frame.paint();
+        let readout = header(&mut paint, zones.header, &state);
         let ui = &frame.ui;
         let settings = ui.rect_of(Hit::Act(Action::Settings(true)));
         let (Some(settings), Some(project)) = (settings, ui.rect_of(Hit::Project)) else {
             panic!("the settings and the chooser of the project in the header");
         };
-        (frame.zones, readout, settings, project)
+        (zones, readout, settings, project)
     }
 
     /// The header as drawn at whole and fractional scales: the line of its content (the chooser

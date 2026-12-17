@@ -1190,24 +1190,15 @@ mod tests {
     /// a point with `hovered` and `pressed` under the pointer, as the self-test reads it: the look
     /// the probe of the self-test reads of `hit`.
     fn probed(hit: Hit, (hovered, pressed): (bool, bool)) -> Option<Look> {
-        let scale = 2.0;
-        let mut frame = crate::test_kit::OpeningFrame::new(scale);
+        let mut frame = crate::test_kit::OpeningFrame::new(2.0);
         frame.ui.hovered = hovered.then_some(hit);
         frame.ui.pressed = pressed.then_some(hit);
-        let state = crate::test_kit::sample_frame_state(&frame.editor);
-        let mut paint = Paint {
-            canvas: &mut frame.canvas,
-            text: &frame.text,
-            scale,
-            language: Language::French,
-            ui: &mut frame.ui,
-            inputs: &mut frame.inputs,
-        };
-        let zones = &frame.zones;
+        let zones = frame.zones;
+        let (mut paint, state) = frame.paint();
         shell::rails(
             &mut paint,
             (zones.left_rail, zones.right_rail),
-            &frame.editor,
+            state.editor,
             None,
         );
         shell::status(&mut paint, zones.status, &state);

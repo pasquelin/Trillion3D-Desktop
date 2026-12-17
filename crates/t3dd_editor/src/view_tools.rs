@@ -655,6 +655,19 @@ impl<'a> Lines<'a> {
         }
     }
 
+    /// The lines of the lists of `words` in `language`, those `chosen` ticked, the camera at
+    /// `speed`: on the line of its list that has it, else none ticked and its words written in
+    /// `speed_word`.
+    fn at_speed(
+        words: &'a Words,
+        chosen: Chosen,
+        speed_word: &'a mut SpeedWord,
+        (speed, language): (f32, Language),
+    ) -> Self {
+        let (line, speed) = speed_word.of(speed, language, &words.speeds.choices);
+        Self::new(words, chosen.with_speed(line), (language, speed))
+    }
+
     /// The item of the place `slot` of the column, as `held` holds (whether the tool that moves
     /// is armed). The tools the engine has not yet are greyed: they do nothing; those that edit
     /// the world too, while one is being made ([`Slot::waits`]).
@@ -864,8 +877,7 @@ impl ViewTools {
             keep,
             ..
         } = self;
-        let (line, speed) = speed_word.of(held.speed, language, &words.speeds.choices);
-        let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
+        let lines = Lines::at_speed(words, *chosen, speed_word, (held.speed, language));
         let (items, count) = lines.items(bar, held, *keep);
         let at = frames[bar.rank()].map_or((0, 0), |frame| (frame.x, frame.y));
         with(&mut bars[bar.rank()], &items[..count], at)
@@ -1121,8 +1133,7 @@ impl ViewTools {
             keep,
             ..
         } = self;
-        let (line, speed) = speed_word.of(held.speed, language, &words.speeds.choices);
-        let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
+        let lines = Lines::at_speed(words, *chosen, speed_word, (held.speed, language));
         for bar in Bar::ALL {
             if let Some(frame) = frames[bar.rank()] {
                 let (items, count) = lines.items(bar, held, *keep);
@@ -1371,12 +1382,7 @@ mod tests {
     /// The lines of the lists of the bars on the default settings, in French, from `words`, the
     /// camera at a speed none of the lines of its list has, written in `odd`.
     fn odd_speed_lines<'a>(words: &'a Words, odd: &'a mut SpeedWord) -> Lines<'a> {
-        let (line, speed) = odd.of(3.0, Language::French, &speeds().choices);
-        Lines::new(
-            words,
-            bars().chosen.with_speed(line),
-            (Language::French, speed),
-        )
+        Lines::at_speed(words, bars().chosen, odd, (3.0, Language::French))
     }
 
     /// The menu of the views of `tools` opened by a click on its button, laid as `state` holds:
@@ -1444,8 +1450,7 @@ mod tests {
 
     #[test]
     fn a_speed_of_the_camera_is_written_with_one_decimal_as_the_web_bar_writes_it() {
-        let mut words = Words::new(speeds());
-        words.write(Language::French);
+        let words = french_words();
         let sign = crate::labels::decimal_sign();
         let start = speeds();
         let (speeds, _, _) = numbers(0, &start);

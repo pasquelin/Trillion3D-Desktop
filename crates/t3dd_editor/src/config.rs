@@ -5058,13 +5058,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let bounds = Rect::new(0, 0, 3000, 2000);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            bounds,
-            Some(PageId::World),
-        );
+        let mut config = window(&session, setup, PageId::World);
         // A switch of the editor the window sets, on the page General: every section folded but
         // its own.
         let name = ReadoutSettings::PER_IMAGE_NAME;
@@ -5360,14 +5354,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let bounds = Rect::new(0, 0, 3000, 2000);
-        let open = |page, session: &Session| {
-            Config::open(
-                session,
-                (Language::French, &look, &text),
-                bounds,
-                Some(page),
-            )
-        };
+        let open = |page, session: &Session| window(session, (&text, &look), page);
         // Every page served by a host has the targets, under the bar of the window, at the end of
         // the line of the title of the page, which gives way to them; Global only once the host has
         // its source (reglages.md amendment 26).
@@ -6300,13 +6287,7 @@ mod tests {
         let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
-        let bounds = Rect::new(0, 0, 3000, 2000);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            bounds,
-            Some(PageId::General),
-        );
+        let mut config = window(&session, (&text, &look), PageId::General);
         // Folded at first: the fifteen pages.
         assert_eq!(config.nav_pages.len(), PAGES.len());
         // The page of the rendering chosen: its groups shown under it, one level down.

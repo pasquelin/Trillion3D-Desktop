@@ -133,12 +133,13 @@ pub(crate) fn first_entity(
 /// what paints its frame there: the text and the look at that scale, a canvas of that size, the
 /// places of what is drawn.
 pub(crate) struct OpeningFrame {
-    pub(crate) editor: crate::session::Editor,
+    editor: crate::session::Editor,
     pub(crate) zones: crate::editor::Zones,
-    pub(crate) text: Text,
+    text: Text,
+    scale: f64,
     pub(crate) canvas: t3dd_controls::canvas::Canvas,
     pub(crate) ui: crate::ui::Ui,
-    pub(crate) inputs: crate::ui::Inputs,
+    inputs: crate::ui::Inputs,
 }
 
 impl OpeningFrame {
@@ -153,22 +154,41 @@ impl OpeningFrame {
             editor,
             zones,
             text: text(scale),
+            scale,
             canvas: t3dd_controls::widgets::test_kit::canvas(size.0, size.1),
             ui: crate::ui::Ui::new(),
             inputs,
         }
     }
-}
 
-/// What the frame of `editor` shows of the project: a project and a scene of example, no count,
-/// the entry point of the host closed.
-pub(crate) fn sample_frame_state(editor: &crate::session::Editor) -> crate::shell::FrameState<'_> {
-    crate::shell::FrameState {
-        editor,
-        project: "sample-project",
-        scene: "Main",
-        counts: "",
-        link_open: false,
+    /// What paints the frame, in French, and what the frame shows of the project: a project and a
+    /// scene of example, no count, the entry point of the host closed.
+    pub(crate) fn paint(&mut self) -> (crate::ui::Paint<'_>, crate::shell::FrameState<'_>) {
+        let Self {
+            editor,
+            text,
+            scale,
+            canvas,
+            ui,
+            inputs,
+            ..
+        } = self;
+        let paint = crate::ui::Paint {
+            canvas,
+            text,
+            scale: *scale,
+            language: crate::labels::Language::French,
+            ui,
+            inputs,
+        };
+        let state = crate::shell::FrameState {
+            editor,
+            project: "sample-project",
+            scene: "Main",
+            counts: "",
+            link_open: false,
+        };
+        (paint, state)
     }
 }
 

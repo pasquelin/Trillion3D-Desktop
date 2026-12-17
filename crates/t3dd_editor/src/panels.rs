@@ -6511,8 +6511,8 @@ mod tests {
         }
 
         /// The first entity with a shape of the world chosen, every section of its properties
-        /// open.
-        fn choose_shaped(&mut self) {
+        /// open: that entity.
+        fn choose_shaped(&mut self) -> EntityHandle {
             let (shaped, _) =
                 crate::test_kit::first_entity(&mut self.session, |seen| seen.kind.has_shape());
             self.session
@@ -6525,6 +6525,7 @@ mod tests {
                     self.folds.toggle(Fold { panel, section });
                 }
             }
+            shaped
         }
 
         /// Paints `panel` again, whole, as the window paints its layer: its pieces noted again.
@@ -8104,10 +8105,7 @@ mod tests {
     #[test]
     fn what_edits_the_entity_or_goes_through_the_history_waits_for_a_world_being_made() {
         let mut bench = FoldBench::new();
-        bench.choose_shaped();
-        let Some(entity) = bench.session.editor.kept().chosen else {
-            panic!("an entity chosen");
-        };
+        let entity = bench.choose_shaped();
         bench
             .session
             .editor

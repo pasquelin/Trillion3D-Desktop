@@ -8778,10 +8778,7 @@ mod tests {
     #[test]
     fn undo_and_redo_are_refused_while_the_scene_is_not_in_front_and_their_rows_greyed() {
         let (mut host, mut session) = opened();
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
+        played(&mut host, &mut session, Action::CreateBox);
         assert_eq!(session.editor.history.depths(), (1, 0));
         let editor = &session.editor;
         assert!(Action::Undo.has_work(editor) && !Action::Redo.has_work(editor));
