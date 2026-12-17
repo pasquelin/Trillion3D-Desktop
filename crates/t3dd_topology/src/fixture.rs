@@ -1,5 +1,6 @@
 //! For the tests only: a tree of files written by hand under the temporary folder of the
-//! system, as the kernel would write it, removed when dropped.
+//! system, as the kernel would write it, removed when dropped; and the machine a description
+//! of the tests must build (`machine`).
 
 use std::path::Path;
 

@@ -746,7 +746,7 @@ mod tests {
     }
 
     /// Fixed (test): the size of the windows the tests of the module ask.
-    const SMALL_PX: [u32; 2] = [320, 200];
+    const SMALL_PX: [u32; t3dd_math::PAIR_PARTS] = [320, 200];
 
     /// A small window of the tests, titled `title`.
     fn small_spec(title: &str) -> WindowSpec {
@@ -818,15 +818,11 @@ mod tests {
                 capability: MAIN_THREAD_CAPABILITY
             })
         );
-        let mut loops = core::mem::take(&mut *given.locked());
-        assert_eq!(loops.len(), 1, "one loop passed the door");
+        assert_eq!(given.locked().len(), 1, "one loop passed the door");
         // Asked to leave before it runs, the loop leaves as it starts: no loop of the system is
         // made, no window, no attachment of the thread.
         ask_leave(asker)?;
-        let Some(run) = loops.pop() else {
-            return Err("a loop was given".into());
-        };
-        let ran = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        let ran = started_loop(&given)?;
         assert!(ran.join().unwrap_or(false));
         scheduler.stop();
         Ok(())
