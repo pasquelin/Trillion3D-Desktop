@@ -196,11 +196,20 @@ fn paused_run_never_opens_step() {
             Some(SettingValue::Unsigned(9))
         );
         assert!(matches!(
-            rig.conductor.tracks().get(track).map(|sim| sim.state),
-            Some(TrackState::Paused { at: TickIndex(0) })
+            rig.track_state(track),
+            TrackState::Paused { at: TickIndex(0) }
         ));
         settings.give_back_version(version);
     });
+}
+
+/// Checks that the world of `track` came back out of its step, a binding of its storage free to
+/// take again, and the track paused: the end of a run that stopped inside its step.
+fn assert_paused_out_of_step(rig: &mut Rig, track: t3dd_base::TrackId) {
+    let lot = rig.home_lot(track);
+    assert!(lot.world.step().is_none());
+    assert!(lot.world.storage_binding().is_ok());
+    assert!(matches!(rig.track_state(track), TrackState::Paused { .. }));
 }
 
 #[test]
@@ -217,13 +226,7 @@ fn failed_step_closed_before_world_returns() {
         rig.settle(start);
         // The run failed in its step: the hook left the step on the worker, so the world came
         // back out of it, and a binding of its storage can be taken again.
-        let lot = rig.home_lot(track);
-        assert!(lot.world.step().is_none());
-        assert!(lot.world.storage_binding().is_ok());
-        assert!(matches!(
-            rig.conductor.tracks().get(track).map(|sim| sim.state),
-            Some(TrackState::Paused { .. })
-        ));
+        assert_paused_out_of_step(&mut rig, track);
         assert_eq!(ran(world, "trial.breaker"), vec![0]);
     });
 }
@@ -335,10 +338,7 @@ fn failed_step_gives_systems_back_their_state() {
         FAIL.store(true, core::sync::atomic::Ordering::Release);
         let next = start.saturating_add(NanoDuration(STEP_120));
         rig.settle(next);
-        assert!(matches!(
-            rig.conductor.tracks().get(track).map(|sim| sim.state),
-            Some(TrackState::Paused { .. })
-        ));
+        assert!(matches!(rig.track_state(track), TrackState::Paused { .. }));
         // Step 1 again: the reader of changes took back its state of before its plan, and sees
         // the changes of the step left again.
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
@@ -488,13 +488,7 @@ fn ended_in_an_open_step_comes_back_out_of_it() {
         rig.settle(start);
         // The run ended inside its step: the hook left the step, the track paused as after a
         // failure.
-        let lot = rig.home_lot(track);
-        assert!(lot.world.step().is_none());
-        assert!(lot.world.storage_binding().is_ok());
-        assert!(matches!(
-            rig.conductor.tracks().get(track).map(|sim| sim.state),
-            Some(TrackState::Paused { .. })
-        ));
+        assert_paused_out_of_step(&mut rig, track);
         assert_eq!(rig.conductor.status().stage_failed[0], 1);
     });
 }
