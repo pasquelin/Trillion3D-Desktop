@@ -1044,7 +1044,7 @@ impl RunningModule for Running {
         // Before the objects, whose service ends the service point and wakes the tools that
         // wait for it: they find the reservoir grown.
         device.serve_tapes();
-        // The verifier turned on or off as `gpu.validate.tracking` asks: one load otherwise.
+        // The verifier turned on or off as `gpu.validate.tracking` asks: three loads otherwise.
         device.verify.serve();
         live.objects.serve(device, state.as_mut());
         live.pipelines.serve(device);

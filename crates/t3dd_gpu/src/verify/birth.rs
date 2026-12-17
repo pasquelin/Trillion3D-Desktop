@@ -31,24 +31,29 @@ impl Facts {
         placed: None,
     };
 
-    /// The facts of a resource of `mips` levels and `layers` layers, as its making `made` gave
-    /// its backing: placed in a heap, its heap and its range, of the bytes `bytes` reads, what
-    /// it takes in the heap; else none, `bytes` not read.
-    pub(crate) fn of<N>(
+    /// Where the making `made` placed its resource: its heap, by rank, and its offset; `None`
+    /// for a resource of its own allocation or refused.
+    pub(crate) fn placement_of<N>(
         made: &Result<(N, Backing, u64), GpuError>,
+    ) -> Option<(u32, u64)> {
+        match made {
+            Ok((_, Backing::Placed { heap, offset }, _)) => Some((heap.raw().index(), *offset)),
+            _ => None,
+        }
+    }
+
+    /// The facts of a resource of `mips` levels and `layers` layers at `placement`
+    /// (`placement_of`): placed, its range of the bytes `bytes` reads, what it takes in the
+    /// heap; else none, `bytes` not read.
+    pub(crate) fn of(
+        placement: Option<(u32, u64)>,
         bytes: impl FnOnce() -> u64,
         (mips, layers): (u32, u32),
     ) -> Self {
-        let placed = match made {
-            Ok((_, Backing::Placed { heap, offset }, _)) => {
-                Some((heap.raw().index(), *offset, bytes()))
-            }
-            _ => None,
-        };
         Self {
             mips,
             layers,
-            placed,
+            placed: placement.map(|(heap, offset)| (heap, offset, bytes())),
         }
     }
 }
@@ -67,7 +72,7 @@ struct Birth {
 }
 
 /// The facts of the buffers and of the textures of a device, one per slot of their tables.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Tables {
     buffers: Box<[Birth]>,
     textures: Box<[Birth]>,
@@ -128,14 +133,16 @@ impl Births {
 
     /// Writes the facts of `object`, just made: called by the thread that made it, whose slot
     /// is its alone since it took it from the stock of ranks. Nothing when nothing is reserved,
-    /// or while a service point changes the reservation (the object is then unknown).
-    pub(crate) fn write(&self, object: DeviceObject, facts: Facts) {
+    /// or while a service point changes the reservation (the object is then unknown): `facts`
+    /// read only when they are kept.
+    pub(crate) fn write(&self, object: DeviceObject, facts: impl FnOnce() -> Facts) {
         let Ok(tables) = self.tables.try_borrow() else {
             return;
         };
         let Some((birth, generation)) = tables.slot_of(object) else {
             return;
         };
+        let facts = facts();
         // The sequence opened: a reader that reads the facts below reads 0 again after them.
         birth.generation.store(0, Ordering::Relaxed);
         // Release: the stores below come after the store of 0 for whoever sees one of them.

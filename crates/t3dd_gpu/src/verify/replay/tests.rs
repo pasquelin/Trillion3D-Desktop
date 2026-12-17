@@ -1166,11 +1166,10 @@ fn tracking_turned_on_while_running_judges_from_the_next_service_point() {
     assert_eq!(status(&device).capacity, 0, "its state given back");
 }
 
-/// The ring of the faults finds a fingerprint kept by its table of hashes: a fault found again
-/// is counted on its place, one replaced leaves the table, and every fault kept is found after
-/// many replacements, the table never holding a fault gone. Faults seen failing: a fault replaced
-/// left in the table, a later fault of its bucket is counted on the place of another; the buckets
-/// after a hole not shifted back, a fault kept is no longer found and kept twice.
+/// The ring of the faults finds a fingerprint kept by its table: a fault found again is counted
+/// on its place, one replaced leaves the table, and every fault kept is found after many
+/// replacements, the table never holding a fault gone nor growing. Fault seen failing: a fault
+/// replaced left in the table, a later one of its fingerprint is counted on the place of another.
 #[test]
 fn the_ring_of_faults_finds_a_fingerprint_in_its_table() {
     /// Fixed (test): the places of the ring.
@@ -1186,6 +1185,7 @@ fn the_ring_of_faults_finds_a_fingerprint_in_its_table() {
         seen: 0,
     };
     let mut ring = FaultRing::with_places(PLACES, (0, 0));
+    let index_room = ring.index.capacity();
     for pass in 0..FOUND {
         assert!(ring.keep(fault(pass)), "new: {pass}");
     }
@@ -1197,6 +1197,6 @@ fn the_ring_of_faults_finds_a_fingerprint_in_its_table() {
     assert!(ring.faults.iter().all(|kept| kept.count == 2));
     // One replaced long ago is new again.
     assert!(ring.keep(fault(0)));
-    let kept = ring.index.iter().filter(|rank| **rank != NO_CASE).count();
-    assert_eq!(kept, PLACES, "one bucket per fault kept");
+    assert_eq!(ring.index.len(), PLACES, "one entry per fault kept");
+    assert_eq!(ring.index.capacity(), index_room, "never grown");
 }

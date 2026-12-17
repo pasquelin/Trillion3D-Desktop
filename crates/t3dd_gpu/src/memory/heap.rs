@@ -414,12 +414,7 @@ impl GpuDevice {
                 upload_ring: false,
             }
         });
-        // What it takes in its heap, when placed: the range the verifier compares.
-        let facts = Facts::of(
-            &made,
-            || self.placed_bytes(ResourceDesc::Buffer(desc), desc.bytes),
-            (1, 1),
-        );
+        let placement = Facts::placement_of(&made);
         self.publish_resource(buffers, index, made, |backing, taken| BufferInfo {
             resource: ResourceInfo {
                 bytes: desc.bytes,
@@ -432,7 +427,17 @@ impl GpuDevice {
             usage: desc.usage,
         })
         .map(BufferId::from_raw)
-        .inspect(|id| self.verify.born(DeviceObject::Buffer(*id), facts))
+        .inspect(|id| {
+            // What it takes in its heap, when placed: the range the verifier compares, read
+            // only when the verifier keeps the facts.
+            self.verify.born(DeviceObject::Buffer(*id), || {
+                Facts::of(
+                    placement,
+                    || self.placed_bytes(ResourceDesc::Buffer(desc), desc.bytes),
+                    (1, 1),
+                )
+            });
+        })
     }
 
     /// Makes a texture of `desc`, as `create_buffer` makes a buffer; a view on it awaiting its
@@ -454,11 +459,7 @@ impl GpuDevice {
         let made = self.place(ResourceDesc::Texture(desc), desc.kind, at, |at| {
             CreateRequest::Texture { desc, at }
         });
-        let facts = Facts::of(
-            &made,
-            || self.placed_bytes(ResourceDesc::Texture(desc), desc.packed_bytes()),
-            (desc.mips, desc.layers),
-        );
+        let placement = Facts::placement_of(&made);
         let shape = TextureShape {
             width: desc.width,
             height: desc.height,
@@ -482,7 +483,15 @@ impl GpuDevice {
             )
         })
         .map(TextureId::from_raw)
-        .inspect(|id| self.verify.born(DeviceObject::Texture(*id), facts))
+        .inspect(|id| {
+            self.verify.born(DeviceObject::Texture(*id), || {
+                Facts::of(
+                    placement,
+                    || self.placed_bytes(ResourceDesc::Texture(desc), desc.packed_bytes()),
+                    (desc.mips, desc.layers),
+                )
+            });
+        })
     }
 
     /// Publishes in the slot `index` of `slots` the resource `made` gave, kept as `info` makes
