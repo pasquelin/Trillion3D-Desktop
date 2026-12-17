@@ -116,15 +116,11 @@ fn hooks_cost_nothing_when_empty() {
         let start = rig.conductor.time();
         let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        for step in 0..10 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 10);
         // Without a track hook, markers or a presentation clock: nothing is asked or set, and
         // the steady state allocates nothing on the conductor.
         let allocations = allocations_of!(|| {
-            for step in 10..200 {
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            }
+            rig.play_steps(start, 10, 190);
         });
         assert_eq!(allocations, 0);
         let status = rig.conductor.status();
@@ -137,9 +133,7 @@ fn hooks_cost_nothing_when_empty() {
         let marks = Arc::new(Mutex::new(Vec::new()));
         rig.conductor
             .set_pacing_markers(Some(Box::new(Counting(Arc::clone(&marks)))));
-        for step in 200..210 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 200, 10);
         let marks = marks.locked().clone();
         let count = |marker| marks.iter().filter(|(seen, _)| *seen == marker).count();
         assert_eq!(count(PacingMarker::SimStart), 10);
@@ -262,9 +256,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
         }
         // The failed lot of service paused the track: it runs again.
         let later = start.saturating_add(NanoDuration(STEP_120));
-        if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-            track.resume(later);
-        }
+        rig.sim_mut(track).resume(later);
         rig.settle(later);
         let lot = rig.home_lot(track);
         assert!(
@@ -274,10 +266,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
         assert!(lot.world.step().is_none(), "the step left on the worker");
         assert!(lot.world.storage_binding().is_ok());
         // The track that failed pauses: frame.stage_failed.
-        assert!(matches!(
-            rig.conductor.tracks().get(track).map(|track| track.state),
-            Some(TrackState::Paused { .. })
-        ));
+        assert!(matches!(rig.track_state(track), TrackState::Paused { .. }));
         // One lot of steps failed, and one lot of service; the hook of the test saw only its
         // own kind.
         assert_eq!(rig.conductor.status().stage_failed[0], 1);
@@ -313,10 +302,9 @@ fn conductor_end_hook_costs_nothing() {
         );
         let allocations = allocations_of!(|| {
             for step in 1..100 {
-                if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-                    track.resume(start.saturating_add(NanoDuration(step * STEP_120)));
-                }
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
+                let now = start.saturating_add(NanoDuration(step * STEP_120));
+                rig.sim_mut(track).resume(now);
+                rig.settle(now);
             }
         });
         assert_eq!(allocations, 0);
@@ -343,9 +331,7 @@ fn markers_of_one_image_carry_its_number() {
         let marks = Arc::new(Mutex::new(Vec::new()));
         rig.conductor
             .set_pacing_markers(Some(Box::new(Counting(Arc::clone(&marks)))));
-        for step in 0..20 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 20);
         let marks = marks.locked().clone();
         let numbers = |marker| -> Vec<u64> {
             marks
@@ -445,9 +431,7 @@ fn track_with_more_graphs_plays_the_one_its_hook_chooses() {
             panic!("{error}");
         }
         let start = rig.conductor.time();
-        for step in 0..5 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 5);
         assert!(ran.load(Ordering::Acquire) >= 5, "the chosen graph played");
         assert_eq!(probe.count_of(track), 0, "not the graph of steps");
     });
@@ -483,10 +467,8 @@ fn steps_refused_for_their_graph_never_hold_the_service_back() {
         for value in 1..=3 {
             script.write("trial.track.weight@other", value);
             rig.ask_service(main);
-            for _ in 0..3 {
-                step += 1;
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            }
+            rig.play_steps(start, step + 1, 3);
+            step += 3;
         }
         assert!(
             rig.conductor.status().run_refused[0] >= 3,

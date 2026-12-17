@@ -496,13 +496,24 @@ pub(crate) fn begin_host(
         crate::engine_host::arguments(project, &given, more),
         (options.host_wait(), stop),
         &crate::engine_settings::FOLLOWED,
-        wake,
+        (wake, crate::engine_host::EDITOR_PROGRAM),
     )
 }
 
+/// What a wake of the host does to `window`, in its order: what came read first (`serve`, which
+/// lowers the permit of the wake, whether anything moved), then whether the entry point serves read
+/// (`follow_link`). A change of the link told before the lowering is read after it; one told after
+/// it raises the permit again and wakes the loop: never lost.
+fn host_woken<W>(window: &mut W, serve: fn(&mut W) -> bool, follow_link: fn(&mut W)) -> bool {
+    let moved = serve(window);
+    follow_link(window);
+    moved
+}
+
 /// The engine's settings once the host `start` serves, waited for at most as long as
-/// `editor.engine_host.start_wait_ms` says on the command line of `options`; without a host, the
-/// declared defaults and why, said once (D11): the editor opens all the same.
+/// `editor.engine_host.start_wait_ms` says on the command line of `options`, and what opens its
+/// main track, which the session of the window takes (docs/design/editeur.md, step 3); without a
+/// host, the declared defaults and why, said once (D11): the editor opens all the same.
 pub(crate) fn join_host(
     start: crate::engine_host::HostStart,
     options: &Options,
@@ -510,13 +521,15 @@ pub(crate) fn join_host(
     crate::engine_settings::EngineSettings,
     Option<crate::engine_host::EngineHostLink>,
     Option<crate::engine_host::HostEnd>,
+    Option<crate::engine_host::TrackOpener>,
 ) {
     match start.join(options.host_wait()) {
-        Ok((mut link, served)) => {
-            let mut settings = crate::engine_settings::EngineSettings::of_host(served.follows);
-            // What came before the loop could hear it.
-            settings.serve(&mut link);
-            (settings, Some(link), None)
+        Ok((link, mut served)) => {
+            let track = served.track.take();
+            // What came before the loop is read once the session holds the main track
+            // ([`App::start`]): its first page asked then crosses the track.
+            let settings = crate::engine_settings::EngineSettings::of_host(served.follows);
+            (settings, Some(link), None, track)
         }
         Err(absent) => {
             eprintln!(
@@ -528,7 +541,7 @@ pub(crate) fn join_host(
                 absent.why,
                 &options.given,
             );
-            (settings, None, absent.end)
+            (settings, None, absent.end, None)
         }
     }
 }
@@ -549,7 +562,7 @@ pub(crate) fn open_settings(
         more,
         crate::engine_host::HostWake::new(),
     );
-    let (mut settings, mut link, _end) = join_host(start, options);
+    let (mut settings, mut link, _end, _track) = join_host(start, options);
     // The schema the thread of the host reads, taken before the test looks at the lines.
     if let Some(link) = link.as_mut() {
         let came = crate::test_kit::until(|| {
@@ -1175,6 +1188,9 @@ struct Running {
     /// Whether the layer is to be painted again whole; else the parts of it to paint again alone.
     layer_stale: bool,
     stale_parts: StaleParts,
+    /// Whether the status bar says the entry point of the host serves, as last painted
+    /// ([`Self::follow_link`]).
+    link_open: bool,
     /// Whether the bars of tools and the mark of the axes over the view are to be drawn again
     /// (something told the bars), and what they were drawn for last.
     overlays_stale: bool,
@@ -2494,8 +2510,9 @@ impl Running {
     }
 
     /// The boundary of the image: the calls waiting are applied on the session; their answers
-    /// are written in the log; what the commands asked of the window is done.
-    fn boundary(&mut self, event_loop: &ActiveEventLoop) {
+    /// are written in the log; what the commands asked of the window is done. How many calls were
+    /// applied or answered.
+    fn boundary(&mut self, event_loop: &ActiveEventLoop) -> u32 {
         // An end that moved since (a content shrunk or grown): the places follow it.
         let ends_moved = self.session.editor.scroll_ends != self.inputs.scroll_ends;
         self.session.editor.scroll_ends = self.inputs.scroll_ends;
@@ -2558,7 +2575,7 @@ impl Running {
             self.log.clear();
         }
         if applied == 0 && !moved_outside {
-            return;
+            return applied;
         }
         // Another entity chosen while a name is typed: the edit ends, the name kept for the one
         // it was typed for, and the field shows the name of the one chosen now. The one it was
@@ -2622,6 +2639,7 @@ impl Running {
                 self.session.recent_projects_shown(),
             ),
         );
+        applied
     }
 
     /// Applies the calls waiting on the session and writes their answers in the log: how many were
@@ -6727,6 +6745,45 @@ impl Running {
         }
     }
 
+    /// A page of the settings refused `busy` asked again once its delay has passed at `now`, and
+    /// what came read then (no event of the host wakes the loop for it): nothing before.
+    fn ask_settings_when_due(&mut self, now: Instant) {
+        if self
+            .session
+            .settings
+            .page_due()
+            .is_some_and(|due| due <= now)
+        {
+            self.read_host();
+        }
+    }
+
+    /// Reads what came from the host ([`host_woken`]); when something moved, the language the host
+    /// holds now, written from the window, a terminal or a program, followed at once, whether a
+    /// command was applied or not, and an image asked.
+    fn read_host(&mut self) {
+        if host_woken(self, Self::serve_settings, Self::follow_link) {
+            self.follow_language();
+            self.woken = true;
+        }
+    }
+
+    /// Follows whether the entry point of the host serves: the status bar painted again when it
+    /// opens or is cut; nothing otherwise. Without a host, it never serves.
+    fn follow_link(&mut self) {
+        let open = self
+            .host_link
+            .as_ref()
+            .is_some_and(|link| link.wake().link_open());
+        if open == self.link_open {
+            return;
+        }
+        // The status bar lies in the main window alone.
+        self.link_open = open;
+        self.stale_parts.mark(Part::Status);
+        self.woken = true;
+    }
+
     /// Sends what the window asked of the host of the engine and reads what came from it
     /// ([`Session::serve_settings`]); whether anything moved. A write the host refused is said in
     /// the log. Nothing without a host.
@@ -8508,6 +8565,7 @@ impl Running {
             project: &self.project.name,
             scene: &self.session.editor.scene.name,
             counts: &texts.counts,
+            link_open: self.link_open,
         };
         let mut paint = Paint {
             canvas: &mut self.layer,
@@ -8981,20 +9039,53 @@ impl App {
             .host
             .take()
             .ok_or("the host of the engine is joined once")?;
-        let (settings, host_link, host_end) = join_host(host, &self.options);
+        let (settings, host_link, host_end, track) = join_host(host, &self.options);
         self.options.adopt(&settings);
         // One project for the editor and for its host: the one the command line gives, else
         // `editor.project.path` as the host read it, else the sample. A host started on another
         // one is started again on it (amendment 1 point 6).
-        let (settings, host_link, host_end) = if self.options.host_project_differs() {
+        let (settings, mut host_link, host_end, track) = if self.options.host_project_differs() {
             // The first host waited for until it ends, said in the journal, within
             // `editor.engine_host.restart_wait_factor` times the bound of its stop: the next one
             // starts only once none runs; one that does not stop leaves the editor without a host,
             // said as a start that failed.
             let mut settings = settings;
             let mut host_link = host_link;
-            let bound = settings.stop_wait(host_link.as_mut(), self.options.host_wait())
-                * settings.followed().engine_host.now().restart_wait_factor;
+            // The main track of the first host, held by the window while it waits for its
+            // settings, played on no world so that they are answered; closed before it stops.
+            // A track that does not open is said with its cause: the settings then wait for none.
+            let mut held = track.zip(host_link.as_ref()).and_then(|(opener, link)| {
+                let opened = crate::session::track_limits_of_any_rate().and_then(|limits| {
+                    let (_, held) = opener.open(&limits, link.wake())?;
+                    Ok((held, limits))
+                });
+                opened
+                    .map_err(|why| {
+                        eprintln!(
+                            "t3dd-editor: the window does not hold the main track of the first \
+                             host while it waits for its end: {why}"
+                        );
+                        self.events.fact(format_args!(
+                            "the main track of the first host of the engine did not open: {why}"
+                        ));
+                    })
+                    .ok()
+            });
+            // Its steps numbered at the rate assumed: no screen is read yet.
+            let budget =
+                crate::session::step_budget(settings.followed().present.now().assumed_rate_hz);
+            let mut tick = 0_u64;
+            let bound =
+                settings.stop_wait(host_link.as_mut(), self.options.host_wait(), &mut || {
+                    if let Some((held, limits)) = held.as_mut() {
+                        held.play_alone(*limits, budget, tick);
+                        tick += 1;
+                    }
+                }) * settings.followed().engine_host.now().restart_wait_factor;
+            // Closed before the host is told to stop: every call it holds answered.
+            if let Some((held, _)) = held {
+                held.close();
+            }
             eprintln!(
                 "t3dd-editor: waiting at most {} ms for the end of the host of the engine before another starts on {}",
                 bound.as_millis(),
@@ -9039,6 +9130,7 @@ impl App {
                     ),
                     None,
                     None,
+                    None,
                 )
             };
             // What the editor opens with comes from the project kept: its size, its language, its
@@ -9046,7 +9138,7 @@ impl App {
             self.options.adopt_keeping_project(&joined.0, project);
             joined
         } else {
-            (settings, host_link, host_end)
+            (settings, host_link, host_end, track)
         };
         let language = self.options.language.unwrap_or_else(Language::of_system);
         window.set_title(TITLE.text(language));
@@ -9138,7 +9230,20 @@ impl App {
             },
         );
         let swarm = Swarm::new(self.options.swarm, Some(rate.hz))?;
-        let (mut host, mut session) = Host::open(swarm, rate, settings)?;
+        // One registry in the process: the host's, its main track opened here by the session, on
+        // the thread that plays it, the entry point of the host opened then; without a host, the
+        // editor's own (docs/design/editeur.md, step 3).
+        let wake = host_link
+            .as_ref()
+            .map_or_else(crate::engine_host::HostWake::new, |link| {
+                std::sync::Arc::clone(link.wake())
+            });
+        let (mut host, mut session) = Host::open(swarm, (rate, settings), track, &wake)?;
+        // What came before the loop, read once the session holds the main track of the host: the
+        // first page of the window asked then crosses it.
+        if let Some(link) = host_link.as_mut() {
+            session.settings.serve(link);
+        }
         // The scene of the launch (`editor.scene_file.open_at_start`, `--scene`), in the folder
         // of the project, by its command: applied at the first boundary, refused as a call is.
         let project = std::path::absolute(&self.options.project)
@@ -9251,6 +9356,7 @@ impl App {
             layer: made.layer,
             layer_stale: true,
             stale_parts: StaleParts::default(),
+            link_open: false,
             overlays_stale: true,
             overlays_key: None,
             gesture_to: GestureMoves::default(),
@@ -11336,6 +11442,23 @@ impl App {
         // and it ends on its own.
         running.project_reading = None;
         running.events.fact(format_args!("the editor closes"));
+        // The last boundaries of the main track first (core.md amendment 68, point 6 (iv)): the calls
+        // of a terminal or an agent still waiting are played on the session, a panel opened among
+        // them, before the layout and the preferences are written; what still waits past the bound
+        // is answered by the closing of the track.
+        let turns = running
+            .session
+            .settings
+            .followed()
+            .engine_host
+            .now()
+            .close_boundaries;
+        if running.host.play_waiting(&mut running.session, turns) {
+            running.events.fact(format_args!(
+                "calls or reads still waited on the main track after {turns} boundaries at the \
+                 close: answered by its closing"
+            ));
+        }
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
@@ -11354,11 +11477,19 @@ impl App {
             file.finish();
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
-        // written before it returns (`engine.stop.user_files_budget_ms`).
+        // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
+        // session holds is let go first (core.md amendment 68, point 6 (iv)): played on no world
+        // while the window waits, what it asked of the host crosses it (docs/design/editeur.md,
+        // step 3); then it is closed, before the host is told to stop.
+        let host_wait = self.options.host_wait();
+        let host_link = &mut running.host_link;
         let bound = running
-            .session
-            .settings
-            .stop_wait(running.host_link.as_mut(), self.options.host_wait());
+            .host
+            .close_after(&mut running.session, |session, host| {
+                session
+                    .settings
+                    .stop_wait(host_link.as_mut(), host_wait, &mut || host.play_alone())
+            });
         let mut ended = running
             .host_link
             .take()
@@ -11484,7 +11615,6 @@ impl App {
             "t3dd-editor: an image, mean: boundary and panels {layer:.2} ms, copy of the layer \
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
-        let mut running = running;
         // Every window closed by its own end: its thread ends, its surface with it, and what it
         // holds on the device is let go, before the device ends.
         let panes = running
@@ -12066,15 +12196,7 @@ impl ApplicationHandler<Wake> for App {
             Wake::SceneFile => running.woken = true,
             // What the host answered, the copies of the sets followed, the events of the topics
             // the window follows: read now, a turn of the loop asked only when something moved.
-            Wake::EngineHost => {
-                if running.serve_settings() {
-                    // The language the host holds now, written from the window, a terminal or a
-                    // program: the window follows it at once, whether a command was applied or
-                    // not.
-                    running.follow_language();
-                    running.woken = true;
-                }
-            }
+            Wake::EngineHost => running.read_host(),
         }
     }
 
@@ -12384,10 +12506,29 @@ impl ApplicationHandler<Wake> for App {
             event_loop.exit();
             return;
         }
+        // The calls that reached the main track from another thread (a terminal, an agent, the
+        // service, whose call woke the loop) or that the window deposited outside of an image:
+        // played at once, without waiting for an image nor asking one; an image is asked only when
+        // a call was applied or answered, for what it changed to show (core.md amendment 68,
+        // point 6 (iii)). One atomic read when none waits.
+        if let Some(running) = self.running.as_mut()
+            && !running.woken
+            && running.host.calls_waiting()
+            && running.boundary(event_loop) > 0
+        {
+            running.woken = true;
+        }
+
         #[cfg(feature = "self-test")]
         let wake = self.self_test_turn(event_loop, now);
         #[cfg(not(feature = "self-test"))]
         let wake = None;
+        // A page of the settings refused `busy` is asked again once its delay has passed; the loop
+        // wakes for it.
+        let settings_due = self.running.as_mut().and_then(|running| {
+            running.ask_settings_when_due(now);
+            running.session.settings.page_due()
+        });
         // The bars shown by a scroll hide when due; the loop wakes for it.
         let bars = self.running.as_mut().and_then(|running| {
             running.hide_bars(now);
@@ -12418,7 +12559,7 @@ impl ApplicationHandler<Wake> for App {
                 running.system_buttons.exit_due(),
             )
         });
-        let wake = [wake, bars, submenu, settle, exit]
+        let wake = [wake, settings_due, bars, submenu, settle, exit]
             .into_iter()
             .flatten()
             .min();
@@ -13499,6 +13640,33 @@ mod tests {
     use super::*;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
+    /// A window of the test: the wake of its host, and what its status bar says of the link.
+    struct LinkWindow {
+        wake: std::sync::Arc<crate::engine_host::HostWake>,
+        shown: bool,
+    }
+
+    /// A wake of the host whose entry point opens while the window reads: the permit raised by an
+    /// earlier answer (no new event when the link opens), the link opened during the read, then
+    /// the permit lowered as the read does. The status bar says the link open. Fault caught: the
+    /// link read before the lowering, its change swallowed, the bar left on « bridge off ».
+    #[test]
+    fn a_link_opened_while_the_window_reads_is_shown() {
+        let wake = crate::engine_host::HostWake::new();
+        // An answer came: the permit is up, its one event of the loop on its way.
+        wake.wake();
+        let mut window = LinkWindow { wake, shown: false };
+        let serve = |window: &mut LinkWindow| {
+            // The entry point opens as the window reads: the permit is up, no event comes.
+            window.wake.set_link_open(true);
+            window.wake.lower();
+            false
+        };
+        let follow = |window: &mut LinkWindow| window.shown = window.wake.link_open();
+        assert!(!host_woken(&mut window, serve, follow));
+        assert!(window.shown, "the status bar says the link open");
+    }
+
     /// Closing a scene with changes not saved asks first; with `editor.scene_file.ask_on_close`
     /// off, it saves then closes, as macOS does, and never forgets the changes; with nothing to
     /// lose, it closes at once.
@@ -14536,12 +14704,16 @@ mod tests {
         assert_eq!(read(&mut session), (from, tint));
         assert_eq!(session.editor.history.depths(), depths, "no step of undo");
         let entities = session.swarm.entities();
-        host.boundary(&mut session);
+        // A boundary under load may leave a call to the next: boundaries until both are answered.
         let mut refused = 0;
-        while let Some(envelope) = host.answer() {
-            assert_ne!(envelope.status, t3dd_command::Status::Done, "{envelope:?}");
-            refused += 1;
-        }
+        crate::test_kit::until(|| {
+            host.boundary(&mut session);
+            while let Some(envelope) = host.answer() {
+                assert_ne!(envelope.status, t3dd_command::Status::Done, "{envelope:?}");
+                refused += 1;
+            }
+            refused >= 2
+        });
         assert_eq!(refused, 2, "both answered");
         assert_eq!(session.editor.asked_world, Some(1), "no second world");
         assert_eq!(session.swarm.entities(), entities, "no edit");

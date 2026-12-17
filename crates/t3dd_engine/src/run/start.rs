@@ -109,7 +109,7 @@ const INITIAL_STATE_PARTS: (&str, &str) =
 
 /// Whether the module `module` starts on: `module.<name>.initial_state`, as the registry resolved
 /// it for the launch.
-pub(super) fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
+pub(crate) fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
     let name = format!(
         "{head}{module}{tail}",
         head = INITIAL_STATE_PARTS.0,

@@ -151,14 +151,7 @@ pub fn recorded(settings: &FrameSettings) -> Recorded {
     let mut recording = TestStage::new(graph, 60, start);
     recording.every_step = true;
     let recorder = rig.add_stage(name_key("recording"), recording);
-    let limit = rig
-        .conductor
-        .tracks()
-        .get(track)
-        .map(|track| track.clock.limits().max_pending_ticks);
-    let Some(limit) = limit else {
-        panic!("the track");
-    };
+    let limit = rig.track_clock(track).limits().max_pending_ticks;
     if let Some(asked) = settings.track_clock.max_pending_ticks {
         assert_eq!(limit, asked, "the limit asked is the one in force");
     }

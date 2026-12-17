@@ -356,7 +356,7 @@ pub struct ServiceOnlyLoop {
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) resolution_ns: u64,
     pub(crate) state: Arc<HostState>,
-    pub(crate) host_sets: &'static [&'static SettingSetDecl],
+    pub(crate) host_sets: Arc<[&'static SettingSetDecl]>,
     /// The facts a lot gathers for the registry: none when nothing changed.
     pub(crate) pending_facts: Option<FactSet>,
     /// Whether the files of the player that wait are written now, their delay ended: the
@@ -510,7 +510,7 @@ impl ServiceOnlyLoop {
         let mut parts = ChangedParts::default();
         for (set, _fields, values) in registry.changed_sets() {
             parts.mark(set);
-            if let Some(rank) = rank_of(self.host_sets, set)
+            if let Some(rank) = rank_of(&self.host_sets, set)
                 && let Some(follower) = self.state.followers.get(rank).and_then(|slot| slot.get())
             {
                 follower(values);

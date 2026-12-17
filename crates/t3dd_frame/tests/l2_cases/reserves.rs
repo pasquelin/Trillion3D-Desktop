@@ -100,10 +100,8 @@ fn tracks_added_past_the_initial_room_are_reserved() {
                 rig.ask_service(main);
                 rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
-            for _ in 0..3 {
-                step += 1;
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            }
+            rig.play_steps(start, step + 1, 3);
+            step += 3;
             rig.ask_service(main);
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         });
@@ -178,12 +176,8 @@ fn lockstep_track_added_before_its_stage_follows_it() {
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         // Two steps of 120 per image of 60, from the first image: the stage added after the
         // track set them, and the slots hold them.
-        let limit = rig
-            .conductor
-            .tracks()
-            .get(track)
-            .map(|track| track.clock.limits().max_pending_ticks);
-        assert_eq!(limit, Some(2));
+        let limit = rig.track_clock(track).limits().max_pending_ticks;
+        assert_eq!(limit, 2);
         wait_for("twenty images", || {
             rig.cycle(start);
             images.images_count() >= 20

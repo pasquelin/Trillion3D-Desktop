@@ -178,8 +178,9 @@ self-test fails when it changes with no command. A gesture shows its result at o
 keeps it at the next image (a handle or a scroll bar dragged sends one call an image). The one
 exception: a gesture left half done when a world starts to be made (a value dragged, a handle
 pulled, a colour picked) is put back on the world without a command (until a later step makes a
-gesture a transaction the engine cancels). Only the window plays the commands: no terminal, MCP nor UTCP opens the
-registry yet (both come in a later step of the editor).
+gesture a transaction the engine cancels). The window plays the commands at its boundary, and so
+does a terminal, an agent (MCP) or a tool (UTCP): they reach the same commands by the entry point
+of the host (see « From a terminal » below).
 
 | Command | Plays |
 |---|---|
@@ -246,6 +247,27 @@ chosen as Delete does, from the same places, and Cmd+Z gives it back.
 Undo keeps `editor.history.depth` edits (64 by default; `--history` writes it for the session). A world made again (the swarm) carries over the
 entities that do not move, under new handles: their edits are kept; those of the boxes of the swarm
 are forgotten, and the editor says how many.
+
+## From a terminal
+
+The editor has one registry of commands: the one of the host of the engine it carries. Its own
+commands (`editor.*`) are written in it beside those of the engine (`setting.*`, `command.*`…),
+and the entry point of the host, the module `link`, opens once the window holds the main track,
+when that module is on: `module.link.initial_state` says it (on by default in development, off by
+default in a shipped profile); off, nothing opens and nothing runs for it. A terminal, an agent
+(MCP) or a tool (UTCP) reaches both by that one entry point, as it reaches any host:
+`t3dd editor state get`, or `t3dd call editor.state.get` (with `--attach <pid>` when several hosts
+answer), says what the editor shows and holds now — the entity chosen, the tool, the document in
+front, the readout, the window of settings and its page.
+`t3dd call command.list --args '{"domain": "editor"}'` lists the commands of the editor. A call
+from a terminal is played at the boundary of the next image of the window, as a key is: the window
+wakes for it, and draws nothing more when nothing changes. The status bar says whether that entry
+point serves: « AI: bridge on » while a terminal or an agent can reach the editor, « AI: bridge
+off » otherwise (no host, the host still starting, its entry point switched off or stopped).
+
+Not yet: the events of the editor (a choice, the scene, the layout, the document changed), the list
+of the windows, the layout read and applied, the history listed, a capture and the export of a
+session come in later steps; the log of the engine does not yet write who called each command.
 
 ## The file of a scene
 
@@ -335,7 +357,10 @@ default 10 000). At its close, the editor waits for the stop of its host at most
 host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin
 (`editor.engine_host.stop_margin_ms`, `--host-stop-margin <ms>`, default 2 000), both as the host
 holds them when the editor waits: a value the person's file or the window gives counts, the command
-line before them. Started again on another project, the editor first says it waits for the end of
+line before them. Before it writes its layout and its preferences, the window plays the calls
+that still wait on its main track (a burst of a terminal or an agent), a boundary after the other,
+at most `editor.engine_host.close_boundaries` boundaries (default 64); what still waits past that
+bound is answered by the closing of the track, and the journal of the editor says so. Started again on another project, the editor first says it waits for the end of
 the host before, at most `editor.engine_host.restart_wait_factor` times that bound
 (`--host-restart-factor <n>`, default 4); a host that does not stop leaves the editor without a
 host, said as a start refused. A host not ended within its bound is left to the end of the program,
