@@ -153,11 +153,11 @@ impl LentSettings {
 /// propagation of the launch.
 type Launched = (Scheduler, ModuleHost, World, LentSettings, usize);
 
-/// The host of `Launched`, the modules `present` in it, none asked on. Unlike `launched` of the
-/// common aids, whose launch reads no setting of passes and is never compiled, the target of the
+/// The host of `Launched`, the modules `present` in it, none asked on. Unlike `launch_in_force`
+/// and `launched` of the common aids, whose launch reads no setting of passes and is never compiled, the target of the
 /// launch reads the counts of passes of the registry, as the facade reads them, and the launch is
 /// compiled — the nodes of its propagation counted — and its graphs said in force.
-fn launched_in_force(present: &[&'static PresentModule]) -> Outcome<Launched> {
+fn passes_host(present: &[&'static PresentModule]) -> Outcome<Launched> {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut service = spatial_service()?;
@@ -181,7 +181,7 @@ fn launched_in_force(present: &[&'static PresentModule]) -> Outcome<Launched> {
 /// count not read (`ecs.passes_refused`).
 #[test]
 fn a_second_recipe_keeps_the_passes_of_the_propagation() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, propagation) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, propagation) = passes_host(&[])?;
     let declared = usize::try_from(default_passes())?;
     assert_eq!(propagation, declared);
     let types = Arc::new(world.types().clone());
@@ -226,7 +226,19 @@ fn lot_served(
     at: u64,
     said: Option<SettingsEntry>,
 ) -> ServeReport {
-    settings.quiet_lot(at, said, NOTHING_RUNNING);
+    lot_served_quiet(host, ctx, settings, at, said, NOTHING_RUNNING)
+}
+
+/// `lot_served`, the lot making no value running for the reason `why`.
+fn lot_served_quiet(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    settings: &mut LentSettings,
+    at: u64,
+    said: Option<SettingsEntry>,
+    why: &str,
+) -> ServeReport {
+    settings.quiet_lot(at, said, why);
     node_s3(host, ctx, &mut settings.service)
 }
 
@@ -348,18 +360,9 @@ fn older_recipe(
     taken(host, None)
 }
 
-/// Whether node S3 may build a recipe of the main world in the lots a count of passes waits over.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MainRecipe {
-    /// None may be built: each lot checks it.
-    Never,
-    /// What node S3 builds is not what the test watches.
-    Unwatched,
-}
-
 /// Over the lots `lots`, each making no value running for the reason `why` and served by node S3,
 /// the count of passes `written` still waits (`passes_waiting`), and no recipe of the main world
-/// is built in any of them under `MainRecipe::Never`.
+/// is built in any of them.
 fn passes_wait_over(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
@@ -367,16 +370,12 @@ fn passes_wait_over(
     lots: Range<u64>,
     why: &str,
     written: u32,
-    main: MainRecipe,
 ) -> Outcome {
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let waiting = passes_waiting(written);
     for at in lots {
-        settings.quiet_lot(at, None, why);
-        let report = node_s3(host, ctx, &mut settings.service);
-        if main == MainRecipe::Never {
-            assert!(!report.recipe_built, "lot {at}: {report:?}");
-        }
+        let report = lot_served_quiet(host, ctx, settings, at, None, why);
+        assert!(!report.recipe_built, "lot {at}: {report:?}");
         let values = running_and_effective(&settings.service, setting)?;
         assert_eq!(values, waiting, "lot {at}");
     }
@@ -390,7 +389,7 @@ fn passes_wait_over(
 /// value running before any graph held it.
 #[test]
 fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let written = other_passes();
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let types = Arc::new(world.types().clone());
@@ -416,7 +415,6 @@ fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Out
         3..6,
         "nothing reloaded by graphs that do not hold the value",
         written,
-        MainRecipe::Never,
     )?;
     // Those of the newer recipe: said reloaded, once.
     in_force(&mut host, newer);
@@ -435,7 +433,7 @@ fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Out
 /// compiled again.
 #[test]
 fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, propagation) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, propagation) = passes_host(&[])?;
     let (declared, written) = (default_passes(), other_passes());
     assert_eq!(propagation, usize::try_from(declared)?);
     let setting = EcsSpatialSettings::DEPTH_PASSES;
@@ -461,7 +459,6 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
         2..3,
         NOTHING_RUNNING,
         written,
-        MainRecipe::Never,
     )?;
     // Its graphs installed.
     in_force(&mut host, recipe);
@@ -479,7 +476,7 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
 /// graph was compiled again.
 #[test]
 fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let setting = EcsAuthoritySettings::CHECK;
     let declared = EcsAuthoritySettings::default().check;
     let written = AuthorityCheck::Remote;
@@ -566,7 +563,7 @@ const FACADE_LOTS: u64 = 12;
 /// the value waited for ever (`docs/design/core.md` amendment 51).
 #[test]
 fn a_recipe_holding_the_waits_is_not_lost_behind_a_switch() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[&P_QUIET])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[&P_QUIET])?;
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let written = other_passes();
     let types = Arc::new(world.types().clone());
@@ -592,7 +589,7 @@ fn a_recipe_holding_the_waits_is_not_lost_behind_a_switch() -> Outcome {
 /// which holds them, and its graphs coming in force say the value running, once.
 #[test]
 fn a_dropped_recipe_that_held_the_waits_makes_another_due() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let written = other_passes();
     let mut ctx = ServiceContext::main(&mut world);
@@ -618,7 +615,7 @@ fn a_dropped_recipe_that_held_the_waits_makes_another_due() -> Outcome {
 /// running value of a world left `off` (`docs/design/core.md` amendment 51).
 #[test]
 fn only_the_recipe_built_for_a_mode_reaches_it() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let setting = EcsAuthoritySettings::CHECK;
     let written = AuthorityCheck::Remote;
     let types = Arc::new(world.types().clone());
@@ -837,7 +834,7 @@ fn in_force(host: &mut ModuleHost, recipe: GraphRecipe) {
 /// in force (`docs/design/ecs.md` amendment 57).
 #[test]
 fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let _other = held_world(&mut host, &mut settings.service)?;
     let setting = EcsAuthoritySettings::CHECK;
     let declared = EcsAuthoritySettings::default().check;
@@ -887,7 +884,7 @@ fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
 /// force too, it is said running, by one `Reloaded` (`docs/design/ecs.md` amendment 57).
 #[test]
 fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let _other = held_world(&mut host, &mut settings.service)?;
     let written = other_passes();
     let setting = EcsSpatialSettings::DEPTH_PASSES;
@@ -918,7 +915,6 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
         3..6,
         "nothing reloaded while a world keeps the former count",
         written,
-        MainRecipe::Never,
     )?;
     // Those of the other world: said reloaded, once.
     in_force(&mut host, other);
@@ -937,7 +933,7 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
 /// compiled again, and the value was said running while the other world kept its former count.
 #[test]
 fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let _other = held_world(&mut host, &mut settings.service)?;
     let written = other_passes();
     let swap = passes_written(&settings.service, written)?;
@@ -950,9 +946,6 @@ fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
     assert_eq!(report.world_recipes_built, 1, "{report:?}");
     let other = taken(&host, Some(OTHER))?;
     in_force(&mut host, main);
-    // What node S3 builds meanwhile is not what this test watches — the wait of a value said
-    // without the host for every world held —: whether a recipe of the main world follows is the
-    // subject of `a_common_value_is_in_force_once_every_world_is_compiled_again`.
     passes_wait_over(
         &mut host,
         &mut ctx,
@@ -960,7 +953,6 @@ fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
         4..7,
         NOTHING_RUNNING,
         written,
-        MainRecipe::Unwatched,
     )?;
     in_force(&mut host, other);
     reloaded_once(&mut host, &mut ctx, &mut settings, 7);
@@ -977,7 +969,7 @@ fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
 /// built, and the next recipe carried `remote` again.
 #[test]
 fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let _other = held_world(&mut host, &mut settings.service)?;
     let mut ctx = ServiceContext::main(&mut world);
     let remote = mode_written(OTHER, AuthorityCheck::Remote);
@@ -1019,7 +1011,7 @@ fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
 /// world kept a graph built for a value no longer wanted.
 #[test]
 fn an_end_of_another_world_beside_a_reloaded_moves_it() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let _other = held_world(&mut host, &mut settings.service)?;
     let mut ctx = ServiceContext::main(&mut world);
     let remote = mode_written(OTHER, AuthorityCheck::Remote);
@@ -1049,7 +1041,7 @@ fn an_end_of_another_world_beside_a_reloaded_moves_it() -> Outcome {
 /// that world never came (`docs/design/core.md` amendment 54 point 1).
 #[test]
 fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let _other = held_world(&mut host, &mut settings.service)?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(passes_served(&mut host, &mut ctx, &mut settings, 1, other_passes())?.recipe_built);
@@ -1094,7 +1086,7 @@ fn a_host_without_the_launch_holds_no_world() -> Outcome {
 /// at the launch (`docs/design/ecs.md` amendment 57 point 7).
 #[test]
 fn building_a_world_recipe_allocates_nothing() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let _other = held_world(&mut host, &mut settings.service)?;
     let mut ctx = ServiceContext::main(&mut world);
     for (at, mode) in [(1, AuthorityCheck::Remote), (2, AuthorityCheck::Off)] {
@@ -1120,7 +1112,7 @@ fn building_a_world_recipe_allocates_nothing() -> Outcome {
 /// ends, waits for every world (`docs/design/ecs.md` amendment 57 point 5).
 #[test]
 fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let _other = held_world(&mut host, &mut settings.service)?;
     let setting = EcsAuthoritySettings::CHECK;
     let written = AuthorityCheck::Remote;
@@ -1161,7 +1153,7 @@ fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
 /// graphs are in force (`docs/design/ecs.md` amendment 57 point 3).
 #[test]
 fn a_common_value_rebuilds_no_world_whose_counts_hold() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let swap = passes_written(&settings.service, other_passes())?;
     settings.quiet_lot(1, Some(swap), NOTHING_RUNNING);
     // Born after the write: the target of its graphs reads the count that waits.
@@ -1186,7 +1178,7 @@ fn a_common_value_rebuilds_no_world_whose_counts_hold() -> Outcome {
 /// and the binding was refused (`AuthorityMismatch`).
 #[test]
 fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let written = AuthorityCheck::Remote;
     let write = mode_written(TrackId::MAIN, written);
     let mut ctx = ServiceContext::main(&mut world);
@@ -1221,7 +1213,7 @@ fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
 /// the modes, the recipe out was forgotten, and the world kept its former mode.
 #[test]
 fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let _other = held_world(&mut host, &mut settings.service)?;
     let mut ctx = ServiceContext::main(&mut world);
     let write = mode_written(OTHER, AuthorityCheck::Remote);
@@ -1262,7 +1254,7 @@ fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
 /// its target (`docs/design/ecs.md` amendment 57 point 8b).
 #[test]
 fn the_main_world_is_never_held_as_another() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = launched_in_force(&[])?;
+    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
     let mut ctx = ServiceContext::main(&mut world);
     // Node S3 lent once: the host knows the track of the main world.
     let _report = node_s3(&mut host, &mut ctx, &mut settings.service);
