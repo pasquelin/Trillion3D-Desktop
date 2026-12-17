@@ -1516,6 +1516,30 @@ struct Running {
     host_end: Option<crate::engine_host::HostEnd>,
 }
 
+/// Lends to [`PanelSources`] what the panels of the running editor `$running` read and keep, beside
+/// the `folds` kept, the words of the `items` and the size of the `view`: the one writing of the
+/// loan, in a zone of the main window or in a window of its own. A macro, not a method: the loan
+/// is field by field, while a [`Paint`] holds other fields of the same editor.
+macro_rules! panel_sources {
+    ($running:ident, $folds:expr, $items:expr, $view:expr) => {
+        PanelSources {
+            session: &mut $running.session,
+            project: (&$running.project, &mut $running.file_rows),
+            folds: $folds,
+            log: &$running.log,
+            tree_rows: &mut $running.tree_rows,
+            properties: &mut $running.properties,
+            scrolls: (
+                &mut $running.quality,
+                &mut $running.game_scroll,
+                &mut $running.generation_scroll,
+            ),
+            items: $items,
+            view: $view,
+        }
+    };
+}
+
 impl Running {
     /// Trades the places drawn, the pointer and the density (the look, the screen and the text)
     /// of the main window with those of the window of its own at `index`; twice, each has its own
@@ -6194,21 +6218,8 @@ impl Running {
         };
         // A copy of the folds kept (a few words), lent beside the session.
         let folds = self.session.editor.kept().folds;
-        let mut sources = PanelSources {
-            session: &mut self.session,
-            project: (&self.project, &mut self.file_rows),
-            folds: &folds,
-            log: &self.log,
-            tree_rows: &mut self.tree_rows,
-            properties: &mut self.properties,
-            scrolls: (
-                &mut self.quality,
-                &mut self.game_scroll,
-                &mut self.generation_scroll,
-            ),
-            items,
-            view: (self.zones.view.w, self.zones.view.h),
-        };
+        let mut sources =
+            panel_sources!(self, &folds, items, (self.zones.view.w, self.zones.view.h));
         let result = paint_panel(&mut paint, rect, panel, &mut sources);
         pane.present(&mut self.gpu)?;
         // The log painted in its own window is painted: the loop does not ask it again.
@@ -8648,21 +8659,7 @@ impl Running {
         let mut result = Ok(());
         // A copy of the folds kept (a few words), lent beside the session.
         let folds = self.session.editor.kept().folds;
-        let mut sources = PanelSources {
-            session: &mut self.session,
-            project: (&self.project, &mut self.file_rows),
-            folds: &folds,
-            log: &self.log,
-            tree_rows: &mut self.tree_rows,
-            properties: &mut self.properties,
-            scrolls: (
-                &mut self.quality,
-                &mut self.game_scroll,
-                &mut self.generation_scroll,
-            ),
-            items: &mut items,
-            view: (zones.view.w, zones.view.h),
-        };
+        let mut sources = panel_sources!(self, &folds, &mut items, (zones.view.w, zones.view.h));
         for (zone, rect, panel) in shown.into_iter().flatten() {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.panel");
             let drawn = paint.within_rooms(&rooms(Part::Zone(zone)), |paint| {
