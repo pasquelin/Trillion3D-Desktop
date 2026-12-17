@@ -1543,7 +1543,7 @@ fn wait_inside_task_refused() {
         // The task runs here, and gives the hand back while the task waited for is still held.
         let ran = me.pump(NanoDuration(u64::MAX)).map(|report| report.ran);
         assert_eq!(ran, Ok(1));
-        // No thread slept, none was attached by a task: the two attachments of the test only.
+        // None was attached by a task: the two attachments of the test only.
         assert_eq!(scheduler.thread_list().len(), threads + 2);
         refused_then_the_second_waits(&scheduler, held, released)?;
         Ok::<(), TaskError>(())

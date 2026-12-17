@@ -1,5 +1,6 @@
 //! The one slot of graph reserved by the test programs of the crate that install graphs: the
-//! shared modules `l3_common`, `l4_runs` and `l5_graphs`, and `tests/l2_task_ends.rs`.
+//! shared modules `l3_common`, `l4_runs` and `l5_graphs`, `tests/l2_task_ends.rs` and
+//! `tests/l3_graph.rs`.
 
 use t3dd_tasks::{GraphSlot, Scheduler};
 
