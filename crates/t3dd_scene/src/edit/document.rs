@@ -790,19 +790,26 @@ impl EditedDocument {
     /// midway, done to the end whatever one of them meets. `error`, the refusal, comes back.
     fn roll_back(&mut self, parts: &[Before], error: EditError) -> EditError {
         let mut whole = !matches!(error, EditError::HalfDone);
+        // Each part is marked as it ends, for the world to follow what the document holds;
+        // the marks go when everything came back (nothing reached the world).
+        let marked = self.marks.len();
         for before in parts.iter().rev() {
             match self.undo_change(before) {
-                Ok(Some(after)) => self.spend(after),
-                Ok(None) => {}
-                Err(_) => whole = false,
+                Ok(after) => {
+                    self.mark_before(before, true);
+                    if let Some(after) = after {
+                        self.spend(after);
+                    }
+                }
+                Err(_) => {
+                    whole = false;
+                    self.mark_half(before);
+                }
             }
         }
         if whole {
+            self.marks.truncate(marked);
             return error;
-        }
-        // Half given back: each part is marked, for the world to follow what it holds now.
-        for before in parts {
-            self.mark_before(before, false);
         }
         EditError::HalfDone
     }
@@ -1046,6 +1053,39 @@ impl EditedDocument {
         }
     }
 
+    /// Marks what `before`, half undone or half redone, may have left changed: an object made
+    /// or taken away is marked as the document holds it now, never by the way it went.
+    fn mark_half(&mut self, before: &Before) {
+        let held = |document: &Document, id: StableId| {
+            if document.find(id).is_some() {
+                Mark::Created(id)
+            } else {
+                Mark::Removed(id)
+            }
+        };
+        match before {
+            Before::Created { object, .. }
+            | Before::Brought { object }
+            | Before::Occurrence { new: object, .. } => {
+                let mark = held(&self.document, *object);
+                self.mark(mark);
+            }
+            Before::Removed { removed } => {
+                if let Some(object) = removed.ids().next() {
+                    let mark = held(&self.document, object);
+                    self.mark(mark);
+                }
+            }
+            Before::Added { tops, .. } => {
+                for &top in tops {
+                    let mark = held(&self.document, top);
+                    self.mark(mark);
+                }
+            }
+            _ => self.mark_before(before, false),
+        }
+    }
+
     /// Marks what undoing (`undone`) or redoing `before` changed.
     fn mark_before(&mut self, before: &Before, undone: bool) {
         let mark = match before {
@@ -1155,12 +1195,15 @@ impl EditedDocument {
                     // revision moved: said apart, the change marked.
                     let mut whole = !matches!(error, EditError::HalfDone);
                     if !whole {
-                        self.mark_before(before, true);
+                        self.mark_half(before);
                     }
                     for again in changes.iter().skip(rank + 1) {
                         match self.redo_change(step.number, again) {
                             Ok(()) => self.mark_before(again, false),
-                            Err(_) => whole = false,
+                            Err(_) => {
+                                whole = false;
+                                self.mark_half(again);
+                            }
                         }
                     }
                     if !whole {
@@ -1191,7 +1234,7 @@ impl EditedDocument {
             if let Err(error) = self.redo_change(step.number, before) {
                 let mut whole = !matches!(error, EditError::HalfDone);
                 if !whole {
-                    self.mark_before(before, false);
+                    self.mark_half(before);
                 }
                 for again in changes.iter().take(rank).rev() {
                     match self.undo_change(again) {
@@ -1204,7 +1247,10 @@ impl EditedDocument {
                                 });
                             }
                         }
-                        Err(_) => whole = false,
+                        Err(_) => {
+                            whole = false;
+                            self.mark_half(again);
+                        }
                     }
                 }
                 if !whole {
@@ -1658,6 +1704,42 @@ mod tests {
         let said = edited.roll_back(&[part], EditError::StepLost);
         assert!(matches!(said, EditError::HalfDone));
         assert!(!edited.followed(), "the world has the part to follow");
+        Ok(())
+    }
+
+    #[test]
+    fn a_part_given_back_in_a_rollback_half_done_is_marked_as_it_is() -> Outcome {
+        let types = Arc::new(t3dd_ecs::TypeRegistry::new().freeze()?);
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let mut ids = IdSource::new(SessionSeed(47), 1)?;
+        let object = ids.next();
+        let mut key = String::new();
+        document.order_key_for(None, None, &mut key)?;
+        let slot = document.insert_object(object, None, None, None, &key)?;
+        let mut edited = EditedDocument::new(document, types, &SceneEditSettings::default());
+        // The object removed by a first part; a second part, refused when given back.
+        let removed = Before::Removed {
+            removed: Box::new(edited.remove_kept(slot)?),
+        };
+        let refused = Before::Place {
+            object: StableId::from_parts(1, 9),
+            old: Place {
+                parent: None,
+                after: None,
+            },
+            old_order: "a0".into(),
+            new: Place {
+                parent: None,
+                after: None,
+            },
+            renewed: Renewed::default(),
+        };
+        let said = edited.roll_back(&[removed, refused], EditError::StepLost);
+        assert!(matches!(said, EditError::HalfDone));
+        // The object came back: marked made again, never taken away.
+        assert!(edited.document().find(object).is_some());
+        assert!(edited.marks.contains(&Mark::Created(object)));
+        assert!(!edited.marks.contains(&Mark::Removed(object)));
         Ok(())
     }
 }

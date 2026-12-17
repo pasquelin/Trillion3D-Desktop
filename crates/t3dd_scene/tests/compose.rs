@@ -5655,3 +5655,89 @@ fn override_parent_under_an_object_removed_later_fails_alone() -> Outcome {
     assert!(parents_first(&resolution));
     Ok(())
 }
+
+#[test]
+fn override_parent_through_an_object_walked_out_later_does_not_fail_it() -> Outcome {
+    // The table moves under its lamp, the lamp under the shelf, the chair under the bowl of
+    // the table, all in one settling: the lamp, queued to be walked out by the table's move,
+    // is not taken for refused by the chair's; every move applies.
+    let overrides = format!(
+        "{}{}{}",
+        moved(0x10, &furniture_chain(0x11)),
+        moved(0x11, &furniture_chain(0x12)),
+        moved(0x14, &furniture_chain(0x13)),
+    );
+    let mut open = Open::new()?;
+    open.open(&furniture_with_a_bowl(""))?;
+    open.open(&furnished(&overrides))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    for rank in [0x10, 0x11, 0x14] {
+        assert_eq!(
+            move_state(&resolution, rank),
+            Some(OverrideState::Applied),
+            "{rank:x}"
+        );
+    }
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x12)));
+    assert_eq!(parent_in(&resolution, in_room(0x10))?, Some(in_room(0x11)));
+    assert_eq!(parent_in(&resolution, in_room(0x14))?, Some(in_room(0x13)));
+    assert!(parents_first(&resolution));
+    Ok(())
+}
+
+/// A table holding a lamp, its shade (deferred) and the bulb under the shade, and a shelf.
+const LAMP_WITH_A_SHADE: &str = r#"format = "t3dd.scene.v1"
+id = "5a5a000000000000-0000000000000001"
+
+[[object]]
+id = "5a5a000000000000-0000000000000010"
+name = "Table"
+order = "a0"
+
+[[object]]
+id = "5a5a000000000000-0000000000000011"
+name = "Lamp"
+parent = "5a5a000000000000-0000000000000010"
+order = "a0"
+
+[[object]]
+id = "5a5a000000000000-0000000000000015"
+name = "Shade"
+parent = "5a5a000000000000-0000000000000011"
+order = "a0"
+load = "deferred"
+
+[[object]]
+id = "5a5a000000000000-0000000000000016"
+name = "Bulb"
+parent = "5a5a000000000000-0000000000000015"
+order = "a0"
+
+[[object]]
+id = "5a5a000000000000-0000000000000012"
+name = "Shelf"
+order = "a1"
+"#;
+
+#[test]
+fn override_parent_waits_with_a_deferred_object_only_when_it_is_the_highest() -> Outcome {
+    // The table moves under the bulb, under the deferred shade of its lamp; the lamp moves
+    // under the shelf. The lamp, above the shade, is walked out first; the table then waits
+    // with the shade, which the resolution holds.
+    let overrides = format!(
+        "{}{}",
+        moved(0x10, &furniture_chain(0x16)),
+        moved(0x11, &furniture_chain(0x12)),
+    );
+    let mut open = Open::new()?;
+    open.open(LAMP_WITH_A_SHADE)?;
+    open.open(&furnished(&overrides))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    assert_eq!(move_state(&resolution, 0x11), Some(OverrideState::Applied));
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x12)));
+    assert!(resolution.deferred().contains(&in_room(0x15)));
+    assert_eq!(move_state(&resolution, 0x10), Some(OverrideState::Deferred));
+    assert!(resolution.held().contains(&in_room(0x10)));
+    assert!(parents_first(&resolution));
+    Ok(())
+}

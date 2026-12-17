@@ -78,9 +78,9 @@ pub fn edit_in_track(
     let applied = match applied {
         Ok(applied) => applied,
         Err(EditError::HalfDone) => {
-            // The document is as far as it got: the world follows it, then the refusal is
-            // said (a refusal of the projection is said first).
-            follow(ctx, document)?;
+            // The document is as far as it got: the world follows it as it can, and the
+            // half-done edit is what is said; a refusal of the projection never hides it.
+            let _followed = follow(ctx, document);
             return Err(EditError::HalfDone.to_command());
         }
         Err(error) => return Err(error.to_command()),

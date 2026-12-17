@@ -301,6 +301,18 @@ enum Fate {
     Cycle(u32),
 }
 
+/// Where an object walked out of the subtree that holds it stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Extraction {
+    /// Its walk is queued: its fate waits for it.
+    Queued,
+    /// Its walk gave it back to its subtree (deferred, removed, or its move not possible
+    /// there): the override that leads to it fails.
+    Refused,
+    /// Walked: out of its subtree, or in it, met there first.
+    Done,
+}
+
 /// What becomes of the objects waiting for an object met.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Release {
@@ -390,9 +402,9 @@ pub struct Resolver {
     open_by_id: FastMap<StableId, u32>,
     /// The overrides that close a cycle, at a settling.
     cycles: Vec<u32>,
-    /// The objects walked out of the subtree that holds them, their own move possible:
-    /// whether they were met there since (they are not walked twice).
-    extracted: FastMap<StableId, bool>,
+    /// The objects to walk out of the subtree that holds them, their own move possible: where
+    /// each stands (they are not walked twice).
+    extracted: FastMap<StableId, Extraction>,
     /// The movers released under an object, in the order of their keys, and by the scope
     /// that lists its children and the rank of that object, the range still to place among
     /// them: the roots of the composition of an instance, under it too, are another list.
@@ -404,13 +416,49 @@ pub struct Resolver {
     fate_work: FateWork,
 }
 
-/// The buffers of the judgement of a move (`Walk::fate`): the overrides of its path, as a list
-/// and as a set, and the chain and the parts of a new parent.
+/// The buffers of the judgement of a move (`Walk::fate`): the overrides of its path, and the
+/// chain and the parts of a new parent.
 #[derive(Debug, Default)]
 struct FateWork {
     path: Vec<u32>,
-    on_path: FastSet<u32>,
+    on_path: PathMarks,
     lookup: NewParentWork,
+}
+
+/// Whether an override is on the path of the judgement under way: by the rank of the override,
+/// the number of the judgement that last met it. A judgement takes the next number, so nothing
+/// is emptied from one to the next; the marks are wiped only when the numbers wrap.
+#[derive(Debug, Default)]
+struct PathMarks {
+    seen: Vec<u32>,
+    judgement: u32,
+}
+
+impl PathMarks {
+    /// Begins a judgement over `overrides` overrides.
+    fn begin(&mut self, overrides: usize) {
+        if self.seen.len() < overrides {
+            self.seen.resize(overrides, 0);
+        }
+        self.judgement = self.judgement.wrapping_add(1);
+        if self.judgement == 0 {
+            self.seen.fill(0);
+            self.judgement = 1;
+        }
+    }
+
+    /// Marks `at`: whether it was not on the path yet.
+    fn insert(&mut self, at: u32) -> bool {
+        match self.seen.get_mut(at as usize) {
+            Some(mark) if *mark == self.judgement => false,
+            Some(mark) => {
+                *mark = self.judgement;
+                true
+            }
+            // Out of the overrides: never on a path.
+            None => true,
+        }
+    }
 }
 
 /// The buffers of the search of a new parent (`Walk::above_new_parent`): the chain and the
@@ -1497,15 +1545,16 @@ impl<'a> Walk<'_, 'a> {
         // Walked out of the subtree that holds it: only once its move is made there, and then
         // never again in that subtree; met in its subtree first, never walked out of it.
         match self.resolver.extracted.get(&id) {
-            Some(true) => return,
-            Some(false) if !extracting => {
-                self.resolver.extracted.insert(id, true);
+            Some(Extraction::Done) => return,
+            Some(_) if !extracting => {
+                self.resolver.extracted.insert(id, Extraction::Done);
             }
             _ => {}
         }
         let deferred = self.waits_deferred(document, slot, id);
         if extracting && deferred {
             // It waits in its subtree, under its parent of the source.
+            self.resolver.extracted.insert(id, Extraction::Refused);
             return;
         }
         if deferred {
@@ -1531,6 +1580,7 @@ impl<'a> Walk<'_, 'a> {
         if extracting && self.pending_removal(id) {
             // Removed: it goes with its subtree, when that subtree is walked; its overrides
             // are left as they wait, untouched.
+            self.resolver.extracted.insert(id, Extraction::Refused);
             return;
         }
         // The head of the list of overrides taken, to give it back to an object that waits.
@@ -1553,9 +1603,10 @@ impl<'a> Walk<'_, 'a> {
                 if head != NONE {
                     self.resolver.pending.insert(id, head);
                 }
+                self.resolver.extracted.insert(id, Extraction::Refused);
                 return;
             }
-            self.resolver.extracted.insert(id, true);
+            self.resolver.extracted.insert(id, Extraction::Done);
         }
         let (parent, chosen) = match moved {
             Move::Stay(chosen) => (parent, chosen),
@@ -1917,13 +1968,13 @@ impl<'a> Walk<'_, 'a> {
                     at,
                 } => match self.resolver.extracted.get(&id) {
                     None => {
-                        self.resolver.extracted.insert(id, false);
+                        self.resolver.extracted.insert(id, Extraction::Queued);
                         // Its move goes to a placed parent: the parent of the source is never
                         // taken from here (`Frame::Extracted`).
                         self.resolver.frames.push(Frame::Extracted { scope, slot });
                         acted = true;
                     }
-                    Some(false) => {
+                    Some(Extraction::Refused) => {
                         // Walked out already, its move refused there: the override that leads
                         // to it fails, never another move.
                         acted |= self
@@ -1932,7 +1983,8 @@ impl<'a> Walk<'_, 'a> {
                             .insert(at, MoveFailure::Unreachable)
                             .is_none();
                     }
-                    Some(true) => {}
+                    // Queued, its walk still to come; or walked.
+                    Some(Extraction::Queued | Extraction::Done) => {}
                 },
                 Fate::Cycle(at) => {
                     if !cycles.contains(&at) {
@@ -1992,9 +2044,9 @@ impl<'a> Walk<'_, 'a> {
             on_path,
             lookup: work_lookup,
         } = work;
-        // The overrides of the path, the first the mover's own: a list, and a set to test.
+        // The overrides of the path, the first the mover's own: a list, and marks to test.
         path.clear();
-        on_path.clear();
+        on_path.begin(self.out.overrides.len());
         path.push(mover.at);
         on_path.insert(mover.at);
         let mut current = mover.at;
@@ -2056,6 +2108,11 @@ impl<'a> Walk<'_, 'a> {
                     }
                     path.push(at);
                     current = at;
+                    if object.is_some() {
+                        // An object not met yet above the deferred one, to walk out first: the
+                        // mover waits with a deferred object only when it is the highest.
+                        deferred = None;
+                    }
                     unmet = object;
                     continue;
                 }
@@ -2699,6 +2756,22 @@ mod tests {
     }
 
     /// The deepest nesting a resolution admits is the one of its setting.
+
+    #[test]
+    fn the_marks_of_a_path_need_no_emptying_and_survive_their_wrap() {
+        let mut marks = PathMarks::default();
+        marks.begin(4);
+        assert!(marks.insert(2));
+        assert!(!marks.insert(2), "on the path");
+        marks.begin(4);
+        assert!(marks.insert(2), "another judgement");
+        // The numbers wrap: the marks are wiped, never read as this judgement's.
+        marks.judgement = u32::MAX;
+        assert!(marks.insert(1));
+        marks.begin(4);
+        assert!(marks.insert(1));
+        assert!(!marks.insert(1));
+    }
     #[test]
     fn the_depth_of_a_resolution_follows_its_setting() -> Outcome {
         let types = TypeRegistry::new().freeze()?;
