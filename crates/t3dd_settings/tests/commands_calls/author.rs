@@ -991,6 +991,7 @@ fn a_project_value_the_session_masks_is_written() -> Outcome {
 
 /// Asserts that the project value `value` of `name` breaks the check of its set, refused before
 /// the file of the project is written.
+#[track_caller]
 fn refused_before_the_file(host: &mut Host, name: &str, value: &str) {
     let refused = host.run(
         ProjectSetCommand::NAME,

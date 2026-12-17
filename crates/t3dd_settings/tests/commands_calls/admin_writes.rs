@@ -144,6 +144,7 @@ fn state(host: &mut Host, name: &str) -> Outcome<(String, String)> {
 
 /// Asserts that `refused` answers `code` at the line 3 of its script, its text saying each of
 /// `said`; then, once settled, that `COUNT` is still `before`: the first line never played.
+#[track_caller]
 fn refused_at_line_3(
     host: &mut Host,
     refused: &Envelope,

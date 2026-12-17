@@ -404,9 +404,21 @@ pub fn edited_file(
     edits: &[t3dd_settings::file::FileEdit],
     index: &DeclIndex,
 ) -> String {
+    edited_file_of("the file", text, edits, index)
+}
+
+/// `edited_file`, its refusal naming `what` was edited: the case of a loop.
+#[cfg(feature = "author-files")]
+#[track_caller]
+pub fn edited_file_of(
+    what: &str,
+    text: &str,
+    edits: &[t3dd_settings::file::FileEdit],
+    index: &DeclIndex,
+) -> String {
     match t3dd_settings::file::edit_settings_file(text, edits, index) {
         Ok(edited) => edited,
-        Err(error) => panic!("the file is edited: {error:?}"),
+        Err(error) => panic!("{what} is edited: {error:?}"),
     }
 }
 

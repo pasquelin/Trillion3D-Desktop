@@ -33,8 +33,6 @@ fn refused_with(
         .unwrap_or_default())
 }
 
-/// A build without the files of the author says so first, before any word of the source for
-/// all the projects: a shipped game, always built so, answers that.
 /// The calls that write the source for all the projects, each with its arguments.
 fn all_projects_writes() -> [(&'static str, serde_json::Value); 3] {
     [
@@ -53,6 +51,8 @@ fn all_projects_writes() -> [(&'static str, serde_json::Value); 3] {
     ]
 }
 
+/// A build without the files of the author says so first, before any word of the source for
+/// all the projects: a shipped game, always built so, answers that.
 #[cfg(not(feature = "author-files"))]
 #[test]
 fn all_projects_commands_say_author_files_absent_first() -> Outcome {

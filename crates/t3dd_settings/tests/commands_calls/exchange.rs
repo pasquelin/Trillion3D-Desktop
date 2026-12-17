@@ -27,6 +27,7 @@ use t3dd_settings::commands::commands::{
 
 /// A host with a place for the player's file (named `user_file`, the default when `None`),
 /// whose `calls.count` is set to 6 for the player, not written yet.
+#[track_caller]
 pub(crate) fn six_for_the_player(user_file: Option<&'static str>) -> Host {
     let mut host = Host::new(Start {
         user_place: true,
@@ -42,6 +43,7 @@ pub(crate) fn six_for_the_player(user_file: Option<&'static str>) -> Host {
 }
 
 /// The host of `six_for_the_player`, its file written.
+#[track_caller]
 fn saved_six(user_file: Option<&'static str>) -> Host {
     let mut host = six_for_the_player(user_file);
     let save = host.run(UserSaveCommand::NAME, "{}");
@@ -62,6 +64,7 @@ fn written_by_hand(host: &Host, file: &str, count: u32) -> Outcome {
 }
 
 /// Asserts that `answer` is done and says that a change came while its file was read.
+#[track_caller]
 pub(crate) fn assert_changed_during(answer: &t3dd_command::Envelope) {
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert!(

@@ -204,8 +204,7 @@ pub fn swap_refused(replies: &[ReplyOutcome]) -> Vec<(String, t3dd_base::ErrorCo
     refusals(&swap.refused)
 }
 
-/// Asserts that the one write of `replies` is refused by the judgment of the checks, as its dry
-/// run is.
+/// Asserts that the one write of `replies` is refused by the judgment of the checks.
 #[track_caller]
 pub fn assert_judged(replies: &[ReplyOutcome]) {
     assert!(
@@ -215,7 +214,7 @@ pub fn assert_judged(replies: &[ReplyOutcome]) {
                 t3dd_settings::Refusal::Judged { .. }
             ))]
         ),
-        "the write is refused as its dry run: {replies:?}"
+        "the write is refused by the judgment: {replies:?}"
     );
 }
 

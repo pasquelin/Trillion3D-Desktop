@@ -407,6 +407,7 @@ fn a_project_file_that_raises_the_list_cap_keeps_its_long_list() {
 /// Asserts that the project file `toml` is frozen with its list of notes refused, past the cap:
 /// no note held.
 #[cfg(feature = "author-files")]
+#[track_caller]
 fn notes_refused_for_the_cap(toml: &str) {
     let (registry, report) = frozen_with_project(toml);
     assert_eq!(

@@ -66,6 +66,7 @@ fn by_name_host() -> Host {
 }
 
 /// The profile `high` of `calls.tier` removed.
+#[track_caller]
 fn remove_high(host: &mut Host) {
     let removed = host.run(
         ProfileRemoveCommand::NAME,

@@ -751,6 +751,7 @@ fn floored_host(user_place: bool) -> Host {
 }
 
 /// The floor and the value it holds both set to 1 in the session.
+#[track_caller]
 fn set_floor_both(host: &mut Host) {
     for (name, value) in [("floor.least", "1"), ("floor.wanted", "1")] {
         let set = host.run(
@@ -762,6 +763,7 @@ fn set_floor_both(host: &mut Host) {
 }
 
 /// `name` called with `args`, which must be done: what its warnings say of the floor.
+#[track_caller]
 fn run_done(host: &mut Host, name: &str, args: &str) -> (bool, bool) {
     let answer = host.run(name, args);
     assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");

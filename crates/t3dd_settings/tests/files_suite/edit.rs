@@ -2,7 +2,9 @@
 //! lot L3, second pass): the comments and the order of the author kept, one line per change,
 //! TOML 1.0 written, three versions merged by name of setting.
 
-use crate::common::{SCHEMA, changed_lines, edited_file, index, merged_files, platform, project};
+use crate::common::{
+    SCHEMA, changed_lines, edited_file, edited_file_of, index, merged_files, platform, project,
+};
 use t3dd_base::Rate;
 use t3dd_base::test_support::name_key;
 use t3dd_settings::fact_names;
@@ -28,6 +30,7 @@ format = "t3dd.settings.v1"
 "#;
 
 /// The file of the author `text` edited to remove the profile `high` of the shadow level.
+#[track_caller]
 fn remove_high(text: &str, index: &DeclIndex) -> String {
     edited_file(
         text,
@@ -94,7 +97,7 @@ fn edit_keeps_comments_and_order() {
             key: setting_key(&index, name),
             value: EntryValue::Value(value),
         }];
-        let edited = edited_file(AUTHOR, &edits, &index);
+        let edited = edited_file_of(name, AUTHOR, &edits, &index);
         // One line added, in `[values]` after its last entry; every line of the author there,
         // in its order, comments included.
         let lines: Vec<&str> = edited.lines().collect();
@@ -665,7 +668,7 @@ fn every_edit_settles_its_conflicts() {
             conflict(section, name),
             conflict("values", "shadow.label")
         );
-        let edited = edited_file(&text, &[edit], &index);
+        let edited = edited_file_of(section, &text, &[edit], &index);
         let Ok(kept) = merge_conflicts(&edited) else {
             panic!("{section}: the conflicts are listed: {edited}");
         };

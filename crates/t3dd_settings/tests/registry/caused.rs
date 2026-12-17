@@ -136,6 +136,7 @@ fn lines_2_and_3_refused() -> [(String, t3dd_base::ErrorCode, u32, u32); 2] {
 }
 
 /// `start` frozen, its project file refused at lines 2 and 3 for a combination made false.
+#[track_caller]
 fn frozen_with_two_refusals(start: SettingsBuilder) -> SettingsRegistry {
     let Ok((registry, report)) = start.freeze() else {
         panic!("the registry freezes");
