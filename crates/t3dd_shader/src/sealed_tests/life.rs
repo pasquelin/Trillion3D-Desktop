@@ -205,12 +205,26 @@ fn a_table_smaller_than_the_inventory_ends_the_loading() {
         let _ = fill_the_table(&system, device, host);
         assert_eq!(system.prepare_inventory(), 3);
         let gate = system.gate();
+        // A request of an entry of the gate, refused for lack of a place: parked, its entry kept.
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the triangle is declared");
+        };
+        assert_eq!(
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            Err(ShaderError::PipelinesFull)
+        );
+        assert_eq!(system.parked_count(), 1);
+        let asked = device.pipeline_counts().asked;
         let _ = system.serve(device, &[], false);
         assert!(gate.is_open());
         assert_eq!(gate.failed(), 3);
         assert_eq!(system.counts().failed_for_room, 3);
         assert_eq!(system.waiting(), (0, 0));
         assert_eq!(system.pipelines().count(), 0);
+        // The request parked fails with its entry: no bytes held back, no gate entered again.
+        assert_eq!(system.parked_count(), 0);
+        // The point of service asked the layer once: the head of the queue and its fallback.
+        assert!(device.pipeline_counts().asked - asked <= 2);
     });
 }
 
@@ -410,9 +424,9 @@ fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
         system.table_published(build);
         let _ = system.serve(device, &[], false);
         assert_eq!(system.counts().failed_for_room, 0);
-        assert_eq!(
-            system.waiting().1,
-            1,
+        // The head of the queue asked with its fallback: the two places freed taken.
+        assert!(
+            system.waiting().1 >= 1,
             "a creation of the second package in flight"
         );
         assert_eq!(gate.failed(), 2);
@@ -472,5 +486,32 @@ fn a_held_fallback_lets_a_full_table_end_the_loading() {
         assert!(gate.is_open());
         assert_eq!(system.counts().failed_for_room, 3);
         assert_eq!(system.waiting(), (0, 0));
+    });
+}
+
+/// A pipeline given back frees, in the same giving back, the fallback it held: the variant with
+/// branches of a recipe, refused while its specialized variant holds it, is tried again in the
+/// same pass once that variant is given back. Fault seen failing: the fallback marked held and
+/// skipped until the next wake of the layer, counted as a place to come, a full table failing the
+/// gate meanwhile.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_fallback_freed_by_its_holder_is_given_back_at_once() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let package = load(&mut system, device, package_of(shaders));
+        assert_eq!(system.prepare_inventory(), 3);
+        until_open(&mut system, device, host);
+        let made = system.pipelines().count();
+        let released = device.pipeline_counts().released;
+        assert_eq!(system.unload_package(package), Ok(()));
+        let (_, _, _, build) = system.table_builder();
+        system.table_published(build);
+        let _ = system.serve(device, &[], false);
+        assert_eq!(
+            device.pipeline_counts().released,
+            released + u64::try_from(made).unwrap_or(u64::MAX)
+        );
+        assert!(!system.give_back_held());
     });
 }

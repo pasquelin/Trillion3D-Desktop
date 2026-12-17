@@ -1179,7 +1179,7 @@ impl ShaderSystem {
     /// layer is asked once more, and when it still refuses, the entries left in the queue of the
     /// gate fail with `shader.pipelines_full`, so that the loading ends on their fallbacks rather
     /// than never.
-    fn fail_if_no_room(&mut self, device: &GpuDevice, limit: usize) {
+    fn fail_if_no_room(&mut self, device: &GpuDevice, limit: usize, ask_again: bool) {
         // A fallback forgotten and held frees no place until what holds it is given back.
         if !self.awaits_room
             || self.queue.is_empty()
@@ -1189,19 +1189,35 @@ impl ShaderSystem {
         {
             return;
         }
-        // The layer asked once more, its answer read now rather than the wait noted before: a
-        // place freed meanwhile takes the head of the queue.
-        self.awaits_room = false;
-        self.hand_gate_queue(device, limit);
-        if !self.awaits_room || !self.in_flight.is_empty() {
-            return;
+        // The layer asked once more when this point of service asked it nothing yet, its answer
+        // read now rather than the wait noted before: a place freed meanwhile takes the head of
+        // the queue. Asked already, its refusal stands: a creation is never asked twice.
+        if ask_again {
+            self.awaits_room = false;
+            self.hand_gate_queue(device, limit);
+            if !self.awaits_room || !self.in_flight.is_empty() {
+                return;
+            }
         }
         while let Some(item) = self.queue.take_next() {
             self.queued.remove(&item.key);
+            // A request of the same creation parked for a place fails with it: it would hold the
+            // bytes back and enter the gate again.
+            let variant = usize::try_from(t3dd_base::high_half(item.key)).unwrap_or(usize::MAX);
+            let _ = self.parked_needs.remove(&Parked {
+                recipe: item.recipe,
+                variant,
+            });
             self.gate.leave(true);
             self.counts.failed_for_room += 1;
         }
         self.changed = true;
+    }
+
+    /// For the tests: the creations parked and still waiting.
+    #[cfg(test)]
+    pub(crate) fn parked_count(&self) -> usize {
+        self.parked_needs.len()
     }
 
     /// The layer gave pipelines back (`PipelineEnds::take_given_back`): at the next point of
@@ -1230,23 +1246,33 @@ impl ShaderSystem {
     fn give_back_forgotten(&mut self, device: &GpuDevice, gave_back: bool) {
         let published = self.published;
         let mut full = false;
-        let mut held = false;
-        let mut given = false;
+        let mut held;
+        // A pipeline given back by this giving back: its fallbacks lost a user.
+        let mut released = false;
+        // One given back whose creation had failed: no native object, its place free at once.
+        let mut freed = false;
         loop {
             let before = self.forgotten.len();
+            held = false;
             self.forgotten
                 .retain_mut(|(pipeline, excluded_from, waits_held)| {
-                    // A fallback held is tried again only once the layer gave a pipeline back.
+                    // A fallback held is tried again only once the layer gave a pipeline back, or
+                    // this giving back did.
                     if full
                         || !Self::unnamed(*excluded_from, published)
-                        || (*waits_held && !gave_back)
+                        || (*waits_held && !(gave_back || released))
                     {
                         held |= *waits_held;
                         return true;
                     }
+                    let failed = matches!(
+                        device.pipeline_state(*pipeline),
+                        PipelineState::Failed { .. }
+                    );
                     match device.release_pipeline(*pipeline) {
                         Ok(()) => {
-                            given = true;
+                            released = true;
+                            freed |= failed;
                             false
                         }
                         Err(GpuError::PipelineInUse { pending }) => {
@@ -1270,8 +1296,9 @@ impl ShaderSystem {
         // a fallback: at the point of service the layer asks once it gives a pipeline back.
         self.give_back_due = full;
         self.give_back_held = held;
-        // A pipeline given back may have freed a place at once (one whose creation failed).
-        if given {
+        // A place freed at once (a pipeline whose creation failed); one made frees its place
+        // after the card, said by the layer (`note_given_back`).
+        if freed {
             self.awaits_room = false;
         }
     }
@@ -2248,7 +2275,12 @@ impl ShaderSystem {
         created.map(Some)
     }
 
-    /// `create`, its place in the gate aside.
+    /// Creates the pipeline of `variant` of `recipe`, its fallbacks first; `gate` says how it
+    /// counts in the gate of loading, which it enters (`Enter`) once the creation is asked. It
+    /// leaves no place in the gate itself: a caller whose creation cannot be asked gives its place
+    /// back as failed (the arm `Err(_) => self.gate.leave(true)` of `hand_gate_queue`,
+    /// `create_counted`); a table of the layer full (`shader.pipelines_full`) is a wait, its place
+    /// kept.
     fn create_with_fallbacks(
         &mut self,
         device: &GpuDevice,
@@ -2605,9 +2637,11 @@ impl ShaderSystem {
         // The pause suspends the creations outside the gate only: those of the gate go on.
         self.serve_parked(device);
         let limit = self.in_flight_limit();
+        // Waiting for a place already: `hand_gate_queue` asks nothing of the layer.
+        let asked_nothing = self.awaits_room;
         self.hand_gate_queue(device, limit);
         self.serve_later(device, limit);
-        self.fail_if_no_room(device, limit);
+        self.fail_if_no_room(device, limit, asked_nothing);
         self.release_if_due();
         let recipes = &self.recipes;
         let drained = self.known.drain(&self.unforeseen, |recipe| {
@@ -2626,7 +2660,7 @@ impl ShaderSystem {
             let variant = usize::try_from(t3dd_base::high_half(item.key)).unwrap_or(usize::MAX);
             // Its recipe gone (a slot used again by another recipe is not it), or its pipeline made
             // meanwhile by a request: its place in the gate is given back; a creation that cannot
-            // be asked gives it back as failed (`create`).
+            // be asked gives it back as failed (the arm `Err(_)` below).
             if self.recipe(item.recipe).is_none() {
                 self.gate.leave(false);
                 continue;
