@@ -138,6 +138,14 @@ impl LentSettings {
     fn lot(&mut self, at: u64, said: Option<SettingsEntry>) -> Vec<u32> {
         settings_lot(&mut self.service, &self.commands, at, said)
     }
+
+    /// Lot `at` of the settings, `said` in it, makes no value running.
+    fn quiet_lot(&mut self, at: u64, said: Option<SettingsEntry>) {
+        assert!(
+            self.lot(at, said).is_empty(),
+            "lot {at}: no value made running"
+        );
+    }
 }
 
 /// A host launched in a registry that holds `ecs.spatial.*`, its launch compiled and in force,
@@ -215,15 +223,17 @@ fn lot_served(
     at: u64,
     said: Option<SettingsEntry>,
 ) -> ServeReport {
-    assert!(
-        settings.lot(at, said).is_empty(),
-        "lot {at}: no value made running"
-    );
+    settings.quiet_lot(at, said);
     node_s3(host, ctx, &mut settings.service)
 }
 
 /// The value of a setting that runs in a world, and the one that would.
 type RunningAndEffective = (Option<SettingValue>, Option<SettingValue>);
+
+/// The values of `ecs.authority.check`: the mode `running`, and `effective` the one that would.
+fn modes(running: AuthorityCheck, effective: AuthorityCheck) -> RunningAndEffective {
+    (Some(running.to_value()), Some(effective.to_value()))
+}
 
 /// The value of `setting` that runs in the world of the tests, and the one that would.
 fn running_and_effective(
@@ -344,11 +354,12 @@ fn passes_wait_over(
     written: u32,
 ) -> Outcome<bool> {
     let setting = EcsSpatialSettings::DEPTH_PASSES;
+    let waiting = passes_waiting(written);
     let mut built = false;
     for at in lots {
         built |= lot_served(host, ctx, settings, at, None).recipe_built;
         let values = running_and_effective(&settings.service, setting)?;
-        assert_eq!(values, passes_waiting(written), "lot {at}");
+        assert_eq!(values, waiting, "lot {at}");
     }
     Ok(built)
 }
@@ -451,13 +462,13 @@ fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> O
     assert_eq!(carried, Some(written), "the graphs carry the new mode");
     assert_eq!(
         running_and_effective(&settings.service, setting)?,
-        (Some(declared.to_value()), Some(written.to_value()))
+        modes(declared, written)
     );
     in_force(&mut host, recipe);
     reloaded_once(&mut host, &mut ctx, &mut settings, 2);
     assert_eq!(
         running_and_effective(&settings.service, setting)?,
-        (Some(written.to_value()), Some(written.to_value()))
+        modes(written, written)
     );
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
@@ -593,7 +604,7 @@ fn only_the_recipe_built_for_a_mode_reaches_it() -> Outcome {
     reloaded_once(&mut host, &mut ctx, &mut settings, 4);
     assert_eq!(
         running_and_effective(&settings.service, setting)?,
-        (Some(written.to_value()), Some(written.to_value()))
+        modes(written, written)
     );
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
@@ -813,7 +824,7 @@ fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
         "its graphs carry the new mode"
     );
     assert!(graphs.service.is_none(), "its graph of steps alone");
-    let waiting = (Some(declared.to_value()), Some(written.to_value()));
+    let waiting = modes(declared, written);
     assert_eq!(
         running_and_effective_in(&settings.service, setting, OTHER)?,
         waiting
@@ -829,7 +840,7 @@ fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
     reloaded_once(&mut host, &mut ctx, &mut settings, 3);
     assert_eq!(
         running_and_effective_in(&settings.service, setting, OTHER)?,
-        (Some(written.to_value()), Some(written.to_value()))
+        modes(written, written)
     );
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
@@ -890,7 +901,7 @@ fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
     let _other = held_world(&mut host, &mut settings.service)?;
     let written = other_passes();
     let swap = passes_written(&settings.service, written)?;
-    assert!(settings.lot(1, Some(swap)).is_empty());
+    settings.quiet_lot(1, Some(swap));
     t3dd_module::test_support::lot_without_host(&host.board(), &mut settings.service);
     let mut ctx = ServiceContext::main(&mut world);
     assert!(lot_served(&mut host, &mut ctx, &mut settings, 2, None).recipe_built);
@@ -1037,7 +1048,7 @@ fn building_a_world_recipe_allocates_nothing() -> Outcome {
     let mut ctx = ServiceContext::main(&mut world);
     for (at, mode) in [(1, AuthorityCheck::Remote), (2, AuthorityCheck::Off)] {
         let write = mode_written(OTHER, mode);
-        assert!(settings.lot(at, Some(write)).is_empty());
+        settings.quiet_lot(at, Some(write));
         let mut report = ServeReport::default();
         let counted = allocations_of!(|| {
             report = node_s3(&mut host, &mut ctx, &mut settings.service);
@@ -1101,7 +1112,7 @@ fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
 fn a_common_value_rebuilds_no_world_whose_counts_hold() -> Outcome {
     let (scheduler, mut host, mut world, mut settings, _) = launched(&[])?;
     let swap = passes_written(&settings.service, other_passes())?;
-    assert!(settings.lot(1, Some(swap)).is_empty());
+    settings.quiet_lot(1, Some(swap));
     // Born after the write: the target of its graphs reads the count that waits.
     let _other = held_world(&mut host, &mut settings.service)?;
     let mut ctx = ServiceContext::main(&mut world);
