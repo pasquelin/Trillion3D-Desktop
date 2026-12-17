@@ -27,23 +27,19 @@ fn texture_holding(
     texture_sent(device, &mut leased, extent, usage, texels)
 }
 
-/// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage`, holding `texels`,
+/// A texture of `extent` texels of `rgba8_unorm` made with `usage`, holding `texels`,
 /// sent through the lease `leased` of `device` and copied off the image on the main queue.
 pub(crate) fn texture_sent(
     device: &GpuDevice,
     leased: &mut BackgroundRegion<'_>,
-    [width, height]: [u32; 2],
+    extent: [u32; 2],
     usage: TextureUsage,
     texels: &[u8],
 ) -> TextureId {
-    let texture = texture_of(
-        device,
-        [width, height],
-        usage.with(TextureUsage::COPY_DESTINATION),
-    );
+    let texture = texture_of(device, extent, usage.with(TextureUsage::COPY_DESTINATION));
     let header = PassHeader::main(1, leased.pass_region());
     let tape = copy_tape(device, &header, |pass| {
-        pass.upload_texels(texels, texture, [width, height], TextureFormat::Rgba8Unorm)
+        pass.upload_texels(texels, texture, extent, TextureFormat::Rgba8Unorm)
             .unwrap_or_else(|error| panic!("an upload: {error}"));
     });
     let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(leased));

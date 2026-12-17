@@ -828,13 +828,7 @@ fn a_read_back_serves_copies_not_its_tape() {
             },
         );
         image(&device, &mut images, vec![reads]);
-        let marked = marks_during(&device, QueueRole::Main, || {
-            image(
-                &device,
-                &mut images,
-                vec![copy_on(&device, QueueRole::Main, from, to)],
-            );
-        });
+        let marked = marks_of_a_copy(&device, &mut images, from, to);
         assert_eq!(marked, owed, "after a cut towards {after:?}");
     }
 }
