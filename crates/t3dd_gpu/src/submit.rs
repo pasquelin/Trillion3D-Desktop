@@ -656,7 +656,19 @@ impl GpuDevice {
         list: &mut BatchList,
         waits: &[NativeWait],
     ) -> Result<u64, GpuError> {
-        let judged = self.verify.judge(self.queues(), list)?;
+        let judged = match self.verify.judge(self.queues(), list) {
+            Ok(judged) => judged,
+            // Refused while another queue held the state: its holder rereads, never this one.
+            Err(GpuError::QueueBusy) => return Err(GpuError::QueueBusy),
+            Err(error) => {
+                // Refused after holding the state, given back: a list another queue deposited
+                // meanwhile is read again now, as after a send.
+                if self.verify.take_contended() {
+                    self.reread_every_queue();
+                }
+                return Err(error);
+            }
+        };
         let sent = self.backend_ref().submit(queue, list, waits);
         if let (Some(judged), Ok(value)) = (judged, &sent) {
             judged.sent(*value);

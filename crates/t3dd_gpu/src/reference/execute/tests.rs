@@ -2287,6 +2287,36 @@ fn the_ring_in_use_is_refused_as_in_use_once_a_newer_one_is_marked() {
 /// nothing is not tested, nor any pass with `gpu.validate.declared_accesses` off. Fault seen
 /// failing: the test of the declaration taken out of the copies of buffers, the copy into the
 /// buffer not declared runs and the count falls.
+/// A command with two faults, its own and an access its pass does not declare, is refused by its
+/// own: the declaration is checked last, after the checks of the command. Fault seen failing: the
+/// declaration checked where the buffer resolves, the copy is refused as undeclared.
+#[test]
+fn a_command_at_fault_is_refused_by_its_own_fault_first() {
+    let device = device(&DeviceOptions::default());
+    let (source, declared) = (buffer(&device, 32), buffer(&device, 16));
+    let accesses = [DeclaredAccess {
+        resource: DeviceObject::Buffer(declared),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+        writes: true,
+    }];
+    let header = PassHeader {
+        accesses: &accesses,
+        ..HEADER
+    };
+    // A copy of the buffer onto itself, its two ranges overlapping; the buffer not declared.
+    let overlapping = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: source,
+            to_offset: 8,
+        });
+    });
+    let report = run(&device, &[&overlapping]);
+    assert_eq!(report.commands, 0);
+    assert_eq!(report.first_skip, Some(crate::COPY_OVERLAPPING));
+}
+
 #[test]
 fn undeclared_direct_access_is_skipped() {
     let run_on = |options: &DeviceOptions| {

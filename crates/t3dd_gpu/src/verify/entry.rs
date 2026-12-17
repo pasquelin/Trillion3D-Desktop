@@ -141,58 +141,77 @@ const HEAD_STAGES: [StageMask; 1 << PassKinds::BITS] = {
     table
 };
 
-/// What a declared entry is, for its refusal once full: the table it names, and the setting that
-/// sizes its passes (its accesses and its cuts follow `gpu.validate.declared_per_pass`).
+/// What a declared entry is, for its refusal once full: the table it names, and the settings
+/// that size its passes, the first the one the refusal names (its accesses and its cuts follow
+/// `gpu.validate.declared_per_pass`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EntryKind {
     table: &'static str,
     passes_setting: &'static str,
+    /// The setting that sizes its passes besides, when another does.
+    passes_also: Option<&'static str>,
 }
 
 /// The entry of a list of an image, its kept forms included.
 pub(crate) const LIST_ENTRY: EntryKind = EntryKind {
     table: "declared entry of a list",
     passes_setting: GpuTapeSettings::TAPES_PER_IMAGE_NAME,
+    // Its passes are the tapes of an image times their growth (`declared_entry_places`).
+    passes_also: Some(GpuTapeSettings::MAX_GROWTH_FACTOR_NAME),
 };
 
 /// The entry of a background submission, in its case of ticket.
 pub(crate) const BACKGROUND_ENTRY: EntryKind = EntryKind {
     table: "declared entry of a background submission",
     passes_setting: GpuValidateSettings::BACKGROUND_PASSES_NAME,
+    passes_also: None,
 };
 
 /// The refusal of `entry`, of the kind `kind`, found `full`: said once in the journal, with the
 /// setting that sizes the part full (`gpu.table_full`); the one writing of it.
 pub(crate) fn entry_full(full: EntryFull, entry: &DeclaredEntry, kind: EntryKind) -> GpuError {
     let places = entry.places();
-    let (capacity, part, setting) = match full {
-        EntryFull::Passes => (places.passes, "passes", kind.passes_setting),
-        EntryFull::Uses => (
-            places.uses,
-            "accesses",
-            GpuValidateSettings::DECLARED_PER_PASS_NAME,
-        ),
-        EntryFull::Cuts => (
-            places.cuts,
-            "cuts",
-            GpuValidateSettings::DECLARED_PER_PASS_NAME,
-        ),
-    };
-    let capacity = t3dd_base::saturated_u32(capacity);
+    let capacity = t3dd_base::saturated_u32(match full {
+        EntryFull::Passes => places.passes,
+        EntryFull::Uses => places.uses,
+        EntryFull::Cuts => places.cuts,
+    });
+    let (part, setting, also) = kind.sizing(full);
     journal!(
         warn,
         GPU_CHANNEL,
-        "{}: the {} is full at {} {}; raise {}",
+        "{}: the {} is full at {} {}; raise {}{}{}",
         codes::TABLE_FULL,
         kind.table,
         capacity,
         part,
-        setting
+        setting,
+        if also.is_some() { " or " } else { "" },
+        also.unwrap_or("")
     );
     GpuError::TableFull {
         table: kind.table,
         capacity,
         setting,
+    }
+}
+
+impl EntryKind {
+    /// What a refusal of its part `full` names: the part, the setting that sizes it, and the
+    /// other setting that sizes it too, when one does.
+    pub(crate) fn sizing(
+        self,
+        full: EntryFull,
+    ) -> (&'static str, &'static str, Option<&'static str>) {
+        match full {
+            EntryFull::Passes => ("passes", self.passes_setting, self.passes_also),
+            EntryFull::Uses => (
+                "accesses",
+                GpuValidateSettings::DECLARED_PER_PASS_NAME,
+                None,
+            ),
+            EntryFull::Cuts => ("cuts", GpuValidateSettings::DECLARED_PER_PASS_NAME, None),
+        }
     }
 }
 

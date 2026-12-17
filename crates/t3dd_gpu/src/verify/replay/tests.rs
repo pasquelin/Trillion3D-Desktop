@@ -791,20 +791,95 @@ fn a_case_of_subresource_holds_eight_bytes() {
 
 /// A judgement refused while another queue held the state, given back between the refusal and
 /// the mark, is not lost: the mark, then a full fence, then a second try that finds the state
-/// free, and the mark read by whoever gives it back. Fault seen failing: the second try taken
-/// out, the judgement answers `gpu.queue_busy` though the state is free.
+/// free, its own mark withdrawn then, so that nobody rereads for it. Refused twice, its refusal
+/// stays until whoever gives the state back reads it, once; a judgement that succeeds at its
+/// second try meanwhile never takes the refusal of another out. Faults seen failing: the second
+/// try taken out, the judgement answers `gpu.queue_busy` though the state is free; the mark not
+/// withdrawn, a reread for nothing; the word cleared at a success, the refusal is lost.
 #[test]
 fn a_judgement_refused_once_tries_again_behind_its_mark() {
     let device = tracked_device();
     let (target, scratch) = (buffer(&device), buffer(&device));
     let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
     let list = list_of(&device, &[(&write, PassKinds::NONE)]);
-    device.verify.refuse_next_borrow();
+    device.verify.refuse_borrows(1);
     let judged = device.verify.judge(device.queues(), &list);
     assert!(matches!(judged, Ok(Some(_))), "{:?}", judged.as_ref().err());
     drop(judged);
-    assert!(device.verify.take_contended(), "the mark read once");
+    assert!(!device.verify.take_contended(), "its own mark withdrawn");
+    device.verify.refuse_borrows(2);
+    assert_eq!(
+        device.verify.judge(device.queues(), &list).err(),
+        Some(GpuError::QueueBusy)
+    );
+    device.verify.refuse_borrows(1);
+    let judged = device.verify.judge(device.queues(), &list);
+    assert!(matches!(judged, Ok(Some(_))), "{:?}", judged.as_ref().err());
+    drop(judged);
+    assert!(device.verify.take_contended(), "the refusal read once");
     assert!(!device.verify.take_contended());
+}
+
+/// A list the verifier refuses for a fault of its own (`gpu.cut_missing`), after it held the
+/// state, rereads the queues for a judgement another queue saw refused meanwhile: its list,
+/// deposited, would otherwise wait for a send that may never come. Fault seen failing: the
+/// refusal returned at once, the mark is still there after it.
+#[test]
+fn a_refused_list_rereads_for_a_judgement_refused_meanwhile() {
+    let device = tracked_device();
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    let alone = list_of(&device, &[(&write, PassKinds::NONE)]);
+    device.verify.refuse_borrows(2);
+    assert_eq!(
+        device.verify.judge(device.queues(), &alone).err(),
+        Some(GpuError::QueueBusy)
+    );
+    let mut faulty = list_of(
+        &device,
+        &[(&write, PassKinds::NONE), (&read, PassKinds::NONE)],
+    );
+    let main = device.queues().native(QueueRole::Main);
+    assert!(matches!(
+        device.submit_list(main, &mut faulty, &[]),
+        Err(GpuError::CutMissing { .. })
+    ));
+    assert!(!device.verify.take_contended(), "read by the refused list");
+}
+
+/// `gpu.validate.status` reads the counts of the state the last judgement published, never the
+/// state: while a judgement holds it, the status still says the cases taken, and takes nothing
+/// a judgement would find taken. Fault seen failing: the status reads the state, none while
+/// it is held.
+#[test]
+fn the_status_reads_what_the_last_judgement_published() {
+    let device = tracked_device();
+    let scratch = buffer(&device);
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let access = DeclaredAccess {
+        resource: DeviceObject::Texture(texture),
+        stages: StageMask::FRAGMENT,
+        accesses: AccessMask::SHADER_READ,
+        writes: false,
+    };
+    let read = pass_tape(&device, 1, &[access], &[], scratch);
+    let list = list_of(&device, &[(&read, PassKinds::NONE)]);
+    judge(&device, &list, Some(1)).unwrap_or_else(|error| panic!("a judgement: {error}"));
+    let held = device
+        .verify
+        .judge(device.queues(), &list)
+        .unwrap_or_else(|error| panic!("a judgement: {error}"));
+    assert!(held.is_some());
+    let status = device
+        .verify
+        .status(true, &mut |_| {})
+        .unwrap_or_else(|error| panic!("a status: {error}"));
+    assert!(status.cases > 0, "{status:?}");
+    assert!(status.capacity >= status.cases);
+    drop(held);
 }
 
 /// The cut at the head of a tape holds back, for each mark, the stages whose sorts the mark
@@ -833,9 +908,10 @@ fn the_head_cut_holds_the_stages_of_its_sorts() {
 
 /// A declared entry found full says the setting that sizes the part full: its passes, the
 /// number of tapes of an image for a list and `gpu.validate.background_passes` for a
-/// background submission; its accesses and its cuts, `gpu.validate.declared_per_pass`; one
-/// refusal, `gpu.table_full`. Fault seen failing: one setting named for every part, the
-/// accesses of a list name the tapes of an image.
+/// background submission, `gpu.tape.max_growth_factor` too for a list, in the journal; its
+/// accesses and its cuts, `gpu.validate.declared_per_pass`; one refusal, `gpu.table_full`.
+/// Faults seen failing: one setting named for every part, the accesses of a list name the tapes
+/// of an image; the growth not named, the journal names one setting.
 #[test]
 fn an_entry_full_names_the_setting_of_its_part() {
     use crate::backend::submit::{DeclaredEntry, EntryFull};
@@ -864,5 +940,20 @@ fn an_entry_full_names_the_setting_of_its_part() {
     assert_eq!(
         entry_full(EntryFull::Uses, &entry, LIST_ENTRY).code(),
         codes::TABLE_FULL
+    );
+    // The passes of a list are the tapes of an image times their growth: both are named.
+    use crate::settings::tape::GpuTapeSettings;
+    assert_eq!(
+        LIST_ENTRY.sizing(EntryFull::Passes),
+        (
+            "passes",
+            GpuTapeSettings::TAPES_PER_IMAGE_NAME,
+            Some(GpuTapeSettings::MAX_GROWTH_FACTOR_NAME)
+        )
+    );
+    assert_eq!(
+        BACKGROUND_ENTRY.sizing(EntryFull::Passes).2,
+        None,
+        "a background submission sized by one setting"
     );
 }

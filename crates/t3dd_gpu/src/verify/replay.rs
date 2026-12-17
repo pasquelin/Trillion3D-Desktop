@@ -3,7 +3,7 @@
 //! state reserved at the opening, one writer at a time, never a lock nor an allocation.
 
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode, RawHandle};
@@ -204,18 +204,54 @@ pub(crate) struct Verifier {
     refuses_missing: bool,
     /// The API has no layouts: the verifier refuses a layout mismatch.
     refuses_layout: bool,
-    /// A judgement refused while the state was taken: whoever gives it back rereads the queues.
-    contended: AtomicBool,
-    /// For the tests: the next borrow of the state is refused once, as if another queue gave
-    /// it back between the refusal and the mark.
+    /// The judgements that found the state taken, in one word: in its low half, those trying
+    /// again (`TRYING` each, withdrawn by the thread whose second try succeeds); in its high half,
+    /// those refused (`REFUSED` each), whose lists wait behind: whoever gives the state back
+    /// rereads the queues and takes the refusals out.
+    contended: AtomicU64,
+    /// For the tests: the next borrows of the state refused, as many as it says.
     #[cfg(test)]
-    refuse_next_borrow: AtomicBool,
+    refuse_borrows: AtomicU32,
     state: AtomicRefCell<TrackState>,
+    /// What `gpu.validate.status` reads of the state, published as each judgement gives it
+    /// back: the status never borrows the state, so that it never refuses a judgement.
+    published: Published,
     /// The facts of each object, written at its creation.
     births: Births,
     faults: AtomicRefCell<FaultRing>,
     /// The faults found, read without the ring.
     found: AtomicU64,
+}
+
+/// One judgement trying again in `Verifier::contended`.
+const TRYING: u64 = 1;
+/// One judgement refused in `Verifier::contended`.
+const REFUSED: u64 = 1 << u32::BITS;
+
+/// The counts of the state `gpu.validate.status` reads, as the last judgement left them.
+#[derive(Debug, Default)]
+struct Published {
+    cases: AtomicU32,
+    capacity: AtomicU32,
+    coarse: AtomicU64,
+    lost_undo: AtomicU64,
+}
+
+impl Published {
+    /// Publishes the counts of `state`.
+    fn publish(&self, state: &TrackState) {
+        // Relaxed: counts read for a status, each on its own.
+        self.cases.store(
+            t3dd_base::saturated_u32(state.cases.len()),
+            Ordering::Relaxed,
+        );
+        self.capacity.store(
+            t3dd_base::saturated_u32(state.cases.capacity()),
+            Ordering::Relaxed,
+        );
+        self.coarse.store(state.coarse, Ordering::Relaxed);
+        self.lost_undo.store(state.lost_undo, Ordering::Relaxed);
+    }
 }
 
 impl Verifier {
@@ -260,9 +296,9 @@ impl Verifier {
             api_active,
             refuses_missing: !backend.judges_declared_accesses(),
             refuses_layout: !backend.has_layouts(),
-            contended: AtomicBool::new(false),
+            contended: AtomicU64::new(0),
             #[cfg(test)]
-            refuse_next_borrow: AtomicBool::new(false),
+            refuse_borrows: AtomicU32::new(0),
             state: AtomicRefCell::new(TrackState {
                 buffers: vec![Tracked::UNSEEN; buffers],
                 textures: vec![Tracked::UNSEEN; textures],
@@ -275,6 +311,10 @@ impl Verifier {
                 undo: Vec::with_capacity(undo),
                 lost_undo: 0,
             }),
+            published: Published {
+                capacity: AtomicU32::new(cases),
+                ..Published::default()
+            },
             births: Births::new(buffers, textures),
             faults: AtomicRefCell::new(FaultRing {
                 faults: Vec::with_capacity(widen(ring)),
@@ -327,10 +367,23 @@ impl Verifier {
                 // back passes its own fence before it reads the mark (`take_contended`), so of
                 // the two one sees the other: either the second try finds the state free, or
                 // the giver reads the mark and rereads the queues. A store followed by a load
-                // of another place needs both fences (a store-load barrier).
-                self.contended.store(true, Ordering::Relaxed);
+                // of another place needs both fences (a store-load barrier). Only judgements
+                // take the state: the status reads what they publish.
+                self.contended.fetch_add(TRYING, Ordering::Relaxed);
                 fence(Ordering::SeqCst);
-                self.borrow_state().ok_or(GpuError::QueueBusy)?
+                match self.borrow_state() {
+                    Some(state) => {
+                        // Its own mark withdrawn, never another's: no reread for it.
+                        self.contended.fetch_sub(TRYING, Ordering::Relaxed);
+                        state
+                    }
+                    None => {
+                        // Its mark turned into a refusal, in one change of the word.
+                        self.contended
+                            .fetch_add(REFUSED - TRYING, Ordering::Relaxed);
+                        return Err(GpuError::QueueBusy);
+                    }
+                }
             }
         };
         let mut judged = Judged {
@@ -353,7 +406,13 @@ impl Verifier {
     /// The state, when no other queue holds it.
     fn borrow_state(&self) -> Option<AtomicRefMut<'_, TrackState>> {
         #[cfg(test)]
-        if self.refuse_next_borrow.swap(false, Ordering::Relaxed) {
+        if self
+            .refuse_borrows
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
             return None;
         }
         self.state.try_borrow_mut().ok()
@@ -369,14 +428,24 @@ impl Verifier {
         // borrow), then a full fence, then the mark read.
         fence(Ordering::SeqCst);
         // A read first: the line shared by every submitting thread is written only when a
-        // judgement was refused.
-        self.contended.load(Ordering::Relaxed) && self.contended.swap(false, Ordering::Relaxed)
+        // judgement found the state taken.
+        let word = self.contended.load(Ordering::Relaxed);
+        if word == 0 {
+            return false;
+        }
+        if word >= REFUSED {
+            // The refusals taken out, all served by one reread; the judgements still trying
+            // keep their marks.
+            self.contended.fetch_and(REFUSED - 1, Ordering::Relaxed);
+        }
+        // A judgement still trying may be refused yet: reread for it all the same.
+        true
     }
 
-    /// For the tests: the next borrow of the state is refused once.
+    /// For the tests: the next `count` borrows of the state are refused.
     #[cfg(test)]
-    pub(crate) fn refuse_next_borrow(&self) {
-        self.refuse_next_borrow.store(true, Ordering::Relaxed);
+    pub(crate) fn refuse_borrows(&self, count: u32) {
+        self.refuse_borrows.store(count, Ordering::Relaxed);
     }
 
     /// Keeps the fault `error` in the ring, said once per fingerprint in the journal.
@@ -451,12 +520,12 @@ impl Verifier {
             ..VerifyStatus::default()
         };
         drop(ring);
-        if let Ok(state) = self.state.try_borrow() {
-            status.cases = u32::try_from(state.cases.len()).unwrap_or(u32::MAX);
-            status.capacity = u32::try_from(state.cases.capacity()).unwrap_or(u32::MAX);
-            status.coarse = state.coarse;
-            status.lost_undo = state.lost_undo;
-        }
+        // What the last judgement published: the state is never borrowed here.
+        let published = &self.published;
+        status.cases = published.cases.load(Ordering::Relaxed);
+        status.capacity = published.capacity.load(Ordering::Relaxed);
+        status.coarse = published.coarse.load(Ordering::Relaxed);
+        status.lost_undo = published.lost_undo.load(Ordering::Relaxed);
         Ok(status)
     }
 
@@ -1058,6 +1127,7 @@ impl Drop for Judged<'_> {
                 }
             }
         }
+        self.verifier.published.publish(&self.state);
     }
 }
 
