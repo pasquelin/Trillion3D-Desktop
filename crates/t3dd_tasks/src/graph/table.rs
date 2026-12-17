@@ -1302,7 +1302,7 @@ mod tests {
     };
     use crate::queue::Band;
     use crate::test_support::{
-        FinishingNode, IdleBlocks, start_without_workers, threadless_on_one_core,
+        FinishingNode, IdleBlocks, installed, start_without_workers, threadless_on_one_core,
     };
     use crate::threads::CoreOccupancy;
 
@@ -1316,20 +1316,18 @@ mod tests {
 
     /// Installs in `slot` a graph of one node that finishes.
     fn install_finishes(scheduler: &Scheduler, slot: GraphSlot) {
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "finishes",
-                t3dd_base::test_support::TEST_MODULE,
-                NodeKind::Exclusive(Box::new(FinishingNode)),
-            )],
-        )) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+        installed(
+            scheduler,
+            slot,
+            GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "finishes",
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Exclusive(Box::new(FinishingNode)),
+                )],
+            ),
+        );
     }
 
     #[test]
@@ -1480,20 +1478,18 @@ mod tests {
             panic!("no slot");
         };
         let dropped = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "sentinel",
-                t3dd_base::test_support::TEST_MODULE,
-                NodeKind::Exclusive(Box::new(Sentinel(std::sync::Arc::clone(&dropped)))),
-            )],
-        )) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+        installed(
+            scheduler,
+            slot,
+            GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "sentinel",
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Exclusive(Box::new(Sentinel(std::sync::Arc::clone(&dropped)))),
+                )],
+            ),
+        );
         (slot, dropped)
     }
 

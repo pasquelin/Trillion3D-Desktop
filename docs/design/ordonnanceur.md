@@ -45,7 +45,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-13-ecarts-risques-questions-ouvertes.md](ordonnanceur/13-01-13-ecarts-risques-questions-ouvertes.md) | 154 | 13. Écarts, risques, questions ouvertes … Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où |
 | [13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md](ordonnanceur/13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md) | 434 | Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
 | [13-02-p2-suite-seconde-lecture-de-conformite.md](ordonnanceur/13-02-p2-suite-seconde-lecture-de-conformite.md) | 119 | suite : Seconde lecture de conformité (0cd5196). Les neuf écarts majeurs de la première |
-| [amendements/README.md](ordonnanceur/amendements/README.md) | 1178 | amendements 1-41, 42-75, 76-83 : un fichier par amendement, une ligne chacun dans cet index (93 fichiers) |
+| [amendements/README.md](ordonnanceur/amendements/README.md) | 1179 | amendements 1-41, 42-75, 76-84 : un fichier par amendement, une ligne chacun dans cet index (94 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -559,7 +559,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](ordonnanceur/amendements/README.md) | 1-41, 42-75, 76-83 | 1178 |
+| [amendements/README.md](ordonnanceur/amendements/README.md) | 1-41, 42-75, 76-84 | 1179 |
 
 ## 16. Validation
 
