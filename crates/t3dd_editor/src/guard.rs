@@ -30,6 +30,8 @@
 
 use std::path::Path;
 
+use crate::test_kit::text_of;
+
 /// The files under `src/` that draw by nature, each with its reason.
 const ASIDE: [(&str, &str); 3] = [
     (
@@ -198,15 +200,6 @@ fn sources(
     }
 }
 
-/// The text of the file at `path`; a file not read fails the guard, with its path.
-#[track_caller]
-fn text_of(path: &Path) -> String {
-    match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) => panic!("{}: {error}", path.display()),
-    }
-}
-
 /// Every source file of the editor under `src/` and its text, its path from `src/` with `/`, but
 /// the files and folders `aside` leaves out ([`sources`]); enough of them to be its sources.
 #[track_caller]
@@ -341,7 +334,7 @@ fn no_component_is_written_twice() {
     // Each debt still holds: one paid is taken off the list.
     for (file, what, _) in SECOND {
         let path = controls.join(file);
-        let source = std::fs::read_to_string(&path).unwrap_or_default();
+        let source = text_of(&path);
         let read = read(&source);
         let still = ONCE
             .iter()
