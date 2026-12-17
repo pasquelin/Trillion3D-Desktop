@@ -4,7 +4,7 @@
 //! anything is written, a file read again unchanged that swaps nothing.
 
 use t3dd_base::test_support::Outcome;
-use t3dd_command::{Status, StoragePath, StorageRoot};
+use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
 use t3dd_settings::commands::FileSettings;
 use t3dd_settings::commands::forms::{
@@ -12,6 +12,7 @@ use t3dd_settings::commands::forms::{
 };
 
 use crate::host::{Host, Start, project_path, queued, value};
+use crate::plain_hosts::project_host;
 use crate::surface::{outweighing_warned, plan_changes};
 use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::commands::commands::{
@@ -130,7 +131,7 @@ const TIERED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.quality
 /// masked by the source of its selector; the direct value of the session over it said nothing.
 #[test]
 fn a_profile_write_is_judged_at_its_place() -> Outcome {
-    let mut host = crate::profile_tables::project_host(TIERED);
+    let mut host = project_host(TIERED);
     let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"5"}]}"#;
@@ -163,7 +164,7 @@ const LINEAGE: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.\"calls.tier\"
 #[test]
 fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
     let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
-    let mut host = crate::profile_tables::project_host(LINEAGE);
+    let mut host = project_host(LINEAGE);
     warned(
         &mut host,
         SetCommand::NAME,
@@ -178,7 +179,7 @@ fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
         warned(&mut host, ProfileSetCommand::NAME, profile),
         (true, false)
     );
-    let mut host = crate::profile_tables::project_host(LINEAGE);
+    let mut host = project_host(LINEAGE);
     warned(
         &mut host,
         ProjectSetCommand::NAME,
@@ -494,7 +495,7 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
 fn a_line_refused_then_admitted_is_taken_back() -> Outcome {
     let long = "a title of the project longer than sixteen bytes";
     // The project caps the texts.
-    let mut host = crate::profile_tables::project_host(
+    let mut host = project_host(
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n",
     );
     // The project file changed outside the commands: it gives a title above the cap. Read
@@ -990,9 +991,11 @@ fn a_project_value_the_session_masks_is_written() -> Outcome {
 }
 
 /// Asserts that the project value `value` of `name` breaks the check of its set, refused before
-/// the file of the project is written.
+/// the file of the project is written: the file stays as it was. Gives the refusal back, for
+/// the words of its message.
 #[track_caller]
-fn refused_before_the_file(host: &mut Host, name: &str, value: &str) {
+fn refused_before_the_file(host: &mut Host, name: &str, value: &str) -> Envelope {
+    let before = host.file(&project_path(PROJECT_FILE));
     let refused = host.run(
         ProjectSetCommand::NAME,
         &serde_json::json!({ "name": name, "value": value }).to_string(),
@@ -1002,7 +1005,8 @@ fn refused_before_the_file(host: &mut Host, name: &str, value: &str) {
         Some(codes::INVALID_COMBINATION),
         "{refused:?}"
     );
-    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), before);
+    refused
 }
 
 #[test]
@@ -1118,25 +1122,10 @@ fn a_project_auto_whose_rule_breaks_its_set_is_refused_before_the_file() -> Outc
     // project would give it 12, over the top of 10. Judged by the value its rule gives, it is
     // refused before the file is written (`docs/design/reglages.md`, amendment 19, point 58
     // (a)).
-    let mut host = Host::new(Start {
-        project: Some(RISEN),
-        ..Start::default()
-    });
+    let mut host = project_host(RISEN);
     let set = host.run(SetCommand::NAME, r#"{"name":"rise.step","value":"6"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let refused = host.run(
-        ProjectSetCommand::NAME,
-        r#"{"name":"rise.base","value":"auto"}"#,
-    );
-    assert_eq!(
-        refused.error_code(),
-        Some(codes::INVALID_COMBINATION),
-        "{refused:?}"
-    );
-    assert_eq!(
-        host.file(&project_path(PROJECT_FILE)).as_deref(),
-        Some(RISEN)
-    );
+    refused_before_the_file(&mut host, "rise.base", "auto");
     Ok(())
 }
 
@@ -1165,22 +1154,13 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
     host.main_world_born();
     let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"12"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let refused = host.run(
-        ProjectSetCommand::NAME,
-        r#"{"name":"ridge.cap","value":"10"}"#,
-    );
-    assert_eq!(
-        refused.error_code(),
-        Some(codes::INVALID_COMBINATION),
-        "{refused:?}"
-    );
+    let refused = refused_before_the_file(&mut host, "ridge.cap", "10");
     let said = format!("{refused:?}");
     assert!(said.contains("ridge.cap"), "{refused:?}");
     assert!(
         said.contains("the high bound must stay at most the cap"),
         "{refused:?}"
     );
-    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
     let written = host.run(
         ProjectSetCommand::NAME,
         r#"{"name":"ridge.cap","value":"12"}"#,
@@ -1294,7 +1274,7 @@ fn a_text_that_cannot_be_read_is_found_at_its_place_its_message_alone() -> Outco
 /// failing: the chain followed without its values, the write said acting.
 #[test]
 fn a_profile_under_a_closer_one_that_gives_the_value_is_masked() -> Outcome {
-    let mut host = crate::profile_tables::project_host(LINEAGE);
+    let mut host = project_host(LINEAGE);
     warned(
         &mut host,
         SetCommand::NAME,

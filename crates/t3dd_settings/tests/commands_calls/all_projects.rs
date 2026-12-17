@@ -92,15 +92,14 @@ mod with_files {
     };
 
     use crate::host::{Host, Start, all_projects_path, value};
+    use crate::plain_hosts::player_host;
+    use crate::surface::PROJECT;
     use t3dd_base::test_support::Outcome;
     use t3dd_settings::Lookup;
 
     /// The file for all the projects of the tests: a comment of the person, two values and a choice
     /// of a profile, each on its line.
     const GLOBAL: &str = "format = \"t3dd.settings.v1\"\n\n# My choices, for every project.\n[values]\n\"calls.count\" = 9\n\"calls.title\" = \"mine\"\n";
-
-    /// A project that holds a count.
-    const PROJECT: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n";
 
     /// A host of development with the file for all the projects `global` and the project
     /// `project`, each when given; the folder of configuration given either way.
@@ -322,10 +321,7 @@ mod with_files {
     /// failing: the empty path read as the root of the storage of the user.
     #[test]
     fn an_empty_all_projects_file_setting_means_no_source() -> Outcome {
-        let mut host = Host::new(Start {
-            user_place: true,
-            ..Start::default()
-        });
+        let mut host = player_host();
         refused_with(
             &mut host,
             AllProjectsSetCommand::NAME,
@@ -356,13 +352,7 @@ mod with_files {
     fn all_projects_commands_say_absent_where_there_is_no_source() -> Outcome {
         for (mut host, reason) in [
             (headless(), "its profile is headless, not development"),
-            (
-                Host::new(Start {
-                    user_place: true,
-                    ..Start::default()
-                }),
-                "setting.all_projects_file is empty",
-            ),
+            (player_host(), "setting.all_projects_file is empty"),
         ] {
             let set = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"6"}"#);
             assert_eq!(set.status, Status::Done, "{set:?}");

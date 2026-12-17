@@ -26,9 +26,11 @@ use t3dd_settings::commands::forms::{
 };
 
 use crate::host::{Host, Start, queued, value};
+use crate::plain_hosts::{player_host, project_host};
 
-/// The project file the surface starts from.
-const PROJECT: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n";
+/// The project file the surface starts from, a count of 7; the calls of a later answer and
+/// of the file for all the projects start from it too.
+pub(crate) const PROJECT: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n";
 
 /// The value of `calls.count` the project gives; its default in a build without the files of
 /// the author, which reads no project file.
@@ -452,10 +454,7 @@ fn export_marks_file_texts_untrusted() {
 
 #[test]
 fn an_optional_name_too_long_is_refused_as_an_argument() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let set = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"6"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     // A name of platform one byte longer than a name holds, given where nothing reads it.
@@ -611,10 +610,7 @@ fn a_prefix_too_long_is_refused_as_an_argument() {
 
 #[test]
 fn every_error_a_command_answers_is_declared() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     // Calls that fail, each for a cause of its own: a name, a value, an address, a source, a
     // profile, a file.
     let path = StoragePath::new(StorageRoot::User, "player/broken.json").ok_or("a path")?;
@@ -1008,10 +1004,7 @@ fn a_clear_says_what_it_removed_alone() -> Outcome {
 
 #[test]
 fn set_is_read_back_and_listed() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(PROJECT),
-        ..Start::default()
-    });
+    let mut host = project_host(PROJECT);
     let envelope = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"12"}"#);
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     let written = envelope

@@ -11,6 +11,7 @@ use t3dd_settings::commands::forms::{UserList, UserSaved};
 use t3dd_base::NS_PER_MS;
 
 use crate::host::{Host, Start, queued, value};
+use crate::plain_hosts::player_host;
 use t3dd_settings::commands::commands::{
     ClearCommand, FileMigrateCommand, FileReloadCommand, GetCommand, SaveCommand, SetCommand,
     UserCreateCommand, UserListCommand, UserRemoveCommand, UserSaveCommand, UserSetCommand,
@@ -38,10 +39,7 @@ fn save_delay_ms(host: &mut Host) -> Outcome<u32> {
 
 #[test]
 fn user_file_written_once_after_the_delay() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let delay = u64::from(save_delay_ms(&mut host)?) * NS_PER_MS;
     // A slider dragged: three values, each posed at once.
     for value in ["1", "2", "3"] {
@@ -69,10 +67,7 @@ fn user_file_written_once_after_the_delay() -> Outcome {
 
 #[test]
 fn replayed_user_writes_write_no_file() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let mut replay = host.replay_source();
     let write = queued(host.call_from(
         &mut replay,
@@ -152,10 +147,7 @@ fn user_write_by_call_allocates_nothing_in_steady_state() {
 
 /// A host with the user profile `guest` and its file written; the path of the file.
 fn guest_written() -> Outcome<(Host, StoragePath)> {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let created = host.run(UserCreateCommand::NAME, r#"{"profile":"guest"}"#);
     assert_eq!(created.status, Status::Done, "{created:?}");
     let saved = host.run(UserSaveCommand::NAME, r#"{"profile":"guest"}"#);
@@ -188,10 +180,7 @@ fn other(text: &str) -> &'static str {
 
 #[test]
 fn a_profile_never_written_keeps_its_values_on_a_reading() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let created = host.run(UserCreateCommand::NAME, r#"{"profile":"guest"}"#);
     assert_eq!(created.status, Status::Done, "{created:?}");
     let chosen = other(&guest_follows(&mut host)?);
@@ -386,10 +375,7 @@ fn a_replayed_removal_removes_nothing() -> Outcome {
 
 #[test]
 fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     // Bytes that are no text: the file cannot be read.
     if host
         .storage
@@ -425,10 +411,7 @@ fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
 
 #[test]
 fn writes_of_many_settings_go_all_or_nothing() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let count = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"9"}"#);
     assert_eq!(count.status, Status::Done, "{count:?}");
     let title = host.run(SetCommand::NAME, r#"{"name":"calls.title","value":"kept"}"#);
@@ -590,10 +573,7 @@ fn a_write_of_the_same_text_keeps_the_file() -> Outcome {
 
 #[test]
 fn a_save_to_the_player_moves_a_value_out_of_the_session() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let session = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"6"}"#);
     assert_eq!(session.status, Status::Done, "{session:?}");
     // The person chose the same value for the player: an entry under the session's.

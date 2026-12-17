@@ -18,6 +18,7 @@ use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 use t3dd_base::NS_PER_MS;
 
 use crate::host::{Host, Start, queued, value};
+use crate::plain_hosts::player_host;
 use t3dd_settings::commands::commands::{
     ClearCommand, CoverageCheckCommand, DiffCommand, ExportCommand, FactClearCommand,
     FactListCommand, FactSimulateCommand, FileListCommand, FileMigrateCommand, FileReloadCommand,
@@ -596,10 +597,7 @@ fn a_reading_of_the_player_file_drops_what_was_not_written() -> Outcome {
 #[test]
 fn a_reading_drops_a_change_of_a_player_file_not_yet_made() -> Outcome {
     // A first start: no file of the player yet.
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let set = host.run(
         UserSetCommand::NAME,
         r#"{"name":"calls.count","value":"7"}"#,
@@ -659,10 +657,7 @@ fn a_player_file_named_as_an_author_file_is_read_in_a_build_without_them() -> Ou
 
 #[test]
 fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let first = host.run(
         UserSetCommand::NAME,
         r#"{"name":"calls.count","value":"7"}"#,

@@ -8,6 +8,7 @@ use t3dd_base::test_support::Outcome;
 use t3dd_command::Status;
 
 use crate::host::{Host, Start, project_file_text, project_path, value};
+use crate::plain_hosts::project_host;
 use crate::surface::plan_changes;
 use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::commands::commands::{
@@ -36,14 +37,6 @@ fn chosen_high(text: &'static str) -> Host {
     let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     host
-}
-
-/// A host whose project file is `text`.
-pub(crate) fn project_host(text: &'static str) -> Host {
-    Host::new(Start {
-        project: Some(text),
-        ..Start::default()
-    })
 }
 
 /// A host whose project file writes the profile `high` late, after a file of profiles that

@@ -16,6 +16,10 @@ use t3dd_settings::commands::forms::{CheckResult, DiffResult, ImportResult, User
 use t3dd_settings::commands::forms::{GetResult, MachineCheck};
 
 use crate::host::{Host, Start, value};
+#[cfg(feature = "author-files")]
+use crate::plain_hosts::project_host;
+#[cfg(feature = "author-files")]
+use crate::surface::PROJECT;
 
 /// A file of the player with one value, written in the storage of the host.
 fn export_file(host: &Host) -> Outcome<StoragePath> {
@@ -46,19 +50,10 @@ fn diff_with_a_file_answers_once_read() -> Outcome {
     Ok(())
 }
 
-/// A host with a project file, the one file a check of a machine reads.
-#[cfg(feature = "author-files")]
-fn with_project() -> Host {
-    Host::new(Start {
-        project: Some("format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n"),
-        ..Start::default()
-    })
-}
-
 #[cfg(feature = "author-files")]
 #[test]
 fn machine_check_freezes_once_read() -> Outcome {
-    let mut host = with_project();
+    let mut host = project_host(PROJECT);
     let check = host.run_later(MachineCheckCommand::NAME, r#"{"prefix":"calls."}"#);
     assert_eq!(check.status, Status::Done, "{check:?}");
     let check = check.result_as::<MachineCheck>().ok_or("the machines")?;
@@ -73,7 +68,7 @@ fn machine_check_freezes_once_read() -> Outcome {
 #[cfg(feature = "author-files")]
 #[test]
 fn preview_freezes_once_read() -> Outcome {
-    let mut host = with_project();
+    let mut host = project_host(PROJECT);
     let facts = json!({"prefix": "calls.", "facts": [{"name": t3dd_settings::fact_names::CPU_ALLOWED_UNITS, "value": "16"}]});
     let preview = host.run_later(GetCommand::NAME, &facts.to_string());
     assert_eq!(preview.status, Status::Done, "{preview:?}");
@@ -137,7 +132,7 @@ fn user_save_writes_once_read() -> Outcome {
 fn author_file_is_written_once_read() -> Outcome {
     use crate::host::project_path;
     use t3dd_settings::PROJECT_FILE;
-    let mut host = with_project();
+    let mut host = project_host(PROJECT);
     let set = host.run_later(
         ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
