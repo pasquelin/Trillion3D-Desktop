@@ -103,7 +103,7 @@ struct TrackState {
     /// The buffers the device holds: the first node of a texture.
     buffers: u32,
     /// Per node, its place in `seen` plus one; 0 for a node never seen.
-    places: Vec<u64>,
+    places: Vec<u32>,
     /// What is held of each node seen, in the order of their first sight: room for every node,
     /// never grown.
     seen: Vec<Seen>,
@@ -149,7 +149,7 @@ impl TrackState {
     /// `gpu.processor_memory_refused` when the allocator refuses a part: nothing kept.
     fn reserved(sizes: &TrackSizes) -> Result<Self, GpuError> {
         let nodes = sizes.buffers.saturating_add(sizes.textures);
-        let places = t3dd_alloc::zeroed_u64(nodes)
+        let places = t3dd_alloc::zeroed_u32(nodes)
             .map_err(|refused| memory_refused(refused.bytes))?
             .into_vec();
         let mut heads = room(sizes.heaps)?;
@@ -303,7 +303,7 @@ impl TrackState {
             return None;
         }
         let slot = self.places.get_mut(widen(node))?;
-        *slot = u64::try_from(place.checked_add(1)?).ok()?;
+        *slot = u32::try_from(place.checked_add(1)?).ok()?;
         self.seen.push(Seen {
             tracked: Tracked::UNSEEN,
             node,
