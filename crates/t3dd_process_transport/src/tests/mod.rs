@@ -327,6 +327,8 @@ impl Trial {
     }
 
     /// Changes the description of the launch with `change`; why there is none, if none.
+    /// `change` runs while the launch is locked: it must not lock it again (a `change` that
+    /// calls [`Self::launch`] or `change_description` would wait for ever).
     pub(crate) fn change_description(
         &self,
         change: impl FnOnce(&mut LaunchDescription),
