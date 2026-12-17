@@ -295,6 +295,36 @@ impl BuildTimeSettings {
         NonZeroU64::new(u64::from(self.log_read_chunk_bytes))
             .ok_or_else(|| out_of_bounds(Self::LOG_READ_CHUNK_BYTES))
     }
+
+    /// The options of the measure `measure` these settings give: its timed builds, their color
+    /// and their longest time, the reading of a log and the stop of a build, each from its
+    /// setting; nothing a call asks (the default profile, no crate named, no dependent allowed,
+    /// the default build directory, deleted at the end, no seed, no more argument of Cargo).
+    pub fn measure_options(
+        &self,
+        measure: crate::build_time::Measure,
+    ) -> crate::error::Result<crate::build_time::Options> {
+        Ok(crate::build_time::Options {
+            measure,
+            trials: self.timed_builds()?,
+            profile: crate::build_time::DEFAULT_PROFILE.to_owned(),
+            modified_crate: None,
+            allow_dependents: false,
+            build_directory: None,
+            keep_build_directory: false,
+            cargo_color: self.cargo_color.color(),
+            trial_timeout: NonZeroU64::new(u64::from(self.trial_timeout_seconds)),
+            seed: crate::build_time::Seed::None,
+            cargo_arguments: Vec::new(),
+            failed_log_lines: self.shown_log_lines(),
+            log_read_chunk_bytes: self.log_chunk()?,
+            stop_reads: self.stop_tries()?,
+            stop_read_pause: self.stop_read_pause(),
+            stop_rounds: self.stop_round_count()?,
+            #[cfg(unix)]
+            frozen_poll: self.frozen_poll()?,
+        })
+    }
 }
 
 /// The error of a value the bounds of its setting `setting` refuse, which reached the code all

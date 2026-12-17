@@ -4,7 +4,7 @@
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use super::{DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_PROFILE, Measure, Options, Seed};
+use super::{DEFAULT_BUILD_SUBDIRECTORY, Measure, Options};
 use crate::error::Result;
 use crate::test_support::{TemporaryDirectory, commit, package_manifest};
 use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Workspace};
@@ -69,28 +69,14 @@ pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
 /// the settings read from their declarations; a default out of
 /// its bounds is the error said.
 pub(super) fn options(measure: Measure) -> Result<Options> {
-    let settings = crate::settings::BuildTimeSettings::default();
     Ok(Options {
-        measure,
         trials: NonZeroUsize::MIN,
-        profile: DEFAULT_PROFILE.to_owned(),
         modified_crate: Some("leaf".to_owned()),
-        allow_dependents: false,
         // Named, relative to the fixture: never the default under the target directory, which
         // the environment of the check (`CARGO_TARGET_DIR`) or a configuration of Cargo may move
         // into one shared by every test, with one lock.
         build_directory: Some(Path::new(DEFAULT_BUILD_FOLDER).join(DEFAULT_BUILD_SUBDIRECTORY)),
-        keep_build_directory: false,
-        cargo_color: settings.cargo_color.color(),
         trial_timeout: None,
-        seed: Seed::None,
-        cargo_arguments: Vec::new(),
-        failed_log_lines: settings.shown_log_lines(),
-        log_read_chunk_bytes: settings.log_chunk()?,
-        stop_reads: settings.stop_tries()?,
-        stop_read_pause: settings.stop_read_pause(),
-        stop_rounds: settings.stop_round_count()?,
-        #[cfg(unix)]
-        frozen_poll: settings.frozen_poll()?,
+        ..crate::settings::BuildTimeSettings::default().measure_options(measure)?
     })
 }
