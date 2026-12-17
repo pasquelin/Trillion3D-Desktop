@@ -18,7 +18,7 @@ use t3dd_base::test_support::{
 use t3dd_command::Registry;
 use t3dd_frame::commands::{FRAME_SET, FrameHistoryReadCommand, HistoryPage, StatusBoard};
 use t3dd_frame::service::{ServiceGraph, ServicePlace, ServiceTemplate};
-use t3dd_frame::settings::FrameHistorySettings;
+use t3dd_frame::settings::{FrameHistorySettings, FrameServiceSettings};
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, SettingValue};
@@ -326,6 +326,62 @@ fn a_lot_of_service_that_fails_waits_longer_each_time() {
             describe(&status).service_failures,
             0,
             "the count started over"
+        );
+    });
+}
+
+/// Fixed (test): the first wait and the longest after a lot of service that failed the tests
+/// write, in milliseconds, both the same: a wait that never grows, far from either default.
+const FAIL_WAIT_MS: u64 = 100;
+
+/// `frame.service.fail_retry_ms` and `frame.service.fail_retry_max_ms`, written for the tracks in
+/// the file of the project, are taken from the copies of the world of the main track: both at
+/// `FAIL_WAIT_MS`, its lot of service that fails every time is tried again every
+/// `FAIL_WAIT_MS`, never sooner (the first not taken: the step of the track, doubling) nor later
+/// (the longest not taken: a second, the waits doubling up to it).
+#[test]
+fn the_wait_after_a_failed_lot_follows_its_settings() {
+    within(|| {
+        let fail = Arc::new(AtomicBool::new(false));
+        let (mut rig, main, other) = two_tracks_served(
+            &[
+                ("frame", FrameHistorySettings::DECL),
+                ("frame", FrameServiceSettings::DECL),
+            ],
+            (
+                |service: &mut SettingsService| {
+                    let value = SettingValue::Unsigned(FAIL_WAIT_MS);
+                    let entry = t3dd_settings::test_support::project_swap(
+                        service.registry().decl_index(),
+                        &[
+                            (FrameServiceSettings::FAIL_RETRY_MS_NAME, value.clone()),
+                            (FrameServiceSettings::FAIL_RETRY_MAX_MS_NAME, value),
+                        ],
+                        1,
+                    );
+                    assert!(service.push(entry).is_ok());
+                },
+                None,
+            ),
+            &[StepSystem::core(&SECOND)],
+            |rig, template| main_service_failing(rig, template, &fail),
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        let start = rig.conductor.time();
+        served(&mut rig, &[main, other], start, 0..WARM);
+        let failures = |rig: &Rig| rig.conductor.status().stage_failed[1];
+        let before = failures(&rig);
+        fail.store(true, Ordering::Release);
+        for at in WARM..WARM + FAILING_CYCLES {
+            rig.ask_service(main);
+            rig.settle(start.saturating_add(NanoDuration(at * STEP_120)));
+        }
+        // A failure, then one at the first cycle past each wait: every `apart` cycles.
+        let apart = (FAIL_WAIT_MS * t3dd_base::NS_PER_MS).div_ceil(STEP_120);
+        assert_eq!(
+            failures(&rig) - before,
+            FAILING_CYCLES.div_ceil(apart),
+            "one failure every {apart} cycles"
         );
     });
 }
