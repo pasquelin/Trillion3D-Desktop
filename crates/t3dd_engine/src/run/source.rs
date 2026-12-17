@@ -1548,7 +1548,7 @@ mod tests {
     use t3dd_base::test_support::{
         Lift, TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, held_until, until_within,
     };
-    use t3dd_base::{HostKind, NO_MODULES, NanoDuration, TrackId};
+    use t3dd_base::{HostKind, NanoDuration, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
@@ -1570,14 +1570,15 @@ mod tests {
     use super::super::pressure::PressureTimer;
     use super::super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
     use super::super::start::pass_counts;
-    use super::super::tests::{answer, commands_of, launch_in, run_a_little};
+    use super::super::tests::{
+        answer, commands_of, engine_of, launch_in, run_a_little, started_parts,
+    };
     use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
     use super::{
         ApplyJob, CompileEnd, CompileJob, FacadeServices, FacadeSorter, Fate, IDLE, NodeOrigin,
         RecipeCompiler, RunOutcome, apply_body, compile_body,
     };
-    use crate::boot::files::host_storage;
-    use crate::boot::{ConductorLaunch, start_parts};
+    use crate::boot::ConductorLaunch;
     use crate::engine_commands::tracks::TrackAsks;
     use crate::engine_commands::tracks::codes::TRACK_NAME_TAKEN;
     use crate::engine_commands::{PANICS_READ_AT_MOST, wait_until};
@@ -1867,13 +1868,9 @@ mod tests {
         );
         let conductor = ConductorLaunch {
             present,
-            directory: NO_MODULES,
-            mark: super::super::NO_MARK,
-            seed: None,
-            host_offers: Vec::new(),
+            ..super::super::conductor_without_modules()
         };
-        let parts = start_parts(&launch, &conductor, host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let parts = started_parts(&launch, &conductor);
         let crate::boot::StartParts {
             commands,
             service,
@@ -2192,18 +2189,7 @@ mod tests {
         launch
             .arguments
             .extend(more.iter().map(|argument| (*argument).to_owned()));
-        let conductor = ConductorLaunch {
-            present: &[],
-            directory: NO_MODULES,
-            mark: super::super::NO_MARK,
-            seed: None,
-            host_offers: Vec::new(),
-        };
-        let parts = start_parts(&launch, &conductor, host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
-        let engine = super::super::start::with_conductor(parts)
-            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
-        (engine, folder)
+        (engine_of(&launch), folder)
     }
 
     /// The commands of a page of `command.list`, called by a person granted every class.

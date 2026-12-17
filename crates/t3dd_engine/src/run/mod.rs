@@ -131,6 +131,18 @@ const REFUSAL_DETAIL: &str = "code";
 /// Fixed (format): the build mark of a program that names no module.
 const NO_MARK: BuildMark = BuildMark("");
 
+/// The conductor of a host that names no module: none present, none known, no build mark, no
+/// seed given, no value offered.
+fn conductor_without_modules() -> ConductorLaunch {
+    ConductorLaunch {
+        present: &[],
+        directory: &[],
+        mark: NO_MARK,
+        seed: None,
+        host_offers: Vec::new(),
+    }
+}
+
 /// What a program gives the facade to start a host that runs a conductor.
 pub struct EngineBuilder {
     launch: HostLaunch,
@@ -149,13 +161,7 @@ impl EngineBuilder {
                 sets: &[],
                 program: ProgramCommands::NONE,
             },
-            conductor: ConductorLaunch {
-                present: &[],
-                directory: &[],
-                mark: NO_MARK,
-                seed: None,
-                host_offers: Vec::new(),
-            },
+            conductor: conductor_without_modules(),
         }
     }
 
@@ -575,7 +581,7 @@ mod tests {
     use t3dd_base::{HostKind, HostProfile};
     use t3dd_command::test_support::interface_person;
 
-    use super::{ExitCause, NO_MARK};
+    use super::ExitCause;
     use crate::boot::files::host_storage;
     use crate::boot::{BootStep, ConductorLaunch, HostLaunch, ProgramCommands, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
@@ -657,17 +663,19 @@ mod tests {
         }
     }
 
+    /// The parts of the start of a host of `launch` with the conductor `conductor`.
+    pub(super) fn started_parts(
+        launch: &HostLaunch,
+        conductor: &ConductorLaunch,
+    ) -> crate::boot::StartParts {
+        start_parts(launch, conductor, host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)))
+    }
+
     /// An engine of `launch`, without a module, started on the calling thread.
-    fn engine_of(launch: &HostLaunch) -> super::LocalEngine {
-        let conductor = ConductorLaunch {
-            present: &[],
-            directory: &[],
-            mark: NO_MARK,
-            seed: None,
-            host_offers: Vec::new(),
-        };
-        let parts = start_parts(launch, &conductor, host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+    pub(super) fn engine_of(launch: &HostLaunch) -> super::LocalEngine {
+        let conductor = super::conductor_without_modules();
+        let parts = started_parts(launch, &conductor);
         super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
     }
@@ -682,19 +690,12 @@ mod tests {
         let _alone = ONE_AT_A_TIME.locked();
         // Removed whatever ends the test.
         let folder = TestFolder::new("t3dd-refused-start");
-        let conductor = ConductorLaunch {
-            present: &[],
-            directory: &[],
-            mark: NO_MARK,
-            seed: None,
-            host_offers: Vec::new(),
-        };
+        let conductor = super::conductor_without_modules();
         let refused = launch_in(
             &folder.path().join("refused"),
             Some("format = \"t3dd.settings.v1\"\n[values]\n\"session.calls_capacity\" = 0\n"),
         );
-        let parts = start_parts(&refused, &conductor, host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let parts = started_parts(&refused, &conductor);
         let scheduler = std::sync::Arc::downgrade(&parts.scheduler);
         let commands = std::sync::Arc::downgrade(&parts.commands);
         let Err(error) = super::start::with_conductor(parts) else {
@@ -715,8 +716,7 @@ mod tests {
             "the registry of the refused start is let go"
         );
         let second = launch_in(&folder.path().join("second"), None);
-        let parts = start_parts(&second, &conductor, host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let parts = started_parts(&second, &conductor);
         let engine = super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the second start: {}", crate::error_text(&error)));
         let report = engine.stop();
@@ -736,13 +736,7 @@ mod tests {
         // Removed whatever ends the test.
         let folder = TestFolder::new("t3dd-second-run");
         let mut engine = engine_of(&launch_in(folder.path(), None));
-        let Some(commands) = engine
-            .running
-            .as_ref()
-            .map(|running| std::sync::Arc::clone(&running.commands))
-        else {
-            panic!("the engine runs");
-        };
+        let commands = commands_of(&engine);
         let Some(ask) = t3dd_command::published::<StopAsk>(&commands) else {
             panic!("the request of the stop is published");
         };
@@ -1140,13 +1134,9 @@ mod tests {
         let folder = TestFolder::new(&format!("t3dd-module-resources-{name}"));
         let conductor = ConductorLaunch {
             present,
-            directory: &[],
-            mark: NO_MARK,
-            seed: None,
-            host_offers: Vec::new(),
+            ..super::conductor_without_modules()
         };
-        let parts = start_parts(&launch_in(folder.path(), None), &conductor, host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let parts = started_parts(&launch_in(folder.path(), None), &conductor);
         let Some(host) = parts.modules.as_ref() else {
             panic!("the host of the modules is born");
         };
@@ -1344,13 +1334,7 @@ mod tests {
             .arguments
             .push("--set=frame.idle.sleep=false".to_owned());
         let mut engine = engine_of(&launch);
-        let Some(commands) = engine
-            .running
-            .as_ref()
-            .map(|running| std::sync::Arc::clone(&running.commands))
-        else {
-            panic!("the engine runs");
-        };
+        let commands = commands_of(&engine);
         // Fewer than two workers of the frame: nothing measured, nothing given.
         for _ in 0..FEW_RUNS {
             run_a_little(&mut engine);
@@ -1398,15 +1382,8 @@ mod tests {
         // Removed whatever ends the test.
         let folder = TestFolder::new("t3dd-boot-order");
         let launch = launch_in(folder.path(), None);
-        let conductor = ConductorLaunch {
-            present: &[],
-            directory: &[],
-            mark: NO_MARK,
-            seed: None,
-            host_offers: Vec::new(),
-        };
-        let parts = start_parts(&launch, &conductor, host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let conductor = super::conductor_without_modules();
+        let parts = started_parts(&launch, &conductor);
         let steps = parts.steps.clone();
         assert!(parts.modules.is_some(), "the host of the modules is born");
         drop(super::start::with_conductor(parts));
