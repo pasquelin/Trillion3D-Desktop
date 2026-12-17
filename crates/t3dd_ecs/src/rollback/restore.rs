@@ -117,60 +117,82 @@ impl World {
     /// whole (a value of a column of the archetype it left missing from the graveyard): the
     /// oldest step it can go back to is then the step of that death.
     fn check_deaths(&mut self, target: u64) -> Result<(), EcsError> {
-        let mut needed = mem::take(&mut self.rollback.needed);
-        let checked = self.count_needed(target, &mut needed);
-        needed.clear();
-        self.rollback.needed = needed;
+        let mut need = NeedRoom {
+            needed: mem::take(&mut self.rollback.needed),
+            passed: mem::take(&mut self.rollback.passed),
+            touched: mem::take(&mut self.rollback.touched),
+        };
+        let types = self.cells.types.len();
+        need.needed.clear();
+        need.needed.resize(types, 0);
+        need.passed.clear();
+        need.passed.resize(types, 0);
+        need.touched.clear();
+        let checked = self.count_needed(target, &mut need);
+        self.rollback.needed = need.needed;
+        self.rollback.passed = need.passed;
+        self.rollback.touched = need.touched;
         checked
     }
 
-    /// `check_deaths`, step by step from the newest: for each step undone, the values each
-    /// graveyard must give back (one per column of each entity destroyed, one per component
-    /// removed), counted once, against the values it keeps under that step.
-    fn count_needed(&self, target: u64, needed: &mut Vec<u32>) -> Result<(), EcsError> {
+    /// `check_deaths`, step by step from the newest, over every step with a death or a record
+    /// of the structure: for each step undone, the values each graveyard must give back (one
+    /// per column of each entity destroyed, one per component removed), against the values it
+    /// keeps under that step. Each graveyard is read once, by its cursor in `need.passed`; only
+    /// the counts raised are put back to zero.
+    fn count_needed(&self, target: u64, need: &mut NeedRoom) -> Result<(), EcsError> {
         let graph = self.cells.archetypes()?;
         let state = &self.rollback;
         let mut deaths = state.deaths.iter().rev().peekable();
         let mut records = state.structure.iter().rev().peekable();
-        while let Some(label) = deaths.peek().map(|death| death.label) {
+        loop {
+            let label = match (deaths.peek(), records.peek()) {
+                (Some(death), Some(record)) => death.label.max(record.label),
+                (Some(death), None) => death.label,
+                (None, Some(record)) => record.label,
+                (None, None) => break,
+            };
             if label <= target {
                 break;
             }
-            needed.clear();
-            needed.resize(self.cells.types.len(), 0);
-            let mut need = |key: crate::registry::ComponentKey| {
-                if let Some(count) = needed.get_mut(key.index()) {
-                    *count = count.saturating_add(1);
-                }
-            };
             while let Some(death) = deaths.next_if(|death| death.label == label) {
                 let Death { archetype, .. } = death.item;
                 for &key in graph.get(archetype)?.columns() {
-                    need(key);
+                    need.raise(key);
                 }
             }
-            while records.next_if(|record| record.label > label).is_some() {}
             while let Some(record) = records.next_if(|record| record.label == label) {
                 if record.item.kind() == StructureKind::Remove
                     && let Some(key) = record.item.key()
                 {
-                    need(key);
+                    need.raise(key);
                 }
             }
-            for (key, grave) in state.graves.iter() {
-                let count = needed.get(key.index()).copied().unwrap_or(0);
-                if count == 0 {
+            for at in 0..need.touched.len() {
+                let Some(&key) = need.touched.get(at) else {
                     continue;
+                };
+                let slot = key.index();
+                let count = need.needed.get(slot).copied().unwrap_or(0);
+                if let Some(raised) = need.needed.get_mut(slot) {
+                    *raised = 0;
                 }
+                let Some(grave) = state.graves.of(key) else {
+                    continue;
+                };
+                let Some(passed) = need.passed.get_mut(slot) else {
+                    continue;
+                };
                 let kept = grave
                     .try_borrow()
-                    .map_or(0, |grave| grave.count_label(label));
+                    .map_or(0, |grave| grave.count_label(label, passed));
                 if kept < count {
                     return Err(EcsError::RollbackTooOld {
                         floor: TickIndex(label),
                     });
                 }
             }
+            need.touched.clear();
         }
         Ok(())
     }
@@ -483,5 +505,27 @@ impl World {
         self.photos_take_world(false)?;
         self.rollback.switches_since = self.version.checked_sub(1);
         Ok(())
+    }
+}
+
+/// The room of a check of the deaths (`check_deaths`), kept from one going back to the next.
+struct NeedRoom {
+    /// The values each type is to give back for the step checked, by key.
+    needed: Vec<u32>,
+    /// The values of each graveyard walked so far, by key.
+    passed: Vec<usize>,
+    /// The types whose count was raised for the step checked.
+    touched: Vec<crate::registry::ComponentKey>,
+}
+
+impl NeedRoom {
+    /// One more value of `key` to give back for the step checked.
+    fn raise(&mut self, key: crate::registry::ComponentKey) {
+        if let Some(count) = self.needed.get_mut(key.index()) {
+            if *count == 0 {
+                self.touched.push(key);
+            }
+            *count = count.saturating_add(1);
+        }
     }
 }

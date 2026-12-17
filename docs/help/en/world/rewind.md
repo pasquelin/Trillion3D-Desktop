@@ -77,7 +77,12 @@ The graveyard is a sink of removed rows on every store: the window does not open
 of your own is plugged on a store (`ecs.rollback_sink_taken`); unplug it first. A reload of the
 types of the world waits for the window to close (`ecs.rekey_refused`): set
 `ecs.rollback.window_ticks` to 0 and call `set_rollback_scope` again to close it, reload, then
-open it again. A sink plugged while the window is open is refused the same way.
+open it again. A sink plugged or unplugged while the window is open is refused
+(`ecs.rollback_sink_window_open`): close the window first the same way.
+
+The nodes of the photo are built for one scope (`capture_nodes`): run on a world that follows
+another one, they refuse (`ecs.rollback_scope_changed`); build the graph again after
+`set_rollback_scope` changes the scope.
 
 ## The order of the siblings
 

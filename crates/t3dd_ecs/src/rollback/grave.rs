@@ -44,13 +44,18 @@ pub(crate) trait GraveRows: Send + Sync {
     fn note_switch(&mut self, entity: EntityHandle, on: bool);
     /// The switch kept with the value at `at`, if its type has one.
     fn switch_at(&self, at: usize) -> Option<bool>;
-    /// The values kept under `label` and not given back yet.
-    fn count_label(&self, label: u64) -> u32;
+    /// The values kept under `label` and not given back yet, read from `passed` values from the
+    /// newest on: the values walked are added to `passed`, so that a count of the older labels,
+    /// asked next, starts where this one stopped (each value is read once by a walk of the
+    /// labels from the newest).
+    fn count_label(&self, label: u64, passed: &mut usize) -> u32;
     /// Closes the open values under `label`.
     fn settle(&mut self, label: u64);
     /// Drops the open values of `entity`: an entity the going back does not follow.
     fn drop_open(&mut self, entity: EntityHandle);
-    /// The place of the newest value of `entity` kept under `label` and not given back yet.
+    /// The place of the newest value of `entity` kept under `label` and not given back yet: the
+    /// newest value not given back first, so that values given back from the newest are each
+    /// found at once.
     fn find(&self, entity: EntityHandle, label: u64) -> Option<usize>;
     /// Moves the value at `at` into the row `row` of the column of `key` in `archetype`, through
     /// `change`.
@@ -91,6 +96,7 @@ pub(crate) trait GraveRows: Send + Sync {
 pub(crate) fn grave_for<T: Reflected>() -> Box<dyn GraveRows> {
     Box::new(TypedGrave::<T> {
         kept: VecDeque::new(),
+        top: 0,
         scratch: detached_moved_for::<T>(),
     })
 }
@@ -107,6 +113,8 @@ struct Kept<T> {
 /// The graveyard of `T`.
 struct TypedGrave<T> {
     kept: VecDeque<Kept<T>>,
+    /// Every value at or past this place is given back (or dropped): `find` starts below it.
+    top: usize,
     /// The column of one row of `T` a value goes back through.
     scratch: Box<dyn DetachedColumn>,
 }
@@ -114,10 +122,21 @@ struct TypedGrave<T> {
 impl<T: Reflected> TypedGrave<T> {
     /// The value at `at`, taken out.
     fn take_at(&mut self, at: usize) -> Result<T, EcsError> {
-        self.kept
+        let value = self
+            .kept
             .get_mut(at)
             .and_then(|kept| kept.value.take())
-            .ok_or(EcsError::NoComponent)
+            .ok_or(EcsError::NoComponent)?;
+        // The values given back at the top leave it.
+        while self.top > 0
+            && self
+                .kept
+                .get(self.top - 1)
+                .is_some_and(|kept| kept.value.is_none())
+        {
+            self.top -= 1;
+        }
+        Ok(value)
     }
 
     /// Hands the value at `at`, taken out into the column of one row, to `give`; the column
@@ -150,6 +169,7 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
             value: Some(value),
             switch: None,
         });
+        self.top = self.kept.len();
         Ok(())
     }
 
@@ -166,17 +186,20 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
         self.kept.get(at)?.switch
     }
 
-    fn count_label(&self, label: u64) -> u32 {
-        let kept = self
-            .kept
-            .iter()
-            .rev()
+    fn count_label(&self, label: u64, passed: &mut usize) -> u32 {
+        let mut count = 0_u32;
+        let start = self.kept.len().saturating_sub(*passed);
+        for kept in self.kept.range(..start).rev() {
             // `OPEN` is above every label: the open values are skipped too.
-            .skip_while(|kept| kept.label > label)
-            .take_while(|kept| kept.label == label)
-            .filter(|kept| kept.value.is_some())
-            .count();
-        t3dd_base::saturated_u32(kept)
+            if kept.label < label {
+                break;
+            }
+            *passed += 1;
+            if kept.label == label && kept.value.is_some() {
+                count = count.saturating_add(1);
+            }
+        }
+        count
     }
 
     fn settle(&mut self, label: u64) {
@@ -200,8 +223,8 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
     }
 
     fn find(&self, entity: EntityHandle, label: u64) -> Option<usize> {
-        let mut at = self.kept.len();
-        for kept in self.kept.iter().rev() {
+        let mut at = self.top.min(self.kept.len());
+        for kept in self.kept.range(..at).rev() {
             at -= 1;
             if kept.label != label && kept.label != OPEN {
                 if kept.label < label {
@@ -258,6 +281,7 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
         while self.kept.back().is_some_and(|kept| kept.label == label) {
             self.kept.pop_back();
         }
+        self.top = self.top.min(self.kept.len());
     }
 
     fn drop_through(&mut self, floor: u64) {
@@ -267,6 +291,7 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
             .is_some_and(|kept| kept.label != OPEN && kept.label <= floor)
         {
             self.kept.pop_front();
+            self.top = self.top.saturating_sub(1);
         }
     }
 

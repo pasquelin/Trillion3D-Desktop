@@ -404,6 +404,10 @@ pub(crate) struct RollbackState {
     /// The values each type is to give back for a step undone, by key, their room kept
     /// (`check_deaths`).
     pub(crate) needed: Vec<u32>,
+    /// The values of each graveyard a check of the deaths walked, by key, their room kept.
+    pub(crate) passed: Vec<usize>,
+    /// The types whose count `needed` raised for the step checked, their room kept.
+    pub(crate) touched: Vec<ComponentKey>,
     /// The indexes of the entities followed whose death no photo closed yet: what a record of
     /// the same application reads to follow an entity no longer in the world, one read each.
     pub(crate) dead_open: BitSet,

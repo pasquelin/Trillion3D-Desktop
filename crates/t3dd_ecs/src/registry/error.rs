@@ -175,6 +175,12 @@ pub mod codes {
         /// The window of the going back opened while a sink of removed rows of a host is
         /// plugged on a store: the graveyard would take its place; unplug it first.
         pub ROLLBACK_SINK_TAKEN = "ecs.rollback_sink_taken";
+        /// A sink of removed rows plugged or unplugged while the window of the going back is
+        /// open: the graveyard holds every store; close the window first.
+        pub ROLLBACK_SINK_WINDOW_OPEN = "ecs.rollback_sink_window_open";
+        /// A node of the photo run for another scope of the going back than the one it was
+        /// built for: it would read the switch `Predicted` without having said it.
+        pub ROLLBACK_SCOPE_CHANGED = "ecs.rollback_scope_changed";
         /// A warning, never a refusal: the rows left empty in the last chunks of the
         /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
         /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
@@ -653,6 +659,12 @@ pub enum EcsError {
     /// `ecs.rollback_sink_taken`: a sink of a host is plugged on a store; the window of the
     /// going back does not open over it.
     RollbackSinkTaken,
+    /// `ecs.rollback_sink_window_open`: a sink plugged or unplugged while the window of the
+    /// going back is open.
+    RollbackSinkWindowOpen,
+    /// `ecs.rollback_scope_changed`: a node of the photo built for another scope than the one
+    /// the world follows.
+    RollbackScopeChanged,
 }
 
 impl From<ReflectError> for EcsError {
@@ -746,6 +758,8 @@ impl HasErrorCode for EcsError {
             Self::RollbackBeforeLoad { .. } => codes::ROLLBACK_BEFORE_LOAD,
             Self::RollbackOff => codes::ROLLBACK_OFF,
             Self::RollbackSinkTaken => codes::ROLLBACK_SINK_TAKEN,
+            Self::RollbackSinkWindowOpen => codes::ROLLBACK_SINK_WINDOW_OPEN,
+            Self::RollbackScopeChanged => codes::ROLLBACK_SCOPE_CHANGED,
         }
     }
 }
@@ -1002,6 +1016,12 @@ impl fmt::Display for EcsError {
             Self::RollbackSinkTaken => f.write_str(
                 "a sink of removed rows is plugged on a store of this world: the graveyard of the going back would take its place; unplug it (`set_removed_row_sink` with none), then open the window",
             ),
+            Self::RollbackSinkWindowOpen => f.write_str(
+                "the window of the going back is open: its graveyard holds every store, and no sink is plugged or unplugged meanwhile; close the window first (set `ecs.rollback.window_ticks` to 0, then `World::set_rollback_scope`)",
+            ),
+            Self::RollbackScopeChanged => f.write_str(
+                "this node of the photo was built for another scope of the going back than the one the world follows now: build the graph again (`capture_nodes` with the scope given to `World::set_rollback_scope`)",
+            ),
         }
     }
 }
@@ -1152,6 +1172,8 @@ mod tests {
             },
             EcsError::RollbackOff,
             EcsError::RollbackSinkTaken,
+            EcsError::RollbackSinkWindowOpen,
+            EcsError::RollbackScopeChanged,
         ];
         // The codes of the errors, then those the world only says.
         assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());

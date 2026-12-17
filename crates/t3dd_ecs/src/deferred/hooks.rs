@@ -374,7 +374,7 @@ impl World {
         // take the place of its graveyard (docs/design/ecs.md amendment 82, draft).
         #[cfg(feature = "rollback")]
         if self.rollback.active {
-            return Err(EcsError::RollbackSinkTaken);
+            return Err(EcsError::RollbackSinkWindowOpen);
         }
         self.plug_sink(store, sink)
     }

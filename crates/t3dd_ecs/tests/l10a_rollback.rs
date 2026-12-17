@@ -12,6 +12,20 @@ mod hierarchy;
 #[path = "l10a_rollback/support.rs"]
 mod support;
 
+#[path = "common/track.rs"]
+#[expect(
+    dead_code,
+    reason = "the track of the tests is shared by every program of tests; these play no step by hand"
+)]
+mod track;
+
+#[path = "common/runner.rs"]
+#[expect(
+    dead_code,
+    reason = "the bench of a step is shared by the programs of tests; these use only `Runner` and `world_back`"
+)]
+mod runner;
+
 use t3dd_base::TickIndex;
 use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_ecs::rollback::{FloorReason, RollbackScope};

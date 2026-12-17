@@ -288,6 +288,68 @@ fn the_window_never_opens_over_a_sink_of_a_host() -> Outcome {
     Ok(())
 }
 
+/// The outcome of one lot of a graph of the nodes of the photo built for `built`, run on a
+/// world whose window follows `follows`.
+fn photo_run(built: RollbackScope, follows: RollbackScope) -> Outcome<t3dd_tasks::RunOutcome> {
+    let mut world = rewind_world()?;
+    world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(1))]))?;
+    open_window(&mut world, 8, follows)?;
+    let nodes = t3dd_ecs::rollback::capture_nodes(world.id(), world.types(), built);
+    let mut runner = crate::runner::Runner::start(1)?;
+    let slot = runner.scheduler.reserve_graph_slot()?;
+    runner.install_in(
+        slot,
+        t3dd_tasks::GraphSpec::new("test.photo", nodes.stores),
+        &world,
+    )?;
+    let back = runner.lot(slot, 1, Box::new(world))?;
+    Ok(back.outcome)
+}
+
+#[test]
+fn a_photo_node_refuses_a_scope_it_was_not_built_for() -> Outcome {
+    // Built for `all`, run where the world follows `marked`: refused, typed.
+    match photo_run(RollbackScope::All, RollbackScope::Marked)? {
+        t3dd_tasks::RunOutcome::Failed { code, .. } => {
+            assert_eq!(code, t3dd_ecs::codes::ROLLBACK_SCOPE_CHANGED);
+        }
+        other => return Err(format!("refused, not {other:?}").into()),
+    }
+    // Built for the scope the world follows: played.
+    for scope in [RollbackScope::All, RollbackScope::Marked] {
+        assert!(matches!(
+            photo_run(scope, scope)?,
+            t3dd_tasks::RunOutcome::Done
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_state_said_after_a_reload_of_the_types() -> Outcome {
+    let mut world = rewind_world()?;
+    open_window(&mut world, 8, RollbackScope::Marked)?;
+    open_window(&mut world, 0, RollbackScope::Marked)?;
+    world.rekey(&reloaded_types()?)?;
+    // The state said at once: the scope kept, the window closed, nothing given back.
+    let status = world.rollback_status();
+    assert_eq!(status.scope, RollbackScope::Marked);
+    assert_eq!(status.window, 0);
+    assert_eq!(status.restores, 0);
+    Ok(())
+}
+
+/// The types of the tests, a module declared first: every key of the world moves.
+fn reloaded_types() -> Outcome<t3dd_ecs::FrozenTypes> {
+    let mut types = TypeRegistry::new();
+    types.declare(&OTHER);
+    types.declare(&t3dd_ecs::spatial::SPATIAL_TYPES);
+    types.declare(&crate::support::REWIND);
+    types.declare_resources(&t3dd_ecs::spatial::SPATIAL_RESOURCES);
+    types.declare_resources(&crate::support::REWIND_RESOURCES);
+    Ok(types.freeze()?)
+}
+
 #[test]
 fn no_sink_is_plugged_over_an_open_window() -> Outcome {
     let mut world = rewind_world()?;
@@ -298,7 +360,7 @@ fn no_sink_is_plugged_over_an_open_window() -> Outcome {
         world
             .set_removed_row_sink(speed, Some(Box::new(HostSink(taken))))
             .err(),
-        Some(EcsError::RollbackSinkTaken)
+        Some(EcsError::RollbackSinkWindowOpen)
     );
     // The graveyard is still the sink: a destroyed entity comes back.
     let entity = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(1))]))?;
@@ -370,15 +432,8 @@ fn the_window_opens_again_after_a_reload_of_the_types() -> Outcome {
     open_window(&mut world, 8, RollbackScope::All)?;
     open_window(&mut world, 0, RollbackScope::All)?;
     // New types, a module declared first: every key of the world moves, `Speed`'s with them.
-    let mut types = TypeRegistry::new();
-    types.declare(&OTHER);
-    types.declare(&t3dd_ecs::spatial::SPATIAL_TYPES);
-    types.declare(&crate::support::REWIND);
-    types.declare_resources(&t3dd_ecs::spatial::SPATIAL_RESOURCES);
-    types.declare_resources(&crate::support::REWIND_RESOURCES);
-    let frozen = types.freeze()?;
     let before = key_of::<Speed>(&world)?;
-    world.rekey(&frozen)?;
+    world.rekey(&reloaded_types()?)?;
     assert_ne!(key_of::<Speed>(&world)?, before);
     open_window(&mut world, 8, RollbackScope::All)?;
     step(&mut world, 1, |world| world.insert_now(entity, Speed(9)))?;

@@ -4612,6 +4612,9 @@ impl World {
             cells.rollback = photos;
         }
         self.hooks.any_sink = cells.deferred.any_sink();
+        // What a reader of the state sees follows the photos made again.
+        #[cfg(feature = "rollback")]
+        self.publish_rollback();
         // The tables of the types written by each graph go with the graphs: each is prepared
         // again for one built from the new types.
         self.node_writes = NodeWrites::default();

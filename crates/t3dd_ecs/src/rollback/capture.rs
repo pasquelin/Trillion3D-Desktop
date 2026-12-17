@@ -74,6 +74,7 @@ pub fn capture_nodes(world: WorldId, types: &FrozenTypes, scope: RollbackScope) 
                     world,
                     stamp,
                     key,
+                    scope,
                     share: None,
                 })),
             );
@@ -100,6 +101,8 @@ struct PhotoNode {
     world: WorldId,
     stamp: u64,
     key: ComponentKey,
+    /// The scope it was built for: its accesses say the read of `Predicted` for `marked` only.
+    scope: RollbackScope,
     share: Option<StorageShare>,
 }
 
@@ -119,6 +122,12 @@ impl FrameTask for PhotoNode {
         let share = self.share.as_ref().ok_or(TaskFault {
             code: codes::NODE_NOT_BOUND,
         })?;
+        let words = &share.cells.rollback.words;
+        if words.active.load(Ordering::Acquire)
+            && RollbackScope::of_byte(words.scope.load(Ordering::Acquire)) != self.scope
+        {
+            return Err(EcsError::RollbackScopeChanged.fault());
+        }
         let label = label_now(&share.cells);
         share
             .cells
