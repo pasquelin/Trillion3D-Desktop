@@ -15,8 +15,8 @@ use t3dd_frame::conductor::{
 };
 
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service, image_graph,
-    main_graph, main_service, spec, step_graph, wait_for, within,
+    Probe, Rig, STEP_120, ServiceScript, config, idle_service, main_graph, main_service, spec,
+    step_graph, wait_for, within,
 };
 use t3dd_base::test_support::Lift;
 
@@ -42,9 +42,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let (images, stage) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         rig.settle(start);
         // The main service lot and an image in flight while five tracks are added.
         let held = (Lift::holding(&script.hold), Lift::holding(&images.hold));
@@ -168,12 +166,10 @@ fn lockstep_track_added_before_its_stage_follows_it() {
         };
         let mut rig = Rig::new(2, &settings);
         let probe = Arc::new(Probe::default());
-        let images = Arc::new(ImageProbe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.before", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 60, start);
         // Two steps of 120 per image of 60, from the first image: the stage added after the
         // track set them, and the slots hold them.
         let limit = rig.track_clock(track).limits().max_pending_ticks;
@@ -182,9 +178,7 @@ fn lockstep_track_added_before_its_stage_follows_it() {
             rig.cycle(start);
             images.images_count() >= 20
         });
-        wait_for("the lots back", || {
-            rig.conductor.lots_back() >= rig.conductor.in_flight()
-        });
+        rig.wait_lots_back();
         let seen = images.images.locked().clone();
         assert!(seen.iter().all(|image| image.ticks() == 2), "{seen:?}");
     });
