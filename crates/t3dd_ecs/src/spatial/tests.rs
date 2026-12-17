@@ -67,30 +67,21 @@ pub(super) fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
 /// is the one of every system, measured by `system_node_allocates_nothing`.
 #[test]
 fn propagation_allocates_nothing() -> Result<(), EcsError> {
-    let mut world = world()?;
-    let made = forest(&mut world)?;
-    let mut state = [PropagationState::for_world(&world)?];
-    let share = share_of(&world)?;
-    let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
-    let mut turn = 0_u16;
-    let mut frame = |world: &mut World, costs| -> Result<(u64, u32), EcsError> {
-        world.set_propagation_costs(costs)?;
-        turn = turn.wrapping_add(1);
-        measured_step(world, &share, &mut state, &moved, turn)
-    };
+    let mut rig = PropagationRig::new()?;
+    let mut state = [PropagationState::for_world(&rig.world)?];
     for _ in 0..3 {
-        frame(&mut world, DIRTY_TREES)?;
-        frame(&mut world, LEVELS)?;
+        rig.frame(&mut state, DIRTY_TREES)?;
+        rig.frame(&mut state, LEVELS)?;
     }
-    let before = world.hierarchy_status()?;
+    let before = rig.world.hierarchy_status()?;
     for _ in 0..5 {
-        let (in_series, blocks) = frame(&mut world, DIRTY_TREES)?;
+        let (in_series, blocks) = rig.frame(&mut state, DIRTY_TREES)?;
         assert_eq!(in_series, 0);
         // Chunks of entities alone, and the trees: several tasks.
         assert!(blocks > 2, "{blocks}");
-        assert_eq!(frame(&mut world, LEVELS)?.0, 0);
+        assert_eq!(rig.frame(&mut state, LEVELS)?.0, 0);
     }
-    let after = world.hierarchy_status()?;
+    let after = rig.world.hierarchy_status()?;
     // Both forms ran, and computed, and the entities alone: an allocation-free run that
     // computes nothing proves nothing.
     assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 5);
@@ -107,36 +98,72 @@ fn propagation_allocates_nothing() -> Result<(), EcsError> {
 /// (docs/design/ecs.md amendment 46 point 1).
 #[test]
 fn propagation_in_passes_allocates_nothing() -> Result<(), EcsError> {
-    let mut world = world()?;
-    let made = forest(&mut world)?;
+    let mut rig = PropagationRig::new()?;
     let compiled = crate::settings::EcsSpatialSettings::default().depth_passes;
-    let mut passes = passes_of(&world, compiled)?;
-    let share = share_of(&world)?;
-    let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
-    let mut turn = 0_u16;
-    let mut frame = |world: &mut World, costs| -> Result<(u64, u32), EcsError> {
-        world.set_propagation_costs(costs)?;
-        turn = turn.wrapping_add(1);
-        measured_step(world, &share, &mut passes, &moved, turn)
-    };
+    let mut passes = passes_of(&rig.world, compiled)?;
     for _ in 0..3 {
-        frame(&mut world, DIRTY_TREES)?;
-        frame(&mut world, LEVELS)?;
+        rig.frame(&mut passes, DIRTY_TREES)?;
+        rig.frame(&mut passes, LEVELS)?;
     }
-    let before = world.hierarchy_status()?;
+    let before = rig.world.hierarchy_status()?;
     for _ in 0..5 {
-        assert_eq!(frame(&mut world, DIRTY_TREES)?.0, 0);
-        let (by_depths, blocks) = frame(&mut world, LEVELS)?;
+        assert_eq!(rig.frame(&mut passes, DIRTY_TREES)?.0, 0);
+        let (by_depths, blocks) = rig.frame(&mut passes, LEVELS)?;
         assert_eq!(by_depths, 0);
         assert!(blocks > 2, "{blocks}");
     }
-    let after = world.hierarchy_status()?;
+    let after = rig.world.hierarchy_status()?;
     assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 5);
     assert_eq!(after.level_runs - before.level_runs, 5);
     // Several passes by depths at each run by depths: the passes did share the work.
     assert!(after.depth_passes - before.depth_passes > 5);
-    assert!(is_exact(&mut world, &made)?);
+    assert!(is_exact(&mut rig.world, &rig.made)?);
     Ok(())
+}
+
+/// A world of the forest of `forest`, the share of its storage kept from one step to the next
+/// as a node keeps it, the entities moved at each step (one in seventeen), and the turn of the
+/// last step: the rig of the tests that step the propagation of a forest.
+struct PropagationRig {
+    world: World,
+    made: Vec<EntityHandle>,
+    share: StorageShare,
+    moved: Vec<EntityHandle>,
+    turn: u16,
+}
+
+impl PropagationRig {
+    /// The forest made, no step played yet.
+    fn new() -> Result<Self, EcsError> {
+        let mut world = world()?;
+        let made = forest(&mut world)?;
+        let share = share_of(&world)?;
+        let moved = made.iter().step_by(17).copied().collect();
+        Ok(Self {
+            world,
+            made,
+            share,
+            moved,
+            turn: 0,
+        })
+    }
+
+    /// The next step, under `costs`: what `step` gives.
+    fn frame(
+        &mut self,
+        passes: &mut [PropagationState],
+        costs: PropagationCosts,
+    ) -> Result<(u64, u32), EcsError> {
+        self.world.set_propagation_costs(costs)?;
+        self.step(passes)
+    }
+
+    /// The next step: the moves out of the measure, then the propagation of `passes` measured,
+    /// as `measured_step` gives it.
+    fn step(&mut self, passes: &mut [PropagationState]) -> Result<(u64, u32), EcsError> {
+        self.turn = self.turn.wrapping_add(1);
+        measured_step(&mut self.world, &self.share, passes, &self.moved, self.turn)
+    }
 }
 
 /// The rows of one depth share no chunk with the rows of another: each chunk of an archetype of
@@ -731,24 +758,20 @@ fn costs_not_finite_or_not_positive_are_refused() -> Result<(), EcsError> {
 /// propagation runs in series where the costs given made it run by depths.
 #[test]
 fn costs_cleared_go_back_to_the_series() -> Result<(), EcsError> {
-    let mut world = world()?;
-    let made = forest(&mut world)?;
-    let mut state = [PropagationState::for_world(&world)?];
-    let share = share_of(&world)?;
-    let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
-    world.set_propagation_costs(LEVELS)?;
-    let before = world.hierarchy_status()?;
-    measured_step(&mut world, &share, &mut state, &moved, 1)?;
-    let given = world.hierarchy_status()?;
+    let mut rig = PropagationRig::new()?;
+    let mut state = [PropagationState::for_world(&rig.world)?];
+    let before = rig.world.hierarchy_status()?;
+    rig.frame(&mut state, LEVELS)?;
+    let given = rig.world.hierarchy_status()?;
     assert_eq!(
         given.level_runs - before.level_runs,
         1,
         "by depths, the costs given"
     );
-    world.clear_propagation_costs()?;
-    assert_eq!(world.resource::<HierarchyTable>()?.costs, None);
-    measured_step(&mut world, &share, &mut state, &moved, 2)?;
-    let cleared = world.hierarchy_status()?;
+    rig.world.clear_propagation_costs()?;
+    assert_eq!(rig.world.resource::<HierarchyTable>()?.costs, None);
+    rig.step(&mut state)?;
+    let cleared = rig.world.hierarchy_status()?;
     assert_eq!(cleared.level_runs, given.level_runs, "no longer by depths");
     assert_eq!(
         cleared.dirty_tree_runs - given.dirty_tree_runs,
