@@ -23,7 +23,7 @@ pub(crate) fn frozen_sets(host: HostKind, profile: HostProfile) {
     let mut builder = SettingsBuilder::new(NO_MODULES, host, profile);
     for set in SETTING_SETS {
         if let Err(error) = builder.add_set(crate::MODULE_NAME, set) {
-            panic!("{error}");
+            panic!("{} on {host:?}: {error}", profile.as_str());
         }
     }
     if let Err(error) = builder.freeze() {
