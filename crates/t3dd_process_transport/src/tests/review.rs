@@ -133,12 +133,8 @@ fn the_calls_after_a_close_take_new_names() -> Outcome {
 #[test]
 fn a_line_at_its_bound_ended_by_cr_lf_is_passed() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial
-        .launch()
-        .description
-        .as_mut()
-        .map_err(|reason| reason.clone())?
-        .event_line_bytes = NonZeroU32::new(u32::try_from(CRLF_LINE_BYTES)?).ok_or("nil")?;
+    let event_line_bytes = NonZeroU32::new(u32::try_from(CRLF_LINE_BYTES)?).ok_or("nil")?;
+    trial.change_description(|description| description.event_line_bytes = event_line_bytes)?;
     let (mut heard, pending) = trial.heard_call("crlf_line")?;
     // Both lines passed: the first, as long as the bound once its `\r\n` taken off, is not cut.
     let stage = trial
@@ -153,12 +149,7 @@ fn a_line_at_its_bound_ended_by_cr_lf_is_passed() -> Outcome {
 #[test]
 fn a_transport_fallen_with_a_full_queue_is_born_again() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial
-        .launch()
-        .description
-        .as_mut()
-        .map_err(|reason| reason.clone())?
-        .queue_capacity = NonZeroU32::MIN;
+    trial.change_description(|description| description.queue_capacity = NonZeroU32::MIN)?;
     trial.enabled()?;
     let first = trial.call("hang", "first")?;
     trial.dir.ready("grandchild")?;

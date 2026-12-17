@@ -71,12 +71,8 @@ fn a_line_that_is_not_text_goes_to_the_tail_only() -> Outcome {
 #[test]
 fn a_line_past_its_bound_is_not_passed_and_the_next_one_is() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial
-        .launch()
-        .description
-        .as_mut()
-        .map_err(|reason| reason.clone())?
-        .event_line_bytes = NonZeroU32::new(crate::EVENT_LINE_BYTES_LEAST).ok_or("nil")?;
+    let event_line_bytes = NonZeroU32::new(crate::EVENT_LINE_BYTES_LEAST).ok_or("nil")?;
+    trial.change_description(|description| description.event_line_bytes = event_line_bytes)?;
     let (mut heard, pending) = trial.heard_call("long_line")?;
     // The line too long is not passed; the next one is, whole.
     let progress = trial.done_stages(&mut heard, &pending)?;

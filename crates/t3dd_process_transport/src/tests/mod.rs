@@ -326,6 +326,20 @@ impl Trial {
         self.launch.locked()
     }
 
+    /// Changes the description of the launch with `change`; why there is none, if none.
+    pub(crate) fn change_description(
+        &self,
+        change: impl FnOnce(&mut LaunchDescription),
+    ) -> Outcome {
+        change(
+            self.launch()
+                .description
+                .as_mut()
+                .map_err(|reason| reason.clone())?,
+        );
+        Ok(())
+    }
+
     /// Calls `name` with `args` as a person at a terminal ([`person`]): the envelope given at once,
     /// its job stepped once (a federated call is handed to the transport).
     pub(crate) fn ask(&mut self, name: &str, args: &str) -> Outcome<Box<Envelope>> {
