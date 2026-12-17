@@ -19,12 +19,10 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use t3dd_alloc::counting::AllocationWindow;
-use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
@@ -64,10 +62,6 @@ const HITCH_NAME: &str = "hitch";
 /// Whether the next lot of service of the main track holds for `HITCH`.
 static HITCH_ASKED: AtomicBool = AtomicBool::new(false);
 
-/// What each measured transition allocated, in bytes, in the order of `TRANSITIONS`: reserved
-/// before the run.
-static ALLOCATED: Mutex<[usize; TRANSITIONS.len()]> = Mutex::new([0; TRANSITIONS.len()]);
-
 /// At each service: the hitch, once, when asked.
 fn serve(_commands: &Registry) {
     if HITCH_ASKED.swap(false, Ordering::AcqRel) {
@@ -84,9 +78,11 @@ static ENTRY: PresentModule = present(&SERVED);
 /// The modules of the engine of the test.
 static PRESENT: [&PresentModule; 1] = [&ENTRY];
 
-/// Plays every transition once; with `measured`, each in a window whose bytes are noted.
-fn play(commands: &Registry, measured: bool) {
-    for (rank, (name, call)) in TRANSITIONS.iter().enumerate() {
+/// Plays every transition once; with `measured`, each in a window: what each allocated, in
+/// bytes, in the order of `TRANSITIONS` (nothing counted without `measured`).
+fn play(commands: &Registry, measured: bool) -> [usize; TRANSITIONS.len()] {
+    let mut allocated = [0; TRANSITIONS.len()];
+    for ((name, call), place) in TRANSITIONS.iter().zip(&mut allocated) {
         if *name == HITCH_NAME {
             HITCH_ASKED.store(true, Ordering::Release);
         }
@@ -97,12 +93,10 @@ fn play(commands: &Registry, measured: bool) {
         let window = measured.then(|| AllocationWindow::open(&COUNTING_ALLOCATOR));
         std::thread::sleep(PHASE);
         if let Some(window) = window {
-            let bytes = window.allocated_bytes();
-            if let Some(place) = ALLOCATED.locked().get_mut(rank) {
-                *place = bytes;
-            }
+            *place = window.allocated_bytes();
         }
     }
+    allocated
 }
 
 #[test]
@@ -119,17 +113,17 @@ fn frame_transitions_allocate_nothing() {
     let hand = {
         let commands = Arc::clone(&commands);
         std::thread::spawn(move || {
-            play(&commands, false);
-            play(&commands, true);
+            let _warm_up = play(&commands, false);
+            let allocated = play(&commands, true);
             ask_stop(&commands);
+            allocated
         })
     };
     drop(commands);
     run_to_its_stop(engine);
-    if hand.join().is_err() {
+    let Ok(allocated) = hand.join() else {
         panic!("the hand of the test failed");
-    }
-    let allocated = *ALLOCATED.locked();
+    };
     let allocating: Vec<String> = TRANSITIONS
         .iter()
         .zip(allocated)
