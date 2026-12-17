@@ -1503,8 +1503,7 @@ impl<'a> Walk<'_, 'a> {
             }
             _ => {}
         }
-        let deferred =
-            document.load(slot) == LoadMode::Deferred && !self.resolver.expanded.contains(&id);
+        let deferred = self.waits_deferred(document, slot, id);
         if extracting && deferred {
             // It waits in its subtree, under its parent of the source.
             return;

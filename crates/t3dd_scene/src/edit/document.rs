@@ -1012,7 +1012,6 @@ impl EditedDocument {
 
     // ---- what the world follows ----
 
-    /// Marks what `edit`, applied inside a gesture that goes on, changed: a field or a name.
     /// Marks what an edit refused midway, then half given back, may have left changed: its
     /// object when the edit names one place of the world, the document otherwise (the scene
     /// node then takes it whole).
@@ -1036,6 +1035,7 @@ impl EditedDocument {
         }
     }
 
+    /// Marks what `edit`, applied inside a gesture that goes on, changed: a field or a name.
     fn mark_edit(&mut self, edit: &Edit<'_>) {
         match *edit {
             Edit::SetField {
