@@ -411,3 +411,26 @@ impl<T> Recorder<T> {
             .unwrap_or_else(|_| panic!("the recorder is poisoned"))
     }
 }
+
+/// The whole of a batch of parts: the one entity of `census` without `aims`, after checking
+/// that `count` sources link to it by `part_of` and each aims at it.
+pub fn whole_aimed_by_its_parts(
+    world: &World,
+    census: &crate::script::Census,
+    (aims, part_of): (t3dd_ecs::ComponentKey, t3dd_ecs::ComponentKey),
+    count: usize,
+) -> t3dd_base::test_support::Outcome<EntityHandle> {
+    let mut whole = EntityHandle::DANGLING;
+    for entity in census.live() {
+        if !world.has(entity, aims)? {
+            whole = entity;
+        }
+    }
+    let mut sources = Vec::new();
+    world.for_each_source(part_of, whole, &mut |source, _| sources.push(source))?;
+    assert_eq!(sources.len(), count);
+    for source in sources {
+        assert_eq!(reflected::<Aims>(world, source)?.target, whole);
+    }
+    Ok(whole)
+}

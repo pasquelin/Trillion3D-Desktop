@@ -1188,6 +1188,21 @@ mod tests {
         }
     }
 
+    /// The value a build given `given` for the variable of `setting` must have, by the one
+    /// reading of a build setting: worked out apart from what the setting resolved.
+    fn build_value(setting: &BuildSetting, given: Option<&str>) -> u64 {
+        match BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            given,
+            setting.default(),
+            setting.bounds(),
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        }
+    }
+
     /// The depth of the walk is the build setting `ecs.deferred.reference_depth`: the value a
     /// build given the variable must have is worked out apart from what the setting resolved,
     /// from the text the test reads itself, with the default and the bounds the crate
@@ -1203,16 +1218,7 @@ mod tests {
             setting.bounds(),
             (REFERENCE_DEPTH_LEAST, REFERENCE_DEPTH_MOST)
         );
-        let expected = match BuildSetting::declare(
-            setting.key(),
-            setting.variable(),
-            option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH"),
-            setting.default(),
-            setting.bounds(),
-        ) {
-            Ok(declared) => declared.value(),
-            Err(refusal) => panic!("{}", refusal.message().as_str()),
-        };
+        let expected = build_value(&setting, option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH"));
         assert_eq!(u64::from(REFERENCE_DEPTH), expected);
     }
 
@@ -1225,16 +1231,7 @@ mod tests {
         assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_JUDGED_ROOM");
         assert_eq!(setting.default(), JUDGED_ROOM_DEFAULT);
         assert_eq!(setting.bounds(), (JUDGED_ROOM_LEAST, JUDGED_ROOM_MOST));
-        let expected = match BuildSetting::declare(
-            setting.key(),
-            setting.variable(),
-            option_env!("T3DD_ECS_DEFERRED_JUDGED_ROOM"),
-            setting.default(),
-            setting.bounds(),
-        ) {
-            Ok(declared) => declared.value(),
-            Err(refusal) => panic!("{}", refusal.message().as_str()),
-        };
+        let expected = build_value(&setting, option_env!("T3DD_ECS_DEFERRED_JUDGED_ROOM"));
         assert_eq!(
             u64::try_from(crate::deferred::values::JUDGED_ROOM).ok(),
             Some(expected)
@@ -1250,16 +1247,7 @@ mod tests {
         assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_CACHED_TYPES");
         assert_eq!(setting.default(), CACHED_TYPES_DEFAULT);
         assert_eq!(setting.bounds(), (CACHED_TYPES_LEAST, CACHED_TYPES_MOST));
-        let expected = match BuildSetting::declare(
-            setting.key(),
-            setting.variable(),
-            option_env!("T3DD_ECS_DEFERRED_CACHED_TYPES"),
-            setting.default(),
-            setting.bounds(),
-        ) {
-            Ok(declared) => declared.value(),
-            Err(refusal) => panic!("{}", refusal.message().as_str()),
-        };
+        let expected = build_value(&setting, option_env!("T3DD_ECS_DEFERRED_CACHED_TYPES"));
         assert_eq!(
             u64::try_from(crate::deferred::CACHED_TYPES).ok(),
             Some(expected)
@@ -1859,6 +1847,13 @@ mod tests {
         Ok(())
     }
 
+    /// The rules of `made` with the authority checked remotely.
+    fn remote_rules(made: &EcsSettings) -> EcsRules {
+        let mut running = made.clone();
+        running.authority.check = AuthorityCheck::Remote;
+        EcsRules::from_settings(&running, test_facts())
+    }
+
     /// A graph built for the mode that waits, bound before the world took it, is refused by the
     /// comparison of the binding, which says the two modes; once the graph bound before is let
     /// go and the rules applied again, it binds (amendment 25 point 32 (a)).
@@ -1866,9 +1861,7 @@ mod tests {
     fn a_graph_of_the_waiting_mode_is_refused_until_taken() -> Outcome {
         let made = EcsSettings::default();
         let mut world = world_of(&made)?;
-        let mut running = made.clone();
-        running.authority.check = AuthorityCheck::Remote;
-        let rules = EcsRules::from_settings(&running, test_facts());
+        let rules = remote_rules(&made);
         let bound = world.storage_binding()?.share();
         world.apply_rules(&rules)?;
         assert!(
@@ -1978,9 +1971,7 @@ mod tests {
         let made = EcsSettings::default();
         let mut world = world_of(&made)?;
         both(&world, None)?;
-        let mut running = made.clone();
-        running.authority.check = AuthorityCheck::Remote;
-        let rules = EcsRules::from_settings(&running, test_facts());
+        let rules = remote_rules(&made);
         // A mode received while a graph is bound waits.
         let bound = world.storage_binding()?.share();
         world.apply_rules(&rules)?;
@@ -2065,10 +2056,8 @@ mod tests {
     fn a_mode_set_directly_replaces_the_one_that_waits() -> Outcome {
         let made = EcsSettings::default();
         let mut world = world_of(&made)?;
-        let mut running = made.clone();
-        running.authority.check = AuthorityCheck::Remote;
         let bound = world.storage_binding()?.share();
-        world.apply_rules(&EcsRules::from_settings(&running, test_facts()))?;
+        world.apply_rules(&remote_rules(&made))?;
         assert_eq!(
             world.status()?.authority_check_waiting,
             Some(AuthorityCheck::Remote)

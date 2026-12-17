@@ -537,12 +537,7 @@ fn destroy_goes_deepest_first_and_counts_a_cascade() -> Outcome {
     assert_eq!(done.destroyed, vec![text(leaf), text(root)]);
     assert_eq!(done.detached, vec![text(child)]);
     // A source tethered to a target goes with it, and is counted.
-    let target = bench
-        .world
-        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
-    let source = bench
-        .world
-        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(2))]))?;
+    let (target, source) = bench.target_and_source()?;
     let tethered = bench
         .world
         .types()

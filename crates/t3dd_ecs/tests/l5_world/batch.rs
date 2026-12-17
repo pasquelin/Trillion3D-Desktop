@@ -8,14 +8,14 @@ use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::SectionId;
 use t3dd_ecs::{
     AppliedFrom, BatchOrigin, BatchProgress, CellKey, ComponentKey, CreationBatch, EcsError,
-    EcsRules, EntityHandle, FingerprintForm, StableIdentity, StructureKind, StructureObserver,
-    StructureRecord, World,
+    EcsRules, FingerprintForm, StableIdentity, StructureKind, StructureObserver, StructureRecord,
+    World,
 };
 
 use crate::machine;
 use crate::support::{
-    Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, reflected, type_key,
-    types,
+    Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, type_key, types,
+    whole_aimed_by_its_parts,
 };
 
 /// What the observers of a world received: the origin of each application and its creations.
@@ -424,19 +424,7 @@ fn batch_rows_reference_each_other_and_link() -> Outcome {
     // Cut after the parts: their target is not created yet, their links wait for it.
     let calls = apply_all(&mut world, &mut batch, BatchOrigin::World)?;
     assert_eq!(rows_per_call(&calls), [3, 1]);
-    let mut whole_entity = EntityHandle::DANGLING;
-    let mut sources = Vec::new();
-    // The whole is the one entity without aims.
-    for entity in census.live() {
-        if !world.has(entity, aims)? {
-            whole_entity = entity;
-        }
-    }
-    world.for_each_source(part_of, whole_entity, &mut |source, _| sources.push(source))?;
-    assert_eq!(sources.len(), 3);
-    for source in sources {
-        assert_eq!(reflected::<Aims>(&world, source)?.target, whole_entity);
-    }
+    let whole_entity = whole_aimed_by_its_parts(&world, &census, (aims, part_of), 3)?;
     // Destroying the whole destroys its parts.
     world.destroy_now(whole_entity)?;
     assert_eq!(world.status()?.entities, 0);

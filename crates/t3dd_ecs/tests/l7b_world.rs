@@ -1225,14 +1225,18 @@ fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
         ),
         (&KEY_REFUSED, "the key of a setting is segments"),
     ] {
-        let refused = decl.build_for(&setup).err().ok_or("refused")?;
-        assert_eq!(
-            t3dd_base::HasErrorCode::code(&refused),
-            t3dd_ecs::codes::PASSES_REFUSED
-        );
-        assert!(refused.to_string().contains(said), "{said}: {refused}");
+        assert_passes_refused(&decl.build_for(&setup).err().ok_or("refused")?, said);
     }
     Ok(())
+}
+
+/// `refused` is a refusal of passes that says `said`.
+fn assert_passes_refused(refused: &EcsError, said: &str) {
+    assert_eq!(
+        t3dd_base::HasErrorCode::code(refused),
+        t3dd_ecs::codes::PASSES_REFUSED
+    );
+    assert!(refused.to_string().contains(said), "{said}: {refused}");
 }
 
 #[test]
@@ -1266,12 +1270,7 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
             "the count of passes is an integer with bounds",
         ),
     ] {
-        let refused = decl.passes_setting(index).err().ok_or("refused")?;
-        assert_eq!(
-            t3dd_base::HasErrorCode::code(&refused),
-            t3dd_ecs::codes::PASSES_REFUSED
-        );
-        assert!(refused.to_string().contains(said), "{said}: {refused}");
+        assert_passes_refused(&decl.passes_setting(index).err().ok_or("refused")?, said);
     }
     Ok(())
 }
