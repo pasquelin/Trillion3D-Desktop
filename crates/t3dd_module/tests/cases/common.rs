@@ -1410,10 +1410,9 @@ pub fn declaring(
 /// A host of a test on its own scheduler, with its world and the registry of its commands: said
 /// (`said`, `said_off`), its board published with the commands `module.*` (`said_asking`) so
 /// that its events are said; or prepared on the registry of the tests without a command
-/// (`prepared`), its world reading the sets of a settings service (`launched`, `installed`, through
-/// `reads_settings`); or
-/// prepared on the registry given (`prepared_by`), or running with the values given
-/// (`prepared_with`).
+/// (`prepared`), its world reading the sets of a settings service (`launched`, `installed`,
+/// through `reads_settings`); or prepared on the registry given (`prepared_by`), or running with
+/// the values given (`prepared_with`).
 /// Each takes the scheduler of the tests; its form ending in `_on` (`said_on`, `said_off_on`,
 /// `prepared_on`) takes the scheduler given instead. The test serves it through
 /// `ServiceContext::main(&mut bench.world)`. Its fields are dropped in their order when a test

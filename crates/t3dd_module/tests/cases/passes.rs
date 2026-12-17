@@ -1063,7 +1063,7 @@ fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
 fn a_host_without_the_launch_holds_no_world() -> Outcome {
     let mut bench = Bench::prepared(&[], false)?;
     let mut service = spatial_service()?;
-    // A world of its own, not the main one: the refusal comes from the missing launch alone.
+    // A world of its own, not the main one, which the host refuses with the same code.
     let other = world()?;
     let refused = bench
         .host
