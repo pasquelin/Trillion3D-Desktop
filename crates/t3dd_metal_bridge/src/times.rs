@@ -232,6 +232,16 @@ impl<T> TimeKeeper<T> {
     }
 }
 
+/// The image, the time and the kind of each time in `entries`, in their order: what the tests of
+/// the times and of the surface compare.
+#[cfg(test)]
+pub(crate) fn ids_times_and_kinds(entries: &[PresentedTime]) -> Vec<(usize, f64, PresentedKind)> {
+    entries
+        .iter()
+        .map(|entry| (entry.drawable_id, entry.seconds, entry.kind))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,10 +353,7 @@ mod tests {
         assert_eq!(keeper.counts().without_time, 1);
         let entries = keeper.untaken();
         assert_eq!(
-            entries
-                .iter()
-                .map(|entry| (entry.drawable_id, entry.seconds, entry.kind))
-                .collect::<Vec<_>>(),
+            ids_times_and_kinds(&entries),
             [(10, 1.0, PresentedKind::Estimated)]
         );
         keeper.keep(3, 13, None, || 9.0);

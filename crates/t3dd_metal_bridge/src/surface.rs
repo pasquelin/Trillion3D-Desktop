@@ -1406,9 +1406,9 @@ fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) -> Result<(), BridgeError>
 }
 
 /// Sets the color space of `layer` (§3.20, P191). Under macOS, sRGB, Display P3 and sRGB extended
-/// come from `NSColorSpace` of `objc2-app-kit`, without `unsafe`; under iOS, where `objc2-app-kit`
-/// does not exist, they come from their names, read from Core Graphics, as the three spaces
-/// `NSColorSpace` does not have do everywhere. A space the system does not make is refused, the
+/// come from `NSColorSpace` of `objc2-app-kit`, without `unsafe`; off macOS (iOS, tvOS,
+/// visionOS), where `objc2-app-kit` does not exist, they come from their names, read from Core
+/// Graphics, as the three spaces `NSColorSpace` does not have do everywhere. A space the system does not make is refused, the
 /// layer's as it was (`gpu.path_blocked`).
 fn set_color_space(layer: &CAMetalLayer, space: SurfaceColorSpace) -> Result<(), BridgeError> {
     let name = match space {
@@ -2596,10 +2596,7 @@ mod tests {
         shared.take_spilled(&mut seen, &mut times);
         let entries = times.untaken();
         assert_eq!(
-            entries
-                .iter()
-                .map(|entry| (entry.drawable_id, entry.seconds, entry.kind))
-                .collect::<Vec<_>>(),
+            crate::times::ids_times_and_kinds(&entries),
             [(1, 1.0, PresentedKind::Estimated)],
             "the oldest entered, estimated"
         );
