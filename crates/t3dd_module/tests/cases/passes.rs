@@ -154,10 +154,10 @@ impl LentSettings {
 type Launched = (Scheduler, ModuleHost, World, LentSettings, usize);
 
 /// The host of `Launched`, the modules `present` in it, none asked on. Unlike `launch_in_force`
-/// and `launched` of the common aids, whose launch reads no setting of passes and is never
-/// compiled, the target of the launch reads the counts of passes of the registry, as the facade
-/// reads them, and the launch is compiled — the nodes of its propagation counted — and its graphs
-/// said in force.
+/// and `launched` of the common aids, whose launch reads no setting of passes and whose
+/// propagation is never counted, the target of the launch reads the counts of passes of the
+/// registry, as the facade reads them, and the launch is compiled — the nodes of its propagation
+/// counted — and its graphs said in force.
 fn passes_host(present: &[&'static PresentModule]) -> Outcome<Launched> {
     let scheduler = scheduler()?;
     let commands = commands()?;
@@ -362,8 +362,8 @@ fn older_recipe(
 }
 
 /// Over the lots `lots`, each making no value running for the reason `why` and served by node S3,
-/// the count of passes `written` still waits (`passes_waiting`), and no recipe of the main world
-/// is built in any of them.
+/// the count of passes `written` still waits (`passes_waiting`), and no recipe, of the main world
+/// or of another world held, is built in any of them.
 fn passes_wait_over(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
@@ -377,6 +377,7 @@ fn passes_wait_over(
     for at in lots {
         let report = lot_served_quiet(host, ctx, settings, at, None, why);
         assert!(!report.recipe_built, "lot {at}: {report:?}");
+        assert_eq!(report.world_recipes_built, 0, "lot {at}: {report:?}");
         let values = running_and_effective(&settings.service, setting)?;
         assert_eq!(values, waiting, "lot {at}");
     }
