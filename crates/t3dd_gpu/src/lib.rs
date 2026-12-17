@@ -76,6 +76,7 @@ mod settings {
 }
 mod surface;
 mod system;
+mod timing;
 mod tape {
     pub(crate) mod chunk_pool;
     pub(crate) mod cut;
@@ -182,7 +183,7 @@ pub use settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PUSH_DATA_HIGHEST, PoolCounts, TapeOptions, TapeSizes,
 };
-pub use settings::timing::GpuTimingSettings;
+pub use settings::timing::{GpuTimingSettings, TimingScopes};
 pub use settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
     GpuWatchSettings, MetalWatchMode, WatchOptions,
@@ -208,5 +209,9 @@ pub use tape::kept::KeptTape;
 pub use tape::recorder::{
     CommandTape, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind, PassRecorder, PassRegion,
     TapeChunks, TapeReader,
+};
+pub use timing::{
+    ClockSample, GpuImageTime, GpuTimestamp, NumberedImage, TickPeriod, TimedRange, TimestampMark,
+    TimingCounts,
 };
 pub use watch::ReserveCount;

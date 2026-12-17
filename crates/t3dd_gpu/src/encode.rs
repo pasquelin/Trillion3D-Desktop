@@ -2670,7 +2670,7 @@ pub(crate) mod tests {
         };
         let (x, y) = (buffer(&device, 1), buffer(&device, 1));
         image(vec![ImageTape::Recorded(fill_word(&device, x, 1))]);
-        device.submit_image();
+        device.submit_image(None);
         drop(taken_back(&device));
         // The buffer the form names destroyed between the plan and the submission, with no
         // service point between: the form runs in its submission.
@@ -2678,13 +2678,13 @@ pub(crate) mod tests {
         image(vec![ImageTape::Kept(kept_copy_word(&device, x, y))]);
         assert_eq!(noted(&device), 1, "the form chosen at the plan");
         assert_eq!(device.destroy(DeviceObject::Buffer(x)), Ok(()));
-        device.submit_image();
+        device.submit_image(None);
         assert_eq!(words(&device, y), [1], "the form ran in its submission");
         // The next plan finds it stale: in retreat, given back only once its queue reached the
         // value of that submission.
         image(vec![ImageTape::Kept(kept_back(&device))]);
         assert_eq!(noted(&device), 0, "stale at the plan");
-        device.submit_image();
+        device.submit_image(None);
         let sent = device.last_submitted(main);
         let kept = kept_back(&device);
         device.serve_kept_forms();
@@ -2702,7 +2702,7 @@ pub(crate) mod tests {
         // submission: the reference skips the command and counts it, never a run on it.
         let (x, y) = (buffer(&device, 1), buffer(&device, 1));
         image(vec![ImageTape::Recorded(fill_word(&device, x, 5))]);
-        device.submit_image();
+        device.submit_image(None);
         drop(taken_back(&device));
         image(vec![ImageTape::Kept(kept_copy_word(&device, x, y))]);
         assert_eq!(noted(&device), 1, "the form chosen at the plan");
@@ -2710,7 +2710,7 @@ pub(crate) mod tests {
         let _ = device.serve_objects();
         assert_eq!(device.resource(DeviceObject::Buffer(x)), None, "given back");
         let skipped = realization.skipped_at_submit();
-        device.submit_image();
+        device.submit_image(None);
         assert_eq!(
             words(&device, y),
             [0],
