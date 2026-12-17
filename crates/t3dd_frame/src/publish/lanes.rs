@@ -136,10 +136,11 @@ impl<T> LaneFamily<T> {
     #[cold]
     #[inline(never)]
     pub(crate) fn kept(&self) -> (usize, usize) {
-        let kept = self.lanes.iter().filter(|lane| lane.capacity() > 0);
-        let width = kept.clone().count();
-        let room = kept.map(FrameBuffer::capacity).max().unwrap_or(0);
-        (width, room)
+        self.lanes
+            .iter()
+            .map(FrameBuffer::capacity)
+            .filter(|&room| room > 0)
+            .fold((0, 0), |(width, most), room| (width + 1, most.max(room)))
     }
 
     /// At a step of a slot whose family holds no lane in use (a slot started again, or whose

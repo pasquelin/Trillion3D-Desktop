@@ -124,6 +124,13 @@ impl Package {
         shape.is_none_or(|shape| shape.held_by(&self.transforms, self.transforms.capacity()))
     }
 
+    /// Whether it holds the index of `steps` steps and the shape `shape` (`holds_steps`,
+    /// `holds_shape`).
+    #[inline]
+    fn holds(&self, steps: usize, shape: Option<FamilyShape>) -> bool {
+        self.holds_steps(steps) && self.holds_shape(shape)
+    }
+
     /// Room for the index of `steps` steps, and its family of the transforms given `shape`: the
     /// family a slot gets in the exchange holds the lanes it keeps, at their room, and room for
     /// every lane the slot may hold, so that no step takes a spare for it nor grows it. Off the
@@ -220,7 +227,8 @@ pub struct ConsumerReserve {
     /// (`frame.consumer_lanes`).
     account: MemoryAccount,
     /// The shape of the family of the transforms each package holds: one covering every shape
-    /// a slot asked since its packages last took one (`frame.md` amendment 71); none before a slot asked one.
+    /// a slot asked since its packages last took one (`frame.md` amendment 71); none before a
+    /// slot asked one.
     shape: Option<FamilyShape>,
     /// The images a package of it was lent at, its reserve short.
     short: u64,
@@ -365,8 +373,8 @@ impl ConsumerReserve {
     /// An empty package that holds the index of `steps` steps, to take a slot with; `None` when
     /// none is left, or none holds such an index: the reserve is short, said once per image by
     /// `note_short`. A package whose family of the transforms is smaller than `shape`, the one
-    /// its slot keeps, is taken all the same, and the shape noted: every package gets it at the
-    /// next point of service of its stage (`reshape_now`). No allocation.
+    /// its slot keeps, is taken all the same, and the shape noted: every empty package gets it at
+    /// the next point of service of its stage (`reshape_now`). No allocation.
     #[inline]
     pub(crate) fn take_empty(
         &mut self,
@@ -476,14 +484,11 @@ impl ConsumerReserve {
         // next point of service, once its image gave it back.
         let (steps, shape, account) = (self.steps, self.shape, self.account);
         for package in &mut self.empty {
-            if !package.holds_steps(steps) || !package.holds_shape(shape) {
+            if !package.holds(steps, shape) {
                 package.reserve_steps(steps, shape, account);
             }
         }
-        let lacking = self
-            .held
-            .iter()
-            .any(|package| !package.holds_steps(steps) || !package.holds_shape(shape));
+        let lacking = self.held.iter().any(|package| !package.holds(steps, shape));
         self.short_now = false;
         self.reshape = lacking;
         if !lacking {
@@ -493,8 +498,8 @@ impl ConsumerReserve {
         self.at_bound = total >= bound;
     }
 
-    /// The account and the room of each lane of the largest family of lanes of the transforms the
-    /// reserve holds: what a package made now is warmed to. Off the image.
+    /// The room of each lane of the largest family of lanes of the transforms the reserve holds:
+    /// what a package made now is warmed to. Off the image.
     fn widest_family(&self) -> Vec<usize> {
         self.empty
             .iter()
