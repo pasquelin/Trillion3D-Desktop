@@ -1030,9 +1030,10 @@ mod tests {
 
     /// The profiles given by `--config` are those of the root manifest, and the dependencies of
     /// the leaves are built at the level of the engine's. The dev level, the floor of
-    /// `.cargo/config.toml`, is read by `bench_runner::floor_cpu`, whose test reads it there.
+    /// `.cargo/config.toml`, is not checked here: `bench_runner::floor_cpu` reads it, and its own
+    /// test reads it in that file.
     #[test]
-    fn the_profiles_and_the_dev_level_are_the_engine_s() {
+    fn the_profiles_are_the_engine_s() {
         let manifest = include_str!("../../../Cargo.toml");
         let table = |name: &str| profile_table(manifest, &format!("[{name}]"));
         for (name, prefix) in [
