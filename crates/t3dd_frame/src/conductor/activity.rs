@@ -209,6 +209,25 @@ impl Place {
             since: AtomicU64::new(0),
         }
     }
+
+    /// Replaces the word of the place by `next` of it, while the place is still the taking of
+    /// `epoch` (taken, out of writing): its names, read while it is still this taking's (once
+    /// free, another may take it and write its own), and the word replaced; `None` once given
+    /// back or taken again by another.
+    #[inline]
+    fn swap_taking(&self, epoch: u64, next: impl Fn(u64) -> u64) -> Option<((u32, u32), u64)> {
+        let names = (
+            self.holder.load(Ordering::Acquire),
+            self.module.load(Ordering::Acquire),
+        );
+        self.word
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                let own = word & TAKEN != 0 && word & WRITING == 0 && epoch_of(word) == epoch;
+                own.then(|| next(word))
+            })
+            .ok()
+            .map(|word| (names, word))
+    }
 }
 
 /// The places of activity of one stage, and their total.
@@ -415,27 +434,7 @@ impl Board {
     ) -> Option<u64> {
         let activity = self.stage(usize::from(stage))?;
         let place = activity.places.get(at)?;
-        // Its names read while it is still this taking's: once free, another may take it and
-        // write its own.
-        let (holder, module) = (
-            place.holder.load(Ordering::Acquire),
-            place.module.load(Ordering::Acquire),
-        );
-        let mut word = place.word.load(Ordering::Acquire);
-        loop {
-            if word & TAKEN == 0 || word & WRITING != 0 || epoch_of(word) != epoch {
-                return None;
-            }
-            match place.word.compare_exchange_weak(
-                word,
-                freed(word),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(seen) => word = seen,
-            }
-        }
+        let ((holder, module), word) = place.swap_taking(epoch, freed)?;
         let holds = count_of(word);
         self.lower_total(stage, activity, holds);
         if let Some(count) = self
@@ -960,27 +959,12 @@ impl OutputBoard {
     ) -> Result<u64, FrameError> {
         let stage = output.to_raw();
         let (activity, place, epoch) = self.place_of(output, module, holder)?;
-        let names = (
-            place.holder.load(Ordering::Acquire),
-            place.module.load(Ordering::Acquire),
-        );
-        let mut word = place.word.load(Ordering::Acquire);
-        loop {
-            // Given back, or taken again by another, since it was found: not the place named.
-            if word & TAKEN == 0 || word & WRITING != 0 || epoch_of(word) != epoch {
-                return Err(unknown_holder(output));
-            }
-            let cleared = word_of(true, epoch_of(word), generation_of(word) + 1, 0);
-            match place.word.compare_exchange_weak(
-                word,
-                cleared,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(seen) => word = seen,
-            }
-        }
+        // Given back, or taken again by another, since it was found: not the place named.
+        let (names, word) = place
+            .swap_taking(epoch, |word| {
+                word_of(true, epoch_of(word), generation_of(word) + 1, 0)
+            })
+            .ok_or_else(|| unknown_holder(output))?;
         let holds = count_of(word);
         self.board.lower_total(stage, activity, holds);
         activity.resets.fetch_add(1, Ordering::Relaxed);
