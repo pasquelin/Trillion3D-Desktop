@@ -79,8 +79,17 @@ pub fn edit_in_track(
         Ok(applied) => applied,
         Err(EditError::HalfDone) => {
             // The document is as far as it got: the world follows it as it can, and the
-            // half-done edit is what is said; a refusal of the projection never hides it.
-            let _followed = follow(ctx, document);
+            // half-done edit is what is said; a refusal of the projection never hides it, and
+            // goes to the journal.
+            if let Err(error) = follow(ctx, document) {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "{}: the world of the track did not follow the document of handle {} edited half way",
+                    error.code().as_str(),
+                    document.raw().index()
+                );
+            }
             return Err(EditError::HalfDone.to_command());
         }
         Err(error) => return Err(error.to_command()),

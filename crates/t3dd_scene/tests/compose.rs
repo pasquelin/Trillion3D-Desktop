@@ -5741,3 +5741,35 @@ fn override_parent_waits_with_a_deferred_object_only_when_it_is_the_highest() ->
     assert!(parents_first(&resolution));
     Ok(())
 }
+
+#[test]
+fn override_parent_keeps_waiting_with_a_deferred_object_under_one_never_walked_out() -> Outcome {
+    // The lamp and its deferred shade lie in a deferred cupboard; the table moves under the
+    // bulb of the shade, the lamp under the shelf. The lamp, inside the cupboard, is never
+    // walked out: the table waits with the shade, its move never unreachable.
+    let cupboard = LAMP_WITH_A_SHADE
+        .replacen(
+            "name = \"Lamp\"\nparent = \"5a5a000000000000-0000000000000010\"",
+            "name = \"Lamp\"\nparent = \"5a5a000000000000-0000000000000017\"",
+            1,
+        )
+        .replacen(
+            "[[object]]\nid = \"5a5a000000000000-0000000000000012\"",
+            "[[object]]\nid = \"5a5a000000000000-0000000000000017\"\nname = \"Cupboard\"\norder = \"a2\"\nload = \"deferred\"\n\n[[object]]\nid = \"5a5a000000000000-0000000000000012\"",
+            1,
+        );
+    let overrides = format!(
+        "{}{}",
+        moved(0x10, &furniture_chain(0x16)),
+        moved(0x11, &furniture_chain(0x12)),
+    );
+    let mut open = Open::new()?;
+    open.open(&cupboard)?;
+    open.open(&furnished(&overrides))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    assert!(resolution.deferred().contains(&in_room(0x17)));
+    assert_eq!(move_state(&resolution, 0x10), Some(OverrideState::Deferred));
+    assert!(resolution.held().contains(&in_room(0x10)));
+    assert!(parents_first(&resolution));
+    Ok(())
+}

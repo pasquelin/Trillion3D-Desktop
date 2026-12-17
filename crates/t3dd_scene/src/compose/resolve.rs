@@ -405,6 +405,8 @@ pub struct Resolver {
     /// The objects to walk out of the subtree that holds them, their own move possible: where
     /// each stands (they are not walked twice).
     extracted: FastMap<StableId, Extraction>,
+    /// The objects queued to be walked out at the last settling.
+    queued: Vec<StableId>,
     /// The movers released under an object, in the order of their keys, and by the scope
     /// that lists its children and the rank of that object, the range still to place among
     /// them: the roots of the composition of an instance, under it too, are another list.
@@ -513,6 +515,7 @@ impl Resolver {
         self.stopped.clear();
         self.open_movers.clear();
         self.extracted.clear();
+        self.queued.clear();
         self.arrivals.clear();
         self.arriving.clear();
         self.extracting = false;
@@ -1936,6 +1939,15 @@ impl<'a> Walk<'_, 'a> {
             }
         }
         let mut acted = false;
+        // The walk is over (its frames all taken): an extraction queued at the last settling
+        // that wrote nothing (its visit left early) is refused.
+        for id in self.resolver.queued.drain(..) {
+            if let Some(state) = self.resolver.extracted.get_mut(&id)
+                && *state == Extraction::Queued
+            {
+                *state = Extraction::Refused;
+            }
+        }
         let mut work = core::mem::take(&mut self.resolver.fate_work);
         let mut cycles = core::mem::take(&mut self.resolver.cycles);
         cycles.clear();
@@ -1969,6 +1981,7 @@ impl<'a> Walk<'_, 'a> {
                 } => match self.resolver.extracted.get(&id) {
                     None => {
                         self.resolver.extracted.insert(id, Extraction::Queued);
+                        self.resolver.queued.push(id);
                         // Its move goes to a placed parent: the parent of the source is never
                         // taken from here (`Frame::Extracted`).
                         self.resolver.frames.push(Frame::Extracted { scope, slot });
@@ -2108,9 +2121,10 @@ impl<'a> Walk<'_, 'a> {
                     }
                     path.push(at);
                     current = at;
-                    if object.is_some() {
+                    if matches!(object, Some((_, _, Some(_)))) {
                         // An object not met yet above the deferred one, to walk out first: the
-                        // mover waits with a deferred object only when it is the highest.
+                        // mover waits with a deferred object only when it is the highest. One
+                        // of no known scope is never walked out: the deferred one stays.
                         deferred = None;
                     }
                     unmet = object;
@@ -2755,8 +2769,6 @@ mod tests {
         Ok(document)
     }
 
-    /// The deepest nesting a resolution admits is the one of its setting.
-
     #[test]
     fn the_marks_of_a_path_need_no_emptying_and_survive_their_wrap() {
         let mut marks = PathMarks::default();
@@ -2772,6 +2784,7 @@ mod tests {
         assert!(marks.insert(1));
         assert!(!marks.insert(1));
     }
+    /// The deepest nesting a resolution admits is the one of its setting.
     #[test]
     fn the_depth_of_a_resolution_follows_its_setting() -> Outcome {
         let types = TypeRegistry::new().freeze()?;

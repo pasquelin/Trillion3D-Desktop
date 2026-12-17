@@ -267,17 +267,13 @@ impl EditedDocument {
             _ => match self.change(edit, true, ids) {
                 Ok(Some(before)) => Ok(OneOrMore::One([before])),
                 Ok(None) => return Ok(Applied::Unchanged),
-                Err(error) => {
-                    if matches!(error, EditError::HalfDone) {
-                        self.mark_half_done(edit);
-                    }
-                    Err(error)
-                }
+                Err(error) => Err(error),
             },
         };
         let parts = match made {
             Ok(parts) => parts,
             Err(EditError::HalfDone) => {
+                self.mark_half_done(edit);
                 // The document is as far as it got: what could be redone no longer applies,
                 // and the world follows what was marked.
                 self.redo.clear();
@@ -1173,6 +1169,7 @@ impl EditedDocument {
     /// refused gives the ones undone again.
     pub(crate) fn revert(&mut self, step: &SceneStep) -> Result<(), EditError> {
         let revision = self.document.revision;
+        let marked = self.marks.len();
         self.document.advance_revision();
         let changes = step.changes();
         for (rank, before) in changes.iter().enumerate().rev() {
@@ -1209,6 +1206,8 @@ impl EditedDocument {
                     if !whole {
                         return Err(EditError::HalfDone);
                     }
+                    // All given back: nothing for the world to follow.
+                    self.marks.truncate(marked);
                     self.document.revision = revision;
                     return Err(error);
                 }
@@ -1228,6 +1227,7 @@ impl EditedDocument {
     /// change refused undoes the ones done again, their entries back on the stack.
     pub(crate) fn reapply(&mut self, step: &SceneStep) -> Result<(), EditError> {
         let revision = self.document.revision;
+        let marked = self.marks.len();
         self.document.advance_revision();
         let changes = step.changes();
         for (rank, before) in changes.iter().enumerate() {
@@ -1256,6 +1256,8 @@ impl EditedDocument {
                 if !whole {
                     return Err(EditError::HalfDone);
                 }
+                // All given back: nothing for the world to follow.
+                self.marks.truncate(marked);
                 self.document.revision = revision;
                 return Err(error);
             }
