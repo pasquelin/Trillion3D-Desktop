@@ -275,6 +275,7 @@ pub fn named<P: Copy>(all: &[P], name_of: fn(P) -> &'static str, name: &str) -> 
 /// For the tests of a part: each path of `all` is found by its name, by `name_of`, and the name
 /// `unknown` finds none.
 #[cfg(test)]
+#[track_caller]
 pub fn assert_each_path_named<P: Copy + PartialEq + core::fmt::Debug>(
     all: &[P],
     name_of: fn(P) -> &'static str,
