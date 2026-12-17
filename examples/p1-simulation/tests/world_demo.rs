@@ -4,18 +4,24 @@
 //! is given to the probe of the scheduler once warmed up, the image played on one participant
 //! (`task.frame_workers` at 1), as the probe asks; the services of the background are turned off
 //! by setting, as the guards of C-2 turn them off. The tasks of the engine are the business of
-//! `alloc_frame.rs` and `alloc_per_task.rs`: this program judges the systems of the game.
+//! `alloc_frame.rs` and `alloc_per_task.rs`: this program judges the systems of the game. A module
+//! of the tests counts the movers of the world at each service, so that the swarm is seen to run:
+//! as many movers as the births of a span.
 
 mod common;
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use p1_simulation::world_demo;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{HostKind, HostSet};
+use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, Nanos};
 use t3dd_command::Registry;
-use t3dd_module::PresentModule;
+use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::query::QueryState;
+use t3dd_module::{
+    ModuleDefinition, PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext,
+};
 
 use self::common::{
     Folder, Served, answer, ask_stop, nothing_at_stop, present, run_to_its_stop, started,
@@ -32,6 +38,75 @@ const MEASURED: u32 = 120;
 
 /// Fixed (format): what the name of every task of a system of the game starts with.
 const GAME_TASKS: &str = "demo.";
+
+/// Fixed (test): the span of the movers the launch sets (`demo.lifespan_steps`), within the
+/// warm-up.
+const LIFESPAN_STEPS: usize = 30;
+
+/// Fixed (structure): the instant of a due of service already passed, which makes the host serve
+/// the watch at each lot of service of the main track.
+const PASSED: Nanos = Nanos(0);
+
+/// The movers of the world at the last service of the watch.
+static MOVERS: AtomicUsize = AtomicUsize::new(0);
+
+/// The watch of the swarm: a module of the tests served at each lot, which counts the movers of
+/// the world. Its query is made at its first service, before the warm-up ends: a count then
+/// allocates nothing.
+struct Watch;
+
+impl ModuleDefinition for Watch {
+    t3dd_module::declares_nothing!();
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        context.opener().request_service();
+        Ok(Box::new(Watching(None)))
+    }
+}
+
+/// The watch, installed: its query of the movers, once made.
+struct Watching(Option<QueryState<&'static world_demo::Lifespan>>);
+
+impl PreparedModule for Watching {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for Watching {
+    t3dd_module::trims_nothing!();
+    t3dd_module::stops_nothing!();
+
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        if self.0.is_none() {
+            self.0 = QueryState::new(ctx.world.types()).ok();
+        }
+        let Some(state) = self.0.as_mut() else {
+            return;
+        };
+        let mut movers = 0;
+        if let Ok(mut query) = ctx.world.query(state, WorldVersion(0)) {
+            let _walked = query.for_each_chunk(|view| movers += view.len());
+        }
+        MOVERS.store(movers, Ordering::Relaxed);
+    }
+
+    fn service_due(&self) -> Option<Nanos> {
+        Some(PASSED)
+    }
+}
+
+/// The watch.
+static WATCH: Watch = Watch;
+
+/// Its entry.
+static WATCH_ENTRY: PresentModule = PresentModule::new(
+    ModuleName("watch"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &WATCH,
+);
 
 /// The services of the module of the tests so far.
 static SERVICES: AtomicU32 = AtomicU32::new(0);
@@ -69,8 +144,8 @@ static GAME: PresentModule = PresentModule::new(
     &world_demo::MODULE,
 );
 
-/// The modules of the engine of the test: the game's, then the module of the tests.
-static PRESENT: [&PresentModule; 2] = [&GAME, &ENTRY];
+/// The modules of the engine of the test: the game's, the watch, then the module of the tests.
+static PRESENT: [&PresentModule; 3] = [&GAME, &WATCH_ENTRY, &ENTRY];
 
 #[test]
 fn the_systems_of_the_game_allocate_nothing() {
@@ -93,6 +168,13 @@ fn the_systems_of_the_game_allocate_nothing() {
         panic!("task.probe.status or command.describe was queued, or never called")
     });
     assert_eq!(described["status"], "done", "{described}");
+    let per_step =
+        usize::try_from(world_demo::DemoSettings::default().spawn_per_step).unwrap_or(usize::MAX);
+    assert_eq!(
+        MOVERS.load(Ordering::Relaxed),
+        per_step * LIFESPAN_STEPS,
+        "the swarm ran: the births of a span live"
+    );
     let result = &status["result"];
     assert_eq!(result["counting"], true, "{status}");
     let tasks = result["tasks"].as_array().map_or(&[][..], Vec::as_slice);
