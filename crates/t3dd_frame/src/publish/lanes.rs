@@ -84,13 +84,80 @@ impl<T> LaneFamily<T> {
     #[cold]
     #[inline(never)]
     fn grow(&mut self, case: &FrameBuffer<T>) {
-        while self.lanes.len() < self.used {
-            self.lanes.push(FrameBuffer::new(case.account(), 0));
-            self.grown += 1;
-        }
+        self.hold_closed_steps(case.account());
         self.lanes
             .push(FrameBuffer::new(case.account(), case.capacity()));
         self.grown += 1;
+    }
+
+    /// Empty lanes, made under `account`, for the steps closed before that a vector taken by a
+    /// consumer for a shorter one no longer holds: no room taken, each counted (`grown`).
+    #[inline]
+    fn hold_closed_steps(&mut self, account: MemoryAccount) {
+        while self.lanes.len() < self.used {
+            self.lanes.push(FrameBuffer::new(account, 0));
+            self.grown += 1;
+        }
+    }
+
+    /// `exchange` for a family whose lanes a reserve keeps ready (`LaneReserve`, `frame.md`
+    /// amendment 71): past the highest mark of the family, the case is exchanged against a spare
+    /// of `reserve`, made ahead at the room of the publication, and a lane is made only when no
+    /// spare is left (`grow`). Three words moved, no value copied, nothing allocated while a
+    /// spare is left.
+    #[inline]
+    pub(crate) fn exchange_reserved(
+        &mut self,
+        case: &mut FrameBuffer<T>,
+        reserve: &mut LaneReserve<T>,
+    ) {
+        if self.used >= self.lanes.len() {
+            match reserve.take_spare(self.used) {
+                Some(spare) => {
+                    self.hold_closed_steps(case.account());
+                    self.lanes.push(spare);
+                }
+                None => self.grow(case),
+            }
+        }
+        if let Some(lane) = self.lanes.get_mut(self.used) {
+            core::mem::swap(lane, case);
+            self.used += 1;
+        }
+    }
+
+    /// At a step of a slot whose family holds no lane in use (a slot started again, or whose
+    /// steps wrote none of this family): the lanes past the width of `reserve` (the most lanes
+    /// one step wrote) go back to its spares, emptied; each lane kept below its room takes a
+    /// spare in its place, a lane being made only when no spare is left; the vector is made
+    /// ready to hold `lanes` lanes, the most a slot holds, so that no exchange grows it. A step
+    /// where the family is ready pays one comparison per lane kept, and two of lengths.
+    #[inline]
+    pub(crate) fn settle(&mut self, reserve: &mut LaneReserve<T>, lanes: usize) {
+        if self.used != 0 {
+            return;
+        }
+        while self.lanes.len() > reserve.width {
+            if let Some(lane) = self.lanes.pop() {
+                reserve.give_back(lane);
+            }
+        }
+        for lane in &mut self.lanes {
+            if lane.capacity() < reserve.room {
+                reserve.raise(lane);
+            }
+        }
+        if self.lanes.capacity() < lanes {
+            self.ready_vector(lanes);
+        }
+    }
+
+    /// The cold path of `settle`: the vector of the lanes made ready to hold `lanes` lanes.
+    #[cold]
+    #[inline(never)]
+    fn ready_vector(&mut self, lanes: usize) {
+        self.lanes
+            .reserve_exact(lanes.saturating_sub(self.lanes.len()));
     }
 
     /// The last lane of the step whose lanes start at `start`, opened when the step holds none
@@ -196,11 +263,215 @@ impl<T> LaneFamily<T> {
     }
 }
 
+/// The lanes the publication of a graph of steps keeps ready for one family (`frame.md`
+/// amendment 71): spare buffers, empty, made ahead at the room of the publication, which a slot
+/// that holds more steps than it ever did (a backlog, steps added to a slot published and not yet
+/// taken) takes instead of making a lane in the step; and the marks every lane a slot keeps is
+/// raised to when it starts again (`LaneFamily::settle`). The buffers go round between the
+/// cases, the lanes of the slots, the families of the consumers and these spares: once the world
+/// has its size, none is made, none grows. Spares are made only when a mark rises, or for a
+/// spare a family took as one of its own lanes, which never comes back (`fill`); a spare given
+/// back past the room kept for them, or below the room, is freed.
+pub(crate) struct LaneReserve<T> {
+    spares: Vec<FrameBuffer<T>>,
+    /// The largest room of a buffer a case exchanged into a lane: what every lane kept and every
+    /// spare is raised to.
+    room: usize,
+    /// The most lanes of this family one step wrote: what a family keeps as its own.
+    width: usize,
+    /// The spares a family took as one of its own lanes, made again at the next `fill`.
+    owed: usize,
+    /// The room, the width and the spares wanted the spares were last made for.
+    made_for: (usize, usize, usize),
+    account: MemoryAccount,
+}
+
+impl<T> LaneReserve<T> {
+    /// An empty reserve, its buffers made under `account`: nothing taken until a step publishes.
+    pub(crate) fn new(account: MemoryAccount) -> Self {
+        Self {
+            spares: Vec::new(),
+            room: 0,
+            width: 0,
+            owed: 0,
+            made_for: (0, 0, 0),
+            account,
+        }
+    }
+
+    /// A spare, for the lane `at` of a family past its highest mark; none when every spare is in
+    /// use. A lane below the width is one the family keeps as its own: owed.
+    #[inline]
+    fn take_spare(&mut self, at: usize) -> Option<FrameBuffer<T>> {
+        let spare = self.spares.pop()?;
+        if at < self.width {
+            self.owed += 1;
+        }
+        Some(spare)
+    }
+
+    /// Takes `lane` back among the spares, emptied, when it holds the room and a place is
+    /// left; freed otherwise.
+    #[inline]
+    fn give_back(&mut self, mut lane: FrameBuffer<T>) {
+        if lane.capacity() >= self.room && self.spares.len() < self.spares.capacity() {
+            lane.recycle();
+            self.spares.push(lane);
+        }
+    }
+
+    /// Puts in place of `lane`, below the room, a spare, owed, or a buffer made at the room when
+    /// none is left: the lane, emptied, is freed.
+    #[cold]
+    #[inline(never)]
+    fn raise(&mut self, lane: &mut FrameBuffer<T>) {
+        let raised = match self.spares.pop() {
+            Some(spare) => {
+                self.owed += 1;
+                spare
+            }
+            None => FrameBuffer::new(self.account, self.room),
+        };
+        drop(core::mem::replace(lane, raised));
+    }
+
+    /// Notes what a step wrote of this family: `width` lanes, the largest of which had a room
+    /// of `room` values.
+    #[inline]
+    pub(crate) fn note_step(&mut self, width: usize, room: usize) {
+        self.width = self.width.max(width);
+        self.room = self.room.max(room);
+    }
+
+    /// The shape of the family every slot of `steps` steps keeps.
+    #[inline]
+    pub(crate) fn shape(&self, steps: usize) -> FamilyShape {
+        FamilyShape {
+            lanes: steps.saturating_mul(self.width),
+            kept: self.width,
+            room: self.room,
+            account: self.account,
+        }
+    }
+
+    /// The room every lane and spare is raised to.
+    #[inline]
+    pub(crate) fn room(&self) -> usize {
+        self.room
+    }
+
+    /// The spares, `steps` steps of the width of the family made ahead at the room: made when a
+    /// mark rose or `steps` changed since they were last made, and those owed made again; one
+    /// comparison and one test otherwise. Whether a mark rose.
+    #[inline]
+    pub(crate) fn fill(&mut self, steps: usize) -> bool {
+        let wanted = steps.saturating_mul(self.width);
+        let rose = self.made_for != (self.room, self.width, wanted);
+        if rose || self.owed > 0 {
+            self.make_spares(wanted, rose);
+        }
+        rose
+    }
+
+    /// The cold path of `fill`: when a mark rose, the spares below the room raised, those past
+    /// `wanted` freed and the missing ones made; then those owed made, and their vector made to
+    /// hold them.
+    #[cold]
+    #[inline(never)]
+    fn make_spares(&mut self, wanted: usize, rose: bool) {
+        let (room, account) = (self.room, self.account);
+        let missing = if rose {
+            self.spares.truncate(wanted);
+            for spare in &mut self.spares {
+                if spare.capacity() < room {
+                    *spare = FrameBuffer::new(account, room);
+                }
+            }
+            wanted.saturating_sub(self.spares.len())
+        } else {
+            0
+        };
+        let made = missing.max(core::mem::take(&mut self.owed));
+        let held = self.spares.len().saturating_add(made).max(wanted);
+        self.spares
+            .reserve_exact(held.saturating_sub(self.spares.len()));
+        for _ in 0..made {
+            self.spares.push(FrameBuffer::new(account, room));
+        }
+        self.made_for = (room, self.width, wanted);
+    }
+
+    /// The spares held, for the tests.
+    #[cfg(test)]
+    pub(crate) fn spares(&self) -> usize {
+        self.spares.len()
+    }
+}
+
+/// The shape of a family of lanes every slot keeps (`frame.md` amendment 71): what the family a
+/// consumer gives a slot in exchange holds, made off the image by its reserve, so that no step
+/// takes a spare for it nor grows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FamilyShape {
+    /// The lanes its vector has room for: one per step a slot holds, per lane a step writes.
+    pub(crate) lanes: usize,
+    /// The lanes it keeps as its own: the most one step wrote.
+    pub(crate) kept: usize,
+    /// The room of each lane it keeps.
+    pub(crate) room: usize,
+    /// The account its lanes are made under.
+    pub(crate) account: MemoryAccount,
+}
+
+impl FamilyShape {
+    /// The shape that holds both `self` and `other`: each count the larger.
+    #[inline]
+    pub(crate) fn covering(self, other: Option<Self>) -> Self {
+        match other {
+            Some(other) => Self {
+                lanes: self.lanes.max(other.lanes),
+                kept: self.kept.max(other.kept),
+                room: self.room.max(other.room),
+                account: self.account,
+            },
+            None => self,
+        }
+    }
+
+    /// Whether `family`, whose vector has room for `capacity` lanes, has this shape or a larger
+    /// one.
+    #[inline]
+    pub(crate) fn held_by<T>(&self, family: &[FrameBuffer<T>], capacity: usize) -> bool {
+        capacity >= self.lanes
+            && family.len() >= self.kept
+            && family
+                .iter()
+                .take(self.kept)
+                .all(|lane| lane.capacity() >= self.room)
+    }
+
+    /// Gives `family` this shape: room for its lanes, and its own lanes at the room, those below
+    /// it made again. Off the image.
+    pub(crate) fn give_to<T>(&self, family: &mut Vec<FrameBuffer<T>>) {
+        family.reserve_exact(self.lanes.saturating_sub(family.len()));
+        for lane in family.iter_mut().take(self.kept) {
+            if lane.capacity() < self.room {
+                *lane = FrameBuffer::new(self.account, self.room);
+            }
+        }
+        while family.len() < self.kept {
+            family.push(FrameBuffer::new(self.account, self.room));
+        }
+    }
+}
+
 /// One family of lanes of a slot: the lanes in use, and those kept with their capacity past
 /// them.
 #[derive(Default)]
 pub struct Lanes {
     family: LaneFamily<TransformRecord>,
+    /// The shape of the family its last settled step asked (`settle`).
+    shape: Option<FamilyShape>,
 }
 
 impl core::fmt::Debug for Lanes {
@@ -217,10 +488,41 @@ impl Lanes {
     /// Exchanges `case` against the next lane of the slot: the records of `case` become a
     /// lane of the step under way, and `case` gets the former buffer of that lane, to be
     /// emptied before its next writing. Past the highest mark of the slot, a lane is made
-    /// under the account of `case`, counted (`grown`): one allocation, off the steady state.
+    /// under the account of `case`, counted (`grown`). For the tests, which fill a slot by hand:
+    /// the closing node of a step exchanges against the reserve of the publication
+    /// (`exchange_reserved`).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     #[inline]
     pub fn exchange(&mut self, case: &mut FrameBuffer<TransformRecord>) {
         self.family.exchange(case);
+    }
+
+    /// `exchange`, past the highest mark a spare of `reserve` taken first
+    /// (`LaneFamily::exchange_reserved`).
+    #[inline]
+    pub(crate) fn exchange_reserved(
+        &mut self,
+        case: &mut FrameBuffer<TransformRecord>,
+        reserve: &mut LaneReserve<TransformRecord>,
+    ) {
+        self.family.exchange_reserved(case, reserve);
+    }
+
+    /// Makes the lanes ready to the marks of `reserve`, for a slot of `steps` steps, when none
+    /// is in use (`LaneFamily::settle`), and notes the shape the family a consumer gives in
+    /// exchange must have.
+    #[inline]
+    pub(crate) fn settle(&mut self, reserve: &mut LaneReserve<TransformRecord>, steps: usize) {
+        let shape = reserve.shape(steps);
+        self.family.settle(reserve, shape.lanes);
+        self.shape = Some(shape);
+    }
+
+    /// The shape the family a consumer gives the slot in exchange must have, so that no step
+    /// takes a spare for it nor grows it; none before a step settled the slot.
+    #[inline]
+    pub(crate) fn shape(&self) -> Option<FamilyShape> {
+        self.shape
     }
 
     /// Exchanges the vector of the lanes against `lanes` (`LaneFamily::take_family`).
@@ -846,6 +1148,63 @@ mod tests {
             }
         });
         assert_eq!(counted, 0);
+    }
+
+    /// A lot of `lanes` in a slot of `steps` steps, as the closing node of a step plays it with
+    /// the reserve of the publication: at each step the family settled, one case of `records`
+    /// records exchanged, past the highest mark against a spare, then the marks noted and the
+    /// spares filled for every step a slot holds past one.
+    fn reserved_lot(
+        lanes: &mut Lanes,
+        case: &mut FrameBuffer<TransformRecord>,
+        reserve: &mut LaneReserve<TransformRecord>,
+        steps: usize,
+        records: &[usize],
+    ) {
+        lanes.restart();
+        for &count in records {
+            lanes.settle(reserve, steps);
+            case.recycle();
+            for _ in 0..count {
+                case.push(TransformRecord::default());
+            }
+            let room = case.capacity();
+            lanes.exchange_reserved(case, reserve);
+            reserve.note_step(1, room);
+            reserve.fill(steps - 1);
+        }
+    }
+
+    /// Once the world has its size, a slot that holds more steps than it ever did takes spares
+    /// made ahead, never a lane made in the step; started again, it gives them back, and no
+    /// case ever gets a buffer smaller than what it wrote (`frame.md` amendment 71).
+    #[test]
+    fn a_backlog_deeper_than_ever_allocates_nothing() {
+        const STEPS: usize = 6;
+        let mut slots = [Lanes::default(), Lanes::default(), Lanes::default()];
+        let mut case = FrameBuffer::new(lanes_account(), 0);
+        let mut reserve = LaneReserve::new(lanes_account());
+        // The world grows to its size, one step a lot.
+        for count in [1, 40, 200, 480, 496, 496] {
+            for slot in &mut slots {
+                reserved_lot(slot, &mut case, &mut reserve, STEPS, &[count]);
+            }
+        }
+        assert_eq!(reserve.spares(), STEPS - 1);
+        let grown = |slots: &[Lanes]| slots.iter().map(Lanes::grown).sum::<u64>();
+        let before = grown(&slots);
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            // The deepest backlog a slot holds, then lots of one step again, in every slot.
+            reserved_lot(&mut slots[0], &mut case, &mut reserve, STEPS, &[496; STEPS]);
+            for _ in 0..3 {
+                for slot in &mut slots {
+                    reserved_lot(slot, &mut case, &mut reserve, STEPS, &[480]);
+                }
+            }
+        });
+        assert_eq!(counted, 0);
+        assert_eq!(reserve.spares(), STEPS - 1, "the spares came back");
+        assert_eq!(grown(&slots), before, "no lane made past the highest mark");
     }
 
     #[test]

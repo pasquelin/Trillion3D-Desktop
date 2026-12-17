@@ -48,6 +48,12 @@ pub(crate) trait ValueQueue: Any + Send + Sync {
     fn held(&self) -> u64;
     /// Gives back the capacity of the queue; returns the bytes given back.
     fn trim(&mut self) -> u64;
+    /// The values the queue holds without growing.
+    fn room(&self) -> usize;
+    /// Makes the queue hold `room` values without growing: the room of the largest queue of
+    /// its type among the lanes of its writer (docs/design/ecs.md amendment 84). Out of the
+    /// tasks of the systems.
+    fn reserve_room(&mut self, room: usize);
 }
 
 /// The queue of the values of `T`.
@@ -161,6 +167,21 @@ impl<T: Reflected> ValueQueue for Values<T> {
         self.rows = Vec::new();
         self.spare = None;
         held
+    }
+
+    fn room(&self) -> usize {
+        self.rows.capacity()
+    }
+
+    fn reserve_room(&mut self, room: usize) {
+        raise_room(&mut self.rows, room);
+    }
+}
+
+/// Makes `list` hold `room` values without growing: nothing when it does.
+pub(crate) fn raise_room<T>(list: &mut Vec<T>, room: usize) {
+    if list.capacity() < room {
+        list.reserve_exact(room.saturating_sub(list.len()));
     }
 }
 

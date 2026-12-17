@@ -2,13 +2,14 @@
 //! read (`docs/design/frame.md` §9): those of an output stage have a value per stage (scope
 //! `output`: a write without an address holds for every stage, `name@output:<stage>` for one),
 //! read from the copies of the stage at the start of each of its images, the boundary of a
-//! stage; the distance of a cut is the track's; `frame.publish.threads` is read by the
-//! publication, at its next step.
+//! stage; the distance of a cut is the track's; `frame.publish.threads` and
+//! `frame.publish.reserve_ticks` are read by the publication, at its next step.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{CpuLevel, FactView, SettingValue, Settings, fact_names};
 use t3dd_tasks::TaskSettings;
 
+use super::conductor::MAX_BACKLOG_TICKS_MOST;
 use crate::cadence::CadenceLock;
 use crate::interp::InterpolationMode;
 
@@ -111,6 +112,20 @@ pub struct FramePublishSettings {
               origin = "measure: bench/resultats/P1/prep-frame-attente.json, part D, on the machine of measure only (5 to 7 threads, a collapse at 11 and 12); the other platforms to measure",
               sources = "platform, session", writer = author)]
     pub threads: u32,
+
+    /// The steps of lanes the publication keeps made ahead, past the one step a slot started
+    /// again keeps: what a slot that holds more steps than it ever did (a backlog, steps added
+    /// to a slot published and not yet taken) takes instead of making a lane in the step. Each
+    /// step kept ahead holds one record of 64 bytes per entity a step publishes, at the most a
+    /// step published. Empty (`{}` in a file, `null` in JSON): the rule `auto`, the steps a
+    /// slot holds at most less one (`frame.pipeline.max_pending_ticks`), so that no backlog
+    /// allocates; a project whose worlds publish many entities lowers it, a backlog deeper than
+    /// it then making its lanes in the step.
+    #[reflect(range(0..=MAX_BACKLOG_TICKS_MOST), unit = "ticks")]
+    #[setting(default = None, machine = none,
+              origin = "reasoning: empty is the rule auto, every step a slot may hold made ahead, so that a backlog never allocates in a step (criterion C-2)",
+              sources = "project, user", writer = author)]
+    pub reserve_ticks: Option<u32>,
 }
 
 /// The settings `frame.publish.probe.*`: the short series of copies that measures the threads

@@ -17,7 +17,7 @@ use t3dd_base::{EngineError, FrameIndex, TrackId, message};
 
 use super::{ChannelRanks, ConsumerWants, TakenStep, Taking};
 use crate::publish::channel::{KeptLane, PublishChannel, StepLanes};
-use crate::publish::lanes::segment_of;
+use crate::publish::lanes::{FamilyShape, segment_of};
 use crate::publish::record::TransformRecord;
 use crate::publish::registry::ChannelRegistry;
 use crate::ring::FrameSlot;
@@ -117,9 +117,22 @@ impl Package {
                 .all(|lane| lane.holds_steps(steps))
     }
 
-    /// Room for the index of `steps` steps. Off the image.
-    fn reserve_steps(&mut self, steps: usize) {
+    /// Whether its family of the transforms has the shape `shape` a slot keeps (`frame.md`
+    /// amendment 71), or a larger one; any family, without a shape.
+    #[inline]
+    fn holds_shape(&self, shape: Option<FamilyShape>) -> bool {
+        shape.is_none_or(|shape| shape.held_by(&self.transforms, self.transforms.capacity()))
+    }
+
+    /// Room for the index of `steps` steps, and its family of the transforms given `shape`: the
+    /// family a slot gets in the exchange holds the lanes it keeps, at their room, and room for
+    /// every lane the slot may hold, so that no step takes a spare for it nor grows it. Off the
+    /// image.
+    fn reserve_steps(&mut self, steps: usize, shape: Option<FamilyShape>) {
         self.steps.reserve(steps.saturating_sub(self.steps.len()));
+        if let Some(shape) = shape {
+            shape.give_to(&mut self.transforms);
+        }
         for lane in self.lanes.iter_mut().flatten() {
             lane.reserve_steps(steps);
         }
@@ -203,10 +216,17 @@ pub struct ConsumerReserve {
     slots_per_image: usize,
     /// The index of the steps each package holds.
     steps: usize,
+    /// The shape of the family of the transforms each package holds: one covering every shape
+    /// a slot asked (`frame.md` amendment 71); none before a slot asked one.
+    shape: Option<FamilyShape>,
     /// The images a package of it was lent at, its reserve short.
     short: u64,
     /// Whether an image found it short since the conductor last grew it.
     short_now: bool,
+    /// Whether a package taken had a family of the transforms smaller than the shape its slot
+    /// keeps, since the conductor last grew it: every package is given that shape at the next
+    /// point of service of its stage, off the image (`frame.md` amendment 71).
+    reshape: bool,
     /// Whether its index of steps was found too short for a slot since it last grew.
     steps_wanted: bool,
     /// Whether it holds its bound of packages (`frame.consumers.reserve_growth_max_images`):
@@ -256,8 +276,10 @@ impl ConsumerReserve {
             said: packages,
             slots_per_image: usize::try_from(slots_per_image.get()).unwrap_or(usize::MAX),
             steps: 0,
+            shape: None,
             short: 0,
             short_now: false,
+            reshape: false,
             steps_wanted: false,
             at_bound: false,
             bound_said: false,
@@ -331,14 +353,21 @@ impl ConsumerReserve {
 
     /// An empty package that holds the index of `steps` steps, to take a slot with; `None` when
     /// none is left, or none holds such an index: the reserve is short, said once per image by
-    /// `note_short`. No allocation.
+    /// `note_short`. A package whose family of the transforms is smaller than `shape`, the one
+    /// its slot keeps, is taken all the same, and the shape noted: every package gets it at the
+    /// next point of service of its stage (`reshape_now`). No allocation.
     #[inline]
-    pub(crate) fn take_empty(&mut self, steps: usize) -> Option<Package> {
-        if self
-            .empty
-            .last()
-            .is_some_and(|package| package.holds_steps(steps))
+    pub(crate) fn take_empty(
+        &mut self,
+        steps: usize,
+        shape: Option<FamilyShape>,
+    ) -> Option<Package> {
+        if let Some(package) = self.empty.last()
+            && package.holds_steps(steps)
         {
+            if !package.holds_shape(shape) {
+                self.want_shape(shape);
+            }
             return self.empty.pop();
         }
         if steps > self.steps {
@@ -347,6 +376,26 @@ impl ConsumerReserve {
             self.steps_wanted = true;
         }
         None
+    }
+
+    /// The cold path of `take_empty`: `shape`, larger than the family of the package taken,
+    /// joins the shape every package is given at the next point of service of its stage.
+    #[cold]
+    #[inline(never)]
+    fn want_shape(&mut self, shape: Option<FamilyShape>) {
+        let covering = shape.map(|shape| shape.covering(self.shape));
+        if covering.is_some() {
+            self.shape = covering;
+        }
+        self.reshape = true;
+    }
+
+    /// Whether a package taken since it last grew had a family of the transforms smaller than
+    /// the shape its slot keeps: its packages are given that shape at the next point of service
+    /// of its stage, none added.
+    #[inline]
+    pub(crate) fn reshape_now(&self) -> bool {
+        self.reshape
     }
 
     /// Notes an image that found it short: counted once per image; below its bound, or with an
@@ -410,13 +459,14 @@ impl ConsumerReserve {
                 .collect();
             self.empty.push(package);
         }
-        let steps = self.steps;
+        let (steps, shape) = (self.steps, self.shape);
         for package in self.empty.iter_mut().chain(self.held.iter_mut()) {
-            if !package.holds_steps(steps) {
-                package.reserve_steps(steps);
+            if !package.holds_steps(steps) || !package.holds_shape(shape) {
+                package.reserve_steps(steps, shape);
             }
         }
         self.short_now = false;
+        self.reshape = false;
         self.steps_wanted = false;
         self.at_bound = total >= bound;
     }
@@ -549,15 +599,15 @@ mod tests {
             ConsumerReserve::new(&wants, one, one).unwrap_or_else(|error| panic!("{error}"));
         // Said one package, bound two: one image more at most.
         reserve.grow(0, steps, 1);
-        let taken = reserve.take_empty(steps);
+        let taken = reserve.take_empty(steps, None);
         reserve.hold(taken.into_iter());
-        assert!(reserve.take_empty(steps).is_none());
+        assert!(reserve.take_empty(steps, None).is_none());
         assert!(reserve.note_short(), "below its bound, said");
         assert!(reserve.short_now(), "below its bound, grown");
         reserve.grow(1, steps, 1);
-        let taken = reserve.take_empty(steps);
+        let taken = reserve.take_empty(steps, None);
         reserve.hold(taken.into_iter());
-        assert!(reserve.take_empty(steps).is_none());
+        assert!(reserve.take_empty(steps, None).is_none());
         assert!(reserve.note_short(), "said once as it reaches its bound");
         assert!(!reserve.short_now(), "at its bound, no growth asked");
         assert!(!reserve.note_short(), "never said again");

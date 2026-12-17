@@ -1,5 +1,7 @@
 //! Criterion C-2, the guard of the whole process (`docs/design/core.md` §12): once warmed up, an
-//! image of the example allocates nothing of the global heap, on any thread. The counting
+//! image of the example allocates nothing of the global heap, on any thread, its world playing
+//! the module of the game, `demo`, whose swarm is born and ends at every step (`docs/design/frame.md`
+//! amendment 71). The counting
 //! allocator of `t3dd_alloc` is the global allocator of this program; a window opens at a service
 //! of the main track and is read at the next, so that it spans a whole cycle of the conductor —
 //! the step, the image, the lot of service. The services of the background (the reading of the
@@ -15,8 +17,10 @@ mod common;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+use p1_simulation::world_demo;
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::{HostKind, HostSet};
 use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
@@ -102,8 +106,16 @@ static SERVED: Served = Served(measure, nothing_at_stop);
 /// Its entry.
 static ENTRY: PresentModule = present(&SERVED);
 
-/// The modules of the engine of the test.
-static PRESENT: [&PresentModule; 1] = [&ENTRY];
+/// The module of the game: births and ends at every step, what C-2 asks of the world.
+static GAME: PresentModule = PresentModule::new(
+    world_demo::MODULE_NAME,
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &world_demo::MODULE,
+);
+
+/// The modules of the engine of the test: the game's, then the module of the tests.
+static PRESENT: [&PresentModule; 2] = [&GAME, &ENTRY];
 
 #[test]
 fn an_image_in_steady_state_allocates_nothing() {
@@ -112,6 +124,9 @@ fn an_image_in_steady_state_allocates_nothing() {
         &folder,
         &PRESENT,
         &[
+            // A span of the movers within the warm-up: the swarm has its size before the first
+            // image measured, each step then ending as many movers as it makes.
+            "--set=demo.lifespan_steps=30",
             "--set=memory.pressure.poll_interval_ms=0",
             "--set=task.throttle.probe=off",
         ],

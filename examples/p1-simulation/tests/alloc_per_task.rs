@@ -1,5 +1,7 @@
 //! Criterion C-2, task by task (`docs/design/core.md` §12): once warmed up, no task of an image of
-//! the example allocates. The counting allocator of `t3dd_alloc` is the global allocator of this
+//! the example allocates, its world playing the module of the game, `demo`, whose swarm is born
+//! and ends at every step (`docs/design/frame.md` amendment 71). The counting allocator of
+//! `t3dd_alloc` is the global allocator of this
 //! program, given to the probe of the scheduler once warmed up; the probe reads the count of the
 //! whole process, not of one thread, around each task and names a task whose count moved
 //! (`task.probe.status`). The image is played on one participant, as the probe asks: one worker
@@ -17,7 +19,9 @@ mod common;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use p1_simulation::world_demo;
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::{HostKind, HostSet};
 use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
@@ -59,8 +63,16 @@ static SERVED: Served = Served(count, nothing_at_stop);
 /// Its entry.
 static ENTRY: PresentModule = present(&SERVED);
 
-/// The modules of the engine of the test.
-static PRESENT: [&PresentModule; 1] = [&ENTRY];
+/// The module of the game: births and ends at every step, what C-2 asks of the world.
+static GAME: PresentModule = PresentModule::new(
+    world_demo::MODULE_NAME,
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &world_demo::MODULE,
+);
+
+/// The modules of the engine of the test: the game's, then the module of the tests.
+static PRESENT: [&PresentModule; 2] = [&GAME, &ENTRY];
 
 #[test]
 fn no_task_of_an_image_allocates() {
@@ -69,6 +81,9 @@ fn no_task_of_an_image_allocates() {
         &folder,
         &PRESENT,
         &[
+            // A span of the movers within the warm-up: the swarm has its size before the first
+            // image measured, each step then ending as many movers as it makes.
+            "--set=demo.lifespan_steps=30",
             "--set=task.frame_workers=1",
             "--set=memory.pressure.poll_interval_ms=0",
             "--set=task.throttle.probe=off",

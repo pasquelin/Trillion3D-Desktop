@@ -467,7 +467,7 @@ impl ConsumerEntry {
                 });
                 continue;
             }
-            match reserve.take_empty(slot.capacity()) {
+            match reserve.take_empty(slot.capacity(), slot.publication().transforms().shape()) {
                 Some(mut package) => {
                     package.take(slot, image, &self.taking);
                     let place = t3dd_base::saturated_u16(scratch.packages.len());
@@ -518,6 +518,13 @@ impl ConsumerEntry {
     #[inline]
     pub(crate) fn short_now(&mut self) -> bool {
         self.consumer.reserve().short_now()
+    }
+
+    /// Whether its packages are to be given the shape of the family of the transforms a slot
+    /// keeps (`frame.md` amendment 71), none added.
+    #[inline]
+    pub(crate) fn reshape_now(&mut self) -> bool {
+        self.consumer.reserve().reshape_now()
     }
 
     /// Grows its reserve by the packages of `images` images, never past `most` images more than
