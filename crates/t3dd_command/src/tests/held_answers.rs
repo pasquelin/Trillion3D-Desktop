@@ -156,6 +156,15 @@ static HOLDER_MARK: CommandDecl = CommandDecl::new(
 .examples(ONE)
 .plan(holder_plan);
 
+static HOLDER_SEEN_AT_TWO: CommandDecl = CommandDecl::new(
+    "holder.lent.get",
+    "Say whether a cell is lent to the call, read at node 2.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Observe(holder_seen),
+)
+.examples(ONE);
+
 static HOLDER_LOAD: CommandDecl = CommandDecl::new(
     "holder.file.load",
     "Reach its files, then mark the cell lent to the call.",
@@ -288,6 +297,7 @@ static HOLDER_SET: CommandSet = CommandSet {
         &HOLDER_MARK,
         &HOLDER_LOAD,
         &HOLDER_MARK_SHARED,
+        &HOLDER_SEEN_AT_TWO,
         &HOLDER_SEEN,
         &HOLDER_HOLD,
         &HOLDER_HOLD_NOW,
@@ -493,6 +503,11 @@ fn owner_state_absent_off_the_boundary() -> Outcome {
         Some(codes::UNAVAILABLE),
         "{refused:?}"
     );
+    // A read at node 2, after the boundary that lends the cell: none.
+    let call = queued(&registry, &mut held.source, "holder.lent.get")?;
+    held.step(&registry);
+    let read = held.final_answer(&registry, call)?;
+    assert_eq!(value_of(&read)?, 0, "{read:?}");
     // In a job: a call that reaches its files at the boundary that lends the cell goes on as a
     // job, its handler run again there, without the cell.
     let call = queued(&registry, &mut held.source, "holder.file.load")?;

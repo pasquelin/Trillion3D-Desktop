@@ -235,8 +235,10 @@ pub struct CallSite<'a> {
     pub(crate) ending: EndingSlot,
     /// What the holder of the boundary lends the handlers of its track for the call
     /// (`BoundaryInput::owner_state`; docs/design/commandes.md, amendment 38 point 1): present at
-    /// node 1 only, for the calls of the surfaces and the commands the systems sent; absent
-    /// everywhere else. This crate never reads it.
+    /// node 1 only, for the calls of the surfaces, the plans of their dry runs and the commands
+    /// the systems sent; absent everywhere else (the gate, its plans, a read at node 2, the end
+    /// of a job applied at the boundary, a job, node S2 and its plans, the steps of a batch).
+    /// This crate never reads it.
     pub(crate) owner_state: Option<&'a mut (dyn Any + Send)>,
     /// Where a handler holds its answer (`CallSite::hold_answer`): lent at node 1 only, for a
     /// call of a surface applied there; absent everywhere else.
@@ -387,7 +389,8 @@ impl<'a> ObserveCtx<'a> {
 
     /// What the holder of the boundary of the track lends its handlers, to read
     /// (docs/design/commandes.md, amendment 38 point 1): present when node 1 runs this handler,
-    /// absent everywhere else (a plan or a read at node 2, the gate, a job, node S2).
+    /// the plan of a dry run judged there included; absent everywhere else (a read at node 2,
+    /// the gate and its plans, a job, node S2 and its plans, the steps of a batch).
     pub fn owner_state(&self) -> Option<&(dyn Any + Send)> {
         self.site.owner_state.as_deref()
     }

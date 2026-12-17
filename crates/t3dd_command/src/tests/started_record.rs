@@ -2317,6 +2317,7 @@ fn a_job_whose_pending_is_let_go_is_closed() -> Outcome {
     values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
     let registry = Session::registry_of(&values, &[&GI_JOBS])?;
     let jobs = held_jobs(&registry);
+    let wakes = super::count_service_wakes(&registry);
     let mut main = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     for filler in 0..values.outbound_capacity {
@@ -2330,7 +2331,12 @@ fn a_job_whose_pending_is_let_go_is_closed() -> Outcome {
     )?;
     main.step(&registry);
     assert_eq!(main.commands.waiting(), 1, "its pending waits for room");
+    let before = super::global_service::wakes_of(&wakes);
     drop(main);
+    assert!(
+        super::global_service::wakes_of(&wakes) > before,
+        "the job let go woke no service"
+    );
     assert!(
         registry.global_wake_taken(),
         "the job let go asks for a pass of node S2"

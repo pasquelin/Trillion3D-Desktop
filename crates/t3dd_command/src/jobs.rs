@@ -1543,8 +1543,8 @@ struct ReadyJob {
 /// (`Envelope::launch`), it is spawned once that `pending` enters a queue out
 /// (`Registry::launch_continued`). Let go before, with the table its `pending` waited in (a
 /// track dropped, a host that stops), it is closed all the same: it goes to the table of
-/// refusals of its registry, and raises the mark of the global work, so that the next pass of
-/// node S2 ends it (`close_refused`), never left `running`.
+/// refusals of its registry, raises the mark of the global work and wakes the service, so that
+/// the next pass of node S2 ends it (`close_refused`), never left `running`.
 #[must_use = "a job readied is spawned after its pending is out"]
 pub(crate) struct ContinuedJob {
     /// The job; taken by its spawn.
@@ -1553,6 +1553,8 @@ pub(crate) struct ContinuedJob {
     refused: std::sync::Arc<BoundedQueue<Box<SpawnRefused>>>,
     /// The mark of the global work of its registry.
     global_wake_asked: std::sync::Arc<core::sync::atomic::AtomicBool>,
+    /// The wake of the service of its registry, once its host set one.
+    service_waker: std::sync::Arc<std::sync::OnceLock<Box<dyn crate::registry::ServiceWaker>>>,
 }
 
 impl Drop for ContinuedJob {
@@ -1570,9 +1572,12 @@ impl Drop for ContinuedJob {
             ),
         });
         // A place per job: never full. The mark raised, the conductor runs the pass that ends
-        // it; a loop asleep finds it at its next lot (`global_work` sees the table).
-        if self.refused.push(refused).is_ok() {
-            crate::registry::raise_mark(&*self.global_wake_asked);
+        // it (`global_work` sees the table); a loop asleep is woken by the service's wake.
+        if self.refused.push(refused).is_ok()
+            && crate::registry::raise_mark(&*self.global_wake_asked)
+            && let Some(waker) = self.service_waker.get()
+        {
+            waker.wake();
         }
     }
 }
@@ -2741,6 +2746,7 @@ impl Registry {
             task: Some(task),
             refused: std::sync::Arc::clone(&self.refused),
             global_wake_asked: std::sync::Arc::clone(&self.global_wake_asked),
+            service_waker: std::sync::Arc::clone(&self.service_waker),
         })
     }
 
@@ -2758,11 +2764,16 @@ impl Registry {
             return;
         };
         let Some(slot) = self.jobs.slot(task.control.id) else {
-            // Its place was taken and started (`ready_continued`): never missing.
+            // Its place was taken and started (`ready_continued`): never missing. Were it so,
+            // its end goes out the lock-free way its `pending` went, never by `send_out`: the
+            // queue full, it is let go.
+            debug_assert!(false, "the place of a job gone on at a boundary is missing");
             let mut end = task.envelope;
             end.job = None;
             end.fail(crate::gate::internal());
-            self.send_out(end);
+            if let Err(end) = self.send_local(end) {
+                let _let_go = self.push_out(end);
+            }
             return;
         };
         self.spawn_or_refuse(slot, task);
