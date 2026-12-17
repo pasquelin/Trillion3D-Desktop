@@ -827,7 +827,7 @@ fn clear_name(request: &ClearRequest) -> &str {
 }
 
 /// Clears the entry of the setting named `name` from `source`, in one call: what was removed
-/// and refused, or `None` when the registry refused the clear itself.
+/// and refused, or `None` when the registry refused the clear itself or answered with no clear.
 pub(crate) fn clear_one(
     service: &mut SettingsService,
     call: InvocationId,

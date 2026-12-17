@@ -103,7 +103,8 @@ impl JsonDocument {
         }
     }
 
-    /// The members of the object at `index`, each with its key and its value read.
+    /// The members of the object at `index`, each with its key and its value read: `members`
+    /// yields a key only when its value follows, so no member is passed over.
     pub(crate) fn entries(&self, index: usize) -> impl Iterator<Item = JsonEntry<'_>> {
         self.members(index).filter_map(|key| {
             Some(JsonEntry {
