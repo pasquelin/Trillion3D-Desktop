@@ -1370,14 +1370,7 @@ mod tests {
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut frames = [device.create_frame_pool(queue).must()];
-        let batch = device.open_batch(&mut frames[0], BatchKind::Image).must();
-        let held = batch.hold_on_gpu(device);
-        let mut batches = vec![batch];
-        let mut spent = Vec::with_capacity(batches.len());
-        let value = device.submit(&mut batches, &[], &mut spent).must();
-        let spent = spent.pop().must();
-        let watched = spent.watch();
-        frames[0].recycle(spent).must();
+        let (held, value, watched) = submit_held(device, &mut frames[0]);
         let home = device.pool_home();
         while !home.returning.is_full() {
             home.send_back(device.create_pool(queue).must(), Origin::Spare);
@@ -1407,23 +1400,32 @@ mod tests {
     struct LetGoInFlight {
         opened: crate::device::OpenedDevice,
         guard: Arc<InFlightParts>,
-        held: objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn MTLSharedEvent>>,
-        watched: Vec<objc2::rc::Weak<objc2::runtime::AnyObject>>,
+        held: HeldEvent,
+        watched: WatchedObjects,
     }
 
     /// A set of parts let go in flight by [`let_one_go`]: the event that holds the GPU on their
     /// batch, their objects, and the value of their submission.
     struct OneLetGo {
-        held: objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn MTLSharedEvent>>,
-        watched: Vec<objc2::rc::Weak<objc2::runtime::AnyObject>>,
+        held: HeldEvent,
+        watched: WatchedObjects,
         value: u64,
     }
 
-    /// Makes a pool of `queue`, sends a batch of it that the GPU holds, and lets the pool go with
-    /// its parts home: they die while the GPU runs, so they go to the guard of the device.
-    fn let_one_go(device: &BridgeDevice, queue: NativeQueue) -> OneLetGo {
-        let mut pool = device.create_pool(queue).must();
-        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
+    /// The event that holds the GPU on a batch ([`submit_held`]).
+    type HeldEvent = objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn MTLSharedEvent>>;
+
+    /// The objects of the parts of a batch, watched while they live ([`submit_held`]).
+    type WatchedObjects = Vec<objc2::rc::Weak<objc2::runtime::AnyObject>>;
+
+    /// Opens a batch of `pool`, holds the GPU on it, submits it and takes its parts home to
+    /// `pool`: the event that holds the GPU, the value of the submission, the objects of the parts.
+    #[track_caller]
+    fn submit_held(
+        device: &BridgeDevice,
+        pool: &mut CommandPool,
+    ) -> (HeldEvent, u64, WatchedObjects) {
+        let batch = device.open_batch(pool, BatchKind::Image).must();
         let held = batch.hold_on_gpu(device);
         let mut batches = vec![batch];
         let mut spent = Vec::with_capacity(batches.len());
@@ -1431,6 +1433,14 @@ mod tests {
         let spent = spent.pop().must();
         let watched = spent.watch();
         pool.recycle(spent).must();
+        (held, value, watched)
+    }
+
+    /// Makes a pool of `queue`, sends a batch of it that the GPU holds, and lets the pool go with
+    /// its parts home: they die while the GPU runs, so they go to the guard of the device.
+    fn let_one_go(device: &BridgeDevice, queue: NativeQueue) -> OneLetGo {
+        let mut pool = device.create_pool(queue).must();
+        let (held, value, watched) = submit_held(device, &mut pool);
         drop(pool);
         OneLetGo {
             held,
