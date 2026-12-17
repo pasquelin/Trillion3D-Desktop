@@ -24,7 +24,7 @@ use crate::project::map::ProjectionMap;
 use crate::project::partial::AddRequest;
 use crate::project::plan::ProjectionPlan;
 use crate::project::sources::ProjectionSources;
-use crate::settings::{Resume, Reveal, SceneLoadSettingSets, StableIds};
+use crate::settings::{Resume, Reveal, SceneEditSettings, SceneLoadSettingSets, StableIds};
 
 /// Fixed (format): the name of the module the resources of the scene belong to.
 pub(crate) const SCENE_MODULE: &str = "scene";
@@ -291,6 +291,9 @@ pub(crate) struct SceneWorld {
     /// The types of the world, frozen, taken when the scene is installed and again after a
     /// rekeying of the world: what a loading of objects is given, by a counted reference.
     pub(crate) types: Arc<FrozenTypes>,
+    /// The settings of the edits (`scene.edit.*`) as the module last gave them: each document
+    /// edited in this world follows them at its next edit (`follow_edit_settings`).
+    pub(crate) edit: SceneEditSettings,
 }
 
 impl Resource for SceneWorld {
@@ -305,6 +308,7 @@ impl SceneWorld {
             under_way: None,
             next_work: 0,
             types,
+            edit: SceneEditSettings::default(),
         }
     }
 
@@ -335,6 +339,25 @@ pub fn install(world: &mut World) -> Result<(), EcsError> {
     world.insert_resource(SceneWorld::new(types))
 }
 
+/// Gives `world`, the world of an edit track, the settings of the edits the registry resolved
+/// (`scene.edit.*`, applied at once): what the module does when their values change. Each
+/// document edited there takes them at its next edit, at the boundary of the track
+/// (`edit_in_track`); a buffer already grown keeps its room until its next use.
+///
+/// # Errors
+///
+/// `UnknownType` when the scene is not installed in `world` (`install`).
+pub fn follow_edit_settings(
+    world: &mut World,
+    settings: &SceneEditSettings,
+) -> Result<(), EcsError> {
+    let mut held = world.resource_mut::<SceneWorld>()?;
+    if held.edit != *settings {
+        held.edit.clone_from(settings);
+    }
+    Ok(())
+}
+
 /// Deposits `work` for the scene node of the track of `world`: what its boundary does with
 /// the end of a background job of the scene, given back as an internal continuation. The
 /// caller then raises the flag of the track (`PendingFlags::raise`), so that the conductor asks
@@ -357,6 +380,22 @@ pub fn deposit(world: &mut World, work: TrackWork) -> Result<WorkNumber, EcsErro
 pub fn entity_of(world: &World, document: DocumentKey, id: StableId) -> Option<EntityHandle> {
     let state = world.resource::<SceneWorld>().ok()?;
     state.find(document)?.map.entity(id)
+}
+
+/// Calls `read` with the map of the objects of the document `document` projected into
+/// `world`, or `None` when it is not: one look-up for every identity `read` asks of it.
+pub(crate) fn with_projection_map<R>(
+    world: &World,
+    document: DocumentKey,
+    read: impl FnOnce(Option<&ProjectionMap>) -> R,
+) -> R {
+    let state = world.resource::<SceneWorld>().ok();
+    read(
+        state
+            .as_ref()
+            .and_then(|state| state.find(document))
+            .map(|found| &*found.map),
+    )
 }
 
 /// The count of objects of the document `document` projected into `world`.

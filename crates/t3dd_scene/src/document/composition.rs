@@ -11,6 +11,7 @@ use t3dd_ecs::{ComponentKey, EcsError, ReferenceJudgments};
 
 use crate::document::compact::WithTexts;
 use crate::document::error::DocumentError;
+use crate::document::head_edit::tree_bytes;
 use crate::document::store::{
     Document, DocumentKey, NONE, ObjectSlot, flag, id_text, slice, text_in,
 };
@@ -20,7 +21,7 @@ use crate::document::syntax_copy::{
 };
 use crate::document::walk::{each_handle_at, renumber, unexpected_refusal};
 use crate::format::syntax::scalars::write_text;
-use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, REMOVE, Span32, TARGET, VALUE};
+use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, PARENT, REMOVE, Span32, TARGET, VALUE};
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{LoadMode, ObjectNode, SourceTree, Table, TableKind, ValueShape};
 
@@ -69,6 +70,9 @@ pub enum OverrideEdit<'a> {
     Add(&'a str),
     /// A component removed (with a component), or the object (without): `remove = true`.
     Remove,
+    /// A new parent (without a component): the chain of the object it names from the
+    /// instance, empty for the instance itself (`parent`, scene amendment 21).
+    Parent(&'a str),
 }
 
 /// Which overrides `remove_override` takes away.
@@ -100,6 +104,13 @@ pub struct KeysReplaced {
 }
 
 impl KeysReplaced {
+    /// The bytes it holds beyond its own size: its texts, its entries, its comments, its
+    /// tables, its objects and its index, at their capacity (what an undo step keeping it
+    /// counts against the bounds of the history).
+    pub fn bytes(&self) -> usize {
+        tree_bytes(&self.syntax)
+    }
+
     /// Empties it, keeping the capacity of its buffers.
     pub fn clear(&mut self) {
         self.syntax.clear();
@@ -247,9 +258,13 @@ impl Document {
         Ok(())
     }
 
-    /// Gives `slot` the override of `target`, `component` and `field` that `change` says, in
-    /// place of the one of the same three it had. Its keys of before go, whole, into
-    /// `replaced`. Texts are written as given: `change` holds canonical TOML.
+    /// Gives `slot` the override of `target`, `component` and `field` that `change` says, in a
+    /// table of its own written after the others. Each override table of `slot` of the same
+    /// three (a missing component or field read as empty) that holds an entry of the kind of
+    /// `change` is taken away, with every entry it holds; a table without an entry of that kind
+    /// stays as it is (a new parent beside a removal of one target, a value beside an
+    /// addition). Its keys of before go, whole, into `replaced`. Texts are written as given:
+    /// `change` holds canonical TOML.
     pub fn set_override(
         &mut self,
         slot: ObjectSlot,
@@ -266,7 +281,18 @@ impl Document {
             component: Some(component.unwrap_or_default()),
             field: Some(field.unwrap_or_default()),
         };
-        copy_tables(&replaced.syntax, held.as_ref(), Some(selector), to);
+        let kind = match change {
+            OverrideEdit::Value(_) => VALUE,
+            OverrideEdit::Add(_) => ADD,
+            OverrideEdit::Remove => REMOVE,
+            OverrideEdit::Parent(_) => PARENT,
+        };
+        let old = &replaced.syntax;
+        for table in held.iter().flat_map(|held| old.tables(held).iter().skip(1)) {
+            if !(selects(old, table, selector) && old.entry(table, kind).is_some()) {
+                copy_table(old, table, to);
+            }
+        }
         to.begin_table(TableKind::ObjectOverride, "", 0);
         to.push_text(TARGET, target);
         if let Some(component) = component {
@@ -279,6 +305,7 @@ impl Document {
             OverrideEdit::Value(value) => to.push_entry(VALUE, value, shape_of(value)),
             OverrideEdit::Add(table) => to.push_entry(ADD, table, ValueShape::Table),
             OverrideEdit::Remove => to.push_entry(REMOVE, "true", ValueShape::Boolean),
+            OverrideEdit::Parent(chain) => to.push_text(PARENT, chain),
         }
         self.end_keys(at);
         Ok(())
@@ -333,6 +360,20 @@ impl Document {
         };
         self.put_keys(at, held);
         Ok(())
+    }
+
+    /// Gives `slot` back the keys `back` holds, its keys of now going, whole, into
+    /// `previous`: the undo of a writing of its keys, whose redo gives `previous` back.
+    pub(crate) fn swap_keys(
+        &mut self,
+        slot: ObjectSlot,
+        back: &KeysReplaced,
+        previous: &mut KeysReplaced,
+    ) -> Result<(), DocumentError> {
+        self.writable(slot)?;
+        let id = self.id(slot).ok_or(DocumentError::Stale)?;
+        self.take_keys(slot, id, previous);
+        self.restore_keys(slot, back)
     }
 
     /// Takes the keys of `slot` into `replaced` and begins, from them, its new keys: all but
@@ -491,8 +532,8 @@ impl Document {
     /// says, by the rank of an override among those of `slot` (canonical order), its new
     /// value (`Value` or `Add`), or `None` to keep it. Their other keys and their comments
     /// stay; two overrides of the same target, component and field stay two (amendment 16
-    /// point 12). `Remove` is no new value: refused (`Unwritable`), nothing changed
-    /// (amendment 16 point 13). Its keys of before go, whole, into `replaced`.
+    /// point 12). `Remove` and `Parent` are no new value: refused (`Unwritable`), nothing
+    /// changed (amendment 16 point 13). Its keys of before go, whole, into `replaced`.
     pub fn rewrite_overrides<'c>(
         &mut self,
         slot: ObjectSlot,
@@ -501,7 +542,12 @@ impl Document {
     ) -> Result<(), DocumentError> {
         // The changes asked for, seen first: a removal refuses the whole writing.
         let count = override_tables(&self.syntax, self.held_keys(slot)).count();
-        if (0..count).any(|rank| change(rank) == Some(OverrideEdit::Remove)) {
+        if (0..count).any(|rank| {
+            matches!(
+                change(rank),
+                Some(OverrideEdit::Remove | OverrideEdit::Parent(_))
+            )
+        }) {
             return Err(DocumentError::Unwritable);
         }
         let (at, held) = self.begin_keys(slot, &[], replaced)?;
@@ -523,7 +569,9 @@ impl Document {
                         let value = Replacement::Value(value, ValueShape::Table);
                         copy_table_replacing(old, table, (ADD, value), to);
                     }
-                    Some(OverrideEdit::Remove) | None => copy_table(old, table, to),
+                    Some(OverrideEdit::Remove | OverrideEdit::Parent(_)) | None => {
+                        copy_table(old, table, to);
+                    }
                 }
                 rank += 1;
             }
