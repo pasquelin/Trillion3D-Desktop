@@ -344,10 +344,7 @@ fn a_local_job_end_is_kept_for_job_status() -> Outcome {
     let runner = held_jobs(&registry);
     let endpoint = super::endpoint_waits::count_endpoint_wakes(&registry);
     let (mut local, _) = open_local(&registry)?;
-    let pending = local
-        .call(&registry, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let pending = local_at_once(&registry, &mut local, CallRequest::json("demo.run", "{}"))?;
     let job = pending.job.ok_or("the job of the call")?;
     // Another source, served by the endpoint, waits for the end of the job.
     let mut other = interface();
@@ -449,10 +446,11 @@ fn a_refused_or_expired_confirmation_has_its_place() -> Outcome {
 fn a_command_that_may_end_on_an_event_takes_its_place() -> Outcome {
     let registry = local_registry(&settings())?;
     let (mut local, _) = open_local(&registry)?;
-    let answer = local
-        .call(&registry, CallRequest::json("gi.ender.run", "{}"))
-        .ready()
-        .ok_or("answered at once")?;
+    let answer = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("gi.ender.run", "{}"),
+    )?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(
         PLACES_SEEN.load(Ordering::Acquire),
@@ -642,10 +640,11 @@ fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
         assert!(local.next_answer(&registry).is_some());
     }
     // An export reads the calls of its own source: the local one, the only one that called.
-    let exported = local
-        .call(&registry, CallRequest::json("session.export_script", "{}"))
-        .ready()
-        .ok_or("a script")?;
+    let exported = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("session.export_script", "{}"),
+    )?;
     let script = export_of(&exported)?.script;
     track.world.value = 0;
     // A replay by `script.run`: its calls come from the source of its run (`REPLAYED_SOURCE`),
@@ -814,10 +813,11 @@ fn a_local_source_of_another_registry_is_refused() -> Outcome {
     let registry = local_registry(&settings())?;
     let other = local_registry(&settings())?;
     let (mut local, _) = open_local(&registry)?;
-    let refused = local
-        .call(&other, CallRequest::json("demo.set", "{\"value\":1}"))
-        .ready()
-        .ok_or("refused at once")?;
+    let refused = local_at_once(
+        &other,
+        &mut local,
+        CallRequest::json("demo.set", "{\"value\":1}"),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::INVALID_STATE));
     // A loop that empties it with the other registry ends at once.
     assert!(local.next_answer(&other).is_none());
@@ -1212,10 +1212,7 @@ fn the_end_of_a_job_sent_while_its_source_closes_is_kept_for_job_status() -> Out
     let registry = local_registry(&settings())?;
     let runner = held_jobs(&registry);
     let (mut local, _) = open_local(&registry)?;
-    let pending = local
-        .call(&registry, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let pending = local_at_once(&registry, &mut local, CallRequest::json("demo.run", "{}"))?;
     let job = pending.job.ok_or("the job of the call")?;
     runner.finish(&registry);
     let slot = registry.local_place_of(local.id()).ok_or("its place")?;

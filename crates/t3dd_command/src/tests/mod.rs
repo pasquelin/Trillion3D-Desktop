@@ -1175,6 +1175,19 @@ pub(crate) fn called_at_once(
     request_at_once(registry, source, crate::gate::CallRequest::json(name, args))
 }
 
+/// The answer of `request`, called by the local source `local` and answered at once.
+pub(crate) fn local_at_once(
+    registry: &Registry,
+    local: &mut crate::endpoint::LocalSource,
+    request: crate::gate::CallRequest<'_>,
+) -> Outcome<Box<Envelope>> {
+    let name = request.name;
+    Ok(crate::test_support::ready_now(
+        local.call(registry, request),
+        name,
+    )?)
+}
+
 /// Subscribes `source` to `topics` (the arguments of `event.subscribe`) by a call, answered at
 /// once and done.
 #[track_caller]
