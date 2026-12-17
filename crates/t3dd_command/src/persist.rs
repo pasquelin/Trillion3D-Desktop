@@ -995,6 +995,40 @@ const RECORD_FORMAT: &str = "t3dd.persist-record.v1";
 /// Fixed (format): the digits of the number of a kept copy, so that copies sort by name.
 const COPY_DIGITS: usize = 8;
 
+/// Fixed (format): the most decimal digits of the number of a batch (a `u64`).
+const BATCH_NUMBER_DIGITS_MOST: usize = u64::MAX.ilog10() as usize + 1;
+
+/// The most bytes a write adds to the name of a file for its temporary, written beside it
+/// (`.<file>.<batch>.t3dd-writing`, the batch `b<token>-<number>`): a caller that bounds the
+/// names of the files it writes leaves this room (a save of a scene, `scene.path_too_long`).
+pub const TEMPORARY_NAME_EXTRA_BYTES: usize = ".".len()
+    + ".b".len()
+    + TOKEN_DIGITS
+    + "-".len()
+    + BATCH_NUMBER_DIGITS_MOST
+    + ".".len()
+    + TEMP_SUFFIX.len();
+
+/// The longest text form of a root (`StorageRoot::as_str`).
+const fn longest_root() -> usize {
+    let roots = StorageRoot::ALL;
+    let mut rest: &[StorageRoot] = &roots;
+    let mut longest = 0;
+    while let [root, tail @ ..] = rest {
+        if root.as_str().len() > longest {
+            longest = root.as_str().len();
+        }
+        rest = tail;
+    }
+    longest
+}
+
+/// The most bytes the path of a kept copy of a file, under the root `Backup`, adds to the path
+/// of the file under its own root (`copies/<root>/<path>/<number>`): a caller that bounds the
+/// paths of the files it writes leaves this room too.
+pub const COPY_PATH_EXTRA_BYTES: usize =
+    COPIES_FOLDER.len() + "/".len() + longest_root() + "/".len() + "/".len() + COPY_DIGITS;
+
 /// The number drawn for the next batch of this process.
 static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
 
@@ -2938,6 +2972,27 @@ mod tests {
 
     fn path(relative: &str) -> Outcome<StoragePath> {
         StoragePath::new(StorageRoot::Project, relative).ok_or_else(|| "bad path".into())
+    }
+
+    /// The room a write adds to a path, as the writes name their files: a temporary beside the
+    /// file, of the longest batch name, and a kept copy of the highest number, from every root.
+    #[test]
+    fn the_room_a_write_adds_to_a_path_is_its_longest() -> Outcome {
+        let batch = format!("b{:0width$x}-{}", u128::MAX, u64::MAX, width = TOKEN_DIGITS);
+        let temporary = format!(".{}.{batch}.{TEMP_SUFFIX}", "");
+        assert_eq!(temporary.len(), TEMPORARY_NAME_EXTRA_BYTES);
+        let longest = StorageRoot::ALL
+            .into_iter()
+            .map(|root| -> Outcome<usize> {
+                let file = StoragePath::new(root, "scenes/a.scene.toml").ok_or("a path")?;
+                let copy = copies_folder(&file)
+                    .and_then(|folder| folder.join(&format!("{:0width$}", 1, width = COPY_DIGITS)))
+                    .ok_or("a copy")?;
+                Ok(copy.relative.len() - file.relative.len())
+            })
+            .try_fold(0, |most, extra| extra.map(|extra| most.max(extra)))?;
+        assert_eq!(longest, COPY_PATH_EXTRA_BYTES);
+        Ok(())
     }
 
     /// The bytes of `path`, read at once.

@@ -21,8 +21,8 @@ use t3dd_base::{
 };
 use t3dd_collections::ContentHash;
 use t3dd_command::persist::{
-    FileWrite, MemoryStorage, PersistOptions, StorageCalls, StorageError, StoragePath, StorageRoot,
-    WrittenFiles, replace_files,
+    COPY_PATH_EXTRA_BYTES, FileWrite, MemoryStorage, PersistOptions, StorageCalls, StorageError,
+    StoragePath, StorageRoot, TEMPORARY_NAME_EXTRA_BYTES, WrittenFiles, replace_files,
 };
 use t3dd_command::{CommandError, PersistSync};
 use t3dd_ecs::test_support::types_of;
@@ -2287,8 +2287,9 @@ fn a_heavy_list_always_names_a_field() -> Outcome {
 
 /// A file whose path a system the project may be opened on refuses is refused at the save,
 /// with its path, before anything is copied or written and before the document changes
-/// revision: a name longer than 255 bytes, a whole path longer than 1 024, and, for a document
-/// in shards, the files of its shards beside a header whose own path still passes.
+/// revision: a name longer than 255 bytes, or than the name of its temporary leaves, a whole
+/// path longer than 1 024 bytes less the room of its temporary or of its kept copy, and, for a
+/// document in shards, the files of its shards beside a header whose own path still passes.
 #[test]
 fn a_path_too_long_is_refused_at_the_save() -> Outcome {
     let types = types()?;
@@ -2297,11 +2298,27 @@ fn a_path_too_long_is_refused_at_the_save() -> Outcome {
     put(&storage, &path, crates_in_shards(3, 2).as_bytes())?;
     let (mut document, mut state) = opened(&storage, &path, &types)?;
     let long_name = format!("scenes/{}.scene.toml", "n".repeat(250));
+    // Under 255 bytes, but not with the name of its temporary beside it.
+    let temporary = format!(
+        "scenes/{}.toml",
+        "m".repeat(255 - TEMPORARY_NAME_EXTRA_BYTES)
+    );
     let deep = format!("{}/crates.scene.toml", vec!["f".repeat(200); 6].join("/"));
-    // The header passes (1 017 bytes), the files of its shards beside it do not (1 026).
-    let folder = format!("{}/fffff", vec!["g".repeat(200); 5].join("/"));
+    // The header passes, the files of its shards beside it, with their temporary, do not.
+    let room = 1_024 - TEMPORARY_NAME_EXTRA_BYTES.max(COPY_PATH_EXTRA_BYTES);
+    let folder = format!(
+        "{}/{}",
+        vec!["g".repeat(200); 4].join("/"),
+        "f".repeat(room - 804 - "/s.toml".len() - 4)
+    );
     let header = format!("{folder}/s.toml");
-    for (relative, name) in [(long_name, true), (deep, false), (header, false)] {
+    assert!(header.len() <= room && header.len() + "objects/00.toml".len() - 6 > room);
+    for (relative, name) in [
+        (long_name, true),
+        (temporary, true),
+        (deep, false),
+        (header, false),
+    ] {
         let at = project_path(&relative)?;
         let mut ids = IdSource::new(SessionSeed(41), 1)?;
         let options = SaveOptions {
@@ -2370,6 +2387,8 @@ fn a_refused_save_as_leaves_a_clean_document_clean() -> Outcome {
     assert!(save_all(&mut document, &mut state, options, &storage, &types).is_err());
     assert!(document.revision() > before);
     assert!(state.is_clean(&document));
+    // The host ends the save it will not record.
+    state.save_ended(&mut document);
     assert!(begin_reload(&document, &state, ReloadOptions::default()).is_ok());
     Ok(())
 }
@@ -2521,5 +2540,258 @@ fn a_followed_save_as_gives_the_document_as_it_is_now() -> Outcome {
         Some(first)
     );
     assert_eq!(document.len(), 6);
+    Ok(())
+}
+
+/// The options of a save under another path that the session follows, at `relative`.
+fn followed_at(relative: &str, seed: u64) -> Outcome<SaveOptions> {
+    let mut ids = IdSource::new(SessionSeed(seed), 1)?;
+    Ok(SaveOptions {
+        overwrite: false,
+        save_as: Some(SaveAs {
+            path: project_path(relative)?,
+            key: DocumentKey(ids.next()),
+            ids: ids.split(1_024),
+            switch: true,
+        }),
+    })
+}
+
+/// A parent and its child removed, then given back (their places swap: the child takes the
+/// place of the parent), after the copy of a save under another path that the session
+/// follows: both are found by their new identity once the copy is taken, none dropped from
+/// the index by the other.
+#[test]
+fn a_subtree_given_back_after_the_copy_stays_in_the_index() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    let mut text = crates(4);
+    text.push_str(
+        "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000005\"\n\
+         parent = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"Child\"\n",
+    );
+    put(&storage, &path, text.as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let settings = SceneSaveSettings::default();
+    let options = followed_at("scenes/copy.scene.toml", 51)?;
+    let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
+    else {
+        return Err("a save under another path is begun".into());
+    };
+    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
+    let work = run.take_work().ok_or("the work")?;
+    let parent = StableId::parse("1f2c4a1b7e3d5f60-0000000000000003")?;
+    let child = StableId::parse("1f2c4a1b7e3d5f60-0000000000000005")?;
+    let places = |document: &Document| {
+        (
+            document.find(parent).map(|slot| slot.raw().index()),
+            document.find(child).map(|slot| slot.raw().index()),
+        )
+    };
+    let before = places(&document);
+    let mut removed = Removed::default();
+    let slot = document.find(parent).ok_or("the parent")?;
+    document.remove_subtree(slot, &types, &mut removed)?;
+    let after = removed.after().and_then(|id| document.find(id));
+    document.restore_subtree(&removed, after, &types)?;
+    let given_back = places(&document);
+    assert_ne!(before, given_back, "the places did not swap");
+    let mut saved = work.run(
+        &mut SaveSerializer::new(),
+        limits(),
+        &mut InMemory { storage: &storage },
+    )?;
+    let renewed = saved.renewed.as_ref().ok_or("the identities given")?;
+    let (new_parent, new_child) = (
+        renewed.of(parent).ok_or("the parent renewed")?,
+        renewed.of(child).ok_or("the child renewed")?,
+    );
+    state.record(&mut saved, &mut document, &types)?;
+    let found_parent = document
+        .find(new_parent)
+        .ok_or("the parent, by its new identity")?;
+    let found_child = document
+        .find(new_child)
+        .ok_or("the child, by its new identity")?;
+    assert_eq!(document.parent(found_child), Some(found_parent));
+    assert_eq!(document.len(), 5);
+    Ok(())
+}
+
+/// A followed save under another path that fails ends (`save_ended`): a reload and a new save
+/// are no longer refused, and the next followed save takes again only what changed since its
+/// own copy — the change made during the save that failed is in its copy, not taken again.
+#[test]
+fn a_failed_followed_save_ends_and_the_next_one_starts_anew() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(3).as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let settings = SceneSaveSettings::default();
+    let options = followed_at("scenes/copy.scene.toml", 53)?;
+    let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
+    else {
+        return Err("a save under another path is begun".into());
+    };
+    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
+    let work = run.take_work().ok_or("the work")?;
+    let first = document
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .ok_or("the first")?;
+    document.set_name(first, Some("During the first save"))?;
+    storage.fail_writes_after(1);
+    assert!(
+        work.run(
+            &mut SaveSerializer::new(),
+            limits(),
+            &mut InMemory { storage: &storage }
+        )
+        .is_err()
+    );
+    // Until the host ends it, the save is under way.
+    assert_eq!(
+        begin_reload(&document, &state, ReloadOptions::default()).err(),
+        Some(SaveError::SaveUnderWay)
+    );
+    state.save_ended(&mut document);
+    assert!(!state.follows_a_save());
+    storage.fail_writes_after(0);
+    let options = followed_at("scenes/copy-2.scene.toml", 55)?;
+    let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
+    else {
+        return Err("a second save under another path is begun".into());
+    };
+    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
+    let work = run.take_work().ok_or("the work")?;
+    let second = document
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000002")?)
+        .ok_or("the second")?;
+    document.set_name(second, Some("During the second save"))?;
+    let mut saved = work.run(
+        &mut SaveSerializer::new(),
+        limits(),
+        &mut InMemory { storage: &storage },
+    )?;
+    state.record(&mut saved, &mut document, &types)?;
+    let text = written(&document)?;
+    assert!(text.contains("During the first save"), "{text}");
+    assert!(text.contains("During the second save"), "{text}");
+    assert_eq!(
+        state.path(),
+        Some(&project_path("scenes/copy-2.scene.toml")?)
+    );
+    Ok(())
+}
+
+/// While a save under another path that the session follows is under way, a reload is refused
+/// (its end would take the copy over what is read), and so is another save; a save under
+/// another path followed is refused while a plain save is under way. A document replaced whole
+/// while the copy was written (read again) is not taken over: the copy is written, the session
+/// stays on its file, and says so.
+#[test]
+fn a_followed_save_refuses_a_reload_and_a_second_save() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(3).as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let settings = SceneSaveSettings::default();
+    // A plain save under way: no followed save beside it.
+    document.advance_revision();
+    let SaveBegin::Begun(_plain) =
+        begin_save(&mut document, &mut state, SaveOptions::default(), &settings)?
+    else {
+        return Err("a save is begun".into());
+    };
+    let refused = begin_save(
+        &mut document,
+        &mut state,
+        followed_at("scenes/copy.scene.toml", 57)?,
+        &settings,
+    )
+    .err()
+    .ok_or("a followed save beside a save is refused")?;
+    assert_eq!(refused.code(), codes::SAVE_UNDER_WAY, "{refused}");
+    state.save_ended(&mut document);
+    // A followed save under way: neither a reload, nor another save.
+    let options = followed_at("scenes/copy.scene.toml", 59)?;
+    let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
+    else {
+        return Err("a save under another path is begun".into());
+    };
+    let reload = begin_reload(&document, &state, ReloadOptions::default())
+        .err()
+        .ok_or("a reload is refused")?;
+    assert_eq!(reload.code(), codes::SAVE_UNDER_WAY);
+    assert!(reload.to_string().contains("scene.saved"), "{reload}");
+    for options in [
+        SaveOptions::default(),
+        followed_at("scenes/other.scene.toml", 61)?,
+    ] {
+        assert_eq!(
+            begin_save(&mut document, &mut state, options, &settings).err(),
+            Some(SaveError::SaveUnderWay)
+        );
+    }
+    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
+    let work = run.take_work().ok_or("the work")?;
+    // The document replaced whole meanwhile, as a reading would.
+    document.replace_with(open(&crates(3), &types)?);
+    let mut saved = work.run(
+        &mut SaveSerializer::new(),
+        limits(),
+        &mut InMemory { storage: &storage },
+    )?;
+    let copy = project_path("scenes/copy.scene.toml")?;
+    assert_eq!(
+        state.record(&mut saved, &mut document, &types).err(),
+        Some(SaveError::NotFollowed(copy.clone()))
+    );
+    assert!(saved.released.is_some());
+    assert_eq!(state.path(), Some(&path));
+    assert!(storage.exists(&copy));
+    assert!(!state.follows_a_save());
+    Ok(())
+}
+
+/// The end of a save under another path that the session follows frees nothing of the
+/// document the copy replaces: it goes to `Saved::released`, for a job to drop. The frees of
+/// the boundary are those of the objects changed since the copy, whatever the size of the
+/// document; the document released is dropped afterwards, elsewhere.
+#[test]
+fn a_followed_save_frees_nothing_of_the_old_document_at_the_boundary() -> Outcome {
+    let types = types()?;
+    let mut frees = Vec::new();
+    for count in [16_u32, 256] {
+        let storage = MemoryStorage::new();
+        let path = project_path("scenes/crates.scene.toml")?;
+        put(&storage, &path, crates(count).as_bytes())?;
+        let (mut document, mut state) = opened(&storage, &path, &types)?;
+        let settings = SceneSaveSettings::default();
+        let options = followed_at("scenes/copy.scene.toml", 63)?;
+        let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
+        else {
+            return Err("a save under another path is begun".into());
+        };
+        while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
+        let mut saved = run.take_work().ok_or("the work")?.run(
+            &mut SaveSerializer::new(),
+            limits(),
+            &mut InMemory { storage: &storage },
+        )?;
+        let mut recorded = Ok(false);
+        let counted = ::allocation_counter::measure(|| {
+            recorded = state.record(&mut saved, &mut document, &types);
+        });
+        recorded?;
+        frees.push(i64::try_from(counted.count_total)? - counted.count_current);
+        let released = saved.released.take().ok_or("the old document released")?;
+        std::thread::spawn(move || drop(released.into_document()))
+            .join()
+            .map_err(|_| "the drop of the old document")?;
+    }
+    assert_eq!(frees.first(), frees.last(), "{frees:?}");
     Ok(())
 }

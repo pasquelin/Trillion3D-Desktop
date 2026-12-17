@@ -17,7 +17,7 @@ use t3dd_command::persist::{StorageCalls, StoragePath};
 use crate::document::Document;
 use crate::format::syntax::{SHARDS_KEY, SourceTree, SyntaxReader, cut_header, shard_of};
 use crate::save::error::SaveError;
-use crate::save::files::{check_path_length, text_of};
+use crate::save::files::text_of;
 
 /// Fixed (format): the folder of the shards, in the folder of the document.
 const OBJECTS_FOLDER: &str = "objects";
@@ -85,8 +85,8 @@ fn header_text(bytes: &[u8]) -> Option<&str> {
 }
 
 /// The file of the shard `shard` of `count`, beside the header file `header`: refused, naming
-/// the header, when it gives none (`command.invalid_arguments`), and when the path is too long
-/// for a system the project may be opened on (`scene.path_too_long`).
+/// the header, when it gives none (`command.invalid_arguments`). Its length is the save's to
+/// check, once for every shard (`begin_save`).
 pub fn shard_path(header: &StoragePath, shard: u32, count: u32) -> Result<StoragePath, SaveError> {
     let bad = || SaveError::BadPath(header.clone());
     let digits = usize::try_from(
@@ -94,12 +94,10 @@ pub fn shard_path(header: &StoragePath, shard: u32, count: u32) -> Result<Storag
     )
     .map_err(|_| bad())?
     .max(SHARD_NAME_DIGITS_LEAST);
-    let path = header
+    header
         .sibling(OBJECTS_FOLDER)
         .and_then(|folder| folder.join(&format!("{shard:0digits$x}{SHARD_FILE_END}")))
-        .ok_or_else(bad)?;
-    check_path_length(&path)?;
-    Ok(path)
+        .ok_or_else(bad)
 }
 
 /// The file of each of the `count` shards beside the header `header`, into `out` (emptied

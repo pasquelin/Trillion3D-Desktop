@@ -29,7 +29,6 @@ use crate::document::store::{
     flag, id_text, slice,
 };
 use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
-use crate::document::walk::renumber_held;
 use crate::format::syntax::tree::Span32;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{SourceTree, Table, TableKind};
@@ -54,6 +53,7 @@ impl SaveSnapshot {
         let mut copy = Document::new();
         copy.compact_dead_factor = document.compact_dead_factor;
         copy.revision = document.revision;
+        copy.generation = document.generation;
         copy_head_tree(&document.head, None, &mut copy.head);
         for loose in &document.loose {
             let mut block = *loose;
@@ -256,7 +256,7 @@ const ID_DASH_AT: usize = STABLE_ID_TEXT_BYTES / 2;
 /// object, by its rank there. A name or a comment never does: they say nothing to the engine,
 /// and are written as the person wrote them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum IdHolder {
+pub(crate) enum IdHolder {
     /// A kept block of the object (`ObjectAux::kept`): its text.
     Kept(u32),
     /// An unknown field of the object: its text.
@@ -282,7 +282,7 @@ enum TextBuffer {
 /// Where the text of an identity of a document lies: its object, what of it holds the text,
 /// and where in that text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct IdPlace {
+pub(crate) struct IdPlace {
     at: u32,
     holder: IdHolder,
     offset: u32,
@@ -376,7 +376,7 @@ impl Document {
     /// open document takes the copy so renewed at the boundary (`take_renewed`), never a walk of
     /// its own. The identities given.
     pub fn renew_identities(&mut self, key: DocumentKey, ids: &mut IdSource) -> Renewed {
-        let mut renewed = FastMap::default();
+        let mut renewed = FastMap::with_capacity_and_hasher(self.records.len(), Default::default());
         for record in self.records.iter().filter(|record| record.has(flag::LIVE)) {
             renewed.insert(record.id, ids.next());
         }
@@ -392,7 +392,7 @@ impl Document {
     /// Gives the identities `renewed` names their new identity everywhere in the document, and
     /// the document the identity `key`: the work of `renew_identities`, in the job.
     fn renumber_identities(&mut self, key: DocumentKey, renewed: &FastMap<StableId, StableId>) {
-        let map = |id: StableId| renewed.get(&id).copied().unwrap_or(id);
+        let map = |id: StableId| renewed_or_same(renewed, id);
         for record in self
             .records
             .iter_mut()
@@ -483,16 +483,23 @@ impl Document {
     /// again. The work is that of the objects changed since the copy and of their neighbours
     /// and ancestors, whatever the size of the document: no index built again, no walk of every
     /// value, no search of every text. The places changed are those the document noted since
-    /// the save began (`watch_changes`); without that note, they are found by their revision.
-    /// Nothing done when the copy was already taken.
+    /// the save began (`restart_watch`); without that note, they are found by their revision.
+    ///
+    /// Nothing is freed here: the document replaced comes back whole, for the caller to drop
+    /// off the thread of the frame (`Taken::Taken`). Refused, the copy given back the same way,
+    /// when the content of the document was replaced whole since the copy (`Taken::Replaced`:
+    /// read again, cleared); nothing done when the copy was already taken.
     pub fn take_renewed(
         &mut self,
         renewed: &mut Renewed,
         types: &FrozenTypes,
-    ) -> Result<(), DocumentError> {
+    ) -> Result<Taken, DocumentError> {
         let Some(copy) = renewed.copy.take() else {
-            return Ok(());
+            return Ok(Taken::Nothing);
         };
+        if copy.generation != self.generation {
+            return Ok(Taken::Replaced(copy));
+        }
         let mut old = core::mem::replace(self, *copy);
         self.revision = old.revision;
         self.compact_dead_factor = old.compact_dead_factor;
@@ -527,15 +534,25 @@ impl Document {
             }
         }
         // Their neighbours and their ancestors, before and after: what their moves changed.
-        let mut kin = Vec::new();
+        let mut kin = core::mem::take(&mut self.work.kin);
+        let mut climbed = core::mem::take(&mut self.work.climbed);
+        kin.clear();
+        climbed.resize(self.records.len().div_ceil(WORD_BITS), 0);
         for &at in &changed {
-            self.kin_of(at, &mut kin);
-            old.kin_of(at, &mut kin);
+            self.kin_of(at, &mut kin, &mut climbed);
+            old.kin_of(at, &mut kin, &mut climbed);
+        }
+        // Only the bits set are cleared: the bitset stays as long as the records, cleared at
+        // the cost of what was climbed.
+        for &at in &kin {
+            set_bit(&mut climbed, at, false);
         }
         kin.sort_unstable();
         kin.dedup();
         self.first_root = old.first_root;
-        let mut places = Vec::new();
+        // Every place changed is emptied first, then filled: an object taken again at a place
+        // where the copy held another object of the document (a subtree removed and given back
+        // swaps their places) never meets that one still in the index.
         for &at in &changed {
             self.step();
             if self
@@ -546,6 +563,9 @@ impl Document {
                 self.drop_components(at)?;
                 self.drop_record_room(at);
             }
+        }
+        let mut places = core::mem::take(&mut self.work.id_places);
+        for &at in &changed {
             let Some(record) = copied_record(&old, types, at, self, Some(&renewed.ids))? else {
                 continue;
             };
@@ -577,14 +597,23 @@ impl Document {
                 record.generation = now.generation;
             }
         }
+        // The buffers keep their room for the next save watched.
+        changed.clear();
+        self.watch.places = changed;
+        self.work.kin = kin;
+        self.work.climbed = climbed;
+        self.work.id_places = places;
         self.compact_if_wasteful();
-        Ok(())
+        Ok(Taken::Taken(Box::new(old)))
     }
 
     /// Adds to `out` the record `at`, its siblings before and after, the first child of its
     /// parent (which points back to the last), and its ancestors: the records whose place in
-    /// the hierarchy a move, a making or a removal of `at` changes.
-    fn kin_of(&self, at: u32, out: &mut Vec<u32>) {
+    /// the hierarchy a move, a making or a removal of `at` changes. The climb stops at an
+    /// ancestor already climbed (`climbed`, a bit per record): the ones above it are in `out`.
+    /// An ancestor reached in this document by another parent than in the other one has
+    /// changed, and is climbed from in both on its own.
+    fn kin_of(&self, at: u32, out: &mut Vec<u32>, climbed: &mut [u64]) {
         let Some(record) = self.records.get(at as usize) else {
             return;
         };
@@ -598,25 +627,36 @@ impl Document {
             .into_iter()
             .filter(|&kin| kin != NONE),
         );
-        // A parent per level, as many levels as records at most: a cycle cannot hold it.
-        let mut parent = record.parent;
+        // A parent per level, as many levels as records at most: a cycle cannot hold it. The
+        // record itself is always climbed from: it changed, its parents may differ here.
+        let mut climbing = record.parent;
         for _ in 0..self.records.len() {
-            let Some(above) = self.records.get(parent as usize) else {
+            let Some(here) = self.records.get(climbing as usize) else {
                 break;
             };
-            out.push(parent);
-            parent = above.parent;
+            if bit(climbed, climbing) {
+                break;
+            }
+            set_bit(climbed, climbing, true);
+            out.push(climbing);
+            climbing = here.parent;
         }
     }
 
-    /// Notes from now the places of the objects a change reaches, until the next
-    /// `take_renewed`: what a save under another path that the session follows takes again
-    /// from the document at its end. A note already under way goes on, from its start.
-    pub(crate) fn watch_changes(&mut self) {
-        if self.watch.from.is_none() {
-            self.watch.from = Some(self.revision);
-            self.watch.places.clear();
-        }
+    /// Notes from now the places of the objects a change reaches, until the copy of the save
+    /// is taken or the save ends (`stop_watch`): what a save under another path that the
+    /// session follows takes again from the document at its end. Started anew: no other
+    /// such save is under way (`begin_save` refuses one).
+    pub(crate) fn restart_watch(&mut self) {
+        self.watch.from = Some(self.revision);
+        self.watch.places.clear();
+    }
+
+    /// Notes no more: the save under another path that the session followed ended without its
+    /// copy taken (refused, dropped).
+    pub(crate) fn stop_watch(&mut self) {
+        self.watch.from = None;
+        self.watch.places.clear();
     }
 
     /// Each part of the record `at` that may hold the text of an identity, with its buffer and
@@ -778,9 +818,11 @@ impl Document {
     pub fn replace_with(&mut self, read: Document) -> Revision {
         let revision = self.revision;
         let factor = self.compact_dead_factor;
+        let generation = self.generation;
         *self = read;
         self.revision = revision;
         self.compact_dead_factor = factor;
+        self.generation = generation.wrapping_add(1);
         self.advance_revision()
     }
 
@@ -814,6 +856,41 @@ pub struct Renewed {
     copy: Option<Box<Document>>,
 }
 
+/// What `Document::take_renewed` did.
+pub enum Taken {
+    /// The copy is the document now: the document it replaced, whole, to drop off the thread
+    /// of the frame.
+    Taken(Box<Document>),
+    /// The content of the document was replaced whole since the copy (read again, cleared):
+    /// nothing taken; the copy, to drop off the thread of the frame.
+    Replaced(Box<Document>),
+    /// The copy was already taken, or never handed over.
+    Nothing,
+}
+
+/// Whether the bit of `at` is set in `bits`.
+fn bit(bits: &[u64], at: u32) -> bool {
+    let at = at as usize;
+    bits.get(at / WORD_BITS)
+        .is_some_and(|word| word >> (at % WORD_BITS) & 1 == 1)
+}
+
+/// Sets the bit of `at` in `bits` to `on`.
+fn set_bit(bits: &mut [u64], at: u32, on: bool) {
+    let at = at as usize;
+    if let Some(word) = bits.get_mut(at / WORD_BITS) {
+        let mask = 1 << (at % WORD_BITS);
+        if on {
+            *word |= mask;
+        } else {
+            *word &= !mask;
+        }
+    }
+}
+
+/// Fixed (structure): the bits of a word of a bitset of records.
+const WORD_BITS: usize = u64::BITS as usize;
+
 impl Renewed {
     /// The new identity of the object `id`, when the copy held it.
     pub fn of(&self, id: StableId) -> Option<StableId> {
@@ -839,7 +916,7 @@ impl core::fmt::Debug for Renewed {
 
 /// The places of the objects changed since a revision, each once: a change notes the place of
 /// an object whose revision was before it (`note`). Kept only while a save under another path
-/// that the session follows is under way (`Document::watch_changes`): otherwise a change costs
+/// that the session follows is under way (`Document::restart_watch`): otherwise a change costs
 /// one test.
 #[derive(Debug, Default)]
 pub(crate) struct ChangeWatch {
@@ -987,6 +1064,11 @@ fn copy_record(
     Ok(())
 }
 
+/// The new identity `renewed` gives `id`, or `id` itself when it gives none.
+fn renewed_or_same(renewed: &FastMap<StableId, StableId>, id: StableId) -> StableId {
+    renewed.get(&id).copied().unwrap_or(id)
+}
+
 /// The record `at` of `from` for `to`: a free slot as it is, emptied; a live object with its
 /// texts, its values and its auxiliary record copied into `to`, its identity and the identities
 /// it names given by `renewed` when it is given (the references of its values now; the texts,
@@ -1002,11 +1084,7 @@ fn copied_record(
     let Some(&record) = from.records.get(at as usize) else {
         return Ok(None);
     };
-    let map = |id: StableId| {
-        renewed
-            .and_then(|renewed| renewed.get(&id).copied())
-            .unwrap_or(id)
-    };
+    let map = |id: StableId| renewed.map_or(id, |renewed| renewed_or_same(renewed, id));
     let mut copy = record;
     copy.flags &= !flag::SHARED;
     copy.links = (0, 0);
@@ -1043,12 +1121,8 @@ fn copied_record(
             && let Some(Some(target)) = to.columns.get_mut(usize::from(link.key.raw()))
             && let Some(value) = target.values.row_mut(row)
         {
-            let references = &mut to.references;
-            renumber_held(value, holds, &mut |handle| {
-                from.references
-                    .id_of_handle(handle)
-                    .map_or(handle, |id| references.handle_of_id(map(id)))
-            });
+            from.references
+                .renumber_mapped(value, holds, &mut to.references, map);
         }
         to.links.push(Link { key: link.key, row });
     }
@@ -1071,9 +1145,13 @@ fn copied_record(
         let syntax = match from.syntax.objects().get(aux.syntax as usize) {
             Some(object) => {
                 let at = copy_object(&from.syntax, object, copy.id, &[], &mut to.syntax);
-                // An object taken again stands for its identity, not the one it replaces.
+                // An object taken again stands for its identity, not the one it replaces, and
+                // names its parent by the renewed identity, as the copy does.
                 if renewed.is_some() {
                     to.syntax.index.insert(copy.id, at);
+                    if let Some(node) = to.syntax.objects.get_mut(at as usize) {
+                        node.parent = node.parent.map(map);
+                    }
                 }
                 at
             }
@@ -1218,6 +1296,104 @@ mod tests {
             TreeWriter::new().write_head(&copy, &mut written);
             assert_eq!(written, expected);
         }
+        Ok(())
+    }
+
+    /// A followed save under another path, begun on `document`, its copy whole and renewed, the
+    /// copy handed over: what the job gives the boundary.
+    fn followed_copy(
+        document: &mut Document,
+        state: &mut crate::save::SavedState,
+        types: &FrozenTypes,
+        seed: u64,
+    ) -> Outcome<Renewed> {
+        use t3dd_base::SessionSeed;
+        use t3dd_command::persist::{StoragePath, StorageRoot};
+
+        use crate::save::{SaveAs, SaveBegin, SaveOptions, begin_save};
+
+        let path =
+            StoragePath::new(StorageRoot::Project, "scenes/copy.scene.toml").ok_or("a path")?;
+        let mut ids = IdSource::new(SessionSeed(seed), 1)?;
+        let options = SaveOptions {
+            overwrite: false,
+            save_as: Some(SaveAs {
+                path,
+                key: DocumentKey(ids.next()),
+                ids: ids.split(64),
+                switch: true,
+            }),
+        };
+        let SaveBegin::Begun(mut run) =
+            begin_save(document, state, options, &SceneSaveSettings::default())?
+        else {
+            return Err("a save under another path is begun".into());
+        };
+        let snapshot = run.snapshot_mut();
+        snapshot.copy_rest(document, types)?;
+        let mut copy = snapshot.finish().ok_or("the copy")?;
+        let mut renewed = copy.renew_identities(DocumentKey(ids.next()), &mut ids);
+        renewed.keep_copy(copy);
+        Ok(renewed)
+    }
+
+    /// An object held by syntax (a key the record does not say) and taken again at the
+    /// boundary names its parent by the renewed identity, as the copy does: never the old one.
+    #[test]
+    fn an_object_held_by_syntax_taken_again_names_its_renewed_parent() -> Outcome {
+        let types = things()?;
+        let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\n\
+            id = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[[object]]\n\
+            id = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\
+            parent = \"1f2c4a1b7e3d5f60-0000000000000001\"\ncustom = \"kept\"\n";
+        let mut document = opened(text)?;
+        let parent = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1);
+        let child = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 2);
+        let syntax_parent = |document: &Document, id: StableId| {
+            let slot = document.find(id)?;
+            let record = document.records.get(slot.raw().index() as usize)?;
+            let aux = document.aux_of(record)?;
+            document.syntax.objects().get(aux.syntax as usize)?.parent()
+        };
+        assert_eq!(
+            syntax_parent(&document, child),
+            Some(parent),
+            "held by syntax"
+        );
+        let mut state = crate::save::SavedState::default();
+        let mut renewed = followed_copy(&mut document, &mut state, &types, 7)?;
+        let slot = document.find(child).ok_or("the child")?;
+        document.set_name(slot, Some("changed"))?;
+        let taken = document.take_renewed(&mut renewed, &types)?;
+        assert!(matches!(taken, Taken::Taken(_)));
+        let (new_parent, new_child) = (
+            renewed.of(parent).ok_or("the parent renewed")?,
+            renewed.of(child).ok_or("the child renewed")?,
+        );
+        assert_eq!(syntax_parent(&document, new_child), Some(new_parent));
+        Ok(())
+    }
+
+    /// A followed save that ends without its copy taken stops the note of the changes; the next
+    /// one notes only the changes made since its own start.
+    #[test]
+    fn the_next_followed_save_notes_only_its_own_changes() -> Outcome {
+        let types = things()?;
+        let mut document = opened(TWO)?;
+        let mut state = crate::save::SavedState::default();
+        let first = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1);
+        let second = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 2);
+        let dropped = followed_copy(&mut document, &mut state, &types, 9)?;
+        let slot = document.find(first).ok_or("the first")?;
+        document.set_name(slot, Some("during the first"))?;
+        drop(dropped);
+        state.save_ended(&mut document);
+        assert_eq!(document.watch.from, None);
+        let _renewed = followed_copy(&mut document, &mut state, &types, 11)?;
+        assert!(document.watch.places.is_empty());
+        let slot = document.find(second).ok_or("the second")?;
+        document.set_name(slot, Some("during the second"))?;
+        assert_eq!(document.watch.places, vec![slot.raw().index()]);
         Ok(())
     }
 

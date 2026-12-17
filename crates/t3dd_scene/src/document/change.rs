@@ -225,7 +225,6 @@ impl Document {
     pub fn set_name(&mut self, slot: ObjectSlot, name: Option<&str>) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
         let range = self.store_text(name.unwrap_or_default());
-        let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
             if record.has(flag::NAMED) && !record.has(flag::SHARED_NAME) {
                 self.waste.texts += record.name.len as usize;
@@ -236,9 +235,8 @@ impl Document {
                 Some(_) => record.flags | flag::NAMED,
                 None => record.flags & !flag::NAMED,
             } & !flag::SHARED_NAME;
-            let before = core::mem::replace(&mut record.revision, revision);
-            self.watch.note(at, before);
         }
+        self.touch(at);
         self.compact_if_wasteful();
         Ok(())
     }
@@ -628,16 +626,14 @@ impl Document {
             .get(at as usize)
             .map_or((NONE, 0), |record| (record.parent, record.descendants + 1));
         self.remove_descendants(old, size);
-        let revision = self.revision;
         let aux = match self.records.get_mut(at as usize) {
             Some(record) => {
                 record.parent = parent_at;
-                let before = core::mem::replace(&mut record.revision, revision);
-                self.watch.note(at, before);
                 record.aux
             }
             None => NONE,
         };
+        self.touch(at);
         if let Some(aux) = self.aux.get_mut(aux as usize) {
             aux.written_parent = None;
         }
@@ -648,7 +644,6 @@ impl Document {
     /// Gives the record `at` the order key `order`, its old key dead.
     fn put_order(&mut self, at: u32, order: &str) {
         let range = self.store_text(order);
-        let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
             if !record.has(flag::SHARED_ORDER) {
                 self.waste.texts += record.order.len as usize;
@@ -656,9 +651,8 @@ impl Document {
             record.order = range;
             // A key of its own from now on.
             record.flags &= !flag::SHARED_ORDER;
-            let before = core::mem::replace(&mut record.revision, revision);
-            self.watch.note(at, before);
         }
+        self.touch(at);
     }
 
     /// Gives new keys to the children of `parent_at` around the place right after `after_at`
@@ -1115,7 +1109,7 @@ impl Document {
     /// document, as any change.
     fn free_record(&mut self, at: u32) {
         self.drop_record_room(at);
-        let revision = self.revision;
+        self.touch(at);
         let Some(record) = self.records.get_mut(at as usize) else {
             return;
         };
@@ -1125,7 +1119,6 @@ impl Document {
         record.prev_sibling = NONE;
         record.parent = NONE;
         record.aux = NONE;
-        let before = core::mem::replace(&mut record.revision, revision);
         let retired = match record.generation.checked_add(1) {
             Some(next) => {
                 record.generation = next;
@@ -1136,7 +1129,6 @@ impl Document {
                 true
             }
         };
-        self.watch.note(at, before);
         if !retired {
             self.free.push(at);
         }

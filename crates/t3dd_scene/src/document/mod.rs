@@ -62,7 +62,7 @@ pub use composition::{InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit,
 pub use error::{DocumentError, codes};
 pub use read::{DocumentLimits, DocumentRead, DocumentReading};
 pub use removed::{DanglingReference, Removed};
-pub use snapshot::{Renewed, SaveSnapshot};
+pub use snapshot::{Renewed, SaveSnapshot, Taken};
 #[cfg(test)]
 pub(crate) use store::StepCount;
 pub(crate) use store::id_text;

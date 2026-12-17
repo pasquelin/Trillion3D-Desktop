@@ -14,7 +14,7 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
 use crate::document::referrers::Referrers;
-use crate::document::snapshot::{ChangeWatch, MigratedOrigins};
+use crate::document::snapshot::{ChangeWatch, IdPlace, MigratedOrigins};
 use crate::document::walk::renumber_held;
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
@@ -237,6 +237,12 @@ pub(crate) struct Work {
     /// The spans of keys still to split, and a key being made.
     pub(crate) spans: Vec<(u32, u32)>,
     pub(crate) spread_key: String,
+    /// The records whose place in the hierarchy the end of a save under another path takes
+    /// again, the records whose ancestors it climbed (a bit each), and the places of the
+    /// identities written in the texts of an object it takes again (`take_renewed`).
+    pub(crate) kin: Vec<u32>,
+    pub(crate) climbed: Vec<u64>,
+    pub(crate) id_places: Vec<IdPlace>,
     /// The buffers of the last compaction, kept for the next one.
     pub(crate) spare_texts: String,
     pub(crate) spare_links: Vec<Link>,
@@ -314,9 +320,20 @@ impl References {
     /// a reference this table does not know stays as it is. `holds`: whether a value of its
     /// type can hold one (the fact its column keeps); when it cannot, nothing is walked.
     pub(crate) fn renumber(&self, value: &mut dyn Reflect, holds: bool, to: &mut References) {
+        self.renumber_mapped(value, holds, to, |id| id);
+    }
+
+    /// As `renumber`, each identity named given first to `map`: the identity `to` numbers.
+    pub(crate) fn renumber_mapped(
+        &self,
+        value: &mut dyn Reflect,
+        holds: bool,
+        to: &mut References,
+        map: impl Fn(StableId) -> StableId,
+    ) {
         renumber_held(value, holds, &mut |handle| {
             self.id_of_handle(handle)
-                .map_or(handle, |id| to.handle_of_id(id))
+                .map_or(handle, |id| to.handle_of_id(map(id)))
         });
     }
 }
@@ -391,6 +408,9 @@ pub struct Document {
     /// The places of the objects changed since a save under another path that the session
     /// follows took its copy: what the end of that save takes again from the document.
     pub(crate) watch: ChangeWatch,
+    /// How many times the content of the document was replaced whole (`clear`,
+    /// `replace_with`): a copy taken before no longer stands for it (`take_renewed`).
+    pub(crate) generation: u64,
     /// A buffer is built again after a change when it has dead room and its length passes
     /// this factor times its live room (`scene.documents.compact_dead_factor`).
     pub(crate) compact_dead_factor: u32,
@@ -431,6 +451,7 @@ impl Document {
             waste: Waste::default(),
             work: Work::default(),
             watch: ChangeWatch::default(),
+            generation: 0,
             compact_dead_factor: SceneDocumentsSettings::default().compact_dead_factor,
             origins: MigratedOrigins::default(),
             #[cfg(test)]
@@ -474,6 +495,7 @@ impl Document {
         self.work.renewed.clear();
         self.work.renewed_text.clear();
         self.watch = ChangeWatch::default();
+        self.generation = self.generation.wrapping_add(1);
     }
 
     // ---- the identity of the document ----

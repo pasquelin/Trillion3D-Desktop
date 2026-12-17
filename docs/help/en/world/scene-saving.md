@@ -41,11 +41,16 @@ and in a browser.
   named by an asset identity, not in the text you merge.
 - **A path too long.** A file whose path a system the project may be opened on would refuse is
   refused before anything is copied, with the path (`scene.path_too_long`): a name longer than
-  255 bytes, or a path longer than 1 024 bytes under its root. A project travels from one
+  255 bytes, or a path longer than 1 024 bytes under its root — counting the room the save
+  needs beside the file while it writes (a temporary file whose name adds 69 bytes) and the
+  path of its kept copy. A project travels from one
   system to another, so the shortest limit holds everywhere. Save the document under a shorter
   path.
 - **No file yet.** A document never saved and given no path is refused: save it under a path
   with `scene.save_as`.
+- **A save already under way.** While a save under another path that the session follows is
+  under way, another save of the same document is refused, and such a save is refused while
+  any other save of the document runs (`scene.save_under_way`): wait for `scene.saved`.
 
 ## A file changed by another tool
 
@@ -72,7 +77,9 @@ other, without a clash. The original file is not touched.
 By default the session goes on with the copy: the open document takes the new identities and
 the new path. The switch happens at a boundary of the edit track and costs only what you
 changed since the save began, whatever the size of the document. With `switch` off, the copy is
-written and the session stays on the original file.
+written and the session stays on the original file. If the document was read again or replaced while the copy was
+written, the copy is written but not followed: the session stays on its file, and
+`scene.save_not_followed` says so — open the copy to work on it.
 
 Names and comments are written as you wrote them: an identity quoted in a comment or a name is
 not renewed.
@@ -116,6 +123,9 @@ open document:
 
 - it is refused while the document has unsaved changes (`scene.unsaved_changes`): save them,
   or drop them first — nothing is lost by accident;
+- it is refused while a save under another path that the session follows is under way
+  (`scene.save_under_way`): the end of that save would put the copy over what was read; wait
+  for `scene.saved`, then reload;
 - when the files still hold what was read or written last, nothing happens, and your history
   stays;
 - for a document in shards, each shard file is only compared first; the document is read again

@@ -74,13 +74,18 @@ pub struct ReloadedDocument {
     begun: Begun,
 }
 
-/// Begins a reload of `document` at the boundary: refused while it has unsaved changes
-/// (`scene.unsaved_changes`) or when it has no file.
+/// Begins a reload of `document` at the boundary: refused while a save under another path that
+/// the session follows is under way (`scene.save_under_way`: its end would take the copy over
+/// what is read), while it has unsaved changes (`scene.unsaved_changes`), or when it has no
+/// file.
 pub fn begin_reload(
     document: &Document,
     saved: &SavedState,
     options: ReloadOptions,
 ) -> Result<ReloadWork, SaveError> {
+    if saved.follows_a_save() {
+        return Err(SaveError::SaveUnderWay);
+    }
     if !saved.is_clean(document) {
         return Err(SaveError::UnsavedChanges);
     }
@@ -145,8 +150,7 @@ impl ReloadWork {
                         in_shards: true,
                     });
                 }
-                let (copy, bytes) = kept_copy(&mut files, &self.path, rank)?;
-                (into_text(bytes, &copy)?, Vec::new(), true)
+                (kept_copy(&mut files, &self.path, rank)?, Vec::new(), true)
             }
         };
         let mut document = Document::new();
@@ -175,12 +179,13 @@ impl ReloadWork {
     }
 }
 
-/// The kept copy of rank `rank` of `path`, 1 the most recent: its path and its bytes.
+/// The text of the kept copy of rank `rank` of `path`, 1 the most recent: refused, the copy
+/// named, when it is not UTF-8.
 fn kept_copy(
     files: &mut StorageCalls<'_>,
     path: &StoragePath,
     rank: u32,
-) -> Result<(StoragePath, Vec<u8>), SaveError> {
+) -> Result<String, SaveError> {
     let copies = copies_of(files, path)?;
     let copy = usize::try_from(rank)
         .ok()
@@ -192,7 +197,7 @@ fn kept_copy(
             in_shards: false,
         })?;
     let bytes = files.read(copy).map_err(StorageError::into_command)?;
-    Ok((copy.clone(), bytes))
+    into_text(bytes, copy)
 }
 
 impl ReloadedDocument {

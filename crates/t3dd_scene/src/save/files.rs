@@ -18,7 +18,10 @@
 
 use t3dd_base::STABLE_ID_TEXT_BYTES;
 use t3dd_collections::ContentHash;
-use t3dd_command::persist::{PendingWrite, StorageCalls, StoragePath, StorageRoot, pending_write};
+use t3dd_command::persist::{
+    COPY_PATH_EXTRA_BYTES, PendingWrite, StorageCalls, StoragePath, StorageRoot,
+    TEMPORARY_NAME_EXTRA_BYTES, pending_write,
+};
 
 use crate::document::{DocumentKey, id_text};
 use crate::index::SINGLE_FILE_END;
@@ -39,25 +42,48 @@ const NAME_MOST_BYTES: usize = 255;
 /// one system to another, so the shortest holds everywhere (docs/design/scene.md §3.21).
 const PATH_MOST_BYTES: usize = 1_024;
 
-/// Refuses a file of a save whose path a system the project may be opened on refuses
-/// (`scene.path_too_long`): a name longer than `NAME_MOST_BYTES`, or a path under its root
-/// longer than `PATH_MOST_BYTES`. A refusal before anything is copied or written, the path
-/// named; the part of the root on the disk is the storage's, which says its own refusal.
+/// The most bytes the path of a file a save writes may hold under its root: `PATH_MOST_BYTES`,
+/// less the room the storage adds to it while it writes — the name of its temporary, beside
+/// it, or the path of its kept copy, under the root of the copies — whichever is more.
+const WRITTEN_PATH_MOST_BYTES: usize = PATH_MOST_BYTES
+    - if TEMPORARY_NAME_EXTRA_BYTES > COPY_PATH_EXTRA_BYTES {
+        TEMPORARY_NAME_EXTRA_BYTES
+    } else {
+        COPY_PATH_EXTRA_BYTES
+    };
+
+/// The most bytes the name of a file a save writes may hold: `NAME_MOST_BYTES`, less what the
+/// name of its temporary adds. A folder of its path keeps the whole bound: the path of its kept
+/// copy takes the name of the file as a folder, never longer.
+const WRITTEN_NAME_MOST_BYTES: usize = NAME_MOST_BYTES - TEMPORARY_NAME_EXTRA_BYTES;
+
+/// Refuses a file of a save whose path a system the project may be opened on refuses, as the
+/// storage writes it (`scene.path_too_long`): a folder of its path longer than
+/// `NAME_MOST_BYTES`, its name longer than `WRITTEN_NAME_MOST_BYTES`, or its path under its
+/// root longer than `WRITTEN_PATH_MOST_BYTES` — the temporary written beside it and its kept
+/// copy pass then too. A refusal before anything is copied or written, the path named; the
+/// part of the root on the disk is the storage's, which says its own refusal.
 pub(crate) fn check_path_length(path: &StoragePath) -> Result<(), SaveError> {
     let refused = |most, name| SaveError::PathTooLong {
         path: path.clone(),
         most,
         name,
     };
-    if path.relative.len() > PATH_MOST_BYTES {
-        return Err(refused(PATH_MOST_BYTES, false));
+    if path.relative.len() > WRITTEN_PATH_MOST_BYTES {
+        return Err(refused(WRITTEN_PATH_MOST_BYTES, false));
     }
-    if path
+    let (folders, name) = path
         .relative
+        .rsplit_once('/')
+        .unwrap_or(("", path.relative.as_str()));
+    if folders
         .split('/')
-        .any(|name| name.len() > NAME_MOST_BYTES)
+        .any(|folder| folder.len() > NAME_MOST_BYTES)
     {
         return Err(refused(NAME_MOST_BYTES, true));
+    }
+    if name.len() > WRITTEN_NAME_MOST_BYTES {
+        return Err(refused(WRITTEN_NAME_MOST_BYTES, true));
     }
     Ok(())
 }

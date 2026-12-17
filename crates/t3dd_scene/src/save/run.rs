@@ -21,7 +21,7 @@ use t3dd_command::persist::{FileWrite, StorageCalls, StoragePath, WrittenFiles};
 use t3dd_command::{CommandError, JobCtx, PersistCtx, Revision};
 use t3dd_ecs::FrozenTypes;
 
-use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot};
+use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot, Taken};
 use crate::index::DocumentIndex;
 use crate::save::error::SaveError;
 use crate::save::files::{OnDisk, SaveFile, check_path_length, check_unchanged, on_disk};
@@ -61,6 +61,9 @@ pub struct SavedState {
     hash: Option<ContentHash>,
     /// For a document in shards, each shard as read or written last.
     shards: Vec<ShardStamp>,
+    /// The save of the document under way, from `begin_save` to its end (`record`,
+    /// `save_ended`): `Some(true)` for a save under another path the session follows.
+    under_way: Option<bool>,
 }
 
 impl SavedState {
@@ -71,6 +74,7 @@ impl SavedState {
             path: Some(file.path),
             hash: Some(file.hash),
             shards: Vec::new(),
+            under_way: None,
         }
     }
 
@@ -88,6 +92,7 @@ impl SavedState {
             path: Some(header.path),
             hash: Some(header.hash),
             shards,
+            under_way: None,
         }
     }
 
@@ -98,6 +103,7 @@ impl SavedState {
             path,
             hash: None,
             shards: Vec::new(),
+            under_way: None,
         }
     }
 
@@ -142,15 +148,34 @@ impl SavedState {
     /// (`Document::purge_origins`). Whether `document` is now clean (no edit came in between).
     /// A save under another path that leaves the session on the old file (`switch: false`)
     /// changes nothing here.
+    ///
+    /// The save ends here, whatever comes. The document the copy replaces is not freed here:
+    /// it goes to `saved` (`Saved::released`), which the host drops off the thread of the
+    /// frame, in a job of the service family. Refused (`scene.save_not_followed`), the session
+    /// left on its file, when the document was read again or replaced whole since the copy: the
+    /// copy is written, the document is not the one it was taken from.
     pub fn record(
         &mut self,
         saved: &mut Saved,
         document: &mut Document,
         types: &FrozenTypes,
     ) -> Result<bool, SaveError> {
+        self.under_way = None;
         if saved.followed {
             if let Some(renewed) = &mut saved.renewed {
-                document.take_renewed(renewed, types)?;
+                let taken = document.take_renewed(renewed, types);
+                if taken.is_err() {
+                    document.stop_watch();
+                }
+                match taken? {
+                    Taken::Taken(old) => saved.released = Some(Released(old)),
+                    Taken::Replaced(copy) => {
+                        saved.released = Some(Released(copy));
+                        document.stop_watch();
+                        return Err(SaveError::NotFollowed(saved.file.path.clone()));
+                    }
+                    Taken::Nothing => {}
+                }
             }
             apply_path_hints(document, &saved.hints);
             self.revision = Some(saved.revision);
@@ -160,6 +185,21 @@ impl SavedState {
         }
         document.purge_origins();
         Ok(self.is_clean(document))
+    }
+
+    /// Ends a save without `record`: refused by its job, or dropped. The host calls it on any
+    /// end of a save that is not recorded, so that the next save, or a reload, is not refused
+    /// for it, and the document stops noting its changes for a copy that will never come.
+    pub fn save_ended(&mut self, document: &mut Document) {
+        if self.under_way.take() == Some(true) {
+            document.stop_watch();
+        }
+    }
+
+    /// Whether a save under another path that the session follows is under way: a reload, or
+    /// another save, is refused until it ends.
+    pub fn follows_a_save(&self) -> bool {
+        self.under_way == Some(true)
     }
 }
 
@@ -206,6 +246,15 @@ pub fn begin_save(
     options: SaveOptions,
     settings: &SceneSaveSettings,
 ) -> Result<SaveBegin, SaveError> {
+    let followed = options
+        .save_as
+        .as_ref()
+        .is_some_and(|save_as| save_as.switch);
+    // One save at a time when the session is to follow one: a save under another path
+    // followed renews the identities of the document, which no other save may cross.
+    if saved.under_way == Some(true) || (followed && saved.under_way.is_some()) {
+        return Err(SaveError::SaveUnderWay);
+    }
     let clean = saved.is_clean(document);
     if options.save_as.is_none() && clean {
         return Ok(SaveBegin::Unchanged);
@@ -221,24 +270,21 @@ pub fn begin_save(
     check_path_length(&path)?;
     // The names of the shards have one length: the last is as long as any.
     if let Some(count) = shard_count_of(document) {
-        shard_path(&path, count.saturating_sub(1), count)?;
+        check_path_length(&shard_path(&path, count.saturating_sub(1), count)?)?;
     }
     // A save under another path the session follows renews the identities: the document moves
     // to its next revision first, so that the objects of the last command are older than the
     // copy and keep the places of identity the job finds, and a change made after the copy is
     // told by its revision. A document clean before stays clean: its file holds the revision it
     // moves to as well, whether the save then goes through or is refused.
-    if options
-        .save_as
-        .as_ref()
-        .is_some_and(|save_as| save_as.switch)
-    {
+    if followed {
         let revision = document.advance_revision();
         if clean {
             saved.revision = Some(revision);
         }
-        document.watch_changes();
+        document.restart_watch();
     }
+    saved.under_way = Some(followed);
     Ok(SaveBegin::Begun(Box::new(SaveRun {
         snapshot: SaveSnapshot::begin(document, settings),
         settings: settings.clone(),
@@ -407,6 +453,7 @@ impl SaveWork {
             written: wrote.written,
             followed,
             renewed,
+            released: None,
             oversized: wrote.oversized,
         })
     }
@@ -568,6 +615,25 @@ fn oversized(files: &[SaveFile<'_>], warn_bytes: u64) -> Vec<(StoragePath, u64)>
         .collect()
 }
 
+/// A document the session no longer needs once a save is recorded — the one a followed copy
+/// replaced, or a copy not taken —, whole: the host drops it off the thread of the frame, in a
+/// job of the service family, so that its millions of buffers are never freed in a frame.
+pub struct Released(Box<Document>);
+
+impl Released {
+    /// The document, for the job that drops it — or keeps it, emptied, as the room of a next
+    /// copy.
+    pub fn into_document(self) -> Document {
+        *self.0
+    }
+}
+
+impl core::fmt::Debug for Released {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Released")
+    }
+}
+
 /// What a save did: the content of the event `scene.saved {document, revision, files, bytes}`.
 #[derive(Debug)]
 pub struct Saved {
@@ -593,6 +659,9 @@ pub struct Saved {
     /// gave, and the copy renewed, which the open document takes at the boundary
     /// (`SavedState::record`).
     pub renewed: Option<Renewed>,
+    /// Once recorded, the document the session no longer needs, to drop off the thread of the
+    /// frame (`SavedState::record`).
+    pub released: Option<Released>,
     /// The files written larger than `scene.file.shard_warn_bytes`, and their size: a warning,
     /// the files written all the same (a document to lay out in shards, or in more shards).
     pub oversized: Vec<(StoragePath, u64)>,
