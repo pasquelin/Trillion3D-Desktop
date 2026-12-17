@@ -341,6 +341,19 @@ pub(crate) fn json_value(value: &Plain, out: &mut String) {
     }
 }
 
+/// A table holding a text and a list, under a bare key and a dotted one: the value the tests
+/// of each written form (JSON, TOML) write on one line.
+#[cfg(test)]
+pub(super) fn nested_table() -> Plain {
+    Plain::Table(vec![
+        (String::from("named"), Plain::Text(String::from("studio"))),
+        (
+            String::from("a.b"),
+            Plain::List(vec![Plain::Unsigned(1), Plain::Float(0.5, 64)]),
+        ),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,13 +421,7 @@ mod tests {
 
     #[test]
     fn tables_and_lists_stay_on_one_line() {
-        let value = Plain::Table(vec![
-            (String::from("named"), Plain::Text(String::from("studio"))),
-            (
-                String::from("a.b"),
-                Plain::List(vec![Plain::Unsigned(1), Plain::Float(0.5, 64)]),
-            ),
-        ]);
+        let value = nested_table();
         assert_eq!(json(&value), "{\"named\": \"studio\", \"a.b\": [1, 0.5]}");
         assert_eq!(json(&Plain::Null), "null");
     }

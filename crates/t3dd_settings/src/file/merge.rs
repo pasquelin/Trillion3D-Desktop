@@ -11,6 +11,7 @@
 //! what the form of our section cannot hold is a conflict, never a value thrown away. A file of
 //! a newer engine is never written.
 
+use core::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
@@ -206,16 +207,7 @@ fn canonical_item(item: &Item) -> String {
 fn write_canonical_item(item: &Item, out: &mut String) {
     match item {
         Item::Value(value) => write_canonical(value, out),
-        Item::ArrayOfTables(tables) => {
-            out.push('[');
-            for (at, table) in tables.iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                write_canonical_table(table, out);
-            }
-            out.push(']');
-        }
+        Item::ArrayOfTables(tables) => write_list(tables.iter(), write_canonical_table, out),
         Item::Table(table) => write_canonical_table(table, out),
         Item::None => {}
     }
@@ -223,18 +215,45 @@ fn write_canonical_item(item: &Item, out: &mut String) {
 
 /// Writes the canonical text of a table: its keys sorted, its values canonical.
 fn write_canonical_table(table: &Table, out: &mut String) {
-    let mut fields: Vec<(&str, &Item)> = table.iter().collect();
+    write_sorted_fields(table.iter(), write_canonical_item, out);
+}
+
+/// Writes the fields of a table or of an inline table on one line, sorted by key, each value
+/// by `write`: the one writing of a canonical table, for both kinds.
+fn write_sorted_fields<'a, V: 'a>(
+    fields: impl Iterator<Item = (&'a str, &'a V)>,
+    write: impl Fn(&V, &mut String),
+    out: &mut String,
+) {
+    let mut fields: Vec<(&str, &V)> = fields.collect();
     fields.sort_by(|a, b| a.0.cmp(b.0));
     out.push('{');
-    for (at, (key, item)) in fields.into_iter().enumerate() {
+    for (at, (key, value)) in fields.into_iter().enumerate() {
         if at > 0 {
             out.push_str(", ");
         }
         toml_string(key, out);
         out.push_str(" = ");
-        write_canonical_item(item, out);
+        write(value, out);
     }
     out.push('}');
+}
+
+/// Writes the items of an array or of an array of tables on one line, each by `write`: the
+/// one writing of a canonical list, for both kinds.
+fn write_list<'a, V: 'a>(
+    items: impl Iterator<Item = &'a V>,
+    write: impl Fn(&V, &mut String),
+    out: &mut String,
+) {
+    out.push('[');
+    for (at, item) in items.enumerate() {
+        if at > 0 {
+            out.push_str(", ");
+        }
+        write(item, out);
+    }
+    out.push(']');
 }
 
 /// Writes the canonical text of `value`: strings escaped one way, numbers in their shortest
@@ -242,34 +261,16 @@ fn write_canonical_table(table: &Table, out: &mut String) {
 fn write_canonical(value: &Value, out: &mut String) {
     match value {
         Value::String(text) => toml_string(text.value(), out),
-        Value::Integer(number) => out.push_str(&number.value().to_string()),
+        Value::Integer(number) => {
+            let _ = write!(out, "{}", number.value());
+        }
         Value::Float(number) => toml_float(*number.value(), FLOAT_64_BITS, out),
         Value::Boolean(flag) => out.push_str(if *flag.value() { "true" } else { "false" }),
-        Value::Datetime(date) => out.push_str(&date.value().to_string()),
-        Value::Array(array) => {
-            out.push('[');
-            for (at, item) in array.iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                write_canonical(item, out);
-            }
-            out.push(']');
+        Value::Datetime(date) => {
+            let _ = write!(out, "{}", date.value());
         }
-        Value::InlineTable(inline) => {
-            let mut fields: Vec<(&str, &Value)> = inline.iter().collect();
-            fields.sort_by(|a, b| a.0.cmp(b.0));
-            out.push('{');
-            for (at, (key, item)) in fields.into_iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                toml_string(key, out);
-                out.push_str(" = ");
-                write_canonical(item, out);
-            }
-            out.push('}');
-        }
+        Value::Array(array) => write_list(array.iter(), write_canonical, out),
+        Value::InlineTable(inline) => write_sorted_fields(inline.iter(), write_canonical, out),
     }
 }
 

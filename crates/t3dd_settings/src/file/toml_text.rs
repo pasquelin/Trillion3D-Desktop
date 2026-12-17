@@ -109,13 +109,7 @@ mod tests {
 
     #[test]
     fn tables_and_lists_stay_on_one_line() {
-        let value = Plain::Table(vec![
-            (String::from("named"), Plain::Text(String::from("studio"))),
-            (
-                String::from("a.b"),
-                Plain::List(vec![Plain::Unsigned(1), Plain::Float(0.5, 64)]),
-            ),
-        ]);
+        let value = crate::file::text::nested_table();
         assert_eq!(toml(&value), "{ named = \"studio\", \"a.b\" = [1, 0.5] }");
         assert_eq!(toml(&Plain::Null), "{}");
         assert_eq!(toml(&Plain::Table(Vec::new())), "{}");
