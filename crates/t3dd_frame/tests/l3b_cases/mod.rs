@@ -26,6 +26,7 @@ mod history_reload;
 mod home_settings;
 mod passes;
 mod propagation_passes;
+mod run_stop;
 mod service;
 mod service_nodes;
 mod tally;

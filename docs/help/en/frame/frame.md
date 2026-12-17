@@ -645,6 +645,19 @@ two stops asked at nearly the same time, either may be the one served first. The
 once. The answer of the stop waits for room in the queue of answers; the engine does not wait
 for it to be read.
 
+## Stopping by itself
+
+For a bench, a test or a capture, the loop can stop by itself, as if it were told to stop: the
+lots out come back, the calls it holds are answered. `frame.run.stop_after_ticks` stops it once
+its main track has played that many steps; `frame.run.stop_after_ms` stops it that many
+milliseconds after its first cycle. Both are 0 by default: never, and then they cost the loop
+nothing. They are session settings, read in the copies of the main track at the step a new
+value reaches it.
+
+```sh
+t3dd call setting.set --args '{"name": "frame.run.stop_after_ticks", "value": "1200"}'
+```
+
 ## Following events
 
 A host that runs the frame loop numbers the events of its topics itself, as a host without a

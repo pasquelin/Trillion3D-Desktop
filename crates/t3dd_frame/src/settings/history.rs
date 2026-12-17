@@ -58,6 +58,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameChannelSettings::DECL,
     FrameCommandSettings::DECL,
     FrameHistorySettings::DECL,
+    FrameRunSettings::DECL,
 ];
 
 /// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing
@@ -232,6 +233,35 @@ pub struct FrameHistorySettings {
               sources = "project", writer = author,
               takes_effect = next_boundary)]
     pub read_limit_max: u32,
+}
+
+/// Setting bound (frame.run.stop_after_ticks, frame.run.stop_after_ms): 2⁶³, within the
+/// counts and the instants of the loop.
+pub const RUN_STOP_MOST: u64 = 1 << 63;
+
+/// The settings `frame.run.*`: a loop that stops by itself after a count of steps of its main
+/// track or a time, for a bench, a test or a capture (`docs/design/frame.md` §9, amendment 17
+/// point 164). Read by the conductor in the copies of the main track, only when a version is
+/// applied there; at 0, nothing is read at the return of a lot nor added to its sleep.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.run_settings", version = 1, default)]
+#[settings(domain = "frame.run", group = none)]
+pub struct FrameRunSettings {
+    /// The loop stops once its main track has played this many steps, as a stop asked: the
+    /// lots in flight taken back, the calls held answered. 0: never.
+    #[reflect(range(0..=RUN_STOP_MOST), unit = "ticks")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: a loop runs until it is told to stop; a count is asked by a bench or a capture, never by a game",
+              sources = "session", writer = author,
+              takes_effect = next_boundary)]
+    pub stop_after_ticks: u64,
+    /// The loop stops this many milliseconds after it started, as a stop asked. 0: never.
+    #[reflect(range(0..=RUN_STOP_MOST), unit = "ms")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: a loop runs until it is told to stop; a duration is asked by a bench or a capture, never by a game",
+              sources = "session", writer = author,
+              takes_effect = next_boundary)]
+    pub stop_after_ms: u64,
 }
 
 /// Setting bound (frame.history.read_limit, frame.history.read_limit_max): the longest read.

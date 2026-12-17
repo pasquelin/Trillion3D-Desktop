@@ -64,7 +64,7 @@ use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::publish::{ConsumerTracks, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
-use crate::settings::{FrameHistorySettings, OutputBoardSettings, read_copy};
+use crate::settings::{FrameHistorySettings, FrameRunSettings, OutputBoardSettings, read_copy};
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 use hold::{GroupHold, MemberHold, take_group_lent};
@@ -1029,6 +1029,11 @@ pub struct FrameConductor {
     /// The requests the cycle read at its start, once: what the loop of a conduct of its own
     /// reads for the stop, and the board for the publication.
     asked: u32,
+    /// `frame.run.stop_after_ticks` and `frame.run.stop_after_ms`, as the copies of the main
+    /// track last said them: both 0, nothing is looked at.
+    run_stop: (u64, u64),
+    /// The instant of the first cycle of the run, from which `frame.run.stop_after_ms` counts.
+    run_started: Option<Nanos>,
     status: ConductorStatus,
     /// The costs of the propagation measured on this machine, as the facade gave them last:
     /// kept, so that they are completed again when the number of the frame workers changes.
@@ -1497,6 +1502,8 @@ impl FrameConductor {
             last_now: clock.now(),
             asks: Arc::new(AtomicU32::new(0)),
             asked: 0,
+            run_stop: (0, 0),
+            run_started: None,
             status: ConductorStatus::default(),
             measured: None,
             measure_new: false,
@@ -1643,6 +1650,48 @@ impl FrameConductor {
     /// The board of its outputs, to publish for the commands `frame.output.activity.*`.
     pub fn output_board(&self) -> OutputBoard {
         self.board.clone()
+    }
+
+    /// The instant `frame.run.stop_after_ms` stops the loop at: from the first cycle of the run.
+    fn run_stop_due(&mut self, now: Nanos) -> Nanos {
+        let started = *self.run_started.get_or_insert(now);
+        started.saturating_add(NanoDuration(
+            self.run_stop.1.saturating_mul(t3dd_base::NS_PER_MS),
+        ))
+    }
+
+    /// The loop stops by itself, as a stop asked (`ConductorStop`), for `setting`: the cycle
+    /// under way ends, then the lots in flight are taken back. Said in the journal.
+    fn stop_by_itself(&mut self, setting: &str) {
+        if self.asked & ASK_STOP != 0 {
+            return;
+        }
+        self.asks.fetch_or(ASK_STOP, Ordering::Release);
+        self.asked |= ASK_STOP;
+        t3dd_journal::journal!(
+            info,
+            crate::CHANNEL,
+            "the loop stops by itself, as {} asks",
+            setting
+        );
+    }
+
+    /// `frame.run.*` as the copies of `world`, the main track's, say them, after a version was
+    /// applied there. A value the copies do not hold stays.
+    fn follow_run(&mut self, world: &World) {
+        let read = read_copy(world, FrameRunSettings::DECL, |copy| {
+            let word = |setting: t3dd_settings::SettingRef| copy.read(setting.field).as_unsigned();
+            Some((
+                word(FrameRunSettings::STOP_AFTER_TICKS),
+                word(FrameRunSettings::STOP_AFTER_MS),
+            ))
+        });
+        if let Some((ticks, ms)) = read {
+            self.run_stop = (
+                ticks.unwrap_or(self.run_stop.0),
+                ms.unwrap_or(self.run_stop.1),
+            );
+        }
     }
 
     /// Whether a stop is asked now, read again: between the slices of a play without a worker
@@ -3599,8 +3648,10 @@ impl FrameConductor {
         scheduler: &Scheduler,
         services: &mut dyn ServiceSource,
     ) -> Result<(), FrameError> {
-        // Read once before the first cycle; then what each cycle read at its start.
+        // Read once before the first cycle; then what each cycle read at its start. A run
+        // counts `frame.run.stop_after_ms` from its first cycle.
         self.asked = self.asks.load(Ordering::Acquire);
+        self.run_started = None;
         while self.asked & ASK_STOP == 0 {
             let now = self.clock.now();
             let report = self.cycle(scheduler, services, now)?;
@@ -4209,6 +4260,10 @@ impl FrameConductor {
             self.asks.fetch_and(!ASK_PUBLISH, Ordering::AcqRel);
         }
         self.asked = asked;
+        // `frame.run.stop_after_ms`: one test of a word while it is 0.
+        if self.run_stop.1 != 0 && now >= self.run_stop_due(now) {
+            self.stop_by_itself("frame.run.stop_after_ms");
+        }
         // Before any lot leaves: a conductor that rested disarms the wake of the log, and no
         // request of an image wakes it any more.
         self.leave_rest();
@@ -4319,6 +4374,11 @@ impl FrameConductor {
             // The stop of the host held back by calls stuck before it: the loop sleeps until its
             // due at the latest; past, its lot is asked by its mark.
             for due in [self.main_stop_due(), facade_due].into_iter().flatten() {
+                deadline = earlier(deadline, due.max(now));
+            }
+            // The end `frame.run.stop_after_ms` asks: one more deadline, while it is set.
+            if self.run_stop.1 != 0 {
+                let due = self.run_stop_due(now);
                 deadline = earlier(deadline, due.max(now));
             }
             deadline
@@ -4783,6 +4843,10 @@ impl FrameConductor {
         // The settings of the clock node 1 read again, at the boundary of a version that moved
         // them; the rate of the phase master is looked for only then.
         let clock = lot.boundary.take_clock();
+        // `frame.run.*`, read in the copies of the main track only after a version.
+        if is_main && lot.boundary.take_run_moved() {
+            self.follow_run(&lot.world);
+        }
         let master = if clock.is_some() {
             self.master_rate()
         } else {
@@ -4866,6 +4930,8 @@ impl FrameConductor {
         }
         entry.version_base = back.report.version_base_end;
         entry.steps = entry.steps.saturating_add(u64::from(played));
+        // `frame.run.stop_after_ticks`: one test of a word while it is 0.
+        let run_ended = is_main && self.run_stop.0 != 0 && entry.steps >= self.run_stop.0;
         // A lot of no step plays none of the steps of the image.
         let stepped = flight.plan.ticks > 0;
         if stepped && sim.clock.mode() == ClockMode::Lockstep {
@@ -4971,6 +5037,9 @@ impl FrameConductor {
                 // Without a stage, the profiler's frame is a step of the main track (§3.13).
                 t3dd_profiling::mark_frame();
             }
+        }
+        if run_ended {
+            self.stop_by_itself("frame.run.stop_after_ticks");
         }
     }
 

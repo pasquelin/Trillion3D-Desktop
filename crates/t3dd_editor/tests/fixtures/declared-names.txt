@@ -686,6 +686,8 @@ setting frame.publish.probe.rounds
 setting frame.publish.threads
 setting frame.reload.max_pause_steps
 setting frame.reload.snapshot_max_permille
+setting frame.run.stop_after_ms
+setting frame.run.stop_after_ticks
 setting frame.service.budget_fraction
 setting frame.settings.mailbox_slots
 setting frame.sim.backlog_lots
