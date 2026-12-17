@@ -2486,7 +2486,7 @@ mod tests {
     use t3dd_base::test_support::{Lift, held_until};
     use t3dd_topology::ThreadClass;
 
-    use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
+    use super::{AttachedThread, Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
     use crate::participant::test_waits::until;
     use crate::participant::{
@@ -2502,6 +2502,34 @@ mod tests {
 
     /// The period of an image the tests give, at 120 Hz.
     const IMAGE_PERIOD: NanoDuration = NanoDuration(t3dd_base::NS_PER_SECOND / 120);
+
+    /// A scheduler of `config` whose threads come from `provider`, on `TEST_CORES` cores of one
+    /// level: the scheduler and its machine.
+    fn started_on_test_cores(
+        config: &SchedulerConfig,
+        provider: Box<dyn ThreadProvider>,
+    ) -> (Scheduler, CpuTopology) {
+        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start_with(config, &topology, provider) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        (scheduler, topology)
+    }
+
+    /// The calling thread attached to `scheduler` as a participant of the tests, asleep while it
+    /// waits.
+    fn attached(scheduler: &Scheduler) -> AttachedThread {
+        let Ok(attached) = scheduler.attach_current_thread(
+            crate::participant::AttachedRole::Participant("test"),
+            crate::threads::CoreOccupancy::Sleeping,
+        ) else {
+            panic!("not attached");
+        };
+        attached
+    }
 
     /// A handle of control applies what the scheduler applies, from another thread; once the
     /// scheduler stops, it applies nothing and says the stop.
@@ -2605,17 +2633,10 @@ mod tests {
     #[test]
     fn the_wake_is_calibrated_at_start_without_workers_of_the_frame() {
         let running = Arc::new(AtomicU32::new(0));
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start_with(
+        let (scheduler, _) = started_on_test_cores(
             &SchedulerConfig::for_tests(0, 0),
-            &topology,
             Box::new(CountedThreads(Arc::clone(&running))),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        );
         // The start joined them: their ends told, each body leaves its count just after.
         assert!(
             until(|| running.load(Ordering::SeqCst) == 0),
@@ -2745,12 +2766,7 @@ mod tests {
         let moved = config.spins_before_yield + 1;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
-                let Ok(mut me) = scheduler.attach_current_thread(
-                    crate::participant::AttachedRole::Participant("test"),
-                    crate::threads::CoreOccupancy::Sleeping,
-                ) else {
-                    panic!("not attached");
-                };
+                let mut me = attached(&scheduler);
                 assert_eq!(crate::atomics::spins_taken(), config.spins_before_yield);
                 let changed = SchedulerConfig {
                     spins_before_yield: moved,
@@ -2776,12 +2792,7 @@ mod tests {
         let words = &scheduler.shared.arena_words;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
-                let Ok(mut me) = scheduler.attach_current_thread(
-                    crate::participant::AttachedRole::Participant("test"),
-                    crate::threads::CoreOccupancy::Sleeping,
-                ) else {
-                    panic!("not attached");
-                };
+                let mut me = attached(&scheduler);
                 let first = me.arena_sequence();
                 assert_eq!(first, words.sequence());
                 config.arena_retention = ArenaRetention::HighWater;
@@ -2813,17 +2824,11 @@ mod tests {
         let (one, two) = (attach(first), attach(second));
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
-                let role = crate::participant::AttachedRole::Participant("test");
-                let sleeping = crate::threads::CoreOccupancy::Sleeping;
                 // The thread's own turns, other than the default.
                 crate::atomics::take_spins_before_yield(own);
-                let Ok(to_one) = one.attach_current_thread(role, sleeping) else {
-                    panic!("not attached");
-                };
+                let to_one = attached(&one);
                 assert_eq!(crate::atomics::spins_taken(), first);
-                let Ok(to_two) = two.attach_current_thread(role, sleeping) else {
-                    panic!("not attached");
-                };
+                let to_two = attached(&two);
                 assert_eq!(crate::atomics::spins_taken(), second);
                 // The first leaves before the second: nothing changes for the second.
                 drop(to_one);
@@ -2832,12 +2837,8 @@ mod tests {
                 assert_eq!(crate::atomics::spins_taken(), own);
                 // The second leaves before the first: the first gets its turns back. Each
                 // attachment is told apart by its name, unique in the thread.
-                let Ok(to_one) = one.attach_current_thread(role, sleeping) else {
-                    panic!("not attached");
-                };
-                let Ok(to_two) = two.attach_current_thread(role, sleeping) else {
-                    panic!("not attached");
-                };
+                let to_one = attached(&one);
+                let to_two = attached(&two);
                 drop(to_two);
                 assert_eq!(crate::atomics::spins_taken(), first);
                 drop(to_one);
@@ -2916,13 +2917,7 @@ mod tests {
     #[test]
     fn a_new_policy_of_the_arenas_reaches_the_workers() {
         let mut config = SchedulerConfig::for_tests(2, 1);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start(&config, &topology) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, topology) = started_on_test_cores(&config, Box::new(NativeThreads));
         let shared = &scheduler.shared;
         let before = shared.arena_words.sequence();
         assert!(scheduler.apply(&config, &topology).is_ok());
@@ -3234,13 +3229,7 @@ mod tests {
         provider: Box<dyn ThreadProvider>,
     ) -> (Scheduler, usize) {
         config.service_workers = Count::Set(1);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start_with(&config, &topology, provider) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, _) = started_on_test_cores(&config, provider);
         let shared = &scheduler.shared;
         let Some(place) = (0..shared.worker_places)
             .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
@@ -3370,13 +3359,7 @@ mod tests {
     #[test]
     fn a_stop_behind_a_first_one_that_woke_nobody_wakes_the_workers() {
         let config = SchedulerConfig::for_tests(1, 0);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start(&config, &topology) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, _) = started_on_test_cores(&config, Box::new(NativeThreads));
         let shared = &scheduler.shared;
         assert!(
             until(|| shared.sleep.sleepers[Family::Frame.rank()].count() == 1),
@@ -3616,17 +3599,8 @@ mod tests {
     #[test]
     fn grow_starts_no_worker_once_the_stop_is_written() {
         let config = SchedulerConfig::for_tests(0, 1);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start_with(
-            &SchedulerConfig::for_tests(0, 0),
-            &topology,
-            Box::new(NativeThreads),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, topology) =
+            started_on_test_cores(&SchedulerConfig::for_tests(0, 0), Box::new(NativeThreads));
         let shared = &scheduler.shared;
         let resolved = match super::resolve_judged(
             &config,
@@ -3657,13 +3631,7 @@ mod tests {
     #[test]
     fn stop_here_waits_for_a_task_under_way() {
         let config = SchedulerConfig::for_tests(1, 0);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start(&config, &topology) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, _) = started_on_test_cores(&config, Box::new(NativeThreads));
         let began = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         let returned = AtomicBool::new(false);
