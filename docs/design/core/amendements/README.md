@@ -140,3 +140,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [107.md](107.md) | 17 | Amendement 107, « Le retrait de l'état d'un module, le pas d'un rang dans un chemin et les atomiques du crate des modules, écrits une fois » — validé par le mainteneur le 2026-12-16 (questionnaire). (2026-12-16 ; lot doublons-62) |
 | [108.md](108.md) | 15 | Amendement 108, « Une seule mesure des allocations des essais, et la poignée d'un essai, écrites une fois au socle » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [109.md](109.md) | 16 | Amendement 109, « Le dossier d'un essai, la racine du dépôt et git isolé, hors du moteur : ceux de `bench-runner`, pour les bancs, `xtask` et `tools/conformity` » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
+| [116.md](116.md) | 8 | Amendement 116, « Des mots de 32 bits à zéro : zeroed_u32 à côté de zeroed_u64 » — brouillon, à valider par l'agent qui conduit (DEC-233). … |

@@ -45,7 +45,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-p2-reponses-du-mainteneur-2026-11-17-ce.md](core/13-01-p2-reponses-du-mainteneur-2026-11-17-ce.md) | 193 | Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
 | [13-01-p3-suite-questions-pour-le-mainteneur-r.md](core/13-01-p3-suite-questions-pour-le-mainteneur-r.md) | 254 | suite : Questions pour le mainteneur (recommandation en premier ; pour chacune, ce que le choix |
 | [14-01-14-decoupage-en-lots.md](core/14-01-14-decoupage-en-lots.md) | 102 | 14. Découpage en lots |
-| [amendements/README.md](core/amendements/README.md) | 142 | amendements 2-24, 25-33, 34-41, 43-73, 74-109 : un fichier par amendement, une ligne chacun dans cet index (134 fichiers) |
+| [amendements/README.md](core/amendements/README.md) | 143 | amendements 2-24, 25-33, 34-41, 43-73, 74-109, 116 : un fichier par amendement, une ligne chacun dans cet index (135 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 

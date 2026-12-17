@@ -95,7 +95,7 @@ struct Seen {
 
 /// The state of every resource the passes declared, reserved at the opening. A node is the
 /// rank of a buffer, or the count of buffers plus the rank of a texture. What the opening writes
-/// follows nothing of the capacity (`docs/design/gpu.md` amendment 20 line 9 (b)): the places
+/// follows nothing of the capacity (`docs/design/gpu.md` amendment 79 line 15): the places
 /// of the nodes are asked of the allocator at zero, and what is held of a node is pushed at its
 /// first sight, in room reserved untouched, so that a page is given once a node of it is seen.
 #[derive(Debug)]

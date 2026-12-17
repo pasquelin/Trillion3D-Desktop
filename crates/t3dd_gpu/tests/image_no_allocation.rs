@@ -9,7 +9,10 @@
 //! other test allocates while its window is open. Each tape declares its access to the buffer and
 //! begins with the cut of the copies, the strict verifier on: the declared entry of each list is
 //! filled and judged inside the window (`docs/design/gpu.md` amendment 77, the test
-//! `verifier_allocates_nothing_once_warm`).
+//! `verifier_allocates_nothing_once_warm`). A second buffer, made before the warming and declared
+//! by none of its images, is declared by the first image of the window: the verifier sees it for
+//! the first time there, its place taken in the room reserved (`docs/design/gpu.md` amendment 79
+//! line 15).
 
 #[path = "common/adapter.rs"]
 mod adapter;
@@ -54,6 +57,8 @@ const WORD_BYTES: u64 = 4;
 /// What one image of the test holds: its buffer, its ring of reading back, its tapes.
 struct Round {
     each: BufferId,
+    /// A buffer declared once, by the next image, then by none.
+    late: Option<BufferId>,
     ring: ReadbackRing,
     tapes: Option<ImageTapes>,
     region: u32,
@@ -71,15 +76,22 @@ fn image(device: &GpuDevice, images: &mut TestImages, round: &mut Round) {
         .unwrap_or_else(|| panic!("the tapes of the image"));
     let mut ticket: Option<ReadTicket> = None;
     let copies = AccessMask::COPY_WRITE.with(AccessMask::COPY_READ);
-    let accesses = [DeclaredAccess {
-        resource: DeviceObject::Buffer(round.each),
+    let written = |buffer| DeclaredAccess {
+        resource: DeviceObject::Buffer(buffer),
         stages: StageMask::COPY,
         accesses: copies,
         writes: true,
-    }];
+    };
+    let late = round.late.take();
+    let both = [written(round.each), written(late.unwrap_or(round.each))];
+    let accesses = if late.is_some() {
+        &both[..]
+    } else {
+        &both[..1]
+    };
     for rank in 0..TAPES {
         let header = PassHeader {
-            accesses: &accesses,
+            accesses,
             ..PassHeader::main(rank + 1, PassRegion::without())
         };
         let mut pass = device
@@ -163,20 +175,24 @@ fn image_without_allocation() {
             .open(AdapterId(1), &options)
             .unwrap_or_else(|error| panic!("the device opens: {error}")),
     );
-    let each = device
-        .create_buffer(
-            &BufferDesc {
-                bytes: u64::from(TAPES) * WORD_BYTES,
-                kind: MemoryKind::Device,
-                usage: BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
-                account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
-                name: intern("test").unwrap_or_else(|_| panic!("a name")),
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let buffer = || {
+        device
+            .create_buffer(
+                &BufferDesc {
+                    bytes: u64::from(TAPES) * WORD_BYTES,
+                    kind: MemoryKind::Device,
+                    usage: BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
+                    account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
+                    name: intern("test").unwrap_or_else(|_| panic!("a name")),
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
+    };
+    let (each, late) = (buffer(), buffer());
     let mut round = Round {
         each,
+        late: None,
         ring: device
             .create_readback_ring(READBACK_CASES, WORD_BYTES)
             .unwrap_or_else(|error| panic!("a ring: {error}")),
@@ -200,6 +216,8 @@ fn image_without_allocation() {
     for _ in 0..warm {
         image(&device, &mut images, &mut round);
     }
+    // Seen for the first time by the verifier in the window.
+    round.late = Some(late);
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
     for _ in 0..COUNTED_ROUNDS {
         image(&device, &mut images, &mut round);

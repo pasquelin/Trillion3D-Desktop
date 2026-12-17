@@ -77,7 +77,7 @@ pub(crate) const FACTS: &str = "the facts of the objects the strict verifier rea
 /// The facts of the buffers and of the textures of a device, [`BIRTH_WORDS`] words per slot of
 /// their tables, asked of the allocator at zero (a slot of generation 0 holds nothing): a page is
 /// given once a slot of it is written, so that their reservation follows nothing of the capacity
-/// (`docs/design/gpu.md` amendment 20 line 9 (b)).
+/// (`docs/design/gpu.md` amendment 79 line 15).
 #[derive(Debug, Default)]
 pub(crate) struct Tables {
     buffers: Box<[AtomicU64]>,
