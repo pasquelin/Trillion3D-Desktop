@@ -997,12 +997,17 @@ fn presence_predicate(
         .iter()
         .filter_map(|variant| variant.predicate.as_deref())
         .collect();
-    // One variant is its own predicate: `any` of one term is a condition the compiler's
-    // linter asks to write without it (`clippy::non_minimal_cfg`).
-    Some(match predicates.as_slice() {
+    Some(any_of(&predicates))
+}
+
+/// The `cfg` predicate true under any of `predicates`: one predicate is its own, since `any` of
+/// one term is a condition the compiler's linter asks to write without it
+/// (`clippy::non_minimal_cfg`).
+fn any_of(predicates: &[&str]) -> String {
+    match predicates {
         [alone] => (*alone).to_owned(),
         _ => format!("any({})", predicates.join(", ")),
-    })
+    }
 }
 
 /// The name of the static of a module's entry.
@@ -1194,6 +1199,16 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn one_variant_is_its_own_predicate() {
+        let alone = r#"all(feature = "t3dd-test", not(feature = "multiplayer-test"))"#;
+        assert_eq!(any_of(&[alone]), alone, "no any( around one term");
+        assert_eq!(
+            any_of(&[r#"feature = "a""#, r#"feature = "b""#]),
+            r#"any(feature = "a", feature = "b")"#
+        );
     }
 
     #[test]

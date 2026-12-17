@@ -8,14 +8,15 @@ use t3dd_base::test_support::allocations_of;
 use t3dd_base::{IdSource, SessionSeed};
 use t3dd_command::test_support::CountingSink;
 use t3dd_command::{command_args, run_sent};
+use t3dd_ecs::commands::PlayWorld;
 use t3dd_ecs::test_support::{reflected, type_key};
 use t3dd_ecs::{
     Authority, AuthorityCheck, Component, ComponentDecl, EntityHandle, MachineId, Predicted,
-    ReflectedValues, World,
+    ReflectedValues, StorageShare, World,
 };
 use t3dd_reflect::Reflect;
 
-use crate::support::{Bench, Health};
+use crate::support::{Bench, Health, Visible};
 
 /// The arguments of `game.heal`: the entity healed and its new count of life.
 #[command_args]
@@ -161,5 +162,52 @@ fn a_game_action_writes_without_allocating() -> Outcome {
         "a value written by a game action allocates nothing"
     );
     assert_eq!(health(world, mine)?, 63);
+    Ok(())
+}
+
+/// A component no world of the tests declares.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, t3dd_ecs::Component)]
+#[reflect(name = "game.unheld")]
+struct Unheld;
+
+/// A read of `PlayWorld::holds`: whether the entity holds the type, or the code of the refusal.
+type Held = Result<bool, t3dd_base::ErrorCode>;
+
+/// What `PlayWorld::holds` reads of `entity` on `view`.
+fn holds<T: Component>(view: &dyn t3dd_command::WorldRead, entity: EntityHandle) -> Held {
+    PlayWorld::holds::<T>(Some(view), entity).map_err(|refused| refused.code())
+}
+
+/// The four cases, read on `view`: a live entity that has the type, one that has it not, a
+/// reference that names nothing any more, a type the world does not declare.
+fn four_cases(
+    view: &dyn t3dd_command::WorldRead,
+    healthy: EntityHandle,
+    gone: EntityHandle,
+) -> [Held; 4] {
+    [
+        holds::<Health>(view, healthy),
+        holds::<Visible>(view, healthy),
+        holds::<Health>(view, gone),
+        holds::<Unheld>(view, healthy),
+    ]
+}
+
+#[test]
+fn holds_reads_the_same_on_the_world_and_on_a_share() -> Outcome {
+    let mut bench = Bench::new()?;
+    let world = &mut bench.world;
+    let healthy = world.create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
+    let gone = world.create_now(&mut ReflectedValues(&[(Health::DECL, &Health(2))]))?;
+    world.destroy_now(gone)?;
+    let expected = [
+        Ok(true),
+        Ok(false),
+        Err(t3dd_command::codes::STALE_REFERENCE),
+        Ok(false),
+    ];
+    assert_eq!(four_cases(&*world, healthy, gone), expected, "on the world");
+    let share: StorageShare = world.storage_binding()?.share();
+    assert_eq!(four_cases(&share, healthy, gone), expected, "on a share");
     Ok(())
 }

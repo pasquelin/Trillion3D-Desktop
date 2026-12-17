@@ -57,8 +57,8 @@ pub const LIFESPAN_STEPS_MOST: u32 = 3600;
 /// each axis of the velocity `demo.move` gives.
 pub const SPEED_MOST: f32 = 1000.0;
 
-/// Fixed (format): the least of each axis of the velocity `demo.move` gives, the opposite of
-/// `SPEED_MOST`: a bound of the arguments is written as a constant.
+/// Setting bound (demo.speed_m_per_s): the least of each axis of the velocity `demo.move` gives,
+/// the opposite of `SPEED_MOST`, the bound of the arguments of the game action.
 pub const VELOCITY_AXIS_LEAST: f32 = -SPEED_MOST;
 
 /// Fixed (format): the key of the draws of the births, the bytes of `demospwn`: a stream of the
@@ -438,7 +438,7 @@ pub mod commands {
     /// Give a mover a new velocity: the push of a player, played at the boundary of its step.
     #[command(name = "demo.move", play = input, alloc_free, errors(NOT_A_MOVER),
               example(args = r#"{"entity": "0v1", "metres_per_second": [1.0, 0.0, 0.0]}"#))]
-    pub fn push(args: MoveArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+    pub fn move_mover(args: MoveArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
         let world: &dyn t3dd_command::WorldRead = ctx.world();
         check_mover(Some(world), args.entity)?;
         let _written = PlayWorld::of(ctx)?.insert(
@@ -452,7 +452,7 @@ pub mod commands {
 
     /// What `demo.move` would change.
     #[plan]
-    pub fn push_plan(args: &MoveArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    pub fn move_mover_plan(args: &MoveArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         move_plan(ctx.world(), args)
     }
 }
@@ -714,7 +714,7 @@ mod tests {
             entity: mover,
             metres_per_second: Vec3::new(0.0, 5.0, 0.0),
         };
-        run_sent::<commands::PushCommand>(&args, &mut *world, &mut sink);
+        run_sent::<commands::MoveMoverCommand>(&args, &mut *world, &mut sink);
         assert_eq!(sink.done, 1);
         let moved_to = movers(&mut world)?
             .into_iter()
@@ -777,7 +777,7 @@ mod tests {
             entity: still,
             metres_per_second: Vec3::new(1.0, 0.0, 0.0),
         };
-        run_sent::<commands::PushCommand>(&args, &mut *world, &mut sink);
+        run_sent::<commands::MoveMoverCommand>(&args, &mut *world, &mut sink);
         assert_eq!((sink.done, sink.failed), (0, 1), "refused");
         let velocity = world
             .types()
@@ -865,7 +865,7 @@ mod tests {
             entity: mover,
             metres_per_second: Vec3::ZERO,
         };
-        run_sent::<commands::PushCommand>(&args, &mut *world, &mut sink);
+        run_sent::<commands::MoveMoverCommand>(&args, &mut *world, &mut sink);
         assert_eq!((sink.done, sink.failed), (0, 1));
         Ok(())
     }
