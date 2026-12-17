@@ -446,8 +446,8 @@ impl ModuleHost {
         };
         let id = older.id;
         self.spare = Some(older);
-        if let Some(at) = self.world_at(id.1) {
-            self.worlds[at].forget(id);
+        if let Some(world) = self.world_of_recipe(id) {
+            world.forget(id);
         }
     }
 
