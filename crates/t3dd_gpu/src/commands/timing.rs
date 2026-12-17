@@ -62,9 +62,10 @@ fn labels_asked(labels: &[String]) -> Result<Option<Vec<NameId>>, CommandError> 
     Ok(Some(names))
 }
 
-/// `range` as `gpu.timing.get` says it.
-fn line_of(range: &TimedRange) -> set::TimingRangeLine {
+/// `range`, numbered `sequence` in the history, as `gpu.timing.get` says it.
+fn line_of(sequence: u64, range: &TimedRange) -> set::TimingRangeLine {
     set::TimingRangeLine {
+        sequence,
         label: range.label.0.text().to_owned(),
         queue: range.queue.0,
         value: range.value,
@@ -130,8 +131,8 @@ impl ImageCut {
         }
     }
 
-    /// Takes `range`, read now.
-    fn take(&mut self, range: &TimedRange) {
+    /// Takes `range`, numbered `sequence` in the history, read now.
+    fn take(&mut self, sequence: u64, range: &TimedRange) {
         let Some(key) = image_key(range) else {
             if self.outside_most == 0 {
                 return;
@@ -139,7 +140,7 @@ impl ImageCut {
             if self.outside.len() == self.outside_most {
                 self.outside.pop_front();
             }
-            self.outside.push_back(line_of(range));
+            self.outside.push_back(line_of(sequence, range));
             return;
         };
         let rank = match self.ranks.get(&key) {
@@ -165,6 +166,7 @@ impl ImageCut {
                         output: u32::from(image.output),
                         generation: image.generation,
                         image: number,
+                        complete: true,
                         ..set::TimingImage::default()
                     },
                 ));
@@ -180,7 +182,7 @@ impl ImageCut {
         if range.depth == 0 && range.queue == self.main {
             image.gpu_ns = image.gpu_ns.saturating_add(range.nanos());
         }
-        image.ranges.push(line_of(range));
+        image.ranges.push(line_of(sequence, range));
     }
 
     /// Lets the oldest image kept go.
@@ -200,13 +202,54 @@ impl ImageCut {
         (self.kept.len(), self.ranks.len(), self.outside.len())
     }
 
-    /// The images kept, oldest first, and the ranges outside an image kept, oldest first.
-    fn finish(self) -> (Vec<set::TimingImage>, Vec<set::TimingRangeLine>) {
-        (
-            self.kept.into_iter().map(|(_, image)| image).collect(),
-            self.outside.into(),
-        )
+    /// The page of the answer: the images kept, oldest first, and the ranges outside an image
+    /// kept, oldest first, at most `limit` ranges in all (`command.list_limit`), the newest in
+    /// the history. Past it, the older ranges are left to the next page: `next_before` is the
+    /// number of the oldest range answered, which a call gives back as `before` to read them;
+    /// an image that lost ranges to the cut says it is not complete, its time of the card still
+    /// counting every range read; an image left without a range is not answered. 0 when nothing
+    /// is cut.
+    fn finish(self, limit: usize) -> AnswerPage {
+        let mut images: Vec<set::TimingImage> =
+            self.kept.into_iter().map(|(_, image)| image).collect();
+        let mut outside: Vec<set::TimingRangeLine> = self.outside.into();
+        let answered = outside.len() + images.iter().map(|image| image.ranges.len()).sum::<usize>();
+        let Some(drop) = answered.checked_sub(limit).filter(|drop| *drop > 0) else {
+            return AnswerPage {
+                images,
+                outside,
+                next_before: 0,
+            };
+        };
+        // The number of the oldest range kept: the `limit`-th newest, chosen in linear time.
+        let mut numbers: Vec<u64> = outside
+            .iter()
+            .chain(images.iter().flat_map(|image| image.ranges.iter()))
+            .map(|line| line.sequence)
+            .collect();
+        let (_, oldest_kept, _) = numbers.select_nth_unstable(drop);
+        let oldest_kept = *oldest_kept;
+        outside.retain(|line| line.sequence >= oldest_kept);
+        for image in &mut images {
+            let before = image.ranges.len();
+            image.ranges.retain(|line| line.sequence >= oldest_kept);
+            image.complete = image.ranges.len() == before;
+        }
+        images.retain(|image| !image.ranges.is_empty());
+        AnswerPage {
+            images,
+            outside,
+            next_before: oldest_kept,
+        }
     }
+}
+
+/// What a page of `gpu.timing.get` answers of the ranges: the images, the ranges outside an
+/// image, and the `before` of the next page, 0 when nothing is left.
+struct AnswerPage {
+    images: Vec<set::TimingImage>,
+    outside: Vec<set::TimingRangeLine>,
+    next_before: u64,
 }
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
@@ -231,6 +274,14 @@ mod set {
         /// when empty.
         #[reflect(length(0..=LABELS_ARG_MAX))]
         pub(crate) labels: Vec<String>,
+        /// The most ranges answered, in the images and outside them together:
+        /// `command.list_limit` when 0 or absent, at most `command.list_limit_max`. Past it,
+        /// the newest are answered and `next_before` reads the older ones.
+        pub(crate) limit: u32,
+        /// Only the ranges numbered before this one in the history: the `next_before` of a page
+        /// before; 0 or absent, from the newest. A resize of the history numbers its ranges
+        /// anew: a page read across one starts again from the newest.
+        pub(crate) before: u64,
     }
 
     /// One range of timing, as `gpu.timing.get` says it.
@@ -238,6 +289,8 @@ mod set {
     #[reflect(name = "gpu.timing_range", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TimingRangeLine {
+        /// Its number in the history, what `before` names.
+        pub(crate) sequence: u64,
         /// Its label.
         #[reflect(trusted)]
         pub(crate) label: String,
@@ -272,6 +325,9 @@ mod set {
         pub(crate) gpu_ns: u64,
         /// Its ranges, in the order the card ended them.
         pub(crate) ranges: Vec<TimingRangeLine>,
+        /// Whether every range of it read is in this page; false, its older ones are in the
+        /// next (`next_before`), and `gpu_ns` still counts them.
+        pub(crate) complete: bool,
     }
 
     /// What `gpu.timing.get` answers.
@@ -324,6 +380,9 @@ mod set {
         /// The ranges of the submissions outside an image (background work), oldest first: the
         /// last `images` × `gpu.timing.ranges_per_image` when `images` is given, all otherwise.
         pub(crate) outside_images: Vec<TimingRangeLine>,
+        /// The `before` that reads the ranges older than this page, cut by `limit`; 0 when the
+        /// page holds every range asked.
+        pub(crate) next_before: u64,
     }
 
     /// The times of the card by range and by image, on the engine's clock, and its calibration.
@@ -336,8 +395,9 @@ mod set {
     /// the engine. The ranges of submissions outside an image apart, as many as `images` images
     /// hold when given. Then what the calibration of the clock of the card says (carried or
     /// not, count, refusals, drift and its fallbacks, deviation, period), the ranges kept,
-    /// dropped and lost, and the time of the card of the last image. Read without lock, off
-    /// the frame.
+    /// dropped and lost, and the time of the card of the last image. At most `limit` ranges
+    /// (`command.list_limit`), the newest: past it, `next_before` is given back as `before` to
+    /// read the older ones. Read without lock, off the frame.
     #[command(
         name = "gpu.timing.get",
         when_module_off = answers_blocked,
@@ -347,6 +407,7 @@ mod set {
         requires(gpu),
         example(args = "{}"),
         example(args = "{\"images\":4,\"labels\":[\"render.main\"]}"),
+        example(args = "{\"limit\":200,\"before\":5000}"),
     )]
     pub(crate) fn gpu_timing_get(
         args: &TimingGetArgs,
@@ -354,6 +415,7 @@ mod set {
     ) -> Result<TimingResult, CommandError> {
         let labels = labels_asked(&args.labels)?;
         let labels = labels.as_deref();
+        let limit = crate::retire::widen(ctx.registry().page_limit(args.limit));
         observe_device(ctx, |device| {
             let images = images_asked(device, args.images)?;
             let main = device.queues().native(crate::queue::QueueRole::Main);
@@ -363,12 +425,12 @@ mod set {
             // One reading of the history, over a window fixed when it starts, cut as it is
             // read: only the images and the ranges answered are kept.
             let mut cut = ImageCut::new(images, outside_most, main, places);
-            device.read_timed_ranges(|range: TimedRange| {
+            device.read_timed_ranges(args.before, |sequence, range: TimedRange| {
                 if named(&range, labels) {
-                    cut.take(&range);
+                    cut.take(sequence, &range);
                 }
             });
-            let (grouped, outside) = cut.finish();
+            let page = cut.finish(limit);
             let counts = device.timing_counts();
             Ok(TimingResult {
                 scopes: device.timing.scopes(),
@@ -388,8 +450,9 @@ mod set {
                 history_capped: counts.history_capped,
                 history_cuts: counts.history_cuts,
                 last_image_gpu_ns: device.last_image_gpu_time().map(|image| image.gpu_ns),
-                images: grouped,
-                outside_images: outside,
+                images: page.images,
+                outside_images: page.outside,
+                next_before: page.next_before,
             })
         })
     }
@@ -401,7 +464,7 @@ pub(crate) use set::SET;
 mod tests {
     use t3dd_base::{FrameIndex, Nanos};
 
-    use super::{ImageCut, images_asked, labels_asked};
+    use super::{AnswerPage, ImageCut, images_asked, labels_asked};
     use crate::backend::DeviceOptions;
     use crate::backend::objects::NativeQueue;
     use crate::settings::timing::GpuTimingSettings;
@@ -419,10 +482,12 @@ mod tests {
         Vec<super::set::TimingRangeLine>,
     ) {
         let mut cut = ImageCut::new(images, outside_most, main, ranges.len());
-        for range in ranges {
-            cut.take(range);
+        for (sequence, range) in (1..).zip(ranges) {
+            cut.take(sequence, range);
         }
-        cut.finish()
+        let page = cut.finish(usize::MAX);
+        assert_eq!(page.next_before, 0, "nothing cut");
+        (page.images, page.outside)
     }
 
     /// A range of `image` on `queue` at `depth`, from `begin` to `end`.
@@ -500,10 +565,13 @@ mod tests {
         };
         let mut cut = ImageCut::new(Some(2), 3, main, 1_000);
         for number in 0..100 {
-            for (depth, begin) in [(0, 0), (1, 1), (0, 5)] {
-                cut.take(&range(Some(image(number)), 0, depth, (begin, begin + 2)));
+            for (rank, (depth, begin)) in (0..).zip([(0, 0), (1, 1), (0, 5)]) {
+                cut.take(
+                    number * 4 + rank,
+                    &range(Some(image(number)), 0, depth, (begin, begin + 2)),
+                );
             }
-            cut.take(&range(None, 1, 0, (number, number + 1)));
+            cut.take(number * 4 + 3, &range(None, 1, 0, (number, number + 1)));
             let (images, keys, outside) = cut.held();
             assert!(
                 images <= 2 && keys <= 2 && outside <= 3,
@@ -511,8 +579,9 @@ mod tests {
             );
         }
         // A late range of an image let go: never taken for a new image.
-        cut.take(&range(Some(image(10)), 1, 0, (0, 9)));
-        let (images, outside) = cut.finish();
+        cut.take(400, &range(Some(image(10)), 1, 0, (0, 9)));
+        let page = cut.finish(usize::MAX);
+        let (images, outside) = (page.images, page.outside);
         let said: Vec<_> = images
             .iter()
             .map(|image| (image.image, image.gpu_ns, image.ranges.len()))
@@ -522,6 +591,77 @@ mod tests {
             outside.iter().map(|line| line.begin_ns).collect::<Vec<_>>(),
             [97, 98, 99]
         );
+    }
+
+    /// The answer bound by `command.list_limit`: the newest ranges kept, the image cut at the
+    /// edge said not complete with the time of all its ranges, an image left empty not
+    /// answered, and the number of the oldest range answered given to read the next page; the
+    /// next page, read before it, holds the rest, and nothing is lost between the two. Fault
+    /// seen failing: the whole history answered whatever its size.
+    #[test]
+    fn the_answer_is_bound_by_the_list_limit_and_reads_on_before() {
+        let main = NativeQueue(0);
+        let image = |number| NumberedImage {
+            output: 1,
+            generation: 1,
+            number: FrameIndex(number),
+        };
+        // Three images of three ranges, and a range outside an image after each: 12 ranges,
+        // numbered 1 to 12.
+        let mut ranges = Vec::new();
+        for number in 0..3 {
+            for begin in 0..3 {
+                ranges.push(range(Some(image(number)), 0, 0, (begin, begin + 1)));
+            }
+            ranges.push(range(None, 1, 0, (number, number + 1)));
+        }
+        let page_of = |before: u64, limit: usize| {
+            let mut cut = ImageCut::new(None, usize::MAX, main, ranges.len());
+            for (sequence, range) in (1..).zip(&ranges) {
+                if before == 0 || sequence < before {
+                    cut.take(sequence, range);
+                }
+            }
+            cut.finish(limit)
+        };
+        let numbers = |page: &AnswerPage| {
+            let mut numbers: Vec<u64> = page
+                .outside
+                .iter()
+                .chain(page.images.iter().flat_map(|image| image.ranges.iter()))
+                .map(|line| line.sequence)
+                .collect();
+            numbers.sort_unstable();
+            numbers
+        };
+        let images = |page: &AnswerPage| -> Vec<_> {
+            page.images
+                .iter()
+                .map(|image| {
+                    (
+                        image.image,
+                        image.complete,
+                        image.gpu_ns,
+                        image.ranges.len(),
+                    )
+                })
+                .collect()
+        };
+        // Image 0 is 1 to 3, then 4 outside; image 1, 5 to 7, then 8; image 2, 9 to 11, then 12.
+        let first = page_of(0, 6);
+        assert_eq!(numbers(&first), [7, 8, 9, 10, 11, 12]);
+        assert_eq!(first.next_before, 7);
+        // Image 1 lost two of its ranges to the cut, its time still counting the three read.
+        assert_eq!(images(&first), [(1, false, 3, 1), (2, true, 3, 3)]);
+        // The next page, before 7: the rest, nothing lost, nothing cut.
+        let second = page_of(first.next_before, 6);
+        assert_eq!(numbers(&second), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(second.next_before, 0, "the last page");
+        assert_eq!(images(&second), [(0, true, 3, 3), (1, true, 2, 2)]);
+        // A limit that leaves an image without a range: that image is not answered.
+        let narrow = page_of(0, 2);
+        assert_eq!(numbers(&narrow), [11, 12]);
+        assert_eq!(images(&narrow), [(2, false, 3, 1)]);
     }
 
     #[test]

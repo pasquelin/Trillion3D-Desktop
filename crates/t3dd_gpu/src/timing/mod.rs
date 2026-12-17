@@ -102,7 +102,7 @@ pub struct GpuTimestamp {
 
 impl GpuTimestamp {
     /// A place of a buffer of timestamps, before a realization writes it.
-    pub const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         queue: NativeQueue(0),
         value: 0,
         mark: TimestampMark::End,
@@ -130,7 +130,7 @@ const OUTPUT_PLACE_BITS: u32 = u16::BITS;
 impl NumberedImage {
     /// The identity of its output for its whole life, in one word: its generation above its
     /// place.
-    pub fn output_key(&self) -> u64 {
+    pub(crate) fn output_key(&self) -> u64 {
         u64::from(self.generation) << OUTPUT_PLACE_BITS | u64::from(self.output)
     }
 
@@ -165,7 +165,7 @@ pub struct TimedRange {
 
 impl TimedRange {
     /// Its length in nanoseconds.
-    pub const fn nanos(&self) -> u64 {
+    pub(crate) const fn nanos(&self) -> u64 {
         self.end.0.saturating_sub(self.begin.0)
     }
 }
@@ -1330,18 +1330,23 @@ impl DeviceTiming {
         }
     }
 
-    /// Visits the ranges the history holds, oldest first, in one reading over a window fixed
-    /// when it starts (the newest then, and as many before as the history holds); one
-    /// overwritten while it is read is skipped. Waits only for the swap of a resize, never for
-    /// the work of the service point.
-    pub(crate) fn read_history(&self, mut visit: impl FnMut(TimedRange)) {
+    /// Visits the ranges the history holds numbered before `before` (every one when 0), oldest
+    /// first, each with its number in the history, in one reading over a window fixed when it
+    /// starts (the newest then, and as many before as the history holds); one overwritten while
+    /// it is read is skipped, and the reading stops at the first numbered `before` or later.
+    /// Waits only for the swap of a resize, never for the work of the service point.
+    pub(crate) fn read_history(&self, before: u64, mut visit: impl FnMut(u64, TimedRange)) {
         let history = self.reader();
         let newest = history.newest();
         let after = newest.saturating_sub(saturated_u64(history.capacity()));
-        history.read_after(after, |_, kept| {
-            if let Some(range) = kept.range() {
-                visit(range);
+        history.read_after_while(after, |sequence, kept| {
+            if before != 0 && sequence >= before {
+                return core::ops::ControlFlow::Break(());
             }
+            if let Some(range) = kept.range() {
+                visit(sequence, range);
+            }
+            core::ops::ControlFlow::Continue(())
         });
     }
 }
@@ -1367,10 +1372,14 @@ impl Drop for DeviceTiming {
 impl GpuDevice {
     /// The time of the card of the last image timed, of any output: its ranges of the outer
     /// depth on the main queue, summed, and the instant the card ended the last; `None` before
-    /// the first (while `gpu.timing.scopes` is `off`, the last one timed before). What feeds
-    /// the end of the card's work of an image. Read until whole: for a command or a tool, off
-    /// the image.
-    pub fn last_image_gpu_time(&self) -> Option<GpuImageTime> {
+    /// the first (while `gpu.timing.scopes` is `off`, the last one timed before). For the
+    /// commands only (`gpu.timing.get`), off the frame: the read of each place is tried until it
+    /// is whole, so it may loop while the service point writes, and the image is that of any
+    /// output. Never for a reader of each image (the clock of presentation, the dispatcher, the
+    /// budget of the effects): such a reader takes the image of its own output, read a bounded
+    /// number of times, as `image_gpu_ns` does, written with the lot that calls it (amendment 75
+    /// of `gpu.md`, lines 4 and 9 (c)).
+    pub(crate) fn last_image_gpu_time(&self) -> Option<GpuImageTime> {
         self.timing.last_image()
     }
 
@@ -1389,14 +1398,15 @@ impl GpuDevice {
     }
 
     /// The counts of the clock of the card and of its ranges of timing.
-    pub fn timing_counts(&self) -> TimingCounts {
+    pub(crate) fn timing_counts(&self) -> TimingCounts {
         self.timing.counts(self.backend_ref().timestamps_lost())
     }
 
-    /// Visits the ranges of timing the history holds, oldest first. Waits only for the swap of
-    /// a resize of the history.
-    pub fn read_timed_ranges(&self, visit: impl FnMut(TimedRange)) {
-        self.timing.read_history(visit);
+    /// Visits the ranges of timing the history holds numbered before `before` (every one when
+    /// 0), oldest first, each with its number in the history. Waits only for the swap of a
+    /// resize of the history.
+    pub(crate) fn read_timed_ranges(&self, before: u64, visit: impl FnMut(u64, TimedRange)) {
+        self.timing.read_history(before, visit);
     }
 
     /// The times of the card at the service point of the module: the clock calibrated when due,

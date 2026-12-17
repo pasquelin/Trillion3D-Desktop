@@ -47,17 +47,17 @@ impl TickPeriod {
     }
 
     /// The period of `fixed` nanoseconds per tick in fixed point 32.32.
-    pub const fn of_fixed(fixed: u64) -> Self {
+    pub(crate) const fn of_fixed(fixed: u64) -> Self {
         Self(fixed)
     }
 
     /// The period in fixed point 32.32, nanoseconds per tick.
-    pub const fn fixed(self) -> u64 {
+    pub(crate) const fn fixed(self) -> u64 {
         self.0
     }
 
     /// The period in nanoseconds, as a real number.
-    pub fn nanos(self) -> f64 {
+    pub(crate) fn nanos(self) -> f64 {
         // A period in fixed point: its value at the precision of a double.
         self.0 as f64 / FRACTION_SCALE
     }
@@ -80,13 +80,13 @@ pub struct ClockSample {
 impl ClockSample {
     /// The gap between the two readings of the monotonic clock: the most the instant of the
     /// card's reading can be off from either reading.
-    pub const fn deviation_ns(&self) -> u64 {
+    pub(crate) const fn deviation_ns(&self) -> u64 {
         self.after.0.saturating_sub(self.before.0)
     }
 
     /// The middle of the two readings of the monotonic clock: the instant taken for the card's
     /// reading.
-    pub const fn middle(&self) -> u64 {
+    pub(crate) const fn middle(&self) -> u64 {
         // Half the deviation: a shift by one.
         self.before.0 + (self.deviation_ns() >> 1)
     }

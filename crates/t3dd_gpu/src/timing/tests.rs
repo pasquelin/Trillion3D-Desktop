@@ -68,7 +68,7 @@ fn submit_nested(device: &GpuDevice, outer: TimingLabel, inner: TimingLabel) -> 
 /// The ranges the history holds now.
 fn ranges(device: &GpuDevice) -> Vec<TimedRange> {
     let mut ranges = Vec::new();
-    device.read_timed_ranges(|range| ranges.push(range));
+    device.read_timed_ranges(0, |_, range| ranges.push(range));
     ranges
 }
 

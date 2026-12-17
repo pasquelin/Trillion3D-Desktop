@@ -206,7 +206,7 @@ pub enum TimingScopes {
 impl TimingScopes {
     /// Whether a range opened at `depth` ranges inside others is kept.
     #[inline]
-    pub const fn keeps(self, depth: u32) -> bool {
+    pub(crate) const fn keeps(self, depth: u32) -> bool {
         match self {
             Self::Off => false,
             Self::Passes => depth == 0,
@@ -237,7 +237,7 @@ impl GpuTimingSettings {
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` outside its range.
-    pub fn ranges_per_image(&self) -> Result<NonZeroU32, GpuError> {
+    pub(crate) fn ranges_per_image(&self) -> Result<NonZeroU32, GpuError> {
         let ranges = within(
             Self::RANGES_PER_IMAGE,
             Self::RANGES_PER_IMAGE_RANGE,
@@ -316,7 +316,7 @@ impl GpuTimingSettings {
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` outside its range.
-    pub fn calibration_ms(&self) -> Result<u32, GpuError> {
+    pub(crate) fn calibration_ms(&self) -> Result<u32, GpuError> {
         within(
             Self::CALIBRATION_MS,
             Self::CALIBRATION_MS_RANGE,

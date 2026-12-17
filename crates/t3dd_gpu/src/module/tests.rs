@@ -2142,6 +2142,68 @@ mod objects_served {
         Ok(())
     }
 
+    /// The times of presentation `surface` of `device` keeps once `frames` images, numbered
+    /// from `first`, are presented from `target`: at most the size of its history.
+    fn times_kept(
+        surface: &mut crate::GpuSurface,
+        device: &GpuDevice,
+        first: u64,
+        frames: u64,
+        target: crate::TextureId,
+    ) -> usize {
+        use crate::surface::tests::{acquired, presented};
+        for frame in first..first + frames {
+            let image = acquired(surface, device);
+            let _ = presented(surface, device, frame, target, image);
+        }
+        let _ = surface.link_update();
+        surface.presented_times().len()
+    }
+
+    /// `gpu.timing.history_images` changed through the registry of the settings while the
+    /// module runs, on the reference device: a surface made before keeps the size of its
+    /// history of the times of presentation, after a `recreate` too; a surface made after takes
+    /// the new one (§9; amendment 75 lines 12 and 17). Fault seen failing: a value that waits
+    /// for a reload no one says, so that the surface made after kept the size before.
+    #[test]
+    fn a_surface_keeps_the_size_of_its_history_and_a_new_one_takes_the_new() -> Outcome {
+        use crate::SurfaceTarget;
+        use crate::commands::read::tests::texture_sent;
+        use crate::surface::tests::{SIDE, desc};
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let images = GpuTimingSettings::HISTORY_IMAGES_NAME;
+        let _ = running.change(images, SettingValue::Unsigned(8))?;
+        let _ = lots_asked(&mut running, 8);
+        // The output presented: a texture of the size of the surfaces, sent through a lease of
+        // the background regions the service points of the installation opened.
+        let texels = vec![1_u8; crate::retire::widen(SIDE * SIDE * 4)];
+        let mut leased = device.begin_background_region()?;
+        let target = texture_sent(
+            &device,
+            &mut leased,
+            [SIDE, SIDE],
+            TextureUsage::COPY_SOURCE,
+            &texels,
+        );
+        drop(leased);
+        let mut before = device.create_surface(SurfaceTarget::Offscreen, &desc())?;
+        assert_eq!(times_kept(&mut before, &device, 0, 20, target), 8);
+        let _ = running.change(images, SettingValue::Unsigned(16))?;
+        let _ = lots_asked(&mut running, 8);
+        assert_eq!(device.timing.history_images(), 16, "runs at once");
+        // Made before: its size, also once made again.
+        before.recreate(&device, [SIDE; 2])?;
+        assert_eq!(times_kept(&mut before, &device, 20, 20, target), 8);
+        // Made after: the new size.
+        let mut after = device.create_surface(SurfaceTarget::Offscreen, &desc())?;
+        assert_eq!(times_kept(&mut after, &device, 40, 20, target), 16);
+        drop((before, after));
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
     /// The buffers, the views and the samplers `device` holds.
     fn held(device: &GpuDevice) -> (u32, u32, u32) {
         let objects = &device.objects;

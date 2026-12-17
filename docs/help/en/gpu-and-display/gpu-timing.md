@@ -23,6 +23,7 @@ terminal, by MCP and by UTCP. Its arguments, all optional:
 ```json
 {}
 {"images": 4, "labels": ["render.main"]}
+{"limit": 200, "before": 5000}
 ```
 
 It reads the history once and answers the ranges grouped by image, oldest first (each image with
@@ -38,6 +39,33 @@ how many sizes it cut). Without `images`, every image the history holds is answe
 keeps the last images only (at most `gpu.timing.history_images`; as many ranges of work outside
 an image as those images hold); `labels` keeps the ranges of those labels only: a label
 no name has matches nothing, and is refused only when longer than `name.max_bytes`.
+
+An `images` above the value of `gpu.timing.history_images` that runs now (the one
+`setting.get` shows) is refused with `command.invalid_arguments`, whose message names that
+value; an `images` the history cannot hold because its ceiling cut it is not refused: the
+answer holds what the history holds, and `history_capped` says so.
+
+The answer is a page, like the other lists: at most `limit` ranges, the images' and the ones
+outside an image together (`command.list_limit` when `limit` is absent or 0, at most
+`command.list_limit_max`), the newest. Each range carries its number in the history
+(`sequence`). When the ranges asked are more than the page holds, `next_before` gives the number
+of the oldest range answered: call again with `before` set to it to read the older ones, and so
+on until `next_before` is 0. An image cut at the edge of a page says `complete: false`: its other
+ranges are on the next page, and its `gpu_ns` still counts every range read. A resize of the
+history (a new rate of the displays, another `range_history_bytes`) numbers its ranges anew: a
+reading across it starts again from the newest. Asking fewer `images` or naming `labels` also
+makes the answer shorter.
+
+Two counts say what could not be followed:
+
+- `marks_lost`: the marks of images that could not be noted, so that their ranges carry no
+  image and count in no image's time. Each writer of marks has a ring of its own, so this stays
+  0 unless a writer breaks that rule; a value above 0 is a fault to report.
+- `outputs_replaced`: how many times an output's place in the table of the last time of each
+  output (`gpu.timing.outputs` places) was taken by another output while the first still lived,
+  the table being full: that first output then gets no `gpu_ns` until its next image is
+  measured. A place left by a stage that ended is taken without being counted. A value that
+  grows says to raise `gpu.timing.outputs`.
 
 With a build of the engine instrumented for the profiler, every range kept also shows in the
 profiler as a zone on a timeline of its queue (`gpu native queue N`), under its label.
@@ -74,8 +102,8 @@ profiler, never in a shipped game.
 | `gpu.timing.history_images` | derived | `history_ms` times the highest rate of the displays read, divided by 1 000; with no display read, 1 000 images a second (the ceiling of the rate of the images, `frame.history.image_rate_ceiling_hz`, once the crate `frame` declares it): the images the history of ranges holds, and the most `images` of `gpu.timing.get`. A new value runs at once: the history of ranges is resized at the service point it asks, and each surface made from then on takes it as the size of its history of presentation times and keeps it to its end; a surface made before keeps its own |
 | `gpu.timing.ranges_per_image` | 32 | how many ranges an image counts in the history (1 to 1 024), read when the device opens: the history holds `history_images` times this many ranges. An image with more ranges pushes older ones out sooner |
 | `gpu.timing.range_history_bytes` | 8 MiB | the ceiling of safety of the history of ranges (64 KiB to 64 MiB), 56 bytes a range; never its size. A size it cuts is counted and said |
-| `gpu.timing.outputs` | 8 | how many outputs keep the time of their own last image apart (1 to 64); past it, the output timed least recently gives its place |
-| `gpu.readback.slots` | 64 | the timestamps a queue holds per image in flight, the ranges open at once on a queue, and the images whose submissions are remembered; past it, a range is dropped and counted |
+| `gpu.timing.outputs` | 8 | how many outputs keep the time of their own last image apart (1 to 64); past it, the output timed least recently gives its place. Takes effect when the module reloads: the places are made when the device opens |
+| `gpu.readback.slots` | 64 | the timestamps a queue holds per image in flight, the ranges open at once on a queue, and the images whose submissions are remembered; past it, a range is dropped and counted. Takes effect when the module reloads: its rings are made when the device opens |
 
 ## Not wired yet
 
