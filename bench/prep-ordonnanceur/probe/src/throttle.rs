@@ -1545,16 +1545,24 @@ mod tests {
         }
     }
 
+    /// The durations of a participant on a level of `ns` nanoseconds: 200 loops near it, then a
+    /// tail of 10 loops interrupted for milliseconds.
+    fn level_with_tail(ns: f64) -> Vec<f64> {
+        let mut durations: Vec<f64> = (0..200).map(|i| ns + f64::from(i % 3)).collect();
+        durations.extend([3.0e6; 10]);
+        durations
+    }
+
     #[test]
     fn interrupted_loops_are_left_out_before_the_cut() {
         // Two levels, 100 and 140 ns, played by four participants (two on each), and a tail of
         // loops interrupted for milliseconds on every participant.
-        let level = |ns: f64| {
-            let mut durations: Vec<f64> = (0..200).map(|i| ns + f64::from(i % 3)).collect();
-            durations.extend([3.0e6; 10]);
-            durations
-        };
-        let mut by_participant = [level(100.0), level(140.0), level(100.0), level(140.0)];
+        let mut by_participant = [
+            level_with_tail(100.0),
+            level_with_tail(140.0),
+            level_with_tail(100.0),
+            level_with_tail(140.0),
+        ];
         // Kept in, the tail takes the cut: the slower group is the tail alone, the ratio absurd.
         let mut all: Vec<f64> = by_participant.iter().flatten().copied().collect();
         let (with_the_tail, described) = read_level_ratio(&mut all, Some(41.67));
@@ -1573,7 +1581,7 @@ mod tests {
             "{ratio:?} {described}"
         );
         // A level three times slower than another keeps its durations.
-        let mut by_participant = [level(100.0), level(300.0)];
+        let mut by_participant = [level_with_tail(100.0), level_with_tail(300.0)];
         let (kept, interrupted) =
             without_interrupted(&mut by_participant, RULE).unwrap_or_default();
         assert_eq!((kept.len(), interrupted), (400, 20));
@@ -1600,12 +1608,7 @@ mod tests {
         // Two levels with their tail of interrupted loops, and a participant that lost its core
         // right after the barrier and came back with one duration of 3 ms: its median does not
         // enter the duration expected, and the tail is still left out.
-        let level = |ns: f64| {
-            let mut durations: Vec<f64> = (0..200).map(|i| ns + f64::from(i % 3)).collect();
-            durations.extend([3.0e6; 10]);
-            durations
-        };
-        let mut by_participant = [level(100.0), level(140.0), vec![3.0e6]];
+        let mut by_participant = [level_with_tail(100.0), level_with_tail(140.0), vec![3.0e6]];
         let kept = without_interrupted(&mut by_participant, RULE);
         assert!(
             kept.as_ref()
