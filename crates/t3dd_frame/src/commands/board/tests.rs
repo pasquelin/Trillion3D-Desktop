@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
-use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
+use t3dd_base::{ModuleName, NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::{FixedRecord, SequencedRing};
 use t3dd_tasks::test_support::FinishingNode;
 use t3dd_tasks::{
@@ -18,11 +18,12 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use super::{
-    BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorCycle, ConductorEvents, ConductorHolds,
-    ConductorRecord, ConductorTallies, CycleCounts, CycleTally, CycleWords, DueWord, FrameLoad,
-    MainServiceCounts, OutputImages, OutputPlace, OutputRecord, RoleWord, SourceStanding,
-    SourceTally, StateWord, StatusBoard, StatusReader, StepMode, TrackCounts, TrackProgress,
-    TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
+    AWAKE_NAMES_SAID, AwakeBy, BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorCycle,
+    ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts, CycleTally,
+    CycleWords, DueWord, FrameLoad, HoldWord, MainServiceCounts, OutputImages, OutputPlace,
+    OutputRecord, RoleWord, SourceStanding, SourceTally, StateWord, StatusBoard, StatusReader,
+    StepMode, TrackAsked, TrackAwake, TrackCounts, TrackHold, TrackProgress, TrackRecord,
+    ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::commands::{Words, WordsIn, WordsOut};
@@ -342,6 +343,9 @@ fn status_board_sees_a_clock_read_again() -> Outcome {
     assert_eq!(speed(&rig), Some(1.0));
     let mut clock = FrameSettings::default().track_clock;
     clock.time_scale = SimSpeed::new(2.0).ok_or("a speed of two")?;
+    clock.max_step_ticks = Some(5);
+    let asked = |rig: &Rig| rig.reader.track(paused).map(|record| record.asked);
+    assert_eq!(asked(&rig), Some(TrackAsked::default()), "`auto` at first");
     let lots = rig.conductor.track_lots(paused);
     assert!(rig.conductor.read_clock_again(paused, clock), "at home");
     rig.cycle(now)?;
@@ -351,6 +355,12 @@ fn status_board_sees_a_clock_read_again() -> Outcome {
         "no lot of the track left"
     );
     assert_eq!(speed(&rig), Some(2.0), "the speed taken is said");
+    // The value asked is said beside the value in effect (`frame.md` amendment 14 point 137
+    // (b)).
+    assert_eq!(
+        asked(&rig).and_then(|asked| asked.max_step_ticks_asked),
+        Some(5)
+    );
     Ok(())
 }
 
@@ -459,8 +469,30 @@ fn records_read_back_as_written() {
         },
         due: DueWord::NextBeat,
         due_at: Some(129),
+        hold: TrackHold {
+            kind: HoldWord::GroupChecking,
+            until: Some(130),
+            since: Some(1_300),
+            ended: Some(1_301),
+            receipts: 131,
+        },
+        asked: TrackAsked {
+            max_ticks_per_job_asked: Some(132),
+            max_backlog_ticks_asked: Some(133),
+            max_pending_ticks_asked: Some(134),
+            max_step_ticks_asked: Some(135),
+            lockstep_substeps_asked: Some(136),
+        },
+        awake: TrackAwake::of(&awake_by(17, &[137, 138, 139])),
+        failed: [140, 141],
+        service_failures: 142,
     };
     read_back([track]);
+    read_back([TrackRecord {
+        asked: TrackAsked::default(),
+        awake: TrackAwake::default(),
+        ..track
+    }]);
     read_back(RoleWord::ALL.map(|role| TrackRecord { role, ..track }));
     read_back(StateWord::ALL.map(|state| TrackRecord { state, ..track }));
     read_back(StepMode::ALL.map(|step_mode| TrackRecord { step_mode, ..track }));
@@ -469,6 +501,10 @@ fn records_read_back_as_written() {
         ..track
     }));
     read_back(DueWord::ALL.map(|due| TrackRecord { due, ..track }));
+    read_back(HoldWord::ALL.map(|kind| TrackRecord {
+        hold: TrackHold { kind, ..track.hold },
+        ..track
+    }));
     read_back([false, true].map(|live| TrackRecord { live, ..track }));
     read_back([false, true].map(|in_flight| TrackRecord {
         counts: TrackCounts {
@@ -498,6 +534,7 @@ fn records_read_back_as_written() {
     let output = OutputRecord {
         live: true,
         output: 101,
+        name: Some(4_000_000_002),
         place: OutputPlace {
             generation: 4_000_000_000,
             leaving: true,
@@ -519,6 +556,10 @@ fn records_read_back_as_written() {
         last_image_ns: Some(108),
         rested_at_ns: Some(109),
         hidden_after_ns: Some(110),
+        failed: 111,
+        case_changes: 112,
+        case: Some(4),
+        period_ns: Some(113),
     };
     read_back([output]);
     read_back([false, true].map(|phase_master| OutputRecord {
@@ -529,6 +570,10 @@ fn records_read_back_as_written() {
         ..output
     }));
     read_back([false, true].map(|live| OutputRecord { live, ..output }));
+    read_back([OutputRecord {
+        name: None,
+        ..output
+    }]);
     read_back([false, true].map(|leaving| OutputRecord {
         place: OutputPlace {
             leaving,
@@ -582,6 +627,8 @@ fn records_read_back_as_written() {
         main_track: Some(113),
         phase_master: Some(114),
         master_fell_back: true,
+        master_asked: NameKey::new("a_name_of_thirty_one_bytes_long")
+            .unwrap_or(crate::conductor::MAIN_OUTPUT),
         wait_method: WaitMethod::FutexDeadline,
         frame_period_ns: Some(115),
         source: Some(source),
@@ -631,6 +678,13 @@ fn records_read_back_as_written() {
         master_fell_back,
         ..conductor
     }));
+    // A name of one byte and the longest, whole.
+    read_back(
+        ["s", "a_name_of_thirty_one_bytes_long"].map(|name| ConductorRecord {
+            master_asked: NameKey::new(name).unwrap_or(crate::conductor::MAIN_OUTPUT),
+            ..conductor
+        }),
+    );
     read_back([false, true].map(|lost| ConductorRecord {
         source: Some(SourceStanding { lost, ..source }),
         ..conductor
@@ -642,7 +696,13 @@ fn records_read_back_as_written() {
         source: None,
         ..conductor
     }]);
-    // Each record keeps as many words as when its words were written field by field.
+    // Each record keeps as many words as when its words were written field by field; a track,
+    // three more since, those of its hold, then five for the values asked of its clock, nine
+    // for the systems that keep it awake, one for the step its control began at, two for
+    // its lots that failed, one for the step the steps of its last control ended at and one for
+    // its lots of service that failed in a row; a stage, one more since, its name, then one for its images that
+    // failed and three for its cadence; the conductor, four for the name of the phase master
+    // asked.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -650,7 +710,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [37, 17, 4, 45]
+        [59, 22, 4, 49]
     );
 }
 
@@ -698,6 +758,7 @@ fn cycle_counts_read_back_as_stored() {
                 sleeps_skipped: 106,
             },
             in_flight: 107,
+            cycle_ns: Some(109),
         },
         source_beats: 108,
     };
@@ -706,6 +767,7 @@ fn cycle_counts_read_back_as_stored() {
         CycleCounts {
             conductor: ConductorCycle {
                 deadline_ns: None,
+                cycle_ns: None,
                 ..counts.conductor
             },
             ..counts
@@ -714,4 +776,143 @@ fn cycle_counts_read_back_as_stored() {
         words.store(&counts);
         assert_eq!(words.load(), counts);
     }
+}
+
+/// What node 10 would bring of `count` systems keeping a track awake, the first named
+/// `numbers`.
+fn awake_by(count: u32, numbers: &[u32]) -> AwakeBy {
+    let mut by = AwakeBy::default();
+    by.count = count;
+    for (slot, number) in by.names.iter_mut().zip(numbers) {
+        *slot = Some(*number);
+    }
+    by
+}
+
+#[test]
+fn the_names_keeping_a_track_awake_read_back_in_their_order() {
+    let numbers: Vec<u32> = (0..u32::try_from(AWAKE_NAMES_SAID).unwrap_or(u32::MAX))
+        .map(|at| at * 3 + 1)
+        .collect();
+    let full = TrackAwake::of(&awake_by(40, &numbers));
+    assert_eq!(full.numbers().collect::<Vec<_>>(), numbers);
+    assert_eq!(full.count, 40);
+    // Holes are skipped: a name the table had no room for is counted, not named.
+    let mut by = awake_by(3, &[5, 6]);
+    by.names[0] = None;
+    assert_eq!(TrackAwake::of(&by).numbers().collect::<Vec<_>>(), [6]);
+    assert_eq!(TrackAwake::default().numbers().count(), 0);
+}
+
+/// What the board says of the conductor and of a stage, from the record written last to the
+/// next: a swap past its cap, the source lost then back, the phase master fallen back, an image
+/// that failed, the case of the cadences of a stage; nothing for a record that changed nothing they carry.
+#[test]
+fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
+    use crate::commands::{
+        CADENCE_CHANGED, CLOCK_SOURCE_LOST, CLOCK_SOURCE_RESTORED, FRAME_SET,
+        PHASE_MASTER_FALLBACK, RELOAD_OVERRAN, STAGE_FAILED,
+    };
+    let registry = std::sync::Arc::new(t3dd_command::test_support::test_registry(
+        &[&FRAME_SET],
+        Vec::new(),
+    )?);
+    let names = [
+        RELOAD_OVERRAN.name,
+        CLOCK_SOURCE_LOST.name,
+        CLOCK_SOURCE_RESTORED.name,
+        PHASE_MASTER_FALLBACK.name,
+        STAGE_FAILED.name,
+        CADENCE_CHANGED.name,
+    ];
+    let (topics, mut sorter) =
+        t3dd_command::test_support::listen(&registry, &names, t3dd_command::SourceId::live(3))?;
+    let said = super::BoardTopics::of(std::sync::Arc::clone(&registry));
+    let source = SourceStanding {
+        kind: ClockSourceKind::Timecode,
+        cadence: Rate::whole(25),
+        lost: false,
+    };
+    let before = ConductorRecord {
+        run_refused: [0; 3],
+        stage_failed: [0; 3],
+        holds: ConductorHolds::default(),
+        main_track: Some(0),
+        phase_master: Some(2),
+        master_fell_back: false,
+        master_asked: crate::conductor::MAIN_OUTPUT,
+        wait_method: WaitMethod::Park,
+        frame_period_ns: None,
+        source: Some(source),
+        source_tally: SourceTally::default(),
+        tallies: ConductorTallies::default(),
+    };
+    // Nothing changed: nothing said.
+    said.say_conductor(&before, &before);
+    let mut now = before;
+    now.tallies.main_service.swaps_overran = 1;
+    now.source_tally.losses = 1;
+    now.master_fell_back = true;
+    said.say_conductor(&before, &now);
+    let back = ConductorRecord {
+        source_tally: SourceTally {
+            losses: 1,
+            restorations: 1,
+        },
+        ..now
+    };
+    said.say_conductor(&now, &back);
+    let output = OutputRecord {
+        live: true,
+        output: 2,
+        name: None,
+        place: OutputPlace::default(),
+        images: OutputImages::default(),
+        redraw: 0,
+        reason: None,
+        last_image_ns: None,
+        rested_at_ns: None,
+        hidden_after_ns: None,
+        failed: 0,
+        case_changes: 0,
+        case: None,
+        period_ns: Some(16_666_667),
+    };
+    said.say_output(&output, &output);
+    said.say_output(
+        &output,
+        &OutputRecord {
+            failed: 1,
+            ..output
+        },
+    );
+    let measured = OutputRecord {
+        case_changes: 1,
+        case: Some(3),
+        ..output
+    };
+    said.say_output(&output, &measured);
+    registry.sort_events(&mut sorter);
+    let events = registry.read_events(&topics, 0, usize::MAX).events;
+    let mut seen: Vec<(u16, [u64; 3])> = events
+        .iter()
+        .map(|event| {
+            let [a, b, c, ..] = event.payload;
+            (event.topic, [a, b, c])
+        })
+        .collect();
+    seen.sort_unstable();
+    let topic = |at: usize| topics.get(at).map_or(u16::MAX, |topic| topic.0);
+    let timecode = ClockSourceKind::Timecode.wide_word();
+    let mut expected = [
+        (topic(0), [1, 0, 0]),
+        (topic(1), [timecode, 0, 0]),
+        (topic(3), [2, 0, 0]),
+        (topic(2), [timecode, 0, 0]),
+        (topic(4), [2, 2, 1]),
+        (topic(5), [2, 16_666_667, 3]),
+    ];
+    expected.sort_unstable();
+    assert_eq!(seen, expected, "each change said once: {events:?}");
+    Ok(())
 }

@@ -87,10 +87,12 @@ fn settings_round_trip_on_memory_storage() {
     use t3dd_command::persist::copies_of;
     use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::file::{
-        FileEdit, FileSection, check_unchanged, edit_settings_file, new_settings_file,
-        parse_settings_file, schema_directive,
+        FileEdit, FileSection, check_unchanged, new_settings_file, parse_settings_file,
+        schema_directive,
     };
     use t3dd_settings::test_support::setting_key;
+
+    use crate::common::edited_file;
 
     let storage = MemoryStorage::new();
     let index = index();
@@ -170,7 +172,7 @@ fn settings_round_trip_on_memory_storage() {
         check_unchanged(&mut calls, &project, Some(project_read.content)),
         Ok(())
     );
-    let edited = edit_settings_file(
+    let edited = edited_file(
         &project_read.text,
         &[FileEdit::Set {
             section: FileSection::Values,
@@ -179,9 +181,6 @@ fn settings_round_trip_on_memory_storage() {
         }],
         &index,
     );
-    let Ok(edited) = edited else {
-        panic!("the file is edited: {edited:?}");
-    };
     write(&storage, &project, &edited);
     assert_eq!(read(&storage, &project).text, edited);
     let copies = copies_of(&mut StorageCalls::immediate(&storage), &project);

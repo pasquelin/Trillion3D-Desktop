@@ -37,6 +37,22 @@ pub struct OwnedMesh {
 }
 
 impl OwnedMesh {
+    /// A mesh of `positions` and `indices` alone, in one part of material slot 0 over all its
+    /// indices.
+    pub fn in_one_part(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Self {
+        let parts = vec![MeshPart {
+            first_index: 0,
+            index_count: indices.len() as u32,
+            material_slot: 0,
+        }];
+        Self {
+            positions,
+            indices,
+            parts,
+            ..Self::default()
+        }
+    }
+
     /// Builds it, the sets of texture coordinates borrowed in `sets`.
     pub fn build(&self, params: &BuildParams) -> Result<BuiltMesh, t3dd_geometry::GeometryError> {
         let sets: Vec<&[[f32; 2]]> = self.uvs.iter().map(Vec::as_slice).collect();
@@ -130,6 +146,23 @@ pub fn wavy_surface(cells: u32, size: f32) -> OwnedMesh {
     mesh.colors = Some(colors);
     mesh.uvs = vec![first_set, second_set];
     mesh
+}
+
+/// A strip of `segments` quads along x, each half a metre long and 0.3 m wide, two triangles each,
+/// in one part.
+pub fn strip(segments: u32) -> OwnedMesh {
+    let mut positions = Vec::new();
+    for at in 0..=segments {
+        let x = at as f32 * 0.5;
+        positions.push([x, 0.0, 0.0]);
+        positions.push([x, 0.0, -0.3]);
+    }
+    let mut indices = Vec::new();
+    for at in 0..segments {
+        let (a, b, c, d) = (2 * at, 2 * at + 2, 2 * at + 3, 2 * at + 1);
+        indices.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+    OwnedMesh::in_one_part(positions, indices)
 }
 
 /// A header, read field by field from its packed words.

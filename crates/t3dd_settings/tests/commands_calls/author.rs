@@ -4,7 +4,7 @@
 //! anything is written, a file read again unchanged that swaps nothing.
 
 use t3dd_base::test_support::Outcome;
-use t3dd_command::{Status, StoragePath, StorageRoot};
+use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
 use t3dd_settings::commands::FileSettings;
 use t3dd_settings::commands::forms::{
@@ -12,6 +12,7 @@ use t3dd_settings::commands::forms::{
 };
 
 use crate::host::{Host, Start, project_path, queued, value};
+use crate::plain_hosts::project_host;
 use crate::surface::{outweighing_warned, plan_changes};
 use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::commands::commands::{
@@ -130,10 +131,7 @@ const TIERED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.quality
 /// masked by the source of its selector; the direct value of the session over it said nothing.
 #[test]
 fn a_profile_write_is_judged_at_its_place() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(TIERED),
-        ..Start::default()
-    });
+    let mut host = project_host(TIERED);
     let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"5"}]}"#;
@@ -166,10 +164,7 @@ const LINEAGE: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.\"calls.tier\"
 #[test]
 fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
     let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
-    let mut host = Host::new(Start {
-        project: Some(LINEAGE),
-        ..Start::default()
-    });
+    let mut host = project_host(LINEAGE);
     warned(
         &mut host,
         SetCommand::NAME,
@@ -184,10 +179,7 @@ fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
         warned(&mut host, ProfileSetCommand::NAME, profile),
         (true, false)
     );
-    let mut host = Host::new(Start {
-        project: Some(LINEAGE),
-        ..Start::default()
-    });
+    let mut host = project_host(LINEAGE);
     warned(
         &mut host,
         ProjectSetCommand::NAME,
@@ -438,6 +430,21 @@ fn a_condition_reads_its_value_as_the_command_line() -> Outcome {
     Ok(())
 }
 
+/// The origin of `calls.quality` in the profile `top` of `calls.tier`, which inherits it.
+fn inherited_quality(host: &mut Host) -> Outcome<String> {
+    let describe = host.run(
+        ProfileDescribeCommand::NAME,
+        r#"{"selector":"calls.tier","profile":"top"}"#,
+    );
+    let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
+    let inherited = row
+        .values
+        .iter()
+        .find(|value| value.name == "calls.quality")
+        .ok_or("the value inherited")?;
+    Ok(inherited.origin.clone())
+}
+
 #[test]
 fn profiles_are_named_and_traced_to_their_file() -> Outcome {
     let mut host = shaped();
@@ -453,18 +460,9 @@ fn profiles_are_named_and_traced_to_their_file() -> Outcome {
         r#"{"selector":"calls.tier","profile":"top","extends":"low","values":[{"name":"calls.detail","value":"8"}]}"#,
     );
     assert_eq!(create.status, Status::Done, "{create:?}");
-    let describe = host.run(
-        ProfileDescribeCommand::NAME,
-        r#"{"selector":"calls.tier","profile":"top"}"#,
-    );
-    let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
-    let inherited = row
-        .values
-        .iter()
-        .find(|value| value.name == "calls.quality")
-        .ok_or("the value inherited")?;
+    let inherited = inherited_quality(&mut host)?;
     assert!(
-        inherited.origin.starts_with(&crate::host::file_text(
+        inherited.starts_with(&crate::host::file_text(
             crate::host::settings_file!(profiles "tier")
         )),
         "{inherited:?}"
@@ -497,12 +495,9 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
 fn a_line_refused_then_admitted_is_taken_back() -> Outcome {
     let long = "a title of the project longer than sixteen bytes";
     // The project caps the texts.
-    let mut host = Host::new(Start {
-        project: Some(
-            "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n",
-        ),
-        ..Start::default()
-    });
+    let mut host = project_host(
+        "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n",
+    );
     // The project file changed outside the commands: it gives a title above the cap. Read
     // again, the title is refused.
     host.put(
@@ -827,6 +822,18 @@ fn selector_deviations_listed() -> Outcome {
     Ok(())
 }
 
+/// The file of the project a first project value, `calls.count` at 9, writes new.
+fn new_project_file(host: &mut Host) -> Outcome<String> {
+    let written = host.run(
+        ProjectSetCommand::NAME,
+        r#"{"name":"calls.count","value":"9"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    Ok(host
+        .file(&project_path(PROJECT_FILE))
+        .ok_or("the file of the project")?)
+}
+
 #[test]
 fn a_new_file_names_the_schema_of_its_setting() -> Outcome {
     let mut host = Host::new(Start::default());
@@ -835,14 +842,7 @@ fn a_new_file_names_the_schema_of_its_setting() -> Outcome {
         r#"{"name":"setting.schema_path","value":"tools/settings.schema.json"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let written = host.run(
-        ProjectSetCommand::NAME,
-        r#"{"name":"calls.count","value":"9"}"#,
-    );
-    assert_eq!(written.status, Status::Done, "{written:?}");
-    let text = host
-        .file(&project_path(PROJECT_FILE))
-        .ok_or("the file of the project")?;
+    let text = new_project_file(&mut host)?;
     // The directive names the path of the setting, relative to the file.
     assert!(
         text.starts_with("#:schema ../tools/settings.schema.json\n"),
@@ -893,14 +893,7 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
     }
     // After the refusals, a new file names the default path, relative to it: one folder up
     // for the file of the project, two for a file of a platform.
-    let written = host.run(
-        ProjectSetCommand::NAME,
-        r#"{"name":"calls.count","value":"9"}"#,
-    );
-    assert_eq!(written.status, Status::Done, "{written:?}");
-    let text = host
-        .file(&project_path(PROJECT_FILE))
-        .ok_or("the file of the project")?;
+    let text = new_project_file(&mut host)?;
     let default = FileSettings::default().schema_path;
     assert!(
         text.starts_with(&format!("#:schema ../{default}\n")),
@@ -929,18 +922,9 @@ fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
         r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
     );
     assert_eq!(create.status, Status::Done, "{create:?}");
-    let describe = host.run(
-        ProfileDescribeCommand::NAME,
-        r#"{"selector":"calls.tier","profile":"top"}"#,
-    );
-    let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
-    let inherited = row
-        .values
-        .iter()
-        .find(|value| value.name == "calls.quality")
-        .ok_or("the value inherited")?;
+    let inherited = inherited_quality(&mut host)?;
     assert!(
-        inherited.origin.starts_with("project:engine/calls.toml"),
+        inherited.starts_with("project:engine/calls.toml"),
         "{inherited:?}"
     );
     Ok(())
@@ -1006,21 +990,31 @@ fn a_project_value_the_session_masks_is_written() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn a_project_value_that_breaks_its_set_is_refused_before_the_file() -> Outcome {
-    // Nothing masks a high bound of 0 given to the project, under the low bound: refused by
-    // the check of its set before any file is written.
-    let mut host = Host::new(Start::default());
+/// Asserts that the project value `value` of `name` breaks the check of its set, refused before
+/// the file of the project is written: the file stays as it was. Gives the refusal back, for
+/// the words of its message.
+#[track_caller]
+fn refused_before_the_file(host: &mut Host, name: &str, value: &str) -> Envelope {
+    let before = host.file(&project_path(PROJECT_FILE));
     let refused = host.run(
         ProjectSetCommand::NAME,
-        r#"{"name":"duo.high","value":"0"}"#,
+        &serde_json::json!({ "name": name, "value": value }).to_string(),
     );
     assert_eq!(
         refused.error_code(),
         Some(codes::INVALID_COMBINATION),
         "{refused:?}"
     );
-    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), before);
+    refused
+}
+
+#[test]
+fn a_project_value_that_breaks_its_set_is_refused_before_the_file() -> Outcome {
+    // Nothing masks a high bound of 0 given to the project, under the low bound: refused by
+    // the check of its set before any file is written.
+    let mut host = Host::new(Start::default());
+    refused_before_the_file(&mut host, "duo.high", "0");
     Ok(())
 }
 
@@ -1128,25 +1122,10 @@ fn a_project_auto_whose_rule_breaks_its_set_is_refused_before_the_file() -> Outc
     // project would give it 12, over the top of 10. Judged by the value its rule gives, it is
     // refused before the file is written (`docs/design/reglages.md`, amendment 19, point 58
     // (a)).
-    let mut host = Host::new(Start {
-        project: Some(RISEN),
-        ..Start::default()
-    });
+    let mut host = project_host(RISEN);
     let set = host.run(SetCommand::NAME, r#"{"name":"rise.step","value":"6"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let refused = host.run(
-        ProjectSetCommand::NAME,
-        r#"{"name":"rise.base","value":"auto"}"#,
-    );
-    assert_eq!(
-        refused.error_code(),
-        Some(codes::INVALID_COMBINATION),
-        "{refused:?}"
-    );
-    assert_eq!(
-        host.file(&project_path(PROJECT_FILE)).as_deref(),
-        Some(RISEN)
-    );
+    refused_before_the_file(&mut host, "rise.base", "auto");
     Ok(())
 }
 
@@ -1160,16 +1139,7 @@ fn a_project_value_wrong_in_a_world_is_refused_before_the_file() -> Outcome {
     host.main_world_born();
     let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"3"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let refused = host.run(
-        ProjectSetCommand::NAME,
-        r#"{"name":"ridge.low","value":"5"}"#,
-    );
-    assert_eq!(
-        refused.error_code(),
-        Some(codes::INVALID_COMBINATION),
-        "{refused:?}"
-    );
-    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
+    refused_before_the_file(&mut host, "ridge.low", "5");
     Ok(())
 }
 
@@ -1184,22 +1154,13 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
     host.main_world_born();
     let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"12"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let refused = host.run(
-        ProjectSetCommand::NAME,
-        r#"{"name":"ridge.cap","value":"10"}"#,
-    );
-    assert_eq!(
-        refused.error_code(),
-        Some(codes::INVALID_COMBINATION),
-        "{refused:?}"
-    );
+    let refused = refused_before_the_file(&mut host, "ridge.cap", "10");
     let said = format!("{refused:?}");
     assert!(said.contains("ridge.cap"), "{refused:?}");
     assert!(
         said.contains("the high bound must stay at most the cap"),
         "{refused:?}"
     );
-    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
     let written = host.run(
         ProjectSetCommand::NAME,
         r#"{"name":"ridge.cap","value":"12"}"#,
@@ -1313,10 +1274,7 @@ fn a_text_that_cannot_be_read_is_found_at_its_place_its_message_alone() -> Outco
 /// failing: the chain followed without its values, the write said acting.
 #[test]
 fn a_profile_under_a_closer_one_that_gives_the_value_is_masked() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(LINEAGE),
-        ..Start::default()
-    });
+    let mut host = project_host(LINEAGE);
     warned(
         &mut host,
         SetCommand::NAME,

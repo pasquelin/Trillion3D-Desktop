@@ -5,7 +5,7 @@
 use t3dd_settings::codes;
 use t3dd_settings::file::{merge_conflicts, merge3};
 
-use crate::common::{index, platform, project};
+use crate::common::{assert_one_conflict, index, merged_files, platform, project};
 
 /// The common version of the merges of profiles.
 const PROFILES_BASE: &str = r#"format = "t3dd.settings.v1"
@@ -19,10 +19,7 @@ fn merge_keeps_our_profiles_when_they_remove_theirs() {
     // They remove the last profile of the selector; we add one: ours stays.
     let ours = format!("{PROFILES_BASE}\n[profiles.shadow_budget.high]\n\"shadow.cascades\" = 8\n");
     let theirs = "format = \"t3dd.settings.v1\"\n";
-    let merged = merge3(PROFILES_BASE, &ours, theirs);
-    let Ok(merged) = merged else {
-        panic!("the files merge: {merged:?}");
-    };
+    let merged = merged_files(PROFILES_BASE, &ours, theirs);
     assert!(
         merged
             .text
@@ -37,9 +34,7 @@ fn merge_keeps_our_profiles_when_they_remove_theirs() {
     );
     // A profile we changed is not removed with theirs: the change is a conflict.
     let ours = PROFILES_BASE.replace("= 2", "= 3");
-    let Ok(merged) = merge3(PROFILES_BASE, &ours, theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(PROFILES_BASE, &ours, theirs);
     assert!(
         merged.text.contains("\"shadow.cascades\" = 3"),
         "{}",
@@ -62,9 +57,7 @@ width = 1
 fn merge_keeps_a_list_of_tables_and_sees_through_comments() {
     // Theirs changes the list; ours does not: the list stays a list of tables.
     let theirs = TABLES_BASE.replace("width = 1", "width = 2");
-    let Ok(merged) = merge3(TABLES_BASE, TABLES_BASE, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(TABLES_BASE, TABLES_BASE, &theirs);
     assert!(merged.conflicts.is_empty());
     assert!(
         merged
@@ -76,9 +69,7 @@ fn merge_keeps_a_list_of_tables_and_sees_through_comments() {
     // A comment we add in the list, a value they change elsewhere: no conflict.
     let ours = TABLES_BASE.replace("width = 1", "width = 1 # tuned");
     let theirs = TABLES_BASE.replace("\"shadow.cascades\" = 3", "\"shadow.cascades\" = 4");
-    let Ok(merged) = merge3(TABLES_BASE, &ours, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(TABLES_BASE, &ours, &theirs);
     assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
     assert!(merged.text.contains("width = 1 # tuned"));
     assert!(merged.text.contains("\"shadow.cascades\" = 4"));
@@ -118,22 +109,13 @@ theirs = "6"
 fn merge_drops_a_conflict_they_settled_and_keeps_one_per_place() {
     // They settled the conflict (it is gone from theirs): it does not come back.
     let theirs = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n";
-    let Ok(merged) = merge3(IN_CONFLICT, IN_CONFLICT, theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(IN_CONFLICT, IN_CONFLICT, theirs);
     assert!(!merged.text.contains("merge_conflict"), "{}", merged.text);
     // A new conflict on the same place replaces the one kept: one entry per place.
     let ours = IN_CONFLICT.replace("\"shadow.cascades\" = 4", "\"shadow.cascades\" = 5");
     let theirs = IN_CONFLICT.replace("\"shadow.cascades\" = 4", "\"shadow.cascades\" = 7");
-    let Ok(merged) = merge3(IN_CONFLICT, &ours, &theirs) else {
-        panic!("the files merge");
-    };
-    assert_eq!(
-        merged.text.matches("[[merge_conflict]]").count(),
-        1,
-        "{}",
-        merged.text
-    );
+    let merged = merged_files(IN_CONFLICT, &ours, &theirs);
+    assert_one_conflict(&merged.text);
     let Ok(kept) = merge_conflicts(&merged.text) else {
         panic!("the conflicts are listed");
     };
@@ -146,15 +128,8 @@ fn merge_drops_a_conflict_they_settled_and_keeps_one_per_place() {
         "name   =   \"shadow.cascades\"",
     );
     let without = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n";
-    let Ok(merged) = merge3(without, IN_CONFLICT, &spaced) else {
-        panic!("the files merge");
-    };
-    assert_eq!(
-        merged.text.matches("[[merge_conflict]]").count(),
-        1,
-        "{}",
-        merged.text
-    );
+    let merged = merged_files(without, IN_CONFLICT, &spaced);
+    assert_one_conflict(&merged.text);
 }
 
 /// The common version: a section and a profile, each a table with a header.
@@ -175,10 +150,7 @@ fn merge_loses_nothing_when_a_table_changes_its_form() {
         "[values]\n\"shadow.cascades\" = 3\n",
         "values = { \"shadow.cascades\" = 3, \"shadow.distance\" = 2.0 }\n",
     );
-    let merged = merge3(FORMS_BASE, FORMS_BASE, &theirs);
-    let Ok(merged) = merged else {
-        panic!("the files merge: {merged:?}");
-    };
+    let merged = merged_files(FORMS_BASE, FORMS_BASE, &theirs);
     assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
     let parsed = project(&merged.text, &index);
     assert!(
@@ -197,9 +169,7 @@ fn merge_loses_nothing_when_a_table_changes_its_form() {
         "\"shadow.cascades\" = 3\n",
         "\"shadow.cascades\" = 3\n\"shadow.distance\" = 2.0\n",
     );
-    let Ok(merged) = merge3(&inline, &inline, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(&inline, &inline, &theirs);
     assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
     let parsed = project(&merged.text, &index);
     assert_eq!(parsed.values.len(), 2, "{}", merged.text);
@@ -209,9 +179,7 @@ fn merge_loses_nothing_when_a_table_changes_its_form() {
         "[profiles.shadow_budget.high]\n\"shadow.cascades\" = 8\n",
         "[profiles.shadow_budget]\nhigh = { \"shadow.cascades\" = 8 }\n",
     );
-    let Ok(merged) = merge3(FORMS_BASE, &ours, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(FORMS_BASE, &ours, &theirs);
     assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
     assert!(
         merged.text.contains("\"shadow.cascades\" = 9"),
@@ -221,9 +189,7 @@ fn merge_loses_nothing_when_a_table_changes_its_form() {
     // What a form cannot hold is a conflict, never a value thrown away: a list of tables
     // they add into a section that is inline on our side.
     let theirs = format!("{FORMS_BASE}\n[[values.\"shadow.layers\"]]\nwidth = 1\n");
-    let Ok(merged) = merge3(&inline, &inline, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(&inline, &inline, &theirs);
     assert_eq!(merged.conflicts.len(), 1, "{}", merged.text);
     assert_eq!(&*merged.conflicts[0].name, "shadow.layers");
 }
@@ -234,9 +200,7 @@ fn a_table_with_a_header_goes_inline_into_an_inline_section() {
     let base = "format = \"t3dd.settings.v1\"\n\nlimits = { \"shadow.cascades\" = { max = 6 } }\n";
     // They write the section with a header, and add a limit as a table with its own header.
     let theirs = "format = \"t3dd.settings.v1\"\n\n[limits]\n\"shadow.cascades\" = { max = 6 }\n\n[limits.\"shadow.distance\"]\nmin = 2.0\n";
-    let Ok(merged) = merge3(base, base, theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(base, base, theirs);
     assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
     let parsed = platform(&merged.text, &index);
     assert!(
@@ -256,9 +220,7 @@ fn a_list_of_tables_reads_the_same_in_either_form() {
     let base = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n\n[[values.\"shadow.layers\"]]\nwidth = 1\n";
     let ours = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n\"shadow.layers\" = [{ width = 1 }]\n";
     let theirs = base.replace("width = 1", "width = 2");
-    let Ok(merged) = merge3(base, ours, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(base, ours, &theirs);
     // Our form is no change: theirs passes, as a value our section holds.
     assert!(merged.conflicts.is_empty(), "{}", merged.text);
     assert!(merged.text.contains("width = 2"), "{}", merged.text);
@@ -276,15 +238,8 @@ fn one_conflict_per_entry_whoever_kept_it() {
     // Each side kept its own conflict on the same entry: one stays, ours.
     let base = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n";
     let (ours, theirs) = (in_conflict("6"), in_conflict("7"));
-    let Ok(merged) = merge3(base, &ours, &theirs) else {
-        panic!("the files merge");
-    };
-    assert_eq!(
-        merged.text.matches("[[merge_conflict]]").count(),
-        1,
-        "{}",
-        merged.text
-    );
+    let merged = merged_files(base, &ours, &theirs);
+    assert_one_conflict(&merged.text);
     assert!(merged.text.contains("theirs = \"6\""), "{}", merged.text);
 }
 
@@ -293,9 +248,7 @@ fn an_entry_they_add_into_a_section_we_removed_is_a_conflict() {
     let base = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n\n[profiles.shadow_budget.small]\n\"shadow.cascades\" = 2\n";
     let ours = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n";
     let theirs = format!("{base}\"shadow.distance\" = 40.0\n");
-    let Ok(merged) = merge3(base, ours, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(base, ours, &theirs);
     assert_eq!(merged.conflicts.len(), 1, "{}", merged.text);
     assert_eq!(
         &*merged.conflicts[0].section,

@@ -362,6 +362,11 @@ impl HeldCall {
     pub(crate) fn new(call: crate::ids::InvocationId, place: u32) -> Self {
         Self { call, place }
     }
+
+    /// The call held: what a holder says of whoever asked what it did.
+    pub fn call(&self) -> crate::ids::InvocationId {
+        self.call
+    }
 }
 
 /// How a call held ends (`HeldEnd`).
@@ -814,6 +819,17 @@ impl TrackCommands {
         self.waiting.len()
     }
 
+    /// The calls the boundaries of step `tick` ranked so far — the commands of the systems,
+    /// the game actions, then the calls of the surfaces — what the history of the step counts;
+    /// zero for a step whose ranks have not begun.
+    pub fn ranked_at(&self, tick: TickIndex) -> u32 {
+        if self.ranked_step == Some(tick) {
+            self.rank
+        } else {
+            0
+        }
+    }
+
     /// The places of answers held that hold a call (`HeldAnswers::holding`): what the boundary
     /// counts besides its calls run again, as the tests of the crate read it.
     #[cfg(test)]
@@ -824,6 +840,18 @@ impl TrackCommands {
     /// The number of game actions waiting for their date.
     pub fn dated(&self) -> usize {
         self.dated.len()
+    }
+
+    /// The step of the nearest game action waiting for its date, when every action waiting is
+    /// dated by a step: what a track may sleep until (`docs/design/commandes.md` amendment
+    /// 118). None when no action waits, or when one is dated by an instant, whose step only its
+    /// time base says, or by nothing, which only a walk judges. Kept as the table changes: one
+    /// comparison, no walk.
+    pub fn next_dated_step(&self) -> Option<TickIndex> {
+        if self.dated.is_empty() || self.dated_by_instant > 0 {
+            return None;
+        }
+        Some(TickIndex(self.dated_steps.0))
     }
 
     /// Installs the source of identities of a replayed script; gives back the one it
