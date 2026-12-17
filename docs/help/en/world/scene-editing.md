@@ -80,9 +80,11 @@ Inside a gesture:
 - writing a new field, renaming, and the structural changes — a component added or removed, a
   move, new objects or copies, a removal — **join the same step**. One undo gives back the
   whole gesture, one redo all of it;
-- a value that goes on over a field of a component without a text or a list (a position, a
-  rotation, a colour) allocates no memory once the gesture has started, the update of the
-  world included.
+- a value that goes on allocates no memory once the gesture has started, the update of the
+  world included: a position, a rotation, a colour, and also a text or a list, which are
+  written in place, as long as the new one fits the room of the old one. A longer text grows
+  each copy that holds it once (the document, the world, and the buffers between them), then
+  keeps that room.
 
 ## Blocks kept read only
 
