@@ -26,7 +26,8 @@ use t3dd_reflect::Reflect;
 
 use t3dd_base::test_support::Outcome;
 
-/// A flag without a value.
+/// A flag without a value, of this program alone: its name takes the prefix of the module of the
+/// shared kinds only because the set of the types it joins is declared under that module.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
 #[reflect(name = "kinds.flag")]
 struct Flag;

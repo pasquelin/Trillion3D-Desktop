@@ -5,11 +5,13 @@
 
 use t3dd_base::test_support::Outcome;
 use t3dd_ecs::spatial::{
-    ChildPlace, HierarchyDepth, PARENT_LINK_NAME, PROPAGATE, ParentLink, ParentRefusal, Placement,
+    ChildPlace, HierarchyDepth, PARENT_LINK_NAME, PROPAGATE, ParentLink, ParentRefusal,
 };
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
-use crate::support::{DIRTY_TREES, exact, global, links, place, placement, read, spawn, world};
+use crate::support::{
+    DIRTY_TREES, at_origin, exact, global, links, place, placement, read, spawn, world,
+};
 
 /// The depth of `entity` in its tree, if it is in one.
 fn depth(world: &mut World, entity: EntityHandle) -> Result<Option<u16>, EcsError> {
@@ -24,11 +26,6 @@ fn children(world: &World, parent: EntityHandle) -> Result<Vec<EntityHandle>, Ec
         seen.push(child);
     })?;
     Ok(seen)
-}
-
-/// A placement at the origin, unturned, of scale one.
-fn at_origin() -> Placement {
-    placement([0.0; 3], 0.0, [1.0; 3])
 }
 
 /// A root at the origin and two children `a` then `b` under it: `[root, a, b]`.
