@@ -3,7 +3,7 @@
 //! that no pass played gets its answer: `switch_races.rs`.)
 
 use super::common::{
-    Bench, CAUSE_FAILURE, Heard, Latch, Latched, UNCHANGED, ask, head_of, history, present,
+    Bench, CAUSE_FAILURE, Heard, Latch, Latched, UNCHANGED, ask, head_of, history, place, present,
     serve_only, until,
 };
 use t3dd_base::test_support::Outcome;
@@ -25,13 +25,7 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let stopped_latch = STOPPED_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
-    let place = u32::try_from(
-        bench
-            .host
-            .board()
-            .place_of("held_back")
-            .ok_or("the module")?,
-    )?;
+    let place = u32::try_from(place(&bench.host, "held_back")?)?;
     ask(&bench.host, "held_back", true, 41)?;
     // A lot with no graphs said in force: the switch-on waits for those the test refuses.
     serve_only(&mut bench.host, &mut ctx);
