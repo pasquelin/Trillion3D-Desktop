@@ -748,7 +748,7 @@ static P_REFUSED_JOB: PresentModule = present("refused_job", &[], &REFUSED_JOB);
 /// say, never a code that wraps it in a message.
 #[test]
 fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
-    let mut bench = Bench::said_off(&[&P_REFUSED_JOB], scheduler_refusing_preparations()?)?;
+    let mut bench = Bench::said_off_on(&[&P_REFUSED_JOB], scheduler_refusing_preparations()?)?;
     let mut heard = Heard::of(&bench.commands, &["module.start_failed", "module.stopped"])?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     let refused = head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str());

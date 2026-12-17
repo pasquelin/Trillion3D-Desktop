@@ -1533,8 +1533,14 @@ impl Bench {
         Self::said_asking(present, true, scheduler, values)
     }
 
-    /// The bench of `present` on `scheduler`, no module asked on: each waits for its switch.
-    pub fn said_off(present: &[&'static PresentModule], scheduler: Scheduler) -> Outcome<Self> {
+    /// The bench of `present` on the scheduler of the tests, no module asked on: each waits for
+    /// its switch.
+    pub fn said_off(present: &[&'static PresentModule]) -> Outcome<Self> {
+        Self::said_off_on(present, scheduler()?)
+    }
+
+    /// The bench of `said_off`, on `scheduler`.
+    pub fn said_off_on(present: &[&'static PresentModule], scheduler: Scheduler) -> Outcome<Self> {
         Self::said_asking(present, false, scheduler, values())
     }
 

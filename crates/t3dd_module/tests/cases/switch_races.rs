@@ -216,7 +216,7 @@ fn send_during_the_install(
 #[test]
 fn disable_while_a_module_installs_keeps_its_invocation() -> Outcome {
     let name = "install_held";
-    let mut bench = Bench::said_off(&[&P_INSTALL_HELD], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_INSTALL_HELD])?;
     let released = INSTALL_RELEASED.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
     let mut heard = Heard::of(&bench.commands, &TOPICS)?;
@@ -262,7 +262,7 @@ static P_UNDO_HELD: PresentModule = present("install_undone", &[], &UNDO_HELD);
 #[test]
 fn disable_then_enable_while_a_module_installs_answers_both() -> Outcome {
     let name = "install_undone";
-    let mut bench = Bench::said_off(&[&P_UNDO_HELD], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_UNDO_HELD])?;
     let released = UNDO_RELEASED.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
     let mut heard = Heard::of(&bench.commands, &TOPICS)?;
@@ -307,7 +307,7 @@ static P_TRIPLE: PresentModule = present("triple_switch", &[], &TRIPLE);
 #[test]
 fn enable_disable_enable_during_a_preparation_answers_all_three() -> Outcome {
     let name = "triple_switch";
-    let mut bench = Bench::said_off(&[&P_TRIPLE], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_TRIPLE])?;
     let latch = TRIPLE_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, name, true, 91)?;
@@ -453,10 +453,7 @@ static P_OFF_ON: PresentModule = present("asked_off_on_unplayed", &[], &PLAIN);
 /// answer, and none is answered twice.
 #[test]
 fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
-    let mut bench = Bench::said_off(
-        &[&P_ASKED_ON, &P_ASKED_OFF, &P_ON_OFF, &P_OFF_ON],
-        scheduler()?,
-    )?;
+    let mut bench = Bench::said_off(&[&P_ASKED_ON, &P_ASKED_OFF, &P_ON_OFF, &P_OFF_ON])?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "asked_off_unplayed", true, 59)?;
     ask(&bench.host, "asked_off_on_unplayed", true, 60)?;
@@ -589,7 +586,7 @@ static P_STOPS_LATER: PresentModule = present("stops_later", &["stops_above"], &
 #[test]
 fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
     let present = [&P_STOPS_FIRST, &P_STOPS_ABOVE, &P_STOPS_LATER];
-    let mut bench = Bench::said_off(&present, scheduler()?)?;
+    let mut bench = Bench::said_off(&present)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "stops_above", true, 110)?;
     assert!(serve_until(
@@ -758,10 +755,8 @@ static P_NAMED_SIDE: PresentModule = present("named_side", &["named_base"], &PLA
 /// misses; « nothing to do » as unchanged.
 #[test]
 fn the_final_answer_names_what_the_host_decided() -> Outcome {
-    let mut bench = Bench::said_off(
-        &[&P_NAMED_BASE, &P_NAMED_TOP, &P_NAMED_BLOCKED, &P_NAMED_SIDE],
-        scheduler()?,
-    )?;
+    let mut bench =
+        Bench::said_off(&[&P_NAMED_BASE, &P_NAMED_TOP, &P_NAMED_BLOCKED, &P_NAMED_SIDE])?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "named_top", true, 131)?;
     assert!(serve_until(
@@ -874,7 +869,7 @@ static P_PENDING_TOP: PresentModule = present("pending_top", &["pending_base"], 
 /// gives the refusal `module.required` and the modules that require; unknown, not found.
 #[test]
 fn an_outcome_past_pending_is_read_by_its_invocation() -> Outcome {
-    let mut bench = Bench::said_off(&[&P_PENDING, &P_PENDING_BASE, &P_PENDING_TOP], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_PENDING, &P_PENDING_BASE, &P_PENDING_TOP])?;
     let latch = PENDING_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "pending_read", true, 141)?;
@@ -945,7 +940,7 @@ const SWITCHES_WHILE_WAITING: u64 = 2_000;
 /// switches two thousand times; at the unblocking, the answer still names A and B, in order.
 #[test]
 fn an_outcome_waited_behind_a_blocked_module_stays_whole() -> Outcome {
-    let mut bench = Bench::said_off(&[&P_WHOLE_A, &P_WHOLE_B, &P_WHOLE_C], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_WHOLE_A, &P_WHOLE_B, &P_WHOLE_C])?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "whole_waiting", true, 151)?;
     assert!(served_until(&mut bench.host, &mut ctx, |host| matches!(
@@ -979,7 +974,7 @@ static P_FROM_THREAD: PresentModule = present("from_another_thread", &[], &PLAIN
 /// is read at its registration, one written after is said by the event the wait reads.
 #[test]
 fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
-    let mut bench = Bench::said_off(&[&P_FROM_THREAD], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_FROM_THREAD])?;
     let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     let mut source = agent();
@@ -1129,7 +1124,7 @@ static P_BOUND_OTHER: PresentModule = present("bound_other", &[], &PLAIN);
 /// another module still switches.
 #[test]
 fn joined_switches_are_bounded_per_module() -> Outcome {
-    let mut bench = Bench::said_off(&[&P_BOUND_X, &P_BOUND_Y, &P_BOUND_OTHER], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_BOUND_X, &P_BOUND_Y, &P_BOUND_OTHER])?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     for invocation in 171..176 {
         ask(&bench.host, "bound_waiting", true, invocation)?;
@@ -1295,7 +1290,7 @@ fn a_host_dropped_with_a_stop_put_off_says_the_switch_off_changed() -> Outcome {
 /// `module.host_stopped`; a request that follows is refused at once.
 #[test]
 fn a_host_dropped_without_its_stop_answers_every_switch() -> Outcome {
-    let mut bench = Bench::said_off(&[&P_DROPPED, &P_DROPPED_OTHER], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_DROPPED, &P_DROPPED_OTHER])?;
     let latch = DROPPED_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "dropped_preparing", true, 191)?;
@@ -1455,7 +1450,7 @@ fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
         &P_SPELLED_4,
         &P_SPELLED_5,
     ];
-    let mut bench = Bench::said_off(&present, scheduler()?)?;
+    let mut bench = Bench::said_off(&present)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     let round = |host: &mut ModuleHost,
                  ctx: &mut ServiceContext<'_>,
@@ -1511,7 +1506,7 @@ static P_TORN_TOP: PresentModule = present("torn_top", &["torn_left", "torn_righ
 #[test]
 fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
     let present = [&P_TORN_BASE, &P_TORN_LEFT, &P_TORN_RIGHT, &P_TORN_TOP];
-    let mut bench = Bench::said_off(&present, scheduler()?)?;
+    let mut bench = Bench::said_off(&present)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     let round =
         |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, invocation: u64| -> Outcome<u64> {
@@ -1575,7 +1570,7 @@ static P_ASKED_OFF_TOP: PresentModule =
 #[test]
 fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
     let present = [&P_ASKED_OFF_BASE, &P_ASKED_OFF_TOP];
-    let mut bench = Bench::said_off(&present, scheduler()?)?;
+    let mut bench = Bench::said_off(&present)?;
     let latch = ASKED_OFF_TOP_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "asked_off_base", true, 250)?;
@@ -1683,7 +1678,7 @@ static P_SAME_INSTANT: PresentModule = present("same_instant", &[], &SAME_INSTAN
 /// change for both.
 #[test]
 fn two_switch_ons_of_a_starting_module_say_the_same_instant() -> Outcome {
-    let mut bench = Bench::said_off(&[&P_SAME_INSTANT], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_SAME_INSTANT])?;
     let latch = SAME_INSTANT_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
     let mut heard = Heard::of(&bench.commands, &TOPICS)?;
@@ -1741,7 +1736,7 @@ static P_OTHER_TOP: PresentModule = present("other_top", &["other_base"], &PLAIN
 /// withdrew it.
 #[test]
 fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
-    let mut bench = Bench::said_off(&[&P_OTHER_BASE, &P_OTHER_TOP], scheduler()?)?;
+    let mut bench = Bench::said_off(&[&P_OTHER_BASE, &P_OTHER_TOP])?;
     let latch = OTHER_BASE_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
     let mut heard = Heard::of(&bench.commands, &TOPICS)?;
