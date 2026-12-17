@@ -1,9 +1,23 @@
 //! The settings of the frame loop (`docs/design/frame.md` §9): every set `frame.*` enters a
 //! registry with its defaults and its scopes, and the blend of the interpolation lasts the
-//! same time on screen at any rate (DEC-224).
+//! same time on screen at any rate (DEC-224). A host that runs a conductor inscribes only the
+//! sets that code reads.
 
+use std::path::{Path, PathBuf};
+
+use t3dd_base::test_support::{Outcome, rust_files, without_line_comment};
 use t3dd_base::{HostKind, HostProfile, Rate};
-use t3dd_frame::settings::{FAMILY_KEYS, FrameInterpolationBlendSettings, declare_sets_to_show};
+use t3dd_frame::settings::{
+    FAMILY_KEYS, FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings,
+    FrameCommandSettings, FrameConsumerSettings, FrameFamilyBudgets, FrameFamilySettings,
+    FrameHistorySettings, FrameIdleSettings, FrameInterpolationBlendSettings,
+    FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings,
+    FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings,
+    FrameReloadSettings, FrameRunSettings, FrameServiceSettings, FrameSimSettings,
+    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitHelperSettings,
+    FrameWaitSettings, OutputBoardSettings, SETS_TO_RUN, SETTING_SETS, declare_sets_to_show,
+};
+use t3dd_settings::SettingSetDecl;
 use t3dd_settings::{Address, Lookup, Scope, SettingValue, SettingsBuilder, SettingsRegistry};
 
 /// A registry of settings with every set `frame.*`, of a host with no family of systems.
@@ -198,4 +212,174 @@ fn frame_settings_declared() {
     twice.declare_keys(FAMILY_KEYS, &[]);
     assert!(declare_sets_to_show(&mut twice).is_ok());
     assert!(declare_sets_to_show(&mut twice).is_err());
+}
+
+/// Each set of the crate with the name of its type, as its readers write it: the name made by
+/// the compiler from the type itself, never typed by hand.
+macro_rules! typed {
+    ($($set:ident),* $(,)?) => {
+        [$(($set::DECL, stringify!($set))),*]
+    };
+}
+
+/// Every set the crate declares, with the name of its type.
+const TYPED: [(&SettingSetDecl, &str); 28] = typed!(
+    FrameTimeSettings,
+    FrameTracksSettings,
+    FramePipelineSettings,
+    FrameSimSettings,
+    FrameVariableStepSettings,
+    FrameLockstepSettings,
+    FrameMailboxSettings,
+    FrameClockSourceSettings,
+    FrameOutputSettings,
+    OutputBoardSettings,
+    FramePacingSettings,
+    FrameWaitSettings,
+    FrameFamilySettings,
+    FrameFamilyBudgets,
+    FrameReloadSettings,
+    FrameServiceSettings,
+    FrameIdleSettings,
+    FramePublishSettings,
+    FramePublishProbeSettings,
+    FrameInterpolationSettings,
+    FrameInterpolationBlendSettings,
+    FrameCadenceSettings,
+    FrameWaitHelperSettings,
+    FrameConsumerSettings,
+    FrameChannelSettings,
+    FrameCommandSettings,
+    FrameHistorySettings,
+    FrameRunSettings,
+);
+
+/// The sets that stay in `SETS_TO_RUN` before code reads them, each with the work that will
+/// read it (`docs/design/frame.md` amendment 69 point 6, option (a) decided by the driving agent
+/// on 2026-12-17: the window of settings of the editor shows them through its host until then).
+const READ_LATER: [(&SettingSetDecl, &str); 2] = [
+    (
+        FrameInterpolationBlendSettings::DECL,
+        "frame-calage-images, which wires the blend of a stage",
+    ),
+    (
+        FramePublishProbeSettings::DECL,
+        "demarrage-etalonnage, which runs the probe of the copies at start",
+    ),
+];
+
+/// The name of the type of `set`, as its readers write it.
+fn type_word(set: &SettingSetDecl) -> &'static str {
+    match TYPED.iter().find(|(typed, _)| core::ptr::eq(*typed, set)) {
+        Some((_, word)) => word,
+        None => panic!("{} has the name of its type in TYPED", set.type_name),
+    }
+}
+/// Whether `word` appears in `code` as a whole identifier.
+fn names(code: &str, word: &str) -> bool {
+    let is_identifier = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices(word).any(|(at, _)| {
+        let before = code[..at].chars().next_back();
+        let after = code[at + word.len()..].chars().next();
+        !before.is_some_and(is_identifier) && !after.is_some_and(is_identifier)
+    })
+}
+
+/// Whether `path` holds only tests: a file or a folder `tests`, a file ending in `_tests`.
+fn test_file(path: &Path) -> bool {
+    path.components().any(|part| {
+        let part = part.as_os_str().to_string_lossy();
+        part == "tests" || part == "tests.rs" || part.ends_with("_tests.rs")
+    })
+}
+
+/// The code of `text` a build runs: its comments aside, and nothing past the opening of a
+/// module of tests (`#[cfg(test)]` then `mod … {`), which closes a file of this workspace.
+fn shipped_code(text: &str) -> String {
+    let mut code = String::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.trim() == "#[cfg(test)]"
+            && lines
+                .peek()
+                .is_some_and(|next| next.trim_start().starts_with("mod ") && next.ends_with('{'))
+        {
+            break;
+        }
+        code.push_str(without_line_comment(line));
+        code.push('\n');
+    }
+    code
+}
+
+/// The code the build runs of every reader of the settings `frame.*`: this crate, but for where
+/// its sets are declared, and the facade, which reads the sets of its host.
+fn readers_code() -> Result<Vec<(PathBuf, String)>, std::io::Error> {
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let declared = crate_root.join("src").join("settings");
+    let mut code = Vec::new();
+    for folder in [
+        crate_root.join("src"),
+        crate_root.join("..").join("t3dd_engine").join("src"),
+    ] {
+        for path in rust_files(&folder)? {
+            if path.starts_with(&declared) || test_file(&path) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)?;
+            code.push((path, shipped_code(&text)));
+        }
+    }
+    Ok(code)
+}
+
+/// Each set a host that runs a conductor inscribes has its reader in the code the build runs:
+/// its type named outside the declarations and the tests, in this crate or in the facade
+/// (amendment 14 point 119 (b)). The sets read later stay in the table, named with the work
+/// that reads them, and none of them is read yet: the day its reader comes, this test asks to
+/// take it out of `READ_LATER`.
+#[test]
+fn sets_to_run_have_their_readers() -> Outcome {
+    // Every set the crate declares has its type named here, once.
+    assert_eq!(
+        TYPED.len(),
+        SETTING_SETS.len(),
+        "every set of the crate is typed"
+    );
+    for set in SETTING_SETS {
+        let _ = type_word(set);
+    }
+    let code = readers_code()?;
+    assert!(code.len() > 10, "the source of the readers is read");
+    let read_by = |set: &SettingSetDecl| {
+        code.iter()
+            .find(|(_, text)| names(text, type_word(set)))
+            .map(|(path, _)| path.display().to_string())
+    };
+    for set in SETS_TO_RUN {
+        let later = READ_LATER
+            .iter()
+            .find(|(held, _)| core::ptr::eq(*held, *set));
+        match (later, read_by(set)) {
+            (None, None) => panic!("{} is inscribed, and no code reads it", set.type_name),
+            (Some((_, work)), Some(reader)) => panic!(
+                "{} is read by {reader}: take it out of READ_LATER (was waiting for {work})",
+                set.type_name
+            ),
+            (None, Some(_)) | (Some(_), None) => {}
+        }
+    }
+    for (set, work) in READ_LATER {
+        assert!(
+            SETS_TO_RUN.iter().any(|listed| core::ptr::eq(*listed, set)),
+            "{} stays inscribed until {work}",
+            set.type_name
+        );
+    }
+    // The reading sees a reader and no comment nor test.
+    assert!(names("let x = FrameRunSettings::DECL;", "FrameRunSettings"));
+    assert!(!names("FrameRunSettingsMore", "FrameRunSettings"));
+    let shipped = shipped_code("let a = A; // B\n#[cfg(test)]\nmod tests {\n    C\n}\n");
+    assert!(names(&shipped, "A") && !names(&shipped, "B") && !names(&shipped, "C"));
+    Ok(())
 }

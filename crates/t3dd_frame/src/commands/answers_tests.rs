@@ -8,8 +8,9 @@
 //! point 137 (e), amendment 19 point 177), written once more, then the values asked of its clock
 //! and the systems that keep it awake (amendment 14 point 137 (a) and (b)), written once more; the
 //! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
-//! (d)), written once more; the form of a stage gained its name (point 137 (c)), written once
-//! more.
+//! (d)), written once more, then the name of the phase master asked (point 135, amendment 69
+//! point 11), written once more; the form of a stage gained its name (point 137 (c)), written
+//! once more.
 
 use t3dd_command::test_support::written_as_kept;
 
@@ -66,6 +67,7 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
         main_track: Some(20),
         phase_master: Some(21),
         phase_master_fallback: true,
+        phase_master_asked: "side".to_owned(),
         wait_p99_ns: 22,
         wait_p999_ns: 23,
         wait_method: "futex_deadline".to_owned(),

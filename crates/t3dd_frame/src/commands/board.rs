@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
 
-use t3dd_base::{Nanos, Rate, TrackId};
+use t3dd_base::{NameKey, Nanos, Rate, TrackId};
 use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
 
 use words::{Words, WordsIn, WordsOut, fixed_records, in_words};
@@ -606,6 +606,8 @@ in_words! {
         pub phase_master: Option<u16>,
         /// Whether the name of the phase master named no stage and the loop fell back.
         pub master_fell_back: bool,
+        /// The name `frame.output.phase_master` asks, the value in effect being `phase_master`.
+        pub master_asked: NameKey,
         /// How it waits.
         pub wait_method: WaitMethod,
         /// The period of an image it aims at, in nanoseconds, if any.
@@ -1898,6 +1900,7 @@ fn conductor_record(
         main_track: conductor.main_track().map(TrackId::to_raw),
         phase_master: master.map(|(output, _)| output.0),
         master_fell_back: master.is_some_and(|(_, fell_back)| fell_back),
+        master_asked: conductor.phase_master_asked(),
         wait_method,
         frame_period_ns: conductor.target_frame_period().map(|period| period.0),
         source: source.map(|state| state.standing),

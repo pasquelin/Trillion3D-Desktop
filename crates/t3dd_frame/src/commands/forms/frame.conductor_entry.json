@@ -1,6 +1,6 @@
 {
   "name": "frame.conductor_entry",
-  "fingerprint": 17479131177961839299,
+  "fingerprint": 6287991460761847682,
   "schema": {
     "type": "object",
     "properties": {
@@ -144,6 +144,11 @@
       },
       "phase_master_fallback": {
         "type": "boolean"
+      },
+      "phase_master_asked": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "x-t3dd-untrusted": true
       },
       "wait_p99_ns": {
         "type": "string",
@@ -496,6 +501,12 @@
         "type": "boolean",
         "description": "Whether `frame.output.phase_master` named no stage and the loop took `main`, or\nthe first stage (`frame.phase_master_fallback`)."
       },
+      "phase_master_asked": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "x-t3dd-untrusted": true,
+        "description": "The name `frame.output.phase_master` asks, beside the stage in effect above: a name\nno stage bears is asked, and the master falls back. Written by the author."
+      },
       "wait_p99_ns": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
@@ -739,6 +750,7 @@
       "main_track": 20,
       "phase_master": 21,
       "phase_master_fallback": true,
+      "phase_master_asked": "side",
       "wait_p99_ns": "22",
       "wait_p999_ns": "23",
       "wait_method": "futex_deadline",
@@ -799,6 +811,7 @@
       "main_track": null,
       "phase_master": null,
       "phase_master_fallback": false,
+      "phase_master_asked": "",
       "wait_p99_ns": "0",
       "wait_p999_ns": "0",
       "wait_method": "",

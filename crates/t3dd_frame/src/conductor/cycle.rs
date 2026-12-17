@@ -2269,6 +2269,12 @@ impl FrameConductor {
         self.master
     }
 
+    /// The name `frame.output.phase_master` asks, as the conductor last read it: the stage it
+    /// names may be absent, and the master then falls back (`phase_master`).
+    pub(crate) fn phase_master_asked(&self) -> NameKey {
+        self.settings.phase_master
+    }
+
     /// Finds the phase master among the stages: when a stage is added, off the steady state.
     fn find_phase_master(&self) -> Option<(OutputId, bool)> {
         let find = |name: NameKey| {

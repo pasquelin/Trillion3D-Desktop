@@ -371,6 +371,10 @@ mod set {
         /// Whether `frame.output.phase_master` named no stage and the loop took `main`, or
         /// the first stage (`frame.phase_master_fallback`).
         pub phase_master_fallback: bool,
+        /// The name `frame.output.phase_master` asks, beside the stage in effect above: a name
+        /// no stage bears is asked, and the master falls back. Written by the author.
+        #[reflect(untrusted)]
+        pub phase_master_asked: String,
         /// The lateness of its wakes at the 99th centile, in nanoseconds, computed when read.
         pub wait_p99_ns: u64,
         /// The lateness of its wakes at the 99.9th centile, in nanoseconds.
@@ -406,6 +410,7 @@ mod set {
                 main_track: record.main_track.map(u32::from),
                 phase_master: record.phase_master.map(u32::from),
                 phase_master_fallback: record.master_fell_back,
+                phase_master_asked: record.master_asked.as_str().to_owned(),
                 wait_p99_ns: wait.map_or(0, |wait| wait.p99_ns),
                 wait_p999_ns: wait.map_or(0, |wait| wait.p999_ns),
                 wait_method: wait_method_text(record.wait_method).to_owned(),

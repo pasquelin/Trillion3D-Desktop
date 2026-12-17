@@ -8,7 +8,7 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
-use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
+use t3dd_base::{ModuleName, NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::{FixedRecord, SequencedRing};
 use t3dd_tasks::test_support::FinishingNode;
 use t3dd_tasks::{
@@ -625,6 +625,8 @@ fn records_read_back_as_written() {
         main_track: Some(113),
         phase_master: Some(114),
         master_fell_back: true,
+        master_asked: NameKey::new("a_name_of_thirty_one_bytes_long")
+            .unwrap_or(crate::conductor::MAIN_OUTPUT),
         wait_method: WaitMethod::FutexDeadline,
         frame_period_ns: Some(115),
         source: Some(source),
@@ -674,6 +676,13 @@ fn records_read_back_as_written() {
         master_fell_back,
         ..conductor
     }));
+    // A name of one byte and the longest, whole.
+    read_back(
+        ["s", "a_name_of_thirty_one_bytes_long"].map(|name| ConductorRecord {
+            master_asked: NameKey::new(name).unwrap_or(crate::conductor::MAIN_OUTPUT),
+            ..conductor
+        }),
+    );
     read_back([false, true].map(|lost| ConductorRecord {
         source: Some(SourceStanding { lost, ..source }),
         ..conductor
@@ -689,7 +698,8 @@ fn records_read_back_as_written() {
     // three more since, those of its hold, then five for the values asked of its clock, nine
     // for the systems that keep it awake, one for the step its control began at and two for
     // its lots that failed; a stage, one more since, its name, then one for its images that
-    // failed and three for its cadence.
+    // failed and three for its cadence; the conductor, four for the name of the phase master
+    // asked.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -697,7 +707,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [57, 22, 4, 45]
+        [57, 22, 4, 49]
     );
 }
 
@@ -827,6 +837,7 @@ fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
         main_track: Some(0),
         phase_master: Some(2),
         master_fell_back: false,
+        master_asked: crate::conductor::MAIN_OUTPUT,
         wait_method: WaitMethod::Park,
         frame_period_ns: None,
         source: Some(source),
