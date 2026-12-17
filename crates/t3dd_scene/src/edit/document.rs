@@ -159,6 +159,10 @@ fn redo_block_of(settings: &SceneEditSettings) -> usize {
 /// each one drawn is given back or kept by a step before the next is drawn.
 const RESERVED_REMOVALS: core::num::NonZeroUsize = core::num::NonZeroUsize::MIN;
 
+/// Fixed (structure): the parts of a going back to a file past those of its objects: the head
+/// of the document and its loose blocks, one each at most.
+const WHOLE_PARTS: usize = 2;
+
 impl EditedDocument {
     /// `document`, open for edition with the component types `types` of its world, under the
     /// settings `settings`.
@@ -786,7 +790,7 @@ impl EditedDocument {
     ) -> Result<OneOrMore<Before>, EditError> {
         let mut file = file.try_borrow_mut().map_err(|_| EditError::StepLost)?;
         let diff = core::mem::take(&mut self.work.diff);
-        let mut parts = Vec::with_capacity(diff.going().len() + diff.changed().len() + 2);
+        let mut parts = Vec::with_capacity(diff.going().len() + diff.changed().len() + WHOLE_PARTS);
         let done = self.revert_parts(&mut file, &diff, &mut parts, ids);
         self.work.diff = diff;
         if let Err(error) = done {

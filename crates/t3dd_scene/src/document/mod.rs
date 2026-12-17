@@ -64,6 +64,7 @@ pub use change::{DroppedBlock, DroppedField, OrderKeys, Replaced};
 pub use composition::{InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit, OverrideTable};
 pub use error::{DocumentError, codes};
 pub use head_edit::HeadReplaced;
+pub(crate) use identity::HELD_TWICE;
 pub use read::{DocumentLimits, DocumentRead, DocumentReading};
 pub use removed::{DanglingReference, Removed};
 pub use revert::{LooseReplaced, RevertDiff};

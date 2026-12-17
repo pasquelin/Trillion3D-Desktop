@@ -17,6 +17,11 @@ use crate::document::head_edit::HeadReplaced;
 use crate::document::store::{Document, DocumentKey, NONE, flag};
 use crate::format::syntax::value::to_u32;
 
+/// Fixed (structure): the fewest objects of a document that hold one identity for it to be
+/// held twice; at exactly this count, giving one of them another identity leaves the other
+/// alone, no longer read only.
+pub(crate) const HELD_TWICE: u32 = 2;
+
 impl Document {
     /// Gives each object whose identity `pairs` maps (from, to) its new identity, and the
     /// document the identity `document` when given; every reference inside the document
@@ -192,14 +197,14 @@ impl Document {
                 }
             }
         }
-        let (true, Some(at), Some(first)) = (count >= 2, named, first) else {
+        let (true, Some(at), Some(first)) = (count >= HELD_TWICE, named, first) else {
             return Err(DocumentError::Stale);
         };
         self.rename_record(at, new);
         // The first of the others is the one the indexes name; one left alone is read only
         // no more.
         self.index_as_first(id, first);
-        if count == 2
+        if count == HELD_TWICE
             && let Some(record) = self.records.get_mut(first as usize)
         {
             record.flags &= !flag::DUPLICATE;

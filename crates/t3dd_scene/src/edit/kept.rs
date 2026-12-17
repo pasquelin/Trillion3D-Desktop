@@ -123,6 +123,16 @@ macro_rules! same_bits_by_array {
 
 same_bits_by_array!(Vec3, Vec4, Quat, WorldPosition);
 
+/// Fixed (format): the lanes of a plain array of two floats, a value of the reflection kept as
+/// it is.
+const PAIR_LANES: usize = 2;
+/// Fixed (format): the lanes of a plain array of three floats, likewise.
+const TRIPLE_LANES: usize = 3;
+/// Fixed (format): the lanes of a plain array of four floats, likewise.
+const QUAD_LANES: usize = 4;
+/// Fixed (math): the bits of a byte, by which the width in bits of a number gives its bytes.
+const BYTE_BITS: u8 = 8;
+
 plain_values!(
     Bool(bool),
     I8(i8),
@@ -141,10 +151,10 @@ plain_values!(
     Vec4(Vec4),
     Quat(Quat),
     Position(WorldPosition),
-    F32x2([f32; 2]),
-    F32x3([f32; 3]),
-    F32x4([f32; 4]),
-    F64x3([f64; 3]),
+    F32x2([f32; PAIR_LANES]),
+    F32x3([f32; TRIPLE_LANES]),
+    F32x4([f32; QUAD_LANES]),
+    F64x3([f64; TRIPLE_LANES]),
 );
 
 impl KeptValue {
@@ -265,13 +275,13 @@ impl ValueVisitor for HeldBytes {
         self.item(size_of::<bool>());
     }
     fn signed(&mut self, _value: i64, bits: u8) {
-        self.item(usize::from(bits / 8));
+        self.item(usize::from(bits / BYTE_BITS));
     }
     fn unsigned(&mut self, _value: u64, bits: u8) {
-        self.item(usize::from(bits / 8));
+        self.item(usize::from(bits / BYTE_BITS));
     }
     fn float(&mut self, _value: f64, bits: u8) {
-        self.item(usize::from(bits / 8));
+        self.item(usize::from(bits / BYTE_BITS));
     }
     fn text(&mut self, value: &str) {
         self.bytes += value.len();

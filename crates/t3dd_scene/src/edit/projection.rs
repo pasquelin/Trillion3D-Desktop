@@ -82,6 +82,11 @@ struct Op {
 /// buffer: each names, by its index, an identity of `Projection::ids`.
 const BUFFERED: NonZeroU32 = NonZeroU32::MIN;
 
+/// Fixed (structure): what the rows a projection used are multiplied by to give the rows each
+/// column keeps when the buffer is emptied: the room of a doubling, so that a projection as
+/// large as the last one, or growing up to twice, allocates nothing.
+const KEPT_ROWS_FACTOR: u32 = 2;
+
 /// The buffer of the projection of a document's changes: what the world must take, the values
 /// copied out of the document, their references numbered in the buffer.
 #[derive(Default)]
@@ -377,7 +382,7 @@ impl Projection {
     fn clear(&mut self) {
         self.ops.clear();
         for ((_, column), used) in self.columns.iter_mut().zip(&self.used) {
-            column.truncate(used.saturating_mul(2).max(self.kept_rows));
+            column.truncate(used.saturating_mul(KEPT_ROWS_FACTOR).max(self.kept_rows));
         }
         self.used.fill(0);
         self.ids.clear();

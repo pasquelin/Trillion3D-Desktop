@@ -7,7 +7,7 @@ use t3dd_collections::{FastHash, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 use t3dd_reflect::{ReflectError, resolve};
 
-use crate::document::{Document, DocumentError, ObjectSlot, RevertDiff};
+use crate::document::{Document, DocumentError, HELD_TWICE, ObjectSlot, RevertDiff};
 use crate::edit::changes::{Change, ChangeKind, ChangeSet, Edit, IdentityScope, change_key};
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
@@ -284,7 +284,7 @@ pub(crate) fn plan_as(
             scope: IdentityScope::Occurrence { object, occurrence },
         } => {
             let held = document.occurrences(object);
-            if held < 2 || occurrence == 0 || occurrence > held {
+            if held < HELD_TWICE || occurrence == 0 || occurrence > held {
                 return Err(EditError::NoSuchOccurrence(object, occurrence));
             }
             changes.push(object_change(ChangeKind::IdentitySet, object, 1));
