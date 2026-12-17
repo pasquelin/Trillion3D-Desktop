@@ -900,12 +900,14 @@ mod apple {
     /// Not seen by this test (amendment 28 line 5 (c)): the flag set too early, on the commit that
     /// presents, which the event signaled after the last commit masks; the reading alone sees it.
     fn a_submission_that_presents_reaches_its_value(main: MainThreadMarker) -> Ran {
-        let Some((mut made, mut presenter)) = made_presenting(main, ApiPath::Metal4)? else {
+        let Some(mut made) = made(main, ApiPath::Metal4)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         if made.opened.device.api() != ApiPath::Metal4 {
             return Ok(Some("Metal 3 has no return of its commits"));
         }
+        // Made after the check of the path: Metal 3 leaves the test before it makes anything.
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let queue = must(device.queue(0), "the queue")?;
         let mut after = must(device.create_pool(queue), "a pool")?;
