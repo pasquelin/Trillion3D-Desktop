@@ -94,12 +94,15 @@ const fn held(word: u64) -> bool {
     matches!(state_of(word), PENDING | READY | FAILED)
 }
 
+/// The bytes of a native object, as its account counts them.
+fn account_bytes(bytes: u64) -> usize {
+    usize::try_from(bytes).unwrap_or(usize::MAX)
+}
+
 /// Takes the memory of the native object of `entry` out of its account, when it counted any.
 fn give_back_bytes(entry: &PipelineEntry) {
     if let Some(bytes) = entry.bytes {
-        entry
-            .account
-            .block_given_back(usize::try_from(bytes).unwrap_or(usize::MAX));
+        entry.account.block_given_back(account_bytes(bytes));
     }
 }
 
@@ -377,26 +380,28 @@ impl PipelineTable {
     /// The native object of the pipeline given back under `handle`, while it waits for the queue
     /// of the retirements; `None` once it is given back.
     pub(crate) fn releasing(&self, handle: RawHandle) -> Option<NativeSlot> {
-        let word = self
-            .words
-            .get(widen(handle.index()))?
-            .load(Ordering::Acquire);
-        (word == word_of(handle.generation(), RELEASING))
+        self.is_releasing(handle)
             .then(|| self.native_of(widen(handle.index())))
+    }
+
+    /// Whether the slot of `handle` is being given back under this very handle.
+    fn is_releasing(&self, handle: RawHandle) -> bool {
+        self.words.get(widen(handle.index())).is_some_and(|word| {
+            word.load(Ordering::Acquire) == word_of(handle.generation(), RELEASING)
+        })
     }
 
     /// The native object of the pipeline given back under `handle` is gone: its memory leaves its
     /// account, its slot is free. At the service point.
     pub(crate) fn released(&self, handle: RawHandle) {
         let mut entries = self.entries();
-        let index = widen(handle.index());
-        let releasing = self.words.get(index).is_some_and(|word| {
-            word.load(Ordering::Acquire) == word_of(handle.generation(), RELEASING)
-        });
-        if !releasing {
+        if !self.is_releasing(handle) {
             return;
         }
-        if let Some(entry) = entries.get_mut(index).and_then(Option::take) {
+        if let Some(entry) = entries
+            .get_mut(widen(handle.index()))
+            .and_then(Option::take)
+        {
             give_back_bytes(&entry);
         }
         self.free_slot(handle.index(), handle.generation());
@@ -516,9 +521,7 @@ impl PipelineTable {
                 if made.is_ok()
                     && let Some(bytes) = bytes
                 {
-                    entry
-                        .account
-                        .block_taken(usize::try_from(bytes).unwrap_or(usize::MAX));
+                    entry.account.block_taken(account_bytes(bytes));
                 }
             }
         }

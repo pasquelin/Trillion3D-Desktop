@@ -287,19 +287,13 @@ fn a_lost_reading_is_said() {
 fn a_gate_closed_too_long_is_said() {
     let mut pacing = pacing();
     let warn = 10_000 * NS_PER_MS;
-    assert_eq!(pacing.end_of_service(NOW, Some(1)).late_ms, None);
+    assert_eq!(pacing.end_of_service(NOW, Some(1)), None);
     assert_eq!(pacing.due, Some(NOW + warn));
-    assert_eq!(
-        pacing.end_of_service(NOW + warn, Some(1)).late_ms,
-        Some(10_000)
-    );
-    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(1)).late_ms, None);
+    assert_eq!(pacing.end_of_service(NOW + warn, Some(1)), Some(10_000));
+    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(1)), None);
     let _ = pacing.end_of_service(NOW + 2 * warn, None);
     let _ = pacing.end_of_service(NOW + 3 * warn, Some(2));
-    assert_eq!(
-        pacing.end_of_service(NOW + 4 * warn, Some(2)).late_ms,
-        Some(10_000)
-    );
+    assert_eq!(pacing.end_of_service(NOW + 4 * warn, Some(2)), Some(10_000));
 }
 
 /// A gate that opened and closed again between two points of service is a new closing, said again
@@ -310,16 +304,10 @@ fn a_gate_closed_again_unseen_is_said_again() {
     let mut pacing = pacing();
     let warn = 10_000 * NS_PER_MS;
     let _ = pacing.end_of_service(NOW, Some(1));
-    assert_eq!(
-        pacing.end_of_service(NOW + warn, Some(1)).late_ms,
-        Some(10_000)
-    );
-    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(2)).late_ms, None);
+    assert_eq!(pacing.end_of_service(NOW + warn, Some(1)), Some(10_000));
+    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(2)), None);
     assert_eq!(pacing.due, Some(NOW + 3 * warn));
-    assert_eq!(
-        pacing.end_of_service(NOW + 3 * warn, Some(2)).late_ms,
-        Some(10_000)
-    );
+    assert_eq!(pacing.end_of_service(NOW + 3 * warn, Some(2)), Some(10_000));
 }
 
 /// A case seen with no room left is said too. Fault seen failing: `shader.unforeseen` said only

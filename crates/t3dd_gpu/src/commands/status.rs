@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use t3dd_base::HasErrorCode;
-use t3dd_ecs::{Resource, ResourceRead, ResourceSet, World};
+use t3dd_ecs::{Resource, ResourceSet, World};
 use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
 
@@ -609,38 +609,29 @@ pub(crate) struct GpuState {
     pub(crate) capabilities: CapabilityList,
     #[reflect(skip)]
     pub(crate) asked: Asked,
-    /// The device of the module, which a command reaches through it: a weak reference, taken
-    /// once at the preparation, that keeps nothing alive; `None` in a host that opens no device.
+    /// The device of the module, which a command reaches through it, with its number in the
+    /// module: both taken once at the preparation, after its watcher started, so that
+    /// `module_devices` gives the number without reaching the device; the weak reference keeps
+    /// nothing alive. `None` in a host that opens no device.
     #[reflect(skip)]
-    device: Option<Weak<GpuDevice>>,
-    /// The number of that device in the module, read once at the preparation, after its watcher
-    /// started: what `module_devices` gives without reaching the device.
-    #[reflect(skip)]
-    device_id: DeviceId,
+    device: Option<(DeviceId, Weak<GpuDevice>)>,
 }
 
 /// The devices of the module `gpu` in a world, each by its number in the module and a weak
 /// reference that keeps nothing alive (`docs/design/gpu.md` amendment 78 line 4): what
 /// `module_devices` gives. A concrete type, read from the state of the module, without an
 /// allocation; one device today, several with the lot of the several GPUs.
-pub struct ModuleDevices<'a> {
-    /// The state read, while devices are left to give.
-    state: Option<ResourceRead<'a, GpuState>>,
+#[derive(Debug)]
+pub struct ModuleDevices {
+    /// The devices left to give.
+    left: core::option::IntoIter<(DeviceId, Weak<GpuDevice>)>,
 }
 
-impl Iterator for ModuleDevices<'_> {
+impl Iterator for ModuleDevices {
     type Item = (DeviceId, Weak<GpuDevice>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let state = self.state.take()?;
-        let device = state.device.clone()?;
-        Some((state.device_id, device))
-    }
-}
-
-impl core::fmt::Debug for ModuleDevices<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("ModuleDevices").finish_non_exhaustive()
+        self.left.next()
     }
 }
 
@@ -649,9 +640,13 @@ impl core::fmt::Debug for ModuleDevices<'_> {
 /// or when the host opens no device. One read of a resource of the world, then one copy of a weak
 /// reference per device; never on the path of an image. The same rules as `module_device` hold
 /// for a tool that upgrades a reference.
-pub fn module_devices(world: &World) -> ModuleDevices<'_> {
+pub fn module_devices(world: &World) -> ModuleDevices {
+    let device = world
+        .resource::<GpuState>()
+        .ok()
+        .and_then(|state| state.device.clone());
     ModuleDevices {
-        state: world.resource::<GpuState>().ok(),
+        left: device.into_iter(),
     }
 }
 
@@ -669,7 +664,15 @@ pub fn module_devices(world: &World) -> ModuleDevices<'_> {
 /// would stay open past the end of its module, closed on the tool's thread instead of its
 /// watcher's. A reference that no longer upgrades says the device closed.
 pub fn module_device(world: &World) -> Option<Weak<GpuDevice>> {
-    world.resource::<GpuState>().ok()?.device.clone()
+    Some(
+        world
+            .resource::<GpuState>()
+            .ok()?
+            .device
+            .as_ref()?
+            .1
+            .clone(),
+    )
 }
 
 /// Why the state reaches no device.
@@ -703,7 +706,6 @@ impl GpuState {
             capabilities: CapabilityList::default(),
             asked: Asked::default(),
             device: None,
-            device_id: DeviceId::default(),
         }
     }
 
@@ -753,8 +755,7 @@ impl GpuState {
                 trims: TrimReport::default(),
                 ring_trim: false,
             },
-            device: Some(Arc::downgrade(device)),
-            device_id: device.id(),
+            device: Some((device.id(), Arc::downgrade(device))),
         }
     }
 
@@ -764,6 +765,7 @@ impl GpuState {
         self.device
             .as_ref()
             .ok_or(NoDevice::NotInThisHost)?
+            .1
             .upgrade()
             .ok_or(NoDevice::Closed)
     }

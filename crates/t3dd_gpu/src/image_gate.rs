@@ -55,12 +55,6 @@ const CLOSED: u32 = 1 << 31;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct DeviceId(pub u32);
 
-impl core::fmt::Display for DeviceId {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
 /// The gate of the image of one device: made at its opening, held by the device, by its watcher
 /// and by every `ImageAccess`.
 pub(crate) struct ImageGate {

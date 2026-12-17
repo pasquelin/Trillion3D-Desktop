@@ -1224,8 +1224,8 @@ impl GpuDevice {
         shared.after_work();
     }
 
-    /// The ends of the creations, from now on, for a watcher woken by `wake` at each end: what
-    /// `shader` takes at its installation, so that its gate of loading falls without polling.
+    /// The ends of the creations, from now on, for a watcher with a thread of its own, woken by
+    /// `wake` at each end (a tool); a module, which has none, takes `watch_pipeline_ends_for`.
     pub fn watch_pipeline_ends(&self, wake: WakeHandle) -> PipelineEnds {
         let shared = &self.pipelines.shared;
         shared

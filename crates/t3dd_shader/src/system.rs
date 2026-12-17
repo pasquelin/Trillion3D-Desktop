@@ -495,6 +495,9 @@ pub struct ShaderSystem {
     /// The loadings made: the number of the next one.
     loads: u32,
     gate: LoadGate,
+    /// The gate given for a device the module does not serve: nothing ever enters it, so one is
+    /// made once and shared.
+    idle_gate: LoadGate,
     loading_done: bool,
     /// The bytes of the artifacts are due back once the queue and the creations in flight are
     /// empty (`release_after_load`).
@@ -676,6 +679,7 @@ impl ShaderSystem {
             neutrals: FastMap::default(),
             loads: 0,
             gate: LoadGate::new(),
+            idle_gate: LoadGate::new(),
             loading_done: false,
             release_due: false,
             reread: Vec::new(),
@@ -747,10 +751,10 @@ impl ShaderSystem {
     /// The gate of loading of `device`, for the façade: for a device the module does not serve, a
     /// gate that waits for nothing, as nothing of that device is prepared.
     pub fn load_gate(&self, device: DeviceId) -> LoadGate {
-        if self.served == Some(device) {
+        if self.serves(device) {
             self.gate.clone()
         } else {
-            LoadGate::new()
+            self.idle_gate.clone()
         }
     }
 
@@ -759,11 +763,11 @@ impl ShaderSystem {
         self.gate.clone()
     }
 
-    /// The device the module serves, by its number (`gpu.md` amendment 78 line 4): set by the
-    /// first point of service or the first request that reaches one; one device at a time until
-    /// several GPUs are served (lot `gpu-L9`).
-    pub(crate) fn served(&self) -> Option<DeviceId> {
-        self.served
+    /// Whether `device` is the device the module serves, by its number (`gpu.md` amendment 78
+    /// line 4): set by the first point of service or the first request that reaches one; one
+    /// device at a time until several GPUs are served (lot `gpu-L9`).
+    pub(crate) fn serves(&self, device: DeviceId) -> bool {
+        self.served == Some(device)
     }
 
     /// Notes the device the point of service reached.
@@ -1121,7 +1125,6 @@ impl ShaderSystem {
     /// so that a pipeline that falls back on another goes first; one still pending, or one a held
     /// pipeline falls back on, stays for a later point of service. Off the image.
     fn give_back_forgotten(&mut self, device: &GpuDevice) {
-        self.give_back_due = false;
         let mut full = false;
         loop {
             let before = self.forgotten.len();
@@ -1144,39 +1147,29 @@ impl ShaderSystem {
     }
 
     /// Gives back to the layer the pipelines no content asks any more (`shader.trim`): each made
-    /// one without an owner, its creation ended, that the layer takes back (one a held pipeline
-    /// falls back on stays), in passes so that a pipeline that falls back on another goes first;
-    /// the fallbacks of a recipe (its variant with branches, its neutral matter) stay while it is
-    /// loaded. The pipelines given back are forgotten, and the table built again. How many were
-    /// given back. Off the image.
+    /// specialized one without an owner, its creation ended, that the layer takes back. One pass
+    /// is enough: a fallback is always a variant with branches or a neutral matter, never a
+    /// specialized pipeline, so giving one back never frees another; the fallbacks of a recipe
+    /// stay while it is loaded. The pipelines given back are forgotten, and the table built
+    /// again. How many were given back. Off the image.
     pub(crate) fn trim(&mut self, device: &GpuDevice) -> u32 {
-        let mut given: FastSet<PipelineId> = FastSet::default();
-        loop {
-            let before = given.len();
-            for made in &self.made {
-                let unowned = made.owners == 0
-                    && made.state != MadeState::Pending
-                    && made.quality == PipelineQuality::Specialized
-                    && !given.contains(&made.pipeline);
-                if unowned
-                    && matches!(
-                        device.release_pipeline(made.pipeline),
-                        Ok(()) | Err(GpuError::StaleHandle { .. })
-                    )
-                {
-                    given.insert(made.pipeline);
-                }
-            }
-            if given.len() == before {
-                break;
-            }
-        }
-        if !given.is_empty() {
-            self.made.retain(|made| !given.contains(&made.pipeline));
+        let before = self.made.len();
+        self.made.retain(|made| {
+            let unowned = made.owners == 0
+                && made.state != MadeState::Pending
+                && made.quality == PipelineQuality::Specialized;
+            !(unowned
+                && matches!(
+                    device.release_pipeline(made.pipeline),
+                    Ok(()) | Err(GpuError::StaleHandle { .. })
+                ))
+        });
+        let given = before - self.made.len();
+        if given > 0 {
             self.reindex();
             self.changed = true;
         }
-        t3dd_base::saturated_u32(given.len())
+        t3dd_base::saturated_u32(given)
     }
 
     /// The maps from a key and from a pipeline to the rank of its record, made again.
@@ -2314,7 +2307,7 @@ impl ShaderSystem {
     /// serve. They stay resident (Q-10): giving one back would create it again after the loading;
     /// `shader.trim` gives back those no content asks.
     pub fn release(&mut self, device: DeviceId, owner: OwnerKey) -> u32 {
-        if self.served != Some(device) {
+        if !self.serves(device) {
             return 0;
         }
         let Some(held) = self.owners.remove(&owner) else {

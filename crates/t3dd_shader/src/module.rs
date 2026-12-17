@@ -94,6 +94,10 @@ pub struct ShaderState {
     /// The table of the variants the passes read, as last published.
     #[reflect(skip)]
     pub table: VariantTable,
+    /// The table where nothing is prepared, given for a device the module does not serve: built
+    /// once, and again when the settings change.
+    #[reflect(skip)]
+    idle_table: VariantTable,
     /// The settings, as last applied.
     #[reflect(skip)]
     pub(crate) settings: ShaderSettings,
@@ -160,15 +164,10 @@ impl ShaderState {
     /// The table of the variants of `device`, as last published, which its passes read: for a
     /// device the module does not serve, a table where nothing is prepared, every lookup skipped.
     pub fn variant_table(&self, device: DeviceId) -> VariantTable {
-        if self.system.served() == Some(device) {
+        if self.system.serves(device) {
             self.table.clone()
         } else {
-            let config = self.system.config();
-            VariantTableBuilder::new().build(
-                config.fallback,
-                config.capture,
-                self.system.unforeseen_queue(),
-            )
+            self.idle_table.clone()
         }
     }
 }
@@ -245,6 +244,7 @@ impl ModuleDefinition for ShaderModule {
         Ok(Box::new(Prepared {
             state: ShaderState {
                 system,
+                idle_table: table.clone(),
                 table,
                 settings,
                 rules,
@@ -387,13 +387,6 @@ enum Ended {
     Other,
 }
 
-/// What the end of a point of service says.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-struct ServiceEnd {
-    /// The gate stayed closed past `shader.prepare.warn_after_ms`: how long, in milliseconds.
-    late_ms: Option<u64>,
-}
-
 /// The gate as the pace of the module last found it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum GateWatch {
@@ -495,14 +488,13 @@ impl<T: Copy + PartialEq> Pacing<T> {
     /// closing; the next due set at the moment of the warning while the gate stays closed, none
     /// otherwise (the ends of the creations ask the service themselves). `closed` is the number
     /// of the closing of the gate (`LoadGate::closings`), `None` when it is open: a gate that
-    /// opened and closed again between two points of service is a new closing.
-    fn end_of_service(&mut self, now: u64, closed: Option<u32>) -> ServiceEnd {
-        let mut end = ServiceEnd::default();
-        let mut due = None;
+    /// opened and closed again between two points of service is a new closing. How long the gate
+    /// stayed closed, in milliseconds, when it passed `shader.prepare.warn_after_ms` now.
+    fn end_of_service(&mut self, now: u64, closed: Option<u32>) -> Option<u64> {
+        self.due = None;
         let Some(closing) = closed else {
             self.gate = GateWatch::Open;
-            self.due = due;
-            return end;
+            return None;
         };
         let since = match self.gate {
             GateWatch::Closed {
@@ -512,18 +504,15 @@ impl<T: Copy + PartialEq> Pacing<T> {
             GateWatch::Said { closing: seen } if seen == closing => None,
             _ => Some(now),
         };
-        if let Some(since) = since {
-            let warn_at = since.saturating_add(self.warn_after_ns);
-            if now >= warn_at {
-                self.gate = GateWatch::Said { closing };
-                end.late_ms = Some((now - since) / NS_PER_MS);
-            } else {
-                self.gate = GateWatch::Closed { since, closing };
-                due = Some(warn_at);
-            }
+        let since = since?;
+        let warn_at = since.saturating_add(self.warn_after_ns);
+        if now >= warn_at {
+            self.gate = GateWatch::Said { closing };
+            return Some((now - since) / NS_PER_MS);
         }
-        self.due = due;
-        end
+        self.gate = GateWatch::Closed { since, closing };
+        self.due = Some(warn_at);
+        None
     }
 }
 
@@ -899,9 +888,7 @@ impl Running {
             let _ = self.emitters.fallback_used.emit(words);
         }
     }
-}
 
-impl Running {
     /// The creations of `device` that ended since the last point of service, into `self.ended`;
     /// whether every creation in flight is to be read again: the first watch of a device (its
     /// creations may have ended before it), or ends lost to a full ring.
@@ -945,6 +932,12 @@ impl RunningModule for Running {
             // The clock of every output is real time until an output off line exists: a policy
             // `wait_offline` is refused and the one before kept, which `shader.status` says.
             let _ = state.system.configure(config, true);
+            let config = state.system.config();
+            state.idle_table = VariantTableBuilder::new().build(
+                config.fallback,
+                config.capture,
+                state.system.unforeseen_queue(),
+            );
             state.ask_service();
         }
     }
@@ -1058,9 +1051,9 @@ impl RunningModule for Running {
         let gate = state.system.gate();
         let (waiting, _) = state.system.waiting();
         let closed = (!gate.is_open()).then(|| gate.closings());
-        let end = self.pacing.end_of_service(now, closed);
+        let late = self.pacing.end_of_service(now, closed);
         self.say_preparation(&state);
-        if let Some(late_ms) = end.late_ms {
+        if let Some(late_ms) = late {
             let _ = self.emitters.late.emit([
                 u64::from(gate.pending()),
                 u64::from(waiting),

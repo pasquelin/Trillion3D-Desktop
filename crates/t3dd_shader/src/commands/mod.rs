@@ -50,7 +50,7 @@ fn refusal(error: ShaderError) -> CommandError {
 /// `shader.no_device` for a device the module does not serve.
 fn on_device(state: &ShaderState, device: Option<u32>) -> Result<(), CommandError> {
     match device {
-        Some(number) if state.system.served() != Some(t3dd_gpu::DeviceId(number)) => {
+        Some(number) if !state.system.serves(t3dd_gpu::DeviceId(number)) => {
             Err(refusal(ShaderError::NoDevice))
         }
         _ => Ok(()),

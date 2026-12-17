@@ -1348,13 +1348,10 @@ impl GpuDevice {
                 objects.ask_service();
                 Ok(())
             }
-            Ok(ReleaseStep::Freed) => {
+            // Freed at once, or refused: the place is not used.
+            other => {
                 objects.give_place_back();
-                Ok(())
-            }
-            Err(refused) => {
-                objects.give_place_back();
-                Err(refused)
+                other.map(drop)
             }
         }
     }
