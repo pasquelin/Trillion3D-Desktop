@@ -40,7 +40,7 @@ pub mod step;
 pub mod test_support;
 pub mod track;
 
-pub use settings::{FAMILY_KEYS, SETTING_SETS};
+pub use settings::{FAMILY_KEYS, SETS_TO_RUN, SETTING_SETS, declare_sets_to_run};
 
 /// Fixed (format): the channel of the journal of the frame loop, which its crate writes and the
 /// facade lists with its owner: another name than `step::FRAME_MODULE`, a channel of the journal,

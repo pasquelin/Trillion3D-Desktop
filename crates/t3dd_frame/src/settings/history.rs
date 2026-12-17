@@ -3,8 +3,9 @@
 //! duration, the same time on screen at any rate, turned into steps of the track whose image
 //! is drawn by its rule `auto`, or a number of steps the author writes. The helpers of the
 //! wait of the conductor under Windows and Xbox, which the host reads when it builds that
-//! wait. And the inscription of every set `frame.*` of the crate, to show them in a host that
-//! runs no conductor.
+//! wait. And the two inscriptions of the sets `frame.*` of the crate: every set, to show them
+//! in a host that runs no conductor; the sets whose every setting has a reader, for a host that
+//! runs one.
 
 use t3dd_base::{MS_PER_SECOND, Rate};
 use t3dd_reflect::Reflect;
@@ -75,6 +76,60 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
 /// What the builder refuses (a name declared twice, a set of keys not declared before).
 pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
     for decl in SETTING_SETS {
+        builder.add_set(FRAME_MODULE, decl)?;
+    }
+    Ok(())
+}
+
+/// The sets of `SETTING_SETS` whose every setting has a reader at its scope, in the same order:
+/// a setting of the scope `track` read by each track in the copies of its world, one of the
+/// scope `output` by each stage, one of the scope `global` by the conductor or by the host
+/// (`docs/design/frame.md` amendment 14 point 119 (b), amendment 20 points 204 and 208). The list
+/// `declare_sets_to_run` inscribes, read by the facade's test after it. A set enters it in the
+/// work that writes its reader, never before: not yet `FrameInterpolationBlendSettings` (no stage
+/// plays a blend before the wiring of the cadence) nor `FramePublishProbeSettings` (no probe of
+/// the copies runs before its work).
+pub static SETS_TO_RUN: &[&SettingSetDecl] = &[
+    FrameTimeSettings::DECL,
+    FrameTracksSettings::DECL,
+    FramePipelineSettings::DECL,
+    FrameSimSettings::DECL,
+    FrameVariableStepSettings::DECL,
+    FrameLockstepSettings::DECL,
+    FrameMailboxSettings::DECL,
+    FrameClockSourceSettings::DECL,
+    FrameOutputSettings::DECL,
+    OutputBoardSettings::DECL,
+    FramePacingSettings::DECL,
+    FrameWaitSettings::DECL,
+    FrameFamilySettings::DECL,
+    FrameFamilyBudgets::DECL,
+    FrameReloadSettings::DECL,
+    FrameServiceSettings::DECL,
+    FrameIdleSettings::DECL,
+    FramePublishSettings::DECL,
+    FrameInterpolationSettings::DECL,
+    FrameCadenceSettings::DECL,
+    FrameWaitHelperSettings::DECL,
+    FrameConsumerSettings::DECL,
+    FrameChannelSettings::DECL,
+    FrameCommandSettings::DECL,
+    FrameHistorySettings::DECL,
+    FrameRunSettings::DECL,
+];
+
+/// Declares every set of `SETS_TO_RUN` in `builder`, under the module `frame`, and nothing else,
+/// for a host that runs a conductor: only the sets whose every setting has a reader there, so
+/// that no value is written that nothing takes.
+///
+/// The host declares the set of keys `FAMILY_KEYS` in `builder` before, with the families it
+/// knows, none if it has none.
+///
+/// # Errors
+///
+/// What the builder refuses (a name declared twice, a set of keys not declared before).
+pub fn declare_sets_to_run(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
+    for decl in SETS_TO_RUN {
         builder.add_set(FRAME_MODULE, decl)?;
     }
     Ok(())
@@ -292,7 +347,9 @@ mod tests {
 
     use super::super::conductor::CONDUCTOR_SETS;
     use super::super::{FrameFamilyBudgets, PUBLISH_SETS};
-    use super::{FAMILY_KEYS, SETTING_SETS, declare_sets_to_show};
+    use super::{
+        FAMILY_KEYS, SETS_TO_RUN, SETTING_SETS, declare_sets_to_run, declare_sets_to_show,
+    };
 
     /// The published list holds each set once, among them every set the conductor reads,
     /// every set the publication reads and the budgets of the families, and the inscription to
@@ -366,6 +423,59 @@ mod tests {
             registry.decl_index().len(),
             frozen(false).decl_index().len() + listed,
             "nothing inscribed beyond the list"
+        );
+    }
+
+    /// The sets a host that runs a conductor inscribes are among those shown, each once, in the
+    /// same order, the publication's among them; the inscription takes them whole and nothing
+    /// else.
+    #[test]
+    fn sets_to_run_are_among_sets_to_show() {
+        let place = |set: &t3dd_settings::SettingSetDecl| {
+            SETTING_SETS
+                .iter()
+                .position(|listed| listed.type_name == set.type_name)
+        };
+        let places: Vec<Option<usize>> = SETS_TO_RUN.iter().map(|set| place(set)).collect();
+        assert!(
+            places.iter().all(Option::is_some),
+            "every set to run is a set to show"
+        );
+        assert!(
+            places.windows(2).all(|pair| pair[0] < pair[1]),
+            "each once, in the order of the sets to show"
+        );
+        for set in CONDUCTOR_SETS
+            .iter()
+            .chain(&[FrameFamilyBudgets::DECL])
+            .chain(PUBLISH_SETS.iter().filter(|set| {
+                set.type_name != super::super::FramePublishProbeSettings::DECL.type_name
+            }))
+        {
+            assert!(
+                place(set).is_some()
+                    && SETS_TO_RUN
+                        .iter()
+                        .any(|listed| listed.type_name == set.type_name),
+                "{} is run",
+                set.type_name
+            );
+        }
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        builder.declare_keys(FAMILY_KEYS, &[]);
+        let before = builder.decl_index().len();
+        if let Err(error) = declare_sets_to_run(&mut builder) {
+            panic!("the sets to run are taken: {error}");
+        }
+        let listed: usize = SETS_TO_RUN
+            .iter()
+            .flat_map(|set| set.settings)
+            .filter(|setting| setting.keys.is_none())
+            .count();
+        assert_eq!(
+            builder.decl_index().len(),
+            before + listed,
+            "nothing beyond the list"
         );
     }
 }
