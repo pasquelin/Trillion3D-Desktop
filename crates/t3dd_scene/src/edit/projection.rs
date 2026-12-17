@@ -10,6 +10,7 @@ use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::FastMap;
 use t3dd_ecs::spatial::ParentLink;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EntityHandle, FrozenTypes, World};
+use t3dd_reflect::Reflect;
 
 use crate::document::walk::renumber_held;
 use crate::document::{Document, DocumentKey};
@@ -207,13 +208,7 @@ impl Projection {
             self.used.resize(column + 1, 0);
         }
         let used = self.used.get_mut(column).ok_or(EditError::StepLost)?;
-        let row = match held.row_mut(*used) {
-            Some(kept) => {
-                kept.set_from(value)?;
-                *used
-            }
-            None => held.push_reflected(value)?,
-        };
+        let row = copy_over(held, *used, value)?;
         *used = row.saturating_add(1);
         if types.may_hold_references(component)
             && let Some(copy) = held.row_mut(row)
@@ -382,6 +377,23 @@ pub(crate) fn column_for<'c>(
     };
     let (_, column) = columns.get_mut(rank).ok_or(EditError::StepLost)?;
     Ok((rank, column.as_mut()))
+}
+
+/// Copies `value` into the row `row` of `column`, assigned over the copy kept there (its texts
+/// and lists keeping their room), or pushed as a new row when `row` is past the last: the row
+/// written.
+pub(crate) fn copy_over(
+    column: &mut dyn DetachedColumn,
+    row: u32,
+    value: &dyn Reflect,
+) -> Result<u32, EditError> {
+    match column.row_mut(row) {
+        Some(kept) => {
+            kept.set_from(value)?;
+            Ok(row)
+        }
+        None => Ok(column.push_reflected(value)?),
+    }
 }
 
 /// Whether the world holds components of the type of `key` for the objects of a document: a

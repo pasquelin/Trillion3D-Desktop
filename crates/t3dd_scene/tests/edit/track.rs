@@ -371,33 +371,32 @@ impl Bench {
         Err(format!("{name} answered").into())
     }
 
-    /// The position of `object` in the world.
-    fn world_position(&self, object: StableId) -> Outcome<[f64; 3]> {
+    /// What `read` takes from the component `T` of `object` in the world.
+    fn world_read<T: t3dd_ecs::Component, R>(
+        &self,
+        object: StableId,
+        read: impl FnOnce(&T) -> R,
+    ) -> Outcome<R> {
         let world = &self.track.world;
         let entity = world.find_stable(object).ok_or("the entity of the crate")?;
-        let key = world.types().key_of::<Placement>().ok_or("a placement")?;
+        let key = world.types().key_of::<T>().ok_or("the type")?;
         let value = world.read_reflected(entity, key)?;
-        Ok(value_as::<Placement>(&*value)
-            .ok_or("a placement")?
-            .position)
+        Ok(read(value_as::<T>(&*value).ok_or("a value of the type")?))
+    }
+
+    /// The position of `object` in the world.
+    fn world_position(&self, object: StableId) -> Outcome<[f64; 3]> {
+        self.world_read(object, |placement: &Placement| placement.position)
     }
 
     /// The label of `object` in the world.
     fn world_label(&self, object: StableId) -> Outcome<String> {
-        let world = &self.track.world;
-        let entity = world.find_stable(object).ok_or("the entity of the crate")?;
-        let key = world.types().key_of::<Crate>().ok_or("a crate")?;
-        let value = world.read_reflected(entity, key)?;
-        Ok(value_as::<Crate>(&*value).ok_or("a crate")?.label.clone())
+        self.world_read(object, |held: &Crate| held.label.clone())
     }
 
     /// The mass of `object` in the world.
     fn world_mass(&self, object: StableId) -> Outcome<f32> {
-        let world = &self.track.world;
-        let entity = world.find_stable(object).ok_or("the entity of the crate")?;
-        let key = world.types().key_of::<Crate>().ok_or("a crate")?;
-        let value = world.read_reflected(entity, key)?;
-        Ok(value_as::<Crate>(&*value).ok_or("a crate")?.mass)
+        self.world_read(object, |held: &Crate| held.mass)
     }
 }
 

@@ -23,9 +23,9 @@ use crate::edit::changes::{ChangeSet, Edit, IdentityScope, NewObject, WorldValue
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
 use crate::edit::plan::{found, plan, revert_changes, writable};
-use crate::edit::projection::{Mark, Projection, column_for};
+use crate::edit::projection::{Mark, Projection, column_for, copy_over};
 use crate::edit::step::{
-    Before, GestureGoesOn, OneOrMore, Place, Renewed, SceneStep, set_instance,
+    Before, GestureGoesOn, OneOrMore, Place, Renewed, SceneStep, give_back_removed, set_instance,
 };
 use crate::settings::SceneEditSettings;
 
@@ -770,13 +770,7 @@ impl EditedDocument {
         // The copy goes in the first row, kept from one write to the next: assigned over the
         // last copy, its texts and lists keep their room (a gesture on a component that holds
         // one allocates nothing for its copy); made once, the first time.
-        let row = match column.row_mut(0) {
-            Some(copy) => {
-                copy.set_from(current)?;
-                0
-            }
-            None => column.push_reflected(current)?,
-        };
+        let row = copy_over(column, 0, current)?;
         let written = column
             .row_mut(row)
             .ok_or(EditError::ComponentNotFound(object))
@@ -920,12 +914,8 @@ impl EditedDocument {
 
     /// Gives `removed` back to the reserve, emptied, its capacity kept; one buffer is enough,
     /// since each one drawn is given back or kept by a step before the next is drawn.
-    fn recycle(&mut self, mut removed: Removed) {
-        if !self.reserve.is_full() {
-            removed.clear();
-            // Full meanwhile (a step dropped by the history gave one): this one is dropped.
-            drop(self.reserve.push(removed));
-        }
+    fn recycle(&mut self, removed: Removed) {
+        give_back_removed(&self.reserve, removed);
     }
 
     /// Puts `removed` back where it was, after its recorded sibling.

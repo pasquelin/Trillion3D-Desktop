@@ -440,7 +440,7 @@ fn not_kept_read_only(
     name: &str,
 ) -> Result<(), EditError> {
     for (reason, kept, _) in document.kept_blocks(slot) {
-        if kept == name && matches!(reason, KeptReason::TooNew | KeptReason::MigrationMissing) {
+        if kept == name && blocks_edits(reason) {
             return Err(EditError::ComponentReadOnly(object, reason));
         }
     }
@@ -452,11 +452,15 @@ fn not_kept_read_only(
 /// a stack (down to the first child, else to the next sibling of the nearest ancestor that has
 /// one), the same length as the removal itself.
 fn name_leaving_blocks(document: &Document, top: ObjectSlot, changes: &mut ChangeSet) {
+    // A document that keeps no block at all, the common case: no walk.
+    if document.kept.is_empty() {
+        return;
+    }
     let mut at = Some(top);
     while let Some(slot) = at {
         if let Some(id) = document.id(slot) {
             for (reason, type_name, _) in document.kept_blocks(slot) {
-                if matches!(reason, KeptReason::TooNew | KeptReason::MigrationMissing) {
+                if blocks_edits(reason) {
                     changes.push_leaving(id, reason, type_name);
                 }
             }
@@ -474,6 +478,12 @@ fn name_leaving_blocks(document: &Document, top: ObjectSlot, changes: &mut Chang
             }
         });
     }
+}
+
+/// Whether a block kept for `reason` is read only: more recent than the code, or older without
+/// a step of migration (§3.5).
+fn blocks_edits(reason: KeptReason) -> bool {
+    matches!(reason, KeptReason::TooNew | KeptReason::MigrationMissing)
 }
 
 /// Whether `slot` is `ancestor` or lies under it: a walk up from `slot`, its depth long.

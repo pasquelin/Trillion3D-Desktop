@@ -407,6 +407,15 @@ pub struct SceneStep {
     pub(crate) reserve: Option<Arc<BoundedQueue<Removed>>>,
 }
 
+/// Gives `removed` back to `reserve`, emptied, its capacity kept, when the reserve has room;
+/// full, even meanwhile, the buffers are dropped, as they would be without a reserve.
+pub(crate) fn give_back_removed(reserve: &BoundedQueue<Removed>, mut removed: Removed) {
+    if !reserve.is_full() {
+        removed.clear();
+        drop(reserve.push(removed));
+    }
+}
+
 impl Drop for SceneStep {
     fn drop(&mut self) {
         let Some(reserve) = self.reserve.take() else {
@@ -415,12 +424,9 @@ impl Drop for SceneStep {
         let changes = core::mem::replace(&mut self.changes, OneOrMore::More(Vec::new()));
         let give_back = |before: Before| {
             if let Before::Removed { removed } = before
-                && !reserve.is_full()
-                && let Ok(mut removed) = Arc::try_unwrap(removed)
+                && let Ok(removed) = Arc::try_unwrap(removed)
             {
-                removed.clear();
-                // Full meanwhile: the buffers are dropped, as they would be without a reserve.
-                drop(reserve.push(removed));
+                give_back_removed(&reserve, removed);
             }
         };
         match changes {

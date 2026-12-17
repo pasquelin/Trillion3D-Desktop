@@ -10,6 +10,7 @@ use core::cell::RefCell;
 
 use crate::document::{Document, DocumentKey, InstanceLink, OverrideAddress, OverrideEdit};
 use crate::format::KeptReason;
+use crate::format::syntax::value::stored;
 
 /// One edit of a document (docs/design/scene.md §3.14, §4). The objects are named by their
 /// identity: the command resolves the reference it receives (an identity, a path, a handle)
@@ -327,13 +328,10 @@ impl ChangeSet {
 
     /// Notes that the removal takes away the block kept read only `type_name` of `object`.
     pub(crate) fn push_leaving(&mut self, object: StableId, reason: KeptReason, type_name: &str) {
-        let start = t3dd_base::saturated_u32(self.texts.len());
-        self.texts.push_str(type_name);
-        let end = t3dd_base::saturated_u32(self.texts.len());
         self.leaving.push(Leaving {
             object,
             reason,
-            type_name: (start, end),
+            type_name: stored(&mut self.texts, type_name),
         });
     }
 
