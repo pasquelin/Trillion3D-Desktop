@@ -51,20 +51,15 @@ impl FootprintSource for Generous {
     }
 }
 
-/// Imports `imported` into `builder` as the window, drawn into then sampled.
-fn import_window(builder: &mut PassSetBuilder, imported: ImportedTexture) -> DeclaredTexture {
-    builder.import_texture(
+/// A builder of a contribution and its window, `imported`, drawn into then sampled.
+fn into_window(imported: ImportedTexture) -> (PassSetBuilder, DeclaredTexture) {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
         name_key("window"),
         imported,
         Use::Undefined,
         Use::Sampled(ReadStage::Fragment),
-    )
-}
-
-/// A builder of a contribution and its window, `imported`, drawn into then sampled.
-fn into_window(imported: ImportedTexture) -> (PassSetBuilder, DeclaredTexture) {
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = import_window(&mut builder, imported);
+    );
     (builder, out)
 }
 
@@ -901,7 +896,10 @@ fn a_replaced_form_keeps_its_objects_until_the_new_graph_is_taken() {
     let mut opened = Opened::new(PLACES);
     opened.deposit_and_compile();
     let _ = opened.graphs.take_ready_graph(opened.id);
-    let scene = first_texture(&opened.image(), 0).unwrap_or_else(|| panic!("the scene"));
+    // The replaced form held until the end: the scene goes with the graph taken, never with the
+    // last hold of its image.
+    let first = opened.image();
+    let scene = first_texture(&first, 0).unwrap_or_else(|| panic!("the scene"));
     let alive = |device: &GpuDevice| {
         device
             .resource(t3dd_gpu::DeviceObject::Texture(scene))

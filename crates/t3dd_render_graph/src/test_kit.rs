@@ -66,7 +66,9 @@ pub(crate) fn texel_bytes(shape: &ResourceShape) -> u64 {
         } => {
             u64::from(extent[0])
                 * u64::from(extent[1])
-                * u64::from(mips * layers * samples)
+                * u64::from(mips)
+                * u64::from(layers)
+                * u64::from(samples)
                 * format.texel_bytes()
         }
         ResourceShape::Buffer { bytes } => bytes,

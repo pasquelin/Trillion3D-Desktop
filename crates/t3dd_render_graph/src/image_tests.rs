@@ -346,13 +346,12 @@ fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphErro
     // The view not skipped when unchanged: what is planned is the lighting itself.
     const KEEP_ONLY: PlanSwitches = PlanSwitches {
         skip_unchanged: false,
-        kept: true,
-        split: true,
+        ..SWITCHES
     };
     let scene = scene(false)?;
     let form = &scene.form;
     let lighting = position(form, "lighting");
-    let position = t3dd_base::saturated_u32(lighting);
+    let lighting_rank = t3dd_base::saturated_u32(lighting);
     let places: Vec<u32> = (0..3)
         .filter_map(|unit| ImagePlan::kept_place(form, lighting, &facts(1), unit))
         .collect();
@@ -371,11 +370,15 @@ fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphErro
         .units()
         .iter()
         .map(|&word| ImagePlan::unit_of(word))
-        .filter(|unit| unit.0 == position)
+        .filter(|unit| unit.0 == lighting_rank)
         .collect();
     assert_eq!(
         units,
-        [(position, 0, 3), (position, 1, 3), (position, 2, 3)]
+        [
+            (lighting_rank, 0, 3),
+            (lighting_rank, 1, 3),
+            (lighting_rank, 2, 3)
+        ]
     );
     plan.plan(form, &facts(2), KEEP_ONLY, &[], &mut |_| true, &counts);
     assert_eq!(plan.decision(lighting), Some(PassDecision::Reuse));
