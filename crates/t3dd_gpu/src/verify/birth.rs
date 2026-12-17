@@ -59,16 +59,18 @@ impl Facts {
     }
 }
 
-/// Fixed (structure): the words of the facts of the occupant of one slot of a table of objects,
-/// by their rank: the generation of its occupant, written last, 0 while its facts are written
-/// ([`GENERATION`]); its levels in the low half and its layers in the high half ([`SHAPE`]); its
-/// heap, its rank plus one, 0 when not placed ([`HEAP`]); its offset ([`OFFSET`]) and its bytes
-/// ([`BYTES`]).
+/// Fixed (structure): the words of the facts of the occupant of one slot of a table of objects.
 const BIRTH_WORDS: usize = 5;
+/// Fixed (structure): the rank of the generation of the occupant, written last, 0 while its facts
+/// are written.
 const GENERATION: usize = 0;
+/// Fixed (structure): the rank of its levels, in the low half, and of its layers, in the high half.
 const SHAPE: usize = 1;
+/// Fixed (structure): the rank of its heap, its rank plus one, 0 when not placed.
 const HEAP: usize = 2;
+/// Fixed (structure): the rank of its offset in its heap.
 const OFFSET: usize = 3;
+/// Fixed (structure): the rank of its bytes.
 const BYTES: usize = 4;
 
 /// What a refusal of the memory of the facts names.
