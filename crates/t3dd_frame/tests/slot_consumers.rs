@@ -1664,13 +1664,13 @@ fn a_slot_lent_is_taken_for_its_key() {
         let (world, _, _) = scene(48);
         let (mut rig, _, start) = rig_of(world, false);
         let ((first, first_generation), (second, second_generation)) = two_stages(&mut rig, start);
-        let short = Shape {
-            lag: None,
-            images: 1,
-            slots: 1,
-            ..Shape::of("scene")
-        };
-        let taker = inscribe(&mut rig, first, first_generation, short, start);
+        let taker = inscribe(
+            &mut rig,
+            first,
+            first_generation,
+            Shape::never_given_back("scene"),
+            start,
+        );
         let follower = inscribe(
             &mut rig,
             second,

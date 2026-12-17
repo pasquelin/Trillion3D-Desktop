@@ -1338,9 +1338,8 @@ fn a_view_a_hair_late_is_not_hidden() {
         let hops = 120;
         let (world, truth, _) = scene(hops);
         let settings = FrameSettings {
-            pipeline_slots: 4,
             hidden_after_ms: 1,
-            ..FrameSettings::default()
+            ..with_slots(4)
         };
         let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let slow = add_view(&mut rig, "suite_slow", 10, false, start);
