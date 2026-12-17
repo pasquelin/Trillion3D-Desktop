@@ -1734,8 +1734,8 @@ impl FrameConductor {
         self.run_started = Some(now);
         self.run_steps_from = self
             .main_track
-            .and_then(|main| self.entry(main))
-            .map_or(0, |entry| entry.steps);
+            .and_then(|main| self.track_steps(main))
+            .unwrap_or(0);
     }
 
     /// The run ends by itself, for `setting`. Under `run`, as a stop asked (`ConductorStop`):
@@ -2662,11 +2662,10 @@ impl FrameConductor {
                 return Err(error);
             }
         };
-        let history = self.step_history(id, &world, spec_rate);
-        let history_steps = history.as_ref().map(|(_, steps)| *steps);
+        let (history, history_steps) = self.step_history(id, &world, spec_rate).unzip();
         let mut lot = TrackLot::new(id, world, boundary, anchor, step, mailbox_slots);
         lot.reserve_writers(writer_nodes);
-        lot.history = history.map(|(history, _)| history);
+        lot.history = history;
         let carrier: Box<dyn RunInput> = Box::new(lot);
         // A measure of costs in force: the world of the track is to take it at its first lot of
         // service. Costs taken back, or none ever given: the world, born without, has nothing
@@ -5305,25 +5304,24 @@ impl FrameConductor {
         // Its rings of the history reserved anew by node S6, for the reserve in force or for its
         // rate. A lot that did not reach node S6 (it failed) is not sent again for a reserve
         // owed, never in a loop: the track keeps the rings it had, said in the journal.
-        if let Some(reserve) = &history_reserve
-            && reserve.done
-        {
+        // Node S6 changes `held` only when it reserves: a lot that failed brings back what the
+        // track held.
+        if let Some(reserve) = &history_reserve {
             entry.history_steps = reserve.held;
-        }
-        if let Some(reserve) = &history_reserve
-            && reserve.owed
-            && reserve.generation == self.history_generation
-            && entry.history_seen != reserve.generation
-        {
-            entry.history_seen = reserve.generation;
-            self.history_owed.0 = self.history_owed.0.saturating_sub(1);
-            if !reserve.done {
-                t3dd_journal::journal!(
-                    warn,
-                    crate::CHANNEL,
-                    "the rings of the history of the track {} keep their size: its lot of service ended before node S6",
-                    track.to_raw()
-                );
+            if reserve.owed
+                && reserve.generation == self.history_generation
+                && entry.history_seen != reserve.generation
+            {
+                entry.history_seen = reserve.generation;
+                self.history_owed.0 = self.history_owed.0.saturating_sub(1);
+                if !reserve.done {
+                    t3dd_journal::journal!(
+                        warn,
+                        crate::CHANNEL,
+                        "the rings of the history of the track {} keep their size: its lot of service ended before node S6",
+                        track.to_raw()
+                    );
+                }
             }
         }
         // The free slots a lot that trimmed carried are free again, before a reload of the ring
@@ -6721,27 +6719,32 @@ impl FrameConductor {
         lot.service.clock_reload = entry.clock_reload;
         // The rings of its history, not of the reserve in force, or not of the steps its span
         // covers at its rate, the one a reload of its clock in this lot gives it included: node
-        // S6 reserves them anew, for this track alone when only its rate asks it. Two tests and
-        // a comparison when nothing does.
+        // S6 reserves them anew, for this track alone when only its rate asks it. A few tests of
+        // its entry, and no search of its track, when nothing does.
         let (span_ms, ceiling) = self.history_target.unwrap_or(self.history_spans);
-        lot.service.history_reserve = self.tracks.get(track).and_then(|sim| {
-            let rate = sim.clock.rate();
-            let owed = self.history_owed.0 != 0 && entry.history_seen != self.history_generation;
-            let reloaded = entry
-                .clock_reload
-                .map(|reload| reload.rate)
-                .filter(|reloaded| *reloaded != rate);
-            let resteps =
-                entry.history_steps.is_some() && (entry.history_resteps || reloaded.is_some());
-            (owed || resteps).then(|| HistoryReserve {
-                generation: self.history_generation,
-                owed,
-                steps: steps_for(span_ms, rate),
-                steps_reloaded: reloaded.map(|reloaded| steps_for(span_ms, reloaded)),
-                held: entry.history_steps,
-                done: false,
-            })
-        });
+        let owed = self.history_owed.0 != 0 && entry.history_seen != self.history_generation;
+        let rate_asks = entry.history_steps.is_some()
+            && (entry.history_resteps || entry.clock_reload.is_some());
+        lot.service.history_reserve = (owed || rate_asks)
+            .then(|| self.tracks.get(track))
+            .flatten()
+            .and_then(|sim| {
+                let rate = sim.clock.rate();
+                let reloaded = entry
+                    .clock_reload
+                    .map(|reload| reload.rate)
+                    .filter(|reloaded| *reloaded != rate);
+                let resteps =
+                    entry.history_steps.is_some() && (entry.history_resteps || reloaded.is_some());
+                (owed || resteps).then(|| HistoryReserve {
+                    generation: self.history_generation,
+                    owed,
+                    steps: steps_for(span_ms, rate),
+                    steps_reloaded: reloaded.map(|reloaded| steps_for(span_ms, reloaded)),
+                    held: entry.history_steps,
+                    done: false,
+                })
+            });
         // A lot that trims, where memory given back returns to the system, carries the free
         // slots of the track: node S5 gives back their room on the worker (`frame.md`
         // amendment 21 point 5); and its nodes of the trim of the stores are present, the

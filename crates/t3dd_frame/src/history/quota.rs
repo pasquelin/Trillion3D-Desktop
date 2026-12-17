@@ -56,7 +56,7 @@ impl FixedRecord for QuotaRecord {
 /// Fixed (format): the families a ring of quotas follows at most: a record names its family by
 /// a rank of 16 bits, `u16::MAX` never one. A family past them is not written, said in the
 /// journal when the ring is reserved.
-pub(crate) const FAMILIES_MOST: usize = u16::MAX as usize;
+const FAMILIES_MOST: usize = u16::MAX as usize;
 
 /// The records a ring of quotas holds for `steps` steps of `families` families: every family
 /// may change at each step, and each is written again at least once every `steps` steps, so
@@ -113,7 +113,7 @@ impl QuotaHistory {
     pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize) {
         self.steps = steps;
         self.ring.reserve_anew(quotas_for(steps, self.room));
-        self.write_again();
+        self.again_at = None;
     }
 
     /// The graph of the steps bound with `families` families, its ranks perhaps others than
@@ -130,12 +130,6 @@ impl QuotaHistory {
         self.again_at = None;
     }
 
-    /// Every family written again at its next step: what a window starts from.
-    fn write_again(&mut self) {
-        self.written.fill(None);
-        self.again_at = None;
-    }
-
     /// The box of this track leaves this ring: the next one numbers after it.
     pub(crate) fn retire(&self) {
         self.ring.retire();
@@ -145,16 +139,12 @@ impl QuotaHistory {
     /// a family whose quota never changes stays in the window. One comparison per step.
     #[inline]
     pub(crate) fn open(&mut self, tick: TickIndex) {
-        match self.again_at {
-            Some(at) if tick.0 < at => {}
-            _ => {
-                if self.again_at.is_some() {
-                    self.written.fill(None);
-                }
-                let steps = u64::try_from(self.steps.get()).unwrap_or(u64::MAX);
-                self.again_at = Some(tick.0.saturating_add(steps));
-            }
+        if self.again_at.is_some_and(|at| tick.0 < at) {
+            return;
         }
+        self.written.fill(None);
+        let steps = u64::try_from(self.steps.get()).unwrap_or(u64::MAX);
+        self.again_at = Some(tick.0.saturating_add(steps));
     }
 
     /// At step `tick`, the family of rank `family` takes `quota`: written only when it is not
