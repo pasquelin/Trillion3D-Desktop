@@ -812,21 +812,13 @@ mod tests {
         // A negative pattern and a macro: git reads them so even quoted, they are refused,
         // saying why and how to mean the character itself.
         for (pattern, said) in [("!draft.bin", "negative"), ("[attr]heavy", "macro")] {
-            let refused = check_vcs_settings(&VcsSettings {
-                lfs_patterns: pattern_list(&["*.png", pattern]),
-                ..VcsSettings::default()
-            })
-            .err();
-            assert_eq!(
-                refused.as_ref().map(|error| error.code),
-                Some(t3dd_settings::codes::INVALID_COMBINATION)
-            );
-            assert!(
-                refused.is_some_and(|error| {
-                    let text = error.to_string();
-                    text.contains(said) && text.contains("project.vcs.lfs_patterns")
-                }),
-                "{pattern}"
+            refused_naming(
+                &VcsSettings {
+                    lfs_patterns: pattern_list(&["*.png", pattern]),
+                    ..VcsSettings::default()
+                },
+                said,
+                "project.vcs.lfs_patterns",
             );
         }
         // Escaped, they are patterns of the character itself, written as they are.
@@ -838,19 +830,32 @@ mod tests {
         let [_, (_, _, lines)] = wanted_lines(&escaped);
         assert!(lines.contains(&format!("\\!draft.bin {LFS_ATTRIBUTES}")));
         // A path git ignores that git would not read as written is refused too, naming it.
-        let refused = check_vcs_settings(&VcsSettings {
-            ignore_patterns: pattern_list(&["#notes"]),
-            ..VcsSettings::default()
-        })
-        .err();
+        refused_naming(
+            &VcsSettings {
+                ignore_patterns: pattern_list(&["#notes"]),
+                ..VcsSettings::default()
+            },
+            "comment",
+            "project.vcs.ignore_patterns",
+        );
+    }
+
+    /// Checks that `settings` are refused as a combination that cannot be, the text saying
+    /// `said` and naming `setting`.
+    #[track_caller]
+    fn refused_naming(settings: &VcsSettings, said: &str, setting: &str) {
+        let refused = check_vcs_settings(settings).err();
         assert_eq!(
             refused.as_ref().map(|error| error.code),
             Some(t3dd_settings::codes::INVALID_COMBINATION)
         );
-        assert!(refused.is_some_and(|error| {
-            let text = error.to_string();
-            text.contains("comment") && text.contains("project.vcs.ignore_patterns")
-        }));
+        assert!(
+            refused.is_some_and(|error| {
+                let text = error.to_string();
+                text.contains(said) && text.contains(setting)
+            }),
+            "{said}, {setting}"
+        );
     }
 
     #[test]

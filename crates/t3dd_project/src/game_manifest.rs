@@ -918,6 +918,14 @@ mod tests {
         GameManifest::from_text(PathBuf::from("game/Cargo.toml"), written)
     }
 
+    /// The text of `refused`, checked to be a refusal of code `code`; empty when nothing was
+    /// refused.
+    #[track_caller]
+    fn refused_text(refused: Option<EngineError>, code: t3dd_base::ErrorCode) -> String {
+        assert_eq!(refused.as_ref().map(|error| error.code), Some(code));
+        refused.map(|error| error.to_string()).unwrap_or_default()
+    }
+
     #[test]
     fn marks_are_read_from_optional_dependencies_and_features() -> Result<(), EngineError> {
         let game = manifest(
@@ -1334,12 +1342,7 @@ mod tests {
                 "unknown key `active-by-default`",
             ),
         ] {
-            let refused = with(&table).err();
-            assert_eq!(
-                refused.as_ref().map(|error| error.code),
-                Some(codes::MANIFEST_INVALID)
-            );
-            let text = refused.map(|error| error.to_string()).unwrap_or_default();
+            let text = refused_text(with(&table).err(), codes::MANIFEST_INVALID);
             assert!(
                 text.contains(said) && text.contains(GAME_MODULE_TABLE),
                 "{text}"
@@ -1356,12 +1359,10 @@ mod tests {
                 "`package.metadata.t3dd`",
             ),
         ] {
-            let refused = manifest(written)?.game_module(&catalog).err();
-            assert_eq!(
-                refused.as_ref().map(|error| error.code),
-                Some(codes::MANIFEST_INVALID)
+            let text = refused_text(
+                manifest(written)?.game_module(&catalog).err(),
+                codes::MANIFEST_INVALID,
             );
-            let text = refused.map(|error| error.to_string()).unwrap_or_default();
             assert!(text.contains(&format!("{place} is not a table")), "{text}");
         }
         // A domain of commands someone else owns, by the name or the `extra-domains`, the key
@@ -1395,12 +1396,7 @@ mod tests {
                 "the module scene of the engine",
             ),
         ] {
-            let refused = with(&table).err();
-            assert_eq!(
-                refused.as_ref().map(|error| error.code),
-                Some(codes::MODULE_DOMAIN_TAKEN)
-            );
-            let text = refused.map(|error| error.to_string()).unwrap_or_default();
+            let text = refused_text(with(&table).err(), codes::MODULE_DOMAIN_TAKEN);
             assert!(
                 text.contains(&format!("by its `{key}`")) && text.contains(owner),
                 "{text}"
