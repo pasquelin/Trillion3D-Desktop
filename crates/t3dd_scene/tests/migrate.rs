@@ -808,7 +808,12 @@ fn a_table_renamed_onto_its_own_field_set_aside_fails_the_migration() -> Outcome
         &one_object("\n[object.\"test.lamp@1\"]\npower = 5.0\nmode = \"steady\"\na = { b = 9 }\n"),
         &registry,
     )?;
-    assert_migration_failed(&records, &report, MigrationError::NameSetAside.reason(), "");
+    assert_migration_failed(
+        &records,
+        &report,
+        MigrationError::NameSetAside.reason(),
+        "a renamed b",
+    );
     Ok(())
 }
 
@@ -873,7 +878,12 @@ fn a_field_set_aside_brought_up_onto_a_name_of_the_block_fails_the_migration() -
         ),
         &registry,
     )?;
-    assert_migration_failed(&records, &report, MigrationError::NameSetAside.reason(), "");
+    assert_migration_failed(
+        &records,
+        &report,
+        MigrationError::NameSetAside.reason(),
+        "info removed",
+    );
     Ok(())
 }
 

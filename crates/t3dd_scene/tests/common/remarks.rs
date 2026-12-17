@@ -1,5 +1,5 @@
-//! The subjects of the remarks of a reading, as the tests compare them. Each test file that
-//! reads remarks takes this file as a module of its own, by its path.
+//! The subjects of the remarks of a reading, as the tests compare them. A test file that reads
+//! remarks takes this file as a module of its own, by its path.
 
 use t3dd_base::ErrorCode;
 use t3dd_scene::format::Remarks;
