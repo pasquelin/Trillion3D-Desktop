@@ -114,7 +114,7 @@ pub fn check_rollback_all_scope(
             }
             if structure
                 && touches.is_some_and(<[_]>::is_empty)
-                && accesses.destroys_with().is_none_or(<[_]>::is_empty)
+                && accesses.destroys_with().is_some_and(<[_]>::is_empty)
             {
                 return Err(RollbackScopeRefusal::PredictedBirthUnfollowed {
                     system: system.name,

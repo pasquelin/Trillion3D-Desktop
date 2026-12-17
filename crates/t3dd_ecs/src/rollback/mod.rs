@@ -348,14 +348,6 @@ pub(crate) struct Death {
     pub(crate) archetype: ArchetypeId,
 }
 
-/// The switch of a type an entity followed had when it was destroyed.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SwitchKept {
-    pub(crate) entity: EntityHandle,
-    pub(crate) key: ComponentKey,
-    pub(crate) on: bool,
-}
-
 /// A switch `Predicted` turned on or off, in the scope `marked`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Toggle {
@@ -387,7 +379,7 @@ pub(crate) struct RollbackState {
     /// The switches turned, oldest first (scope `marked`).
     pub(crate) toggles: VecDeque<Labelled<Toggle>>,
     /// The graveyard of each store, by key.
-    pub(crate) graves: Vec<(ComponentKey, GraveCell)>,
+    pub(crate) graves: Graves,
     /// The photo of each resource `predicted`.
     pub(crate) resources: Vec<ResourcePhoto>,
     /// The service of a batch applied since the last photo: the floor rises to its step.
@@ -407,15 +399,17 @@ pub(crate) struct RollbackState {
     pub(crate) restoring: bool,
     /// The deaths of one application, taken from the hooks, their room kept.
     pub(crate) deaths_seen: Vec<(EntityHandle, ArchetypeId)>,
-    /// The switches of the entities of `deaths_seen` when they left, taken from the hooks.
-    pub(crate) switches_seen: Vec<(EntityHandle, ComponentKey, bool)>,
+    /// The switches of the rows of an entity brought back, by type, their room kept.
+    pub(crate) revived_switches: Vec<(ComponentKey, bool)>,
+    /// The values each type is to give back for a step undone, by key, their room kept
+    /// (`check_deaths`).
+    pub(crate) needed: Vec<u32>,
     /// The indexes of the entities followed whose death no photo closed yet: what a record of
     /// the same application reads to follow an entity no longer in the world, one read each.
     pub(crate) dead_open: BitSet,
     /// The entities one application follows, by index, its room kept.
     pub(crate) followed_here: BitSet,
-    /// The switches each entity followed destroyed had, oldest first: given back with it.
-    pub(crate) switches: VecDeque<Labelled<SwitchKept>>,
+
     /// The records a going back gives the observers, their room kept.
     pub(crate) records: Vec<StructureRecord>,
     /// The goings back made, and what the last did.
@@ -454,18 +448,55 @@ pub(crate) trait ReviveSource {
     ) -> Result<bool, EcsError>;
 }
 
+/// The graveyard of each store, and where each type finds its own: one look-up by key.
+#[derive(Default)]
+pub(crate) struct Graves {
+    /// The graveyard of each store, with its key.
+    list: Vec<(ComponentKey, GraveCell)>,
+    /// The place in `list` of the graveyard of each key; `NO_GRAVE` for a type without one.
+    at: Vec<u32>,
+}
+
+/// Fixed (structure): no graveyard for a type, in `Graves::at`.
+const NO_GRAVE: u32 = u32::MAX;
+
+impl Graves {
+    /// The graveyards of `list`, for the types `types` counts.
+    fn new(list: Vec<(ComponentKey, GraveCell)>, types: usize) -> Self {
+        let mut at = vec![NO_GRAVE; types];
+        for (place, (key, _)) in list.iter().enumerate() {
+            if let Some(slot) = at.get_mut(key.index()) {
+                *slot = t3dd_base::saturated_u32(place);
+            }
+        }
+        Self { list, at }
+    }
+
+    /// The graveyard of `key`, if its store has one.
+    pub(crate) fn of(&self, key: ComponentKey) -> Option<&GraveCell> {
+        let place = usize::try_from(*self.at.get(key.index())?).ok()?;
+        self.list.get(place).map(|(_, grave)| grave)
+    }
+
+    /// Every graveyard, with its key.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(ComponentKey, GraveCell)> {
+        self.list.iter()
+    }
+}
+
 /// The values of one entity in the graveyard under one label: the place of its value in each
-/// store that keeps one.
+/// store that keeps one; the switches of the rows given back, noted as they go.
 struct GraveValues<'g> {
-    graves: &'g [(ComponentKey, GraveCell)],
+    graves: &'g Graves,
     entity: EntityHandle,
     label: u64,
+    switches: &'g mut Vec<(ComponentKey, bool)>,
 }
 
 impl GraveValues<'_> {
     /// The graveyard of `key` and the place of the value of the entity in it.
     fn find(&self, key: ComponentKey) -> Option<(&GraveCell, usize)> {
-        let (_, cell) = self.graves.iter().find(|(grave, _)| *grave == key)?;
+        let cell = self.graves.of(key)?;
         let at = cell.try_borrow().ok()?.find(self.entity, self.label)?;
         Some((cell, at))
     }
@@ -488,8 +519,17 @@ impl ReviveSource for GraveValues<'_> {
         archetype: ArchetypeId,
         row: Row,
     ) -> Result<(), EcsError> {
-        let (cell, at) = self.find(key).ok_or(EcsError::NoComponent)?;
-        cell.exclusive()?.push_into(at, change, key, archetype, row)
+        let graves: &Graves = self.graves;
+        let cell = graves.of(key).ok_or(EcsError::NoComponent)?;
+        let at = cell
+            .shared()?
+            .find(self.entity, self.label)
+            .ok_or(EcsError::NoComponent)?;
+        let mut grave = cell.exclusive()?;
+        if let Some(on) = grave.switch_at(at) {
+            self.switches.push((key, on));
+        }
+        grave.push_into(at, change, key, archetype, row)
     }
 
     fn give_keyed(
@@ -596,7 +636,7 @@ impl World {
         let tick = self.cells.run_versions.tick().0;
         let state = &mut self.rollback;
         state.predicted_keys = predicted;
-        state.graves = graves;
+        state.graves = Graves::new(graves, types.len());
         state.active = true;
         state.floor = tick;
         state.floor_reason = FloorReason::Start;
@@ -628,8 +668,8 @@ impl World {
     fn plug_graves(&mut self) -> Result<(), EcsError> {
         let graves = core::mem::take(&mut self.rollback.graves);
         let mut plugged = Ok(());
-        for (key, grave) in &graves {
-            plugged = self.set_removed_row_sink(
+        for (key, grave) in graves.iter() {
+            plugged = self.plug_sink(
                 *key,
                 Some(Box::new(GraveSink {
                     grave: Arc::clone(grave),
@@ -650,12 +690,11 @@ impl World {
             return Ok(());
         }
         let graves = core::mem::take(&mut self.rollback.graves);
-        for (key, _) in &graves {
-            self.set_removed_row_sink(*key, None)?;
+        for (key, _) in graves.iter() {
+            self.plug_sink(*key, None)?;
         }
         self.hooks.keep_deaths = false;
         self.hooks.deaths.clear();
-        self.hooks.switches.clear();
         let deaths = core::mem::take(&mut self.rollback.deaths);
         for death in &deaths {
             // An index given back already (a birth undone since) is not held any more.
@@ -670,7 +709,6 @@ impl World {
         state.active = false;
         state.structure.clear();
         state.toggles.clear();
-        state.switches.clear();
         state.dead_open.clear();
         state.captures.clear();
         state.resources.clear();
@@ -789,12 +827,6 @@ impl World {
                     .toggles
                     .capacity()
                     .saturating_mul(size_of::<Labelled<Toggle>>()),
-            )
-            .saturating_add(
-                self.rollback
-                    .switches
-                    .capacity()
-                    .saturating_mul(size_of::<Labelled<SwitchKept>>()),
             );
         photos
             .saturating_add(graves)
@@ -841,12 +873,6 @@ impl World {
                     .toggles
                     .len()
                     .saturating_mul(size_of::<Labelled<Toggle>>()),
-            )
-            .saturating_add(
-                self.rollback
-                    .switches
-                    .len()
-                    .saturating_mul(size_of::<Labelled<SwitchKept>>()),
             );
         photos
             .saturating_add(graves)

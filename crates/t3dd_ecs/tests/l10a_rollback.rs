@@ -249,6 +249,9 @@ fn revived_entity_keeps_identity_authority_switch() -> Outcome {
         (Predicted::DECL, &Predicted),
     ]))?;
     world.insert_now(entity, Badge(77))?;
+    // Its switch off, other than at its birth: it comes back off.
+    let predicted = world.types().key_of::<Predicted>().ok_or("predicted")?;
+    world.set_enabled_now(entity, predicted, false)?;
     // The window opens on the world as it is: the entity is there at its floor.
     open_window(&mut world, 8, RollbackScope::All)?;
     step(&mut world, 1, |world| world.destroy_now(entity))?;
@@ -261,8 +264,7 @@ fn revived_entity_keeps_identity_authority_switch() -> Outcome {
         read::<t3dd_ecs::Authority>(&world, entity)?.map(|authority| authority.owner),
         Some(t3dd_ecs::MachineId(3))
     );
-    let predicted = world.types().key_of::<Predicted>().ok_or("predicted")?;
-    assert!(world.is_enabled(entity, predicted)?);
+    assert!(!world.is_enabled(entity, predicted)?);
     assert_eq!(read::<Badge>(&world, entity)?, Some(Badge(77)));
     Ok(())
 }
@@ -463,6 +465,8 @@ fn predicted_toggle_in_window() -> Outcome {
     world.rollback_to(TickIndex(2))?;
     assert_eq!(read::<Speed>(&world, entity)?, Some(Speed(3)));
     assert!(!world.is_enabled(entity, predicted)?);
+    // Back to the step before the mark: not older, not counted.
+    assert_eq!(world.rollback_status().unmarked_before_floor, 0);
     // Turned off at step 4: still followed, a going back to 3 puts it back exactly, switch on.
     step(&mut world, 3, |world| {
         world.set_enabled_now(entity, predicted, true)?;
@@ -478,7 +482,7 @@ fn predicted_toggle_in_window() -> Outcome {
     assert!(world.is_enabled(entity, predicted)?);
     // Back older than the step before the switch was turned on: counted.
     world.rollback_to(TickIndex(1))?;
-    assert!(world.rollback_status().unmarked_before_floor > 0);
+    assert_eq!(world.rollback_status().unmarked_before_floor, 1);
     Ok(())
 }
 
@@ -533,7 +537,7 @@ fn family_cursor_rolls_back_with_world() -> Outcome {
 #[test]
 fn capture_nodes_one_per_predicted_store_then_the_close() -> Outcome {
     let world = rewind_world()?;
-    let nodes = t3dd_ecs::rollback::capture_nodes(world.id(), world.types());
+    let nodes = t3dd_ecs::rollback::capture_nodes(world.id(), world.types(), RollbackScope::All);
     // The speed, the load, the placement, the global placement and the parent: the types
     // `predicted` with a column; then one exclusive node that closes the step.
     assert_eq!(nodes.stores.len(), 5);

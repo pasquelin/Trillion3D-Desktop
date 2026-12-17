@@ -48,8 +48,9 @@ off, counted (`links_refused` in `world.hierarchy.status`) and said in the journ
 (`spatial.link_refused`).
 
 Read the hierarchy back with `World::parent_of` and `World::for_each_child`, or as the link
-`spatial.parent`, as any link is read. `for_each_child` gives the children in the order they
-were attached; that order is not a simulated state: going back in time (see
+`spatial.parent`, as any link is read. `for_each_child` gives the children in their order
+among their siblings: the order of their attachment, or the place `ChildPlace::First`,
+`Before` or `After` gave one. That order is not a simulated state: going back in time (see
 [Going back in time](rewind.md)) gives each child its parent back, but may give the siblings
 another order, while the place of each entity in the world stays the same. A game that needs an
 order of its own (the weapon held first) keeps it in a component of its own, declared

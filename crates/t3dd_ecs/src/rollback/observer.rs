@@ -5,19 +5,21 @@
 //! takes the deaths the sinks held, and gives back at once the index of an entity it does not
 //! follow; and it raises the floor when something left the world whole: an entity followed
 //! destroyed whose rows the graveyard did not receive (moved into another world by `extract`),
-//! a link made or undone that touches an entity followed (links are not photographed in this
-//! lot). What a going back changes is not followed again.
+//! a link undone by the destruction of an entity followed, a link whose type destroys its
+//! source with its target made on an entity followed. Links are not photographed in this lot:
+//! any other link made or undone is not undone by a going back, and raises nothing. What a
+//! going back changes is not followed again.
 
 use core::mem;
 
 use super::grave::OPEN;
-use super::{Death, Labelled, RollbackScope, SwitchKept};
+use super::{Death, Labelled, RollbackScope};
 use crate::entity::EntityHandle;
 use crate::entity::observer::{
     AppliedFrom, BatchOrigin, StructureKind, StructureObserver, StructureRecord,
 };
 use crate::entity::world::{World, index_of};
-use crate::registry::{ArchetypeId, ComponentKey};
+use crate::registry::ArchetypeId;
 
 /// The observer of the structure of the going back: it holds nothing; the state is the world's.
 pub(crate) struct RollbackObserver;
@@ -33,27 +35,21 @@ impl World {
     /// while it is called, which `notify` gives here though no observer is told of them.
     pub(crate) fn follow_application(&mut self, records: &[StructureRecord], from: &AppliedFrom) {
         let mut deaths = mem::take(&mut self.rollback.deaths_seen);
-        let mut switches = mem::take(&mut self.rollback.switches_seen);
         deaths.clear();
-        switches.clear();
         deaths.append(&mut self.hooks.deaths);
-        switches.append(&mut self.hooks.switches);
         if self.rollback.active && !self.rollback.restoring {
-            self.follow_records(records, from, &deaths, &switches);
+            self.follow_records(records, from, &deaths);
         }
         deaths.clear();
-        switches.clear();
         self.rollback.deaths_seen = deaths;
-        self.rollback.switches_seen = switches;
     }
 
-    /// `follow_application`, the deaths and the switches of the application taken.
+    /// `follow_application`, the deaths of the application taken.
     fn follow_records(
         &mut self,
         records: &[StructureRecord],
         from: &AppliedFrom,
         deaths: &[(EntityHandle, ArchetypeId)],
-        switches: &[(EntityHandle, ComponentKey, bool)],
     ) {
         if let AppliedFrom::Batch {
             origin: BatchOrigin::Service { owner },
@@ -63,14 +59,10 @@ impl World {
             self.rollback.service_pending = Some(*owner);
         }
         let marked = self.rollback.scope == RollbackScope::Marked;
-        // The deaths the sinks held: followed, kept with the archetype they left and their
-        // switches; otherwise given back at once, and their values dropped from the graveyard.
-        // The switches of each death follow it, in the same order (`SinkTarget::fate`).
-        let mut rest = switches;
+        // The deaths the sinks held: followed, kept with the archetype they left (their values
+        // and switches are in the graveyard); otherwise given back at once, and their values
+        // dropped from the graveyard.
         for &(entity, archetype) in deaths {
-            let count = rest.iter().take_while(|(dead, ..)| *dead == entity).count();
-            let (own, after) = rest.split_at(count);
-            rest = after;
             let followed = if marked {
                 self.marked_followed(index_of(entity))
             } else {
@@ -82,14 +74,8 @@ impl World {
                     label: OPEN,
                     item: Death { entity, archetype },
                 });
-                for &(entity, key, on) in own {
-                    self.rollback.switches.push_back(Labelled {
-                        label: OPEN,
-                        item: SwitchKept { entity, key, on },
-                    });
-                }
             } else {
-                for (_, grave) in &self.rollback.graves {
+                for (_, grave) in self.rollback.graves.iter() {
                     if let Ok(mut grave) = grave.try_borrow_mut() {
                         grave.drop_open(entity);
                     }
@@ -102,8 +88,8 @@ impl World {
         // followed now, one that died followed in the application (its records before its
         // death are of an entity followed), one that lost a type `predicted` (the archetype it
         // left carried it).
+        // Empty between two calls: each call clears only the bits it set.
         let mut here = mem::take(&mut self.rollback.followed_here);
-        here.clear();
         for record in records {
             let entity = record.entity();
             let index = index_of(entity);
@@ -149,11 +135,8 @@ impl World {
                     }
                     if followed {
                         self.keep_record(*record);
-                    } else if let Some((_, grave)) = self
-                        .rollback
-                        .graves
-                        .iter()
-                        .find(|(key, _)| Some(*key) == record.key())
+                    } else if let Some(grave) =
+                        record.key().and_then(|key| self.rollback.graves.of(key))
                         && let Ok(mut grave) = grave.try_borrow_mut()
                     {
                         grave.drop_open(entity);
@@ -211,7 +194,9 @@ impl World {
                 StructureKind::Replace => {}
             }
         }
-        here.clear();
+        for record in records {
+            here.remove(index_of(record.entity()));
+        }
         self.rollback.followed_here = here;
     }
 

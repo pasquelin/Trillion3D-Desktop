@@ -680,17 +680,16 @@ impl ReplaySource for LaneSource<'_> {
             .ok_or(EcsError::NoSuchRow)
     }
 
-    fn sink(&mut self) -> Option<SinkParts<'_>> {
+    fn sink(&mut self) -> Result<Option<SinkParts<'_>>, EcsError> {
         if self.sink.is_none() {
             let (cells, key, any_sink) = self.sinks;
-            // Borrowed elsewhere only by a defect of order: the row then goes as without a
-            // sink, the going back finding no value for it and refusing to bring it back.
-            self.sink = sink_of(cells, any_sink, key).ok().flatten();
+            self.sink = sink_of(cells, any_sink, key)?;
         }
-        self.sink
+        Ok(self
+            .sink
             .as_mut()
             .and_then(|slot| slot.as_mut())
-            .map(crate::storage::SinkSlot::parts)
+            .map(crate::storage::SinkSlot::parts))
     }
 }
 
@@ -1116,11 +1115,12 @@ impl ReplaySource for NodeSource<'_> {
             .ok_or(EcsError::NoSuchRow)
     }
 
-    fn sink(&mut self) -> Option<SinkParts<'_>> {
-        self.sink
+    fn sink(&mut self) -> Result<Option<SinkParts<'_>>, EcsError> {
+        Ok(self
+            .sink
             .as_mut()
             .and_then(|slot| slot.as_mut())
-            .map(crate::storage::SinkSlot::parts)
+            .map(crate::storage::SinkSlot::parts))
     }
 }
 
@@ -2790,17 +2790,13 @@ impl Planner<'_> {
         let Some(location) = self.live(entity) else {
             return Ok(());
         };
-        // What the sinks say of its index, and its switches, read before anything changes: a
-        // sink borrowed elsewhere refuses the destruction whole (docs/design/ecs.md amendment
-        // 82, draft).
+        // What the sinks say of its index, read before anything changes: a sink borrowed
+        // elsewhere refuses the destruction whole (docs/design/ecs.md amendment 82, draft). The
+        // switches of its rows are read by the node of each store, at its replay, where the row
+        // really is.
         let fate = if self.hooks.any_sink {
             let columns = self.graph.get(location.archetype)?.columns();
-            self.hooks.sinks(self.cells).fate(
-                &mut self.change,
-                (location.archetype, location.row),
-                columns,
-                entity,
-            )?
+            self.hooks.sinks(self.cells).fate(columns, entity)?
         } else {
             IndexFate::Free
         };
@@ -2896,6 +2892,11 @@ impl Planner<'_> {
         match fate {
             IndexFate::Free => self.entities.release(entity)?,
             IndexFate::Hold => self.entities.hold(entity)?,
+        }
+        if self.hooks.any_sink {
+            self.hooks
+                .sinks(self.cells)
+                .note_death(entity, location.archetype, fate);
         }
         self.st.report.destroyed = self.st.report.destroyed.saturating_add(1);
         Ok(())

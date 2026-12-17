@@ -39,6 +39,13 @@ pub(crate) trait GraveRows: Send + Sync {
         from: &mut dyn DetachedColumn,
         at: u32,
     ) -> Result<(), EcsError>;
+    /// The switch the row of the newest open value of `entity` had (`RemovedRowSink::
+    /// take_switch`), kept with it.
+    fn note_switch(&mut self, entity: EntityHandle, on: bool);
+    /// The switch kept with the value at `at`, if its type has one.
+    fn switch_at(&self, at: usize) -> Option<bool>;
+    /// The values kept under `label` and not given back yet.
+    fn count_label(&self, label: u64) -> u32;
     /// Closes the open values under `label`.
     fn settle(&mut self, label: u64);
     /// Drops the open values of `entity`: an entity the going back does not follow.
@@ -88,11 +95,13 @@ pub(crate) fn grave_for<T: Reflected>() -> Box<dyn GraveRows> {
     })
 }
 
-/// One value kept: the entity, the label of its step, the value (none once given back).
+/// One value kept: the entity, the label of its step, the value (none once given back), and
+/// the switch of its row for a type that has one.
 struct Kept<T> {
     entity: EntityHandle,
     label: u64,
     value: Option<T>,
+    switch: Option<bool>,
 }
 
 /// The graveyard of `T`.
@@ -139,8 +148,34 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
             entity,
             label: OPEN,
             value: Some(value),
+            switch: None,
         });
         Ok(())
+    }
+
+    fn note_switch(&mut self, entity: EntityHandle, on: bool) {
+        if let Some(kept) = self.kept.back_mut()
+            && kept.label == OPEN
+            && kept.entity == entity
+        {
+            kept.switch = Some(on);
+        }
+    }
+
+    fn switch_at(&self, at: usize) -> Option<bool> {
+        self.kept.get(at)?.switch
+    }
+
+    fn count_label(&self, label: u64) -> u32 {
+        let kept = self
+            .kept
+            .iter()
+            .rev()
+            .skip_while(|kept| kept.label != label && (kept.label == OPEN || kept.label > label))
+            .take_while(|kept| kept.label == label)
+            .filter(|kept| kept.value.is_some())
+            .count();
+        t3dd_base::saturated_u32(kept)
     }
 
     fn settle(&mut self, label: u64) {
@@ -262,6 +297,12 @@ impl RemovedRowSink for GraveSink {
         // finds no value and refuses to bring the entity back, never a wrong one.
         if let Ok(mut grave) = self.grave.try_borrow_mut() {
             let _kept = grave.take(entity, row, at);
+        }
+    }
+
+    fn take_switch(&mut self, entity: EntityHandle, on: bool) {
+        if let Ok(mut grave) = self.grave.try_borrow_mut() {
+            grave.note_switch(entity, on);
         }
     }
 

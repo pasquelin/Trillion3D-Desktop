@@ -106,6 +106,9 @@ pub trait RemovedRowSink: Send + Sync {
     /// The row of `entity` that leaves: the row `at` of `row`, a detached column of the type
     /// of the store, emptied after the call.
     fn take_row(&mut self, entity: EntityHandle, row: &mut dyn DetachedColumn, at: u32);
+    /// The switch the row `take_row` just gave had (false for a type without a switch), told
+    /// right after it: what the row comes back with. Nothing by default.
+    fn take_switch(&mut self, _entity: EntityHandle, _on: bool) {}
     /// The entity `entity`, which had a row in the store, is destroyed: whether its index goes
     /// to the free list or is held.
     fn on_destroy(&mut self, entity: EntityHandle) -> IndexFate;
@@ -129,15 +132,14 @@ pub(crate) struct Hooks {
     /// amendment 75 point 4), taken by it after each application.
     #[cfg(feature = "rollback")]
     pub(crate) deaths: Vec<(EntityHandle, ArchetypeId)>,
-    /// The switches of the types of each entity of `deaths` when it left, read before its row
-    /// went: what the graveyard gives back with it.
-    #[cfg(feature = "rollback")]
-    pub(crate) switches: Vec<(EntityHandle, ComponentKey, bool)>,
-    /// Whether the graveyard of the rollback takes `deaths` and `switches` after each
-    /// application: written there only then, so that a sink of a host that holds an index
-    /// never makes them grow (docs/design/ecs.md amendment 82, draft).
+    /// Whether the graveyard of the rollback takes `deaths` after each application: written
+    /// there only then, so that a sink of a host that holds an index never makes them grow
+    /// (docs/design/ecs.md amendment 82, draft).
     #[cfg(feature = "rollback")]
     pub(crate) keep_deaths: bool,
+    /// The switches of the row a change made at once is taking out, by type, read before the
+    /// row goes (`SinkTarget::keep_switches`), told to the sinks with the row; their room kept.
+    pub(crate) switch_of: Vec<(ComponentKey, bool)>,
 }
 
 impl Hooks {
@@ -150,8 +152,7 @@ impl Hooks {
             taken: &mut self.taken_sinks,
             #[cfg(feature = "rollback")]
             deaths: self.keep_deaths.then_some(&mut self.deaths),
-            #[cfg(feature = "rollback")]
-            switches: self.keep_deaths.then_some(&mut self.switches),
+            switch_of: &mut self.switch_of,
         }
     }
 }
@@ -170,23 +171,18 @@ pub(crate) struct SinkTarget<'h> {
     /// graveyard of the rollback takes them.
     #[cfg(feature = "rollback")]
     deaths: Option<&'h mut Vec<(EntityHandle, ArchetypeId)>>,
-    /// Where the switches of such an entity are noted, before its row goes.
-    #[cfg(feature = "rollback")]
-    switches: Option<&'h mut Vec<(EntityHandle, ComponentKey, bool)>>,
+    /// The switches of the row being taken out, by type (`keep_switches`).
+    switch_of: &'h mut Vec<(ComponentKey, bool)>,
 }
 
 impl SinkTarget<'_> {
-    /// What the sinks of the stores of `columns` (the columns of `archetype`, the archetype
-    /// `entity` leaves from its row `row`) say of its index: held when one holds it, freed
-    /// otherwise; a slot taken out of its cell is asked where it is. An entity held is noted,
-    /// for the graveyard of the rollback, with its archetype, then the switch of each of its
-    /// types that has one, read through `change`: its switches follow its death, in the same
-    /// order. Asked before the row goes, so that a cell borrowed elsewhere (`Busy`) refuses the
-    /// destruction before anything changes.
+    /// What the sinks of the stores of `columns` say of the index of `entity`, which leaves:
+    /// held when one holds it, freed otherwise; a slot taken out of its cell is asked where it
+    /// is. Asked before anything changes, so that a cell borrowed elsewhere (`Busy`) refuses
+    /// the destruction before it starts; the death is noted only once its row is gone
+    /// (`note_death`).
     pub(crate) fn fate(
         &mut self,
-        change: &mut crate::storage::Change<'_>,
-        (archetype, row): (ArchetypeId, crate::storage::Row),
         columns: &[ComponentKey],
         entity: EntityHandle,
     ) -> Result<IndexFate, EcsError> {
@@ -208,21 +204,45 @@ impl SinkTarget<'_> {
                 fate = IndexFate::Hold;
             }
         }
+        Ok(fate)
+    }
+
+    /// Notes, for the graveyard of the rollback, that `entity` left `archetype` and that a sink
+    /// holds its index (`fate`): once its row is gone, never before, so that a destruction
+    /// refused on its way notes nothing.
+    pub(crate) fn note_death(
+        &mut self,
+        entity: EntityHandle,
+        archetype: ArchetypeId,
+        fate: IndexFate,
+    ) {
         #[cfg(feature = "rollback")]
         if fate == IndexFate::Hold
-            && let (Some(deaths), Some(switches)) =
-                (self.deaths.as_deref_mut(), self.switches.as_deref_mut())
+            && let Some(deaths) = self.deaths.as_deref_mut()
         {
             deaths.push((entity, archetype));
-            for &key in columns {
-                if self.cells.types.decl(key)?.toggle {
-                    switches.push((entity, key, change.switch(key, archetype, row)?));
-                }
-            }
         }
         #[cfg(not(feature = "rollback"))]
-        let _ = (change, archetype, row);
-        Ok(fate)
+        let _ = (entity, archetype, fate);
+    }
+
+    /// Reads, before a change made at once takes the row `row` of `archetype` out, the switch of
+    /// each type of `columns` that has one and a sink: told to its sink with the row
+    /// (`deliver`). The node of a store reads it itself at its replay.
+    pub(crate) fn keep_switches(
+        &mut self,
+        change: &mut crate::storage::Change<'_>,
+        (archetype, row): (ArchetypeId, crate::storage::Row),
+        columns: &[ComponentKey],
+    ) -> Result<(), EcsError> {
+        self.switch_of.clear();
+        for &key in columns {
+            if self.cells.types.decl(key)?.toggle && self.slot(key).is_some() {
+                self.switch_of
+                    .push((key, change.switch(key, archetype, row)?));
+            }
+        }
+        Ok(())
     }
 
     /// The slot of the sink of `key`, taken out of its cell at its first use; `None` for a
@@ -246,14 +266,19 @@ impl SinkTarget<'_> {
         self.taken.get_mut(at).map(|(_, slot)| slot)
     }
 
-    /// Gives each sink the row of `entity` its column took, then empties the column.
+    /// Gives each sink the row of `entity` its column took, and its switch when one was read
+    /// (`keep_switches`), then empties the column.
     pub(crate) fn deliver(&mut self, entity: EntityHandle) {
-        for (_, slot) in self.taken.iter_mut() {
+        for (key, slot) in self.taken.iter_mut() {
             if !slot.scratch.is_empty() {
                 slot.sink.take_row(entity, &mut *slot.scratch, 0);
+                if let Some(&(_, on)) = self.switch_of.iter().find(|(of, _)| of == key) {
+                    slot.sink.take_switch(entity, on);
+                }
                 slot.scratch.clear();
             }
         }
+        self.switch_of.clear();
     }
 }
 
@@ -345,6 +370,23 @@ impl World {
         store: ComponentKey,
         sink: Option<Box<dyn RemovedRowSink>>,
     ) -> Result<(), EcsError> {
+        // The window of the going back holds a sink on every store: one plugged over it would
+        // take the place of its graveyard (docs/design/ecs.md amendment 82, draft).
+        #[cfg(feature = "rollback")]
+        if self.rollback.active {
+            return Err(EcsError::RollbackSinkTaken);
+        }
+        self.plug_sink(store, sink)
+    }
+
+    /// `set_removed_row_sink`, without the refusal of an open window: the graveyard plugs and
+    /// unplugs its own sinks through it. A slot of the store a change left in the room of the
+    /// hooks (its cell borrowed elsewhere then) goes: the sink plugged now is the store's.
+    pub(crate) fn plug_sink(
+        &mut self,
+        store: ComponentKey,
+        sink: Option<Box<dyn RemovedRowSink>>,
+    ) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
@@ -363,6 +405,7 @@ impl World {
             sink,
             scratch: decl.detached(),
         });
+        self.hooks.taken_sinks.retain(|(taken, _)| *taken != store);
         // A sink unplugged gives the fast paths back when it was the last one.
         self.hooks.any_sink = self.cells.deferred.any_sink();
         Ok(())

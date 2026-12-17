@@ -319,7 +319,7 @@ impl RekeyRefusal {
                 "prepare the new keys on the world that applies them (`World::prepare_rekey`)"
             }
             Self::RollbackWindowOpen => {
-                "close the window first (`World::set_rollback_scope` with a window of zero), reload, then open it again"
+                "close the window first (set `ecs.rollback.window_ticks` to 0, then `World::set_rollback_scope`), reload, then open it again"
             }
         }
     }

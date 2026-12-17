@@ -116,27 +116,63 @@ impl World {
     /// Refuses a going back to `target` that could not bring back an entity destroyed after it
     /// whole (a value of a column of the archetype it left missing from the graveyard): the
     /// oldest step it can go back to is then the step of that death.
-    fn check_deaths(&self, target: u64) -> Result<(), EcsError> {
+    fn check_deaths(&mut self, target: u64) -> Result<(), EcsError> {
+        let mut needed = mem::take(&mut self.rollback.needed);
+        let checked = self.count_needed(target, &mut needed);
+        needed.clear();
+        self.rollback.needed = needed;
+        checked
+    }
+
+    /// `check_deaths`, step by step from the newest: for each step undone, the values each
+    /// graveyard must give back (one per column of each entity destroyed, one per component
+    /// removed), counted once, against the values it keeps under that step.
+    fn count_needed(&self, target: u64, needed: &mut Vec<u32>) -> Result<(), EcsError> {
         let graph = self.cells.archetypes()?;
-        for death in self.rollback.deaths.iter().rev() {
-            if death.label <= target {
+        let state = &self.rollback;
+        let mut deaths = state.deaths.iter().rev().peekable();
+        let mut records = state.structure.iter().rev().peekable();
+        while let Some(label) = deaths.peek().map(|death| death.label) {
+            if label <= target {
                 break;
             }
-            let Death { entity, archetype } = death.item;
-            for &key in graph.get(archetype)?.columns() {
-                let holds = self
-                    .rollback
-                    .graves
-                    .iter()
-                    .find(|(grave, _)| *grave == key)
-                    .is_some_and(|(_, grave)| {
-                        grave
-                            .try_borrow()
-                            .is_ok_and(|grave| grave.find(entity, death.label).is_some())
-                    });
-                if !holds {
+            needed.clear();
+            needed.resize(self.cells.types.len(), 0);
+            let mut need = |key: crate::registry::ComponentKey| {
+                if let Some(count) = needed.get_mut(key.index()) {
+                    *count = count.saturating_add(1);
+                }
+            };
+            while let Some(death) = deaths.next_if(|death| death.label == label) {
+                let Death { archetype, .. } = death.item;
+                for &key in graph.get(archetype)?.columns() {
+                    need(key);
+                }
+            }
+            while records.next_if(|record| record.label > label).is_some() {}
+            while let Some(record) = records.next_if(|record| record.label == label) {
+                if record.item.kind() == StructureKind::Remove
+                    && let Some(key) = record.item.key()
+                {
+                    need(key);
+                }
+            }
+            for (at, &count) in needed.iter().enumerate() {
+                if count == 0 {
+                    continue;
+                }
+                let Some(grave) = u16::try_from(at)
+                    .ok()
+                    .and_then(|raw| state.graves.of(crate::registry::ComponentKey(raw)))
+                else {
+                    continue;
+                };
+                let kept = grave
+                    .try_borrow()
+                    .map_or(0, |grave| grave.count_label(label));
+                if kept < count {
                     return Err(EcsError::RollbackTooOld {
-                        floor: TickIndex(death.label),
+                        floor: TickIndex(label),
                     });
                 }
             }
@@ -160,16 +196,8 @@ impl World {
                 .switches
                 .saturating_add(self.undo_switches(label, target)?);
             report.resources = report.resources.saturating_add(self.undo_resources(label)?);
-            for (_, grave) in &self.rollback.graves {
+            for (_, grave) in self.rollback.graves.iter() {
                 grave.exclusive()?.pop_label(label);
-            }
-            while self
-                .rollback
-                .switches
-                .back()
-                .is_some_and(|kept| kept.label == label)
-            {
-                self.rollback.switches.pop_back();
             }
             // A death of the step no record brought back (none kept by a defect): its index
             // given back, so that the label is spent and the walk goes on.
@@ -285,50 +313,50 @@ impl World {
             return Ok(false);
         };
         let graves = mem::take(&mut self.rollback.graves);
+        let mut switches = mem::take(&mut self.rollback.revived_switches);
+        switches.clear();
         let mut source = GraveValues {
             graves: &graves,
             entity,
             label,
+            switches: &mut switches,
         };
         let revived = self.revive(entity, death.item.archetype, &mut source, records);
         self.rollback.graves = graves;
-        revived?;
-        self.give_back_switches(entity, label)?;
-        Ok(true)
+        let given = revived.and_then(|()| self.give_back_switches(entity, &switches));
+        switches.clear();
+        self.rollback.revived_switches = switches;
+        given.map(|()| true)
     }
 
-    /// Gives `entity`, brought back from the graveyard, the switches it had when it was
-    /// destroyed in the step `label` (a row pushed again takes the switch of a birth); in the
-    /// scope `marked`, it is followed again as its switch `Predicted` says.
-    fn give_back_switches(&mut self, entity: EntityHandle, label: u64) -> Result<(), EcsError> {
+    /// Gives `entity`, brought back from the graveyard, the switches its rows had when it was
+    /// destroyed, kept with their values and noted as they went back (`switches`): a row pushed
+    /// again takes the switch of a birth. In the scope `marked`, it is followed again as its
+    /// switch `Predicted` says.
+    fn give_back_switches(
+        &mut self,
+        entity: EntityHandle,
+        switches: &[(crate::registry::ComponentKey, bool)],
+    ) -> Result<(), EcsError> {
         let location = self.cells.entities()?.locate(entity)?;
-        let mut at = self.rollback.switches.len();
-        while at > 0 {
-            at -= 1;
-            let Some(kept) = self.rollback.switches.get(at).copied() else {
-                break;
-            };
-            if kept.label < label && kept.label != OPEN {
-                break;
-            }
-            if kept.label != label || kept.item.entity != entity {
+        let mut on_predicted = false;
+        for &(key, on) in switches {
+            if !self.cells.types.decl(key)?.toggle {
                 continue;
             }
             self.cells.stores.set_switch(
-                kept.item.key,
+                key,
                 location.archetype,
                 location.row,
-                kept.item.on,
+                on,
                 self.version,
             )?;
-            if self.rollback.scope == super::RollbackScope::Marked
-                && Some(kept.item.key) == self.cells.predicted_key
-                && kept.item.on
-            {
-                let index = index_of(entity);
-                self.rollback.on.insert(index);
-                self.cells.rollback.followed.exclusive()?.insert(index);
-            }
+            on_predicted |= on && Some(key) == self.cells.predicted_key;
+        }
+        if self.rollback.scope == super::RollbackScope::Marked && on_predicted {
+            let index = index_of(entity);
+            self.rollback.on.insert(index);
+            self.cells.rollback.followed.exclusive()?.insert(index);
         }
         Ok(())
     }
@@ -354,21 +382,31 @@ impl World {
         }
         let graves = mem::take(&mut self.rollback.graves);
         let given = (|| {
-            let Some((_, grave)) = graves.iter().find(|(grave, _)| *grave == key) else {
-                return Ok(false);
+            let Some(grave) = graves.of(key) else {
+                return Ok(None);
             };
             let Some(at) = grave.shared()?.find(entity, label) else {
-                return Ok(false);
+                return Ok(None);
             };
+            // The switch the row had when it left, read before its value goes back.
+            let switch = grave.shared()?.switch_at(at);
             let mut outcome = Ok(());
             grave.exclusive()?.give_value(at, &mut |value| {
                 outcome = self.restore_component(entity, key, value, records);
                 Ok(())
             })?;
-            outcome.map(|()| true)
+            outcome.map(|()| Some(switch))
         })();
         self.rollback.graves = graves;
-        given
+        let Some(switch) = given? else {
+            return Ok(false);
+        };
+        if decl.toggle
+            && let Some(on) = switch
+        {
+            self.give_back_switches(entity, &[(key, on)])?;
+        }
+        Ok(true)
     }
 
     /// Gives back the old values of the rows of every photo kept under `label`; returns how

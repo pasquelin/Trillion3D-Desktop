@@ -36,9 +36,11 @@ Of a followed entity, the going back gives back:
 - the resources declared `predicted` (the seed of the world, the players, the cursor of a
   family);
 - in the scope `marked`, its switch `Predicted`: an entity marked at a step and taken back to an
-  older one loses the mark, since its state before was not followed (counted in
-  `unmarked_before_floor`); an entity unmarked at a step stays followed until that step passes
-  under the floor, so a going back before it puts it back exactly, mark included.
+  older one loses the mark, since its state before was not followed; it is counted in
+  `unmarked_before_floor` only when the going back reaches older than the step before the one
+  it was marked at. An entity unmarked at a step stays followed until that step passes under
+  the floor, so a going back before it puts it back exactly, mark included;
+- the switch of each row (`toggle`), with its value, and with an entity brought back.
 
 A component that is not `predicted` is never given back by a value: it holds what the authority
 says, or what is local to the machine (the rendering, the interface). A row given back counts as
@@ -53,7 +55,10 @@ The floor is the oldest step a world can still go back to. It rises:
 | the window: steps older than it are given back | `window` | `ecs.rollback_too_old`, with the floor |
 | the part of the bound of the memory of this world (`ecs.rollback.max_bytes`): its oldest steps are given back | `memory` | `ecs.rollback_too_old`, with the floor |
 | a batch of a service, such as a load of the scene or an edit of a running game, applied at that step | `service_batch` | `ecs.rollback_before_load`, with the step and the service |
-| something left the world whole at that step: a followed entity moved into another world, a link undone by the destruction of a followed entity | `left_whole` | `ecs.rollback_before_load`, with the step, the world named |
+| something left the world whole at that step: a followed entity moved into another world, a link undone by the destruction of a followed entity, a link whose type destroys its source with its target made on a followed entity (a going back that undid the birth of the target takes the target alone, never its sources) | `left_whole` | `ecs.rollback_before_load`, with the step, the module `ecs` named |
+
+Links are not photographed yet: any other link made or undone is kept as it is by a going back,
+and raises no floor.
 
 A batch the game makes itself (`BatchOrigin::World`) and the content of a cell of an open world
 (`BatchOrigin::Cell`) never raise the floor: a going back takes them away, and playing the steps
@@ -70,8 +75,9 @@ not followed gives its index back at once.
 
 The graveyard is a sink of removed rows on every store: the window does not open while a sink
 of your own is plugged on a store (`ecs.rollback_sink_taken`); unplug it first. A reload of the
-types of the world waits for the window to close (`ecs.rekey_refused`): close it, reload, and
-open it again.
+types of the world waits for the window to close (`ecs.rekey_refused`): set
+`ecs.rollback.window_ticks` to 0 and call `set_rollback_scope` again to close it, reload, then
+open it again. A sink plugged while the window is open is refused the same way.
 
 ## The order of the siblings
 
@@ -84,7 +90,8 @@ an order of its own (the weapon held first), keep it in a component of its own, 
 
 A system that writes the placements must be declared `predicted`: a system that is not,
 writing a type `predicted`, would write what no going back gives back and no replay plays
-again. The scope `all` refuses such a graph (`check_rollback_all_scope`).
+again. `check_rollback_all_scope` says whether the systems of a graph keep that rule; no part
+of the engine calls it yet, so it is not yet applied when a track turns predicting.
 
 ## From a terminal
 

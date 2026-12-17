@@ -243,8 +243,8 @@ fn the_scope_all_refuses_bare_births_and_resources_written_unpredicted() -> Outc
     Ok(())
 }
 
-/// A sink of a host that keeps nothing and frees every index.
-struct HostSink;
+/// A sink of a host that counts the rows it receives and frees every index.
+struct HostSink(std::sync::Arc<std::sync::atomic::AtomicU32>);
 
 impl t3dd_ecs::RemovedRowSink for HostSink {
     fn take_row(
@@ -253,6 +253,7 @@ impl t3dd_ecs::RemovedRowSink for HostSink {
         _row: &mut dyn t3dd_ecs::DetachedColumn,
         _at: u32,
     ) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn on_destroy(&mut self, _entity: t3dd_ecs::EntityHandle) -> t3dd_ecs::deferred::IndexFate {
@@ -264,7 +265,8 @@ impl t3dd_ecs::RemovedRowSink for HostSink {
 fn the_window_never_opens_over_a_sink_of_a_host() -> Outcome {
     let mut world = rewind_world()?;
     let speed = key_of::<Speed>(&world)?;
-    world.set_removed_row_sink(speed, Some(Box::new(HostSink)))?;
+    let taken = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    world.set_removed_row_sink(speed, Some(Box::new(HostSink(taken.clone()))))?;
     let refused = open_window(&mut world, 8, RollbackScope::All)
         .err()
         .ok_or("refused")?;
@@ -272,8 +274,113 @@ fn the_window_never_opens_over_a_sink_of_a_host() -> Outcome {
         refused.downcast_ref::<EcsError>(),
         Some(&EcsError::RollbackSinkTaken)
     );
-    // The sink of the host is still there, and the window closed.
+    // The window closed, and the sink of the host still receives the rows, the index freed.
     assert_eq!(world.rollback_window(), 0);
+    let entity = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(1))]))?;
+    let index = entity.raw().index();
+    world.destroy_now(entity)?;
+    assert_eq!(taken.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let next = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(2))]))?;
+    assert_eq!(next.raw().index(), index);
+    Ok(())
+}
+
+#[test]
+fn no_sink_is_plugged_over_an_open_window() -> Outcome {
+    let mut world = rewind_world()?;
+    let speed = key_of::<Speed>(&world)?;
+    open_window(&mut world, 8, RollbackScope::All)?;
+    let taken = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    assert_eq!(
+        world
+            .set_removed_row_sink(speed, Some(Box::new(HostSink(taken))))
+            .err(),
+        Some(EcsError::RollbackSinkTaken)
+    );
+    // The graveyard is still the sink: a destroyed entity comes back.
+    let entity = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(1))]))?;
+    step(&mut world, 1, |_| Ok(()))?;
+    step(&mut world, 2, |world| world.destroy_now(entity))?;
+    world.rollback_to(TickIndex(1))?;
+    assert!(world.contains(entity));
+    Ok(())
+}
+
+#[test]
+fn switches_come_back_through_the_deferred_path() -> Outcome {
+    let mut world = rewind_world()?;
+    let writer = deferred_writer(&mut world)?;
+    let placement = key_of::<Placement>(&world)?;
+    // Three entities of one archetype, the last on; the first two destroyed in one
+    // application: the last row moves into the place of the first while the plan runs.
+    let mut made = Vec::new();
+    for _ in 0..3 {
+        made.push(world.create_now(&mut ReflectedValues(&[(
+            Placement::DECL,
+            &Placement::default(),
+        )]))?);
+    }
+    world.set_enabled_now(made[0], placement, true)?;
+    world.set_enabled_now(made[2], placement, true)?;
+    let fresh = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(1))]))?;
+    open_window(&mut world, 8, RollbackScope::All)?;
+    step(&mut world, 1, |world| {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.destroy(made[0]);
+            deferred.destroy(made[1]);
+            // A type with a switch given, then the entity destroyed, in the same application.
+            deferred.insert(fresh, Placement::default());
+            deferred.destroy(fresh);
+        })
+    })?;
+    world.rollback_to(TickIndex(0))?;
+    assert!(world.is_enabled(made[0], placement)?);
+    assert!(!world.is_enabled(made[1], placement)?);
+    assert!(world.is_enabled(made[2], placement)?);
+    assert!(world.contains(fresh));
+    assert!(!world.has(fresh, placement)?);
+    Ok(())
+}
+
+#[test]
+fn a_switch_removed_comes_back_with_its_component() -> Outcome {
+    let mut world = rewind_world()?;
+    let placement = key_of::<Placement>(&world)?;
+    let entity = world.create_now(&mut ReflectedValues(&[
+        (Speed::DECL, &Speed(1)),
+        (Placement::DECL, &Placement::default()),
+    ]))?;
+    // Off at its birth, turned on.
+    world.set_enabled_now(entity, placement, true)?;
+    open_window(&mut world, 8, RollbackScope::All)?;
+    step(&mut world, 1, |world| world.remove_now(entity, placement))?;
+    world.rollback_to(TickIndex(0))?;
+    assert!(world.is_enabled(entity, placement)?);
+    Ok(())
+}
+
+#[test]
+fn the_window_opens_again_after_a_reload_of_the_types() -> Outcome {
+    let mut world = rewind_world()?;
+    let entity = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(1))]))?;
+    open_window(&mut world, 8, RollbackScope::All)?;
+    open_window(&mut world, 0, RollbackScope::All)?;
+    // New types, a module declared first: every key of the world moves, `Speed`'s with them.
+    let mut types = TypeRegistry::new();
+    types.declare(&OTHER);
+    types.declare(&t3dd_ecs::spatial::SPATIAL_TYPES);
+    types.declare(&crate::support::REWIND);
+    types.declare_resources(&t3dd_ecs::spatial::SPATIAL_RESOURCES);
+    types.declare_resources(&crate::support::REWIND_RESOURCES);
+    let frozen = types.freeze()?;
+    let before = key_of::<Speed>(&world)?;
+    world.rekey(&frozen)?;
+    assert_ne!(key_of::<Speed>(&world)?, before);
+    open_window(&mut world, 8, RollbackScope::All)?;
+    step(&mut world, 1, |world| world.insert_now(entity, Speed(9)))?;
+    world.rollback_to(TickIndex(0))?;
+    assert_eq!(read::<Speed>(&world, entity)?, Some(Speed(1)));
     Ok(())
 }
 

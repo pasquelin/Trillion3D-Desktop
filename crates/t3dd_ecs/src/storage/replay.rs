@@ -132,8 +132,9 @@ pub(crate) trait ReplaySource {
     fn copy(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn Any, EcsError>;
     /// The path recorded at `at`.
     fn path(&self, at: ValueAt) -> Result<FieldPath, EcsError>;
-    /// The sink of the removed rows of the store, and the detached column it reads them in.
-    fn sink(&mut self) -> Option<SinkParts<'_>>;
+    /// The sink of the removed rows of the store, and the detached column it reads them in;
+    /// `Busy` when its cell is borrowed elsewhere, so that a row is never dropped past it.
+    fn sink(&mut self) -> Result<Option<SinkParts<'_>>, EcsError>;
 }
 
 /// A sink of removed rows and the detached column it reads one row in.
@@ -229,11 +230,22 @@ fn replay_op(
             last,
             to,
             entity,
-        } => match (to, source.sink()) {
+        } => match (to, source.sink()?) {
             (None, Some((sink, scratch))) => {
+                // The switch of the row read here, where the row really is at the replay, and
+                // told with it (docs/design/ecs.md amendment 82, draft); a type without one has
+                // none to tell.
+                let switch = match store.switch(from, hole) {
+                    Ok(on) => Some(on),
+                    Err(EcsError::NotToggle) => None,
+                    Err(error) => return Err(error),
+                };
                 scratch.clear();
                 store.take_detached(from, hole, last, scratch)?;
                 sink.take_row(entity, scratch, 0);
+                if let Some(on) = switch {
+                    sink.take_switch(entity, on);
+                }
                 scratch.clear();
             }
             _ => store.take_into(from, hole, last, to)?,

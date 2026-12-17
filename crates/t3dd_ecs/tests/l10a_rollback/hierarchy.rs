@@ -201,6 +201,8 @@ fn rollback_same_world_placement_whatever_sibling_order() -> Outcome {
         open_window(&mut world, 16, RollbackScope::All)?;
         tick(&mut world, 1, |_| Ok(()))?;
         let at_one = globals(&world, &all)?;
+        let first_parent = *all.first().ok_or("the parent")?;
+        let order_at_one = children(&world, first_parent)?;
         for at in 2..6_u64 {
             tick(&mut world, at, |world| {
                 for (rank, entity) in all.iter().enumerate().step_by(3) {
@@ -211,17 +213,31 @@ fn rollback_same_world_placement_whatever_sibling_order() -> Outcome {
                 Ok(())
             })?;
         }
+        // In the window, the parents change: children detached and attached again in another
+        // order, one under another parent, a subtree destroyed.
+        let parent = *all.first().ok_or("the parent")?;
+        let kids = all.get(1..9).ok_or("the children")?.to_vec();
+        tick(&mut world, 6, |world| {
+            for kid in kids.iter().rev() {
+                world.set_parent_now(*kid, None, ChildPlace::Last)?;
+            }
+            for kid in kids.iter().rev() {
+                world.set_parent_now(*kid, Some(parent), ChildPlace::Last)?;
+            }
+            world.set_parent_now(kids[1], Some(kids[0]), ChildPlace::First)
+        })?;
+        tick(&mut world, 7, |world| world.destroy_now(kids[2]))?;
         world.rollback_to(TickIndex(1))?;
         world.run(&PROPAGATE)?;
         let after = globals(&world, &all)?;
         assert_eq!(after, at_one);
-        let parent = *all.first().ok_or("the parent")?;
-        seen.push((after, children(&world, parent)?));
+        seen.push((after, order_at_one));
     }
     let [(first, first_order), (second, second_order)] = &seen[..] else {
         return Err("two worlds".into());
     };
-    // The same world placement, bit for bit; the order of the siblings differs.
+    // The same world placement, bit for bit, though the order of the siblings the two worlds
+    // started from differs.
     assert_eq!(first, second);
     assert_ne!(first_order, second_order);
     Ok(())
@@ -235,6 +251,7 @@ fn prints(world: &World) -> Outcome<(ContentHash, Vec<(&'static str, ContentHash
     let mut out = [("", ContentHash::of(b"")); 64];
     let written =
         world.fingerprint_components(&ComponentFilter::All, IdentityKeys::Identity, &mut out)?;
+    assert_eq!(written.written, written.total);
     Ok((
         world.fingerprint(FingerprintForm::Content)?,
         out.get(..written.written)

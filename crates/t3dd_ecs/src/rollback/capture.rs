@@ -46,14 +46,19 @@ impl CaptureNodes {
     }
 }
 
-/// The nodes of the photo of the world `world`, of the types `types`: compiled without the world,
-/// refused at their binding for other types (`ecs.types_changed`). The marker of the option is
-/// read here, so that a build holds it if and only if this code is (frame.md §12).
-pub fn capture_nodes(world: WorldId, types: &FrozenTypes) -> CaptureNodes {
+/// The nodes of the photo of the world `world`, of the types `types`, for the scope `scope`:
+/// compiled without the world, refused at their binding for other types (`ecs.types_changed`).
+/// The marker of the option is read here, so that a build holds it if and only if this code is
+/// (frame.md §12).
+pub fn capture_nodes(world: WorldId, types: &FrozenTypes, scope: RollbackScope) -> CaptureNodes {
     core::hint::black_box(super::OPTION_MARKER);
     let stamp = types.stamp();
-    // In the scope `marked`, a node reads the switch `Predicted` of the rows it walks: said.
-    let predicted = types.key_of::<crate::identity::Predicted>();
+    // In the scope `marked` only, a node reads the switch `Predicted` of the rows it walks:
+    // said, so that the scheduler orders it with what writes the switch.
+    let predicted = match scope {
+        RollbackScope::Marked => types.key_of::<crate::identity::Predicted>(),
+        RollbackScope::All => None,
+    };
     let stores = types
         .keys()
         .filter(|key| {
@@ -244,10 +249,15 @@ impl World {
         self.capture_resources(label)?;
         let state = &mut self.rollback;
         close_open(&mut state.structure, label);
+        // The deaths of the step closed: only their bits cleared, never the whole range.
+        for death in state.deaths.iter().rev() {
+            if death.label != OPEN {
+                break;
+            }
+            state.dead_open.remove(index_of(death.item.entity));
+        }
         close_open(&mut state.deaths, label);
-        close_open(&mut state.switches, label);
-        state.dead_open.clear();
-        for (_, grave) in &state.graves {
+        for (_, grave) in state.graves.iter() {
             grave.exclusive()?.settle(label);
         }
         if let Some(owner) = state.service_pending.take()
@@ -311,13 +321,6 @@ impl World {
         {
             state.structure.pop_front();
         }
-        while state
-            .switches
-            .front()
-            .is_some_and(|kept| kept.label != OPEN && kept.label <= floor)
-        {
-            state.switches.pop_front();
-        }
         while let Some(death) = state.deaths.front().copied() {
             if death.label == OPEN || death.label > floor {
                 break;
@@ -340,7 +343,7 @@ impl World {
                 self.cells.rollback.followed.exclusive()?.remove(index);
             }
         }
-        for (_, grave) in &self.rollback.graves {
+        for (_, grave) in self.rollback.graves.iter() {
             grave.exclusive()?.drop_through(floor);
         }
         for photo in self.cells.rollback.photos.iter().flatten() {

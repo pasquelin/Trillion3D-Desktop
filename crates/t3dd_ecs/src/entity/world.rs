@@ -1774,18 +1774,27 @@ impl World {
                     }
                     change.touch(&[key]);
                 }
-                Storage::Dense => remove_dense(
-                    cells,
-                    &self.rules,
-                    &mut change,
-                    Removal {
-                        entity,
-                        location,
-                        keys: core::slice::from_ref(&key),
-                    },
-                    &mut self.apply.moved,
-                    sinks.as_mut().map(|sinks| sinks as &mut dyn RowTarget),
-                )?,
+                Storage::Dense => {
+                    if let Some(sinks) = sinks.as_mut() {
+                        sinks.keep_switches(
+                            &mut change,
+                            (location.archetype, location.row),
+                            core::slice::from_ref(&key),
+                        )?;
+                    }
+                    remove_dense(
+                        cells,
+                        &self.rules,
+                        &mut change,
+                        Removal {
+                            entity,
+                            location,
+                            keys: core::slice::from_ref(&key),
+                        },
+                        &mut self.apply.moved,
+                        sinks.as_mut().map(|sinks| sinks as &mut dyn RowTarget),
+                    )?;
+                }
             }
             if let Some(sinks) = sinks.as_mut() {
                 sinks.deliver(entity);
@@ -1875,6 +1884,9 @@ impl World {
         let location = cells.entities()?.locate(entity)?;
         let mut change = cells.stores.begin_change(self.version)?;
         let mut sinks = self.hooks.any_sink.then(|| self.hooks.sinks(cells));
+        if let Some(sinks) = sinks.as_mut() {
+            sinks.keep_switches(&mut change, (location.archetype, location.row), sorted)?;
+        }
         remove_dense(
             cells,
             &self.rules,
@@ -2868,13 +2880,11 @@ fn destroy_one(
     let location = cells.entities()?.locate(entity)?;
     let archetype = archetypes.get(location.archetype)?;
     let columns = archetype.columns();
-    // What the sinks say of its index, and its switches, read before anything changes: a sink
-    // borrowed elsewhere refuses the destruction before it starts (docs/design/ecs.md
-    // amendment 82, draft).
+    // What the sinks say of its index, read before anything changes: a sink borrowed
+    // elsewhere refuses the destruction before it starts (docs/design/ecs.md amendment 82,
+    // draft).
     let fate = match &mut leaves {
-        Leaves::Dropped(Some(sinks)) => {
-            sinks.fate(change, (location.archetype, location.row), columns, entity)?
-        }
+        Leaves::Dropped(Some(sinks)) => sinks.fate(columns, entity)?,
         _ => IndexFate::Free,
     };
     records.push(StructureRecord::new(
@@ -2949,6 +2959,9 @@ fn destroy_one(
         cells.index_mut()?.remove(id, entity);
     }
     let mut entities = cells.entities_mut()?;
+    if let Leaves::Dropped(Some(sinks)) = &mut leaves {
+        sinks.keep_switches(change, (location.archetype, location.row), columns)?;
+    }
     let moved = change.swap_remove(location.archetype, columns, location.row, leaves.target())?;
     // The row is gone: every type of the entity lost one.
     change.touch(archetype.by_name());
@@ -2962,13 +2975,16 @@ fn destroy_one(
         )?;
         moved_list.note(moved.entity);
     }
+    match fate {
+        IndexFate::Free => entities.release(entity)?,
+        IndexFate::Hold => entities.hold(entity)?,
+    }
     if let Leaves::Dropped(Some(sinks)) = leaves {
         sinks.deliver(entity);
+        // Noted once the row is gone, never for a destruction refused on its way.
+        sinks.note_death(entity, location.archetype, fate);
     }
-    match fate {
-        IndexFate::Free => entities.release(entity),
-        IndexFate::Hold => entities.hold(entity),
-    }
+    Ok(())
 }
 
 /// The index of `entity`, as a rank of a set of bits.
@@ -4551,6 +4567,10 @@ impl World {
         }
         self.cells.refuse_held_gone(Forgotten::ByMap(&map))?;
         let made = *made;
+        // The photos of the types `predicted`, made again for the new types: the window is
+        // closed (above), they hold nothing (docs/design/ecs.md amendment 82, draft).
+        #[cfg(feature = "rollback")]
+        let photos = crate::rollback::RollbackCells::new(&made.types)?;
         let Some(cells) = Arc::get_mut(&mut self.cells) else {
             return Err(refused(RekeyRefusal::SharesAlive { shares: 0 }));
         };
@@ -4587,6 +4607,10 @@ impl World {
         cells.run_versions.forget_nodes();
         tables.put_in(cells);
         cells.types = types;
+        #[cfg(feature = "rollback")]
+        {
+            cells.rollback = photos;
+        }
         self.hooks.any_sink = cells.deferred.any_sink();
         // The tables of the types written by each graph go with the graphs: each is prepared
         // again for one built from the new types.
