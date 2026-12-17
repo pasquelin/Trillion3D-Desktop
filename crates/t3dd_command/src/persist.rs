@@ -2979,7 +2979,8 @@ mod tests {
     #[test]
     fn the_room_a_write_adds_to_a_path_is_its_longest() -> Outcome {
         let batch = format!("b{:0width$x}-{}", u128::MAX, u64::MAX, width = TOKEN_DIGITS);
-        let temporary = format!(".{}.{batch}.{TEMP_SUFFIX}", "");
+        // The name of the file itself left out: only what the temporary adds to it.
+        let temporary = format!("..{batch}.{TEMP_SUFFIX}");
         assert_eq!(temporary.len(), TEMPORARY_NAME_EXTRA_BYTES);
         let longest = StorageRoot::ALL
             .into_iter()

@@ -18,7 +18,7 @@
 //!   point 2), with no text shared between objects.
 
 use t3dd_base::{IdSource, STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_collections::FastMap;
+use t3dd_collections::{BitSet, FastMap};
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 
@@ -26,7 +26,7 @@ use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
 use crate::document::store::{
     AS_READ, Document, DocumentKey, Link, NONE, ObjectAux, ObjectRecord, ObjectSlot, TextRange,
-    flag, id_text, slice,
+    flag, fresh_generation, id_text, slice,
 };
 use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
 use crate::format::syntax::tree::Span32;
@@ -500,7 +500,9 @@ impl Document {
         if copy.generation != self.generation {
             return Ok(Taken::Replaced(copy));
         }
-        let mut old = core::mem::replace(self, *copy);
+        // The box of the copy holds the old document from now: nothing allocated nor freed.
+        let mut old = copy;
+        core::mem::swap(self, &mut *old);
         self.revision = old.revision;
         self.compact_dead_factor = old.compact_dead_factor;
         core::mem::swap(&mut self.free, &mut old.free);
@@ -537,18 +539,15 @@ impl Document {
         let mut kin = core::mem::take(&mut self.work.kin);
         let mut climbed = core::mem::take(&mut self.work.climbed);
         kin.clear();
-        climbed.resize(self.records.len().div_ceil(WORD_BITS), 0);
         for &at in &changed {
             self.kin_of(at, &mut kin, &mut climbed);
             old.kin_of(at, &mut kin, &mut climbed);
         }
-        // Only the bits set are cleared: the bitset stays as long as the records, cleared at
-        // the cost of what was climbed.
+        // Only the bits set are cleared: the set keeps its room, cleared at the cost of what was
+        // climbed. A record twice in `kin` is set twice to the same hierarchy below: no sort.
         for &at in &kin {
-            set_bit(&mut climbed, at, false);
+            climbed.remove(at as usize);
         }
-        kin.sort_unstable();
-        kin.dedup();
         self.first_root = old.first_root;
         // Every place changed is emptied first, then filled: an object taken again at a place
         // where the copy held another object of the document (a subtree removed and given back
@@ -604,7 +603,7 @@ impl Document {
         self.work.climbed = climbed;
         self.work.id_places = places;
         self.compact_if_wasteful();
-        Ok(Taken::Taken(Box::new(old)))
+        Ok(Taken::Taken(old))
     }
 
     /// Adds to `out` the record `at`, its siblings before and after, the first child of its
@@ -613,7 +612,7 @@ impl Document {
     /// ancestor already climbed (`climbed`, a bit per record): the ones above it are in `out`.
     /// An ancestor reached in this document by another parent than in the other one has
     /// changed, and is climbed from in both on its own.
-    fn kin_of(&self, at: u32, out: &mut Vec<u32>, climbed: &mut [u64]) {
+    fn kin_of(&self, at: u32, out: &mut Vec<u32>, climbed: &mut BitSet) {
         let Some(record) = self.records.get(at as usize) else {
             return;
         };
@@ -634,10 +633,9 @@ impl Document {
             let Some(here) = self.records.get(climbing as usize) else {
                 break;
             };
-            if bit(climbed, climbing) {
+            if !climbed.insert(climbing as usize) {
                 break;
             }
-            set_bit(climbed, climbing, true);
             out.push(climbing);
             climbing = here.parent;
         }
@@ -818,11 +816,10 @@ impl Document {
     pub fn replace_with(&mut self, read: Document) -> Revision {
         let revision = self.revision;
         let factor = self.compact_dead_factor;
-        let generation = self.generation;
         *self = read;
         self.revision = revision;
         self.compact_dead_factor = factor;
-        self.generation = generation.wrapping_add(1);
+        self.generation = fresh_generation();
         self.advance_revision()
     }
 
@@ -867,29 +864,6 @@ pub enum Taken {
     /// The copy was already taken, or never handed over.
     Nothing,
 }
-
-/// Whether the bit of `at` is set in `bits`.
-fn bit(bits: &[u64], at: u32) -> bool {
-    let at = at as usize;
-    bits.get(at / WORD_BITS)
-        .is_some_and(|word| word >> (at % WORD_BITS) & 1 == 1)
-}
-
-/// Sets the bit of `at` in `bits` to `on`.
-fn set_bit(bits: &mut [u64], at: u32, on: bool) {
-    let at = at as usize;
-    if let Some(word) = bits.get_mut(at / WORD_BITS) {
-        let mask = 1 << (at % WORD_BITS);
-        if on {
-            *word |= mask;
-        } else {
-            *word &= !mask;
-        }
-    }
-}
-
-/// Fixed (structure): the bits of a word of a bitset of records.
-const WORD_BITS: usize = u64::BITS as usize;
 
 impl Renewed {
     /// The new identity of the object `id`, when the copy held it.

@@ -38,9 +38,9 @@ use t3dd_scene::index::DocumentIndex;
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::save::{
     FileStamp, ReloadOptions, Reloaded, SaveAs, SaveBegin, SaveError, SaveFile, SaveLimits,
-    SaveOptions, SaveSerializer, SaveSnapshot, SaveStorage, Saved, SavedState, begin_reload,
-    begin_save, check_unchanged, codes, play_snapshot_path, read_scene_file, read_shards,
-    shard_count_in, shard_count_of, shard_path, snapshot_budget,
+    SaveOptions, SaveSerializer, SaveSnapshot, SaveStorage, SaveWork, Saved, SavedState,
+    begin_reload, begin_save, check_unchanged, codes, play_snapshot_path, read_scene_file,
+    read_shards, shard_count_in, shard_count_of, shard_path, snapshot_budget,
 };
 use t3dd_scene::settings::{SceneSaveSettingSets, SceneSaveSettings};
 use written::written;
@@ -506,18 +506,35 @@ fn save_all(
     storage: &MemoryStorage,
     types: &FrozenTypes,
 ) -> Outcome<Option<Saved>> {
+    copied(document, state, options, types)?
+        .map(|work| run_work(work, storage))
+        .transpose()
+}
+
+/// Begins a save of `document` and copies it whole at the boundary: the work of its job;
+/// `None` when the save had nothing to do.
+fn copied(
+    document: &mut Document,
+    state: &mut SavedState,
+    options: SaveOptions,
+    types: &FrozenTypes,
+) -> Outcome<Option<SaveWork>> {
     let settings = SceneSaveSettings::default();
     let mut run = match begin_save(document, state, options, &settings)? {
         SaveBegin::Unchanged => return Ok(None),
         SaveBegin::Begun(run) => run,
     };
     while !run.copy_at_boundary(document, types, STEP_AT_120)? {}
-    let work = run.take_work().ok_or("the work of a whole snapshot")?;
-    Ok(Some(work.run(
+    Ok(Some(run.take_work().ok_or("the work of a whole snapshot")?))
+}
+
+/// Runs the job of a save into `storage`.
+fn run_work(work: SaveWork, storage: &MemoryStorage) -> Outcome<Saved> {
+    Ok(work.run(
         &mut SaveSerializer::new(),
         limits(),
         &mut InMemory { storage },
-    )?))
+    )?)
 }
 
 /// The budget of the snapshot at the boundary is `scene.save.snapshot_budget_fraction` of the
@@ -2306,13 +2323,11 @@ fn a_path_too_long_is_refused_at_the_save() -> Outcome {
     let deep = format!("{}/crates.scene.toml", vec!["f".repeat(200); 6].join("/"));
     // The header passes, the files of its shards beside it, with their temporary, do not.
     let room = 1_024 - TEMPORARY_NAME_EXTRA_BYTES.max(COPY_PATH_EXTRA_BYTES);
-    let folder = format!(
-        "{}/{}",
-        vec!["g".repeat(200); 4].join("/"),
-        "f".repeat(room - 804 - "/s.toml".len() - 4)
-    );
-    let header = format!("{folder}/s.toml");
-    assert!(header.len() <= room && header.len() + "objects/00.toml".len() - 6 > room);
+    let prefix = vec!["g".repeat(200); 4].join("/");
+    let (file, shard, short_by) = ("s.toml", "objects/00.toml", 4);
+    let filler = "f".repeat(room - prefix.len() - "/".len() - "/".len() - file.len() - short_by);
+    let header = format!("{prefix}/{filler}/{file}");
+    assert!(header.len() <= room && header.len() - file.len() + shard.len() > room);
     for (relative, name) in [
         (long_name, true),
         (temporary, true),
@@ -2573,14 +2588,8 @@ fn a_subtree_given_back_after_the_copy_stays_in_the_index() -> Outcome {
     );
     put(&storage, &path, text.as_bytes())?;
     let (mut document, mut state) = opened(&storage, &path, &types)?;
-    let settings = SceneSaveSettings::default();
     let options = followed_at("scenes/copy.scene.toml", 51)?;
-    let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
-    else {
-        return Err("a save under another path is begun".into());
-    };
-    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
-    let work = run.take_work().ok_or("the work")?;
+    let work = copied(&mut document, &mut state, options, &types)?.ok_or("the work")?;
     let parent = StableId::parse("1f2c4a1b7e3d5f60-0000000000000003")?;
     let child = StableId::parse("1f2c4a1b7e3d5f60-0000000000000005")?;
     let places = |document: &Document| {
@@ -2597,11 +2606,7 @@ fn a_subtree_given_back_after_the_copy_stays_in_the_index() -> Outcome {
     document.restore_subtree(&removed, after, &types)?;
     let given_back = places(&document);
     assert_ne!(before, given_back, "the places did not swap");
-    let mut saved = work.run(
-        &mut SaveSerializer::new(),
-        limits(),
-        &mut InMemory { storage: &storage },
-    )?;
+    let mut saved = run_work(work, &storage)?;
     let renewed = saved.renewed.as_ref().ok_or("the identities given")?;
     let (new_parent, new_child) = (
         renewed.of(parent).ok_or("the parent renewed")?,
@@ -2629,27 +2634,14 @@ fn a_failed_followed_save_ends_and_the_next_one_starts_anew() -> Outcome {
     let path = project_path("scenes/crates.scene.toml")?;
     put(&storage, &path, crates(3).as_bytes())?;
     let (mut document, mut state) = opened(&storage, &path, &types)?;
-    let settings = SceneSaveSettings::default();
     let options = followed_at("scenes/copy.scene.toml", 53)?;
-    let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
-    else {
-        return Err("a save under another path is begun".into());
-    };
-    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
-    let work = run.take_work().ok_or("the work")?;
+    let work = copied(&mut document, &mut state, options, &types)?.ok_or("the work")?;
     let first = document
         .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("the first")?;
     document.set_name(first, Some("During the first save"))?;
     storage.fail_writes_after(1);
-    assert!(
-        work.run(
-            &mut SaveSerializer::new(),
-            limits(),
-            &mut InMemory { storage: &storage }
-        )
-        .is_err()
-    );
+    assert!(run_work(work, &storage).is_err());
     // Until the host ends it, the save is under way.
     assert_eq!(
         begin_reload(&document, &state, ReloadOptions::default()).err(),
@@ -2659,21 +2651,12 @@ fn a_failed_followed_save_ends_and_the_next_one_starts_anew() -> Outcome {
     assert!(!state.follows_a_save());
     storage.fail_writes_after(0);
     let options = followed_at("scenes/copy-2.scene.toml", 55)?;
-    let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
-    else {
-        return Err("a second save under another path is begun".into());
-    };
-    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
-    let work = run.take_work().ok_or("the work")?;
+    let work = copied(&mut document, &mut state, options, &types)?.ok_or("the work")?;
     let second = document
         .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000002")?)
         .ok_or("the second")?;
     document.set_name(second, Some("During the second save"))?;
-    let mut saved = work.run(
-        &mut SaveSerializer::new(),
-        limits(),
-        &mut InMemory { storage: &storage },
-    )?;
+    let mut saved = run_work(work, &storage)?;
     state.record(&mut saved, &mut document, &types)?;
     let text = written(&document)?;
     assert!(text.contains("During the first save"), "{text}");
@@ -2717,10 +2700,7 @@ fn a_followed_save_refuses_a_reload_and_a_second_save() -> Outcome {
     state.save_ended(&mut document);
     // A followed save under way: neither a reload, nor another save.
     let options = followed_at("scenes/copy.scene.toml", 59)?;
-    let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
-    else {
-        return Err("a save under another path is begun".into());
-    };
+    let work = copied(&mut document, &mut state, options, &types)?.ok_or("the work")?;
     let reload = begin_reload(&document, &state, ReloadOptions::default())
         .err()
         .ok_or("a reload is refused")?;
@@ -2735,15 +2715,9 @@ fn a_followed_save_refuses_a_reload_and_a_second_save() -> Outcome {
             Some(SaveError::SaveUnderWay)
         );
     }
-    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
-    let work = run.take_work().ok_or("the work")?;
     // The document replaced whole meanwhile, as a reading would.
     document.replace_with(open(&crates(3), &types)?);
-    let mut saved = work.run(
-        &mut SaveSerializer::new(),
-        limits(),
-        &mut InMemory { storage: &storage },
-    )?;
+    let mut saved = run_work(work, &storage)?;
     let copy = project_path("scenes/copy.scene.toml")?;
     assert_eq!(
         state.record(&mut saved, &mut document, &types).err(),
@@ -2769,18 +2743,9 @@ fn a_followed_save_frees_nothing_of_the_old_document_at_the_boundary() -> Outcom
         let path = project_path("scenes/crates.scene.toml")?;
         put(&storage, &path, crates(count).as_bytes())?;
         let (mut document, mut state) = opened(&storage, &path, &types)?;
-        let settings = SceneSaveSettings::default();
         let options = followed_at("scenes/copy.scene.toml", 63)?;
-        let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
-        else {
-            return Err("a save under another path is begun".into());
-        };
-        while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
-        let mut saved = run.take_work().ok_or("the work")?.run(
-            &mut SaveSerializer::new(),
-            limits(),
-            &mut InMemory { storage: &storage },
-        )?;
+        let work = copied(&mut document, &mut state, options, &types)?.ok_or("the work")?;
+        let mut saved = run_work(work, &storage)?;
         let mut recorded = Ok(false);
         let counted = ::allocation_counter::measure(|| {
             recorded = state.record(&mut saved, &mut document, &types);

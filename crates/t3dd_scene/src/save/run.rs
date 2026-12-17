@@ -62,8 +62,17 @@ pub struct SavedState {
     /// For a document in shards, each shard as read or written last.
     shards: Vec<ShardStamp>,
     /// The save of the document under way, from `begin_save` to its end (`record`,
-    /// `save_ended`): `Some(true)` for a save under another path the session follows.
-    under_way: Option<bool>,
+    /// `save_ended`).
+    under_way: Option<UnderWay>,
+}
+
+/// The kind of a save under way.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UnderWay {
+    /// A save that leaves the session on its file.
+    Plain,
+    /// A save under another path that the session follows.
+    Followed,
 }
 
 impl SavedState {
@@ -73,8 +82,7 @@ impl SavedState {
             revision: Some(revision),
             path: Some(file.path),
             hash: Some(file.hash),
-            shards: Vec::new(),
-            under_way: None,
+            ..Self::default()
         }
     }
 
@@ -92,7 +100,7 @@ impl SavedState {
             path: Some(header.path),
             hash: Some(header.hash),
             shards,
-            under_way: None,
+            ..Self::default()
         }
     }
 
@@ -101,9 +109,7 @@ impl SavedState {
         Self {
             revision: None,
             path,
-            hash: None,
-            shards: Vec::new(),
-            under_way: None,
+            ..Self::default()
         }
     }
 
@@ -163,11 +169,10 @@ impl SavedState {
         self.under_way = None;
         if saved.followed {
             if let Some(renewed) = &mut saved.renewed {
-                let taken = document.take_renewed(renewed, types);
-                if taken.is_err() {
-                    document.stop_watch();
-                }
-                match taken? {
+                let taken = document
+                    .take_renewed(renewed, types)
+                    .inspect_err(|_| document.stop_watch())?;
+                match taken {
                     Taken::Taken(old) => saved.released = Some(Released(old)),
                     Taken::Replaced(copy) => {
                         saved.released = Some(Released(copy));
@@ -191,7 +196,7 @@ impl SavedState {
     /// end of a save that is not recorded, so that the next save, or a reload, is not refused
     /// for it, and the document stops noting its changes for a copy that will never come.
     pub fn save_ended(&mut self, document: &mut Document) {
-        if self.under_way.take() == Some(true) {
+        if self.under_way.take() == Some(UnderWay::Followed) {
             document.stop_watch();
         }
     }
@@ -199,7 +204,7 @@ impl SavedState {
     /// Whether a save under another path that the session follows is under way: a reload, or
     /// another save, is refused until it ends.
     pub fn follows_a_save(&self) -> bool {
-        self.under_way == Some(true)
+        self.under_way == Some(UnderWay::Followed)
     }
 }
 
@@ -252,7 +257,7 @@ pub fn begin_save(
         .is_some_and(|save_as| save_as.switch);
     // One save at a time when the session is to follow one: a save under another path
     // followed renews the identities of the document, which no other save may cross.
-    if saved.under_way == Some(true) || (followed && saved.under_way.is_some()) {
+    if saved.follows_a_save() || (followed && saved.under_way.is_some()) {
         return Err(SaveError::SaveUnderWay);
     }
     let clean = saved.is_clean(document);
@@ -284,7 +289,11 @@ pub fn begin_save(
         }
         document.restart_watch();
     }
-    saved.under_way = Some(followed);
+    saved.under_way = Some(if followed {
+        UnderWay::Followed
+    } else {
+        UnderWay::Plain
+    });
     Ok(SaveBegin::Begun(Box::new(SaveRun {
         snapshot: SaveSnapshot::begin(document, settings),
         settings: settings.clone(),

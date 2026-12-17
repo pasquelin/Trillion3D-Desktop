@@ -6,9 +6,10 @@
 //! name each other by slot and by identity; every text lives in one buffer.
 
 use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_collections::FastMap;
+use t3dd_collections::{BitSet, FastMap};
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
@@ -241,7 +242,7 @@ pub(crate) struct Work {
     /// again, the records whose ancestors it climbed (a bit each), and the places of the
     /// identities written in the texts of an object it takes again (`take_renewed`).
     pub(crate) kin: Vec<u32>,
-    pub(crate) climbed: Vec<u64>,
+    pub(crate) climbed: BitSet,
     pub(crate) id_places: Vec<IdPlace>,
     /// The buffers of the last compaction, kept for the next one.
     pub(crate) spare_texts: String,
@@ -287,6 +288,14 @@ pub(crate) struct CommentEntry {
 pub(crate) struct References {
     pub(crate) ids: Vec<StableId>,
     pub(crate) numbers: FastMap<StableId, u32>,
+}
+
+/// The number the next content of a document takes (`Document::generation`).
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// A number of content no document took before.
+pub(crate) fn fresh_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The generation of a reference: the only one.
@@ -408,8 +417,9 @@ pub struct Document {
     /// The places of the objects changed since a save under another path that the session
     /// follows took its copy: what the end of that save takes again from the document.
     pub(crate) watch: ChangeWatch,
-    /// How many times the content of the document was replaced whole (`clear`,
-    /// `replace_with`): a copy taken before no longer stands for it (`take_renewed`).
+    /// The number of the content of the document, drawn anew whenever it is made or replaced
+    /// whole (`new`, `clear`, `replace_with`), never the same twice in the process: a copy
+    /// taken before no longer stands for it (`take_renewed`).
     pub(crate) generation: u64,
     /// A buffer is built again after a change when it has dead room and its length passes
     /// this factor times its live room (`scene.documents.compact_dead_factor`).
@@ -451,7 +461,7 @@ impl Document {
             waste: Waste::default(),
             work: Work::default(),
             watch: ChangeWatch::default(),
-            generation: 0,
+            generation: fresh_generation(),
             compact_dead_factor: SceneDocumentsSettings::default().compact_dead_factor,
             origins: MigratedOrigins::default(),
             #[cfg(test)]
@@ -495,7 +505,7 @@ impl Document {
         self.work.renewed.clear();
         self.work.renewed_text.clear();
         self.watch = ChangeWatch::default();
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = fresh_generation();
     }
 
     // ---- the identity of the document ----
