@@ -476,14 +476,13 @@ impl ExclusiveTask for ServiceTrim {
         }
         let stores = lot.world.take_trimmed_by_nodes();
         let world = trim_world(&mut lot.world);
-        let (slots, reserve) = trim_slots(
+        let slots = trim_slots(
             &lot.world,
             &mut lot.service.trim_slots,
             &mut lot.reserves,
             lot.publication.as_deref(),
         );
-        let slots = slots.saturating_add(reserve.freed);
-        let given = stores.saturating_add(world).saturating_add(slots);
+        let given = stores.saturating_add(world).saturating_add(slots.freed);
         t3dd_journal::journal!(
             info,
             crate::CHANNEL,
@@ -492,8 +491,8 @@ impl ExclusiveTask for ServiceTrim {
             given,
             stores,
             world,
-            slots,
-            reserve.made
+            slots.freed,
+            slots.made
         );
         if given > 0 {
             lot.service.progress = lot.service.progress.saturating_add(1);
@@ -526,15 +525,15 @@ fn trim_world(world: &mut World) -> u64 {
 /// those slots kept, and each slot takes the shape the families of its consumers must have now
 /// (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim frees, shrinks or makes
 /// is freed, shrunk or made here, off the steps. None lent — memory never returns to the system
-/// here — and nothing is read. The bytes given back.
+/// here — and nothing is read. The bytes given back, by the slots and the reserve, and made.
 fn trim_slots(
     world: &World,
     slots: &mut [FrameSlot],
     reserves: &mut PublishReserves,
     feed: Option<&PublishFeed>,
-) -> (u64, TrimBytes) {
+) -> TrimBytes {
     if slots.is_empty() {
-        return (0, TrimBytes::default());
+        return TrimBytes::default();
     }
     let keep = read_copy(world, FramePipelineSettings::DECL, |copy| {
         copy.read(FramePipelineSettings::TRIM_KEEP_PERMILLE.field)
@@ -549,7 +548,9 @@ fn trim_slots(
         kept.1 = KeptLanes::join(kept.1, sets);
         given.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     });
-    (given, reserves.trim(kept.0, kept.1, slots, feed))
+    let mut bytes = reserves.trim(kept.0, kept.1, slots, feed);
+    bytes.freed = bytes.freed.saturating_add(given);
+    bytes
 }
 
 /// Node S6, the binding and the end of the lot, out of a step: the reload of the clock the lot

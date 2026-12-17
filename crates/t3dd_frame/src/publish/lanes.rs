@@ -154,10 +154,9 @@ impl<T> LaneFamily<T> {
         if reserve.account.is_none() {
             return bytes;
         }
-        while self.lanes.len() > reserve.width {
-            if let Some(lane) = self.lanes.pop() {
-                bytes.freed += reserve.take_back_or_free(lane);
-            }
+        let past = reserve.width.min(self.lanes.len());
+        for lane in self.lanes.drain(past..) {
+            bytes.freed = bytes.freed.saturating_add(reserve.take_back_or_free(lane));
         }
         for lane in &mut self.lanes {
             bytes.add(reserve.bring(lane));
@@ -445,9 +444,16 @@ impl<T> LaneReserve<T> {
             self.room = self.room.min(room_above(kept.need));
         }
         self.owed = 0;
-        let wanted = self.steps.saturating_mul(self.width);
+        let wanted = self.spares_wanted();
         self.spares
             .reserve_exact(wanted.saturating_sub(self.spares.len()));
+    }
+
+    /// The spares asked: the steps of spares asked at the last `fill`, of the width of the
+    /// family.
+    #[inline]
+    fn spares_wanted(&self) -> usize {
+        self.steps.saturating_mul(self.width)
     }
 
     /// Takes `lane`, emptied, back among the spares when it holds the room and a place is left,
@@ -458,13 +464,9 @@ impl<T> LaneReserve<T> {
             return bytes_of::<T>(lane.capacity());
         }
         lane.recycle();
-        let freed = if lane.capacity() / ROOM_SLACK > self.room {
-            lane.release_capacity(self.room)
-        } else {
-            0
-        };
+        let freed = release_past_room(&mut lane, self.room);
         self.spares.push(lane);
-        u64::try_from(freed).unwrap_or(u64::MAX)
+        freed
     }
 
     /// Brings `lane`, emptied, to the room: made again at it when below, given back down to it
@@ -478,8 +480,8 @@ impl<T> LaneReserve<T> {
                 *lane = FrameBuffer::new(account, self.room);
                 bytes.made = bytes_of::<T>(lane.capacity());
             }
-        } else if lane.capacity() / ROOM_SLACK > self.room {
-            bytes.freed = u64::try_from(lane.release_capacity(self.room)).unwrap_or(u64::MAX);
+        } else {
+            bytes.freed = release_past_room(lane, self.room);
         }
         bytes
     }
@@ -489,17 +491,14 @@ impl<T> LaneReserve<T> {
     /// made.
     pub(crate) fn settle_spares(&mut self) -> TrimBytes {
         let mut bytes = TrimBytes::default();
-        let wanted = self.steps.saturating_mul(self.width);
-        while self.spares.len() > wanted {
-            if let Some(spare) = self.spares.pop() {
-                bytes.freed += bytes_of::<T>(spare.capacity());
-            }
+        let wanted = self.spares_wanted();
+        let past = wanted.min(self.spares.len());
+        for spare in self.spares.drain(past..) {
+            bytes.freed = bytes.freed.saturating_add(bytes_of::<T>(spare.capacity()));
         }
         let room = self.room;
         for spare in &mut self.spares {
-            if spare.capacity() / ROOM_SLACK > room {
-                bytes.freed += u64::try_from(spare.release_capacity(room)).unwrap_or(u64::MAX);
-            }
+            bytes.freed = bytes.freed.saturating_add(release_past_room(spare, room));
         }
         let before: usize = self.spares.iter().map(FrameBuffer::capacity).sum();
         self.make_spares(wanted, true);
@@ -539,7 +538,7 @@ impl<T> LaneReserve<T> {
         moved
     }
 
-    /// The cold path of `fill`, and the end of `trim`: when a mark moved, the spares below the
+    /// The cold path of `fill`, and the end of `settle_spares`: when a mark moved, the spares below the
     /// room raised, those past `wanted` freed and the missing ones made; then those owed made,
     /// and their vector made to hold them.
     #[cold]
@@ -624,6 +623,16 @@ impl TrimBytes {
 /// The bytes `values` values of `T` hold.
 fn bytes_of<T>(values: usize) -> u64 {
     u64::try_from(values.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX)
+}
+
+/// Gives `lane`, empty, back down to `room` when it holds more than `ROOM_SLACK` times it, off
+/// the steps. The bytes given back.
+fn release_past_room<T>(lane: &mut FrameBuffer<T>, room: usize) -> u64 {
+    if lane.capacity() / ROOM_SLACK > room {
+        u64::try_from(lane.release_capacity(room)).unwrap_or(u64::MAX)
+    } else {
+        0
+    }
 }
 
 /// The room of a need of `need` values: the power of two above it, as a growing vector doubles;

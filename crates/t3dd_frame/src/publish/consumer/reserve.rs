@@ -395,7 +395,7 @@ impl ConsumerReserve {
         steps: usize,
         shape: Option<FamilyShape>,
     ) -> Option<Package> {
-        if shape.is_some() && self.shape_track != Some(track) {
+        if shape.is_some() && !self.tracks_asked && self.shape_track != Some(track) {
             self.note_track(track);
         }
         if let Some(package) = self.empty.last()
@@ -405,8 +405,7 @@ impl ConsumerReserve {
                 return self.take_short_of(steps, shape);
             }
             if let Some(shape) = shape
-                && self.floor.is_some_and(|floor| shape.room < floor.room)
-                && !self.tracks_asked
+                && self.trims(shape, self.floor)
             {
                 // A trim of the track brought its shape under the floor: the floor follows, so
                 // that a package made later is never made at the peak gone.
@@ -452,12 +451,7 @@ impl ConsumerReserve {
     #[inline(never)]
     fn want_shape(&mut self, shape: Option<FamilyShape>) {
         if let Some(shape) = shape {
-            let trimmed = !self.tracks_asked
-                && self
-                    .shape
-                    .or(self.floor)
-                    .is_some_and(|asked| shape.room < asked.room);
-            if trimmed {
+            if self.trims(shape, self.shape.or(self.floor)) {
                 self.shape = Some(shape);
                 self.floor = Some(shape);
             } else {
@@ -467,8 +461,16 @@ impl ConsumerReserve {
         self.reshape = true;
     }
 
+    /// Whether `shape`, of a smaller room than `than`, is the mark of a trim: only while one
+    /// track alone asks shapes (`want_shape`).
+    #[inline]
+    fn trims(&self, shape: FamilyShape, than: Option<FamilyShape>) -> bool {
+        !self.tracks_asked && than.is_some_and(|than| shape.room < than.room)
+    }
+
     /// The cold path of `take_empty`: a slot of `track` asks a shape, the first or of a track
-    /// other than the one that asked before.
+    /// other than the one that asked before, while one track alone asked; never called again
+    /// once two tracks asked.
     #[cold]
     #[inline(never)]
     fn note_track(&mut self, track: TrackId) {
