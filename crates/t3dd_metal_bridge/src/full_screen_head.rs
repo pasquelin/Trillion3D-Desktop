@@ -1850,7 +1850,6 @@ mod tests {
         }
     }
 
-    /// A call on `double`, by `plan`, the head lending `held`.
     /// Whether `answer` holds the buttons, the bar in `bar`, and says the call wrote.
     fn held_written(answer: &Result<HeadAnswer, BridgeError>, bar: BarState) -> bool {
         matches!(answer, Ok(HeadAnswer::Held { bar: is, wrote: true, .. }) if *is == bar)
@@ -1870,6 +1869,7 @@ mod tests {
         })
     }
 
+    /// A call on `double`, by `plan`, the head lending `held`.
     fn call(
         double: &mut Double,
         plan: &mut TestPlan,
