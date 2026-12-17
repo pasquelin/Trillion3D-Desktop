@@ -5439,3 +5439,125 @@ fn override_parent_nested_instance() -> Outcome {
     assert!(parents_first(&resolution));
     Ok(())
 }
+
+/// The furniture with `load = "deferred"` on the object named `name`.
+fn furniture_deferring(text: &str, name: &str) -> String {
+    let from = format!("name = \"{name}\"\n");
+    text.replacen(&from, &format!("{from}load = \"deferred\"\n"), 1)
+}
+
+#[test]
+fn override_parent_walked_out_of_its_subtree_keeps_its_place_when_it_cannot_move() -> Outcome {
+    // The table under its lamp, the lamp under the shelf; the lamp is deferred: it cannot be
+    // walked out of the table, it waits there, under the table, and the table is kept.
+    let table = moved(0x10, &furniture_chain(0x11));
+    let lamp = moved(0x11, &furniture_chain(0x12));
+    let mut open = Open::new()?;
+    open.open(&furniture_deferring(FURNITURE, "Lamp"))?;
+    open.open(&furnished(&format!("{table}{lamp}")))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    assert!(
+        resolution.find(in_room(0x10)).is_some(),
+        "the table is resolved"
+    );
+    assert_eq!(
+        resolution
+            .deferred()
+            .iter()
+            .filter(|&&id| id == in_room(0x11))
+            .count(),
+        1
+    );
+    assert!(resolution.find(in_room(0x11)).is_none());
+    assert!(parents_first(&resolution));
+    Ok(())
+}
+
+/// The parts: a screw, a root.
+const PARTS: &str = r#"format = "t3dd.scene.v1"
+id = "5c5c000000000000-0000000000000001"
+
+[[object]]
+id = "5c5c000000000000-0000000000000010"
+name = "Screw"
+order = "a0"
+"#;
+
+#[test]
+fn override_parent_under_an_instance_keeps_its_place_among_its_own_children() -> Outcome {
+    // The box, an instance of the parts, has a lid of its own; the lamp moves under the box:
+    // it goes among the box's own children (before the lid), never among the roots of its
+    // composition (the screw).
+    let furniture = format!(
+        "{FURNITURE}\n[[object]]\nid = \"5a5a000000000000-0000000000000013\"\nname = \"Box\"\norder = \"a2\"\ninstance_of = {{ document = \"5c5c000000000000-0000000000000001\" }}\n\n[[object]]\nid = \"5a5a000000000000-0000000000000014\"\nname = \"Lid\"\nparent = \"5a5a000000000000-0000000000000013\"\norder = \"a5\"\n"
+    );
+    let mut open = Open::new()?;
+    open.open(PARTS)?;
+    open.open(&furniture)?;
+    open.open(&furnished(&moved(0x11, &furniture_chain(0x13))))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    let screw = derived_id(
+        &[
+            id(0x5b5b_0000_0000_0000, 0x10),
+            id(0x5a5a_0000_0000_0000, 0x13),
+        ],
+        id(0x5c5c_0000_0000_0000, 0x10),
+    );
+    let in_box = Some(in_room(0x13));
+    let children: Vec<StableId> = resolution
+        .objects()
+        .filter(|object| object.parent() == in_box)
+        .map(|object| object.id())
+        .collect();
+    assert_eq!(children, vec![screw, in_room(0x11), in_room(0x14)]);
+    assert!(parents_first(&resolution));
+    Ok(())
+}
+
+#[test]
+fn override_parent_into_a_cycle_of_objects_not_met_does_not_fail_the_mover() -> Outcome {
+    // The table is deferred, with its lamp and a bulb that move under each other; the shelf
+    // moves under the lamp: it waits with the table, deferred, the cycle broken by itself.
+    let bulb = "\n[[object]]\nid = \"5a5a000000000000-0000000000000015\"\nname = \"Bulb\"\nparent = \"5a5a000000000000-0000000000000010\"\norder = \"a1\"\n";
+    let mut open = Open::new()?;
+    open.open(&furniture_deferring(&format!("{FURNITURE}{bulb}"), "Table"))?;
+    let shelf = moved(0x12, &furniture_chain(0x11));
+    let lamp = moved(0x11, &furniture_chain(0x15));
+    let bulb_moved = moved(0x15, &furniture_chain(0x11));
+    open.open(&furnished(&format!("{shelf}{lamp}{bulb_moved}")))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    let shelf_state = parent_states(&resolution)
+        .into_iter()
+        .find(|(target, _)| *target == in_room(0x12))
+        .map(|(_, state)| state);
+    assert_eq!(shelf_state, Some(OverrideState::Deferred));
+    assert!(resolution.find(in_room(0x12)).is_none());
+    assert!(resolution.held().contains(&in_room(0x12)));
+    Ok(())
+}
+
+#[test]
+fn override_parent_to_an_object_of_an_inclusion_is_found() -> Outcome {
+    // The furniture includes the extras, whose hook is deferred: the lamp moved under the hook
+    // waits with it.
+    let extras = "format = \"t3dd.scene.v1\"\nid = \"5d5d000000000000-0000000000000001\"\n\n[[object]]\nid = \"5d5d000000000000-0000000000000010\"\nname = \"Hook\"\norder = \"a0\"\nload = \"deferred\"\n";
+    let furniture = FURNITURE.replacen(
+        "id = \"5a5a000000000000-0000000000000001\"\n",
+        "id = \"5a5a000000000000-0000000000000001\"\n\n[[include]]\ndocument = \"5d5d000000000000-0000000000000001\"\n",
+        1,
+    );
+    let mut open = Open::new()?;
+    open.open(extras)?;
+    open.open(&furniture)?;
+    open.open(&furnished(&moved(
+        0x11,
+        "5d5d000000000000-0000000000000010",
+    )))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(in_room(0x11), OverrideState::Deferred)]
+    );
+    assert!(resolution.find(in_room(0x11)).is_none());
+    Ok(())
+}
