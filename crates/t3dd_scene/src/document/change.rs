@@ -9,7 +9,10 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::{BaseError, FieldPath, IdSource, RawHandle, StableId};
-use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJudgments};
+use t3dd_ecs::{
+    ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJudgments,
+    each_entity_reference_under,
+};
 use t3dd_reflect::{
     Reflect, ReflectError, check_bounds_keeping_infinities, resolve_field, resolve_mut,
 };
@@ -21,11 +24,11 @@ use crate::document::referrers::refer_in;
 use crate::document::scratch::{column_for, copy_over};
 use crate::document::store::{
     CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot,
-    References, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of,
+    References, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slice, slot_of,
     text_in,
 };
 use crate::document::syntax_copy::copy_object;
-use crate::document::walk::{each_handle_at, each_handle_under, renumber_held};
+use crate::document::walk::{each_handle_at, renumber_held};
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{DocumentClass, DocumentFormat, SourceTree};
 use crate::format::{KeptReason, SourceSpot};
@@ -399,7 +402,6 @@ impl Document {
         };
         check_bounds_keeping_infinities(desc, value).map_err(refused)?;
         let mut named = core::mem::take(&mut self.work.named);
-        named.clear();
         let written = self.write_in_place(
             (at, key, row),
             (field, value),
@@ -455,7 +457,7 @@ impl Document {
         if holds {
             // The references of the value judged where it lies, the path down to the field
             // counted: one the component could not name is refused before anything changes.
-            each_handle_under(
+            each_entity_reference_under(
                 value,
                 field,
                 (&mut ReferenceJudgments::new(), &mut self.work.walk_path),
@@ -506,6 +508,19 @@ impl Document {
         self.drop_unknown(at, key, Within::Value, replaced);
         self.touch(at);
         self.compact_if_wasteful();
+    }
+
+    /// Whether a write of the component `key`, of the type named `name`, on `slot` would take
+    /// something away into its `Replaced` (`after_component_write`): a block of the type kept
+    /// as it was, or a field its type does not know inside the old value. The tests of
+    /// `drop_kept` and `drop_unknown` (`Within::Value`), read before the write.
+    pub(crate) fn write_takes_away(&self, slot: ObjectSlot, key: ComponentKey, name: &str) -> bool {
+        slice(&self.kept, self.aux_range(slot, |aux| aux.kept))
+            .iter()
+            .any(|entry| text_in(&self.texts, entry.type_name) == name)
+            || slice(&self.unknown, self.aux_range(slot, |aux| aux.unknown))
+                .iter()
+                .any(|entry| entry.key == key && !entry.path.is_empty())
     }
 
     /// The row the record `at` holds of the component `key`, if it has one.

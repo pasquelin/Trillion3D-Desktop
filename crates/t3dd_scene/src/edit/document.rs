@@ -281,34 +281,30 @@ impl EditedDocument {
         if goes_on {
             self.drop_redo();
             match *edit {
-                Edit::SetField { .. } | Edit::Rename { .. } => {
-                    self.change(edit, false, ids)?;
-                    self.mark_edit(edit);
-                    return Ok(Applied::GestureGoesOn);
+                Edit::SetField { .. } | Edit::Rename { .. } | Edit::Move { .. } => {
+                    match self.change(edit, false, ids)? {
+                        None => {
+                            self.mark_edit(edit);
+                            return Ok(Applied::GestureGoesOn);
+                        }
+                        Some(before) => joining = Some(before),
+                    }
                 }
-                Edit::SetComponent { object, value } if self.takes_nothing_away(object, value) => {
+                Edit::SetComponent { object, value } => {
+                    let name = value.type_desc().stable_name;
                     let slot = writable(&self.document, object)?;
-                    let component = self.types.type_by_name(value.type_desc().stable_name)?;
-                    self.document.set_component(
-                        slot,
-                        &self.types,
-                        value,
-                        &mut self.work.replaced,
-                    )?;
-                    self.mark(Mark::Component { object, component });
-                    return Ok(Applied::GestureGoesOn);
-                }
-                Edit::Move {
-                    object,
-                    parent,
-                    after,
-                } => match self.move_again(object, Place { parent, after })? {
-                    None => {
-                        self.mark(Mark::Parent(object));
+                    let component = self.types.type_by_name(name)?;
+                    if !self.document.write_takes_away(slot, component, name) {
+                        self.document.set_component(
+                            slot,
+                            &self.types,
+                            value,
+                            &mut self.work.replaced,
+                        )?;
+                        self.mark(Mark::Component { object, component });
                         return Ok(Applied::GestureGoesOn);
                     }
-                    Some(before) => joining = Some(before),
-                },
+                }
                 _ => {}
             }
         }
@@ -397,45 +393,6 @@ impl EditedDocument {
             changes: parts,
             reserve,
         })))
-    }
-
-    /// Whether setting `value` on `object` would take nothing away: no block of its type kept
-    /// as it was, no field of its component its type does not know (what `set_component` moves
-    /// into `replaced`). Read before the write, so that a gesture going on copies nothing.
-    fn takes_nothing_away(&self, object: StableId, value: &dyn Reflect) -> bool {
-        let name = value.type_desc().stable_name;
-        let (Some(slot), Ok(key)) = (self.document.find(object), self.types.type_by_name(name))
-        else {
-            return false;
-        };
-        !self
-            .document
-            .kept_blocks(slot)
-            .any(|(_, kept, _)| kept == name)
-            && self.document.unknown_fields(slot, key).next().is_none()
-    }
-
-    /// Moves `object` again in a gesture that goes on over its move: `None` when the move
-    /// renewed no key of a sibling (the step holds its place of before already); else the
-    /// change the step takes, its old order key boxed only then.
-    fn move_again(&mut self, object: StableId, new: Place) -> Result<Option<Before>, EditError> {
-        let slot = writable(&self.document, object)?;
-        let old = self.place_of(slot);
-        let mut old_order = core::mem::take(&mut self.work.old_order);
-        old_order.clear();
-        old_order.push_str(self.document.order(slot).unwrap_or_default());
-        let moved = self.move_to(slot, new);
-        let before = moved.map(|renewed| {
-            (!renewed.is_empty()).then(|| Before::Place {
-                object,
-                old,
-                old_order: Box::from(old_order.as_str()),
-                new,
-                renewed,
-            })
-        });
-        self.work.old_order = old_order;
-        before
     }
 
     /// The step a gesture `gesture` may join: its own, still applied.
@@ -536,16 +493,25 @@ impl EditedDocument {
             } => {
                 let slot = writable(&self.document, object)?;
                 let old = self.place_of(slot);
-                let old_order = Box::from(self.document.order(slot).unwrap_or_default());
+                // Read into a kept buffer, boxed only for a change kept: without `keep`, a move
+                // that renewed no key of a sibling gives nothing back (the step of the gesture
+                // holds its place of before already).
+                let mut old_order = core::mem::take(&mut self.work.old_order);
+                old_order.clear();
+                old_order.push_str(self.document.order(slot).unwrap_or_default());
                 let new = Place { parent, after };
-                let renewed = self.move_to(slot, new)?;
-                Ok(Some(Before::Place {
-                    object,
-                    old,
-                    old_order,
-                    new,
-                    renewed,
-                }))
+                let moved = self.move_to(slot, new);
+                let before = moved.map(|renewed| {
+                    (keep || !renewed.is_empty()).then(|| Before::Place {
+                        object,
+                        old,
+                        old_order: Box::from(old_order.as_str()),
+                        new,
+                        renewed,
+                    })
+                });
+                self.work.old_order = old_order;
+                before
             }
             Edit::CreateObjects {
                 parent,
@@ -1128,13 +1094,15 @@ impl EditedDocument {
         }
     }
 
-    /// Marks what `edit`, applied inside a gesture that goes on, changed: a field or a name.
+    /// Marks what `edit`, applied inside a gesture that goes on, changed: a field, a name or a
+    /// place.
     fn mark_edit(&mut self, edit: &Edit<'_>) {
         match *edit {
             Edit::SetField {
                 object, component, ..
             } => self.mark(Mark::Component { object, component }),
             Edit::Rename { object, .. } => self.mark(Mark::Name(object)),
+            Edit::Move { object, .. } => self.mark(Mark::Parent(object)),
             _ => {}
         }
     }

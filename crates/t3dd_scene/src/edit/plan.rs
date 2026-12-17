@@ -326,6 +326,17 @@ pub(crate) fn revert_changes(
     shown: Shown,
 ) {
     changes.clear();
+    // The slots that go, for a plan shown over a document that keeps blocks only: what leaves
+    // is named once, by the top of what goes.
+    let naming = shown == Shown::Yes && !document.kept.is_empty();
+    let going_slots: FastSet<ObjectSlot> = if naming {
+        diff.going()
+            .iter()
+            .filter_map(|&object| document.find(object))
+            .collect()
+    } else {
+        FastSet::default()
+    };
     for &object in diff.going() {
         let slot = document.find(object);
         let under = slot
@@ -338,9 +349,9 @@ pub(crate) fn revert_changes(
         ));
         // What leaves with it, named for a plan shown, as for a removal: once, by the top of
         // what goes (an object under another that goes is named with it).
-        if shown == Shown::Yes
+        if naming
             && let Some(slot) = slot
-            && !goes_with_an_ancestor(document, slot, diff.going())
+            && !goes_with_an_ancestor(document, slot, &going_slots)
         {
             name_leaving_blocks(document, slot, changes);
         }
@@ -517,11 +528,15 @@ fn name_leaving_blocks(document: &Document, top: ObjectSlot, changes: &mut Chang
 }
 
 /// Whether an ancestor of `slot` is among `going`: then `slot` goes with it. A walk up, its
-/// depth long, each step looked for in `going`; for a plan shown only.
-fn goes_with_an_ancestor(document: &Document, slot: ObjectSlot, going: &[StableId]) -> bool {
+/// depth long; for a plan shown only.
+fn goes_with_an_ancestor(
+    document: &Document,
+    slot: ObjectSlot,
+    going: &FastSet<ObjectSlot>,
+) -> bool {
     let mut at = document.parent(slot);
     while let Some(current) = at {
-        if document.id(current).is_some_and(|id| going.contains(&id)) {
+        if going.contains(&current) {
             return true;
         }
         at = document.parent(current);

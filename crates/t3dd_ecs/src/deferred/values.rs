@@ -425,19 +425,7 @@ pub fn each_entity_reference(
     path: &mut String,
     each: &mut dyn FnMut(EntityHandle, &str),
 ) -> Result<(), EcsError> {
-    path.clear();
-    let desc = value.type_desc();
-    if let Some(held) = held_entity(value, desc) {
-        each(held, path);
-        return Ok(());
-    }
-    read_references(
-        value,
-        path,
-        each,
-        &mut judgments.judged,
-        (desc, false, Reach::ROOT),
-    )
+    each_entity_reference_under(value, &FieldPath::EMPTY, (judgments, path), each)
 }
 
 /// `each_entity_reference` of `value`, a part that lies at `under` in the value that holds it
