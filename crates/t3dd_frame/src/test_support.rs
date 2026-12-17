@@ -116,23 +116,23 @@ impl OutputStage for NeverDueStage {
     }
 }
 
-#[cfg(test)]
 /// The only channel of `u32` of a fresh registry, under the account `account`: the channel the
 /// tests of the crate publish into, written once.
 ///
 /// # Panics
 ///
 /// When the account or the channel is refused: a test that cannot start.
+#[cfg(test)]
 #[must_use]
 pub fn test_channel(account: &'static str) -> PublishChannel<u32> {
-    let account = t3dd_alloc::declare_account(account)
-        .unwrap_or_else(|error| panic!("an account: {error:?}"));
     // Not `t3dd_base::test_support::name_key`: an option of the tests turns on no other; a key
     // refused fails the build.
     const NAME: NameKey = match NameKey::new("test_channel") {
         Ok(name) => name,
         Err(_) => panic!("the key of the channel of the tests"),
     };
+    let account = t3dd_alloc::declare_account(account)
+        .unwrap_or_else(|error| panic!("an account: {error:?}"));
     ChannelRegistry::new(1)
         .declare::<u32>(NAME, t3dd_base::ModuleName("frame_test"), account)
         .unwrap_or_else(|error| panic!("a channel: {error:?}"))
