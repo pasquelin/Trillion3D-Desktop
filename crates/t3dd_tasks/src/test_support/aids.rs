@@ -434,6 +434,28 @@ pub fn installed(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
     }
 }
 
+/// The names of the nodes of `graph`, already bound, in their ranks, as `scheduler` reads them
+/// once the graph is installed in a slot of its own, given back after; a failure of the test,
+/// said, when the slot, the installation, the reading or the return is refused.
+pub fn installed_names(scheduler: &Scheduler, graph: BoundGraph) -> Vec<&'static str> {
+    let slot = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a slot of graph is reserved: {error}"));
+    if let Err(refused) = scheduler.install_graph(slot, graph) {
+        panic!("the graph of the test is installed: {}", refused.error);
+    }
+    let names = scheduler
+        .graph_nodes(slot)
+        .unwrap_or_else(|error| panic!("the nodes of the graph read: {error}"))
+        .iter()
+        .map(|node| node.name)
+        .collect();
+    if let Err(error) = scheduler.release_graph_slot(slot) {
+        panic!("the slot of graph is given back: {error}");
+    }
+    names
+}
+
 /// The threads of the system, but never the thread of the timekeeper: the path where the provider
 /// refuses it, every keeper of time sleeping until its deadline itself, or handing a deadline
 /// over among themselves.

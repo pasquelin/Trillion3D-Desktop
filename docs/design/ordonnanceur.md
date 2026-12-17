@@ -559,7 +559,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](ordonnanceur/amendements/README.md) | 1-41, 42-75, 76-83 | 1178 |
+| [amendements/README.md](ordonnanceur/amendements/README.md) | 1-41, 42-75, 76-84 | 1179 |
 
 ## 16. Validation
 
