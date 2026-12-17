@@ -309,10 +309,16 @@ fn joined<T>(handle: std::thread::JoinHandle<T>, what: &str) -> Result<T, String
 /// every class granted out of confirmation; `approve` kept when `terminal` says so, which only a
 /// terminal keeps.
 fn agent_source(number: u32, terminal: bool) -> CallSource {
+    agent_source_with(number, Grants::NONE.grant_all().grant_approve(), terminal)
+}
+
+/// The source of a connection of the tests, of the origin `link`, made by an agent, with
+/// `grants`; `approve` kept when `terminal` says so.
+fn agent_source_with(number: u32, grants: Grants, terminal: bool) -> CallSource {
     CallSource::new(
         number,
         CallOrigin::Link,
-        Grants::NONE.grant_all().grant_approve(),
+        grants,
         (AuthorKind::Agent, 2),
         terminal,
     )
@@ -330,11 +336,21 @@ fn value_args(value: u32) -> String {
 
 /// A gate over `registry`, on the threads of the tool.
 fn gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
+    gate_on(registry, agent_source(7, false), &StdThreads)
+}
+
+/// A gate over `registry` for `source`, with the settings by default, its router started on
+/// `threads`.
+fn gate_on(
+    registry: &Arc<Registry>,
+    source: CallSource,
+    threads: &dyn ServeThreads,
+) -> io::Result<GateHost> {
     GateHost::new(
         Arc::clone(registry),
-        agent_source(7, false),
+        source,
         &McpSettings::default(),
-        &StdThreads,
+        threads,
     )
 }
 
@@ -345,13 +361,7 @@ fn confirming_gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
     let grants = Grants::NONE
         .grant(Effect::Observe)
         .under_confirmation(Effect::Control);
-    let source = CallSource::new(7, CallOrigin::Link, grants, (AuthorKind::Agent, 2), false);
-    GateHost::new(
-        Arc::clone(registry),
-        source,
-        &McpSettings::default(),
-        &StdThreads,
-    )
+    gate_on(registry, agent_source_with(7, grants, false), &StdThreads)
 }
 
 /// A call of `relay.value.set` carrying `value` (queued for the boundary) through `gate`, on a
@@ -539,12 +549,7 @@ fn interrupted(answer: &[u8]) -> Result<bool, serde_json::Error> {
 fn gate_host_close_answers_waiting_calls() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let (go, threads) = HeldRouter::held();
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &threads,
-    )?;
+    let gate = gate_on(&registry, agent_source(7, false), &threads)?;
     let queued = 3;
     let callers: Vec<_> = (0..queued)
         .map(|value| set_on_a_thread(&gate, value))
@@ -1330,12 +1335,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
         Some("command.permission_denied")
     );
     // Given to the gate, `approve` is taken from it: only a person approves.
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, true),
-        &McpSettings::default(),
-        &StdThreads,
-    )?;
+    let gate = gate_on(&registry, agent_source(7, true), &StdThreads)?;
     let refused = json_of(&gate.call(&HostCall::new("confirmation.approve", &approve)))?;
     assert_eq!(
         refused["error"]["code"], "command.permission_denied",
@@ -1692,13 +1692,7 @@ fn served_gate_on(
     router: &dyn ServeThreads,
 ) -> Outcome<(Serving, GateHost, SettingsInbox)> {
     // The source of an agent with the scopes of the settings, as the host gives it.
-    let source = CallSource::new(
-        7,
-        CallOrigin::Link,
-        settings.grants(),
-        (AuthorKind::Agent, 2),
-        false,
-    );
+    let source = agent_source_with(7, settings.grants(), false);
     let gate = GateHost::new(Arc::clone(registry), source, &settings, router)?;
     let server = McpServer::new(Box::new(gate.clone()), settings);
     let inbox = server.settings_inbox();
@@ -2058,12 +2052,7 @@ fn a_cancellation_that_needs_a_thread_more_waits_for_the_thread_there_is() -> Ou
 fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let (go, threads) = HeldRouter::held();
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &threads,
-    )?;
+    let gate = gate_on(&registry, agent_source(7, false), &threads)?;
     // Every place of the table taken by a call that waits for its envelope (the router not
     // started), and at least two calls more waiting for a place than the close gives places
     // back: each place given back wakes one of them, which finds the gate closed and wakes no
@@ -2124,12 +2113,7 @@ fn gate_host_refused_by_a_registry_that_wakes_another_endpoint_takes_nothing() -
         "the call is queued for the boundary"
     );
     boundary.apply(&registry, 1)?;
-    let refused = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &StdThreads,
-    );
+    let refused = gate(&registry);
     assert_eq!(
         refused.err().map(|error| error.kind()),
         Some(io::ErrorKind::AlreadyExists)
@@ -2157,12 +2141,7 @@ impl ServeThreads for NoThread {
 #[test]
 fn gate_host_whose_router_does_not_start_is_an_error() -> Outcome {
     let (registry, _boundary) = registry()?;
-    let refused = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &NoThread,
-    );
+    let refused = gate_on(&registry, agent_source(7, false), &NoThread);
     assert!(refused.is_err());
     // Nothing left behind: no waker installed, a gate made after it serves the registry.
     let gate = gate(&registry)?;
@@ -2193,10 +2172,9 @@ impl ServeThreads for EndsTold {
 fn the_last_handle_dropped_closes_the_gate() -> Outcome {
     let (registry, _boundary) = registry()?;
     let ended = Arc::new(AtomicBool::new(false));
-    let gate = GateHost::new(
-        Arc::clone(&registry),
+    let gate = gate_on(
+        &registry,
         agent_source(7, false),
-        &McpSettings::default(),
         &EndsTold {
             ended: Arc::clone(&ended),
         },
@@ -2309,12 +2287,7 @@ fn called_by_name(gate: &GateHost, args: &str) -> Result<Value, serde_json::Erro
 fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let (go, threads) = HeldRouter::held();
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &threads,
-    )?;
+    let gate = gate_on(&registry, agent_source(7, false), &threads)?;
     let args = keyed_args(LaterCommand::NAME, 5, "set-five");
     let first = {
         let (gate, args) = (gate.clone(), args.clone());
@@ -2579,12 +2552,7 @@ fn gate_keeping_the_least_bytes() -> Outcome<KeepingTheLeast> {
         request_keys_bytes: LEAST_KEPT_BYTES,
         ..command_settings()
     })?;
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &StdThreads,
-    )?;
+    let gate = gate(&registry)?;
     Ok((registry, boundary, gate))
 }
 
