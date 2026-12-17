@@ -1718,7 +1718,9 @@ pub struct Checkpoint {
 }
 
 impl Registry {
-    /// Starts the job of a call: `pending` and its id, or, when nothing runs jobs, a failure.
+    /// Starts the job of a call: `pending` and its id. No place, nothing to run it, its track no
+    /// longer open in its generation, or refused by the runner, the place goes back free and
+    /// the envelope says why.
     pub(crate) fn start_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         let Some(ready) = self.reserve_ready_job(envelope, decl) else {
             return;
@@ -1733,7 +1735,8 @@ impl Registry {
     /// Readies the job of `envelope` in a place taken now, not started (`ready_job`): its
     /// arguments in JSON written first, before the place is taken, since the code of the
     /// command's type may panic and a place reserved is never held by a local alone meanwhile.
-    /// No place, or nothing to run it, `None`, and the envelope says why.
+    /// No place, nothing to run it, or its track no longer open in its generation, `None`, and
+    /// the envelope says why.
     fn reserve_ready_job(
         &self,
         envelope: &mut Envelope,
