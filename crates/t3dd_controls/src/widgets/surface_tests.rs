@@ -3,7 +3,10 @@
 //! window), its events in its own pixels, what closes it, and nothing allocated at a second
 //! opening.
 
-use super::test_kit::{NONE, canvas, click, drag, text};
+use super::test_kit::{
+    NONE, canvas, click, drag, list_line_middle, list_line_y, look_and_text, picker_window, press,
+    swatch_of, text,
+};
 use super::window::Grip;
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
@@ -28,13 +31,12 @@ fn holds(canvas: &Canvas, color: crate::canvas::Pixel) -> bool {
 
 /// The middle of the line `index` of a list of lines of one height, in its own pixels.
 fn line_middle(look: &Look, index: i64) -> (f32, f32) {
-    let y = look.menu_padding + index * (look.control + look.menu_gap) + look.control / 2;
-    (look.menu_padding as f32 + 20.0, y as f32)
+    (look.menu_padding as f32 + 20.0, list_line_y(look, index))
 }
 
 #[test]
 fn a_select_opens_its_list_in_a_surface_of_its_own_and_draws_nothing_in_its_window() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let field = Rect::new(20, 360, 160, look.control);
     let options = (&OPTIONS[..], 0);
     let mut closed = canvas(400, 400);
@@ -169,7 +171,7 @@ fn a_list_opens_at_the_press_a_press_on_its_button_closes_it_for_good_and_the_ar
 
 #[test]
 fn the_release_of_the_press_that_opens_a_list_never_chooses() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let field = Rect::new(10, 0, 200, look.control);
     let options = (&OPTIONS[..], 1);
     let mut select = Select::default();
@@ -184,7 +186,7 @@ fn the_release_of_the_press_that_opens_a_list_never_chooses() {
     else {
         panic!("open");
     };
-    let first = (20.0, (look.menu_padding + look.control / 2) as f32);
+    let first = (20.0, list_line_y(&look, 0));
     assert_eq!(
         select.event_surface(Event::Up(first, NONE), &look, options, size),
         Intent::None
@@ -192,14 +194,39 @@ fn the_release_of_the_press_that_opens_a_list_never_chooses() {
     assert!(select.is_open());
 }
 
-#[test]
-fn a_long_list_is_held_to_its_room_scrolls_by_the_wheel_and_follows_the_keys() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
-    let names: Vec<String> = (0..40).map(|index| format!("Option {index}")).collect();
-    let options: Vec<&str> = names.iter().map(String::as_str).collect();
+/// The names of a list of forty options, longer than the room of a list.
+fn forty_names() -> Vec<String> {
+    (0..40).map(|index| format!("Option {index}")).collect()
+}
+
+/// A select of `options` under a field at (20, 20), 160 wide, opened by Enter: the field and the
+/// select.
+fn opened_select(look: &Look, options: &[&str]) -> (Rect, Select) {
     let field = Rect::new(20, 20, 160, look.control);
     let mut select = Select::default();
-    select.event_field(Event::Key(Key::Enter, NONE), field, (&options, 0));
+    select.event_field(Event::Key(Key::Enter, NONE), field, (options, 0));
+    (field, select)
+}
+
+/// A click at `point` in the list of `options` of `select`, `size` large, the first chosen: what
+/// its release gives.
+fn click_line(
+    select: &mut Select,
+    look: &Look,
+    (options, size): (&[&str], (i64, i64)),
+    point: (f32, f32),
+) -> Intent {
+    let [down, up] = click(point);
+    select.event_surface(down, look, (options, 0), size);
+    select.event_surface(up, look, (options, 0), size)
+}
+
+#[test]
+fn a_long_list_is_held_to_its_room_scrolls_by_the_wheel_and_follows_the_keys() {
+    let (look, text) = look_and_text();
+    let names = forty_names();
+    let options: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (field, mut select) = opened_select(&look, &options);
     let Some(surface) = select.surface((&text, &look), (&options, 0)) else {
         panic!("open");
     };
@@ -212,9 +239,7 @@ fn a_long_list_is_held_to_its_room_scrolls_by_the_wheel_and_follows_the_keys() {
     let top = line_middle(&look, 0);
     let wheel = Event::Wheel(top, (look.control * 5) as f32);
     select.event_surface(wheel, &look, (&options, 0), size);
-    let [down, up] = click(top);
-    select.event_surface(down, &look, (&options, 0), size);
-    let Intent::Chosen(chosen) = select.event_surface(up, &look, (&options, 0), size) else {
+    let Intent::Chosen(chosen) = click_line(&mut select, &look, (&options, size), top) else {
         panic!("a line chosen");
     };
     assert!(chosen >= 4, "scrolled: {chosen}");
@@ -234,12 +259,10 @@ fn a_long_list_is_held_to_its_room_scrolls_by_the_wheel_and_follows_the_keys() {
 /// over it: a click takes the line under the pointer, not the one that was there before the keys.
 #[test]
 fn a_list_the_keys_scrolled_stays_where_it_is_under_the_pointer() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
-    let names: Vec<String> = (0..40).map(|index| format!("Option {index}")).collect();
+    let (look, text) = look_and_text();
+    let names = forty_names();
     let options: Vec<&str> = names.iter().map(String::as_str).collect();
-    let field = Rect::new(20, 20, 160, look.control);
-    let mut select = Select::default();
-    select.event_field(Event::Key(Key::Enter, NONE), field, (&options, 0));
+    let (field, mut select) = opened_select(&look, &options);
     select.event_field(Event::Key(Key::Up, NONE), field, (&options, 0));
     let Some(surface) = select.surface((&text, &look), (&options, 0)) else {
         panic!("open");
@@ -247,9 +270,7 @@ fn a_list_the_keys_scrolled_stays_where_it_is_under_the_pointer() {
     let size = (surface.size.0, surface.size.1);
     let top = line_middle(&look, 0);
     select.event_surface(Event::Move(top, NONE), &look, (&options, 0), size);
-    let [down, up] = click(top);
-    select.event_surface(down, &look, (&options, 0), size);
-    let Intent::Chosen(chosen) = select.event_surface(up, &look, (&options, 0), size) else {
+    let Intent::Chosen(chosen) = click_line(&mut select, &look, (&options, size), top) else {
         panic!("a line chosen");
     };
     assert!(
@@ -269,9 +290,8 @@ const ENTRIES: [MenuEntry<'static>; 3] = [
     MenuEntry::Item(MenuItem::new("Date")),
 ];
 
-#[test]
-fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
-    let (text, look) = (text(2.0), crate::widgets::test_kit::look(2.0));
+/// A menu of `ENTRIES` opened by a click on its button at (20, 20), and its list placed in `WORK`.
+fn opened_menu(text: &crate::text::Text, look: &Look) -> (MenuButton, Rect) {
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
     for event in click(Rect::middle(button)) {
@@ -279,12 +299,19 @@ fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
     }
     let Some(surface) = menu.surface(
         (Level::List, Rect::default()),
-        (&text, &look),
+        (text, look),
         &Entries(&ENTRIES),
     ) else {
         panic!("the menu opens");
     };
-    let size = (surface.place(WORK).w, surface.place(WORK).h);
+    (menu, surface.place(WORK))
+}
+
+#[test]
+fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
+    let (text, look) = (text(2.0), crate::widgets::test_kit::look(2.0));
+    let (menu, list) = opened_menu(&text, &look);
+    let size = (list.w, list.h);
     let mut drawn = canvas(
         u32::try_from(size.0).unwrap_or(1),
         u32::try_from(size.1).unwrap_or(1),
@@ -327,18 +354,8 @@ fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
 
 #[test]
 fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
-    let button = Rect::new(20, 20, 80, look.control);
-    let mut menu = MenuButton::default();
-    for event in click(Rect::middle(button)) {
-        menu.event_button(event, button, &Entries(&ENTRIES));
-    }
-    let no_list = Rect::default();
-    let Some(surface) = menu.surface((Level::List, no_list), (&text, &look), &Entries(&ENTRIES))
-    else {
-        panic!("open");
-    };
-    let list = surface.place(WORK);
+    let (look, text) = look_and_text();
+    let (mut menu, list) = opened_menu(&text, &look);
     let size = (list.w, list.h);
     let over = line_middle(&look, 1);
     let moved = Event::Move(over, NONE);
@@ -389,18 +406,8 @@ fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
 
 #[test]
 fn a_sweep_over_a_list_opens_no_submenu_on_its_way_and_a_press_opens_one_at_once() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
-    let button = Rect::new(20, 20, 80, look.control);
-    let mut menu = MenuButton::default();
-    for event in click(Rect::middle(button)) {
-        menu.event_button(event, button, &Entries(&ENTRIES));
-    }
-    let no_list = Rect::default();
-    let Some(surface) = menu.surface((Level::List, no_list), (&text, &look), &Entries(&ENTRIES))
-    else {
-        panic!("open");
-    };
-    let list = surface.place(WORK);
+    let (look, text) = look_and_text();
+    let (mut menu, list) = opened_menu(&text, &look);
     let size = (list.w, list.h);
     let give = |menu: &mut MenuButton, event| {
         menu.event_surface((Level::List, event), &look, &Entries(&ENTRIES), size);
@@ -453,7 +460,7 @@ fn tab_in_a_submenu_closes_the_menu() {
 
 #[test]
 fn a_list_opened_again_allocates_nothing() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let field = Rect::new(20, 20, 160, look.control);
     let options = (&OPTIONS[..], 0);
     let mut own = canvas(400, 400);
@@ -480,11 +487,10 @@ fn a_list_opened_again_allocates_nothing() {
 
 #[test]
 fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_drawn_again() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
-    let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
-    let [down, up] = click(Rect::middle(swatch));
+    let [down, up] = click(Rect::middle(swatch_of(&look, rect)));
     field.event_field(down, rect, &look, &text);
     assert_eq!(
         field.event_field(up, rect, &look, &text),
@@ -495,9 +501,8 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
     field.draw(&mut window, &text, &look, rect);
     let below = (rect.bottom()..400).all(|y| (0..400).all(|x| window.pixel(x, y) == ground));
     assert!(below, "nothing of the picker in the window of the field");
-    let words = ("Valider", "Annuler");
-    let size = ColorField::window_size(&look);
-    let content = (size, words);
+    let content = picker_window(&look);
+    let (size, words) = content;
     // Drawn at an origin of a larger canvas, it is the same as drawn at (0, 0) of its own.
     let mut own = canvas(size.0 as u32, size.1 as u32);
     field.draw_window(&mut own, (&text, &look), content);
@@ -556,16 +561,16 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
 
 #[test]
 fn a_picker_opened_again_allocates_nothing() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 200, look.control);
-    let swatch = Rect::middle(Rect::new(rect.x, rect.y, look.swatch.0, rect.h));
     let mut own = canvas(400, 400);
     let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
-    let content = (ColorField::window_size(&look), ("Valider", "Annuler"));
+    let swatch = swatch_of(&look, rect);
+    let content = picker_window(&look);
     let mut open_draw_close = |field: &mut ColorField| {
-        for event in click(swatch) {
-            field.event_field(event, rect, &look, &text);
-        }
+        press(field, swatch, |field, event| {
+            field.event_field(event, rect, &look, &text)
+        });
         field.event_window_seen(Event::Move((10.0, 10.0), NONE), (&text, &look), content);
         field.draw_window(&mut own, (&text, &look), content);
         field.event_window(Event::Key(Key::Escape, NONE), (&text, &look), content);
@@ -577,7 +582,7 @@ fn a_picker_opened_again_allocates_nothing() {
 
 #[test]
 fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_are_now() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let orders = ["Nom", "Date", "Taille"];
     let words = BarWords {
         search: "Chercher",
@@ -629,7 +634,7 @@ fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_
 
 #[test]
 fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let (side, least) = (look.control, look.header_search.1);
     let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Header);
     let more = ((least + side / 2) as f32, 10.0);
@@ -764,7 +769,7 @@ const FILES: [&str; 4] = ["ciel.hdr", "sol.png", "sable.png", "eau.png"];
 /// play is greyed and plays nothing.
 #[test]
 fn a_field_of_a_file_folds_its_tools_into_one_box_that_opens_them_in_a_menu() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 260, look.control);
     let mut asset = AssetField::new();
     asset.set_tools(true, ["Prendre", "Montrer", "Ouvrir"]);
@@ -787,10 +792,7 @@ fn a_field_of_a_file_folds_its_tools_into_one_box_that_opens_them_in_a_menu() {
     };
     assert_eq!(surface.anchor, more, "under « ⋯ »");
     let size = (surface.size.0, surface.size.1);
-    let line = |index: i64| {
-        let y = look.menu_padding + index * (look.control + look.menu_gap) + look.control / 2;
-        ((size.0 / 2) as f32, y as f32)
-    };
+    let line = |index: i64| list_line_middle(&look, size.0, index);
     let choose = |asset: &mut AssetField, index: i64| {
         let [down, up] = click(line(index));
         [down, up].map(|event| asset.event_surface(event, (&text, &look), &FILES, size))
@@ -804,7 +806,7 @@ fn a_field_of_a_file_folds_its_tools_into_one_box_that_opens_them_in_a_menu() {
 
 #[test]
 fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 260, look.control);
     let mut closed = canvas(400, 400);
     AssetField::new().draw(&mut closed, &text, &look, rect, &FILE);
@@ -887,7 +889,7 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
 
 #[test]
 fn a_field_of_a_file_ends_its_list_with_a_line_that_asks_the_box_of_files_of_the_system() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 260, look.control);
     let mut asset = AssetField::new();
     asset.set_browse(Some("Parcourir…"));
@@ -943,7 +945,7 @@ fn a_field_of_a_file_ends_its_list_with_a_line_that_asks_the_box_of_files_of_the
 
 #[test]
 fn a_list_of_files_opened_again_allocates_nothing() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 260, look.control);
     let field = Rect::middle(Rect::new(rect.x, rect.y, 100, rect.h));
     let mut own = canvas(400, 400);
@@ -1016,7 +1018,7 @@ fn the_list_of_models_shows_the_bar_of_text_over_its_search_the_hand_over_a_mode
 
 #[test]
 fn the_list_of_models_opens_in_a_surface_of_its_own() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 200, look.control);
     let mut choice = ModelChoice::new(64);
     let none = (0, 0);
@@ -1095,7 +1097,7 @@ fn the_list_of_models_opens_in_a_surface_of_its_own() {
 
 #[test]
 fn a_list_of_models_opened_again_allocates_nothing() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 200, look.control);
     let mut own = canvas(400, 400);
     let mut choice = ModelChoice::new(64);
@@ -1152,7 +1154,7 @@ fn the_bar_of_a_flyout_scrolled_shows_a_moment_then_hides_on_the_clock_of_the_ho
 
 #[test]
 fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() {
-    let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+    let (look, text) = look_and_text();
     // The face of a task: its bar the width of the status bar, its words muted.
     let words = "1 génération";
     let width = status_task_width(&text, &look, words);

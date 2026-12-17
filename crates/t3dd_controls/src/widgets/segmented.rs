@@ -200,7 +200,7 @@ mod tests {
     /// whose width is not the sum of its parts.
     #[test]
     fn a_run_of_segments_lays_them_touching_inside_its_trough() {
-        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
+        let (look, text) = test_kit::look_and_text();
         let segments = run(&text, &look);
         let width = Segmented::width(&look, &segments);
         let rect = Rect::new(10, 20, width, Segmented::height(&look));
@@ -228,7 +228,7 @@ mod tests {
     /// its bubble.
     #[test]
     fn the_chosen_segment_is_on_the_accent_and_the_one_under_the_pointer_is_lit_with_its_bubble() {
-        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
+        let (look, text) = test_kit::look_and_text();
         let segments = run(&text, &look);
         let rect = Rect::new(
             0,
@@ -282,7 +282,7 @@ mod tests {
     /// end. A click chooses another segment; the arrows walk round, Home and End go to the ends.
     #[test]
     fn a_run_is_played_by_a_click_and_walked_by_the_keys_as_the_web_switch() {
-        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
+        let (look, text) = test_kit::look_and_text();
         let segments = run(&text, &look);
         let rect = Rect::new(
             0,
@@ -312,7 +312,7 @@ mod tests {
     /// The fault: drawing a run allocates at each image.
     #[test]
     fn drawing_a_run_allocates_nothing() {
-        let (look, text) = (test_kit::look(1.0), test_kit::text(1.0));
+        let (look, text) = test_kit::look_and_text();
         let segments = run(&text, &look);
         let rect = Rect::new(
             0,

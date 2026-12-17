@@ -8,7 +8,7 @@ use t3dd_base::{TickIndex, TrackId};
 use t3dd_ecs::World;
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    PublishedCopies, SettingRef, SettingSetDecl, SettingValue, Settings, SettingsBatch,
+    DeclIndex, PublishedCopies, SettingRef, SettingSetDecl, SettingValue, Settings, SettingsBatch,
     SettingsEntry, SettingsRegistry, SettingsVersion, VersionOut,
 };
 
@@ -97,6 +97,12 @@ impl TrialSettings {
     /// The world of `track` is born, named `name`.
     pub fn track_born(&mut self, track: TrackId, name: &str) -> PublishedCopies {
         born(&mut self.registry, track, name)
+    }
+
+    /// The index of the names of the registry: what a world reads its copies by
+    /// (`World::install_settings`).
+    pub fn decl_index(&self) -> &DeclIndex {
+        self.registry.decl_index()
     }
 
     /// The output stage `name` is born: its copies.

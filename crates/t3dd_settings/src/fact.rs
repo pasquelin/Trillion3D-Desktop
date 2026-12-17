@@ -24,6 +24,11 @@ pub struct CpuLevel {
     pub l2_bytes: u64,
     /// The cores that share one cache of level 2.
     pub cores_per_l2: u32,
+    /// The workers of the frame family the scheduler placed on this level; 0: none, or not
+    /// said. Pushed by the facade from the plan of workers applied, never supposed of a machine
+    /// (docs/design/reglages.md amendment 38 point 1); no rule of `task.*` reads it, so a fact
+    /// pushed again where only this changes changes no value of theirs.
+    pub frame_workers: u32,
 }
 
 impl CpuLevel {
@@ -882,6 +887,7 @@ mod tests {
             l1d_bytes: 65_536,
             l2_bytes: 4_194_304,
             cores_per_l2: 4,
+            frame_workers: 0,
         }
     }
 

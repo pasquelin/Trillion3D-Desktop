@@ -259,10 +259,11 @@ pub fn service_graph(rig: &Rig, template: ServiceTemplate) -> ServiceGraph {
     }
 }
 
-/// Installs `copies` in the world of `track`, at home.
-pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies) {
+/// Installs `copies` in the world of `track`, at home, read by the names of `index`, the index
+/// of the registry that made them.
+pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies, index: &DeclIndex) {
     let lot = rig.home_lot(track);
-    assert!(lot.world.install_settings(copies).is_ok());
+    assert!(lot.world.install_settings(copies, index).is_ok());
 }
 
 /// The world of `track` is born `name` in the settings service `service`: its copies.
@@ -274,7 +275,7 @@ pub fn born_copies(service: &mut SettingsService, track: TrackId, name: &str) ->
 /// installed.
 pub fn install_born(rig: &mut Rig, service: &mut SettingsService, track: TrackId, name: &str) {
     let copies = born_copies(service, track, name);
-    install_copies(rig, track, copies);
+    install_copies(rig, track, copies, service.registry().decl_index());
 }
 
 /// The registry of settings of the tests, which puts the buffers of its versions in the
@@ -290,7 +291,7 @@ impl TestSettings {
     /// The world of `track`, at home, is born `name`: its copies installed.
     pub fn born(&mut self, rig: &mut Rig, track: TrackId, name: &str) {
         let copies = self.0.track_born(track, name);
-        install_copies(rig, track, copies);
+        install_copies(rig, track, copies, self.0.decl_index());
     }
 
     /// Writes `value` to `name` (with its address) in the session, and puts the buffer of

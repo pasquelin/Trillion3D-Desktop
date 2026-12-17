@@ -418,19 +418,30 @@ const LATE_AFTER: Duration = Duration::from_millis(5);
 
 /// A window open past its delay is said late once, naming who holds it with the count it says it
 /// waits for, and stays open until its hold says it done (faults planted: a close at
-/// `engine.loading.warn_after_ms`; the count of `set_pending` not stored).
+/// `engine.loading.warn_after_ms`; the count of `set_pending` not stored). The module says its
+/// count before the window is armed: the pass that says the window late comes before the
+/// services of its modules, so a count said only after the opening would race the delay on a
+/// loaded machine.
 #[test]
 fn window_never_closes_on_a_timer() -> Outcome {
     let mut bench = Bench::of(&[&P_TIMER])?;
-    // What the module says it waits for, at its service: the late window names it with it.
+    let mut world = world()?;
+    let mut ctx = ServiceContext::main(&mut world);
+    assert!(rest(&mut bench.host, &mut ctx));
+    // What the module says it waits for, said at a service of its own before the window opens:
+    // the late window names it with it, however late the pass that says it comes.
     TIMER_SEEN.pending.store(2, Ordering::Release);
+    let opener = TIMER_SEEN.opener.take()?;
+    let served = TIMER_SEEN.served();
+    opener.request_service();
+    assert!(serve_until_seen(&mut bench.host, &mut ctx, |_| {
+        TIMER_SEEN.served() > served
+    }));
     let heard = Arc::new(Heard::default());
     bench.host.open_first_loading(Box::new(Relay {
         heard: Arc::clone(&heard),
         late_after: NanoDuration::from_duration(LATE_AFTER),
     }));
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut bench.host, &mut ctx));
     let opened = Instant::now();
     assert!(
@@ -456,7 +467,6 @@ fn window_never_closes_on_a_timer() -> Outcome {
         bench.host.board().loading_phase(),
         LoadingPhase::Open { epoch: 1 }
     );
-    let opener = TIMER_SEEN.opener.take()?;
     TIMER_SEEN.ready.store(true, Ordering::Release);
     opener.request_service();
     assert!(serve_until_seen(&mut bench.host, &mut ctx, closed_window));
