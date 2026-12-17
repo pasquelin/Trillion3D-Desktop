@@ -360,7 +360,7 @@ fn world_batch_rewound_and_replayed() -> Outcome {
     for tick in 41..50_u64 {
         step(&mut world, tick, |_| Ok(()))?;
     }
-    step(&mut world, 50, support::wave)?;
+    support::step_by_system(&mut world, 50, &support::WAVE)?;
     let waved = support::fingerprint_of_speeds(&world)?;
     assert_ne!(waved, before);
     world.rollback_to(TickIndex(40))?;
@@ -369,7 +369,7 @@ fn world_batch_rewound_and_replayed() -> Outcome {
     for tick in 41..50_u64 {
         step(&mut world, tick, |_| Ok(()))?;
     }
-    step(&mut world, 50, support::wave)?;
+    support::step_by_system(&mut world, 50, &support::WAVE)?;
     assert_eq!(support::fingerprint_of_speeds(&world)?, waved);
     Ok(())
 }

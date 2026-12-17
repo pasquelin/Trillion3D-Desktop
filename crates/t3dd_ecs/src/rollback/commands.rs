@@ -122,9 +122,10 @@ impl World {
             return false;
         };
         let last = state.last;
+        let said = [last.from.0, last.to.0, last.changes()];
         let mut words = [0_u64; t3dd_command::EVENT_PAYLOAD_WORDS];
-        if let Some(slot) = words.get_mut(..3) {
-            slot.copy_from_slice(&[last.from.0, last.to.0, last.changes()]);
+        if let Some(slot) = words.get_mut(..said.len()) {
+            slot.copy_from_slice(&said);
         }
         registry.emit(topic, track, tick, InvocationId::NONE, words)
     }

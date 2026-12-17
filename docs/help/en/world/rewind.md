@@ -95,7 +95,9 @@ step it went back to, and the changes it made.
 | Setting | What it does |
 |---------|--------------|
 | `ecs.rollback.window_ticks` | the steps a world that predicts keeps, per track; `auto` is 0, a predicting track writes its own |
-| `ecs.rollback.max_bytes` | the bytes the photos of every predicting world of the process hold, shared in equal parts between them; 1/256 of the memory allowed to the process, between 1 MiB and 1 GiB |
+| `ecs.rollback.max_bytes` | the bytes the photos of every predicting world of the process hold, shared in equal parts between them; by default a share of the memory allowed to the process between a floor and a cap (64 MiB for 16 GiB allowed) |
+| `ecs.rollback.memory_fraction` | that share: 1/256 |
+| `ecs.rollback.derived_floor_bytes`, `ecs.rollback.derived_cap_bytes` | the floor and the cap of that rule: 1 MiB and 1 GiB |
 
 ## What it costs
 

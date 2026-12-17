@@ -116,15 +116,40 @@ pub enum FloorReason {
     LeftWhole,
 }
 
+/// Fixed (format): the byte of `FloorReason::Start` in the cells a share reads.
+const FLOOR_START: u8 = 0;
+/// Fixed (format): the byte of `FloorReason::Window`.
+const FLOOR_WINDOW: u8 = 1;
+/// Fixed (format): the byte of `FloorReason::Memory`.
+const FLOOR_MEMORY: u8 = 2;
+/// Fixed (format): the byte of `FloorReason::ServiceBatch`.
+const FLOOR_SERVICE_BATCH: u8 = 3;
+/// Fixed (format): the byte of `FloorReason::LeftWhole`.
+const FLOOR_LEFT_WHOLE: u8 = 4;
+
 impl FloorReason {
     /// Its byte, in the cells a share reads.
     const fn byte(self) -> u8 {
         match self {
-            Self::Start => 0,
-            Self::Window => 1,
-            Self::Memory => 2,
-            Self::ServiceBatch { .. } => 3,
-            Self::LeftWhole => 4,
+            Self::Start => FLOOR_START,
+            Self::Window => FLOOR_WINDOW,
+            Self::Memory => FLOOR_MEMORY,
+            Self::ServiceBatch { .. } => FLOOR_SERVICE_BATCH,
+            Self::LeftWhole => FLOOR_LEFT_WHOLE,
+        }
+    }
+
+    /// The reason of the byte `byte`, as a share reads it: the owner of a batch of a service is
+    /// kept by the world alone.
+    const fn of_byte(byte: u8) -> Self {
+        match byte {
+            FLOOR_WINDOW => Self::Window,
+            FLOOR_MEMORY => Self::Memory,
+            FLOOR_SERVICE_BATCH => Self::ServiceBatch {
+                owner: ModuleName(""),
+            },
+            FLOOR_LEFT_WHOLE => Self::LeftWhole,
+            _ => Self::Start,
         }
     }
 
@@ -136,17 +161,6 @@ impl FloorReason {
             Self::Memory => "memory",
             Self::ServiceBatch { .. } => "service_batch",
             Self::LeftWhole => "left_whole",
-        }
-    }
-
-    /// The name of the reason of the byte `byte`.
-    const fn name_of_byte(byte: u8) -> &'static str {
-        match byte {
-            1 => "window",
-            2 => "memory",
-            3 => "service_batch",
-            4 => "left_whole",
-            _ => "start",
         }
     }
 }
@@ -287,16 +301,7 @@ impl RollbackCells {
             window: words.window.load(Ordering::Acquire),
             scope: RollbackScope::of_byte(words.scope.load(Ordering::Acquire)),
             floor: TickIndex(words.floor.load(Ordering::Acquire)),
-            // The owner of a batch of a service is kept by the world; a share reads the reason.
-            floor_reason: match reason {
-                1 => FloorReason::Window,
-                2 => FloorReason::Memory,
-                3 => FloorReason::ServiceBatch {
-                    owner: ModuleName(""),
-                },
-                4 => FloorReason::LeftWhole,
-                _ => FloorReason::Start,
-            },
+            floor_reason: FloorReason::of_byte(reason),
             newest: TickIndex(words.newest.load(Ordering::Acquire)),
             bytes: words.bytes.load(Ordering::Acquire),
             share_bytes: words.share_bytes.load(Ordering::Acquire),
@@ -310,7 +315,7 @@ impl RollbackCells {
 
     /// The name of the reason of the floor, as a share reads it.
     pub(crate) fn floor_reason_name(&self) -> &'static str {
-        FloorReason::name_of_byte(self.words.floor_reason.load(Ordering::Acquire))
+        FloorReason::of_byte(self.words.floor_reason.load(Ordering::Acquire)).name()
     }
 }
 

@@ -21,9 +21,14 @@ use t3dd_settings::{FactSet, SettingValue};
 
 use crate::support::{Speed, open_window, rewind_world, step};
 
-/// The answer of `world.rollback.status` on `world`, called through the registry of `sets`, as
-/// every door calls it: the gate, node 1, then the reads of node 2 on the world.
-fn status_by_the_registry(world: &mut World) -> Outcome<RollbackStatusResult> {
+/// The answer of `name` called with `args` on `world`, through the registry of the sets of the
+/// world, as every door calls it — the terminal, MCP and UTCP —: the gate, the writes of node 1
+/// on the world, then the reads of node 2 on the world.
+pub fn call_by_the_registry(
+    world: &mut World,
+    name: &str,
+    args: &str,
+) -> Outcome<Box<t3dd_command::Envelope>> {
     let sets: Vec<&'static t3dd_command::CommandSet> = core::iter::once(&t3dd_command::CORE_SET)
         .chain(t3dd_ecs::commands::inscribed_sets())
         .collect();
@@ -35,9 +40,8 @@ fn status_by_the_registry(world: &mut World) -> Outcome<RollbackStatusResult> {
         .map_err(|error| format!("the main track opens: {error:?}"))?;
     world.insert_resource(BoundaryReads::new(&track))?;
     let mut source = local_person(true);
-    let name = WorldRollbackStatusCommand::NAME;
-    let invocation = match registry.call(&mut source, CallRequest::json(name, "{}")) {
-        CallTicket::Ready(envelope) => return Ok(result_of(name, &envelope)?),
+    let invocation = match registry.call(&mut source, CallRequest::json(name, args)) {
+        CallTicket::Ready(envelope) => return Ok(envelope),
         CallTicket::Queued(invocation) => invocation,
     };
     let step_ns = 1_000_000_000 / u64::from(registry.host().steps_per_second.max(1));
@@ -58,9 +62,15 @@ fn status_by_the_registry(world: &mut World) -> Outcome<RollbackStatusResult> {
     );
     let reads = boundary_read_count(world);
     play_boundary_reads(&registry, &*world, 0..reads, Nanos(u64::MAX));
-    let envelope = KeptAnswers::default()
+    KeptAnswers::default()
         .take(&registry, invocation)
-        .ok_or("world.rollback.status gave no answer")?;
+        .ok_or_else(|| format!("{name} gave no answer").into())
+}
+
+/// The answer of `world.rollback.status` on `world`, through the registry.
+fn status_by_the_registry(world: &mut World) -> Outcome<RollbackStatusResult> {
+    let name = WorldRollbackStatusCommand::NAME;
+    let envelope = call_by_the_registry(world, name, "{}")?;
     Ok(result_of(name, &envelope)?)
 }
 
@@ -140,7 +150,7 @@ fn rollback_settings_shown_in_editor() -> Outcome {
         t3dd_ecs::settings::inscribed_sets()
             .any(|set| core::ptr::eq(set, EcsRollbackSettings::DECL))
     );
-    // The two settings of this lot, under their names.
+    // The settings of this lot, under their names.
     let names: Vec<&str> = EcsRollbackSettings::DECL
         .settings
         .iter()
@@ -150,7 +160,10 @@ fn rollback_settings_shown_in_editor() -> Outcome {
         names,
         [
             EcsRollbackSettings::WINDOW_TICKS_NAME,
-            EcsRollbackSettings::MAX_BYTES_NAME
+            EcsRollbackSettings::MAX_BYTES_NAME,
+            EcsRollbackSettings::MEMORY_FRACTION_NAME,
+            EcsRollbackSettings::DERIVED_FLOOR_BYTES_NAME,
+            EcsRollbackSettings::DERIVED_CAP_BYTES_NAME,
         ]
     );
     // Each is read, and has its effect: the window opened by `window_ticks`, the part of the

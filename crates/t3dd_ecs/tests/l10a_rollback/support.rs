@@ -12,7 +12,7 @@ use t3dd_ecs::rollback::{EcsRollbackSettings, RollbackScope};
 use t3dd_ecs::{
     BatchOrigin, CellKey, Component, ComponentFilter, CreationBatch, EcsError, EntityHandle,
     ExtractMode, ExtractSelection, IdentityKeys, Resource, ResourceSet, StepTime, SystemId,
-    TypeRegistry, World, WriterId, component_set,
+    TypeRegistry, World, WriterId, component_set, system,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::test_support::registry_of_sets;
@@ -51,12 +51,64 @@ pub static REWIND: t3dd_ecs::ComponentSet = component_set!(rewind: Speed, Load, 
 #[resource(predicted)]
 pub struct FamilyCursor(pub u64);
 
+/// The entity an exclusive system of the tests destroys, when one is named.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "rewind.doomed")]
+pub struct Doomed(pub Option<EntityHandle>);
+
 /// The resources of the tests.
 pub static REWIND_RESOURCES: ResourceSet = ResourceSet {
     module: "rewind",
-    resources: &[FamilyCursor::DECL],
+    resources: &[FamilyCursor::DECL, Doomed::DECL],
     events: &[],
 };
+
+/// Destroys at once the entity named by `Doomed`: an exclusive system predicted, which says
+/// what the entities it destroys carry.
+#[system(
+    module = "rewind",
+    exclusive,
+    predicted,
+    touches(Speed),
+    destroys_with(Speed)
+)]
+pub fn cull(world: &mut World) -> Result<(), EcsError> {
+    let doomed = world.resource::<Doomed>()?.0;
+    if let Some(entity) = doomed {
+        world.destroy_now(entity)?;
+    }
+    Ok(())
+}
+
+/// Makes a wave of 1 000 entities of a speed by a batch `World`: an exclusive system predicted.
+#[system(module = "rewind", exclusive, predicted, touches(Speed))]
+pub fn wave(world: &mut World) -> Result<(), EcsError> {
+    apply_batch(world, BatchOrigin::World, 1_000)
+}
+
+/// Plays the step `tick` by the exclusive system `system`, run alone as a test runs a system:
+/// the step of the track opened and closed first (the system run alone keeps its step), then
+/// the system, then the photo.
+pub fn step_by_system(
+    world: &mut World,
+    tick: u64,
+    system: &'static t3dd_ecs::SystemDecl,
+) -> Outcome {
+    let range = VersionRange::after(world.version(), NODES);
+    world.open_step(
+        range,
+        StepTime {
+            tick: TickIndex(tick),
+            anchor: RateAnchor::at_birth(RATE),
+            variable_step: false,
+        },
+    )?;
+    world.written_in(range, &NodeSet::with_capacity(1));
+    world.run_system_alone(system)?;
+    world.write_queued_now()?;
+    world.capture_now()?;
+    Ok(())
+}
 
 /// Fixed (test): the rate of the steps of the tests.
 const RATE: Rate = Rate::whole(120);
@@ -169,10 +221,9 @@ pub fn fingerprint_of_speeds(world: &World) -> Outcome<Vec<(&'static str, Conten
 pub enum Path {
     /// A deferred destruction, applied at the point of application of the step.
     Deferred,
-    /// A destruction at once, in an exclusive node of the step.
+    /// A destruction at once, by an exclusive system predicted (`cull`).
     Immediate,
-    /// A destruction at once at the boundary, before the step opens: what the command
-    /// `entity.destroy` does at node 1.
+    /// The command `entity.destroy` of the boundary, through the registry.
     Command,
 }
 
@@ -194,9 +245,18 @@ pub fn destroy_by(
             world.begin_writes(writer, 1)?;
             world.write_deferred(writer, 0, 0, &mut |deferred| deferred.destroy(entity))
         }),
-        Path::Immediate => step(world, tick, |world| world.destroy_now(entity)),
+        Path::Immediate => {
+            world.insert_resource(Doomed(Some(entity)))?;
+            step_by_system(world, tick, &CULL)?;
+            world.insert_resource(Doomed(None))?;
+            Ok(())
+        }
         Path::Command => {
-            world.destroy_now(entity)?;
+            let args = format!(r#"{{"entities":["{entity}"]}}"#);
+            let envelope = crate::commands::call_by_the_registry(world, "entity.destroy", &args)?;
+            if envelope.status != t3dd_command::Status::Done {
+                return Err(format!("entity.destroy: {:?}", envelope.error).into());
+            }
             step(world, tick, |_| Ok(()))
         }
     }
@@ -242,9 +302,4 @@ pub fn apply_batch(world: &mut World, origin: BatchOrigin, rows: u32) -> Result<
     batch.group(&[(section, 0, rows)])?;
     world.apply_creation_batch(&mut batch, origin)?;
     Ok(())
-}
-
-/// A wave of 1 000 entities, as an exclusive system predicted makes it at the step 50.
-pub fn wave(world: &mut World) -> Result<(), EcsError> {
-    apply_batch(world, BatchOrigin::World, 1_000)
 }
