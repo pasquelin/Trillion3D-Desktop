@@ -153,6 +153,11 @@ fn helpers_become(
     until(|| helpers_are(scheduler, set, count, &each))
 }
 
+/// Waits until `count` helpers of `set` are listed; whether they came within the bound of a wait.
+fn helpers_listed(scheduler: &Scheduler, set: HelperSet, count: usize) -> bool {
+    helpers_become(scheduler, set, count, |_| true)
+}
+
 /// What [`helpers_are`] asks of every helper: the class `class` requested.
 fn asked(class: ThreadClass) -> impl Fn(&ThreadRecord) -> bool {
     move |record| record.requested == class
@@ -275,12 +280,7 @@ fn helpers_are_listed_and_not_counted_as_dedicated_threads() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         // `P − s`: three helpers on four cores with one worker of service.
-        assert!(helpers_become(
-            &scheduler,
-            HelperSet::LoadingScreen,
-            3,
-            |_| true
-        ));
+        assert!(helpers_listed(&scheduler, HelperSet::LoadingScreen, 3));
         assert!(
             helpers_are(&scheduler, HelperSet::LoadingScreen, 3, |record| {
                 record.name.starts_with(HELPER)
@@ -396,10 +396,10 @@ fn free_threads_takes_only_free_threads_at_the_lowest() {
         let window = scheduler.open_preparation_window(WindowKind::InPlay);
         // `P − (f + s + occ)`: 6 − 3.
         assert_eq!(scheduler.preparation_width(), 1 + 3);
-        assert!(helpers_become(&scheduler, HelperSet::InPlay, 3, |_| true));
+        assert!(helpers_listed(&scheduler, HelperSet::InPlay, 3));
         assert!(
             helpers_are(&scheduler, HelperSet::InPlay, 3, |record| {
-                record.occupancy == CoreOccupancy::Yielding && asked(ThreadClass::Idle)(record)
+                record.occupancy == CoreOccupancy::Yielding && record.requested == ThreadClass::Idle
             }),
             "{:?}",
             helpers_of(&scheduler, HelperSet::InPlay)
@@ -649,12 +649,7 @@ fn a_waited_step_goes_to_its_waited_worker_beside_the_helpers() {
         let spawner = scheduler.job_spawner();
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         // The helpers born and free, every one of them asleep beside the waited worker.
-        assert!(helpers_become(
-            &scheduler,
-            HelperSet::LoadingScreen,
-            3,
-            |_| true
-        ));
+        assert!(helpers_listed(&scheduler, HelperSet::LoadingScreen, 3));
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
@@ -742,12 +737,7 @@ fn a_class_changed_in_a_window_makes_the_set_again() {
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        assert!(helpers_become(
-            &scheduler,
-            HelperSet::LoadingScreen,
-            3,
-            |_| true
-        ));
+        assert!(helpers_listed(&scheduler, HelperSet::LoadingScreen, 3));
         let mut lower = config;
         lower.preparation.helper_class = Some(ThreadClass::Idle);
         scheduler.apply(&lower, &topology)?;
@@ -900,12 +890,7 @@ fn a_helper_never_raises_its_priority() {
 fn helpers_stop_under_critical_pressure() {
     within(|| {
         let (scheduler, spawner, window) = preparing()?;
-        assert!(helpers_become(
-            &scheduler,
-            HelperSet::LoadingScreen,
-            3,
-            |_| true
-        ));
+        assert!(helpers_listed(&scheduler, HelperSet::LoadingScreen, 3));
         window.set_memory(MemoryPressure::Critical, 64 << 30, 0);
         assert_eq!(scheduler.preparation_width(), 1, "`H` at zero, `M` at one");
         let release = Arc::new(AtomicBool::new(false));
