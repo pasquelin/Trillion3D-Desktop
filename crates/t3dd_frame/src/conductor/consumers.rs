@@ -1303,8 +1303,8 @@ mod tests {
             });
             // A slot settled by a publication whose lanes hold 8 records: it asks that shape.
             let mut slot = FrameSlot::new(TrackId::MAIN, 4);
-            let mut lanes = crate::publish::LaneReserve::new(account());
-            lanes.note_step(1, 8);
+            let mut lanes = crate::publish::LaneReserve::default();
+            lanes.note_step(1, 8, account());
             slot.publication_mut()
                 .transforms_mut()
                 .settle(&mut lanes, 4);

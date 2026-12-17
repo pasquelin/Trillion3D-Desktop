@@ -849,7 +849,11 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
             })?;
             let version = written?;
             let step = VersionRange::starting(WorldVersion(version + later), 2);
-            let sheared = feed.hand_over(Some(slot), Some(step))?;
+            let sheared = feed.hand_over(
+                Some(slot),
+                Some(step),
+                &mut crate::publish::PublishReserves::default(),
+            )?;
             Ok((version, sheared))
         };
     // A step whose node 9 wrote its round, then failed: the node 10 of a later step, whose node
@@ -933,7 +937,11 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
             };
             let mut slot = FrameSlot::new(TrackId::MAIN, 4);
             let step = VersionRange::starting(WorldVersion(version + later), 2);
-            let _ = feed.hand_over(Some(&mut slot), Some(step))?;
+            let _ = feed.hand_over(
+                Some(&mut slot),
+                Some(step),
+                &mut crate::publish::PublishReserves::default(),
+            )?;
             slot.close_tick(crate::clock::SimClock::default())
                 .map_err(|_| "the index of the slot")?;
             // The record of the row at its index, never the disappearance of the one before.
@@ -1075,7 +1083,11 @@ fn a_publication_refused_its_room_moves_its_cursor_without_work() -> Outcome {
         start: version,
         end: WorldVersion(version.0 + 2),
     };
-    let _ = node.feed.hand_over(Some(&mut slot), Some(step))?;
+    let _ = node.feed.hand_over(
+        Some(&mut slot),
+        Some(step),
+        &mut crate::publish::PublishReserves::default(),
+    )?;
     slot.close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
     let index = row.raw().index();

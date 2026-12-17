@@ -36,7 +36,7 @@ use t3dd_base::{TickIndex, TrackId};
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    PublishCursor, PublishedSteps, SegmentEnds, SlotPublication, SlotSettings, TrimShare,
+    KeptLanes, PublishCursor, PublishedSteps, SegmentEnds, SlotPublication, SlotSettings, TrimShare,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -205,6 +205,43 @@ impl FrameSlot {
     /// so that a lot of the shape before grows none; below, it gives back down to that share of
     /// its room, at 0 everything.
     pub fn release_capacity_keeping(&mut self, keep_permille: u32) -> usize {
+        self.release_capacity_measured(keep_permille).0
+    }
+
+    /// `release_capacity_keeping`, with what the lanes of its two families kept, for the reserve
+    /// of the publication of the track (`LaneReserve::trim`, `frame.md` amendment 71): the most
+    /// lanes one step of its last lot wrote, and the least room a lane in use at that lot kept;
+    /// none for a family without a lane in use, or a trim that gave nothing.
+    pub(crate) fn release_capacity_measured(
+        &mut self,
+        keep_permille: u32,
+    ) -> (usize, Option<KeptLanes>, Option<KeptLanes>) {
+        let (mut transforms, mut sets) = (0_u32, 0_u32);
+        let mut before = SegmentEnds::default();
+        for step in &self.steps {
+            transforms = transforms.max(step.ends.transforms.saturating_sub(before.transforms));
+            sets = sets.max(step.ends.sets.saturating_sub(before.sets));
+            before = step.ends;
+        }
+        let in_use = (
+            self.publication.transforms().in_use_count(),
+            self.publication.sets().in_use_count(),
+        );
+        let given = self.release_capacity_trimmed(keep_permille);
+        let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
+        (
+            given,
+            self.publication
+                .transforms()
+                .kept_after_trim(width(transforms), in_use.0),
+            self.publication
+                .sets()
+                .kept_after_trim(width(sets), in_use.1),
+        )
+    }
+
+    /// The body of `release_capacity_keeping`.
+    fn release_capacity_trimmed(&mut self, keep_permille: u32) -> usize {
         let whole = t3dd_base::PERMILLE_U32;
         let share = match self.trimmed_at {
             None if self.steps.is_empty() && keep_permille >= whole => return 0,

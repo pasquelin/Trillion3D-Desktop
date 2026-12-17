@@ -41,11 +41,12 @@ pub use consumer::{
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
 pub(crate) use consumer::{FeedEntry, Package, Taking};
+pub(crate) use lanes::KeptLanes;
 #[cfg(test)]
 pub(crate) use lanes::LaneReserve;
 pub(crate) use lanes::TrimShare;
 pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
-pub(crate) use node::{Publication, PublishCursor, PublishFeed, say_cases_short};
+pub(crate) use node::{Publication, PublishCursor, PublishFeed, PublishReserves, say_cases_short};
 pub use record::{
     TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,
 };

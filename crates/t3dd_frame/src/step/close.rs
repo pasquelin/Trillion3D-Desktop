@@ -58,7 +58,7 @@ impl ExclusiveTask for ClosingNode {
         // What node 9 wrote, exchanged against the lanes of the slot, in the order of its parts.
         if let Some(publication) = &self.publication {
             publication
-                .hand_over(lot.slot.as_mut(), lot.world.step())
+                .hand_over(lot.slot.as_mut(), lot.world.step(), &mut lot.reserves)
                 .map_err(|error| TaskFault { code: error.code() })?;
         }
         // The end of the step's segment in the lanes the publication filled: the room was

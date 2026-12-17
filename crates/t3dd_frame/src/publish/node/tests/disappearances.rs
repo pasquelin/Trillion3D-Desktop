@@ -384,7 +384,11 @@ fn publish_by(
         start: WorldVersion(version),
         end: WorldVersion(version + 2),
     };
-    let _ = feed.hand_over(Some(&mut slot), Some(step))?;
+    let _ = feed.hand_over(
+        Some(&mut slot),
+        Some(step),
+        &mut crate::publish::PublishReserves::default(),
+    )?;
     slot.close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
     Ok(transforms_in(&slot))

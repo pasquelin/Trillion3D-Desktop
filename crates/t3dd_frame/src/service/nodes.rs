@@ -20,6 +20,7 @@ use crate::conductor::{
     ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
 };
 use crate::history::{FRAME_HISTORY, HistoryWaits};
+use crate::publish::{KeptLanes, PublishReserves};
 use crate::ring::{FrameRing, FrameSlot};
 use crate::settings::{FramePipelineSettings, FrameServiceSettings, read_copy};
 use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
@@ -475,7 +476,7 @@ impl ExclusiveTask for ServiceTrim {
         }
         let stores = lot.world.take_trimmed_by_nodes();
         let world = trim_world(&mut lot.world);
-        let slots = trim_slots(&lot.world, &mut lot.service.trim_slots);
+        let slots = trim_slots(&lot.world, &mut lot.service.trim_slots, &mut lot.reserves);
         let given = stores.saturating_add(world).saturating_add(slots);
         t3dd_journal::journal!(
             info,
@@ -514,9 +515,12 @@ fn trim_world(world: &mut World) -> u64 {
 /// The free slots the conductor lent the lot that trims give back the room of their lanes above
 /// `frame.pipeline.trim_keep_permille` thousandths of their need, read in the copies of `world`
 /// (its declared default where it holds none), on the worker of the lot: the conductor never
-/// gives memory back. None lent — memory never returns to the system here — and nothing is read.
-/// The bytes given back.
-fn trim_slots(world: &World, slots: &mut [FrameSlot]) -> u64 {
+/// gives memory back. Then the lanes the publication keeps ready, `reserves`, come down to what
+/// those slots kept, and each slot takes the shape the families of its consumers must have now
+/// (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim frees, shrinks or makes
+/// is freed, shrunk or made here, off the steps. None lent — memory never returns to the system
+/// here — and nothing is read. The bytes given back.
+fn trim_slots(world: &World, slots: &mut [FrameSlot], reserves: &mut PublishReserves) -> u64 {
     if slots.is_empty() {
         return 0;
     }
@@ -526,10 +530,14 @@ fn trim_slots(world: &World, slots: &mut [FrameSlot]) -> u64 {
     })
     .and_then(|keep| u32::try_from(keep).ok())
     .unwrap_or(FramePipelineSettings::default().trim_keep_permille);
-    slots.iter_mut().fold(0_u64, |given, slot| {
-        let bytes = u64::try_from(slot.release_capacity_keeping(keep)).unwrap_or(u64::MAX);
-        given.saturating_add(bytes)
-    })
+    let mut kept: (Option<KeptLanes>, Option<KeptLanes>) = (None, None);
+    let given = slots.iter_mut().fold(0_u64, |given, slot| {
+        let (bytes, transforms, sets) = slot.release_capacity_measured(keep);
+        kept.0 = transforms.map(|lanes| lanes.with(kept.0)).or(kept.0);
+        kept.1 = sets.map(|lanes| lanes.with(kept.1)).or(kept.1);
+        given.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
+    });
+    given.saturating_add(reserves.trim(kept.0, kept.1, slots))
 }
 
 /// Node S6, the binding and the end of the lot, out of a step: the reload of the clock the lot
