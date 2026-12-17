@@ -166,6 +166,7 @@ fn a_track_is_answered_as_before() -> Result<(), String> {
         },
         awake_systems: vec!["spin".to_owned()],
         awake_system_count: 31,
+        service_failures: 32,
     };
     written_as_kept(
         &[&now, &TrackEntry::default()],

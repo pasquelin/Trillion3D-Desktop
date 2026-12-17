@@ -228,11 +228,14 @@ fn run_end_hook_called_on_worker_before_deposit() {
         assert_eq!(HOOK_CALLS.load(Ordering::Acquire), 0);
         // A lot of service that fails calls the hook of its kind on the worker, before it is
         // deposited: its mark comes back with the lot, and the track asks for its lot of
-        // service again, which only the mark asks for here.
+        // service again, which only the mark asks for here, once the wait after a lot of
+        // service that failed is over (`frame.service.fail_retry_ms`): the time moves on.
         rig.ask_service(track);
         rig.settle(start);
+        let mut later = start;
         wait_for("the failed lot of service is asked again", || {
-            rig.settle(start);
+            later = later.saturating_add(NanoDuration(STEP_120));
+            rig.settle(later);
             service_lots(&rig, track) == 2
         });
         assert!(failed_once.load(Ordering::Acquire));

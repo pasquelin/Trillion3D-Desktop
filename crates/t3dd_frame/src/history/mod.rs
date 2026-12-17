@@ -14,7 +14,7 @@ use core::ops::ControlFlow;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use t3dd_base::{MonotonicClock, Nanos, Rate, TickIndex};
+use t3dd_base::{MonotonicClock, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingReader, SequencedRing};
 use t3dd_ecs::World;
 use t3dd_settings::{FieldIndex, ReloadTarget, SettingRef, SettingSetDecl, SettingValue};
@@ -223,11 +223,18 @@ pub(crate) struct HistoryPost<R: FixedRecord = StepRecord> {
 /// `frame.history.read_limit` and `frame.history.read_limit_max`, global settings, as the
 /// copies of the worlds last said them: what every read of the history takes, of a track, of its
 /// quotas or of a stage. Kept once, shared by the conductor, the writers of the tracks and the
-/// board, so that a read never depends on a track being there.
+/// board, so that a read never depends on a track being there. Only the copies of the main
+/// track write them, or those of any track while there is none: a track whose copies lag never
+/// takes them back to older values.
 pub(crate) struct HistoryLimits {
     read_limit: AtomicU32,
     read_limit_max: AtomicU32,
+    /// The number of the main track, `NO_MAIN` while there is none.
+    main: AtomicU32,
 }
+
+/// Fixed (format): the word of `HistoryLimits::main` while the loop has no main track.
+const NO_MAIN: u32 = u32::MAX;
 
 impl HistoryLimits {
     /// The declared values, until a copy says others.
@@ -236,7 +243,15 @@ impl HistoryLimits {
         Self {
             read_limit: AtomicU32::new(defaults.read_limit),
             read_limit_max: AtomicU32::new(defaults.read_limit_max),
+            main: AtomicU32::new(NO_MAIN),
         }
+    }
+
+    /// The main track is `main`: its copies alone say the limits from now. Off the steady
+    /// state.
+    pub(crate) fn follow_main(&self, main: Option<TrackId>) {
+        let word = main.map_or(NO_MAIN, |main| u32::from(main.to_raw()));
+        self.main.store(word, Ordering::Relaxed);
     }
 
     /// The records a read takes when it names no limit, and the most it takes.
@@ -247,8 +262,13 @@ impl HistoryLimits {
         )
     }
 
-    /// `limit` and `most` as a copy says them; a value it does not hold stays.
-    pub(crate) fn follow(&self, limit: Option<u32>, most: Option<u32>) {
+    /// `limit` and `most` as a copy of the track `from` says them; a value it does not hold
+    /// stays, and a track other than the main one changes nothing.
+    pub(crate) fn follow(&self, from: TrackId, limit: Option<u32>, most: Option<u32>) {
+        let main = self.main.load(Ordering::Relaxed);
+        if main != NO_MAIN && main != u32::from(from.to_raw()) {
+            return;
+        }
         if let Some(limit) = limit {
             self.read_limit.store(limit, Ordering::Relaxed);
         }
@@ -419,8 +439,9 @@ pub(crate) struct StepHistory {
     ring: HistoryRing<StepRecord>,
     /// The history of the quotas of its families, reserved with it.
     quotas: Option<QuotaHistory>,
-    /// The limits of the reads, shared, which its copies say: none, not followed.
-    limits: Option<Arc<HistoryLimits>>,
+    /// The limits of the reads, shared, which its copies say, and its track: none, not
+    /// followed.
+    limits: Option<(Arc<HistoryLimits>, TrackId)>,
     clock: MonotonicClock,
     /// `frame.history.step_times`, as the copies of the world last said it.
     step_times: bool,
@@ -496,8 +517,8 @@ impl StepHistory {
 
     /// Writes the limits of the reads its copies say in `limits`, shared by every read. Off the
     /// steady state.
-    pub(crate) fn with_limits(&mut self, limits: Arc<HistoryLimits>) {
-        self.limits = Some(limits);
+    pub(crate) fn with_limits(&mut self, limits: Arc<HistoryLimits>, track: TrackId) {
+        self.limits = Some((limits, track));
     }
 
     /// Keeps the history of the quotas of the families of the track in `quotas`. Off the steady
@@ -534,8 +555,8 @@ impl StepHistory {
         if let Some(step_times) = step_times {
             self.step_times = step_times;
         }
-        if let Some(limits) = &self.limits {
-            limits.follow(limit, most);
+        if let Some((limits, track)) = &self.limits {
+            limits.follow(*track, limit, most);
         }
     }
 
@@ -765,5 +786,27 @@ mod tests {
         );
         assert!(second.start.is_some() && second.end.is_none());
         assert_eq!((second.flags, second.rank, second.slept), (FLAG_CUT, 1, 0));
+    }
+
+    /// The limits of the reads follow the copies of the main track alone, or of any track while
+    /// there is none: a track whose copies lag never takes them back.
+    #[test]
+    fn the_limits_follow_the_main_track_alone() {
+        let limits = HistoryLimits::new();
+        let (main, other) = (TrackId::from_raw(0), TrackId::from_raw(1));
+        limits.follow(other, Some(7), Some(9));
+        assert_eq!(
+            limits.limits(),
+            (7, 9),
+            "no main track: any track says them"
+        );
+        limits.follow_main(Some(main));
+        limits.follow(main, Some(11), Some(13));
+        limits.follow(other, Some(7), Some(9));
+        assert_eq!(
+            limits.limits(),
+            (11, 13),
+            "the other track lags: nothing taken back"
+        );
     }
 }

@@ -491,3 +491,57 @@ fn the_steps_of_a_group_a_control_ends_are_said_where_the_answer_says() {
         }
     });
 }
+
+/// A track that leaves its group during the steps of a `frame.step`: `frame.stepped` says its
+/// steps ended where it stopped, the step it is paused at (`docs/design/frame.md` amendment 69
+/// point 18).
+#[test]
+fn the_steps_of_a_track_that_leaves_end_where_it_stops() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, second) = pair(&mut bench, "l6b.left", true);
+        let (topics, mut sorter) = t3dd_command::test_support::listen(
+            &bench.status,
+            &[TRACK_STEPPED.name],
+            t3dd_command::SourceId::live(11),
+        )
+        .unwrap_or_else(|said| panic!("{said}"));
+        let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+        assert_eq!(bench.first_answer(step).status, Status::Pending);
+        bench.steps_of_time(WARM);
+        // Far behind: the lots out when the group goes hold several steps each.
+        bench.leap(100);
+        bench.step();
+        let group = bench
+            .rig
+            .conductor
+            .tracks()
+            .get(first)
+            .and_then(t3dd_frame::track::SimTrack::group)
+            .unwrap_or_else(|| panic!("the pair is a group"));
+        assert!(
+            bench
+                .rig
+                .conductor
+                .tracks_mut()
+                .dissolve_group(group)
+                .is_some()
+        );
+        let _ = bench.final_answer(step);
+        bench.steps_of_time(WARM);
+        bench.status.sort_events(&mut sorter);
+        let events = bench.status.read_events(&topics, 0, usize::MAX).events;
+        for track in [first, second] {
+            let TrackState::Paused { at } = bench.state(track) else {
+                panic!("{track:?} paused");
+            };
+            let raw = u64::from(track.to_raw());
+            let said: Vec<u64> = events
+                .iter()
+                .filter(|event| event.payload[0] == raw)
+                .map(|event| event.payload[2])
+                .collect();
+            assert_eq!(said, [at.0], "{track:?}: said where it stopped: {events:?}");
+        }
+    });
+}

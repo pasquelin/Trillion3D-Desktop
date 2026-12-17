@@ -251,3 +251,69 @@ fn rings_of_images_a_failed_lot_did_not_reserve_end_the_reload() {
         );
     });
 }
+
+/// Fixed (test): the cycles the main track's failing service is looked at over, a step of time
+/// apart: two seconds of play, past the longest wait by default.
+const FAILING_CYCLES: u64 = 240;
+/// Fixed (test): the lots of service that may fail over `FAILING_CYCLES` under the waits by
+/// default: one per doubling from a step to a second, then one a second, with room.
+const FAILURES_MOST: u64 = 16;
+
+/// A lot of service that fails every time is tried again after a wait that doubles, never at
+/// each cycle and never given up; served again, the count starts over (`docs/design/frame.md`
+/// amendment 69 point 18).
+#[test]
+fn a_lot_of_service_that_fails_waits_longer_each_time() {
+    within(|| {
+        let fail = Arc::new(AtomicBool::new(false));
+        let (mut rig, main, other) = two_tracks_served(
+            &[("frame", FrameHistorySettings::DECL)],
+            (|_: &mut SettingsService| {}, None),
+            &[StepSystem::core(&SECOND)],
+            |rig, template| main_service_failing(rig, template, &fail),
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        let (board, reader) = StatusBoard::new();
+        let status =
+            t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
+                .unwrap_or_else(|said| panic!("{said}"));
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let start = rig.conductor.time();
+        served(&mut rig, &[main, other], start, 0..WARM);
+        let failures = |rig: &Rig| rig.conductor.status().stage_failed[1];
+        let before = failures(&rig);
+        fail.store(true, Ordering::Release);
+        let describe = |status: &Registry| -> t3dd_frame::commands::TrackEntry {
+            t3dd_command::test_support::result_at_once(
+                status,
+                t3dd_frame::commands::FrameTrackDescribeCommand::NAME,
+                &format!(r#"{{"track":"{}"}}"#, main.to_raw()),
+            )
+        };
+        let mut at = WARM;
+        for _ in 0..FAILING_CYCLES {
+            rig.ask_service(main);
+            rig.settle(start.saturating_add(NanoDuration(at * STEP_120)));
+            at += 1;
+        }
+        let failed = failures(&rig) - before;
+        assert!(
+            (2..=FAILURES_MOST).contains(&failed),
+            "tried again, never at each cycle: {failed} failures over {FAILING_CYCLES} cycles"
+        );
+        assert_eq!(u64::from(describe(&status).service_failures), failed);
+        // The fault gone: served again at its next try, the count started over.
+        fail.store(false, Ordering::Release);
+        for _ in 0..FAILING_CYCLES {
+            rig.ask_service(main);
+            rig.settle(start.saturating_add(NanoDuration(at * STEP_120)));
+            at += 1;
+        }
+        assert_eq!(failures(&rig) - before, failed, "no failure more");
+        assert_eq!(
+            describe(&status).service_failures,
+            0,
+            "the count started over"
+        );
+    });
+}

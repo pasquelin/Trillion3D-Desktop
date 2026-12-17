@@ -309,6 +309,9 @@ impl FrameConductor {
             let ended = entry.hold.take();
             self.alone_holds = self.alone_holds.saturating_sub(1);
             self.set_paused(track, true, now);
+            // Its steps end where it is paused.
+            let at = self.next_of(track);
+            self.steps_end(track, Some(at));
             let member = MemberFact {
                 track,
                 paused_at: self.next_of(track),
@@ -696,8 +699,6 @@ impl FrameConductor {
             (HoldKind::Stepping { from, .. }, ControlAsk::Resume) => {
                 let hold = self.end_hold(place);
                 for member in hold.members.iter() {
-                    let ended = self.first_unplanned(*member, now);
-                    self.steps_end(*member, Some(ended));
                     if self.paused_at(*member).is_some() {
                         self.set_paused(*member, false, now);
                     }
@@ -838,9 +839,6 @@ impl FrameConductor {
             },
             HoldKind::Stepping { from, until } if all_at(self, Some(until)) => {
                 let hold = self.end_hold(place);
-                for member in hold.members.iter() {
-                    self.steps_end(*member, Some(until));
-                }
                 for receipt in hold.receipts.iter() {
                     let end = steps_end(receipt, from, until, false, hold.realigned_from.clone());
                     self.post_end(receipt, end);
@@ -971,6 +969,15 @@ impl FrameConductor {
                 rank += 1;
                 continue;
             }
+            // A track that leaves steps of its group: they end where it stops.
+            let stepping = self
+                .holds
+                .get(place)
+                .is_some_and(|hold| matches!(hold.kind, HoldKind::Stepping { .. }));
+            if alive && stepping {
+                let ended = self.planned_end(member);
+                self.steps_end(member, Some(ended));
+            }
             let mut gone = InlineVec::<Receipt, HOLD_RECEIPTS>::default();
             if let Some(hold) = self.holds.get_mut(place) {
                 hold.members.remove(rank);
@@ -997,10 +1004,16 @@ impl FrameConductor {
         }
     }
 
-    /// The hold at `place` taken out, its tracks let go.
+    /// The hold at `place` taken out, its tracks let go; steps it played end where each track
+    /// stops, its last lot planned home (`TrackHold::ended`).
     fn end_hold(&mut self, place: usize) -> GroupHold {
         let hold = self.holds.swap_remove(place);
+        let stepping = matches!(hold.kind, HoldKind::Stepping { .. });
         for member in hold.members.iter() {
+            if stepping {
+                let ended = self.planned_end(*member);
+                self.steps_end(*member, Some(ended));
+            }
             if let Some(held) = self.member(*member) {
                 held.held = false;
                 held.stop = None;
@@ -1254,6 +1267,14 @@ impl FrameConductor {
                 TrackState::Paused { at } => at,
                 _ => sim.clock.next_tick(),
             })
+    }
+
+    /// The first step `track` has not planned, read without waking it: the end of its lot in
+    /// flight, or the step it is paused at, or its next step.
+    fn planned_end(&mut self, track: TrackId) -> TickIndex {
+        entry_in(&mut self.entries, track)
+            .and_then(|entry| entry.flight.as_ref().map(|flight| flight.plan.end()))
+            .unwrap_or_else(|| self.next_of(track))
     }
 
     /// The steps of a control `track` played end at `at`, its next step then, kept for the

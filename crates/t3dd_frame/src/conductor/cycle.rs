@@ -65,7 +65,8 @@ use crate::publish::{ConsumerTracks, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
-    FrameHistorySettings, FrameOutputSettings, FrameRunSettings, OutputBoardSettings, read_copy,
+    FrameHistorySettings, FrameOutputSettings, FrameRunSettings, FrameServiceSettings,
+    OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
@@ -212,6 +213,12 @@ struct TrackEntry {
     history_seen: u64,
     /// The steps the ring of its history holds; none without a history.
     history_steps: Option<NonZeroUsize>,
+    /// Its lots of service that failed in a row: the next one waits `fail_wait`, a wait that
+    /// doubles at each failure (`frame.service.fail_retry_ms`, `fail_retry_max_ms`).
+    service_failures: u32,
+    /// The instant before which no lot of service of the track leaves, after a lot of service
+    /// that failed; none once one served it.
+    fail_wait: Option<Nanos>,
     /// Whether the ring of its history holds other steps than its span at the rate it runs:
     /// its next lot of service reserves it anew for that track alone. Looked at only when a
     /// reserve or a reload of its clock came back.
@@ -1340,6 +1347,37 @@ fn retry_at(now: Nanos, step: Option<NanoDuration>, period: Option<NanoDuration>
     Retry::At(now.saturating_add(wait))
 }
 
+/// The wait before the next lot of service after `failures` lots of service failed in a row:
+/// `first`, doubled at each failure after the first, `most` at most.
+fn fail_wait_after(first: NanoDuration, most: NanoDuration, failures: u32) -> NanoDuration {
+    let doubling = 1_u64
+        .checked_shl(failures.saturating_sub(1))
+        .unwrap_or(u64::MAX);
+    NanoDuration(first.0.saturating_mul(doubling)).min(most)
+}
+
+/// `frame.service.fail_retry_ms` and `frame.service.fail_retry_max_ms` as the copies of `world`
+/// say them, the declared values where they hold none: the first wait (none: the rule of a lot
+/// refused) and the longest. After a lot of service that failed only.
+fn fail_retry_of(world: &World) -> (Option<NanoDuration>, NanoDuration) {
+    let defaults = FrameServiceSettings::default();
+    let (first, most) = read_copy(world, FrameServiceSettings::DECL, |copy| {
+        let read =
+            |setting: t3dd_settings::SettingRef| crate::step::whole(&copy.read(setting.field));
+        Some((
+            read(FrameServiceSettings::FAIL_RETRY_MS),
+            read(FrameServiceSettings::FAIL_RETRY_MAX_MS),
+        ))
+    })
+    .unwrap_or((None, None));
+    let first = first.unwrap_or(defaults.fail_retry_ms);
+    let most = most.unwrap_or(defaults.fail_retry_max_ms);
+    (
+        (first != 0).then(|| NanoDuration::from_millis(u64::from(first))),
+        NanoDuration::from_millis(u64::from(most)),
+    )
+}
+
 /// A duration of no length is no duration: a step or a period unknown.
 #[inline]
 fn some_duration(ns: u64) -> Option<NanoDuration> {
@@ -1732,6 +1770,14 @@ impl FrameConductor {
     /// `frame.run.stop_after_ticks` from the steps the main track played so far.
     fn begin_run(&mut self, now: Nanos) {
         self.run_started = Some(now);
+        self.follow_main_track();
+    }
+
+    /// The main track is set, or a run starts: `frame.run.stop_after_ticks` counts the steps of
+    /// the main track from now, never the steps of the one before against it, and the limits of
+    /// the reads of the history follow its copies. Off the steady state.
+    fn follow_main_track(&mut self) {
+        self.history_limits.follow_main(self.main_track);
         self.run_steps_from = self
             .main_track
             .and_then(|main| self.track_steps(main))
@@ -1918,6 +1964,7 @@ impl FrameConductor {
             ));
         }
         self.main_track = Some(track);
+        self.follow_main_track();
         // Its step may give the period: computed again at the next cycle.
         self.period_stale = true;
         Ok(())
@@ -2127,6 +2174,12 @@ impl FrameConductor {
     /// The images of `output` that failed: what `frame.stage_failed` says of it.
     pub(crate) fn output_failed(&self, output: OutputId) -> Option<u64> {
         Some(held_at(&self.stages, usize::from(output.0))?.failed)
+    }
+
+    /// The lots of service of the track `id` that failed in a row, its next one held back by a
+    /// wait; 0 where it has no entry.
+    pub(crate) fn service_failures(&self, id: TrackId) -> u32 {
+        self.entry(id).map_or(0, |entry| entry.service_failures)
     }
 
     /// The lots of the track `id` that failed, by kind (steps, service): what
@@ -2553,7 +2606,7 @@ impl FrameConductor {
         let steps = steps_for(span_ms, rate);
         let mut history =
             StepHistory::new(steps, Arc::clone(post), self.clock, defaults.step_times);
-        history.with_limits(Arc::clone(&self.history_limits));
+        history.with_limits(Arc::clone(&self.history_limits), id);
         // Its hours and the limits of all reads, as its copies say them.
         history.follow(world);
         // The history of the quotas of its families, reserved with it: an empty ring without a
@@ -2708,6 +2761,8 @@ impl FrameConductor {
             costs_seen,
             history_seen: self.history_seen_at_birth(true),
             history_steps,
+            service_failures: 0,
+            fail_wait: None,
             history_resteps: false,
             step_retired: false,
             step_kept: None,
@@ -2754,6 +2809,7 @@ impl FrameConductor {
         // The main track by default: the first added whose graph of service is the main one.
         if self.main_track.is_none() && main_service {
             self.main_track = Some(id);
+            self.follow_main_track();
         }
         self.retarget(scheduler);
         if let Some((asked, raised)) = raise {
@@ -3794,19 +3850,22 @@ impl FrameConductor {
         if self.drive != ConductorDrive::Owned {
             return Err(errors::wrong_drive());
         }
-        // However the cycles end, by the stop or on an error, the lots in flight come back.
+        // An end said to a caller of `cycle` before this run is not this run's.
+        self.run_end_unsaid = false;
+        // However the cycles end, by the stop or on an error, the lots in flight come back; the
+        // run lasts until they are back, so that an end `frame.run.*` reads while they come is
+        // the stop already asked, never said to the next run.
         self.in_run = true;
         let cycled = self.cycles(scheduler, services);
+        let drained = self.drain(scheduler, services);
         self.in_run = false;
         // The run is over: a cycle called after it starts another.
         self.run_started = None;
-        let drained = self.drain(scheduler, services);
-        let ended = cycled.and(drained).map(|()| {
-            // The stop is spent once the loop ended: a run after it starts again, and a stop
-            // asked before a run is kept.
-            self.asks.fetch_and(!ASK_STOP, Ordering::Release);
-            self.asked &= !ASK_STOP;
-        });
+        // The stop is spent once the loop ended, whatever ended it: a run after it starts
+        // again, and a stop asked before a run is kept.
+        self.asks.fetch_and(!ASK_STOP, Ordering::Release);
+        self.asked &= !ASK_STOP;
+        let ended = cycled.and(drained);
         // However the loop ended, it no longer rests.
         self.leave_rest();
         self.rest.quit();
@@ -5257,6 +5316,8 @@ impl FrameConductor {
         let Some(lot) = back.input.as_any_mut().downcast_mut::<TrackLot>() else {
             return;
         };
+        // The waits after a failure, as the copies of its world say them: read only then.
+        let fail_retry = failed.then(|| fail_retry_of(&lot.world));
         let progress = lot.service.progress;
         let mut bundle = lot.service.bundle.take();
         let step_graph = lot.service.next_step_graph.take();
@@ -5450,7 +5511,7 @@ impl FrameConductor {
         }
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);
-        if failed {
+        if let Some((first, most)) = fail_retry {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
             entry.failed[LotKind::Service.rank()] += 1;
             let before = sim.state;
@@ -5458,6 +5519,40 @@ impl FrameConductor {
             sim.pause(self.last_now);
             entry.paused_by = InvocationId::NONE;
             self.rest.moved(before, sim.state);
+            // Its next lot of service waits, longer at each failure in a row: never at each
+            // cycle, never given up (`frame.md` amendment 69 point 18).
+            let first = first.or_else(|| {
+                let step = some_duration(sim.clock.step().duration_ns);
+                match retry_at(now, step, period) {
+                    Retry::At(at) => Some(at.saturating_since(now)),
+                    Retry::OnWake => None,
+                }
+            });
+            let first = first.unwrap_or(most).min(most);
+            entry.service_failures = entry.service_failures.saturating_add(1);
+            let failures = entry.service_failures;
+            let wait = fail_wait_after(first, most, failures);
+            entry.fail_wait = Some(now.saturating_add(wait));
+            if failures == 1 || wait > fail_wait_after(first, most, failures - 1) {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "the lot of service of the track {} failed ({} in a row): its next lot of service waits {} ms",
+                    track.to_raw(),
+                    failures,
+                    wait.0 / t3dd_base::NS_PER_MS
+                );
+            }
+        } else if entry.service_failures != 0 {
+            t3dd_journal::journal!(
+                info,
+                crate::CHANNEL,
+                "the track {} is served again after {} failed lots of service",
+                track.to_raw(),
+                entry.service_failures
+            );
+            entry.service_failures = 0;
+            entry.fail_wait = None;
         }
         if authority != entry.authority_told {
             entry.authority_told = authority;
@@ -6414,34 +6509,40 @@ impl FrameConductor {
             // At home: no lot in flight, its input here; what the loop and its lot of steps read
             // of its entry and of its input, read in one search and one look at the input.
             // A track whose removal was accepted launches nothing more.
-            let Some((costs_seen, (history_seen, resteps), retry_at, home, global, checks)) =
-                entry_in(&mut self.entries, track)
-                    .filter(|entry| {
-                        entry.flight.is_none() && entry.carrier.is_some() && !entry.removing
-                    })
-                    .map(|entry| {
-                        let lot = track_lot(&mut entry.carrier);
-                        let global = reads_global
-                            && lot
-                                .as_deref()
-                                .is_some_and(|lot| lot.boundary.global_wake_taken());
-                        let home = HomeRead {
-                            served_last: entry.served_last,
-                            lot: lot.map(|lot| LotRead {
-                                wants_service: lot.wants_service,
-                                wait_retry: lot.wait_retry,
-                                mail: !lot.mailbox.is_empty(),
-                            }),
-                        };
-                        (
-                            entry.costs_seen,
-                            (entry.history_seen, entry.history_resteps),
-                            entry.retry_at,
-                            home,
-                            global,
-                            entry.group.checks,
-                        )
-                    })
+            let Some((
+                costs_seen,
+                (history_seen, resteps),
+                (retry_at, fail_wait),
+                home,
+                global,
+                checks,
+            )) = entry_in(&mut self.entries, track)
+                .filter(|entry| {
+                    entry.flight.is_none() && entry.carrier.is_some() && !entry.removing
+                })
+                .map(|entry| {
+                    let lot = track_lot(&mut entry.carrier);
+                    let global = reads_global
+                        && lot
+                            .as_deref()
+                            .is_some_and(|lot| lot.boundary.global_wake_taken());
+                    let home = HomeRead {
+                        served_last: entry.served_last,
+                        lot: lot.map(|lot| LotRead {
+                            wants_service: lot.wants_service,
+                            wait_retry: lot.wait_retry,
+                            mail: !lot.mailbox.is_empty(),
+                        }),
+                    };
+                    (
+                        entry.costs_seen,
+                        (entry.history_seen, entry.history_resteps),
+                        (entry.retry_at, entry.fail_wait),
+                        home,
+                        global,
+                        entry.group.checks,
+                    )
+                })
             else {
                 continue;
             };
@@ -6512,6 +6613,11 @@ impl FrameConductor {
             // A point of service is between two lots of steps (§3.8): after a lot of service,
             // the steps due go first, and what remains is served after them. The steps wait
             // at most the budget of one lot of service, whatever asks for the next.
+            // After a lot of service that failed, none leaves before its wait, whatever asks
+            // for it, but the values of tracks removed, which the registry must let go.
+            let backed_off =
+                fail_wait.is_some_and(|at| at > now) && !(is_main && !self.removed.is_empty());
+            let wanted = wanted && !backed_off;
             if wanted && home.served_last {
                 match self.launch_steps(track, now, master_image, home, report) {
                     // Left, or refused for a full queue (a lot of service would be too): the
@@ -7892,6 +7998,12 @@ impl FrameConductor {
             {
                 continue;
             }
+            // A lot of service after one that failed: tried again once its wait is over.
+            if let Some(at) = entry.fail_wait
+                && at > now
+            {
+                deadline = earlier(deadline, at);
+            }
             // Read before the main track held back is passed over: its lot of no step, refused,
             // is tried again too.
             match entry.retry_at {
@@ -8015,6 +8127,8 @@ impl FrameConductor {
                 Some(Retry::At(retry)) => due.max(retry),
                 Some(Retry::OnWake) | None => due,
             };
+            // Nor before the wait after a lot of service that failed.
+            let at = main.fail_wait.map_or(at, |wait| at.max(wait));
             deadline = earlier(deadline, at.max(now));
         }
         if let Some(loss) = self
@@ -9164,7 +9278,9 @@ mod tests {
         let now = conductor.time();
         let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
         assert_eq!(conductor.main_track(), None, "no main track");
-        conductor.history_limits.follow(Some(MOST), Some(MOST));
+        conductor
+            .history_limits
+            .follow(TrackId::from_raw(0), Some(MOST), Some(MOST));
         let refused = t3dd_command::test_support::result_now::<crate::commands::HistoryPage>(
             &registry,
             crate::commands::FrameHistoryReadCommand::NAME,

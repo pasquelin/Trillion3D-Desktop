@@ -689,6 +689,8 @@ setting frame.reload.snapshot_max_permille
 setting frame.run.stop_after_ms
 setting frame.run.stop_after_ticks
 setting frame.service.budget_fraction
+setting frame.service.fail_retry_max_ms
+setting frame.service.fail_retry_ms
 setting frame.settings.mailbox_slots
 setting frame.sim.backlog_lots
 setting frame.sim.catchup_span_ms

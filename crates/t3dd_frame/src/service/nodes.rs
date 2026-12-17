@@ -583,9 +583,11 @@ impl ExclusiveTask for ServiceEnd {
             {
                 history.reserve_anew(steps);
                 reserve.held = Some(steps);
-                served.progress = served.progress.saturating_add(1);
             }
+            // Handled, reserved or found of the right size: what the lot was launched for is
+            // done, never counted a lot for nothing.
             reserve.done = true;
+            served.progress = served.progress.saturating_add(1);
         }
         if let Some(load) = served.main.as_deref_mut()
             && load.image_rings.reserve()

@@ -241,6 +241,10 @@ mod set {
         pub awake_systems: Vec<String>,
         /// How many systems kept it awake, named above or not.
         pub awake_system_count: u32,
+        /// Its lots of service that failed in a row: while not 0, its next lot of service waits,
+        /// longer at each failure (`frame.service.fail_retry_ms`, up to
+        /// `frame.service.fail_retry_max_ms`).
+        pub service_failures: u32,
     }
 
     impl TrackEntry {
@@ -284,6 +288,7 @@ mod set {
                     .map(|number| name_of(number).to_owned())
                     .collect(),
                 awake_system_count: record.awake.count,
+                service_failures: record.service_failures,
             }
         }
 

@@ -1,6 +1,6 @@
 {
   "name": "frame.track_entry",
-  "fingerprint": 6626355536633567180,
+  "fingerprint": 17284086530351548575,
   "schema": {
     "type": "object",
     "properties": {
@@ -305,6 +305,11 @@
         }
       },
       "awake_system_count": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "service_failures": {
         "type": "integer",
         "minimum": 0,
         "maximum": 4294967295
@@ -667,6 +672,12 @@
         "minimum": 0,
         "maximum": 4294967295,
         "description": "How many systems kept it awake, named above or not."
+      },
+      "service_failures": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "Its lots of service that failed in a row: while not 0, its next lot of service waits,\nlonger at each failure (`frame.service.fail_retry_ms`, up to\n`frame.service.fail_retry_max_ms`)."
       }
     },
     "additionalProperties": false,
@@ -722,7 +733,8 @@
       "awake_systems": [
         "spin"
       ],
-      "awake_system_count": 31
+      "awake_system_count": 31,
+      "service_failures": 32
     },
     {
       "track": 0,
@@ -771,7 +783,8 @@
       "max_step_ticks_asked": null,
       "lockstep_substeps_asked": null,
       "awake_systems": [],
-      "awake_system_count": 0
+      "awake_system_count": 0,
+      "service_failures": 0
     }
   ]
 }

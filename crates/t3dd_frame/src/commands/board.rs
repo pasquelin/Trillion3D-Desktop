@@ -298,6 +298,8 @@ in_words! {
         pub awake: TrackAwake,
         /// Its lots that failed, by kind (steps, service): what `frame.stage_failed` says.
         pub failed: [u64; LotKind::TRACK_KINDS],
+        /// Its lots of service that failed in a row, the next one held back by a wait.
+        pub service_failures: u32,
     }
 }
 
@@ -1819,6 +1821,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         asked,
         awake: TrackAwake::of(&awake_by),
         failed: conductor.track_failed(id),
+        service_failures: conductor.service_failures(id),
     }
 }
 

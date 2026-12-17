@@ -139,11 +139,16 @@ impl QuotaHistory {
     /// a family whose quota never changes stays in the window. One comparison per step.
     #[inline]
     pub(crate) fn open(&mut self, tick: TickIndex) {
-        if self.again_at.is_some_and(|at| tick.0 < at) {
+        // Within the window: nothing. Past it, or before its start (a track that went back,
+        // a replay), every family is written again.
+        let steps = u64::try_from(self.steps.get()).unwrap_or(u64::MAX);
+        if self
+            .again_at
+            .is_some_and(|at| tick.0 < at && tick.0 >= at.saturating_sub(steps))
+        {
             return;
         }
         self.written.fill(None);
-        let steps = u64::try_from(self.steps.get()).unwrap_or(u64::MAX);
         self.again_at = Some(tick.0.saturating_add(steps));
     }
 
@@ -280,5 +285,25 @@ mod tests {
     fn families_past_a_rank_of_16_bits_are_not_followed() {
         assert_eq!(followed(FAMILIES_MOST + 1), FAMILIES_MOST);
         assert_eq!(followed(3), 3);
+    }
+
+    /// A step before the window (a track that went back, a replay) writes every family again:
+    /// the window it starts holds the value of each.
+    #[test]
+    fn a_step_before_the_window_writes_every_family_again() {
+        let post = Arc::new(HistoryPost::<QuotaRecord>::new());
+        let steps = NonZeroUsize::MIN.saturating_add(3);
+        let mut quotas = QuotaHistory::new(steps, 1, Arc::clone(&post));
+        quotas.open(TickIndex(100));
+        quotas.note(TickIndex(100), 0, 5);
+        quotas.open(TickIndex(10));
+        quotas.note(TickIndex(10), 0, 5);
+        let mut ticks = Vec::new();
+        let _ = post.read(None, usize::MAX, |_, record| ticks.push(record.tick));
+        assert_eq!(
+            ticks,
+            [100, 10],
+            "written again at the step before the window"
+        );
     }
 }

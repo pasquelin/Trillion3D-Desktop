@@ -202,3 +202,24 @@ fn cycles_outside_the_run_say_its_end_and_ask_no_stop() {
         assert!(run >= STEPS, "no stop was left for the run: {run}");
     });
 }
+
+/// The end of a run said once: the lots the stop takes back after it end nothing more, and a
+/// cycle called after the run starts its own (`docs/design/frame.md` amendment 69 point 18).
+#[test]
+fn the_end_of_a_run_is_not_said_again_after_it() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks_of(
+            &[("frame", FrameRunSettings::DECL)],
+            |service| write(service, FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS),
+            None,
+        );
+        rig.ask_service(main);
+        rig.run_until(BOUND, || false);
+        assert!(played(&rig, main) >= STEPS);
+        let at = rig.conductor.time();
+        assert!(
+            !rig.cycle(at).run_ended,
+            "the end of the run before is not said again"
+        );
+    });
+}
