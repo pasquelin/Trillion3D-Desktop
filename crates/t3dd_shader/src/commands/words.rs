@@ -252,12 +252,13 @@ pub(crate) struct FixedText {
 /// The words of `fixed`, for the targets of color of `targets` it writes: those of a fixed
 /// shape, every place of a flexible one (the pass says which it writes).
 pub(super) fn fixed_text(fixed: &FixedState, targets: &TargetShape) -> FixedText {
+    // The places up to the last written, gaps included: the rule of `targets_text`.
     let written = match targets {
         TargetShape::Flexible => fixed.blend.len(),
-        TargetShape::Fixed { .. } => targets
-            .color_count()
-            .and_then(|count| usize::try_from(count).ok())
-            .unwrap_or(0),
+        TargetShape::Fixed { colors, .. } => colors
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |at| at + 1),
     };
     let blend = fixed.blend.get(..written).unwrap_or(&fixed.blend);
     FixedText {
@@ -416,6 +417,17 @@ mod tests {
             depth: None,
         });
         assert_eq!(targets.colors, vec![None, Some(format.as_str().to_owned())]);
+        // The blending of a shape with a gap stops at its last written place, as its formats do.
+        // Fault seen failing: no place counted for a shape with a gap.
+        let gapped_text = fixed_text(
+            &fixed,
+            &TargetShape::Fixed {
+                colors: gapped,
+                depth: None,
+            },
+        );
+        assert_eq!(gapped_text.write_masks.len(), 2);
+        assert_eq!(gapped_text.blends.len(), 2);
         assert!(targets_text(&TargetShape::Flexible).flexible);
         assert_eq!(source_word(FieldSource::Structure(3)), ("structure", 3));
         assert_eq!(source_word(FieldSource::PushData).0, "push_data");

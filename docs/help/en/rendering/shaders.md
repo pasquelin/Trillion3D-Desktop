@@ -62,8 +62,8 @@ module `gpu`.
 | `shader.inventory.get` | the inventory per API (shipped, development, measured, their sum and the longest), and the capture of the session |
 | `shader.inventory.export` | writes the unforeseen cases captured to a file, in the background; refused when the file exists unless `"replace": true` (`shader.file_exists`) |
 | `shader.inventory.clear` | forgets the capture of the session; cannot be undone |
-| `shader.prepare.run` | queues the whole inventory not yet made (`{"scope":"build"}`); after the loading, only a host that creates then (a host of development, or the policy `background` or `wait_offline`) prepares, outside the gate (it never closes again; the pause holds those creations); any other host refuses it (`shader.prepare_after_load`) |
-| `shader.prepare.status` | what the preparation has left, what is ready, what failed, and per need the pipelines asked, ready, failed |
+| `shader.prepare.run` | queues the whole inventory not yet made (`{"scope":"build"}`); after the loading, only a host that creates then (a host of development, or the policy `background` or `wait_offline`) prepares, outside the gate (it never closes again; the pause holds those creations, counted under the need `ahead`; a package whose bytes were given back is read again first); any other host refuses it (`shader.prepare_after_load`) |
+| `shader.prepare.status` | what the preparation has left, what is ready, what failed, per need the pipelines asked, ready, failed, and the creations queued after the loading let go uncreated (`dropped`) |
 | `shader.prepare.pause`, `shader.prepare.resume` | suspends or resumes the creations outside the gate of loading (asked after the loading, ahead, for a reconfiguration); those of the gate always go on |
 | `shader.fallback.list` | the unforeseen cases captured, each with what it is drawn with now (`specialized`, `branching`, `neutral`, `skipped`, `gone`) and its uses in fallback |
 | `shader.package.list` | the packages loaded, their API, the signature of their table and the bytes they hold |
@@ -91,7 +91,7 @@ closing; the loading goes on). Each is said at a point of service of the module.
 | `shader.unforeseen.queue_slots` | 256 | the places of the queue of the unforeseen cases of one image |
 | `shader.unforeseen.distinct_slots` | 4,096 | the distinct cases captured |
 | `shader.prepare.order` | `longest_first` | the order of the creations of the gate: `longest_first`, `first_use`, `declared` |
-| `shader.prepare.in_flight` | empty: `shader.prepare.in_flight_per_core` times the allowed cores | the creations handed to the layer at once |
+| `shader.prepare.in_flight` | empty: `shader.prepare.in_flight_per_core` times the allowed cores | the creations handed to the layer at once; an entry waits until its fallbacks still to create fit with it |
 | `shader.prepare.in_flight_per_core` | 2 (not measured yet) | the creations in flight per allowed core when `shader.prepare.in_flight` is empty: one running and one waiting (1 to 16) |
 | `shader.prepare.warn_after_ms` | 10,000 | how long the gate may stay closed before it is said (`shader.gate_late`) |
 | `shader.prepare.poll_ms` | 10 | how often the creations in flight are read, while one is |

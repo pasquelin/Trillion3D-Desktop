@@ -495,10 +495,10 @@ fn a_refused_reading_again_is_not_asked_again() {
     });
 }
 
-/// A creation of the queue of the gate whose neutral matter's package gave its bytes back waits
-/// for them, read again, with its place in the gate; once they are back it is created, and the
-/// gate opens without a failure. Fault seen failing: the creation failed in the gate, and nothing
-/// asked the package read again.
+/// After the loading, a creation `shader.prepare.run` queued whose neutral matter's package gave
+/// its bytes back waits for them, read again, at the head of its queue, outside the gate; once they
+/// are back it is created, and the gate never closes. Fault seen failing: the creation failed, and
+/// nothing asked the package read again.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn a_queued_creation_waits_for_its_neutral_matter() {
@@ -555,11 +555,11 @@ fn a_queued_creation_waits_for_its_neutral_matter() {
     });
 }
 
-/// Creations parked for bytes read again keep to `shader.prepare.in_flight`: no more leave the
-/// queue than it allows while they wait, and once the bytes are back they are created one place at
-/// a time; a request parked beside them is not counted in the queue of the gate. Fault seen
-/// failing: the whole queue parked at once, then created in one burst past the limit; a request
-/// counted as waiting in the gate.
+/// After the loading, creations queued by `shader.prepare.run` that wait for bytes read again keep
+/// to `shader.prepare.in_flight`: none leaves its queue while they wait, and once the bytes are
+/// back they are created one place at a time; a request parked beside them waits on its own,
+/// uncounted in the queue. Fault seen failing: the whole queue created in one burst past the
+/// limit.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn parked_creations_keep_to_the_limit() {
@@ -1162,5 +1162,160 @@ fn a_run_after_the_loading_stays_outside_the_gate() {
         assert!(settled);
         assert_eq!(system.counts().ready, 3);
         assert_eq!((gate.pending(), gate.closings()), (0, 0));
+    });
+}
+
+/// The neutral matter served is the last ready one of its slot: a later one that failed never
+/// hides it. Fault seen failing: the last made taken, failed, the drawn recipe left without its
+/// neutral fallback.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_failed_neutral_matter_hides_nothing() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let _ = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![slotted(shaders, "test.neutral_ready", true)],
+                vec![shipped(0, 0, 10)],
+            ),
+        );
+        // A later neutral matter of the same slot, whose creation the layer refuses.
+        let _ = load(
+            &mut system,
+            device,
+            failing_package(
+                shaders,
+                vec![slotted(shaders, "test.neutral_failed", true)],
+                vec![shipped(0, 0, 10)],
+            ),
+        );
+        let _ = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![slotted(shaders, "test.drawn", false)],
+                Vec::new(),
+            ),
+        );
+        assert_eq!(system.prepare_inventory(), 2);
+        until_open(&mut system, device, host);
+        assert_eq!(system.counts().failed, 1);
+        let (Some(ready), Some(drawn)) = (
+            system.recipe_named("test.neutral_ready"),
+            system.recipe_named("test.drawn"),
+        ) else {
+            panic!("the recipes are declared");
+        };
+        let Ok(ready) = system.request(device, ready, AxisValues(0), Need::OnDemand, OwnerKey(1))
+        else {
+            panic!("the first neutral matter is made");
+        };
+        let (builder, fallback, capture) = system.table_builder();
+        let table = builder.build(fallback, capture, system.unforeseen_queue());
+        let Some(resolved) = table.get(drawn, AxisValues(0)) else {
+            panic!("the drawn recipe falls back to the neutral matter ready");
+        };
+        assert_eq!(
+            (resolved.pipeline, resolved.quality),
+            (ready.pipeline, PipelineQuality::Neutral)
+        );
+    });
+}
+
+/// After the loading, `shader.prepare.run` queues the entries of a package whose bytes were given
+/// back too, asks them read again, and creates them, asked ahead; one whose reading again is
+/// refused is let go and counted. Fault seen failing: `queued: 0` answered in silence; the
+/// creations counted for the loading.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_run_after_the_loading_reads_its_bytes_again() {
+    on_device(|shaders, device, host| {
+        for refused in [false, true] {
+            let config = ShaderConfig {
+                keep_bytes: Some(false),
+                development: true,
+                ..config()
+            };
+            let mut system = system_of(config);
+            let bytes = || package_of(shaders);
+            let package = load(&mut system, device, bytes());
+            system.mark_loading_done();
+            let _ = system.serve(device);
+            assert_eq!(system.packages()[0].held_bytes, 0);
+            assert_eq!(system.prepare_run(), Ok(3));
+            let _ = system.serve(device);
+            assert_eq!(system.take_reread(), vec![(package, PathBuf::from(PATH))]);
+            let back = if refused {
+                // Another package at its path: its hash is not the one loaded.
+                package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)])
+            } else {
+                bytes()
+            };
+            let restored = system.restore_bytes(package, reread_package(back));
+            assert_eq!(restored.is_err(), refused);
+            let settled = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                host();
+                let _ = system.serve(device);
+                system.waiting() == (0, 0)
+            });
+            assert!(settled);
+            let counts = system.counts();
+            if refused {
+                assert_eq!((counts.created, counts.later_dropped), (0, 3));
+            } else {
+                assert_eq!((counts.ready, counts.later_dropped), (3, 0));
+                let ahead = counts.per_need[Need::Ahead.rank()];
+                assert_eq!((ahead.requested, ahead.ready), (3, 3));
+                assert_eq!(counts.per_need[Need::ForLoad.rank()].requested, 0);
+            }
+            assert_eq!(system.load_gate().closings(), 0);
+        }
+    });
+}
+
+/// An entry of a queue whose fallbacks are still to create waits until all fit in the places in
+/// flight: never more created at once than `shader.prepare.in_flight` allows, once something is in
+/// flight. Fault seen failing: the entry and its two fallbacks handed beside another creation,
+/// four in flight under a limit of two.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn the_fallbacks_count_against_the_limit() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(ShaderConfig {
+            in_flight: 2,
+            ..config()
+        });
+        let Some(kernel) = test_recipes(shaders).into_iter().nth(1) else {
+            panic!("the kernel of the test");
+        };
+        let _ = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![
+                    slotted(shaders, "test.neutral", true),
+                    slotted(shaders, "test.drawn", false),
+                    kernel,
+                ],
+                // The kernel the longest, first; then the drawn variant 1, which needs its
+                // variant with branches and the neutral matter too.
+                vec![shipped(1, 1, 10), shipped(2, 0, 900)],
+            ),
+        );
+        assert_eq!(system.prepare_inventory(), 2);
+        let _ = system.serve(device);
+        assert_eq!(
+            system.waiting(),
+            (1, 1),
+            "the drawn variant waits for its places"
+        );
+        until_open(&mut system, device, host);
+        // The variant with branches of the drawn recipe shares the neutral matter's pipeline.
+        assert_eq!(system.counts().ready, 3);
     });
 }

@@ -431,6 +431,9 @@ pub(crate) struct ShaderCounts {
     pub tables_built: u64,
     /// Variants that took a pipeline made for another variant of the same folded key.
     pub deduplicated: u64,
+    /// Creations `shader.prepare.run` queued after the loading and let go uncreated: their bytes
+    /// refused at the reading again, or their creation refused before the layer.
+    pub later_dropped: u64,
     /// Per need, in the order of `Need::ALL`: the pipelines asked, ready, failed.
     pub per_need: [NeedCounts; Need::ALL.len()],
 }
@@ -1394,10 +1397,12 @@ impl ShaderSystem {
             .collect()
     }
 
-    /// Puts the whole reachable part of the inventory of every loaded package into the gate
-    /// (§3.6, §3.8): every entry the shipped game may draw, and in a development host the
-    /// entries of development too, queued in the order of `shader.prepare.order`; each counts in
-    /// the gate until its creation ends. What is made already, or queued, is not queued again.
+    /// Queues the whole reachable part of the inventory of every loaded package (§3.6, §3.8):
+    /// every entry the shipped game may draw, and in a development host the entries of development
+    /// too, in the order of `shader.prepare.order`. During the loading, into the gate, each
+    /// counted there until its creation ends; after it, into the queue outside the gate
+    /// (`later`), asked ahead and held by the pause. What is made already, or queued, is not
+    /// queued again.
     pub(crate) fn prepare_inventory(&mut self) -> u32 {
         self.queue_inventory(None)
     }
@@ -1441,10 +1446,14 @@ impl ShaderSystem {
     /// Queues the inventory of every loaded package, or of `only`.
     fn queue_inventory(&mut self, only: Option<PackageId>) -> u32 {
         let mut items = Vec::new();
-        // A package whose bytes were given back has nothing to create from: not queued.
-        for loaded in self.packages.iter().flatten().filter(|loaded| {
-            loaded.bytes.is_some() && only.is_none_or(|package| package == loaded.id)
-        }) {
+        // During the loading every package holds its bytes; after it, a package whose bytes were
+        // given back is queued too, and read again when its turn comes (`serve_later`).
+        for loaded in self
+            .packages
+            .iter()
+            .flatten()
+            .filter(|loaded| only.is_none_or(|package| package == loaded.id))
+        {
             for (rank, line) in loaded.inventory.iter().enumerate() {
                 let key = queue_key(line.recipe, line.variant);
                 if (!line.shipped && !self.config.development)
@@ -1640,8 +1649,8 @@ impl ShaderSystem {
     }
 
     /// Whether a creation asked for `need` enters the gate: asked for the loading, while it lasts.
-    /// No request enters it after the loading; only `shader.prepare.run` queues an inventory
-    /// into it then ([`Self::prepare_run`], a host of development).
+    /// Nothing enters it after the loading: `shader.prepare.run` then queues outside it
+    /// ([`Self::prepare_run`], the queue `later`).
     fn enters_gate(&self, need: Need) -> bool {
         need == Need::ForLoad && !self.loading_done
     }
@@ -1877,14 +1886,28 @@ impl ShaderSystem {
         self.recipe(*self.neutrals.get(slot)?.last()?)
     }
 
-    /// The rank of the neutral matter of `slot` that is made, the last loaded first: what is drawn
-    /// with now. A neutral matter loaded later and never made does not hide an earlier one made;
-    /// a creation takes [`Self::neutral_in`].
+    /// The rank of the neutral matter of `slot` that is made: the last loaded that is ready, else the
+    /// last loaded that is pending, never a failed one. A neutral matter loaded later and never
+    /// made, or failed, does not hide an earlier one made; a creation takes [`Self::neutral_in`].
     fn made_neutral(&self, slot: &Slot) -> Option<usize> {
-        self.neutrals.get(slot)?.iter().rev().find_map(|recipe| {
-            let decl = self.recipe(*recipe)?;
-            self.by_key.get(&(decl.id, decl.branching)).copied()
-        })
+        let mut pending = None;
+        for recipe in self.neutrals.get(slot)?.iter().rev() {
+            let Some(rank) = self
+                .recipe(*recipe)
+                .and_then(|decl| self.by_key.get(&(decl.id, decl.branching)).copied())
+            else {
+                continue;
+            };
+            match self.made[rank].state {
+                // The last ready one is drawn with.
+                MadeState::Ready => return Some(rank),
+                // A pending one only when none is ready: it will be.
+                MadeState::Pending => pending = pending.or(Some(rank)),
+                // A failed one never.
+                MadeState::Failed => {}
+            }
+        }
+        pending
     }
 
     /// Adds `owner` to the pipeline of `rank`.
@@ -2249,6 +2272,12 @@ impl ShaderSystem {
                 self.join_gate(rank, GateEntry::Counted);
                 continue;
             }
+            // Its fallbacks still to create come with it: it waits for the places of all.
+            if !self.fits(item.recipe, variant, limit) {
+                self.queued.insert(item.key);
+                self.queue.put_back(item);
+                break;
+            }
             // The queue of the gate has entries only during the loading, and bytes are given back
             // only after it: its bytes are held. A creation that cannot be asked gives its place
             // back as failed (`create`).
@@ -2279,23 +2308,33 @@ impl ShaderSystem {
             let Some(item) = self.later.take_next() else {
                 break;
             };
-            self.later_keys.remove(&item.key);
             let variant = usize::try_from(t3dd_base::high_half(item.key)).unwrap_or(usize::MAX);
             // Its recipe gone, or its pipeline made meanwhile: nothing to create.
             if self.recipe(item.recipe).is_none()
                 || self.by_key.contains_key(&(item.recipe, variant))
             {
+                self.later_keys.remove(&item.key);
                 continue;
             }
+            // Its fallbacks still to create come with it: it waits for the places of all.
+            if !self.fits(item.recipe, variant, limit) {
+                self.later.put_back(item);
+                break;
+            }
+            self.later_keys.remove(&item.key);
             match self.bytes_for(item.recipe) {
                 BytesFor::Held => {
-                    let _ = self.create(
+                    // Asked ahead of its use, outside the gate.
+                    let created = self.create(
                         device,
                         item.recipe,
                         variant,
-                        Need::ForLoad,
+                        Need::Ahead,
                         GateEntry::Outside,
                     );
+                    if created.is_err() {
+                        self.counts.later_dropped += 1;
+                    }
                 }
                 // Its bytes read again first: it goes back to the queue, which waits for them, so
                 // that no more leave it than the places in flight allow.
@@ -2305,9 +2344,37 @@ impl ShaderSystem {
                     self.later.put_back(item);
                     break;
                 }
-                BytesFor::Refused => {}
+                // Its bytes will never come back: let go, counted.
+                BytesFor::Refused => self.counts.later_dropped += 1,
             }
         }
+    }
+
+    /// The creations `variant` of `recipe` asks of the layer: itself, and its fallbacks not made
+    /// yet (its variant with branches, the neutral matter of its slot), as `create_with_fallbacks`
+    /// makes them.
+    fn creations_needed(&self, recipe: RecipeId, variant: usize) -> usize {
+        let Some(decl) = self.recipe(recipe) else {
+            return 0;
+        };
+        let branching = usize::from(
+            variant != decl.branching && !self.by_key.contains_key(&(recipe, decl.branching)),
+        );
+        let neutral = decl
+            .slot
+            .as_ref()
+            .filter(|_| !decl.neutral)
+            .and_then(|slot| self.neutral_in(slot))
+            .is_some_and(|other| !self.by_key.contains_key(&(other.id, other.branching)));
+        1 + branching + usize::from(neutral)
+    }
+
+    /// Whether `variant` of `recipe`, with its fallbacks still to create, fits in the places in
+    /// flight `limit` leaves; with nothing in flight it always does, so that a limit below what one
+    /// creation needs never stops the queue.
+    fn fits(&self, recipe: RecipeId, variant: usize, limit: usize) -> bool {
+        self.in_flight.is_empty()
+            || self.in_flight.len() + self.creations_needed(recipe, variant) <= limit
     }
 
     /// What the table of the variants is built from now: each recipe with its fallbacks, each

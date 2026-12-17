@@ -858,6 +858,9 @@ mod set {
         pub paused: bool,
         /// Per need: the pipelines asked of the layer, ready, failed.
         pub per_need: Vec<NeedStats>,
+        /// The creations queued after the loading let go uncreated: their bytes refused at the
+        /// reading again, or their creation refused before the layer.
+        pub dropped: u64,
     }
 
     /// What the preparation has left, what is ready and what failed.
@@ -876,6 +879,7 @@ mod set {
                 failed: counts.failed,
                 paused: state.system.paused(),
                 per_need: need_stats(&counts),
+                dropped: counts.later_dropped,
             }
         })
     }
