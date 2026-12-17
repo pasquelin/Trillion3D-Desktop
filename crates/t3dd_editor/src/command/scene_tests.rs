@@ -99,9 +99,10 @@ fn a_scene_changed_saved_and_opened_again_is_the_same_world() {
         None
     );
     // The camera of the example removed.
-    let (camera, _) = crate::test_kit::first_entity(&mut session, |seen| {
-        seen.kind == crate::swarm::EntityKind::Camera
-    });
+    let (camera, _) =
+        crate::test_kit::first_entity(&mut session, "the example has a camera", |seen| {
+            seen.kind == crate::swarm::EntityKind::Camera
+        });
     let camera = super::entity_args(camera);
     let chosen = format!(
         r#"{{"index": {}, "generation": {}}}"#,

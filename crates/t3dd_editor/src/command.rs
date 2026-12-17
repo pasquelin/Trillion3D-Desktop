@@ -6410,7 +6410,9 @@ mod tests {
     #[track_caller]
     fn entity_away_from_target(session: &mut crate::session::Session) -> (EntityHandle, Seen) {
         let target = crate::space::Camera::start().target();
-        first_entity(session, |seen| seen.at != target)
+        first_entity(session, "an entity away from the target", |seen| {
+            seen.at != target
+        })
     }
 
     #[test]
@@ -7000,7 +7002,7 @@ mod tests {
     #[test]
     fn hiding_an_entity_hidden_already_is_no_step_and_undoing_gives_back_what_it_was() {
         let (mut host, mut session) = opened();
-        let (entity, _) = first_entity(&mut session, |_| true);
+        let (entity, _) = first_entity(&mut session, "an entity in the world", |_| true);
         let mut play = |session: &mut crate::session::Session, action: Action| {
             played(&mut host, session, action)
         };
@@ -8511,8 +8513,12 @@ mod tests {
     #[test]
     fn every_refusal_answers_with_a_code_its_command_declares_and_the_log_has_words_for() {
         let (mut host, mut session) = opened();
-        let shaped = first_entity(&mut session, |seen| seen.kind.has_shape());
-        let bare = first_entity(&mut session, |seen| !seen.kind.has_shape());
+        let shaped = first_entity(&mut session, "an entity with a shape", |seen| {
+            seen.kind.has_shape()
+        });
+        let bare = first_entity(&mut session, "an entity without a shape", |seen| {
+            !seen.kind.has_shape()
+        });
         let (shaped, bare) = (entity_args(shaped.0), entity_args(bare.0));
         let entity = |args: EntityArgs| {
             format!(
@@ -9381,7 +9387,9 @@ mod tests {
     #[test]
     fn the_camera_put_back_keeps_its_lens_for_a_frame_asked_after() {
         let (mut host, mut session) = opened();
-        let (entity, _) = first_entity(&mut session, |seen| seen.kind.has_shape());
+        let (entity, _) = first_entity(&mut session, "an entity with a shape", |seen| {
+            seen.kind.has_shape()
+        });
         // A view twice as high as wide, a field of view of 70 degrees.
         let lensed = || {
             let mut camera = crate::space::Camera::start();
@@ -9426,7 +9434,8 @@ mod tests {
     #[test]
     fn an_entity_named_again_by_its_command_is_one_step_of_undo_and_an_empty_name_is_refused() {
         let (mut host, mut session) = opened();
-        let (entity, Seen { naming: before, .. }) = first_entity(&mut session, |_| true);
+        let (entity, Seen { naming: before, .. }) =
+            first_entity(&mut session, "an entity in the world", |_| true);
         use crate::session::Session;
         let mut play = |session: &mut Session, name: &str| {
             let args = NameArgs {

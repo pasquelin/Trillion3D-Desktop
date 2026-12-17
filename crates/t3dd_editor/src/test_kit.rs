@@ -111,10 +111,11 @@ pub(crate) fn box_made(
 }
 
 /// The first entity of the world of `session` that `pick` takes, with what is seen of it; the test
-/// that calls it fails, at its own line, when there is none.
+/// that calls it fails, at its own line and saying `what` it looked for, when there is none.
 #[track_caller]
 pub(crate) fn first_entity(
     session: &mut crate::session::Session,
+    what: &str,
     pick: impl Fn(&crate::swarm::Seen) -> bool,
 ) -> (t3dd_ecs::EntityHandle, crate::swarm::Seen) {
     let mut first = None;
@@ -125,7 +126,7 @@ pub(crate) fn first_entity(
     });
     match (walked, first) {
         (Ok(()), Some(first)) => first,
-        (walked, _) => panic!("no entity of the world taken: {walked:?}"),
+        (walked, _) => panic!("{what}: {walked:?}"),
     }
 }
 

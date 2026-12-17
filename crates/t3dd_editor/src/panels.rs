@@ -6513,8 +6513,11 @@ mod tests {
         /// The first entity with a shape of the world chosen, every section of its properties
         /// open: that entity.
         fn choose_shaped(&mut self) -> EntityHandle {
-            let (shaped, _) =
-                crate::test_kit::first_entity(&mut self.session, |seen| seen.kind.has_shape());
+            let (shaped, _) = crate::test_kit::first_entity(
+                &mut self.session,
+                "an entity with a shape",
+                |seen| seen.kind.has_shape(),
+            );
             self.session
                 .editor
                 .kept_mut(crate::command::Writ::for_tests())

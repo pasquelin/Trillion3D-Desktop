@@ -14581,7 +14581,7 @@ mod tests {
     #[track_caller]
     fn scene_cube(session: &mut Session) -> EntityHandle {
         let pick = |seen: &crate::swarm::Seen| seen.kind == EntityKind::Cube;
-        crate::test_kit::first_entity(session, pick).0
+        crate::test_kit::first_entity(session, "the box of the scene", pick).0
     }
 
     #[test]
