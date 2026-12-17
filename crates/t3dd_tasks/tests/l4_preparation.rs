@@ -21,8 +21,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Lift;
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
-    Band, CoreOccupancy, Count, HelperSet, InPlayMode, JobTraits, Scheduler, SchedulerConfig,
-    SteppedJob, SteppedJobState, TaskContext, TaskError, ThreadKind, WindowKind,
+    Band, CoreOccupancy, Count, HelperSet, InPlayMode, JobSpawner, JobTraits, PreparationWindow,
+    Scheduler, SchedulerConfig, SteppedJob, SteppedJobState, TaskContext, TaskError, ThreadKind,
+    WindowKind,
 };
 use t3dd_topology::ThreadClass;
 
@@ -113,6 +114,15 @@ fn started(frame: u32, service: u32, cores: u16) -> Result<Scheduler, TaskError>
     )
 }
 
+/// A scheduler of one worker of frame and one of service on a machine of four cores, its
+/// spawner of jobs, and a window of the screen of loading open on it.
+fn preparing() -> Result<(Scheduler, JobSpawner, PreparationWindow), TaskError> {
+    let scheduler = started(1, 1, 4)?;
+    let spawner = scheduler.job_spawner();
+    let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+    Ok((scheduler, spawner, window))
+}
+
 /// The helpers listed of `set`.
 fn helpers_of(scheduler: &Scheduler, set: HelperSet) -> Vec<t3dd_tasks::ThreadRecord> {
     scheduler
@@ -129,9 +139,7 @@ fn helpers_of(scheduler: &Scheduler, set: HelperSet) -> Vec<t3dd_tasks::ThreadRe
 #[test]
 fn helpers_take_only_preparation_steps_in_a_window() {
     within(|| {
-        let scheduler = started(1, 1, 4)?;
-        let spawner = scheduler.job_spawner();
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let (scheduler, spawner, window) = preparing()?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
@@ -177,9 +185,7 @@ fn helpers_take_only_preparation_steps_in_a_window() {
 #[test]
 fn helpers_never_take_a_frame_node_nor_a_blocking_step() {
     within(|| {
-        let scheduler = started(1, 1, 4)?;
-        let spawner = scheduler.job_spawner();
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let (scheduler, spawner, window) = preparing()?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
@@ -266,9 +272,7 @@ fn helpers_are_listed_and_not_counted_as_dedicated_threads() {
 #[test]
 fn helpers_sleep_outside_windows() {
     within(|| {
-        let scheduler = started(1, 1, 4)?;
-        let spawner = scheduler.job_spawner();
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let (scheduler, spawner, window) = preparing()?;
         window.close();
         let notes = Notes::new();
         for _ in 0..8 {
@@ -531,9 +535,7 @@ fn a_panic_in_a_helper_is_taken_up_and_the_stop_ends() {
         }
     }
     within(|| {
-        let scheduler = started(1, 1, 4)?;
-        let spawner = scheduler.job_spawner();
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let (scheduler, spawner, window) = preparing()?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
@@ -803,9 +805,8 @@ fn a_helper_refuses_an_attach_from_its_step() {
         }
     }
     within(|| {
-        let scheduler = Arc::new(started(1, 1, 4)?);
-        let spawner = scheduler.job_spawner();
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let (scheduler, spawner, window) = preparing()?;
+        let scheduler = Arc::new(scheduler);
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
@@ -874,9 +875,7 @@ fn a_helper_never_raises_its_priority() {
 #[test]
 fn helpers_stop_under_critical_pressure() {
     within(|| {
-        let scheduler = started(1, 1, 4)?;
-        let spawner = scheduler.job_spawner();
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let (scheduler, spawner, window) = preparing()?;
         assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
             .len()
             == 3));

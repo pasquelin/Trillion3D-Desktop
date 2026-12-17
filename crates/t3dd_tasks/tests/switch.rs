@@ -13,11 +13,12 @@ use t3dd_base::test_support::{Lift, TEST_MODULE, TEST_WAIT_LIMIT, until_within, 
 use t3dd_base::HasErrorCode;
 use t3dd_tasks::test_support::KeptRuns;
 use t3dd_tasks::{
-    AttachedId, Band, FrameTask, GraphError, GraphSlot, GraphSpec, ModulePresence, NodeActivity,
-    NodeKind, NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, RunWait, Scheduler,
-    TaskContext, TaskFault, VersionBase, WorkPlan, graph_codes,
+    AttachedId, AttachedThread, Band, FrameTask, GraphError, GraphSlot, GraphSpec, ModulePresence,
+    NodeActivity, NodeId, NodeKind, NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, RunWait,
+    Scheduler, TaskContext, TaskFault, VersionBase, WorkPlan, graph_codes,
 };
 
+mod graph_slot;
 mod l5_graphs;
 mod switch_common;
 
@@ -43,6 +44,35 @@ impl System {
     /// The blocks it ran.
     fn ran(&self) -> u64 {
         self.ran.load(Ordering::Acquire)
+    }
+}
+
+/// A graph of one system that panicked at its first run, suspended since: what a test of it
+/// holds.
+struct Suspended {
+    scheduler: Scheduler,
+    me: AttachedThread,
+    system: System,
+    slot: GraphSlot,
+    node: NodeId,
+}
+
+/// The graph of one system installed and run once, the system panicking then: it is suspended,
+/// and panics no more.
+fn suspended() -> Suspended {
+    let (scheduler, mut me) = start(false);
+    let system = System::new();
+    let slot = install(&scheduler, vec![system_node("system", &system)]);
+    let node = rank(&scheduler, slot, "system");
+    system.panics.store(true, Ordering::Release);
+    play(&mut me, slot, 1);
+    system.panics.store(false, Ordering::Release);
+    Suspended {
+        scheduler,
+        me,
+        system,
+        slot,
+        node,
     }
 }
 
@@ -87,13 +117,13 @@ fn a_switched_off_node_plans_nothing_and_counts_a_skip() {
 #[test]
 fn resume_keeps_a_switch_off() {
     within_limit(|| {
-        let (scheduler, mut me) = start(false);
-        let system = System::new();
-        let slot = install(&scheduler, vec![system_node("system", &system)]);
-        let node = rank(&scheduler, slot, "system");
-        system.panics.store(true, Ordering::Release);
-        play(&mut me, slot, 1);
-        system.panics.store(false, Ordering::Release);
+        let Suspended {
+            scheduler,
+            mut me,
+            system,
+            slot,
+            node,
+        } = suspended();
         assert!(activity(&scheduler, slot, "system").suspended);
         assert_eq!(scheduler.switch_system(slot, node, false), Ok(true));
         assert_eq!(scheduler.resume_system(slot, node), Ok(()));
@@ -112,13 +142,13 @@ fn resume_keeps_a_switch_off() {
 #[test]
 fn a_switch_on_keeps_a_suspension() {
     within_limit(|| {
-        let (scheduler, mut me) = start(false);
-        let system = System::new();
-        let slot = install(&scheduler, vec![system_node("system", &system)]);
-        let node = rank(&scheduler, slot, "system");
-        system.panics.store(true, Ordering::Release);
-        play(&mut me, slot, 1);
-        system.panics.store(false, Ordering::Release);
+        let Suspended {
+            scheduler,
+            mut me,
+            system,
+            slot,
+            node,
+        } = suspended();
         assert_eq!(
             scheduler.switch_system(slot, node, true),
             Ok(false),

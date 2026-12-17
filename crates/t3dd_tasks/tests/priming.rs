@@ -185,6 +185,32 @@ static CHECK: TaskKind = TaskKind {
 /// The tasks a burst posts in each band.
 const BURST: u64 = 200;
 
+/// `config` applied to `scheduler` on `topology`; a refusal fails the test, said.
+fn applied(scheduler: &Scheduler, config: &SchedulerConfig, topology: &t3dd_topology::CpuTopology) {
+    if let Err(error) = scheduler.apply(config, topology) {
+        panic!("{error}");
+    }
+}
+
+/// The workers of frame of `scheduler`, one of service beside, grown to three: once the four
+/// live, a burst of checks of a tag of its own posted in the band of a frame ran, and every
+/// worker sleeps again.
+fn three_frame_workers_checked(
+    scheduler: &Scheduler,
+    config: &mut SchedulerConfig,
+    topology: &t3dd_topology::CpuTopology,
+) {
+    config.frame_workers = Count::Set(3);
+    applied(scheduler, config, topology);
+    assert!(until(|| live(scheduler) == 4));
+    let checked = tag();
+    for _ in 0..BURST {
+        let _ = scheduler.spawn_fixed(&CHECK, TaskPayload([checked, 0, 0, 0]), Band::Frame);
+    }
+    assert!(until(|| checks(checked).0 == BURST as usize));
+    assert!(all_asleep(scheduler));
+}
+
 #[test]
 fn each_worker_plays_a_priming_once_and_only_once() {
     within(|| {
@@ -243,9 +269,7 @@ fn a_worker_added_at_run_time_is_primed_before_its_first_task() {
             }
             config.frame_workers = Count::Set(3);
             config.service_workers = Count::Set(2);
-            if let Err(error) = scheduler.apply(&config, &topology) {
-                panic!("{error}");
-            }
+            applied(&scheduler, &config, &topology);
             for _ in 0..BURST {
                 for band in [Band::Frame, Band::Service, Band::Deferred] {
                     let _ = scheduler.spawn_fixed(&CHECK, TaskPayload([at, 0, 0, 0]), band);
@@ -459,17 +483,7 @@ fn a_failed_priming_is_reported_and_retired() {
         // begun before the fault may end after it: every worker asleep first.
         assert!(all_asleep(&scheduler));
         let before = plays(at).len();
-        config.frame_workers = Count::Set(3);
-        if let Err(error) = scheduler.apply(&config, &topology) {
-            panic!("{error}");
-        }
-        assert!(until(|| live(&scheduler) == 4));
-        let checked = tag();
-        for _ in 0..BURST {
-            let _ = scheduler.spawn_fixed(&CHECK, TaskPayload([checked, 0, 0, 0]), Band::Frame);
-        }
-        assert!(until(|| checks(checked).0 == BURST as usize));
-        assert!(all_asleep(&scheduler));
+        three_frame_workers_checked(&scheduler, &mut config, &topology);
         assert_eq!(plays(at).len(), before, "played after its fault");
         assert!(
             (1..=2).contains(&before),
@@ -610,9 +624,7 @@ fn a_fault_on_a_worker_added_after_played_is_told() {
         let priming = enlist_failing_late(&scheduler, tag(), 2);
         ends.fault_after_played_is_told(&scheduler, &priming, || {
             config.frame_workers = Count::Set(2);
-            if let Err(error) = scheduler.apply(&config, &topology) {
-                panic!("{error}");
-            }
+            applied(&scheduler, &config, &topology);
         });
     });
 }
@@ -674,18 +686,8 @@ fn a_dropped_priming_is_never_played_again() {
         let priming = enlist(&scheduler, &RECORD, at);
         assert!(played(&priming));
         drop(priming);
-        config.frame_workers = Count::Set(3);
-        if let Err(error) = scheduler.apply(&config, &topology) {
-            panic!("{error}");
-        }
-        assert!(until(|| live(&scheduler) == 4));
-        let checked = tag();
-        for _ in 0..BURST {
-            let _ = scheduler.spawn_fixed(&CHECK, TaskPayload([checked, 0, 0, 0]), Band::Frame);
-        }
-        assert!(until(|| checks(checked).0 == BURST as usize));
         // Every worker born after past its birth, the table read.
-        assert!(all_asleep(&scheduler));
+        three_frame_workers_checked(&scheduler, &mut config, &topology);
         assert_eq!(once_each(&plays(at)), 2, "played by a worker born after");
     });
 }
@@ -871,9 +873,7 @@ fn played_comes_when_a_pending_worker_leaves() {
             // One of the two is asked to leave while it holds: it leaves at its next look,
             // without playing; the other plays at its rest.
             config.frame_workers = Count::Set(1);
-            if let Err(error) = scheduler.apply(&config, &topology) {
-                panic!("{error}");
-            }
+            applied(&scheduler, &config, &topology);
             drop(released);
             assert!(played(&priming));
             assert!(until(|| live(&scheduler) == 1));
@@ -987,9 +987,7 @@ fn a_withdrawal_during_a_play_lets_it_end_and_plays_it_no_more() {
         drop(go);
         assert!(until(|| PLAY_ENDED.load(Ordering::Acquire)));
         config.frame_workers = Count::Set(3);
-        if let Err(error) = scheduler.apply(&config, &topology) {
-            panic!("{error}");
-        }
+        applied(&scheduler, &config, &topology);
         assert!(until(|| live(&scheduler) == 3));
         assert!(all_asleep(&scheduler));
         assert_eq!(plays(at).len(), 1, "played again after its withdrawal");

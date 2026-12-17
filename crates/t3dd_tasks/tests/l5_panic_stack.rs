@@ -5,6 +5,7 @@
 //! never one left by an earlier panic of the thread (amendment 25 points 13 and 15).
 //! In a program of its own: it reads the journal of the process.
 
+mod graph_slot;
 mod l5_common;
 mod l5_graphs;
 

@@ -11,6 +11,7 @@
 //! for a test still running after 60 s.
 
 mod bound;
+mod graph_slot;
 mod l3_common;
 
 use core::ops::Range;

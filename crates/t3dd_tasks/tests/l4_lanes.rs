@@ -6,6 +6,7 @@
 //! and the lane gives back its place, its flag and its case (amendment 48).
 
 mod bound;
+mod graph_slot;
 mod image_period;
 mod l4_common;
 mod l4_runs;
@@ -17,7 +18,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use l4_common::{one_level, until, within};
-use l4_runs::{held_run, held_run_config};
+use l4_runs::{a_lane_stopped, held_run, held_run_config};
 use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
@@ -154,11 +155,8 @@ const BEHIND: u64 = 20;
 /// once the run closes, then every element.
 fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     let scheduler = Scheduler::start(&held_run_config(2, 2), &one_level(6))?;
-    let mut me = scheduler
-        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let release = Arc::new(AtomicBool::new(false));
-    let released = Lift::releasing(&release);
-    let ticket = held_run(&scheduler, &mut me, &release);
+    let (me, released, ticket) = held_run(&scheduler, &release)?;
     let lane = scheduler.open_lane(spec("test.stopped", max, 64, Band::Deferred))?;
     let test_word = u64::try_from(test).unwrap_or(0);
     lane.push(
@@ -169,10 +167,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     for at in 1..=BEHIND {
         lane.push(&RECORD_START, TaskPayload([at, test_word, 0, 0]), None)?;
     }
-    assert!(until(|| scheduler
-        .lane_list()
-        .iter()
-        .any(|lane| lane.activity.stopped)));
+    assert!(a_lane_stopped(&scheduler, |done| until(done)));
     // Nothing started, the head included: an element that overtook it and still runs counts.
     assert_eq!(
         STARTS[test].load(Ordering::Acquire),
@@ -221,19 +216,14 @@ static RESUMED_KIND: TaskKind = TaskKind {
 fn lane_resumes_when_its_run_closes() {
     within(|| {
         let scheduler = Scheduler::start(&held_run_config(2, 2), &one_level(6))?;
-        let mut me = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
-        let released = Lift::releasing(&release);
-        let ticket = held_run(&scheduler, &mut me, &release);
+        // The participant stays attached to the end of the test: its run is held open.
+        let (_me, released, ticket) = held_run(&scheduler, &release)?;
         let lane = scheduler.open_lane(spec("test.resumes", 1, 8, Band::Service))?;
         lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
         // Every worker but the one that holds the run goes back to sleep: then nothing wakes
         // while the lane waits — no polling, no timer.
-        assert!(until(|| scheduler
-            .lane_list()
-            .iter()
-            .any(|lane| lane.activity.stopped)));
+        assert!(a_lane_stopped(&scheduler, |done| until(done)));
         let read = || {
             let status = scheduler.status();
             (
@@ -291,17 +281,11 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         let mut config = held_run_config(1, 1);
         config.lanes.max_lanes = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        let mut me = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
-        let released = Lift::releasing(&release);
-        let ticket = held_run(&scheduler, &mut me, &release);
+        let (me, released, ticket) = held_run(&scheduler, &release)?;
         let lane = scheduler.open_lane(spec("test.full", 1, 4, Band::Deferred))?;
         lane.push(&NEVER_KIND, TaskPayload::default(), Some(ticket))?;
-        assert!(until(|| scheduler
-            .lane_list()
-            .iter()
-            .any(|lane| lane.activity.stopped)));
+        assert!(a_lane_stopped(&scheduler, |done| until(done)));
         for _ in 0..4 {
             lane.push(&NEVER_KIND, TaskPayload::default(), None)?;
         }

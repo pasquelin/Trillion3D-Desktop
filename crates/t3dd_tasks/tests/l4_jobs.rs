@@ -13,6 +13,7 @@ mod journal_lines;
 mod l4_common;
 mod l4_holds;
 mod poll;
+mod stop_by_a_task;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -24,6 +25,7 @@ use demo::{BakeCommand, FallCommand, ImportCommand, IndexCommand, TripCommand, W
 use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
+use stop_by_a_task::stop_by_a_task;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, held_until};
 use t3dd_base::{HasErrorCode, HostSet, KnownModule, ModuleName, NanoDuration};
@@ -373,15 +375,26 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// A job in steps of `traits`, `HOT_STEPS` steps of a millisecond, posted on `scheduler` and
+/// under way — three steps ran — when the machine turns hot: its handle, and the steps it ran.
+fn hot_under_way(
+    scheduler: &Scheduler,
+    spawner: &JobSpawner,
+    traits: JobTraits,
+) -> Result<(JobHandle, Arc<AtomicU64>), TaskError> {
+    let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
+    let handle = spawner.spawn_job(job, traits)?;
+    assert!(until(|| ran.load(Ordering::Acquire) >= 3));
+    scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
+    Ok((handle, ran))
+}
+
 /// A job in steps of `priority` started while hot, then the machine cooled: how many steps it
 /// ran while hot, and whether it ended with all its steps once cool.
 fn while_hot(priority: JobPriority) -> Result<(u64, bool), TaskError> {
     let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &one_level(4))?;
     let spawner = scheduler.job_spawner();
-    let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
-    let handle = spawner.spawn_job(job, traits(priority))?;
-    assert!(until(|| ran.load(Ordering::Acquire) >= 3));
-    scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
+    let (handle, ran) = hot_under_way(&scheduler, &spawner, traits(priority))?;
     // The step that ran at the heat ends: a job that gives way is then paused, its place in
     // the list of the pauses; one that does not keeps stepping.
     let paused = priority == JobPriority::Background;
@@ -631,10 +644,7 @@ fn a_job_paused_for_energy_is_reached_by_its_cancel() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 2), &one_level(4))?;
         let spawner = scheduler.job_spawner();
-        let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
-        let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
-        assert!(until(|| ran.load(Ordering::Acquire) >= 3));
-        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
+        let (handle, ran) = hot_under_way(&scheduler, &spawner, traits(JobPriority::Background))?;
         assert!(until(|| scheduler.status().jobs.paused == 1));
         let status = scheduler.status().jobs;
         assert!(status.paused_for_heat && !status.paused_for_low_power);
@@ -1502,29 +1512,7 @@ fn a_step_under_way_through_a_stop_written_by_a_task(done: bool) {
         assert!(until(|| inside.load(Ordering::Acquire)));
         // The stop by a task, which the test thread or the worker of frame runs, whichever
         // takes it first.
-        let mut me = scheduler.attach_current_thread(
-            AttachedRole::Participant("stopper"),
-            CoreOccupancy::Sleeping,
-        )?;
-        let stopper = Arc::clone(&scheduler);
-        let stopped = Arc::new(AtomicBool::new(false));
-        let noted = Arc::clone(&stopped);
-        scheduler.spawn_boxed(
-            Band::Frame,
-            TaskTraits::default(),
-            Box::new(move |_| {
-                let _ = stopper.stop_here();
-                noted.store(true, Ordering::Release);
-            }),
-        )?;
-        assert!(until(|| {
-            assert!(
-                me.pump(NanoDuration(u64::MAX)).is_ok(),
-                "the pump was refused"
-            );
-            stopped.load(Ordering::Acquire)
-        }));
-        drop(me);
+        stop_by_a_task(&scheduler, |done| until(done))?;
         assert!(matches!(
             spawner.job_state(handle),
             SteppedJobState::Running { .. }
@@ -1629,10 +1617,7 @@ fn job_state_says_queued_and_paused() {
         ));
         scheduler.close_frame_run();
         // Paused: a job of priority `Background` while hot.
-        let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
-        let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
-        assert!(until(|| ran.load(Ordering::Acquire) >= 3));
-        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
+        let (handle, _) = hot_under_way(&scheduler, &spawner, traits(JobPriority::Background))?;
         assert!(until(|| matches!(
             spawner.job_state(handle),
             SteppedJobState::Paused {
@@ -1658,10 +1643,7 @@ fn a_job_paused_at_the_stop_reads_finished_and_leaves_the_paused_count() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let spawner = scheduler.job_spawner();
-        let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
-        let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
-        assert!(until(|| ran.load(Ordering::Acquire) >= 3));
-        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
+        let (handle, _) = hot_under_way(&scheduler, &spawner, traits(JobPriority::Background))?;
         assert!(until(|| matches!(
             spawner.job_state(handle),
             SteppedJobState::Paused { .. }
