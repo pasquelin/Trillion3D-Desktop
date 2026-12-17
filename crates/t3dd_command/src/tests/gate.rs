@@ -606,11 +606,8 @@ fn author_set_by_gate() -> Outcome {
 fn session_info_says_the_project() -> Outcome {
     let info = |registry: &Registry| -> Outcome<serde_json::Value> {
         let mut source = interface();
-        let envelope = request_at_once(
-            registry,
-            &mut source,
-            CallRequest::json(SESSION_INFO, "{}"),
-        )?;
+        let envelope =
+            request_at_once(registry, &mut source, CallRequest::json(SESSION_INFO, "{}"))?;
         Ok(serde_json::from_str(&envelope.to_json(registry))?)
     };
     // A registry the facade named: `session.info` says the name, a text not to trust.
