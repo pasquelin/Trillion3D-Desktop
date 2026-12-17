@@ -5,7 +5,7 @@
 use core::fmt;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
+use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey, TickIndex};
 use t3dd_reflect::ReflectError;
 use t3dd_tasks::TaskFault;
 
@@ -163,6 +163,15 @@ pub mod codes {
         /// machine compares with. In the domain `world`: the refusal says the state of a world,
         /// read by commands of several domains (docs/design/ecs.md amendment 75 point 16).
         pub PAIR_RUNNING = "world.pair_running";
+        /// A step to go back to older than the floor of the window the world keeps: the oldest
+        /// step it can still reach is said; a full state is asked for instead.
+        pub ROLLBACK_TOO_OLD = "ecs.rollback_too_old";
+        /// A step to go back to older than a batch of a service the world applied since (a
+        /// load of the scene): the world never goes back past it; the step of the batch and the
+        /// service are said.
+        pub ROLLBACK_BEFORE_LOAD = "ecs.rollback_before_load";
+        /// A going back asked of a world that keeps no window: it captures nothing.
+        pub ROLLBACK_OFF = "ecs.rollback_off";
         /// A warning, never a refusal: the rows left empty in the last chunks of the
         /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
         /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
@@ -613,6 +622,22 @@ pub enum EcsError {
     /// `world.pair_running`: the world carries the mark of a running pair
     /// (`WorldCells::pair_running`).
     PairRunning,
+    /// `ecs.rollback_too_old`: the step asked is older than the floor of the window kept.
+    RollbackTooOld {
+        /// The oldest step the world can still go back to.
+        floor: TickIndex,
+    },
+    /// `ecs.rollback_before_load`: the step asked is older than a batch of a service applied
+    /// since, which the world never goes back past.
+    RollbackBeforeLoad {
+        /// The step the batch was applied in.
+        at: TickIndex,
+        /// The service that applied it, or the world itself for what left it whole (an
+        /// extraction of entities it keeps no row of).
+        owner: ModuleName,
+    },
+    /// `ecs.rollback_off`: the world keeps no window of steps to go back in.
+    RollbackOff,
 }
 
 impl From<ReflectError> for EcsError {
@@ -702,6 +727,9 @@ impl HasErrorCode for EcsError {
             Self::TypesChanged => codes::TYPES_CHANGED,
             Self::EventReaderNameTaken { .. } => codes::EVENT_READER_NAME_TAKEN,
             Self::PairRunning => codes::PAIR_RUNNING,
+            Self::RollbackTooOld { .. } => codes::ROLLBACK_TOO_OLD,
+            Self::RollbackBeforeLoad { .. } => codes::ROLLBACK_BEFORE_LOAD,
+            Self::RollbackOff => codes::ROLLBACK_OFF,
         }
     }
 }
@@ -941,6 +969,19 @@ impl fmt::Display for EcsError {
             Self::PairRunning => f.write_str(
                 "this world is the reference of a running pair of tracks: passing entities, reloading its types or restoring a photo would change what the other machine compares with; stop the pair first",
             ),
+            Self::RollbackTooOld { floor } => write!(
+                f,
+                "the step asked is older than the window the world keeps: the oldest step it can go back to is {}; ask for a full state instead",
+                floor.0
+            ),
+            Self::RollbackBeforeLoad { at, owner } => write!(
+                f,
+                "the world never goes back past a batch the service `{}` applied at step {}: ask for a step at or after it",
+                owner.0, at.0
+            ),
+            Self::RollbackOff => f.write_str(
+                "this world keeps no window of steps to go back in: it captures nothing; turn its track predicting first",
+            ),
         }
     }
 }
@@ -1082,6 +1123,14 @@ mod tests {
                 name: "a.reader",
             },
             EcsError::PairRunning,
+            EcsError::RollbackTooOld {
+                floor: TickIndex(3),
+            },
+            EcsError::RollbackBeforeLoad {
+                at: TickIndex(5),
+                owner: ModuleName("scene"),
+            },
+            EcsError::RollbackOff,
         ];
         // The codes of the errors, then those the world only says.
         assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());

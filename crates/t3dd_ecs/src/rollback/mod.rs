@@ -1,2 +1,804 @@
-//! The photo of a step and going back, under the option `rollback` (docs/design/ecs.md
-//! §3.17.2). Lot L10.
+//! The photo of a step and going back, under the option `rollback` (docs/design/ecs.md §3.17.2,
+//! amendment 75; lot `ecs-L10a`).
+//!
+//! It works only in a world whose window (`ecs.rollback.window_ticks`) is not zero — a world
+//! that predicts. The world of authority, solo or server, has a window of zero and pays nothing.
+//!
+//! - **The photo** (`photo`): for each type `predicted`, a shadow of its rows by entity and the
+//!   segments of the old values of the rows each step changed, walked by the marks of the rows
+//!   (§3.6): one node per store (`capture_nodes`), in parallel, then one exclusive node that
+//!   closes the step (the resources `predicted`, the switches of the scope `marked`, the
+//!   records of the structure, the floor).
+//! - **The structure** (`observer`): an observer of the structure keeps the records of the
+//!   entities followed, step by step, and the origin of each batch: a batch of a service raises
+//!   the floor, a batch `World` or `Cell` does not.
+//! - **The graveyard** (`grave`): a sink of removed rows on every store keeps each value an
+//!   entity followed leaves the world with, whatever the path, and holds the index of an entity
+//!   destroyed until its step passes under the floor.
+//! - **Going back** (`restore`): `World::rollback_to(N)` undoes, from the newest step down to
+//!   N + 1, the structure in reverse, then the values, the switches and the resources; a row
+//!   given back is a write, marked at the version of the node that gives it back.
+//! - **The floor**: the oldest step still reachable, raised by the window, by the part of the
+//!   bound of the memory of this world (`World::set_rollback_share`), by a batch of a service,
+//!   and by what leaves the world whole (an entity moved into another world, a link undone by a
+//!   destruction): never a wrong going back, nor a partial one.
+
+mod capture;
+mod check;
+pub mod commands;
+pub(crate) mod grave;
+mod observer;
+pub(crate) mod photo;
+mod resources;
+mod restore;
+mod settings;
+
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_base::{ModuleName, TickIndex};
+use t3dd_collections::BitSet;
+
+pub use capture::{CaptureNodes, capture_nodes};
+pub use check::{RollbackScopeRefusal, check_rollback_all_scope};
+pub use settings::{
+    EcsRollbackSettings, ROLLBACK_BYTES_LEAST, ROLLBACK_BYTES_MOST, WINDOW_TICKS_MOST,
+};
+
+use crate::entity::EntityHandle;
+use crate::entity::observer::StructureRecord;
+use crate::entity::world::World;
+use crate::registry::error::{BorrowNow, EcsError};
+use crate::registry::frozen::FrozenTypes;
+use crate::registry::{ArchetypeId, ComponentKey};
+use crate::storage::{Change, Row};
+use grave::{GraveCell, GraveSink};
+use photo::PhotoColumn;
+use resources::ResourcePhoto;
+
+/// Fixed (format): the marker of the option `rollback` in the bytes of a build, read by the
+/// nodes of photo (`capture_nodes`) so that a build with the option holds it and a solo build
+/// without it does not (docs/design/frame.md §12, « binaire »).
+pub const OPTION_MARKER: &str = "t3dd-option:t3dd_ecs:rollback";
+
+/// Fixed (format): the reader of the structure log the going back asks a window of.
+const LOG_READER: crate::change::log::LogReaderId = crate::change::log::LogReaderId("ecs.rollback");
+
+/// Which entities a world that predicts follows (§3.17.2), set by `World::set_rollback_scope`,
+/// which `frame.resim.enable` calls.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum RollbackScope {
+    /// Every entity that carries a type `predicted`, those born later included: the scope of a
+    /// world whose authority is local (going back in a game, DEC-132).
+    #[default]
+    All,
+    /// Only the entities whose switch `Predicted` is on: the scope of a client.
+    Marked,
+}
+
+impl RollbackScope {
+    /// Its byte, in the cells a share reads.
+    const fn byte(self) -> u8 {
+        match self {
+            Self::All => 0,
+            Self::Marked => 1,
+        }
+    }
+
+    /// The scope of its byte.
+    const fn of_byte(byte: u8) -> Self {
+        if byte == 1 { Self::Marked } else { Self::All }
+    }
+}
+
+/// Why the floor is where it is (`world.rollback.status`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum FloorReason {
+    /// The step the window opened at: nothing older was ever kept.
+    #[default]
+    Start,
+    /// The window: the steps older than it were given back.
+    Window,
+    /// The part of the bound of the memory of this world (`ecs.rollback.max_bytes`): its
+    /// oldest segments were given back.
+    Memory,
+    /// A batch of a service applied at that step (a load of the scene): the world never goes
+    /// back past it (`ecs.rollback_before_load`).
+    ServiceBatch {
+        /// The service.
+        owner: ModuleName,
+    },
+    /// What left the world whole at that step, which no going back can bring back: an entity
+    /// followed moved into another world, a link undone by the destruction of an entity
+    /// followed (`ecs.rollback_before_load`, the world named as the owner).
+    LeftWhole,
+}
+
+impl FloorReason {
+    /// Its byte, in the cells a share reads.
+    const fn byte(self) -> u8 {
+        match self {
+            Self::Start => 0,
+            Self::Window => 1,
+            Self::Memory => 2,
+            Self::ServiceBatch { .. } => 3,
+            Self::LeftWhole => 4,
+        }
+    }
+
+    /// The name of the reason, as `world.rollback.status` says it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Window => "window",
+            Self::Memory => "memory",
+            Self::ServiceBatch { .. } => "service_batch",
+            Self::LeftWhole => "left_whole",
+        }
+    }
+
+    /// The name of the reason of the byte `byte`.
+    const fn name_of_byte(byte: u8) -> &'static str {
+        match byte {
+            1 => "window",
+            2 => "memory",
+            3 => "service_batch",
+            4 => "left_whole",
+            _ => "start",
+        }
+    }
+}
+
+/// What the going back keeps of a world, read by `World::rollback_status` and
+/// `world.rollback.status`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RollbackStatus {
+    /// The steps the world keeps; 0 when it captures nothing.
+    pub window: u32,
+    /// The entities it follows.
+    pub scope: RollbackScope,
+    /// The oldest step it can still go back to.
+    pub floor: TickIndex,
+    /// Why the floor is there.
+    pub floor_reason: FloorReason,
+    /// The newest step photographed.
+    pub newest: TickIndex,
+    /// The bytes of the shadows and of the segments, by their room.
+    pub bytes: u64,
+    /// The part of `ecs.rollback.max_bytes` of this world.
+    pub share_bytes: u64,
+    /// The goings back made.
+    pub restores: u64,
+    /// The steps the last going back undid.
+    pub last_depth: u64,
+    /// How long the last going back took, in nanoseconds.
+    pub last_nanos: u64,
+    /// The steps the bound of the memory gave back.
+    pub given_back: u64,
+    /// The entities whose switch a going back older than the step it was turned on at took off
+    /// (§3.17.2): their state before was not followed.
+    pub unmarked_before_floor: u64,
+}
+
+/// What a going back did (`World::rollback_to`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RollbackReport {
+    /// The newest step before the going back.
+    pub from: TickIndex,
+    /// The step the world is at now.
+    pub to: TickIndex,
+    /// The rows given back their old value.
+    pub rows: u32,
+    /// The births undone.
+    pub births_undone: u32,
+    /// The entities brought back from the graveyard.
+    pub deaths_undone: u32,
+    /// The components added in the steps undone, taken off.
+    pub additions_undone: u32,
+    /// The components removed in the steps undone, given back.
+    pub removals_undone: u32,
+    /// The resources given back.
+    pub resources: u32,
+    /// The switches `Predicted` set back.
+    pub switches: u32,
+}
+
+impl RollbackReport {
+    /// The changes it made, in all: what `world.rolled_back` says.
+    pub fn changes(&self) -> u64 {
+        [
+            self.rows,
+            self.births_undone,
+            self.deaths_undone,
+            self.additions_undone,
+            self.removals_undone,
+            self.resources,
+            self.switches,
+        ]
+        .iter()
+        .map(|count| u64::from(*count))
+        .sum()
+    }
+}
+
+/// The photo of one type, borrowed without waiting by its node and by the exclusive code.
+pub(crate) type PhotoCell = AtomicRefCell<Box<dyn PhotoColumn>>;
+
+/// What the going back keeps that the nodes of photo reach by their share of the storage, and
+/// what `world.rollback.status` reads on a share (docs/design/ecs.md amendment 82, draft).
+pub(crate) struct RollbackCells {
+    /// The photo of each type `predicted` that has a column, by key.
+    pub(crate) photos: Box<[Option<PhotoCell>]>,
+    /// In the scope `marked`, the entities followed besides those whose switch is on (on at
+    /// the last photo, or turned off in the window), by index: written by the exclusive node
+    /// that closes a step, read by the nodes of photo.
+    pub(crate) followed: AtomicRefCell<BitSet>,
+    /// What a share reads of the state.
+    pub(crate) words: StatusWords,
+}
+
+/// The state of the going back as numbers a share reads, each written by the exclusive code.
+#[derive(Default)]
+pub(crate) struct StatusWords {
+    pub(crate) active: AtomicBool,
+    pub(crate) scope: AtomicU8,
+    pub(crate) window: AtomicU32,
+    pub(crate) floor: AtomicU64,
+    pub(crate) floor_reason: AtomicU8,
+    pub(crate) newest: AtomicU64,
+    pub(crate) bytes: AtomicU64,
+    pub(crate) share_bytes: AtomicU64,
+    pub(crate) restores: AtomicU64,
+    pub(crate) last_depth: AtomicU64,
+    pub(crate) last_nanos: AtomicU64,
+    pub(crate) given_back: AtomicU64,
+    pub(crate) unmarked_before_floor: AtomicU64,
+}
+
+impl RollbackCells {
+    /// The empty cells of the types `types`: a photo for each type `predicted` with a column,
+    /// made empty (no allocation until the window opens).
+    pub(crate) fn new(types: &FrozenTypes) -> Result<Self, EcsError> {
+        let mut photos = Vec::with_capacity(types.len());
+        for key in types.keys() {
+            let decl = types.decl(key)?;
+            let photo = match decl.ops().photo {
+                Some(make) if decl.predicted && decl.has_column() => {
+                    Some(AtomicRefCell::new(make()))
+                }
+                _ => None,
+            };
+            photos.push(photo);
+        }
+        Ok(Self {
+            photos: photos.into_boxed_slice(),
+            followed: AtomicRefCell::new(BitSet::new()),
+            words: StatusWords::default(),
+        })
+    }
+
+    /// The state a share reads.
+    pub(crate) fn status(&self) -> RollbackStatus {
+        let words = &self.words;
+        let reason = words.floor_reason.load(Ordering::Acquire);
+        RollbackStatus {
+            window: words.window.load(Ordering::Acquire),
+            scope: RollbackScope::of_byte(words.scope.load(Ordering::Acquire)),
+            floor: TickIndex(words.floor.load(Ordering::Acquire)),
+            // The owner of a batch of a service is kept by the world; a share reads the reason.
+            floor_reason: match reason {
+                1 => FloorReason::Window,
+                2 => FloorReason::Memory,
+                3 => FloorReason::ServiceBatch {
+                    owner: ModuleName(""),
+                },
+                4 => FloorReason::LeftWhole,
+                _ => FloorReason::Start,
+            },
+            newest: TickIndex(words.newest.load(Ordering::Acquire)),
+            bytes: words.bytes.load(Ordering::Acquire),
+            share_bytes: words.share_bytes.load(Ordering::Acquire),
+            restores: words.restores.load(Ordering::Acquire),
+            last_depth: words.last_depth.load(Ordering::Acquire),
+            last_nanos: words.last_nanos.load(Ordering::Acquire),
+            given_back: words.given_back.load(Ordering::Acquire),
+            unmarked_before_floor: words.unmarked_before_floor.load(Ordering::Acquire),
+        }
+    }
+
+    /// The name of the reason of the floor, as a share reads it.
+    pub(crate) fn floor_reason_name(&self) -> &'static str {
+        FloorReason::name_of_byte(self.words.floor_reason.load(Ordering::Acquire))
+    }
+}
+
+/// A record of the structure of an entity followed, with the label of its step (`grave::OPEN`
+/// until the photo of its step closes it).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Labelled<T> {
+    pub(crate) label: u64,
+    pub(crate) item: T,
+}
+
+/// An entity followed destroyed: its handle and the archetype it left.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Death {
+    pub(crate) entity: EntityHandle,
+    pub(crate) archetype: ArchetypeId,
+}
+
+/// A switch `Predicted` turned on or off, in the scope `marked`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Toggle {
+    pub(crate) entity: EntityHandle,
+    pub(crate) on: bool,
+}
+
+/// The state of the going back that only the world reaches (amendment 75 point 12): empty while
+/// the window is zero.
+#[derive(Default)]
+pub(crate) struct RollbackState {
+    /// Whether the window is open.
+    pub(crate) active: bool,
+    /// The steps kept.
+    pub(crate) window: u32,
+    pub(crate) scope: RollbackScope,
+    /// The part of `ecs.rollback.max_bytes` of this world, when the track gave one.
+    pub(crate) share: Option<u64>,
+    pub(crate) floor: u64,
+    pub(crate) floor_reason: FloorReason,
+    /// The newest step photographed.
+    pub(crate) newest: u64,
+    /// The steps photographed since the floor, oldest first.
+    pub(crate) captures: VecDeque<u64>,
+    /// The records of the structure of the entities followed, oldest first.
+    pub(crate) structure: VecDeque<Labelled<StructureRecord>>,
+    /// The entities followed destroyed, oldest first.
+    pub(crate) deaths: VecDeque<Labelled<Death>>,
+    /// The switches turned, oldest first (scope `marked`).
+    pub(crate) toggles: VecDeque<Labelled<Toggle>>,
+    /// The graveyard of each store, by key.
+    pub(crate) graves: Vec<(ComponentKey, GraveCell)>,
+    /// The photo of each resource `predicted`.
+    pub(crate) resources: Vec<ResourcePhoto>,
+    /// The service of a batch applied since the last photo: the floor rises to its step.
+    pub(crate) service_pending: Option<ModuleName>,
+    /// Something left the world whole since the last photo: the floor rises to its step.
+    pub(crate) left_whole_pending: bool,
+    /// The switches on at the last photo, by index (scope `marked`).
+    pub(crate) on: BitSet,
+    /// The version under the last walk of the switches; `None` walks them all.
+    pub(crate) switches_since: Option<u64>,
+    /// The keys of the types `predicted`, by key: what says an archetype followed in the scope
+    /// `all`.
+    pub(crate) predicted_keys: BitSet,
+    /// Whether the observer is registered.
+    pub(crate) observing: bool,
+    /// Whether a going back is being made: what it changes is not followed again.
+    pub(crate) restoring: bool,
+    /// The deaths of one application, taken from the hooks, their room kept.
+    pub(crate) deaths_seen: Vec<(EntityHandle, ArchetypeId)>,
+    /// The records a going back gives the observers, their room kept.
+    pub(crate) records: Vec<StructureRecord>,
+    /// The goings back made, and what the last did.
+    pub(crate) restores: u64,
+    pub(crate) last_depth: u64,
+    pub(crate) last_nanos: u64,
+    pub(crate) given_back: u64,
+    pub(crate) unmarked_before_floor: u64,
+    /// The goings back already said by `world.rolled_back`.
+    pub(crate) told: u64,
+    /// The last going back made, for `world.rolled_back`.
+    pub(crate) last: RollbackReport,
+}
+
+/// Where a going back finds the values an entity comes back with (`World::revive`): the
+/// graveyard of each store, the values of the step being undone.
+pub(crate) trait ReviveSource {
+    /// Whether a value of the type of `key` is kept for the entity.
+    fn holds(&self, key: ComponentKey) -> bool;
+    /// The group value of the value of the group key `key`.
+    fn group(&self, key: ComponentKey, group_of: crate::registry::decl::GroupOf) -> Option<u128>;
+    /// Moves the value of `key` into the row `row` of `archetype`.
+    fn push(
+        &mut self,
+        change: &mut Change<'_>,
+        key: ComponentKey,
+        archetype: ArchetypeId,
+        row: Row,
+    ) -> Result<(), EcsError>;
+    /// Moves the value of the keyed type `key`, if one is kept, into `store`; whether it did.
+    fn give_keyed(
+        &mut self,
+        key: ComponentKey,
+        entity: EntityHandle,
+        store: &mut dyn crate::entity::keyed::KeyedColumn,
+    ) -> Result<bool, EcsError>;
+}
+
+/// The values of one entity in the graveyard under one label: the place of its value in each
+/// store that keeps one.
+struct GraveValues<'g> {
+    graves: &'g [(ComponentKey, GraveCell)],
+    entity: EntityHandle,
+    label: u64,
+}
+
+impl GraveValues<'_> {
+    /// The graveyard of `key` and the place of the value of the entity in it.
+    fn find(&self, key: ComponentKey) -> Option<(&GraveCell, usize)> {
+        let (_, cell) = self.graves.iter().find(|(grave, _)| *grave == key)?;
+        let at = cell.try_borrow().ok()?.find(self.entity, self.label)?;
+        Some((cell, at))
+    }
+}
+
+impl ReviveSource for GraveValues<'_> {
+    fn holds(&self, key: ComponentKey) -> bool {
+        self.find(key).is_some()
+    }
+
+    fn group(&self, key: ComponentKey, group_of: crate::registry::decl::GroupOf) -> Option<u128> {
+        let (cell, at) = self.find(key)?;
+        cell.try_borrow().ok()?.group(at, group_of)
+    }
+
+    fn push(
+        &mut self,
+        change: &mut Change<'_>,
+        key: ComponentKey,
+        archetype: ArchetypeId,
+        row: Row,
+    ) -> Result<(), EcsError> {
+        let (cell, at) = self.find(key).ok_or(EcsError::NoComponent)?;
+        cell.exclusive()?.push_into(at, change, key, archetype, row)
+    }
+
+    fn give_keyed(
+        &mut self,
+        key: ComponentKey,
+        entity: EntityHandle,
+        store: &mut dyn crate::entity::keyed::KeyedColumn,
+    ) -> Result<bool, EcsError> {
+        let Some((cell, at)) = self.find(key) else {
+            return Ok(false);
+        };
+        cell.exclusive()?.give_keyed(at, entity, store)?;
+        Ok(true)
+    }
+}
+
+impl World {
+    /// The steps this world keeps to go back in; 0 when it captures nothing.
+    pub fn rollback_window(&self) -> u32 {
+        self.rollback.window
+    }
+
+    /// Sets which entities the world follows, and opens its window from the setting
+    /// `ecs.rollback.window_ticks` of its copy (`frame.resim.enable` calls it, at the batch of
+    /// service of its track): the photo starts from the state of the world now, which becomes
+    /// the floor. A window of zero closes it: the graveyard gives back every index it holds, and
+    /// nothing is kept. Out of a step (`StepOpen`).
+    pub fn set_rollback_scope(&mut self, scope: RollbackScope) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        let window = self.rollback_rules()?.window_ticks.unwrap_or(0);
+        self.close_rollback()?;
+        self.rollback.scope = scope;
+        self.rollback.window = window;
+        if window > 0 {
+            self.open_rollback()?;
+        }
+        self.publish_rollback();
+        Ok(())
+    }
+
+    /// The part of `ecs.rollback.max_bytes` of this world (docs/design/ecs.md amendment 75 point
+    /// 9), given by its track, which alone knows the worlds that predict; without a call, the
+    /// whole bound. A part that falls gives the oldest segments back at the next photo. Out of
+    /// a step (`StepOpen`).
+    pub fn set_rollback_share(&mut self, bytes: u64) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        self.rollback.share = Some(bytes);
+        self.publish_rollback();
+        Ok(())
+    }
+
+    /// What the going back keeps of the world: the window, the floor and its reason, the
+    /// newest step, the bytes, the goings back made.
+    pub fn rollback_status(&self) -> RollbackStatus {
+        let mut status = self.cells.rollback.status();
+        status.floor_reason = self.rollback.floor_reason;
+        status
+    }
+
+    /// The part of the bound of the memory this world holds to: the part its track gave, or
+    /// the whole bound of its settings.
+    pub(crate) fn rollback_share(&self) -> Result<u64, EcsError> {
+        match self.rollback.share {
+            Some(bytes) => Ok(bytes),
+            None => Ok(self.rollback_rules()?.max_bytes),
+        }
+    }
+
+    /// Opens the window: the shadows taken from the world now, the graveyard plugged on every
+    /// store, the window of the structure log asked, the observer registered once.
+    fn open_rollback(&mut self) -> Result<(), EcsError> {
+        let types = self.cells.types.clone();
+        let mut predicted = BitSet::with_capacity(types.len());
+        let mut graves = Vec::new();
+        for key in types.keys() {
+            let decl = types.decl(key)?;
+            if decl.predicted {
+                predicted.insert(key.index());
+            }
+            let holds_rows = decl.relation.is_none()
+                && (self.cells.stores.has_store(key)
+                    || matches!(decl.storage, crate::Storage::Keyed));
+            if holds_rows {
+                let grave: GraveCell = Arc::new(AtomicRefCell::new((decl.ops().grave)()));
+                graves.push((key, grave));
+            }
+        }
+        for (key, grave) in &graves {
+            self.set_removed_row_sink(
+                *key,
+                Some(Box::new(GraveSink {
+                    grave: Arc::clone(grave),
+                })),
+            )?;
+        }
+        self.require_log_window(LOG_READER, self.rollback.window)?;
+        let tick = self.cells.run_versions.tick().0;
+        let state = &mut self.rollback;
+        state.predicted_keys = predicted;
+        state.graves = graves;
+        state.active = true;
+        state.floor = tick;
+        state.floor_reason = FloorReason::Start;
+        state.newest = tick;
+        state.captures.clear();
+        state.captures.push_back(tick);
+        if !state.observing {
+            state.observing = true;
+            self.add_structure_observer(Box::new(observer::RollbackObserver));
+        }
+        self.fill_photos()?;
+        self.open_resource_photos()?;
+        Ok(())
+    }
+
+    /// Closes the window: the graveyard unplugged and every index it holds given back, the
+    /// photos and the records dropped, the window of the structure log withdrawn.
+    fn close_rollback(&mut self) -> Result<(), EcsError> {
+        if !self.rollback.active {
+            return Ok(());
+        }
+        let graves = core::mem::take(&mut self.rollback.graves);
+        for (key, _) in &graves {
+            self.set_removed_row_sink(*key, None)?;
+        }
+        let deaths = core::mem::take(&mut self.rollback.deaths);
+        for death in &deaths {
+            // An index given back already (a birth undone since) is not held any more.
+            let _given = self.release_index(death.item.entity.raw().index());
+        }
+        self.require_log_window(LOG_READER, 0)?;
+        for photo in self.cells.rollback.photos.iter().flatten() {
+            photo.exclusive()?.clear();
+        }
+        self.cells.rollback.followed.exclusive()?.clear();
+        let state = &mut self.rollback;
+        state.active = false;
+        state.structure.clear();
+        state.toggles.clear();
+        state.captures.clear();
+        state.resources.clear();
+        state.on.clear();
+        state.service_pending = None;
+        state.left_whole_pending = false;
+        Ok(())
+    }
+
+    /// The photo of every type `predicted` taken whole from the world now.
+    fn fill_photos(&mut self) -> Result<(), EcsError> {
+        let cells = &self.cells;
+        let layouts = cells.stores.read_layouts()?;
+        let archetypes = cells.archetypes()?;
+        let marked = match self.rollback.scope {
+            RollbackScope::All => None,
+            RollbackScope::Marked => cells.predicted_key,
+        };
+        let followed = cells.rollback.followed.shared()?;
+        for key in cells.types.keys() {
+            let Some(Some(photo)) = cells.rollback.photos.get(key.index()) else {
+                continue;
+            };
+            let cx = photo::PhotoCx {
+                stores: &cells.stores,
+                layouts: &layouts,
+                archetypes: &archetypes,
+                key,
+                marked,
+                followed: marked.map(|_| &*followed),
+                version: self.version,
+            };
+            photo.exclusive()?.fill(&cx)?;
+        }
+        drop(followed);
+        drop(archetypes);
+        drop(layouts);
+        if self.rollback.scope == RollbackScope::Marked {
+            self.walk_switches(true)?;
+        }
+        Ok(())
+    }
+
+    /// Writes what a share reads of the state.
+    pub(crate) fn publish_rollback(&self) {
+        let state = &self.rollback;
+        let words = &self.cells.rollback.words;
+        let share = self.rollback_share().unwrap_or(0);
+        words.active.store(state.active, Ordering::Release);
+        words.scope.store(state.scope.byte(), Ordering::Release);
+        words.window.store(
+            if state.active { state.window } else { 0 },
+            Ordering::Release,
+        );
+        words.floor.store(state.floor, Ordering::Release);
+        words
+            .floor_reason
+            .store(state.floor_reason.byte(), Ordering::Release);
+        words.newest.store(state.newest, Ordering::Release);
+        words.bytes.store(self.rollback_bytes(), Ordering::Release);
+        words.share_bytes.store(share, Ordering::Release);
+        words.restores.store(state.restores, Ordering::Release);
+        words.last_depth.store(state.last_depth, Ordering::Release);
+        words.last_nanos.store(state.last_nanos, Ordering::Release);
+        words.given_back.store(state.given_back, Ordering::Release);
+        words
+            .unmarked_before_floor
+            .store(state.unmarked_before_floor, Ordering::Release);
+    }
+
+    /// The bytes the photos, the graveyard and the records hold, by their room.
+    pub(crate) fn rollback_bytes(&self) -> u64 {
+        let photos: u64 = self
+            .cells
+            .rollback
+            .photos
+            .iter()
+            .flatten()
+            .filter_map(|photo| photo.try_borrow().ok().map(|photo| photo.room_bytes()))
+            .sum();
+        let graves: u64 = self
+            .rollback
+            .graves
+            .iter()
+            .filter_map(|(_, grave)| grave.try_borrow().ok().map(|grave| grave.room_bytes()))
+            .sum();
+        let resources: u64 = self
+            .rollback
+            .resources
+            .iter()
+            .map(ResourcePhoto::room_bytes)
+            .sum();
+        let records = self
+            .rollback
+            .structure
+            .capacity()
+            .saturating_mul(size_of::<Labelled<StructureRecord>>())
+            .saturating_add(
+                self.rollback
+                    .deaths
+                    .capacity()
+                    .saturating_mul(size_of::<Labelled<Death>>()),
+            )
+            .saturating_add(
+                self.rollback
+                    .toggles
+                    .capacity()
+                    .saturating_mul(size_of::<Labelled<Toggle>>()),
+            );
+        photos
+            .saturating_add(graves)
+            .saturating_add(resources)
+            .saturating_add(u64::try_from(records).unwrap_or(u64::MAX))
+    }
+
+    /// The bytes the segments, the graveyard and the records hold by their count: what the part
+    /// of the bound of the memory is compared with.
+    pub(crate) fn rollback_kept_bytes(&self) -> u64 {
+        let photos: u64 = self
+            .cells
+            .rollback
+            .photos
+            .iter()
+            .flatten()
+            .filter_map(|photo| photo.try_borrow().ok().map(|photo| photo.segment_bytes()))
+            .sum();
+        let graves: u64 = self
+            .rollback
+            .graves
+            .iter()
+            .filter_map(|(_, grave)| grave.try_borrow().ok().map(|grave| grave.kept_bytes()))
+            .sum();
+        let resources: u64 = self
+            .rollback
+            .resources
+            .iter()
+            .map(ResourcePhoto::kept_bytes)
+            .sum();
+        let records = self
+            .rollback
+            .structure
+            .len()
+            .saturating_mul(size_of::<Labelled<StructureRecord>>())
+            .saturating_add(
+                self.rollback
+                    .deaths
+                    .len()
+                    .saturating_mul(size_of::<Labelled<Death>>()),
+            );
+        photos
+            .saturating_add(graves)
+            .saturating_add(resources)
+            .saturating_add(u64::try_from(records).unwrap_or(u64::MAX))
+    }
+
+    /// Whether the live entity `entity` is followed now: in the scope `all`, when its archetype
+    /// carries a type `predicted`; in the scope `marked`, when its switch `Predicted` is on, or
+    /// it was on at the last photo, or turned off in the window.
+    pub(crate) fn followed_now(&self, entity: EntityHandle) -> bool {
+        let cells = &self.cells;
+        let Ok(location) = cells
+            .entities()
+            .and_then(|entities| entities.locate(entity))
+        else {
+            return false;
+        };
+        match self.rollback.scope {
+            RollbackScope::All => cells.archetypes().is_ok_and(|graph| {
+                graph.get(location.archetype).is_ok_and(|archetype| {
+                    archetype
+                        .by_name()
+                        .iter()
+                        .any(|key| self.rollback.predicted_keys.contains(key.index()))
+                })
+            }),
+            RollbackScope::Marked => {
+                let index = usize::try_from(entity.raw().index()).unwrap_or(usize::MAX);
+                let switch_on = cells.predicted_key.is_some_and(|key| {
+                    cells
+                        .stores
+                        .switch(key, location.archetype, location.row)
+                        .unwrap_or(false)
+                });
+                switch_on
+                    || cells
+                        .rollback
+                        .followed
+                        .try_borrow()
+                        .is_ok_and(|followed| followed.contains(index))
+            }
+        }
+    }
+
+    /// Whether an archetype carries a type `predicted`: an entity of it is followed in the
+    /// scope `all`.
+    pub(crate) fn predicted_archetype(&self, archetype: ArchetypeId) -> bool {
+        self.cells.archetypes().is_ok_and(|graph| {
+            graph.get(archetype).is_ok_and(|archetype| {
+                archetype
+                    .by_name()
+                    .iter()
+                    .any(|key| self.rollback.predicted_keys.contains(key.index()))
+            })
+        })
+    }
+}

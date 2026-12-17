@@ -62,6 +62,10 @@ pub enum ShapeRule {
     CosmeticNotLocal,
     /// A group key on a type that is keyed or a link.
     GroupKeyNotDense,
+    /// A type out of the fingerprints that is not `derived`, or that is `predicted` or
+    /// `replicated`: a state that cannot be rebuilt, or that a machine compares with another,
+    /// never leaves a fingerprint (docs/design/ecs.md amendment 75 point 21 (b)).
+    FingerprintOnlyRebuilt,
 }
 
 impl ShapeRule {
@@ -82,6 +86,9 @@ impl ShapeRule {
             }
             Self::GroupKeyNotDense => {
                 "a group key orders the rows of an archetype: it must be dense, neither keyed nor a link; take `group_key` off, or keep the type in the columns"
+            }
+            Self::FingerprintOnlyRebuilt => {
+                "only a type `derived`, rebuilt from others and neither `predicted` nor `replicated`, leaves the fingerprints: a state that cannot be rebuilt, or that a machine compares with another, is always fingerprinted; take `out_of_fingerprints` off"
             }
         }
     }
@@ -109,6 +116,11 @@ pub const fn shape_refusal(decl: &ComponentDecl) -> Option<ShapeRule> {
     }
     if decl.group_key && (keyed || link) {
         return Some(ShapeRule::GroupKeyNotDense);
+    }
+    if !decl.fingerprinted
+        && (!matches!(decl.role, Role::Derived) || decl.predicted || decl.replicated)
+    {
+        return Some(ShapeRule::FingerprintOnlyRebuilt);
     }
     None
 }
@@ -733,6 +745,7 @@ fn same_component(old: &TypeEntry, new: &TypeEntry) -> Result<(), EcsError> {
         && was.group_key == is.group_key
         && was.relation == is.relation
         && was.replace_recorded == is.replace_recorded
+        && was.fingerprinted == is.fingerprinted
         && was.companion.map(ComponentDecl::stable_name)
             == is.companion.map(ComponentDecl::stable_name);
     if !same_declaration {

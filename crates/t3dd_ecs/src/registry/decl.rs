@@ -191,6 +191,15 @@ pub(crate) struct ComponentOps {
     pub(crate) same_value: Option<SameValue>,
     /// The value an entity receives of the companion of the type, made where it is given.
     pub(crate) companion_value: Option<CompanionValue>,
+    /// The photo of the rows of a type `predicted` (docs/design/ecs.md §3.17.2, amendment 75
+    /// point 3): a shadow and segments made for the type, which copy its rows without the
+    /// reflection; set by `predicted::<T>()`, none for any other type.
+    #[cfg(feature = "rollback")]
+    pub(crate) photo: Option<fn() -> Box<dyn crate::rollback::photo::PhotoColumn>>,
+    /// The graveyard of the rows of the type an entity followed by the rollback leaves the
+    /// world with (amendment 75 point 4): made for every type, moved without the reflection.
+    #[cfg(feature = "rollback")]
+    pub(crate) grave: fn() -> Box<dyn crate::rollback::grave::GraveRows>,
 }
 
 /// Gives the starting value of the companion of a type (`Default`), moved, to a function that
@@ -243,6 +252,11 @@ pub struct ComponentDecl {
     /// receives the type without it receives it too, its starting value, in the same move of
     /// archetype. Dense, never a link, never a group key, without a companion of its own.
     pub companion: Option<&'static ComponentDecl>,
+    /// Whether the fingerprints of the world read the type (docs/design/ecs.md amendment 75
+    /// point 21 (b)): true but for a type `derived` that is rebuilt from others and that no
+    /// machine compares (`out_of_fingerprints`), such as the links of the hierarchy, whose order
+    /// of siblings is not a simulated state.
+    pub fingerprinted: bool,
     ops: ComponentOps,
 }
 
@@ -285,6 +299,7 @@ impl ComponentDecl {
             relation: None,
             replace_recorded: false,
             companion: None,
+            fingerprinted: true,
             ops,
         }
     }
@@ -341,10 +356,32 @@ impl ComponentDecl {
         }
     }
 
-    /// Predicted by a client.
-    pub const fn predicted(self) -> Self {
+    /// Predicted by a client: `T`, the type itself, is `Copy`, since the photo of a step
+    /// copies its rows (docs/design/ecs.md amendment 75 point 3). Called once per type, in the
+    /// constant of its declaration: it only takes the address of the functions of the photo
+    /// made for `T`, so that no generic crosses the boundary between crates afterwards.
+    pub const fn predicted<T: Reflected + Copy>(self) -> Self {
+        #[cfg(feature = "rollback")]
+        let ops = ComponentOps {
+            photo: Some(crate::rollback::photo::photo_for::<T>),
+            ..self.ops
+        };
+        #[cfg(not(feature = "rollback"))]
+        let ops = self.ops;
         Self {
             predicted: true,
+            ops,
+            ..self
+        }
+    }
+
+    /// Out of the fingerprints of the world (docs/design/ecs.md amendment 75 point 21 (b)): a
+    /// type `derived`, neither `predicted` nor `replicated`, that is rebuilt from others and
+    /// whose bits hold what is not a simulated state (the order of siblings, a node number).
+    /// The freeze refuses it on any other type (`ShapeRule::FingerprintOnlyRebuilt`).
+    pub const fn out_of_fingerprints(self) -> Self {
+        Self {
+            fingerprinted: false,
             ..self
         }
     }
@@ -579,6 +616,7 @@ impl core::fmt::Debug for ComponentDecl {
                 "companion",
                 &self.companion.map(|companion| companion.desc.stable_name),
             )
+            .field("fingerprinted", &self.fingerprinted)
             .finish()
     }
 }
@@ -602,6 +640,10 @@ const fn ops_of<T: Reflected>(
         order_type: None,
         same_value: None,
         companion_value: None,
+        #[cfg(feature = "rollback")]
+        photo: None,
+        #[cfg(feature = "rollback")]
+        grave: crate::rollback::grave::grave_for::<T>,
     }
 }
 

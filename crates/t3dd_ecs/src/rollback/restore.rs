@@ -1,0 +1,385 @@
+//! Going back to a step (docs/design/ecs.md §3.17.2): `World::rollback_to(N)`, an exclusive node
+//! (the first of a batch of resimulation, or `frame.rollback.restore`).
+//!
+//! What is not yet photographed is photographed first, under a label past the newest. Then, from
+//! the newest label down to N + 1, each step is undone: its structure in the reverse order — a
+//! birth undone (the generation moves on, so that the handle never names anything again), an
+//! entity destroyed brought back from the graveyard with its handle, a component added taken
+//! off, a component removed given back —; then the old values of its rows, each a write marked
+//! at the version of the node that gives it back, so that the propagation, the publication and
+//! the replication see what changed without a case apart; then its switches and its resources.
+//! The observers are told once, at the end, so that the keeper of the hierarchy builds its table
+//! again from the records (`Replace` for each row of a type `replace_recorded` given back), the
+//! order of the siblings not being a simulated state (amendment 75 point 21). The shadows then
+//! take what was given back. Cost: what the steps undone changed; nothing allocated under the
+//! room kept.
+
+use core::mem;
+use core::sync::atomic::Ordering;
+
+use t3dd_base::{MonotonicClock, TickIndex};
+
+use super::grave::OPEN;
+use super::photo::{PhotoCx, RestoreCx};
+use super::{GraveValues, RollbackReport, RollbackScope, Toggle};
+use crate::entity::EntityHandle;
+use crate::entity::observer::{StructureKind, StructureRecord};
+use crate::entity::world::World;
+use crate::registry::error::{BorrowNow, EcsError};
+
+impl World {
+    /// Goes back to the end of the step `tick`: refused when the window is zero
+    /// (`RollbackOff`), past a batch of a service or what left the world whole
+    /// (`RollbackBeforeLoad`, with its step and its owner), or under the floor
+    /// (`RollbackTooOld`, with the floor). A step at or past the newest photographed undoes only
+    /// what was not photographed yet. Out of a step, or in an exclusive node.
+    pub fn rollback_to(&mut self, tick: TickIndex) -> Result<RollbackReport, EcsError> {
+        if !self.rollback.active {
+            return Err(EcsError::RollbackOff);
+        }
+        let clock = MonotonicClock::start();
+        let target = tick.0;
+        let from = self.rollback.newest;
+        if target < self.rollback.floor {
+            return Err(match self.rollback.floor_reason {
+                super::FloorReason::ServiceBatch { owner } => EcsError::RollbackBeforeLoad {
+                    at: TickIndex(self.rollback.floor),
+                    owner,
+                },
+                super::FloorReason::LeftWhole => EcsError::RollbackBeforeLoad {
+                    at: TickIndex(self.rollback.floor),
+                    owner: crate::MODULE_NAME,
+                },
+                _ => EcsError::RollbackTooOld {
+                    floor: TickIndex(self.rollback.floor),
+                },
+            });
+        }
+        // What is not photographed yet, under a label past the newest: undone with the rest.
+        let pending = from.saturating_add(1);
+        if let Some(owner) = self.rollback.service_pending {
+            return Err(EcsError::RollbackBeforeLoad {
+                at: TickIndex(pending),
+                owner,
+            });
+        }
+        if self.rollback.left_whole_pending {
+            return Err(EcsError::RollbackBeforeLoad {
+                at: TickIndex(pending),
+                owner: crate::MODULE_NAME,
+            });
+        }
+        self.capture_under(pending, super::capture::Closing::BeforeGoingBack)?;
+        let target = target.min(from);
+        let mut report = RollbackReport {
+            from: TickIndex(from),
+            to: TickIndex(target),
+            ..RollbackReport::default()
+        };
+        // What the going back changes is neither handed to the graveyard nor followed again.
+        let any_sink = mem::replace(&mut self.hooks.any_sink, false);
+        self.rollback.restoring = true;
+        let mut records = mem::take(&mut self.rollback.records);
+        records.clear();
+        let undone = self.undo_down_to(target, &mut report, &mut records);
+        self.hooks.any_sink = any_sink;
+        // The observers told once, the keeper of the hierarchy among them.
+        if !records.is_empty() {
+            self.notify(&records, crate::AppliedFrom::Immediate);
+        }
+        records.clear();
+        self.rollback.records = records;
+        self.rollback.restoring = false;
+        undone?;
+        self.rebase_photos()?;
+        self.rebase_resources();
+        let state = &mut self.rollback;
+        state.newest = target;
+        while state.captures.back().is_some_and(|label| *label > target) {
+            state.captures.pop_back();
+        }
+        if state.captures.back() != Some(&target) {
+            state.captures.push_back(target);
+        }
+        state.restores = state.restores.saturating_add(1);
+        state.last_depth = from.saturating_sub(target);
+        state.last_nanos = clock.now().0;
+        state.last = report;
+        self.publish_rollback();
+        Ok(report)
+    }
+
+    /// Undoes every label past `target`, the newest first.
+    fn undo_down_to(
+        &mut self,
+        target: u64,
+        report: &mut RollbackReport,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        while let Some(label) = self.newest_label().filter(|label| *label > target) {
+            self.undo_structure(label, report, records)?;
+            report.rows = report
+                .rows
+                .saturating_add(self.undo_values(label, records)?);
+            report.switches = report
+                .switches
+                .saturating_add(self.undo_switches(label, target)?);
+            report.resources = report.resources.saturating_add(self.undo_resources(label)?);
+            for (_, grave) in &self.rollback.graves {
+                grave.exclusive()?.pop_label(label);
+            }
+        }
+        Ok(())
+    }
+
+    /// The newest label of anything kept.
+    fn newest_label(&self) -> Option<u64> {
+        let state = &self.rollback;
+        let photos = self
+            .cells
+            .rollback
+            .photos
+            .iter()
+            .flatten()
+            .filter_map(|photo| photo.try_borrow().ok().and_then(|photo| photo.newest()))
+            .max();
+        [
+            state.structure.back().map(|record| record.label),
+            state.deaths.back().map(|death| death.label),
+            state.toggles.back().map(|toggle| toggle.label),
+            photos,
+            self.newest_resource_label(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|label| *label != OPEN)
+        .max()
+    }
+
+    /// Undoes the structure of the step `label`, its records in the reverse order.
+    fn undo_structure(
+        &mut self,
+        label: u64,
+        report: &mut RollbackReport,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        while let Some(kept) = self.rollback.structure.back().copied() {
+            if kept.label != label {
+                break;
+            }
+            self.rollback.structure.pop_back();
+            let record = kept.item;
+            let entity = record.entity();
+            match (record.kind(), record.key()) {
+                (StructureKind::Create, _) => {
+                    if self.contains(entity) {
+                        self.forget_photos(entity)?;
+                        self.retract_birth(entity, records)?;
+                        report.births_undone = report.births_undone.saturating_add(1);
+                    }
+                }
+                (StructureKind::Destroy, _) => {
+                    if self.bring_back(entity, label, records)? {
+                        report.deaths_undone = report.deaths_undone.saturating_add(1);
+                    }
+                }
+                (StructureKind::Add, Some(key)) => {
+                    if self.has(entity, key).unwrap_or(false) {
+                        if let Some(Some(photo)) = self.cells.rollback.photos.get(key.index()) {
+                            photo.exclusive()?.forget(
+                                usize::try_from(entity.raw().index()).unwrap_or(usize::MAX),
+                            );
+                        }
+                        self.withdraw_component(entity, key, records)?;
+                        report.additions_undone = report.additions_undone.saturating_add(1);
+                    }
+                }
+                (StructureKind::Remove, Some(key)) => {
+                    let given = self.give_back_component(entity, key, label, records)?;
+                    report.removals_undone =
+                        report.removals_undone.saturating_add(u32::from(given));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The shadows forget `entity`, whose birth is undone.
+    fn forget_photos(&self, entity: EntityHandle) -> Result<(), EcsError> {
+        let index = usize::try_from(entity.raw().index()).unwrap_or(usize::MAX);
+        for photo in self.cells.rollback.photos.iter().flatten() {
+            photo.exclusive()?.forget(index);
+        }
+        Ok(())
+    }
+
+    /// Brings `entity`, destroyed in the step `label`, back from the graveyard with its handle;
+    /// whether it came back.
+    fn bring_back(
+        &mut self,
+        entity: EntityHandle,
+        label: u64,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<bool, EcsError> {
+        let Some(at) = self
+            .rollback
+            .deaths
+            .iter()
+            .rposition(|death| death.label == label && death.item.entity == entity)
+        else {
+            return Ok(false);
+        };
+        let Some(death) = self.rollback.deaths.remove(at) else {
+            return Ok(false);
+        };
+        let graves = mem::take(&mut self.rollback.graves);
+        let mut source = GraveValues {
+            graves: &graves,
+            entity,
+            label,
+        };
+        let revived = self.revive(entity, death.item.archetype, &mut source, records);
+        self.rollback.graves = graves;
+        revived.map(|()| true)
+    }
+
+    /// Gives `entity` back the component of `key` it lost in the step `label`, from the
+    /// graveyard; whether it did.
+    fn give_back_component(
+        &mut self,
+        entity: EntityHandle,
+        key: crate::registry::ComponentKey,
+        label: u64,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<bool, EcsError> {
+        if !self.contains(entity) || self.has(entity, key).unwrap_or(true) {
+            return Ok(false);
+        }
+        let graves = mem::take(&mut self.rollback.graves);
+        let given = (|| {
+            let Some((_, grave)) = graves.iter().find(|(grave, _)| *grave == key) else {
+                // A marker without a column holds no value: it comes back as it is made.
+                return Ok(false);
+            };
+            let Some(at) = grave.shared()?.find(entity, label) else {
+                return Ok(false);
+            };
+            let mut outcome = Ok(());
+            grave.exclusive()?.give_value(at, &mut |value| {
+                outcome = self.restore_component(entity, key, value, records);
+                Ok(())
+            })?;
+            outcome.map(|()| true)
+        })();
+        self.rollback.graves = graves;
+        given
+    }
+
+    /// Gives back the old values of the rows of every photo kept under `label`; returns how
+    /// many.
+    fn undo_values(
+        &mut self,
+        label: u64,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<u32, EcsError> {
+        let cells = &self.cells;
+        let layouts = cells.stores.read_layouts()?;
+        let entities = cells.entities()?;
+        let mut given = 0_u32;
+        for key in cells.types.keys() {
+            let Some(Some(photo)) = cells.rollback.photos.get(key.index()) else {
+                continue;
+            };
+            let cx = RestoreCx {
+                stores: &cells.stores,
+                layouts: &layouts,
+                entities: &entities,
+                key,
+                replace_recorded: cells.types.decl(key)?.replace_recorded,
+                version: self.version,
+            };
+            given = given.saturating_add(photo.exclusive()?.undo(&cx, label, records)?);
+        }
+        Ok(given)
+    }
+
+    /// Sets back the switches turned in the step `label`, the newest first; returns how many.
+    /// A switch turned on undone by a going back older than the step before it takes the entity
+    /// off: its state before was not followed (`unmarked_before_floor`).
+    fn undo_switches(&mut self, label: u64, target: u64) -> Result<u32, EcsError> {
+        let mut given = 0_u32;
+        while let Some(kept) = self.rollback.toggles.back().copied() {
+            if kept.label != label {
+                break;
+            }
+            self.rollback.toggles.pop_back();
+            let Toggle { entity, on } = kept.item;
+            let Some(key) = self.cells.predicted_key else {
+                continue;
+            };
+            let Ok(location) = self.cells.entities()?.locate(entity) else {
+                continue;
+            };
+            if !self.cells.archetypes()?.get(location.archetype)?.has(key) {
+                continue;
+            }
+            self.cells.stores.set_switch(
+                key,
+                location.archetype,
+                location.row,
+                !on,
+                self.version,
+            )?;
+            let index = usize::try_from(entity.raw().index()).unwrap_or(usize::MAX);
+            let mut followed = self.cells.rollback.followed.exclusive()?;
+            if on {
+                self.rollback.on.remove(index);
+                followed.remove(index);
+                if target < label.saturating_sub(1) {
+                    self.rollback.unmarked_before_floor =
+                        self.rollback.unmarked_before_floor.saturating_add(1);
+                }
+            } else {
+                self.rollback.on.insert(index);
+                followed.insert(index);
+            }
+            given = given.saturating_add(1);
+        }
+        Ok(given)
+    }
+
+    /// After a going back, each shadow takes the rows written since its last photo (the values
+    /// given back, and what the observers wrote when they were told), without a segment.
+    fn rebase_photos(&mut self) -> Result<(), EcsError> {
+        let cells = &self.cells;
+        let layouts = cells.stores.read_layouts()?;
+        let archetypes = cells.archetypes()?;
+        let marked =
+            match RollbackScope::of_byte(cells.rollback.words.scope.load(Ordering::Acquire)) {
+                RollbackScope::All => None,
+                RollbackScope::Marked => cells.predicted_key,
+            };
+        let followed = cells.rollback.followed.shared()?;
+        for key in cells.types.keys() {
+            let Some(Some(photo)) = cells.rollback.photos.get(key.index()) else {
+                continue;
+            };
+            let cx = PhotoCx {
+                stores: &cells.stores,
+                layouts: &layouts,
+                archetypes: &archetypes,
+                key,
+                marked,
+                followed: marked.map(|_| &*followed),
+                version: self.version,
+            };
+            photo.exclusive()?.rebase(&cx)?;
+        }
+        drop(followed);
+        drop(archetypes);
+        drop(layouts);
+        self.rollback.switches_since = self.version.checked_sub(1);
+        Ok(())
+    }
+}

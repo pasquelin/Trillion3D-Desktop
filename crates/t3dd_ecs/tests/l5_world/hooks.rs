@@ -318,21 +318,27 @@ fn removed_rows_reach_their_sink_and_indexes_are_held() -> Outcome {
     let next = world.create_now(&mut Bundle::at(5.0))?;
     assert_ne!(next.raw().index(), index);
     world.release_index(index)?;
+    // A destruction at once hands its row to the sink too, which holds its index
+    // (docs/design/ecs.md amendment 75 point 4 (2)): given back as well.
     world.destroy_now(next)?;
+    let last = grave
+        .rows
+        .read()
+        .map(|rows| rows.last().copied())
+        .ok()
+        .flatten();
+    assert_eq!(last, Some((next, 5.0)));
+    world.release_index(next.raw().index())?;
     // Given back: the free list hands it out again, a new generation.
     let reused: Vec<u32> = (0..3_u16)
         .map(|at| world.create_now(&mut Bundle::at(f32::from(at))))
         .map(|made| made.map(|made| made.raw().index()))
         .collect::<Result<_, _>>()?;
     assert!(reused.contains(&index));
-    // A store the plan replays at once takes no sink.
+    // A store the plan replays at once takes a sink too (amendment 75 point 4 (1)).
     let stable = type_key::<t3dd_ecs::StableIdentity>(&world)?;
-    assert_eq!(
-        world
-            .set_removed_row_sink(stable, Some(Box::new(Grave::default())))
-            .err(),
-        Some(t3dd_ecs::EcsError::WrongType)
-    );
+    world.set_removed_row_sink(stable, Some(Box::new(Grave::default())))?;
+    world.set_removed_row_sink(stable, None)?;
     // Unplugged, the last sink gives the fast path back: a whole archetype emptied at once.
     world.set_removed_row_sink(position, None)?;
     static ALL: t3dd_ecs::QueryFilter = t3dd_ecs::QueryFilter::new(&[Position::DECL], &[]);

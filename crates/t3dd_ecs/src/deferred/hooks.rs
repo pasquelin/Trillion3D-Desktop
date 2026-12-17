@@ -9,12 +9,12 @@ use t3dd_settings::SettingChoice;
 use t3dd_tasks::NodeRank;
 
 use crate::entity::EntityHandle;
-use crate::entity::world::World;
+use crate::entity::world::{World, WorldCells};
 use crate::identity::MachineId;
-use crate::registry::ComponentKey;
 use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
-use crate::storage::SinkSlot;
+use crate::registry::{ArchetypeId, ComponentKey};
+use crate::storage::{RowTarget, SinkSlot};
 
 /// The mode of authority of a world (`ecs.authority.check`, per world).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
@@ -121,6 +121,147 @@ pub(crate) struct Hooks {
     pub(crate) record_check: Option<Box<dyn RecordCheck>>,
     /// Whether any store has a sink of removed rows.
     pub(crate) any_sink: bool,
+    /// The slots of the sinks a change made at once took out of their cells while it runs
+    /// (`SinkTarget`), their room kept from one change to the next.
+    pub(crate) taken_sinks: Vec<(ComponentKey, SinkSlot)>,
+    /// The entities whose index a sink held, with the archetype they left, in the order they
+    /// left: what the graveyard of the rollback brings them back into (docs/design/ecs.md
+    /// amendment 75 point 4), taken by it after each application.
+    #[cfg(feature = "rollback")]
+    pub(crate) deaths: Vec<(EntityHandle, ArchetypeId)>,
+}
+
+impl Hooks {
+    /// The sinks of the world, as a change reaches them: the node of plan to ask them the fate
+    /// of an index, a change made at once also to hand them its rows (docs/design/ecs.md
+    /// amendment 75 point 4). Read only when `any_sink` is true.
+    pub(crate) fn sinks<'h>(&'h mut self, cells: &'h WorldCells) -> SinkTarget<'h> {
+        SinkTarget {
+            cells,
+            taken: &mut self.taken_sinks,
+            #[cfg(feature = "rollback")]
+            deaths: &mut self.deaths,
+        }
+    }
+}
+
+/// The sinks of removed rows as a change reaches them (docs/design/ecs.md amendment 75 point
+/// 4): what the sinks say of the index of an entity that leaves (`fate`, the one judgement of
+/// the node of plan and of the changes made at once), and, for a change made at once, where the
+/// values it takes out of a row go: the column of one row of the sink of each store, the slot
+/// taken out of its cell for the change (`Hooks::taken_sinks`), so that its sink then receives
+/// the row (`deliver`). The slots go back to their cells when it is dropped, whatever the
+/// outcome.
+pub(crate) struct SinkTarget<'h> {
+    cells: &'h WorldCells,
+    taken: &'h mut Vec<(ComponentKey, SinkSlot)>,
+    /// Where an entity whose index a sink holds is noted with the archetype it left.
+    #[cfg(feature = "rollback")]
+    deaths: &'h mut Vec<(EntityHandle, ArchetypeId)>,
+}
+
+impl SinkTarget<'_> {
+    /// What the sinks of the stores of `columns` (the columns of `archetype`, the archetype
+    /// `entity` leaves) say of its index: held when one holds it, freed otherwise; a slot taken
+    /// out of its cell is asked where it is. An entity held is noted with its archetype, for
+    /// the graveyard of the rollback.
+    pub(crate) fn fate(
+        &mut self,
+        archetype: ArchetypeId,
+        columns: &[ComponentKey],
+        entity: EntityHandle,
+    ) -> Result<IndexFate, EcsError> {
+        let mut fate = IndexFate::Free;
+        for &key in columns {
+            if let Some((_, slot)) = self.taken.iter_mut().find(|(taken, _)| *taken == key) {
+                if slot.sink.on_destroy(entity) == IndexFate::Hold {
+                    fate = IndexFate::Hold;
+                }
+                continue;
+            }
+            let Some(cell) = self.cells.deferred.sinks.get(key.index()) else {
+                continue;
+            };
+            let mut slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            if let Some(slot) = slot.as_mut()
+                && slot.sink.on_destroy(entity) == IndexFate::Hold
+            {
+                fate = IndexFate::Hold;
+            }
+        }
+        #[cfg(feature = "rollback")]
+        if fate == IndexFate::Hold {
+            self.deaths.push((entity, archetype));
+        }
+        #[cfg(not(feature = "rollback"))]
+        let _ = archetype;
+        Ok(fate)
+    }
+
+    /// The slot of the sink of `key`, taken out of its cell at its first use; `None` for a
+    /// store without a sink.
+    fn slot(&mut self, key: ComponentKey) -> Option<&mut SinkSlot> {
+        let at = match self.taken.iter().position(|(taken, _)| *taken == key) {
+            Some(at) => at,
+            None => {
+                let slot = self
+                    .cells
+                    .deferred
+                    .sinks
+                    .get(key.index())?
+                    .try_borrow_mut()
+                    .ok()?
+                    .take()?;
+                self.taken.push((key, slot));
+                self.taken.len() - 1
+            }
+        };
+        self.taken.get_mut(at).map(|(_, slot)| slot)
+    }
+
+    /// Keeps, in the column of the sink of `key`, the value read through the reflection that a
+    /// removal at once drops in a move of archetype, which no column of arrival takes: given to
+    /// the sink by `deliver` once the removal is made, dropped with the target otherwise.
+    pub(crate) fn keep_reflected(
+        &mut self,
+        key: ComponentKey,
+        value: &dyn t3dd_reflect::Reflect,
+    ) -> Result<(), EcsError> {
+        if let Some(slot) = self.slot(key) {
+            slot.scratch.clear();
+            slot.scratch.push_reflected(value)?;
+        }
+        Ok(())
+    }
+
+    /// Gives each sink the row of `entity` its column took, then empties the column.
+    pub(crate) fn deliver(&mut self, entity: EntityHandle) {
+        for (_, slot) in self.taken.iter_mut() {
+            if !slot.scratch.is_empty() {
+                slot.sink.take_row(entity, &mut *slot.scratch, 0);
+                slot.scratch.clear();
+            }
+        }
+    }
+}
+
+impl RowTarget for SinkTarget<'_> {
+    fn column(&mut self, key: ComponentKey) -> Option<&mut dyn DetachedColumn> {
+        self.slot(key).map(|slot| &mut *slot.scratch)
+    }
+}
+
+impl Drop for SinkTarget<'_> {
+    fn drop(&mut self) {
+        for (key, mut slot) in self.taken.drain(..) {
+            slot.scratch.clear();
+            if let Some(cell) = self.cells.deferred.sinks.get(key.index())
+                && let Ok(mut place) = cell.try_borrow_mut()
+            {
+                *place = Some(slot);
+            }
+        }
+    }
 }
 
 impl World {
@@ -173,10 +314,12 @@ impl World {
     }
 
     /// Plugs the sink of the rows the store of `store` drops (or unplugs it, `None`): out of a
-    /// step. The deferred changes hand it their rows; a change made at once (`destroy_now`, a
-    /// command of the boundary, `extract`) does not. The stores the node of plan replays at
-    /// once (the stable identities, the authority, the switch of the predicted entities)
-    /// take none: `WrongType`.
+    /// step. Every row a removal or a destruction drops goes to it first, whatever the path:
+    /// the deferred changes, the stores the node of plan replays at once, and the changes made
+    /// at once (`destroy_now` and its cascade, `remove_now`, `remove_all_now`, the commands of
+    /// the boundary that call them); a row a passage moves into another world does not
+    /// (`extract`). A store of columns or a store keyed by entity takes one; a link takes none
+    /// (`WrongType`): its pairs are not rows (docs/design/ecs.md amendment 75 point 4).
     pub fn set_removed_row_sink(
         &mut self,
         store: ComponentKey,
@@ -186,11 +329,8 @@ impl World {
             return Err(EcsError::StepOpen);
         }
         let decl = self.cells.types.decl(store)?;
-        let types = &self.cells.types;
-        let replayed_at_once = Some(store) == self.cells.stable_key
-            || Some(store) == types.key_of::<crate::identity::Authority>()
-            || Some(store) == types.key_of::<crate::identity::Predicted>();
-        if !self.cells.stores.has_store(store) || replayed_at_once {
+        let keyed = decl.relation.is_none() && matches!(decl.storage, crate::Storage::Keyed);
+        if !self.cells.stores.has_store(store) && !keyed {
             return Err(EcsError::WrongType);
         }
         let slot = self
