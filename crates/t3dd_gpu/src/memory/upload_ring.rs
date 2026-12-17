@@ -1442,7 +1442,7 @@ mod tests {
         // Open before the device too, whose opening may read it.
         budget.store(OPEN_BUDGET, Ordering::SeqCst);
         let device = open(budget);
-        open_budget(&device, budget, false);
+        serve_budget(&device, false);
         device
     }
 
@@ -1450,6 +1450,12 @@ mod tests {
     /// ring, shrunk when `shrink`.
     fn open_budget(device: &GpuDevice, budget: &AtomicU64, shrink: bool) {
         budget.store(OPEN_BUDGET, Ordering::SeqCst);
+        serve_budget(device, shrink);
+    }
+
+    /// Serves the objects of `device`, which read the budget, and its upload ring, shrunk when
+    /// `shrink`.
+    fn serve_budget(device: &GpuDevice, shrink: bool) {
         device.serve_objects();
         device.serve_upload_ring(shrink);
     }
