@@ -2,7 +2,8 @@
 //! invented clock calibrated, the ranges of a tape timed on the monotonic clock of the engine,
 //! nested ranges kept by `gpu.timing.scopes` and never recorded when dropped, each range
 //! carrying the image of the conductor its submission noted, a batch not ended never read, the
-//! history sized by `gpu.timing.range_history_bytes`, the last image of each output kept apart,
+//! history sized by `gpu.timing.history_images` within its ceiling and resized when it changes,
+//! the last image of each output kept apart,
 //! a reading of the node of an image that never spins, a sample too wide refused, no
 //! calibration while the times are off, and the service of the times allocating nothing.
 
@@ -127,33 +128,33 @@ fn the_image_takes_the_time_of_the_card_of_its_own_last_image() {
     let device = device(&DeviceOptions::default());
     let outer = label("gpu.test.outer");
     device.serve_timing();
-    // Before any image timed, the image keeps what it held.
-    assert_eq!(device.image_gpu_ns(IMAGE.output_key(), Some(3)), Some(3));
+    // Before any image timed, empty: the conductor empties it at each image, nothing to keep.
+    assert_eq!(device.image_gpu_ns(IMAGE.output_key()), None);
     let point = submit_nested(&device, outer, outer);
     let main = device.queues().native(QueueRole::Main);
     device.timing.note_image(main, point.value, IMAGE);
     device.serve_timing();
     let timed = device.last_image_gpu_time().map(|image| image.gpu_ns);
     assert!(timed.is_some());
-    assert_eq!(device.image_gpu_ns(IMAGE.output_key(), None), timed);
-    // Another output's node keeps its own.
+    assert_eq!(device.image_gpu_ns(IMAGE.output_key()), timed);
+    // Another output, never timed: empty.
     let another = NumberedImage {
         output: IMAGE.output + 1,
         ..IMAGE
     };
-    assert_eq!(device.image_gpu_ns(another.output_key(), Some(3)), Some(3));
+    assert_eq!(device.image_gpu_ns(another.output_key()), None);
     // A stage that took the place of the output again, a generation higher, inherits nothing.
     let again = NumberedImage {
         generation: IMAGE.generation + 1,
         ..IMAGE
     };
-    assert_eq!(device.image_gpu_ns(again.output_key(), Some(3)), Some(3));
+    assert_eq!(device.image_gpu_ns(again.output_key()), None);
     // Off: no time of the card.
     device.timing.carry(&GpuTimingSettings {
         scopes: TimingScopes::Off,
         ..GpuTimingSettings::default()
     });
-    assert_eq!(device.image_gpu_ns(IMAGE.output_key(), Some(3)), None);
+    assert_eq!(device.image_gpu_ns(IMAGE.output_key()), None);
 }
 
 #[test]
@@ -178,27 +179,43 @@ fn timing_of(
 }
 
 #[test]
-fn the_history_takes_its_own_size_in_bytes() {
-    // 64 KiB, 56 bytes a place: 1 170 places, 390 images of three ranges; the images of the
-    // times of presentation play no part.
+fn the_history_holds_its_images_within_its_ceiling() {
+    // 400 images of three ranges: 1 200 places, under the ceiling, uncut.
     let settings = GpuTimingSettings {
-        range_history_bytes: 65_536,
+        history_images: 400,
         ranges_per_image: 3,
-        history_images: GpuTimingSettings::HISTORY_IMAGES_RANGE.end() - 1,
         ..GpuTimingSettings::default()
     };
     let timing = timing_of(&settings).unwrap_or_else(|error| panic!("the times: {error:?}"));
     assert_eq!(crate::timing::RANGE_PLACE_BYTES, 56);
-    assert_eq!(timing.history.capacity(), 65_536 / 56);
+    assert_eq!(timing.history_places(), 1_200);
+    assert_eq!(timing.images_held(), 400);
+    let counts = timing.counts(0);
+    assert_eq!((counts.history_capped, counts.history_cuts), (false, 0));
+    // The default: 2 000 images of 32 ranges, two seconds at 1 000 Hz, within the default
+    // ceiling.
+    let timing = timing_of(&GpuTimingSettings::default())
+        .unwrap_or_else(|error| panic!("the times: {error:?}"));
+    assert_eq!(timing.history_places(), 64_000);
+    assert_eq!(timing.images_held(), 2_000);
+    // 64 KiB, 56 bytes a place: the ceiling cuts at 1 170 places, 390 images; said and counted.
+    let cut = GpuTimingSettings {
+        range_history_bytes: 65_536,
+        ..settings.clone()
+    };
+    let timing = timing_of(&cut).unwrap_or_else(|error| panic!("the times: {error:?}"));
+    assert_eq!(timing.history_places(), 65_536 / 56);
     assert_eq!(timing.images_held(), 65_536 / 56 / 3);
-    // The largest settings permitted reserve at most the highest bound of the size.
+    let counts = timing.counts(0);
+    assert_eq!((counts.history_capped, counts.history_cuts), (true, 1));
+    // The largest settings permitted reserve at most the highest bound of the ceiling.
     let largest = GpuTimingSettings {
         range_history_bytes: *GpuTimingSettings::RANGE_HISTORY_BYTES_RANGE.end(),
         ranges_per_image: *GpuTimingSettings::RANGES_PER_IMAGE_RANGE.end(),
         ..settings.clone()
     };
     let timing = timing_of(&largest).unwrap_or_else(|error| panic!("the times: {error:?}"));
-    assert!(timing.history.capacity() * crate::timing::RANGE_PLACE_BYTES <= 67_108_864);
+    assert!(timing.history_places() * crate::timing::RANGE_PLACE_BYTES <= 67_108_864);
     // Past a bound: refused.
     for beyond in [
         GpuTimingSettings {
@@ -216,6 +233,60 @@ fn the_history_takes_its_own_size_in_bytes() {
     ] {
         assert!(timing_of(&beyond).is_err(), "{beyond:?}");
     }
+}
+
+#[test]
+fn the_history_is_resized_at_the_service_point_when_its_images_change() {
+    let device = device(&DeviceOptions::default());
+    let (outer, inner) = (label("gpu.test.outer"), label("gpu.test.inner"));
+    let main = device.queues().native(QueueRole::Main);
+    device.serve_timing();
+    for _ in 0..3 {
+        let point = submit_nested(&device, outer, inner);
+        device.timing.note_image(main, point.value, IMAGE);
+    }
+    device.serve_timing();
+    let before = ranges(&device);
+    assert_eq!(before.len(), 3);
+    // The rate of the displays moved: 10 images, from the next service point, the ranges kept
+    // carried over. The ranges an image counts stay those of the opening, 32: 320 places.
+    let fewer = GpuTimingSettings {
+        history_images: 10,
+        ranges_per_image: 2,
+        ..GpuTimingSettings::default()
+    };
+    device.timing.carry(&fewer);
+    assert_eq!(device.timing.history_images(), 10);
+    assert_eq!(device.timing.history_places(), 64_000);
+    device.serve_timing();
+    assert_eq!(device.timing.history_places(), 320);
+    assert_eq!(device.timing.images_held(), 10);
+    assert_eq!(ranges(&device), before);
+    // Unchanged, the next service point allocates nothing.
+    let counted = t3dd_base::test_support::allocations_of!(|| device.serve_timing());
+    assert_eq!(counted, 0, "no allocation once resized");
+    // A ceiling under the size asked: cut, said and counted once per size.
+    let capped = GpuTimingSettings {
+        history_images: 4_000,
+        range_history_bytes: 65_536,
+        ..GpuTimingSettings::default()
+    };
+    device.timing.carry(&capped);
+    device.timing.carry(&capped);
+    device.serve_timing();
+    let counts = device.timing_counts();
+    assert_eq!(counts.history_places, 65_536 / 56);
+    assert_eq!((counts.history_capped, counts.history_cuts), (true, 1));
+    assert_eq!(ranges(&device), before);
+    // A command reading the history at the service point puts the resize off, never waits.
+    device.timing.carry(&fewer);
+    {
+        let _reading = device.timing.history.try_borrow();
+        device.serve_timing();
+        assert_eq!(device.timing.history_places(), 65_536 / 56);
+    }
+    device.serve_timing();
+    assert_eq!(device.timing.history_places(), 320);
 }
 
 #[test]
@@ -244,19 +315,19 @@ fn each_output_keeps_the_time_of_its_own_last_image() {
             .sum::<u64>()
     };
     assert_eq!(
-        device.image_gpu_ns(IMAGE.output_key(), None),
+        device.image_gpu_ns(IMAGE.output_key()),
         Some(time_of(IMAGE))
     );
     assert_eq!(
-        device.image_gpu_ns(other.output_key(), None),
+        device.image_gpu_ns(other.output_key()),
         Some(time_of(other))
     );
-    // A third output, never timed, keeps what its image held.
+    // A third output, never timed: empty.
     let third = NumberedImage {
         output: other.output + 1,
         ..other
     };
-    assert_eq!(device.image_gpu_ns(third.output_key(), Some(3)), Some(3));
+    assert_eq!(device.image_gpu_ns(third.output_key()), None);
 }
 
 #[test]
@@ -268,8 +339,8 @@ fn the_node_of_an_image_never_spins_on_a_publication() {
     let point = submit_nested(&device, outer, outer);
     device.timing.note_image(main, point.value, IMAGE);
     device.serve_timing();
-    assert!(device.image_gpu_ns(IMAGE.output_key(), None).is_some());
-    // A publication left half written (odd): the node reads it twice, then keeps what it held.
+    assert!(device.image_gpu_ns(IMAGE.output_key()).is_some());
+    // A publication left half written (odd): the node reads it twice, then gives nothing.
     let place = device
         .timing
         .outputs
@@ -279,12 +350,12 @@ fn the_node_of_an_image_never_spins_on_a_publication() {
     place
         .sequence
         .store(sequence + 1, core::sync::atomic::Ordering::Relaxed);
-    assert_eq!(device.image_gpu_ns(IMAGE.output_key(), Some(3)), Some(3));
+    assert_eq!(device.image_gpu_ns(IMAGE.output_key()), None);
     place
         .sequence
         .store(sequence, core::sync::atomic::Ordering::Relaxed);
     let counted = t3dd_base::test_support::allocations_of!(|| {
-        let _ = device.image_gpu_ns(IMAGE.output_key(), None);
+        let _ = device.image_gpu_ns(IMAGE.output_key());
     });
     assert_eq!(counted, 0, "the reading of the node allocates nothing");
 }

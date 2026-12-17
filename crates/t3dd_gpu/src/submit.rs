@@ -83,7 +83,8 @@ use crate::watch::image_thread;
 /// took the place after) and the number the conductor gave it. It deposits in the image the
 /// time of the card of the last image of the same output the service point timed
 /// (`ImageInput::gpu_ns`, which feeds `FrameLoad::gpu_ns`): an image some images in flight
-/// back, never a wait for the card; none while `gpu.timing.scopes` is `off`.
+/// back, never a wait for the card; empty before the first one timed and while
+/// `gpu.timing.scopes` is `off` (the conductor empties it at each image).
 #[derive(Debug)]
 pub struct SubmitTask {
     access: ImageAccess,
@@ -117,7 +118,7 @@ impl ExclusiveTask for SubmitTask {
             number: input.image,
         };
         device.submit_image(Some(image));
-        input.gpu_ns = device.image_gpu_ns(image.output_key(), input.gpu_ns);
+        input.gpu_ns = device.image_gpu_ns(image.output_key());
         Ok(ExclusiveOutcome::Continue)
     }
 }

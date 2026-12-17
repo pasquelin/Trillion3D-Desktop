@@ -12,10 +12,12 @@
 //! (`calibrate`); each begin is paired with its end on its queue, by a stack of
 //! `gpu.readback.slots` open ranges per native queue, reserved at the opening; a range is brought
 //! to the monotonic clock and, if `gpu.timing.scopes` keeps its depth, written in the history, a
-//! ring of one writer read without lock (`SequencedRing`) of `gpu.timing.range_history_bytes`,
-//! 56 bytes a place. The tape records no range `gpu.timing.scopes` drops
-//! (`PassRecorder::begin_timing`), and no calibration is made while it is `off`: `off` costs
-//! nothing. The ranges of the outer depth on the main queue, summed by image, give the time of
+//! ring of one writer read without lock (`SequencedRing`) of `gpu.timing.history_images` ×
+//! `gpu.timing.ranges_per_image` places of 56 bytes: `gpu.timing.history_ms` of images at the
+//! rate of the displays, whatever it is, resized at a service point when that rate moves, at
+//! most `gpu.timing.range_history_bytes` (a ceiling of safety, its cuts counted). The tape
+//! records no range `gpu.timing.scopes` drops (`PassRecorder::begin_timing`), and no
+//! calibration is made while it is `off`: `off` costs nothing. The ranges of the outer depth on the main queue, summed by image, give the time of
 //! the card of the last image of each output, one place per output (`gpu.timing.outputs`),
 //! which the node of its next image deposits as `FrameLoad::gpu_ns`; the last image of any
 //! output is the newest of those places. A range always lies in one
@@ -49,8 +51,10 @@
 
 pub(crate) mod calibrate;
 
-use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use core::num::{NonZeroU32, NonZeroUsize};
+use core::sync::atomic::{
+    AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+};
 use std::sync::Mutex;
 
 use atomic_refcell::AtomicRefCell;
@@ -386,6 +390,15 @@ pub struct TimingCounts {
     /// place of a stage whose place a later stage took (a generation higher) is taken again
     /// without being counted.
     pub outputs_replaced: u64,
+    /// The places of the history of the ranges now.
+    pub history_places: u64,
+    /// The images the history of the ranges holds now.
+    pub images_held: u32,
+    /// Whether `gpu.timing.range_history_bytes` cut the size of the history the settings ask
+    /// (`gpu.timing.history_images` × `gpu.timing.ranges_per_image`).
+    pub history_capped: bool,
+    /// The sizes of the history that ceiling cut since the opening.
+    pub history_cuts: u64,
 }
 
 /// Fixed (structure): what `calibration_carried` holds before the first calibration.
@@ -479,7 +492,7 @@ impl QueueRanges {
         let Some(timeline) = self.timeline.as_mut() else {
             return false;
         };
-        let Some(slot) = timeline.begin_named_zone(label.0.raw(), label.0.text()) else {
+        let Some(slot) = timeline.begin_named_zone(label.0.text()) else {
             return false;
         };
         let _ = timeline.resolve(slot, ticks_of(ticks));
@@ -497,7 +510,7 @@ impl QueueRanges {
 
     /// Drops the ranges left open, their zones closed where they began; their count.
     fn drop_open(&mut self) -> u64 {
-        let lost = self.open.len() as u64 + u64::from(self.beyond);
+        let lost = count_of(self.open.len()).saturating_add(u64::from(self.beyond));
         while let Some(open) = self.open.pop() {
             if open.zone {
                 self.close_zone(open.ticks);
@@ -620,8 +633,8 @@ struct TimingServe {
 pub(crate) struct DeviceTiming {
     /// The part of the service point.
     serve: AtomicRefCell<TimingServe>,
-    /// The history, read without lock.
-    history: RingReader<KeptRange>,
+    /// The history, read without lock; borrowed for the instant of a resize alone.
+    history: AtomicRefCell<RingReader<KeptRange>>,
     /// The marks of the images, one ring per writer (`NODE_MARKS`, then one per native queue for
     /// the drainer of its deposits), each borrowed without waiting by its one writer.
     marks: Box<[AtomicRefCell<SequencedRing<ImageMark>>]>,
@@ -630,9 +643,19 @@ pub(crate) struct DeviceTiming {
     /// The native queue of the main queue, whose ranges time an image.
     main: NativeQueue,
     /// The images the history of the ranges holds: its places ÷ `gpu.timing.ranges_per_image`.
-    images_held: u32,
+    images_held: AtomicU32,
     /// `gpu.timing.ranges_per_image` at the opening.
-    ranges_per_image: u32,
+    ranges_per_image: NonZeroU32,
+    /// `gpu.timing.history_images`, carried at each change: the bound of `images` in
+    /// `gpu.timing.get`.
+    history_images: AtomicU32,
+    /// The places the settings ask of the history, carried at each change; the service point
+    /// resizes the history to them.
+    history_wanted: AtomicUsize,
+    /// Whether `gpu.timing.range_history_bytes` cut the size asked last.
+    history_capped: AtomicBool,
+    /// The sizes `gpu.timing.range_history_bytes` cut since the opening.
+    history_cuts: AtomicU64,
     /// `gpu.timing.scopes`, carried at each change.
     scopes: AtomicU8,
     /// `gpu.timing.calibration_ms`, carried at each change.
@@ -687,18 +710,15 @@ impl DeviceTiming {
         slots: NonZeroUsize,
         settings: &GpuTimingSettings,
     ) -> Result<Self, GpuError> {
-        let places = settings.range_history_places()?;
         let per_image = settings.ranges_per_image()?;
+        let size = settings.range_history_size(per_image)?;
+        let history_images = settings.history_images()?;
         let calibration_ms = settings.calibration_ms()?;
         let max_deviation_ns = settings.calibration_max_deviation_ns()?;
         let calibration_tries = settings.calibration_tries()?;
         let drift_tolerance_ppm = settings.drift_tolerance_ppm()?;
         let outputs = settings.outputs()?;
-        let capacity = NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN);
-        let images_held = u32::try_from(capacity.get() / widen(per_image.get()))
-            .unwrap_or(u32::MAX)
-            .max(1);
-        let history = SequencedRing::new(capacity);
+        let history = SequencedRing::new(size.places);
         let reader = history.reader();
         let rings: Vec<SequencedRing<ImageMark>> =
             (0..=natives).map(|_| SequencedRing::new(slots)).collect();
@@ -728,12 +748,16 @@ impl DeviceTiming {
                 api: profiler_api(api),
                 timelines_asked: false,
             }),
-            history: reader,
+            history: AtomicRefCell::new(reader),
             marks,
             marks_read,
             main,
-            images_held,
-            ranges_per_image: per_image.get(),
+            images_held: AtomicU32::new(images_in(size.places.get(), per_image)),
+            ranges_per_image: per_image,
+            history_images: AtomicU32::new(history_images.get()),
+            history_wanted: AtomicUsize::new(size.places.get()),
+            history_capped: AtomicBool::new(size.capped),
+            history_cuts: AtomicU64::new(u64::from(size.capped)),
             scopes: AtomicU8::new(scopes_word(settings.scopes)),
             calibration_ms: AtomicU32::new(calibration_ms),
             max_deviation_ns: AtomicU32::new(max_deviation_ns),
@@ -757,10 +781,25 @@ impl DeviceTiming {
     }
 
     /// Takes the new values of `gpu.timing.scopes`, `gpu.timing.calibration_ms`,
-    /// `gpu.timing.calibration_max_deviation_ns`, `gpu.timing.calibration_tries` and
-    /// `gpu.timing.drift_tolerance_ppm`: read from the next service point. A value outside its
-    /// range keeps the one before.
+    /// `gpu.timing.calibration_max_deviation_ns`, `gpu.timing.calibration_tries`,
+    /// `gpu.timing.drift_tolerance_ppm`, and the size of the history of the ranges
+    /// (`gpu.timing.history_images`, `gpu.timing.range_history_bytes`; a size the ceiling cuts
+    /// is counted): read from the next service point. A value outside its range keeps the one
+    /// before.
     pub(crate) fn carry(&self, settings: &GpuTimingSettings) {
+        if let (Ok(images), Ok(size)) = (
+            settings.history_images(),
+            settings.range_history_size(self.ranges_per_image),
+        ) {
+            self.history_images.store(images.get(), Ordering::Relaxed);
+            let before = self
+                .history_wanted
+                .swap(size.places.get(), Ordering::Relaxed);
+            self.history_capped.store(size.capped, Ordering::Relaxed);
+            if size.capped && before != size.places.get() {
+                self.history_cuts.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         self.scopes
             .store(scopes_word(settings.scopes), Ordering::Relaxed);
         if let Ok(ms) = settings.calibration_ms() {
@@ -849,13 +888,69 @@ impl DeviceTiming {
     }
 
     /// The images the history of the ranges holds: its places ÷ `gpu.timing.ranges_per_image`.
-    pub(crate) const fn images_held(&self) -> u32 {
-        self.images_held
+    pub(crate) fn images_held(&self) -> u32 {
+        self.images_held.load(Ordering::Relaxed)
+    }
+
+    /// `gpu.timing.history_images` as carried: the most images `gpu.timing.get` is asked.
+    pub(crate) fn history_images(&self) -> u32 {
+        self.history_images.load(Ordering::Relaxed)
     }
 
     /// The ranges an image counts in the history, `gpu.timing.ranges_per_image` at the opening.
     pub(crate) const fn ranges_per_image(&self) -> u32 {
-        self.ranges_per_image
+        self.ranges_per_image.get()
+    }
+
+    /// The places of the history of the ranges now.
+    pub(crate) fn history_places(&self) -> usize {
+        self.reader().capacity()
+    }
+
+    /// The reader of the history, borrowed: a resize holds it for the instant of a swap only,
+    /// so a reader off the image tries again at once.
+    fn reader(&self) -> atomic_refcell::AtomicRef<'_, RingReader<KeptRange>> {
+        loop {
+            if let Ok(reader) = self.history.try_borrow() {
+                return reader;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Resizes the history of the ranges to the places the settings ask, at the service point,
+    /// off the image: a new ring, the newest ranges copied into it, swapped for the old one.
+    /// A command reading the history at that instant puts it off to the next service point.
+    /// Nothing when the size did not change: no allocation at a service point of the steady
+    /// state.
+    fn resize_history(&self, part: &mut TimingServe) {
+        let wanted = self.history_wanted.load(Ordering::Relaxed);
+        let Some(places) = NonZeroUsize::new(wanted) else {
+            return;
+        };
+        if places.get() == part.history.capacity() {
+            return;
+        }
+        let mut ring = SequencedRing::new(places);
+        {
+            let Ok(old) = self.history.try_borrow() else {
+                return;
+            };
+            let newest = old.newest();
+            let after = newest.saturating_sub(count_of(places.get().min(old.capacity())));
+            old.read_after(after, |_, kept| {
+                ring.push(kept);
+            });
+        }
+        let Ok(mut reader) = self.history.try_borrow_mut() else {
+            return;
+        };
+        *reader = ring.reader();
+        part.history = ring;
+        self.images_held.store(
+            images_in(places.get(), self.ranges_per_image),
+            Ordering::Relaxed,
+        );
     }
 
     /// `gpu.timing.scopes` as carried.
@@ -881,6 +976,7 @@ impl DeviceTiming {
         };
         let part = &mut *part;
         part.serves += 1;
+        self.resize_history(part);
         let scopes = self.scopes();
         if scopes == TimingScopes::Off {
             part.was_off = true;
@@ -1154,16 +1250,22 @@ impl DeviceTiming {
             lost_by_realization,
             marks_lost: self.marks_lost.load(Ordering::Relaxed),
             outputs_replaced: self.outputs_replaced.load(Ordering::Relaxed),
+            history_places: count_of(self.history_places()),
+            images_held: self.images_held(),
+            history_capped: self.history_capped.load(Ordering::Relaxed),
+            history_cuts: self.history_cuts.load(Ordering::Relaxed),
         }
     }
 
     /// Visits the ranges the history holds, oldest first, in one reading over a window fixed
     /// when it starts (the newest then, and as many before as the history holds); one
-    /// overwritten while it is read is skipped. Never waits for the service point.
+    /// overwritten while it is read is skipped. Waits only for the swap of a resize, never for
+    /// the work of the service point.
     pub(crate) fn read_history(&self, mut visit: impl FnMut(TimedRange)) {
-        let newest = self.history.newest();
-        let after = newest.saturating_sub(self.history.capacity() as u64);
-        self.history.read_after(after, |_, kept| {
+        let history = self.reader();
+        let newest = history.newest();
+        let after = newest.saturating_sub(count_of(history.capacity()));
+        history.read_after(after, |_, kept| {
             if let Some(range) = kept.range() {
                 visit(range);
             }
@@ -1200,18 +1302,17 @@ impl GpuDevice {
     }
 
     /// What the submission node of the output of identity `output`
-    /// (`NumberedImage::output_key`) deposits in its image as
-    /// `ImageInput::gpu_ns`, which held `held`: the time of the card of the last image of that
-    /// output timed, else what it held; none while `gpu.timing.scopes` is `off`. A few loads per
-    /// place of output, at most `IMAGE_READ_TRIES` readings each: never a wait, never an
-    /// allocation.
-    pub(crate) fn image_gpu_ns(&self, output: u64, held: Option<u64>) -> Option<u64> {
+    /// (`NumberedImage::output_key`) deposits in its image as `ImageInput::gpu_ns`: the time of
+    /// the card of the last image of that output timed; empty before its first one, when its
+    /// publication was being written at each reading, and while `gpu.timing.scopes` is `off`
+    /// (the conductor empties `gpu_ns` at each image, so nothing of an image before survives).
+    /// A few loads per place of output, at most `IMAGE_READ_TRIES` readings each: never a wait,
+    /// never an allocation.
+    pub(crate) fn image_gpu_ns(&self, output: u64) -> Option<u64> {
         if self.timing.scopes() == TimingScopes::Off {
             return None;
         }
-        self.timing
-            .last_image_of(output)
-            .map_or(held, |last| Some(last.gpu_ns))
+        self.timing.last_image_of(output).map(|last| last.gpu_ns)
     }
 
     /// The counts of the clock of the card and of its ranges of timing.
@@ -1219,7 +1320,8 @@ impl GpuDevice {
         self.timing.counts(self.backend_ref().timestamps_lost())
     }
 
-    /// Visits the ranges of timing the history holds, oldest first. Never waits.
+    /// Visits the ranges of timing the history holds, oldest first. Waits only for the swap of
+    /// a resize of the history.
     pub fn read_timed_ranges(&self, visit: impl FnMut(TimedRange)) {
         self.timing.read_history(visit);
     }
@@ -1314,7 +1416,9 @@ fn mark_of(
     value: u64,
 ) -> Option<NumberedImage> {
     let newest = reader.newest();
-    let oldest = newest.saturating_sub(reader.capacity() as u64).max(*seen);
+    let oldest = newest
+        .saturating_sub(count_of(reader.capacity()))
+        .max(*seen);
     *seen = newest;
     ((oldest + 1)..=newest)
         .rev()
@@ -1324,6 +1428,18 @@ fn mark_of(
             }
             _ => None,
         })
+}
+
+/// `count` as a count of 64 bits; past it, its highest.
+fn count_of(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+/// The images `places` hold at `per_image` ranges an image, at least one.
+fn images_in(places: usize, per_image: NonZeroU32) -> u32 {
+    u32::try_from(places / widen(per_image.get()))
+        .unwrap_or(u32::MAX)
+        .max(1)
 }
 
 /// Fixed (structure): the bit of the sequence of a publication set while it is written.

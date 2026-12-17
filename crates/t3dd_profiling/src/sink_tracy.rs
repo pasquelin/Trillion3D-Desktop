@@ -4,7 +4,6 @@
 //! `main`. `Client::start()` only returns a handle to it: calling it on every event costs
 //! nothing and cannot fail.
 
-use std::ffi::CString;
 use std::thread;
 use std::time::Duration;
 
@@ -120,10 +119,6 @@ pub struct TimestampSlot(u16);
 pub struct GpuTimeline {
     context: GpuContext,
     ring: TimestampRing,
-    /// The sites of the zones named at run time, by the key of their name, sorted: made once
-    /// per key, at its first zone, never given back (the client keeps a site for the whole
-    /// run); `None` for a name the client cannot carry, refused once.
-    named_sites: Vec<(u32, Option<&'static SpanLocation>)>,
 }
 
 impl GpuTimeline {
@@ -138,7 +133,6 @@ impl GpuTimeline {
             Ok(context) => Ok(Self {
                 context,
                 ring: TimestampRing::new(),
-                named_sites: Vec::new(),
             }),
             Err(GpuContextCreationError::TooManyContextsCreated) => {
                 Err(GpuTimelineError::TooManyTimelines)
@@ -153,11 +147,15 @@ impl GpuTimeline {
         Some(TimestampSlot(slot))
     }
 
+    /// A zone named at run time, through the public call of the client that takes a name
+    /// with its length (`GpuContext::begin_span_alloc`): the client copies the name and its
+    /// site into one allocation of its own per zone, freed once the zone is sent. Only in the
+    /// instrumented build of development; the build that ships has no such sink.
     #[inline]
-    pub fn begin_named_zone(&mut self, key: u32, name: &'static str) -> Option<TimestampSlot> {
-        let location = self.named_site(key, name)?;
+    pub fn begin_named_zone(&mut self, name: &str) -> Option<TimestampSlot> {
         let slot = self.ring.begin_zone()?;
-        self.context.begin_span(location, slot);
+        self.context
+            .begin_span_alloc(name, NAMED_ZONE_FUNCTION, NAMED_ZONE_FILE, 0, slot);
         Some(TimestampSlot(slot))
     }
 
@@ -179,42 +177,13 @@ impl GpuTimeline {
     pub fn resynchronize(&mut self, gpu_ticks: i64) {
         self.context.sync_gpu_time(gpu_ticks);
     }
-
-    /// The site of the zones of `key`, named `name`: made at its first zone, then found by a
-    /// binary search, without lock. `None` for a name the client cannot carry (a zero byte
-    /// inside), the refusal kept.
-    fn named_site(&mut self, key: u32, name: &'static str) -> Option<&'static SpanLocation> {
-        let place = match self.named_sites.binary_search_by_key(&key, |(key, _)| *key) {
-            Ok(place) => return self.named_sites.get(place).and_then(|(_, site)| *site),
-            Err(place) => place,
-        };
-        let site = made_site(name);
-        self.named_sites.insert(place, (key, site));
-        site
-    }
 }
 
-/// Fixed (format): the function the profiler shows for a zone named at run time, with the three
-/// characters the client cuts from a type name.
-const NAMED_SITE_FUNCTION: &str = "gpu timing::S";
+/// Fixed (format): the function the profiler shows for a zone named at run time.
+const NAMED_ZONE_FUNCTION: &str = "gpu timing";
 
 /// Fixed (format): the file the profiler shows for a zone named at run time.
-const NAMED_SITE_FILE: &[u8] = b"gpu timing\0";
-
-/// A site for the zones of `name`, kept for the whole run; `None` for a name the client cannot
-/// carry (a zero byte inside).
-fn made_site(name: &'static str) -> Option<&'static SpanLocation> {
-    // Kept for the whole run: the client reads the text at each zone of the name.
-    let text: &'static core::ffi::CStr = Box::leak(CString::new(name).ok()?.into_boxed_c_str());
-    let site: &'static SpanLocation =
-        Box::leak(Box::new(tracy_client::internal::make_span_location(
-            NAMED_SITE_FUNCTION,
-            text.as_ptr().cast(),
-            NAMED_SITE_FILE.as_ptr(),
-            0,
-        )));
-    Some(site)
-}
+const NAMED_ZONE_FILE: &str = "gpu timing";
 
 /// The label the profiler shows next to the name of a timeline.
 ///

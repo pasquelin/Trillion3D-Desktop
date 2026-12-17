@@ -11,32 +11,25 @@ use t3dd_command::CommandError;
 
 use crate::backend::objects::NativeQueue;
 use crate::device::GpuDevice;
-use crate::settings::timing::{RANGE_HISTORY_BYTES_HIGHEST, RANGES_PER_IMAGE_LOWEST};
-use crate::timing::{NumberedImage, RANGE_PLACE_BYTES, TimedRange};
+use crate::timing::{NumberedImage, TimedRange};
 
 /// Fixed (format): the labels one call names at most: a bound of what a tool sends, not of the
 /// engine, whose labels are as many as its passes.
 const LABELS_ARG_MAX: u32 = 256;
 
-/// The images one call asks at most: the most a history of ranges can hold, at the highest
-/// bound of `gpu.timing.range_history_bytes` and the lowest of `gpu.timing.ranges_per_image`.
-const IMAGES_ARG_MAX: u32 =
-    RANGE_HISTORY_BYTES_HIGHEST / RANGE_PLACE_BYTES as u32 / RANGES_PER_IMAGE_LOWEST;
-
-/// The images `images` asks, checked against the history of `device`: `None`, every image, when
-/// absent.
+/// The images `images` asks, checked against `gpu.timing.history_images` as `device` carries
+/// it: `None`, every image, when absent.
 fn images_asked(device: &GpuDevice, images: Option<u32>) -> Result<Option<usize>, CommandError> {
-    let held = device.timing.images_held();
+    let most = device.timing.history_images();
     match images {
         None => Ok(None),
-        Some(asked) if asked <= held => Ok(Some(crate::retire::widen(asked))),
+        Some(asked) if asked <= most => Ok(Some(crate::retire::widen(asked))),
         Some(asked) => Err(CommandError::new(
             t3dd_command::codes::INVALID_ARGUMENTS,
             t3dd_base::message!(
-                "images {asked} is past the history of the device, {held} images (gpu.timing.range_history_bytes ÷ {place} ÷ gpu.timing.ranges_per_image)",
+                "images {asked} is past the history of the device, {most} images (gpu.timing.history_images)",
                 asked = asked,
-                held = held,
-                place = crate::timing::RANGE_PLACE_BYTES;
+                most = most;
                 hint_command = "setting.get"
             ),
         )),
@@ -220,9 +213,9 @@ impl ImageCut {
 mod set {
     use t3dd_command::{CommandError, ObserveCtx};
 
-    use super::{IMAGES_ARG_MAX, ImageCut, LABELS_ARG_MAX, images_asked, labels_asked, named};
+    use super::{ImageCut, LABELS_ARG_MAX, images_asked, labels_asked, named};
     use crate::commands::memory::observe_device;
-    use crate::settings::timing::TimingScopes;
+    use crate::settings::timing::{HISTORY_IMAGES_HIGHEST, TimingScopes};
     use crate::timing::{TickPeriod, TimedRange};
 
     /// The arguments of `gpu.timing.get`.
@@ -230,10 +223,9 @@ mod set {
     #[reflect(name = "gpu.timing_get_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TimingGetArgs {
-        /// The last images to say, at most the images the history of the ranges holds (at most
-        /// `gpu.timing.range_history_bytes` ÷ 56 ÷ `gpu.timing.ranges_per_image`, 1 198 372 at
-        /// the highest size and one range per image); every image it holds when absent.
-        #[reflect(range(1..=IMAGES_ARG_MAX))]
+        /// The last images to say, at most `gpu.timing.history_images`; every image the history
+        /// holds when absent. Past what the history holds (its ceiling cut it), what it holds.
+        #[reflect(range(1..=HISTORY_IMAGES_HIGHEST))]
         pub(crate) images: Option<u32>,
         /// Only the ranges of these labels, each at most `name.max_bytes` long; every range
         /// when empty.
@@ -319,6 +311,11 @@ mod set {
         pub(crate) outputs_replaced: u64,
         /// The images the history of the ranges holds.
         pub(crate) images_held: u32,
+        /// Whether `gpu.timing.range_history_bytes` cut the history the settings ask
+        /// (`gpu.timing.history_images` × `gpu.timing.ranges_per_image`): it holds fewer images.
+        pub(crate) history_capped: bool,
+        /// The sizes of the history that ceiling cut since the opening.
+        pub(crate) history_cuts: u64,
         /// The time of the card of the last image of any output (its outer ranges on the main
         /// queue); absent before the first.
         pub(crate) last_image_gpu_ns: Option<u64>,
@@ -331,7 +328,8 @@ mod set {
 
     /// The times of the card by range and by image, on the engine's clock, and its calibration.
     ///
-    /// The ranges of timing the history holds (`gpu.timing.range_history_bytes`), grouped by
+    /// The ranges of timing the history holds (`gpu.timing.history_images` ×
+    /// `gpu.timing.ranges_per_image`, at most `gpu.timing.range_history_bytes`), grouped by
     /// the image of the conductor that ran them (its output and its number), oldest first: the
     /// last `images` only when given, every image otherwise; only those of `labels` when
     /// given; each with its label, queue, depth, beginning and end on the monotonic clock of
@@ -360,8 +358,7 @@ mod set {
             let images = images_asked(device, args.images)?;
             let main = device.queues().native(crate::queue::QueueRole::Main);
             let per_image = crate::retire::widen(device.timing.ranges_per_image());
-            let places =
-                crate::retire::widen(device.timing.images_held()).saturating_mul(per_image);
+            let places = device.timing.history_places();
             let outside_most = images.map_or(usize::MAX, |images| images.saturating_mul(per_image));
             // One reading of the history, over a window fixed when it starts, cut as it is
             // read: only the images and the ranges answered are kept.
@@ -387,7 +384,9 @@ mod set {
                 lost_by_realization: counts.lost_by_realization,
                 marks_lost: counts.marks_lost,
                 outputs_replaced: counts.outputs_replaced,
-                images_held: device.timing.images_held(),
+                images_held: counts.images_held,
+                history_capped: counts.history_capped,
+                history_cuts: counts.history_cuts,
                 last_image_gpu_ns: device.last_image_gpu_time().map(|image| image.gpu_ns),
                 images: grouped,
                 outside_images: outside,
@@ -402,8 +401,10 @@ pub(crate) use set::SET;
 mod tests {
     use t3dd_base::{FrameIndex, Nanos};
 
-    use super::{ImageCut, labels_asked};
+    use super::{ImageCut, images_asked, labels_asked};
+    use crate::backend::DeviceOptions;
     use crate::backend::objects::NativeQueue;
+    use crate::settings::timing::GpuTimingSettings;
     use crate::tape::format::TimingLabel;
     use crate::timing::{NumberedImage, TimedRange};
 
@@ -521,6 +522,23 @@ mod tests {
             outside.iter().map(|line| line.begin_ns).collect::<Vec<_>>(),
             [97, 98, 99]
         );
+    }
+
+    #[test]
+    fn the_images_asked_are_bound_by_the_images_of_the_history_setting() {
+        let device = crate::retire::tests::device(&DeviceOptions::default());
+        // The default: 2 000 images, whatever the ceiling holds.
+        assert_eq!(images_asked(&device, Some(2_000)).ok(), Some(Some(2_000)));
+        assert!(images_asked(&device, Some(2_001)).is_err());
+        assert_eq!(images_asked(&device, None).ok(), Some(None));
+        // Carried: the bound follows it, even while the ceiling cuts the history.
+        device.timing.carry(&GpuTimingSettings {
+            history_images: 120,
+            range_history_bytes: 65_536,
+            ..GpuTimingSettings::default()
+        });
+        assert_eq!(images_asked(&device, Some(120)).ok(), Some(Some(120)));
+        assert!(images_asked(&device, Some(121)).is_err());
     }
 
     #[test]

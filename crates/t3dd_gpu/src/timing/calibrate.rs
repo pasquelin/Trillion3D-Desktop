@@ -34,19 +34,6 @@ const PPM_PER_UNIT: u64 = 1_000_000;
 pub struct TickPeriod(u64);
 
 impl TickPeriod {
-    /// The period of a clock of `hz` ticks a second (Direct3D 12 states its clock so); `None`
-    /// for a frequency of zero, or a period past what 32 bits of nanoseconds hold.
-    pub fn of_frequency(hz: u64) -> Option<Self> {
-        if hz == 0 {
-            return None;
-        }
-        let period = (u128::from(NS_PER_SECOND) << FRACTION_BITS) / u128::from(hz);
-        u64::try_from(period)
-            .ok()
-            .filter(|period| *period > 0)
-            .map(Self)
-    }
-
     /// The period of a clock whose tick lasts `nanos` nanoseconds (Vulkan and Metal state their
     /// clock so); `None` for a period that is not finite, not above zero, or past what 32 bits
     /// of nanoseconds hold.
@@ -218,16 +205,11 @@ mod tests {
     }
 
     #[test]
-    fn a_period_is_read_from_a_frequency_or_from_nanoseconds() {
-        // 1 GHz: one nanosecond a tick, both ways.
-        assert_eq!(
-            TickPeriod::of_frequency(1_000_000_000),
-            TickPeriod::of_nanos(1.0)
-        );
-        // 24 MHz, a frequency of the clocks of cards: 41.666… ns.
-        let period = TickPeriod::of_frequency(24_000_000).map(TickPeriod::nanos);
+    fn a_period_is_read_from_nanoseconds() {
+        // One nanosecond a tick, and 41.666… ns, a tick of a clock of 24 MHz.
+        assert_eq!(TickPeriod::of_nanos(1.0).map(TickPeriod::nanos), Some(1.0));
+        let period = TickPeriod::of_nanos(41.666_666_7).map(TickPeriod::nanos);
         assert!(period.is_some_and(|nanos| (nanos - 41.666_666).abs() < 1e-5));
-        assert_eq!(TickPeriod::of_frequency(0), None);
         assert_eq!(TickPeriod::of_nanos(0.0), None);
         assert_eq!(TickPeriod::of_nanos(f64::NAN), None);
         assert_eq!(TickPeriod::of_nanos(1e12), None);

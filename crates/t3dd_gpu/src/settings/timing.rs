@@ -7,7 +7,7 @@
 //! size here, at its creation; the history of the ranges, at the opening of the device. Each
 //! default and each bound is written once, here.
 
-use core::num::NonZeroU32;
+use core::num::{NonZeroU32, NonZeroUsize};
 
 use t3dd_base::{MS_PER_SECOND, noise::real};
 use t3dd_reflect::{Reflect, value_as};
@@ -89,7 +89,9 @@ const IMAGE_RATE_CEILING: &str = "frame.history.image_rate_ceiling_hz";
 #[reflect(name = "gpu.timing_settings", version = 1, default)]
 #[settings(domain = "gpu.timing", group = none)]
 pub struct GpuTimingSettings {
-    /// How far back the history of the times reaches.
+    /// How far back the histories of the times reach, whatever the rate of the images: the
+    /// times of presentation of each surface, and the ranges of timing of the card, through
+    /// `gpu.timing.history_images`.
     #[reflect(range(HISTORY_MS_LOWEST..=HISTORY_MS_HIGHEST), unit = "ms")]
     #[setting(default = 2_000, machine = none,
               origin = "reasoning: two seconds of history, what a profiler shows at a glance",
@@ -100,7 +102,11 @@ pub struct GpuTimingSettings {
     /// The images of the history: `gpu.timing.history_ms` × the highest rate of the displays
     /// read, else the ceiling of the rate of the images (`frame.history.image_rate_ceiling_hz`),
     /// ÷ 1 000; also the size of the history of the times of presentation of each surface,
-    /// taken at its creation; full, the oldest time is replaced and counted.
+    /// taken at its creation; full, the oldest time is replaced and counted. Times
+    /// `gpu.timing.ranges_per_image`, the places of the history of the ranges of timing of the
+    /// device, resized at its next service point when it changes (the rate of the displays
+    /// moved), at most `gpu.timing.range_history_bytes`; the bound of `images` in
+    /// `gpu.timing.get`.
     #[reflect(range(HISTORY_IMAGES_LOWEST..=HISTORY_IMAGES_HIGHEST), unit = "count(images)")]
     #[setting(default = derived(history_images_setting_rule,
                                 reads = [DISPLAY_MAX_REFRESH_HZ, IMAGE_RATE_CEILING,
@@ -126,9 +132,9 @@ pub struct GpuTimingSettings {
               sources = "project, platform, user, session", writer = author)]
     pub calibration_ms: u32,
 
-    /// The ranges of timing an image counts in the history of the ranges: the images that
-    /// history holds are `gpu.timing.range_history_bytes` ÷ 56 bytes a place ÷ this many, the
-    /// bound of `images` in `gpu.timing.get`; an image with more pushes out older ones sooner,
+    /// The ranges of timing an image counts in the history of the ranges: that history holds
+    /// `gpu.timing.history_images` × this many ranges, 56 bytes each, at most
+    /// `gpu.timing.range_history_bytes`; an image with more pushes out older ones sooner,
     /// counted by nothing (a view, not a log).
     #[reflect(range(RANGES_PER_IMAGE_LOWEST..=RANGES_PER_IMAGE_HIGHEST), unit = "count(ranges)")]
     #[setting(default = 32, machine = none,
@@ -137,14 +143,15 @@ pub struct GpuTimingSettings {
               takes_effect = reload(module, reason = "the images the history of the ranges holds are counted at the opening of the device"))]
     pub ranges_per_image: u32,
 
-    /// The size of the history of the ranges of timing of the card, in bytes, 56 a place (the
-    /// range, six words, and its sequence): its own size, made at the opening of the device,
-    /// never read from `gpu.timing.history_images`, which sizes the times of presentation.
+    /// The ceiling of safety of the history of the ranges of timing of the card, in bytes, 56 a
+    /// place (the range, six words, and its sequence): the history takes
+    /// `gpu.timing.history_images` × `gpu.timing.ranges_per_image` places, and never more than
+    /// this; a size it cuts is counted (`history_cuts`) and said by `gpu.status` and
+    /// `gpu.timing.get` (`history_capped`). Applied at the next service point.
     #[reflect(range(RANGE_HISTORY_BYTES_LOWEST..=RANGE_HISTORY_BYTES_HIGHEST), unit = "bytes")]
-    #[setting(default = 1_048_576, machine = none,
-              origin = "reasoning: a mebibyte, 18 724 places, 585 images of 32 ranges, near five seconds at 120 Hz; to_measure: B-GPU-11",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the history of the ranges is made at the opening of the device"))]
+    #[setting(default = 8_388_608, machine = none,
+              origin = "reasoning: eight mebibytes, twice the history of two seconds of 32 ranges at the 1 000 Hz the rule counts without a display read (3.6 MB): a ceiling of safety, never the size; to_measure: B-GPU-11",
+              sources = "project, platform, user, session", writer = author)]
     pub range_history_bytes: u32,
 
     /// The outputs whose last image timed is kept, one place each, for the time of the card
@@ -181,6 +188,16 @@ pub struct GpuTimingSettings {
               origin = "reasoning: the clocks of cards stay within some hundred parts per million of their stated period; a thousand leaves room for the noise of two samples a second apart; to_measure: B-GPU-11",
               sources = "project, platform, user, session", writer = author)]
     pub drift_tolerance_ppm: u32,
+}
+
+/// The size of the history of the ranges of timing, as the settings ask it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct RangeHistorySize {
+    /// Its places: `gpu.timing.history_images` × `gpu.timing.ranges_per_image`, at most the
+    /// ceiling.
+    pub(crate) places: NonZeroUsize,
+    /// Whether the ceiling, `gpu.timing.range_history_bytes`, cut it.
+    pub(crate) capped: bool,
 }
 
 /// Which ranges of timing the card times (`gpu.timing.scopes`).
@@ -240,19 +257,30 @@ impl GpuTimingSettings {
         Ok(NonZeroU32::new(ranges).unwrap_or(NonZeroU32::MIN))
     }
 
-    /// The places of the history of the ranges: `gpu.timing.range_history_bytes` ÷ the bytes of
-    /// a place, checked against its range.
+    /// The size of the history of the ranges, `per_image` ranges an image:
+    /// `gpu.timing.history_images` × `per_image` places, at most
+    /// `gpu.timing.range_history_bytes` ÷ the bytes of a place, each checked against its range.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` outside its range.
-    pub(crate) fn range_history_places(&self) -> Result<usize, GpuError> {
+    pub(crate) fn range_history_size(
+        &self,
+        per_image: NonZeroU32,
+    ) -> Result<RangeHistorySize, GpuError> {
+        let images = self.history_images()?;
         let bytes = within(
             Self::RANGE_HISTORY_BYTES,
             Self::RANGE_HISTORY_BYTES_RANGE,
             self.range_history_bytes,
         )?;
-        Ok(crate::retire::widen(bytes) / crate::timing::RANGE_PLACE_BYTES)
+        let ceiling = crate::retire::widen(bytes) / crate::timing::RANGE_PLACE_BYTES;
+        let wanted = crate::retire::widen(images.get())
+            .saturating_mul(crate::retire::widen(per_image.get()));
+        Ok(RangeHistorySize {
+            places: NonZeroUsize::new(wanted.min(ceiling)).unwrap_or(NonZeroUsize::MIN),
+            capped: wanted > ceiling,
+        })
     }
 
     /// The places of the outputs, `gpu.timing.outputs`, checked against its range.

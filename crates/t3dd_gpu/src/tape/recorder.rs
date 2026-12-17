@@ -1645,10 +1645,17 @@ mod tests {
             .take_range(16, 16)
             .unwrap_or_else(|| panic!("a range"));
         let mut round = 0_u8;
+        // A range of timing around the pass, and one inside it: interned before the count.
+        let label = TimingLabel(
+            t3dd_collections::intern("gpu.test.recorded")
+                .unwrap_or_else(|error| panic!("{error:?}")),
+        );
         let mut record = || {
             let mut recorder = device
                 .begin_copy(&HEADER)
                 .unwrap_or_else(|error| panic!("a pass: {error}"));
+            recorder.begin_timing(label);
+            recorder.begin_timing(label);
             // An upload, its writer lent in place.
             let sent = recorder.upload(mark.len(), &mut |bytes| {
                 assert!(bytes.write(0, &mark).is_ok());
@@ -1667,6 +1674,8 @@ mod tests {
                 let pushed = recorder.push_data(&[1, 2, 3, 4, 5]);
                 assert!(pushed.is_ok());
             }
+            recorder.end_timing();
+            recorder.end_timing();
             recorder
                 .finish()
                 .unwrap_or_else(|error| panic!("the tape: {error}"))

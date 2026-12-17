@@ -12,7 +12,8 @@ conductor gave it, noted with each submission of the image (also when the submis
 behind another and left later). The time of the card of an image is the sum of its outer ranges
 on the main queue. That time goes into the load of the frame (`gpu_ns` in `frame.status`): it
 is the time of the last image of the same output measured, a few images in flight earlier,
-since nothing waits for the card. Two outputs on one device each get their own, and a stage
+since nothing waits for the card; empty until the first image of that output is measured, and
+while `gpu.timing.scopes` is `off`. Two outputs on one device each get their own, and a stage
 that takes the place of a removed one inherits nothing from it. Work submitted outside an
 image (background work) is timed too, with no image.
 
@@ -31,11 +32,11 @@ of work outside an image apart, the time of the card of the last image, and what
 of the card's clock says: whether the realization calibrates it, how many times, how many
 samples were refused as too wide, how many times the stated period was taken back, the drift of
 the card's clock from the period its API states, in parts per billion, and the deviation of the
-last calibration; then the ranges kept and dropped, the timestamps the realization lost, and
-the images the history holds. Without `images`, every image the history holds is answered;
-`images` keeps the last images only (at most the images the history holds, and never more than
-1 198 372, the most a history of 64 MiB holds at one range per image; as many ranges of work
-outside an image as those images hold); `labels` keeps the ranges of those labels only: a label
+last calibration; then the ranges kept and dropped, the timestamps the realization lost, the
+images the history holds, and whether its ceiling cut it (`history_capped`, and `history_cuts`,
+how many sizes it cut). Without `images`, every image the history holds is answered; `images`
+keeps the last images only (at most `gpu.timing.history_images`; as many ranges of work outside
+an image as those images hold); `labels` keeps the ranges of those labels only: a label
 no name has matches nothing, and is refused only when longer than `name.max_bytes`.
 
 With a build of the engine instrumented for the profiler, every range kept also shows in the
@@ -43,6 +44,18 @@ profiler as a zone on a timeline of its queue (`gpu native queue N`), under its 
 
 A timestamp the realization cannot keep is lost with the rest of its submission, and counted:
 a lost end never closes an outer range.
+
+The history reaches `gpu.timing.history_ms` back (two seconds) whatever the rate of the images:
+it holds `gpu.timing.history_images` images of `gpu.timing.ranges_per_image` ranges, 56 bytes a
+range. When the rate of the displays changes, `history_images` follows it and the history is
+resized at the next service point of the module, off the frame, its newest ranges kept.
+`gpu.timing.range_history_bytes` is only a ceiling of safety: when it cuts the history, the
+history reaches less far back, and both `gpu.timing.get` and `gpu.status` (`timing`: its places,
+the images it holds, `capped`, `cuts`) say so.
+
+In the profiler, each zone carries its label as a name given at run time: the profiler's client
+copies the name at each zone, a small allocation made only in the build instrumented for the
+profiler, never in a shipped game.
 
 ## Settings
 
@@ -53,8 +66,10 @@ a lost end never closes an outer range.
 | `gpu.timing.calibration_max_deviation_ns` | 100 000 | the widest sample of the two clocks a calibration takes (1 µs to 10 ms); a wider one is taken again, then the calibration before is kept and the next try waits `calibration_ms` |
 | `gpu.timing.calibration_tries` | 2 | the samples a calibration takes at most to find one narrow enough (1 to 8) |
 | `gpu.timing.drift_tolerance_ppm` | 1 000 | the drift, in parts per million, past which the measured period is not believed and the period the API states is taken back (10 to 100 000) |
-| `gpu.timing.range_history_bytes` | 1 MiB | the size of the history of ranges, made when the device opens (64 KiB to 64 MiB), 56 bytes a range |
-| `gpu.timing.ranges_per_image` | 32 | how many ranges an image counts in the history (1 to 1 024): the images the history holds are its ranges divided by this. An image with more ranges pushes older ones out sooner |
+| `gpu.timing.history_ms` | 2 000 | how far back the histories of times reach, whatever the rate of the images: the times of presentation, and the ranges of the card through `history_images` |
+| `gpu.timing.history_images` | derived | `history_ms` times the highest rate of the displays read, divided by 1 000: the images the history of ranges holds, and the most `images` of `gpu.timing.get` |
+| `gpu.timing.ranges_per_image` | 32 | how many ranges an image counts in the history (1 to 1 024), read when the device opens: the history holds `history_images` times this many ranges. An image with more ranges pushes older ones out sooner |
+| `gpu.timing.range_history_bytes` | 8 MiB | the ceiling of safety of the history of ranges (64 KiB to 64 MiB), 56 bytes a range; never its size. A size it cuts is counted and said |
 | `gpu.timing.outputs` | 8 | how many outputs keep the time of their own last image apart (1 to 64); past it, the output timed least recently gives its place |
 | `gpu.readback.slots` | 64 | the timestamps a queue holds per image in flight, the ranges open at once on a queue, and the images whose submissions are remembered; past it, a range is dropped and counted |
 
