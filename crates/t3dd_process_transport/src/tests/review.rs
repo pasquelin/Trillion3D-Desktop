@@ -8,7 +8,6 @@ use core::sync::atomic::Ordering;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use t3dd_command::test_support::Heard;
 use t3dd_command::{Status, codes};
 
 use super::roles::CRLF_LINE_BYTES;
@@ -140,19 +139,12 @@ fn a_line_at_its_bound_ended_by_cr_lf_is_passed() -> Outcome {
         .as_mut()
         .map_err(|reason| reason.clone())?
         .event_line_bytes = NonZeroU32::new(u32::try_from(CRLF_LINE_BYTES)?).ok_or("nil")?;
-    trial.enabled()?;
-    let mut heard = Heard::of(&trial.registry, &["job.progress"])?;
-    let pending = trial.call("crlf_line", "child")?;
-    let done = trial.answer(&pending)?;
-    assert_eq!(done.status, Status::Done, "{done:?}");
-    trial.serve();
+    let (mut heard, pending) = trial.heard_call("crlf_line")?;
     // Both lines passed: the first, as long as the bound once its `\r\n` taken off, is not cut.
-    let job = pending.job.ok_or("no job")?.raw().to_word();
-    let stage = heard
-        .since(&trial.registry, 64)
+    let stage = trial
+        .done_stages(&mut heard, &pending)?
         .into_iter()
-        .filter(|(_, words)| words[0] == job)
-        .map(|(_, words)| words[2])
+        .map(|(_, stage)| stage)
         .max();
     assert_eq!(stage, Some(2));
     Ok(())

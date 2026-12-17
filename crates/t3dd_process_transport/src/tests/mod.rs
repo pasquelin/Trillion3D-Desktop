@@ -53,7 +53,7 @@ use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 #[cfg(any(feature = "provider", feature = "runs"))]
 use t3dd_command::ServiceWaker;
 #[cfg(feature = "provider")]
-use t3dd_command::test_support::{HeldJobs, KeptAnswers, TEST_LISTENER, answered_now};
+use t3dd_command::test_support::{Heard, HeldJobs, KeptAnswers, TEST_LISTENER, answered_now};
 #[cfg(feature = "provider")]
 use t3dd_command::{
     AuthorKind, CORE_SET, CallOrigin, CallRequest, CallSource, CommandSettingsValues, Envelope,
@@ -369,6 +369,41 @@ impl Trial {
             return Err(format!("the call answered at once: {pending:?}").into());
         }
         Ok(pending)
+    }
+
+    /// The catalogue read, then `dev.trial.run` called in the role `role`, the process named
+    /// `child`, the `job.progress` events heard from before the call: what hears them, and the
+    /// `pending` of the call.
+    pub(crate) fn heard_call(&mut self, role: &str) -> Outcome<(Heard, Box<Envelope>)> {
+        self.enabled()?;
+        let heard = Heard::of(&self.registry, &["job.progress"])?;
+        let pending = self.call(role, "child")?;
+        Ok((heard, pending))
+    }
+
+    /// The stages of the `job.progress` events heard for `pending` since the last reading.
+    pub(crate) fn stages(&self, heard: &mut Heard, pending: &Envelope) -> Outcome<Vec<(u64, u64)>> {
+        let job = pending.job.ok_or("no job")?.raw().to_word();
+        Ok(heard
+            .since(&self.registry, 64)
+            .into_iter()
+            .filter(|(_, words)| words[0] == job)
+            .map(|(_, words)| (words[1], words[2]))
+            .collect())
+    }
+
+    /// The final answer of `pending`, which must be done, its answers served: the stages heard
+    /// for it since the last reading.
+    #[track_caller]
+    pub(crate) fn done_stages(
+        &mut self,
+        heard: &mut Heard,
+        pending: &Envelope,
+    ) -> Outcome<Vec<(u64, u64)>> {
+        let done = self.answer(pending)?;
+        assert_eq!(done.status, Status::Done, "{done:?}");
+        self.serve();
+        self.stages(heard, pending)
     }
 
     /// Serves the answers of the provider until the final answer of `pending` comes.
