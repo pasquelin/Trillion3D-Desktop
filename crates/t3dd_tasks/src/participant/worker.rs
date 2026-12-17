@@ -3928,9 +3928,20 @@ mod waited_tests {
         log: &Log,
         latch: &'a Arc<AtomicBool>,
     ) -> Result<(JobHandle, Lift<'a>), TaskError> {
+        hold_the_cap_as(scheduler, log, latch, |_| {})
+    }
+
+    /// `hold_the_cap`, its job `test.holder` shaped by `shape` before it is posted.
+    fn hold_the_cap_as<'a>(
+        scheduler: &Scheduler,
+        log: &Log,
+        latch: &'a Arc<AtomicBool>,
+        shape: impl FnOnce(&mut Probe),
+    ) -> Result<(JobHandle, Lift<'a>), TaskError> {
         let opens = Lift::releasing(latch);
         let mut holder = Probe::new("test.holder", 1, log);
         holder.latch = Some(Arc::clone(latch));
+        shape(&mut holder);
         let handle = scheduler.job_spawner().spawn_job(
             Box::new(holder),
             JobTraits {
@@ -4742,11 +4753,10 @@ mod waited_tests {
         let (scheduler, _, _) = waited_scheduler(1, |config| config.max_blocking = Count::Set(1))?;
         let log = Log::default();
         let latch = Arc::new(AtomicBool::new(false));
-        let latch_released = Lift::releasing(&latch);
         let running = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
-        let mut holder = Probe::new("test.holder", 1, &log);
-        holder.latch = Some(Arc::clone(&latch));
-        holder.running = Some(Arc::clone(&running));
+        let (held, latch_released) = hold_the_cap_as(&scheduler, &log, &latch, |holder| {
+            holder.running = Some(Arc::clone(&running));
+        })?;
         let blocking = JobTraits {
             priority: JobPriority::Normal,
             blocking: true,
@@ -4754,8 +4764,6 @@ mod waited_tests {
             preparation: false,
         };
         let spawner = scheduler.job_spawner();
-        let held = spawner.spawn_job(Box::new(holder), blocking)?;
-        assert!(until(|| !roles(&log, "test.holder").is_empty()));
         let mut later = Probe::new("test.later", 1, &log);
         later.running = Some(Arc::clone(&running));
         let later = spawner.spawn_job(Box::new(later), blocking)?;
@@ -5147,20 +5155,9 @@ mod waited_tests {
         let first = spawn_first(&scheduler, &log, &held_waited)?;
         assert!(until(|| roles(&log, "test.first") == ["waited"]));
         let held_cap = Arc::new(AtomicBool::new(false));
-        let cap_released = Lift::releasing(&held_cap);
-        let mut holder = Probe::new("test.holder", 1, &log);
-        holder.latch = Some(Arc::clone(&held_cap));
-        holder.then_post = Some(&HELD_FRAME_TASK);
-        let holder = scheduler.job_spawner().spawn_job(
-            Box::new(holder),
-            JobTraits {
-                priority: JobPriority::Normal,
-                blocking: true,
-                indivisible: false,
-                preparation: false,
-            },
-        )?;
-        assert!(until(|| !roles(&log, "test.holder").is_empty()));
+        let (holder, cap_released) = hold_the_cap_as(&scheduler, &log, &held_cap, |holder| {
+            holder.then_post = Some(&HELD_FRAME_TASK);
+        })?;
         let second = spawn_second(&scheduler, &log)?;
         // The worker of service that does not hold the cap asleep.
         assert!(until(|| one_service_asleep(&scheduler)));

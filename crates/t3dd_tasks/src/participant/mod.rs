@@ -1255,6 +1255,25 @@ pub(crate) struct ClassTestHooks {
 
 #[cfg(test)]
 impl ClassTestHooks {
+    /// Every pose of a class above `class` refused, `class` and below taken as asked.
+    pub(crate) fn refuse_above_class(&self, class: ThreadClass) {
+        self.refuse_above
+            .store(class.priority() + 1, Ordering::Release);
+    }
+
+    /// Every class taken as asked, none posed on a thread.
+    pub(crate) fn take_every_class(&self) {
+        self.refuse_above.store(
+            t3dd_base::saturated_u8(ThreadClass::ALL.len()),
+            Ordering::Release,
+        );
+    }
+
+    /// The hook lifted: the system answers the poses again.
+    pub(crate) fn let_the_system_answer(&self) {
+        self.refuse_above.store(0, Ordering::Release);
+    }
+
     /// The answer forced for a pose of `class`, if any.
     fn answer(&self, class: ThreadClass) -> Option<ClassReport> {
         let given = self.refuse_above.load(Ordering::Acquire);
@@ -1572,7 +1591,7 @@ mod class_tests {
             move || {
                 let (_, lowered) = take_class_said(&shared, usize::MAX, ThreadClass::Economy);
                 assert!(!lowered, "the class lowered was taken");
-                refuse_above_economy(&shared);
+                shared.class_test.refuse_above_class(ThreadClass::Economy);
                 let (_, refused) = take_class_said(&shared, usize::MAX, ThreadClass::Critical);
                 assert!(refused, "the raise was refused");
                 assert_ne!(
@@ -1612,14 +1631,6 @@ mod class_tests {
         shared.class_test.refusals.load(Ordering::Acquire)
     }
 
-    /// Makes `shared`'s hook refuse every pose of a class above `economy`.
-    fn refuse_above_economy(shared: &Shared) {
-        shared
-            .class_test
-            .refuse_above
-            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
-    }
-
     /// The system lets every class again, the hook lifted, and `config` changes a class — that
     /// of the frame, which moves the epoch of the classes —, applied to `scheduler`.
     fn lift_and_change_a_class(
@@ -1627,11 +1638,7 @@ mod class_tests {
         config: &mut SchedulerConfig,
         topology: &CpuTopology,
     ) -> Result<(), TaskError> {
-        scheduler
-            .shared
-            .class_test
-            .refuse_above
-            .store(0, Ordering::Release);
+        scheduler.shared.class_test.let_the_system_answer();
         config.frame_class = ThreadClass::Prompt;
         scheduler.apply(config, topology).map(drop)
     }
@@ -1675,7 +1682,7 @@ mod class_tests {
         config.timekeeper_class = ThreadClass::Economy;
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        refuse_above_economy(shared);
+        shared.class_test.refuse_above_class(ThreadClass::Economy);
         // A class changed — that of the service, lowered —: the worker of frame poses its class
         // again, refused as Linux refuses it at the start.
         config.service_class = Some(ThreadClass::Idle);
@@ -1789,7 +1796,7 @@ mod class_tests {
         config.timekeeper_class = ThreadClass::Standard;
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        refuse_above_economy(shared);
+        shared.class_test.refuse_above_class(ThreadClass::Economy);
         let before = told(shared);
         let timekeeper = || {
             shared
@@ -1831,7 +1838,7 @@ mod class_tests {
         config.conductor_class = ThreadClass::Prompt;
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        refuse_above_economy(shared);
+        shared.class_test.refuse_above_class(ThreadClass::Economy);
         let mine = || state_of(shared, "test.attached");
         let scheduler = &scheduler;
         let topology = &topology;
@@ -1867,7 +1874,7 @@ mod class_tests {
         let mut config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        refuse_above_economy(shared);
+        shared.class_test.refuse_above_class(ThreadClass::Economy);
         let mine = || state_of(shared, "main");
         let scheduler = &scheduler;
         let topology = &topology;

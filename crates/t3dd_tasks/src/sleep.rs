@@ -1288,7 +1288,7 @@ mod calibration_tests {
     /// admits ends it sooner than the default, which the shortest of its measures shows
     /// whatever the load (amendment 26 point 22).
     #[test]
-    fn the_calibration_lasts_its_bound() -> Result<(), TaskError> {
+    fn the_calibration_lasts_its_bound() {
         use crate::commands::TaskSpinCalibrationSettings;
 
         let config = SchedulerConfig::for_tests(0, 0);
@@ -1323,7 +1323,6 @@ mod calibration_tests {
             shortest_seen < Duration::from_nanos(default.0),
             "{shortest_seen:?}"
         );
-        Ok(())
     }
 
     /// The pinger that stops at its bound of time writes "done" while the ponger may be
@@ -1525,7 +1524,7 @@ mod rule_tests {
     /// `wake_worker` starts from the place given, takes only places of workers, and counts
     /// the one woken as searching; nobody asleep, it gives its count back.
     #[test]
-    fn wake_worker_starts_where_told_and_wakes_workers_only() -> Result<(), TaskError> {
+    fn wake_worker_starts_where_told_and_wakes_workers_only() {
         let scheduler = by_hand();
         let shared = &scheduler.shared;
         let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
@@ -1543,7 +1542,6 @@ mod rule_tests {
         assert!(!wake_worker(shared, Family::Frame, 0));
         assert!(sleepers.remove(5, Ordering::SeqCst));
         assert_eq!(shared.sleep.searching(Family::Frame), 1);
-        Ok(())
     }
 
     /// Without workers of service the attached participants take the shelf of steps
@@ -1582,7 +1580,7 @@ mod rule_tests {
 
     /// The chain, played by hand: the last searcher that found work wakes a sleeper.
     #[test]
-    fn found_by_the_last_searcher_wakes_a_sleeper() -> Result<(), TaskError> {
+    fn found_by_the_last_searcher_wakes_a_sleeper() {
         let scheduler = by_hand();
         let shared = &scheduler.shared;
         assert!(
@@ -1594,13 +1592,12 @@ mod rule_tests {
             1,
             "counted as searching"
         );
-        Ok(())
     }
 
     /// The last searcher of service that leaves without work while a deadline is set wakes
     /// a worker of service asleep, to keep it.
     #[test]
-    fn leaving_with_a_deadline_wakes_a_keeper() -> Result<(), TaskError> {
+    fn leaving_with_a_deadline_wakes_a_keeper() {
         let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.sleep.store_deadline(Some((
@@ -1612,13 +1609,12 @@ mod rule_tests {
             last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "a worker of service woken"
         );
-        Ok(())
     }
 
     /// With a keeper of time in place, the last searcher of service that leaves without
     /// work wakes nobody: the deadline is kept already.
     #[test]
-    fn leaving_with_a_keeper_in_place_wakes_nobody() -> Result<(), TaskError> {
+    fn leaving_with_a_keeper_in_place_wakes_nobody() {
         let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.sleep.store_deadline(Some((
@@ -1631,13 +1627,12 @@ mod rule_tests {
             !last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "nobody woken"
         );
-        Ok(())
     }
 
     /// The keeper running what was due poses the next deadline without a wake; another poser
     /// with no keeper in place wakes a worker of service asleep (amendment 22 point 1).
     #[test]
-    fn only_the_returning_keeper_poses_a_deadline_quietly() -> Result<(), TaskError> {
+    fn only_the_returning_keeper_poses_a_deadline_quietly() {
         let scheduler = by_hand();
         let shared = &scheduler.shared;
         let at = Some((
@@ -1665,7 +1660,6 @@ mod rule_tests {
             !sleepers.remove(1, Ordering::SeqCst),
             "the worker asleep woken"
         );
-        Ok(())
     }
 
     /// The service helps the frame: two tasks of a frame wait (a slow helper takes one under

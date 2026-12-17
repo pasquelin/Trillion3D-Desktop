@@ -1288,7 +1288,7 @@ mod measure_tests {
 
     /// A measure with no place to take, or of no length, is closed as it is launched.
     #[test]
-    fn a_measure_with_nobody_or_no_time_closes_at_once() -> Result<(), TaskError> {
+    fn a_measure_with_nobody_or_no_time_closes_at_once() {
         for (window, wanted) in [(MEASURE_LENGTH, 0), (NanoDuration(0), 2)] {
             let scheduler = two_levels(window);
             let shared = &scheduler.shared;
@@ -1300,13 +1300,12 @@ mod measure_tests {
             assert_eq!(report.launched, 1);
             assert!(report.ended.is_some());
         }
-        Ok(())
     }
 
     /// A measure nobody joins (its workers busy past its window) is closed by whoever sees
     /// its deadline past, with an empty reading; past it, nobody keeps from sleeping for it.
     #[test]
-    fn a_measure_nobody_joins_is_closed_past_its_deadline() -> Result<(), TaskError> {
+    fn a_measure_nobody_joins_is_closed_past_its_deadline() {
         let scheduler = two_levels(MEASURE_LENGTH);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
@@ -1324,7 +1323,6 @@ mod measure_tests {
         assert!(throttle.launch_measure(shared, 2));
         throttle.wait_measure(shared);
         assert_eq!(throttle.measure_epoch(), None);
-        Ok(())
     }
 
     /// A closer that looks at the measures, on another thread, never closes a measure
@@ -1335,7 +1333,7 @@ mod measure_tests {
     /// while the old one is closed and the new one launched: let go, it closes nothing, the
     /// close taking only the number it found.
     #[test]
-    fn a_new_measure_is_never_closed_as_the_old_one() -> Result<(), TaskError> {
+    fn a_new_measure_is_never_closed_as_the_old_one() {
         let scheduler = two_levels(NanoDuration(60_000_000_000));
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
@@ -1380,7 +1378,6 @@ mod measure_tests {
             new.is_some() && new != Some(old),
             "the new measure was closed as the old one"
         );
-        Ok(())
     }
 
     /// A measure cut by a lot of a frame is closed on the frame's path: it allocates
@@ -1426,7 +1423,7 @@ mod measure_tests {
     /// kept off the cores, mid-reading, by a loaded machine — leaves it alone (amendment 17
     /// point 1).
     #[test]
-    fn while_the_start_reads_no_worker_closes_the_measure() -> Result<(), TaskError> {
+    fn while_the_start_reads_no_worker_closes_the_measure() {
         let scheduler = two_levels(MEASURE_LENGTH);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
@@ -1441,13 +1438,12 @@ mod measure_tests {
         throttle.wait_measure(shared);
         throttle.start_reads(false);
         assert_eq!(throttle.measure_epoch(), None);
-        Ok(())
     }
 
     /// A participant that took a place and never finishes — kept off the cores — holds the
     /// start one window past the deadline at most: the start closes the measure without it.
     #[test]
-    fn a_participant_kept_off_the_cores_does_not_hold_the_start() -> Result<(), TaskError> {
+    fn a_participant_kept_off_the_cores_does_not_hold_the_start() {
         let scheduler = two_levels(MEASURE_LENGTH);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
@@ -1477,13 +1473,12 @@ mod measure_tests {
         });
         throttle.start_reads(false);
         assert_eq!(throttle.measure_epoch(), None);
-        Ok(())
     }
 
     /// A probe judged slower than the factor is counted, and `task.topology.get` gives the
     /// count (TM-3): a reference of one nanosecond makes the next run slower than any factor.
     #[test]
-    fn a_probe_slower_than_the_factor_is_counted() -> Result<(), TaskError> {
+    fn a_probe_slower_than_the_factor_is_counted() {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = true;
         let scheduler = crate::test_support::threadless_on_one_core(&config);
@@ -1519,14 +1514,13 @@ mod measure_tests {
                 .probes_slow,
             1
         );
-        Ok(())
     }
 
     /// A measure of the ratio of the levels asked, a reread having changed a fact, is said
     /// to be pending by `task.topology.get` until it runs; the times of the last measure are
     /// given.
     #[test]
-    fn a_measure_asked_again_is_said_pending() -> Result<(), TaskError> {
+    fn a_measure_asked_again_is_said_pending() {
         let scheduler = two_levels(NanoDuration(0));
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
@@ -1547,7 +1541,6 @@ mod measure_tests {
             report.started_ns.is_some() && report.ended_ns.is_some(),
             "{report:?}"
         );
-        Ok(())
     }
 
     /// The threads of the system, each body held until `go`; whether the caller may block is

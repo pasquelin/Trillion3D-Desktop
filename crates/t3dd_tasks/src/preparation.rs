@@ -1659,10 +1659,7 @@ mod tests {
         // The answer of the classes given by the test, every class taken: a thread really posed
         // at `idle` may not run for a long while on a loaded machine (amendment 63), and the test
         // would wait for it. The policies outside the classes (`SCHED_IDLE`) are posed for real.
-        shared.class_test.refuse_above.store(
-            t3dd_base::saturated_u8(ThreadClass::ALL.len()),
-            Ordering::Release,
-        );
+        shared.class_test.take_every_class();
         let window = scheduler.open_preparation_window(WindowKind::InPlay);
         let said =
             || InPlayPriority::of(shared.preparation.in_play_priority.load(Ordering::Acquire));
@@ -2107,10 +2104,7 @@ mod tests {
         let scheduler = started_as(&config);
         let shared = &scheduler.shared;
         // Every class taken as asked, none posed on a thread.
-        shared.class_test.refuse_above.store(
-            t3dd_base::saturated_u8(ThreadClass::ALL.len()),
-            Ordering::Release,
-        );
+        shared.class_test.take_every_class();
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
         assert!(until_asleep(set));
