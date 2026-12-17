@@ -1,7 +1,7 @@
 //! The conductor and its cycle (`docs/design/frame.md` §3.5): read the clock once, take back
 //! the lots that came back, launch the lots due, sleep until the next deadline.
 
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -1526,7 +1526,31 @@ impl FrameConductor {
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
         // the port is new, so the placing holds.
         let _ = crate::step::place_step_hooks(&mut conductor);
+        conductor.pose_timer_slack(0);
         Ok(conductor)
+    }
+
+    /// Poses `frame.wait.timer_slack_ns` on the conductor's thread when it is not `before`, the
+    /// slack posed already: 0 gives the thread back the slack of its process. A system without a
+    /// timer slack, or one that refuses it, leaves the slack as it was, said in the journal.
+    /// When the conductor is made, and after a change of the settings of the wait: off the
+    /// steady state.
+    fn pose_timer_slack(&self, before: u32) {
+        let slack = self.settings.wait_timer_slack_ns;
+        if slack == before {
+            return;
+        }
+        if let Err(refused) = self
+            .attached
+            .set_timer_slack(NonZeroU64::new(u64::from(slack)))
+        {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "frame.wait.timer_slack_ns is not posed on the thread of the conductor: {}",
+                refused.to_string()
+            );
+        }
     }
 
     /// Places the hook of the service lot of the main track; none removes it.
@@ -1940,6 +1964,13 @@ impl FrameConductor {
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn play_slice_in_force(&self) -> NanoDuration {
         self.settings.play_slice()
+    }
+
+    /// The timer slack posed on its thread (`frame.wait.timer_slack_ns`), as in force now: taken
+    /// at the boundary after a change. Read by the tests.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn timer_slack_in_force(&self) -> u32 {
+        self.settings.wait_timer_slack_ns
     }
 
     /// The period of an image given to the scheduler: the shortest period of the stages, or
@@ -5402,7 +5433,7 @@ impl FrameConductor {
     }
 
     /// The settings of the wait of `change` taken: the slice of the play
-    /// (`frame.wait.play_slice_us`) at once; the wait made again (`change_wait`) only when its
+    /// (`frame.wait.play_slice_us`) and the timer slack (`frame.wait.timer_slack_ns`) at once; the wait made again (`change_wait`) only when its
     /// method, or its margin under `park_then_spin`, is not the one in force. Refused, nothing
     /// changes, the slice included. Only after a change: off the steady state. Whether it was
     /// taken.
@@ -5421,6 +5452,9 @@ impl FrameConductor {
             self.wait_asked = Some((method, margin));
         }
         self.settings.wait_play_slice_us = change.wait.play_slice_us;
+        let posed = self.settings.wait_timer_slack_ns;
+        self.settings.wait_timer_slack_ns = change.wait.timer_slack_ns;
+        self.pose_timer_slack(posed);
         true
     }
 

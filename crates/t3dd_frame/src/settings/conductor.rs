@@ -469,7 +469,22 @@ pub struct FrameWaitSettings {
               sources = "platform", writer = author,
               takes_effect = next_boundary)]
     pub spin_margin_us: u32,
+
+    /// The timer slack of the conductor's thread, which the system may add to each of its
+    /// timed sleeps to group its wakes (Linux and Android): 0 keeps the slack of the system.
+    /// Posed on the conductor's thread when the host makes it and when it changes; a system
+    /// that has no such slack leaves it unposed and says so in the journal.
+    #[reflect(range(0..=TIMER_SLACK_MOST_NS), unit = "ns")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: the slack the thread inherits (50 us for the first process of Linux) is kept until a measure asks another; to_measure: the Linux part of bench/prep-frame-attente (B1)",
+              sources = "platform", writer = author,
+              takes_effect = next_boundary)]
+    pub timer_slack_ns: u32,
 }
+
+/// Setting bound (frame.wait.timer_slack_ns): one millisecond, past which the slack would add
+/// more than a step at 1 000 steps a second, the highest rate.
+pub const TIMER_SLACK_MOST_NS: u32 = 1_000_000;
 
 /// Every set of settings the conductor reads, at the values the host resolved; its
 /// `Default` is that of each set, the defaults declared above. `FrameSettings::read` turns it

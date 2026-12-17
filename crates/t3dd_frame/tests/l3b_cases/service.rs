@@ -887,6 +887,47 @@ fn a_play_slice_changed_in_play_takes_effect_at_the_next_boundary() {
     });
 }
 
+/// Fixed (test): a timer slack other than the default, within the bounds of its setting.
+const NEW_SLACK_NS: u32 = 1_000;
+
+/// `frame.wait.timer_slack_ns` changed in play takes effect at the next boundary (`frame.md`
+/// amendment 69): posed on the conductor's thread where the system has a timer slack, said in
+/// the journal elsewhere; the wait, whose method did not change, is not made again.
+#[test]
+fn a_timer_slack_changed_in_play_takes_effect_at_the_next_boundary() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks(|_| {}, None);
+        assert_eq!(
+            rig.conductor.timer_slack_in_force(),
+            0,
+            "the system's at first"
+        );
+        let wait = FrameWaitSettings {
+            method: WaitMethod::Park,
+            timer_slack_ns: NEW_SLACK_NS,
+            ..FrameWaitSettings::default()
+        };
+        let mut facade = WaitFacade {
+            change: Some(WaitChange {
+                wait,
+                helpers: FrameWaitHelperSettings::default(),
+            }),
+            refused: 0,
+        };
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle_with(&mut facade, start);
+        assert!(facade.change.is_none(), "the change was asked");
+        assert_eq!(facade.refused, 0, "the wait was not made again");
+        assert_eq!(
+            rig.conductor.timer_slack_in_force(),
+            NEW_SLACK_NS,
+            "the new slack in force at the boundary"
+        );
+        assert_eq!(rig.conductor.wait_precision().method, WaitMethod::Park);
+    });
+}
+
 /// Under `park_then_spin` with a margin of 0 — a wait that reads as a park —, a slice changed
 /// alone does not make the wait again: the conductor compares with the method it asked, not with
 /// the one its wait reads (`frame.md` amendment 35 point 5). The window carried, out of the

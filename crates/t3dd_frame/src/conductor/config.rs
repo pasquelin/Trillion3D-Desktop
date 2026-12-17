@@ -121,6 +121,9 @@ pub struct FrameSettings {
     /// `frame.wait.play_slice_us`: without a worker of a family, the longest the conductor plays
     /// in one go before it looks again at its port and at the stop.
     pub wait_play_slice_us: u32,
+    /// `frame.wait.timer_slack_ns`: the timer slack posed on the conductor's thread; 0 keeps
+    /// the slack of the system.
+    pub wait_timer_slack_ns: u32,
 }
 
 impl Default for FrameSettings {
@@ -369,6 +372,7 @@ impl FrameSettings {
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
             wait_play_slice_us: sets.wait.play_slice_us,
+            wait_timer_slack_ns: sets.wait.timer_slack_ns,
         }
     }
 
@@ -492,6 +496,11 @@ impl FrameSettings {
             FrameWaitSettings::PLAY_SLICE_US,
             self.wait_play_slice_us,
             &FrameWaitSettings::PLAY_SLICE_US_RANGE,
+        )?;
+        within(
+            FrameWaitSettings::TIMER_SLACK_NS,
+            self.wait_timer_slack_ns,
+            &FrameWaitSettings::TIMER_SLACK_NS_RANGE,
         )?;
         if !room_within_limit(wide(self.tracks_initial), wide(self.tracks_limit)) {
             return Err(initial_above_limit(self.tracks_initial, self.tracks_limit));

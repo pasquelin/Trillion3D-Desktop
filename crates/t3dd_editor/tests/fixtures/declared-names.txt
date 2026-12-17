@@ -707,6 +707,7 @@ setting frame.wait.method
 setting frame.wait.play_slice_us
 setting frame.wait.precision_window
 setting frame.wait.spin_margin_us
+setting frame.wait.timer_slack_ns
 setting gesture.max_duration_ms
 setting gesture.max_open
 setting gpu.adapter.allow_software
