@@ -1369,6 +1369,19 @@ mod tests {
         }
     }
 
+    /// The settings of a trial read with `RUN` set to `run` alone, the others left to their
+    /// defaults; `None` when they are refused.
+    fn params_of_run(run: &str) -> Option<Params> {
+        let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
+        params::read_in(true, &move |name| {
+            Ok(table
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone()))
+        })
+        .ok()
+    }
+
     /// The command of `run`, as the bench writes it (`Bench::launch`), for settings that name it
     /// (`RUN`).
     fn launch_of(run: Run) -> String {
@@ -1421,19 +1434,9 @@ mod tests {
 
     #[test]
     fn a_bridle_reads_as_its_run_says() {
-        let with_run = |run: &str| {
-            let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
-            let params = params::read_in(true, &move |name| {
-                Ok(table
-                    .iter()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.clone()))
-            })
-            .ok();
-            PrepOrdonnanceur {
-                params,
-                ..PrepOrdonnanceur::default()
-            }
+        let with_run = |run: &str| PrepOrdonnanceur {
+            params: params_of_run(run),
+            ..PrepOrdonnanceur::default()
         };
         let utility = json!({ "class_of_the_main_thread": "utility" });
         let interactive = json!({ "class_of_the_main_thread": "interactive" });
@@ -1467,16 +1470,9 @@ mod tests {
     #[test]
     fn only_the_runs_that_refuse_say_they_refuse() {
         let said = |run: &str| {
-            let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
-            params::read_in(true, &move |name| {
-                Ok(table
-                    .iter()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.clone()))
-            })
-            .ok()
-            .and_then(|p| probe_args_with_reference(&p, Err("a test".to_owned())).err())
-            .and_then(|why| why.as_str().map(str::to_owned))
+            params_of_run(run)
+                .and_then(|p| probe_args_with_reference(&p, Err("a test".to_owned())).err())
+                .and_then(|why| why.as_str().map(str::to_owned))
         };
         assert!(said("bridled-background").is_some_and(|w| w.contains("refuses to start")));
         assert!(said("low-power-on-mains").is_some_and(|w| w.contains("refuses to start")));
@@ -1511,17 +1507,7 @@ mod tests {
 
     #[test]
     fn only_the_calm_run_asks_the_comparison() {
-        let options = |run: &str| {
-            let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
-            params::read_in(true, &move |name| {
-                Ok(table
-                    .iter()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.clone()))
-            })
-            .ok()
-            .map(|p| aprobe_args(&p))
-        };
+        let options = |run: &str| params_of_run(run).map(|p| aprobe_args(&p));
         let asks = |run: &str| {
             options(run).map(|args| args.iter().any(|(o, _)| *o == probe_options::LEVEL_STARTS))
         };
