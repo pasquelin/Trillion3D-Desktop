@@ -796,12 +796,16 @@ fn called_within(
         .map_err(|_| "the call did not end in time")?)
 }
 
-/// The reply of HTTP `server` gives to a `POST` of `message` that it answers itself, each call
-/// served without the server, then finished.
-fn http_posted(server: &mut McpServer, message: &Value) -> HttpReply {
-    let body = message.to_string();
-    let step = answer_http(server, &post(body.as_bytes()));
+/// The reply of HTTP `server` gives to `exchange`, each call served without the server, then
+/// finished.
+fn http_replied(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpReply {
+    let step = answer_http(server, exchange);
     answered_http(step, server)
+}
+
+/// [`http_replied`] to a `POST` of `message`.
+fn http_posted(server: &mut McpServer, message: &Value) -> HttpReply {
+    http_replied(server, &post(message.to_string().as_bytes()))
 }
 
 /// A `POST` of the call `message` to `server`, whose host is called on a thread of its own, as
@@ -831,8 +835,7 @@ fn http_finished(
 fn http_of_the_plan_b() -> Outcome {
     let (mut server, _host) = mcp_over(&[], McpSettings::default())?;
     let list = br#"{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}"#;
-    let step = answer_http(&mut server, &exchange("POST", Some("tools/list"), list));
-    let reply = answered_http(step, &mut server);
+    let reply = http_replied(&mut server, &exchange("POST", Some("tools/list"), list));
     assert_eq!(reply.status, 200);
     assert_eq!(reply.content_type, Some("application/json"));
     let page: Value = serde_json::from_slice(&reply.body)?;
@@ -847,13 +850,16 @@ fn http_of_the_plan_b() -> Outcome {
     let answer: Value = serde_json::from_slice(&reply.body)?;
     assert_eq!(answer["id"], 2);
     assert_eq!(answer["result"]["structuredContent"]["status"], "done");
-    let step = answer_http(&mut server, &exchange("GET", None, b""));
-    assert_eq!(answered_http(step, &mut server).status, 405);
-    let step = answer_http(&mut server, &exchange("POST", Some("tools/call"), list));
-    assert_eq!(answered_http(step, &mut server).status, 400);
+    assert_eq!(
+        http_replied(&mut server, &exchange("GET", None, b"")).status,
+        405
+    );
+    assert_eq!(
+        http_replied(&mut server, &exchange("POST", Some("tools/call"), list)).status,
+        400
+    );
     let notification = br#"{"jsonrpc": "2.0", "method": "notifications/initialized"}"#;
-    let step = answer_http(&mut server, &exchange("POST", None, notification));
-    assert_eq!(answered_http(step, &mut server).status, 202);
+    assert_eq!(http_replied(&mut server, &post(notification)).status, 202);
     // A body longer than `mcp.max_message_bytes` is refused unread.
     let least = least_unsigned(McpSettings::MAX_MESSAGE_BYTES)?;
     let mut small = McpServer::new(
@@ -861,8 +867,7 @@ fn http_of_the_plan_b() -> Outcome {
         McpSettings::default().with_max_message_bytes(least)?,
     );
     let long = vec![b' '; usize::try_from(least)? + 1];
-    let step = answer_http(&mut small, &exchange("POST", None, &long));
-    let reply = answered_http(step, &mut small);
+    let reply = http_replied(&mut small, &post(&long));
     assert_eq!(reply.status, 400);
     let refused: Value = serde_json::from_slice(&reply.body)?;
     assert_eq!(refused["error"]["code"], -32600);

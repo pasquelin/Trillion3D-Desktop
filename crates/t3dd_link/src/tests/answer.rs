@@ -146,11 +146,10 @@ fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
 fn an_answer_past_the_bound_leaves_a_small_buffer() -> Outcome {
     let (registry, _jobs) = probe::registry()?;
     let mut stepped = Stepped::open_on(registry, small())?;
-    let mut raw = stepped.raw()?;
-    let mut messages = hello(&stepped.token);
     let id = 1;
-    push_call(&mut messages, id, "probe.text.get", &past_the_bound_args());
-    send_raw(&mut raw, &messages)?;
+    let mut raw = stepped.raw_greeted_then(|messages| {
+        push_call(messages, id, "probe.text.get", &past_the_bound_args());
+    })?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     // The room of the answer taken back: no more than the bound and the head of an answer.
@@ -211,8 +210,7 @@ fn a_reload_link_setting_waits_for_the_restart() -> Outcome {
     let (registry, _jobs) = probe::registry()?;
     let mut stepped = Stepped::open_on(Arc::clone(&registry), opened.clone())?;
     let mut told = Told::over(&stepped.endpoint)?;
-    let mut raw = stepped.raw()?;
-    send_raw(&mut raw, &hello(&stepped.token))?;
+    let raw = stepped.raw_greeted()?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     let lowered = small();

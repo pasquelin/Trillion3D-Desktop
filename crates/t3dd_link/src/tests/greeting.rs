@@ -5,13 +5,6 @@
 use super::*;
 use t3dd_base::test_support::Outcome;
 
-/// A greeting of the tests, as a raw socket sends it.
-fn greet_raw(stepped: &Stepped) -> Outcome<UnixStream> {
-    let mut stream = stepped.raw()?;
-    send_raw(&mut stream, &hello(&stepped.token))?;
-    Ok(stream)
-}
-
 #[test]
 fn a_silent_connection_is_cut_when_its_greeting_is_late() -> Outcome {
     let settings = LinkSettings {
@@ -70,7 +63,7 @@ fn a_silent_connection_gives_its_place_to_a_new_one() -> Outcome {
     // Every place taken by a silent connection, then a new one that greets.
     let mut oldest = stepped.raw()?;
     let _younger = stepped.raw()?;
-    let mut greeting = greet_raw(&stepped)?;
+    let mut greeting = stepped.raw_greeted()?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     welcomed(&mut greeting)?;
@@ -93,7 +86,7 @@ fn a_greeted_connection_is_never_displaced() -> Outcome {
     let mut stepped = Stepped::open(settings)?;
     let start = Instant::now();
     // The oldest connection greets; a silent one takes the other place.
-    let _greeted = greet_raw(&stepped)?;
+    let _greeted = stepped.raw_greeted()?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     let mut silent = stepped.raw()?;
     stepped.turn_until(start, |endpoint| endpoint.handle().status().open == 2)?;
@@ -114,8 +107,8 @@ fn the_loop_has_no_deadline_when_every_connection_greeted() -> Outcome {
     let start = Instant::now();
     // No connection: the loop sleeps without a deadline.
     assert_eq!(stepped.endpoint.next_timeout(start), None);
-    let mut first = greet_raw(&stepped)?;
-    let mut second = greet_raw(&stepped)?;
+    let mut first = stepped.raw_greeted()?;
+    let mut second = stepped.raw_greeted()?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 2)?;
     for stream in [&mut first, &mut second] {
         welcomed(stream)?;
@@ -128,7 +121,7 @@ fn the_loop_has_no_deadline_when_every_connection_greeted() -> Outcome {
 #[test]
 fn a_greeting_already_sent_is_taken_at_accept() -> Outcome {
     let mut stepped = Stepped::open(LinkSettings::default())?;
-    let _greeting = greet_raw(&stepped)?;
+    let _greeting = stepped.raw_greeted()?;
     // No turn of the loop: the acceptance alone takes the greeting.
     stepped.endpoint.accept_all(Instant::now());
     assert_eq!(stepped.endpoint.greeted(), 1);
@@ -214,7 +207,7 @@ fn a_refused_acceptance_is_taken_again_at_the_next_wake() -> Outcome {
     let mut stepped = Stepped::open(LinkSettings::default())?;
     stepped.endpoint.refuse_accepts(1);
     let start = Instant::now();
-    let mut raw = greet_raw(&stepped)?;
+    let mut raw = stepped.raw_greeted()?;
     // The system refuses to accept it: the connection waits in its queue, and no timer is set.
     stepped.turn_until(start, |endpoint| endpoint.accepts_to_refuse() == 0)?;
     assert_eq!(stepped.endpoint.greeted(), 0);
@@ -266,7 +259,7 @@ fn a_connection_takes_its_number_from_the_registry() -> Outcome {
 fn a_client_back_in_a_burst_takes_its_source_back() -> Outcome {
     let mut stepped = Stepped::open(LinkSettings::default())?;
     let start = Instant::now();
-    let mut first = greet_raw(&stepped)?;
+    let mut first = stepped.raw_greeted()?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     let (number, _) = welcomed(&mut first)?;
     drop(first);
@@ -286,7 +279,7 @@ fn a_client_back_in_a_burst_takes_its_source_back() -> Outcome {
 fn a_source_held_by_a_living_connection_is_not_taken() -> Outcome {
     let mut stepped = Stepped::open(LinkSettings::default())?;
     let start = Instant::now();
-    let mut first = greet_raw(&stepped)?;
+    let mut first = stepped.raw_greeted()?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     let (number, _) = welcomed(&mut first)?;
     let mut back = stepped.raw()?;

@@ -30,11 +30,7 @@ fn a_greeted_client_calls_over_the_loopback() -> Outcome {
     ));
     let mut client = served.client()?;
     let envelope = client.call(&ClientCall::new("session.info", "{}"))?;
-    assert!(
-        text(&envelope)?.contains("\"status\":\"done\""),
-        "{}",
-        text(&envelope)?
-    );
+    assert_done(text(&envelope)?);
     assert_eq!(served.handle.status().open, 1);
     Ok(())
 }

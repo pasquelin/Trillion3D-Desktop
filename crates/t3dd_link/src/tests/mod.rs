@@ -304,6 +304,21 @@ impl Stepped {
         raw(self.endpoint.announcement())
     }
 
+    /// A raw socket to the endpoint that sent its greeting.
+    fn raw_greeted(&self) -> Outcome<UnixStream> {
+        self.raw_greeted_then(|_| {})
+    }
+
+    /// A raw socket to the endpoint that sent its greeting, then the calls `calls` writes after
+    /// it, in one write.
+    fn raw_greeted_then(&self, calls: impl FnOnce(&mut Vec<u8>)) -> Outcome<UnixStream> {
+        let mut raw = self.raw()?;
+        let mut sent = hello(&self.token);
+        calls(&mut sent);
+        send_raw(&mut raw, &sent)?;
+        Ok(raw)
+    }
+
     /// The announcement its endpoint wrote, read from its file.
     fn announced(&self) -> Outcome<HostAnnouncement> {
         announced_in(&private_dir(&self.scratch))
@@ -463,15 +478,14 @@ fn two_tracks(
 /// `TRACK_PLACES`, and each past the places left is refused `busy` at once.
 fn places_left(stepped: &mut Stepped, start: Instant, track: u16) -> Outcome<u64> {
     let asked = u64::from(TRACK_PLACES);
-    let mut raw = stepped.raw()?;
-    let mut sent = hello(&stepped.token);
-    for id in 0..asked {
-        push_call_with(&mut sent, id, "probe.step.run", r#"{"bytes":1}"#, |call| {
-            call.track = Some(track);
-        });
-    }
-    push_call(&mut sent, asked, "command.status", "{}");
-    send_raw(&mut raw, &sent)?;
+    let mut raw = stepped.raw_greeted_then(|sent| {
+        for id in 0..asked {
+            push_call_with(sent, id, "probe.step.run", r#"{"bytes":1}"#, |call| {
+                call.track = Some(track);
+            });
+        }
+        push_call(sent, asked, "command.status", "{}");
+    })?;
     stepped.turn_until(start, |_| readable(&raw))?;
     welcomed(&mut raw)?;
     let mut refused = 0;
@@ -756,6 +770,12 @@ fn ended(stream: &mut impl std::io::Read) -> std::io::Result<bool> {
     }
 }
 
+/// Fails the test unless `envelope` says its command is done.
+#[track_caller]
+fn assert_done(envelope: &str) {
+    assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
+}
+
 /// What the refusal `message` says: the call it names, and its text; the test fails when it is
 /// not a refusal of `code`.
 #[track_caller]
@@ -815,11 +835,7 @@ fn a_greeted_client_calls_and_its_files_are_private_then_removed() -> Outcome {
     assert!(!std::fs::read_to_string(&announcement_file)?.contains(&served.token.to_text()));
     let mut client = served.client()?;
     let envelope = client.call(&ClientCall::new("session.info", "{}"))?;
-    assert!(
-        text(&envelope)?.contains("\"status\":\"done\""),
-        "{}",
-        text(&envelope)?
-    );
+    assert_done(text(&envelope)?);
     assert_eq!(served.handle.status().open, 1);
     drop(client);
     served.stop()?;
@@ -943,8 +959,7 @@ fn one_place_taken() -> Outcome<(Stepped, UnixStream, Instant)> {
     };
     let mut stepped = Stepped::open(settings)?;
     let start = Instant::now();
-    let mut first = stepped.raw()?;
-    send_raw(&mut first, &hello(&stepped.token))?;
+    let first = stepped.raw_greeted()?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     Ok((stepped, first, start))
 }
@@ -963,8 +978,7 @@ fn connections_past_the_bound_are_busy() -> Outcome {
     // Its place given back, the next connection is taken.
     drop(first);
     stepped.turn_until(start, |endpoint| endpoint.handle().status().open == 0)?;
-    let mut next = stepped.raw()?;
-    send_raw(&mut next, &hello(&stepped.token))?;
+    let mut next = stepped.raw_greeted()?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     assert!(welcomed(&mut next).is_ok());
     Ok(())
@@ -1017,8 +1031,7 @@ fn a_refusal_past_the_bound_of_a_greeted_client_is_read() -> Outcome {
     let past = usize::try_from(t3dd_base::KIB)?;
     let mut stepped = Stepped::open(settings)?;
     let start = Instant::now();
-    let mut raw = stepped.raw()?;
-    send_raw(&mut raw, &hello(&stepped.token))?;
+    let mut raw = stepped.raw_greeted()?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     welcomed(&mut raw)?;
     // A message of the bound and a KiB: far past the bound of a greeting. Its first KiB is read
@@ -1065,11 +1078,7 @@ fn a_long_wait_holds_no_call_behind_it() -> Outcome {
     ));
     match wire::read_to_client(&read_raw(&mut raw)?)? {
         ToClient::Answer { id, envelope } if id == waiting => {
-            assert!(
-                text(envelope)?.contains("\"status\":\"done\""),
-                "{}",
-                text(envelope)?
-            );
+            assert_done(text(envelope)?);
         }
         other => return Err(format!("{other:?}").into()),
     }
@@ -1081,17 +1090,11 @@ fn a_long_wait_holds_no_call_behind_it() -> Outcome {
 /// read: its socket and the instant it is blocked at, an answer waiting unread.
 fn blocked_unread(unread: Duration) -> Outcome<(Stepped, UnixStream, Instant)> {
     let mut stepped = Stepped::open(small_buffers(u32::try_from(unread.as_millis())?))?;
-    let mut raw = stepped.raw()?;
-    let mut messages = hello(&stepped.token);
-    for id in 0..8 {
-        push_call(
-            &mut messages,
-            id,
-            "command.get_catalog",
-            r#"{"format":"full"}"#,
-        );
-    }
-    send_raw(&mut raw, &messages)?;
+    let raw = stepped.raw_greeted_then(|messages| {
+        for id in 0..8 {
+            push_call(messages, id, "command.get_catalog", r#"{"format":"full"}"#);
+        }
+    })?;
     // The fact: an answer waits unread, its deadline the bound of the setting.
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| {

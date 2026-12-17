@@ -170,7 +170,7 @@ pub fn plan_b_exchange(server: &mut McpServer, message: &Value) -> Outcome<Vec<V
 
 /// The bytes a pipe of the tests holds.
 #[cfg(feature = "rmcp")]
-pub const PIPE: usize = 1 << 20;
+const PIPE: usize = 1 << 20;
 
 /// A client of the server on `rmcp`, over two pipes of the tests.
 #[cfg(feature = "rmcp")]
