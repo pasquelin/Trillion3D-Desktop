@@ -5,11 +5,12 @@
 use t3dd_command::test_support::{interface_person, listen, result_now};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, SourceId, Status};
 use t3dd_frame::commands::{
-    FramePauseCommand, FrameStepCommand, FrameWaitCommand, STAGE_FAILED, STATE_PUBLISHED,
-    TRACK_PAUSED, TRACK_RESUMED, TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, WaitResult,
+    FramePauseCommand, FrameResumeCommand, FrameStepCommand, FrameWaitCommand, STAGE_FAILED,
+    STATE_PUBLISHED, StepResult, TRACK_PAUSED, TRACK_RESUMED, TRACK_STEPPED, TRACK_TICKED,
+    TRACK_TIME_DROPPED, WaitResult,
 };
 
-use super::bench::Bench;
+use super::bench::{Bench, result_of};
 use crate::l2_common::within;
 
 /// What `frame.wait` answers at once to `args`.
@@ -209,10 +210,10 @@ fn the_board_says_steps_ended_time_dropped_and_a_lot_failed() {
         let topic = |at: usize| topics.get(at).map_or(u16::MAX, |topic| topic.0);
         let step = bench.call(track, FrameStepCommand::NAME, r#"{"steps":3}"#);
         let answer = bench.final_answer(step);
-        let played: t3dd_frame::commands::StepResult = super::bench::result_of(&answer);
+        let played: StepResult = result_of(&answer);
         let to = played.last_tick.map_or(0, |last| last + 1);
         // Resumed, then far behind: the steps past the backlog are dropped.
-        let resume = bench.call(track, t3dd_frame::commands::FrameResumeCommand::NAME, "{}");
+        let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
         let _ = bench.final_answer(resume);
         bench.leap(100_000);
         bench.steps_of_time(2);

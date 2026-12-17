@@ -525,36 +525,24 @@ impl FrameConductor {
             }
             return;
         }
-        let failure = match verdict {
-            // The check never played a step: none played, each track paused where it was.
-            _ if failed => ControlEnd::FailedWith(ControlFailure::LotFailed {
-                track,
-                tick: at,
-                fault,
-                members: self.member_facts(&self.members_at(place), &[]),
-                steps_played: None,
-            }),
+        // None: the lot of the check failed.
+        let refused = match verdict {
+            _ if failed => None,
             Some(Ok(())) => return self.proceed(place, next, at, now),
-            Some(Err(error)) => ControlEnd::Failed(CommandError::from(error)),
-            None => ControlEnd::Failed(control_errors::check_missing(track)),
+            Some(Err(error)) => Some(ControlEnd::Failed(CommandError::from(error))),
+            None => Some(ControlEnd::Failed(control_errors::check_missing(track))),
+        };
+        // The check never played a step: none played, each track paused where it was.
+        let members = if refused.is_none() {
+            self.member_facts(&self.members_at(place), &[])
+        } else {
+            MemberFacts::default()
         };
         let hold = self.end_hold(place);
         for receipt in hold.receipts.iter() {
-            let end = match &failure {
-                ControlEnd::FailedWith(ControlFailure::LotFailed {
-                    track,
-                    tick,
-                    fault,
-                    members,
-                    ..
-                }) => ControlEnd::FailedWith(ControlFailure::LotFailed {
-                    track: *track,
-                    tick: *tick,
-                    fault: *fault,
-                    members: members.clone(),
-                    steps_played: steps_of(receipt, *tick),
-                }),
-                other => other.clone(),
+            let end = match &refused {
+                Some(end) => end.clone(),
+                None => lot_failed(receipt, (track, at, fault), &members, at),
             };
             self.post_end(receipt, end);
         }
@@ -856,13 +844,8 @@ impl FrameConductor {
                 let members = self.member_facts(&self.members_at(place), &[]);
                 let hold = self.end_hold(place);
                 for receipt in hold.receipts.iter() {
-                    let end = ControlEnd::FailedWith(ControlFailure::LotFailed {
-                        track,
-                        tick,
-                        fault,
-                        members: members.clone(),
-                        steps_played: steps_of(receipt, self.next_of(receipt.track)),
-                    });
+                    let next = self.next_of(receipt.track);
+                    let end = lot_failed(receipt, (track, tick, fault), &members, next);
                     self.post_end(receipt, end);
                 }
             }
@@ -1287,6 +1270,23 @@ fn steps_of(receipt: &Receipt, next: TickIndex) -> Option<u64> {
         }),
         ControlAsk::Pause | ControlAsk::Resume => None,
     }
+}
+
+/// The end of `receipt` when a lot of `track` failed at `tick` on `fault`, each track of the
+/// group as `members` says it, the steps it played counted up to `next`.
+fn lot_failed(
+    receipt: &Receipt,
+    (track, tick, fault): (TrackId, TickIndex, Option<ErrorCode>),
+    members: &MemberFacts,
+    next: TickIndex,
+) -> ControlEnd {
+    ControlEnd::FailedWith(ControlFailure::LotFailed {
+        track,
+        tick,
+        fault,
+        members: members.clone(),
+        steps_played: steps_of(receipt, next),
+    })
 }
 
 /// The word of `frame.status` of a hold of its kind: what a call refused for it says.

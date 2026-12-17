@@ -17,9 +17,10 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::{MonotonicClock, Nanos, Rate, TickIndex};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingReader, SequencedRing};
 use t3dd_ecs::World;
-use t3dd_settings::{FieldIndex, ReloadTarget, SettingSetDecl, SettingValue};
+use t3dd_settings::{FieldIndex, ReloadTarget, SettingRef, SettingSetDecl, SettingValue};
 
 use crate::clock::{RateAnchor, RealAnchor, tick_start};
+use crate::settings::{FrameHistorySettings, read_copy};
 use crate::step::{Waiting, whole};
 
 mod image;
@@ -31,7 +32,6 @@ pub(crate) use quota::{QuotaHistory, QuotaRecord};
 
 /// The writer of the history of the images of a stage, in the entry the conductor keeps of it.
 pub(crate) type ImageHistory = HistoryRing<ImageRecord>;
-use crate::settings::{FrameHistorySettings, read_copy};
 
 /// Fixed (format): the resource whose reload reserves the rings of the history anew
 /// (`frame.history.span_ms`, `frame.history.image_rate_ceiling_hz`), as their declarations
@@ -56,7 +56,7 @@ impl HistoryWaits {
         location: (&'static SettingSetDecl, FieldIndex),
         told: Option<&SettingValue>,
     ) {
-        let is = |setting: t3dd_settings::SettingRef| {
+        let is = |setting: SettingRef| {
             core::ptr::eq(setting.set, location.0) && setting.field == location.1
         };
         if is(FrameHistorySettings::SPAN_MS) {
@@ -84,7 +84,7 @@ impl HistoryWaits {
 }
 
 /// Fixed (format): the word of a value absent from a record (an hour not noted, a step due at
-/// no real instant).
+/// no real instant). Shared by every record of the history.
 const ABSENT: u64 = u64::MAX;
 
 /// Fixed (format): the flag of a step that wrote the world.
@@ -122,21 +122,22 @@ pub(crate) struct StepRecord {
     pub(crate) duration_ns: u64,
 }
 
-/// An optional instant as a word.
-const fn word_of(at: Option<Nanos>) -> u64 {
-    match at {
-        Some(Nanos(ns)) => ns,
+/// An optional value as a word.
+const fn word_of(value: Option<u64>) -> u64 {
+    match value {
+        Some(value) => value,
         None => ABSENT,
     }
 }
 
+/// A word as an optional value.
+const fn value_of(word: u64) -> Option<u64> {
+    if word == ABSENT { None } else { Some(word) }
+}
+
 /// A word as an optional instant.
-const fn at_of(word: u64) -> Option<Nanos> {
-    if word == ABSENT {
-        None
-    } else {
-        Some(Nanos(word))
-    }
+fn at_of(word: u64) -> Option<Nanos> {
+    value_of(word).map(Nanos)
 }
 
 impl FixedRecord for StepRecord {
@@ -149,9 +150,9 @@ impl FixedRecord for StepRecord {
             u64::from(self.flags) | (u64::from(self.rank) << 8) | (u64::from(self.commands) << 24);
         let words = [
             self.tick,
-            word_of(self.due),
-            word_of(self.start),
-            word_of(self.end),
+            word_of(self.due.map(|at| at.0)),
+            word_of(self.start.map(|at| at.0)),
+            word_of(self.end.map(|at| at.0)),
             packed,
             self.lot,
             self.slept,
@@ -258,8 +259,7 @@ impl<R: FixedRecord> HistoryPost<R> {
 
     /// Hands `ring`, whose first record follows `base`, to the readers. The writer is alone:
     /// a ring no read took yet is taken back first, and its records are said lost.
-    fn post(&self, ring: PostedRing<R>) {
-        let mut ring = ring;
+    fn post(&self, mut ring: PostedRing<R>) {
         // Two turns at most: the one writer frees the place it fills.
         for _ in 0..2 {
             match self.fresh.push(ring) {
@@ -288,7 +288,7 @@ impl<R: FixedRecord> HistoryPost<R> {
             readers.previous = readers.current.replace(ring);
         }
         let first = readers.previous.as_ref().or(readers.current.as_ref());
-        let mut cursor = after.unwrap_or_else(|| first.map_or(0, PostedRing::<R>::oldest_after));
+        let mut cursor = after.unwrap_or_else(|| first.map_or(0, PostedRing::oldest_after));
         let mut lost = 0;
         let mut left = limit;
         for ring in [readers.previous.as_ref(), readers.current.as_ref()]
@@ -377,15 +377,16 @@ impl<R: FixedRecord> HistoryRing<R> {
         core::mem::replace(&mut self.ring, ring)
     }
 
+    /// Its ring reserved anew for `capacity` records, the ring before dropped here. Off the
+    /// steps.
+    pub(crate) fn reserve_anew(&mut self, capacity: NonZeroUsize) {
+        drop(self.take_anew(SequencedRing::new(capacity)));
+    }
+
     /// Writes `record`: its words and the two barriers of the ring.
     #[inline]
     pub(crate) fn push(&mut self, record: R) {
         self.ring.push(record);
-    }
-
-    /// Its box.
-    pub(crate) fn post(&self) -> &HistoryPost<R> {
-        &self.post
     }
 }
 
@@ -453,7 +454,7 @@ impl StepHistory {
     /// lot of service, off the steps (`docs/design/frame.md` amendment 67 point 8). The ring of
     /// the quotas follows the families the world of the track holds now.
     pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize, families: usize) {
-        drop(self.ring.take_anew(SequencedRing::new(steps)));
+        self.ring.reserve_anew(steps);
         if let Some(quotas) = self.quotas.as_mut() {
             quotas.reserve_anew(steps, families);
         }
@@ -476,15 +477,15 @@ impl StepHistory {
     /// do not hold stays as it was. Off the steps but at a version applied.
     pub(crate) fn follow(&mut self, world: &World) {
         let read = read_copy(world, FrameHistorySettings::DECL, |copy| {
-            let whole = |setting: t3dd_settings::SettingRef| {
+            let limit_of = |setting: SettingRef| {
                 copy.read(setting.field)
                     .as_unsigned()
                     .and_then(|value| u32::try_from(value).ok())
             };
             Some((
                 copy.read(FrameHistorySettings::STEP_TIMES.field).as_bool(),
-                whole(FrameHistorySettings::READ_LIMIT),
-                whole(FrameHistorySettings::READ_LIMIT_MAX),
+                limit_of(FrameHistorySettings::READ_LIMIT),
+                limit_of(FrameHistorySettings::READ_LIMIT_MAX),
             ))
         });
         let Some((step_times, limit, most)) = read else {
@@ -494,13 +495,10 @@ impl StepHistory {
             self.step_times = step_times;
         }
         if let Some(limit) = limit {
-            self.ring.post().read_limit.store(limit, Ordering::Relaxed);
+            self.ring.post.read_limit.store(limit, Ordering::Relaxed);
         }
         if let Some(most) = most {
-            self.ring
-                .post()
-                .read_limit_max
-                .store(most, Ordering::Relaxed);
+            self.ring.post.read_limit_max.store(most, Ordering::Relaxed);
         }
     }
 

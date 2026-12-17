@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_base::{HostSet, KnownModule, ModuleName, Nanos, TrackId};
+use t3dd_base::{ErrorMessage, HostSet, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry};
@@ -313,22 +313,17 @@ impl Bench {
     }
 }
 
-/// The result of `answer`, of type `T`.
 /// The detail `name` of the error of `answer`, built by node 1 (`frame.md` amendment 69 point
 /// 14 (c)) or encoded; none when the error does not give it.
 pub(super) fn detail(answer: &Envelope, name: &str) -> Option<String> {
     let error = &answer.error.as_ref()?.0;
     match &error.message {
-        t3dd_base::ErrorMessage::Built(built) => built
+        ErrorMessage::Built(built) => built
             .details
             .iter()
             .find(|(named, _)| *named == name)
-            .map(|(_, value)| match value {
-                t3dd_base::BuiltDetail::Unsigned(number) => number.to_string(),
-                t3dd_base::BuiltDetail::Text(text) => text.clone(),
-                other => format!("{other:?}"),
-            }),
-        t3dd_base::ErrorMessage::Encoded { template, args } => template
+            .map(|(_, value)| value.to_string()),
+        ErrorMessage::Encoded { template, args } => template
             .names
             .iter()
             .zip(args.view().values())
@@ -337,6 +332,7 @@ pub(super) fn detail(answer: &Envelope, name: &str) -> Option<String> {
     }
 }
 
+/// The result of `answer`, of type `T`.
 pub(super) fn result_of<T: t3dd_reflect::Reflect + Clone>(answer: &Envelope) -> T {
     match answer.result_as::<T>() {
         Some(result) => result.clone(),

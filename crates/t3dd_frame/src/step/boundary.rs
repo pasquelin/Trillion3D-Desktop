@@ -275,11 +275,13 @@ impl ExclusiveTask for BoundaryNode {
         // Handed to node 10 in the lot: the one writer of the clock of the step is this node.
         lot.step_clock = clock;
         if let Some(families) = &self.families {
-            families.open(&mut lot.world, clock, lot.plan.step.duration_ns, boundary);
             // The quota of each family, written in the history only when it changes.
-            if let Some(quotas) = lot.history.as_mut().and_then(StepHistory::quotas_mut) {
-                families.quotas(&lot.world, |family, quota| quotas.note(tick, family, quota));
-            }
+            families.open(
+                &mut lot.world,
+                (clock, lot.plan.step.duration_ns),
+                boundary,
+                lot.history.as_mut().and_then(StepHistory::quotas_mut),
+            );
         }
         Ok(ExclusiveOutcome::Continue)
     }

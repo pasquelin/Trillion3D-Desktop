@@ -240,10 +240,7 @@ pub(crate) fn whole(value: &SettingValue) -> Option<u32> {
 
 /// A rate, as `frame.sim.rate_hz` holds it.
 fn rate(value: &SettingValue) -> Option<Rate> {
-    match value {
-        SettingValue::Rate(rate) => Some(*rate),
-        _ => None,
-    }
+    <Rate as SettingType>::from_value(value).ok()
 }
 
 /// An optional whole number: empty is the rule `auto`.

@@ -350,8 +350,6 @@ pub struct ClockReload {
     pub substeps: u32,
     /// The rate the clock takes (`frame.sim.rate_hz`), its own when it does not change.
     pub rate: t3dd_base::Rate,
-    /// The nominal step of the track, at `rate`.
-    pub step: NanoDuration,
     /// Whether `max_backlog_ticks` or the rate changed: node S6 gives the world the facts of its
     /// step.
     pub facts: bool,
@@ -361,6 +359,14 @@ pub struct ClockReload {
     /// Whether node S6 took it: the world gave its facts and the ring was reserved. A reload
     /// refused stays waiting, and goes again with the next lot of service of the track.
     pub done: bool,
+}
+
+impl ClockReload {
+    /// The nominal step of the track, at `rate`.
+    #[inline]
+    pub fn step(&self) -> NanoDuration {
+        NanoDuration(SimStep::of_rate(self.rate).duration_ns)
+    }
 }
 
 /// The state of the service of the main track, kept by the conductor between two of its

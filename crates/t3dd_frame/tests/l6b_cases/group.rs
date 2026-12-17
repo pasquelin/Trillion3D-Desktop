@@ -17,7 +17,7 @@ use t3dd_frame::commands::{
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
 
-use super::bench::{Bench, Service, paused_at, result_of};
+use super::bench::{Bench, Service, detail, paused_at, result_of};
 use crate::l2_common::within;
 
 /// Fixed (test): the steps of time played before a call, so that the tracks have played some.
@@ -227,7 +227,7 @@ fn pause_during_the_check_of_a_group_wins() {
             );
             // The pause that superseded it, named.
             assert_eq!(
-                super::bench::detail(&resumed, "superseded_by"),
+                detail(&resumed, "superseded_by"),
                 Some(pause.to_string()),
                 "{resumed:?}"
             );
@@ -264,9 +264,9 @@ fn a_control_under_way_refuses_another() {
                 Some(control_codes::CONTROL_IN_PROGRESS)
             );
             // The hold that refused it, and the delay to wait.
-            let hold = super::bench::detail(&answer, "hold").unwrap_or_default();
+            let hold = detail(&answer, "hold").unwrap_or_default();
             assert!(hold.contains("group_stepping"), "{answer:?}");
-            assert!(super::bench::detail(&answer, "retry_after_ms").is_some());
+            assert!(detail(&answer, "retry_after_ms").is_some());
         }
         // A resume stops the steps: both answer.
         let resume = bench.call(second, FrameResumeCommand::NAME, "{}");

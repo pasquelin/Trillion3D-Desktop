@@ -939,7 +939,7 @@ fn family_step(world: &mut World, reads: &FamilyReads, tick: u64) -> Outcome {
             start: crate::clock::SimInstant(tick * step_ns),
             end: crate::clock::SimInstant((tick + 1) * step_ns),
         };
-        reads.open(world, clock, step_ns, boundary);
+        reads.open(world, (clock, step_ns), boundary, None);
     })
 }
 

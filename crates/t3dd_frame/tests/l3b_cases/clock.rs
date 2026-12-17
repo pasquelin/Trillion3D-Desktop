@@ -190,6 +190,11 @@ fn written(name: &str, value: SettingValue, project: bool) -> (Rig, TrackId, Tra
 
 /// The running value of `name` for `track`, as the settings service of the main track says.
 fn running(rig: &mut Rig, track: TrackId, name: &str) -> Option<SettingValue> {
+    running_at(rig, Address::Track(TrackName::Id(track)), name)
+}
+
+/// The running value of `name` at `address`, as the settings service of the main track says.
+pub(super) fn running_at(rig: &mut Rig, address: Address, name: &str) -> Option<SettingValue> {
     let service = rig
         .conductor
         .main_service_load()
@@ -199,9 +204,7 @@ fn running(rig: &mut Rig, track: TrackId, name: &str) -> Option<SettingValue> {
         t3dd_settings::Lookup::Found { key, .. } => key,
         _ => return None,
     };
-    registry
-        .running(key, Address::Track(TrackName::Id(track)))
-        .cloned()
+    registry.running(key, address).cloned()
 }
 
 /// The clock every track reads by default, `change` made to it.

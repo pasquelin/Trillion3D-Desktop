@@ -94,18 +94,23 @@ pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), Setting
 pub static SETS_TO_RUN: &[&SettingSetDecl] = SETTING_SETS;
 
 /// Declares every set of `SETS_TO_RUN` in `builder`, under the module `frame`, and nothing else,
-/// for a host that runs a conductor: only the sets whose every setting has a reader there, so
-/// that no value is written that nothing takes.
+/// for a host that runs a conductor: the sets whose every setting has a reader there, and the two
+/// that `SETS_TO_RUN` keeps until theirs is written.
 ///
 /// The host declares the set of keys `FAMILY_KEYS` in `builder` before, with the families it
 /// knows, none if it has none.
 ///
 /// # Errors
 ///
-/// What the builder refuses (a name declared twice, a set of keys not declared before).
-pub fn declare_sets_to_run(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
+/// What the builder refuses (a name declared twice, a set of keys not declared before), with
+/// the set it refused, so that the host names it without searching the table again.
+pub fn declare_sets_to_run(
+    builder: &mut SettingsBuilder,
+) -> Result<(), (&'static SettingSetDecl, SettingsError)> {
     for decl in SETS_TO_RUN {
-        builder.add_set(FRAME_MODULE, decl)?;
+        builder
+            .add_set(FRAME_MODULE, decl)
+            .map_err(|refused| (*decl, refused))?;
     }
     Ok(())
 }
@@ -437,8 +442,8 @@ mod tests {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         builder.declare_keys(FAMILY_KEYS, &[]);
         let before = builder.decl_index().len();
-        if let Err(error) = declare_sets_to_run(&mut builder) {
-            panic!("the sets to run are taken: {error}");
+        if let Err((set, error)) = declare_sets_to_run(&mut builder) {
+            panic!("the sets to run are taken: {}: {error}", set.type_name);
         }
         let listed: usize = SETS_TO_RUN
             .iter()

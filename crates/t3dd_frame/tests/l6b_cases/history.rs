@@ -4,7 +4,7 @@
 
 use core::num::NonZeroU32;
 
-use t3dd_base::Nanos;
+use t3dd_base::test_support::name_key;
 use t3dd_frame::cadence::CadenceCase;
 use t3dd_frame::commands::{FramePauseCommand, HistoryPage};
 use t3dd_frame::conductor::ImageShown;
@@ -184,9 +184,9 @@ fn each_image_is_read_once_with_what_its_node_said() {
                 Ok(ExclusiveOutcome::Finish)
             },
         );
-        let start = Nanos(bench.rig.conductor.time().0);
+        let start = bench.rig.conductor.time();
         let output = bench.rig.add_stage(
-            t3dd_base::NameKey::new("l6b_history_stage").unwrap_or_else(|said| panic!("{said}")),
+            name_key("l6b_history_stage"),
             TestStage::new(graph, 60, start),
         );
         bench.steps_of_time(STEPS);

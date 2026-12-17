@@ -564,9 +564,7 @@ impl ExclusiveTask for ServiceEnd {
         // (`docs/design/frame.md` amendment 67 point 8).
         if let Some(reserve) = served.history_reserve.as_mut() {
             if let Some(history) = history.as_mut() {
-                let families = world
-                    .resource::<crate::family::FamilySteps>()
-                    .map_or(0, |steps| steps.family_count());
+                let families = crate::family::FamilySteps::count_in(world);
                 history.reserve_anew(reserve.steps, families);
             }
             reserve.done = true;
@@ -634,7 +632,7 @@ fn nearer(first: Option<Nanos>, second: Option<Nanos>) -> Option<Nanos> {
 /// waiting, said in the journal, and goes again with the next lot of service.
 fn take_reload(world: &mut World, track: TrackId, reload: &mut ClockReload) -> Option<FrameRing> {
     if reload.facts
-        && let Err(error) = world.apply_step_facts(reload.step, reload.limits.max_backlog_ticks)
+        && let Err(error) = world.apply_step_facts(reload.step(), reload.limits.max_backlog_ticks)
     {
         t3dd_journal::journal!(
             warn,

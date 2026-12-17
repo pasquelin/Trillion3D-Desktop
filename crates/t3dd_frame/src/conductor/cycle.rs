@@ -1685,9 +1685,7 @@ impl FrameConductor {
     /// The instant `frame.run.stop_after_ms` stops the loop at: from the first cycle of the run.
     fn run_stop_due(&mut self, now: Nanos) -> Nanos {
         let started = *self.run_started.get_or_insert(now);
-        started.saturating_add(NanoDuration(
-            self.run_stop.1.saturating_mul(t3dd_base::NS_PER_MS),
-        ))
+        started.saturating_add(NanoDuration::from_millis(self.run_stop.1))
     }
 
     /// The loop stops by itself, as a stop asked (`ConductorStop`), for `setting`: the cycle
@@ -1696,8 +1694,7 @@ impl FrameConductor {
         if self.asked & ASK_STOP != 0 {
             return;
         }
-        self.asks.fetch_or(ASK_STOP, Ordering::Release);
-        self.asked |= ASK_STOP;
+        self.ask_stop();
         t3dd_journal::journal!(
             info,
             crate::CHANNEL,
@@ -1758,6 +1755,13 @@ impl FrameConductor {
                 error.code.as_str()
             );
         }
+    }
+
+    /// The loop asks itself to stop: in the word, for a read off the cycle, and in what the
+    /// cycle under way read.
+    fn ask_stop(&mut self) {
+        self.asks.fetch_or(ASK_STOP, Ordering::Release);
+        self.asked |= ASK_STOP;
     }
 
     /// Whether a stop is asked now, read again: between the slices of a play without a worker
@@ -2035,10 +2039,7 @@ impl FrameConductor {
         output: OutputId,
     ) -> Option<(u64, Option<u8>, Option<u64>)> {
         let stage = held_at(&self.stages, usize::from(output.0))?;
-        let period = stage
-            .stage
-            .rate()
-            .map(|rate| u64::try_from(rate.instant_ns(1)).unwrap_or(u64::MAX));
+        let period = stage.stage.rate().map(|rate| period_of(rate).0);
         Some((stage.case_changes, stage.case, period))
     }
 
@@ -2442,20 +2443,19 @@ impl FrameConductor {
     fn step_history(&mut self, id: TrackId, world: &World, rate: Rate) -> Option<StepHistory> {
         let defaults = FrameHistorySettings::default();
         if self.history_generation == 0 {
-            let whole = |copy: &dyn t3dd_settings::SettingSetValue,
-                         setting: t3dd_settings::SettingRef| {
-                copy.read(setting.field)
-                    .as_unsigned()
-                    .and_then(|value| u32::try_from(value).ok())
-            };
-            let span_ms = read_copy(world, FrameHistorySettings::DECL, |copy| {
-                whole(copy, FrameHistorySettings::SPAN_MS)
+            // One read of the copies for both values.
+            let (span_ms, ceiling) = read_copy(world, FrameHistorySettings::DECL, |copy| {
+                let read = |setting: t3dd_settings::SettingRef| {
+                    crate::step::whole(&copy.read(setting.field))
+                };
+                Some((
+                    read(FrameHistorySettings::SPAN_MS),
+                    read(FrameHistorySettings::IMAGE_RATE_CEILING_HZ),
+                ))
             })
-            .unwrap_or(defaults.span_ms);
-            let ceiling = read_copy(world, FrameHistorySettings::DECL, |copy| {
-                whole(copy, FrameHistorySettings::IMAGE_RATE_CEILING_HZ)
-            })
-            .unwrap_or(defaults.image_rate_ceiling_hz);
+            .unwrap_or((None, None));
+            let span_ms = span_ms.unwrap_or(defaults.span_ms);
+            let ceiling = ceiling.unwrap_or(defaults.image_rate_ceiling_hz);
             // Global settings: what the ring of the images of a stage added next is reserved
             // for.
             self.history_spans = (span_ms, ceiling);
@@ -2470,9 +2470,7 @@ impl FrameConductor {
         // Its hours and the limits of its reads, as its copies say them.
         history.follow(world);
         // The history of the quotas of its families, reserved with it; none without a family.
-        let families = world
-            .resource::<crate::family::FamilySteps>()
-            .map_or(0, |steps| steps.family_count());
+        let families = crate::family::FamilySteps::count_in(world);
         if let Some(families) = core::num::NonZeroUsize::new(families)
             && let Some(post) = self
                 .quota_history
@@ -3754,8 +3752,7 @@ impl FrameConductor {
         scheduler: &Scheduler,
         services: &mut dyn ServiceSource,
     ) -> Result<(), FrameError> {
-        self.asks.fetch_or(ASK_STOP, Ordering::Release);
-        self.asked |= ASK_STOP;
+        self.ask_stop();
         while self.in_flight > 0 {
             let now = self.clock.now();
             self.take_back(scheduler, services, now);
@@ -5068,9 +5065,7 @@ impl FrameConductor {
         }
         if failed {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
-            if let Some(count) = entry.failed.get_mut(LotKind::Step.rank()) {
-                *count += 1;
-            }
+            entry.failed[LotKind::Step.rank()] += 1;
             sim.pause(self.last_now);
             entry.paused_by = InvocationId::NONE;
         }
@@ -5326,9 +5321,7 @@ impl FrameConductor {
         entry.carrier = Some(back.input);
         if failed {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
-            if let Some(count) = entry.failed.get_mut(LotKind::Service.rank()) {
-                *count += 1;
-            }
+            entry.failed[LotKind::Service.rank()] += 1;
             let before = sim.state;
             // At the instant of this cycle: an asleep track leaves its sleep first.
             sim.pause(self.last_now);
@@ -7547,7 +7540,7 @@ impl FrameConductor {
                 }
                 skipped = skipped.saturating_add(u64::from(older));
             }
-            took.slots = u16::try_from(input.taken.len()).unwrap_or(u16::MAX);
+            took.slots = t3dd_base::saturated_u16(input.taken.len());
             took.starved = input.taken.is_empty();
             for slot in &input.taken {
                 if slot.ticks() == 0 {
@@ -7588,7 +7581,7 @@ impl FrameConductor {
                 stage.noted = ImageRecord {
                     image: image.0,
                     at: request.at,
-                    skipped: u32::try_from(skipped).unwrap_or(u32::MAX),
+                    skipped: t3dd_base::saturated_u32_of(skipped),
                     ..took
                 };
                 stage.launched = Some(now);
@@ -8510,7 +8503,6 @@ fn follow_clock(
         limits: wanted.limits,
         substeps: wanted.lockstep_substeps,
         rate,
-        step: NanoDuration(crate::clock::SimStep::of_rate(rate).duration_ns),
         facts: rate_moved || wanted.limits.max_backlog_ticks != limits.max_backlog_ticks,
         // A ring of another size than the one it runs and the one that waits: the same size is
         // never asked again.

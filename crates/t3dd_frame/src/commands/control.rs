@@ -189,6 +189,14 @@ pub(crate) struct MemberFact {
 /// The tracks of a control that failed, in the order of the group: a fixed table.
 pub(crate) type MemberFacts = InlineVec<MemberFact, GROUP_TRACKS>;
 
+/// The facts of a control of one track: `member` alone.
+fn alone(member: MemberFact) -> MemberFacts {
+    let mut members = MemberFacts::default();
+    // One track: always room.
+    let _ = members.push(member);
+    members
+}
+
 /// Why a control failed, with every value its error gives in its details: posted by the
 /// conductor without a text nor an allocation, made an error by node 1 (`error`).
 #[derive(Clone, Debug)]
@@ -234,13 +242,17 @@ const MEMBER_DETAILS: [(&str, &str, &str); GROUP_TRACKS] = [
     ("member_1_track", "member_1_paused_at", "member_1_waited"),
 ];
 
+/// Fixed (format): the most details a failure gives: four of its own (the track, the step or
+/// the wait, the fault, the steps played) and three for each track of its group.
+const FAILURE_DETAILS_MOST: usize = 4 + 3 * GROUP_TRACKS;
+
 impl ControlFailure {
     /// The error of the failure, its text and its details built: called by node 1, on a worker,
     /// in a lot without a step, where the lists of the answers of a group are already written
     /// (`frame.md` amendment 66 point 10); never in a step nor on the thread of the conductor.
     pub(crate) fn error(&self) -> CommandError {
         use t3dd_base::BuiltDetail::{Text, Unsigned};
-        let mut details = Vec::new();
+        let mut details = Vec::with_capacity(FAILURE_DETAILS_MOST);
         let (code, template, text) = match self {
             Self::LotFailed {
                 track,
@@ -254,13 +266,10 @@ impl ControlFailure {
                 if let Some(fault) = fault {
                     details.push(("fault", Text(fault.as_str().to_owned())));
                 }
-                push_members(&mut details, members);
-                if let Some(steps) = steps_played {
-                    details.push(("steps_played", Unsigned(*steps)));
-                }
+                push_members(&mut details, members, *steps_played);
                 (
                     codes::CONTROL_LOT_FAILED,
-                    &errors::LOT_FAILED,
+                    &errors::BUILT_TEXT,
                     format!(
                         "a lot of the track {} failed at step {}: the track is paused there",
                         track.to_raw(),
@@ -276,10 +285,7 @@ impl ControlFailure {
             } => {
                 details.push(("track", Unsigned(u64::from(track.to_raw()))));
                 details.push(("stall_after_ms", Unsigned(*stall_after_ms)));
-                push_members(&mut details, members);
-                if let Some(steps) = steps_played {
-                    details.push(("steps_played", Unsigned(*steps)));
-                }
+                push_members(&mut details, members, *steps_played);
                 (
                     codes::CONTROL_STALLED,
                     &errors::STALLED,
@@ -294,7 +300,7 @@ impl ControlFailure {
                 details.push(("superseded_by", Text(by.to_string())));
                 (
                     codes::CONTROL_SUPERSEDED,
-                    &errors::SUPERSEDED,
+                    &errors::BUILT_TEXT,
                     format!(
                         "the pause {by} came during the control of the track {}: the group stays paused",
                         track.to_raw()
@@ -306,8 +312,12 @@ impl ControlFailure {
     }
 }
 
-/// The details of each track of `members`, at its rank.
-fn push_members(details: &mut Vec<(&'static str, t3dd_base::BuiltDetail)>, members: &MemberFacts) {
+/// The details of each track of `members`, at its rank, then the steps played, if any.
+fn push_members(
+    details: &mut Vec<(&'static str, t3dd_base::BuiltDetail)>,
+    members: &MemberFacts,
+    steps_played: Option<u64>,
+) {
     use t3dd_base::BuiltDetail::{Text, Unsigned};
     for (member, (track, paused_at, waited)) in members.iter().zip(MEMBER_DETAILS) {
         details.push((track, Unsigned(u64::from(member.track.to_raw()))));
@@ -315,6 +325,9 @@ fn push_members(details: &mut Vec<(&'static str, t3dd_base::BuiltDetail)>, membe
         if let Some(what) = member.waited {
             details.push((waited, Text(what.as_str().to_owned())));
         }
+    }
+    if let Some(steps) = steps_played {
+        details.push(("steps_played", Unsigned(steps)));
     }
 }
 
@@ -589,15 +602,12 @@ impl StepHold {
     /// come, `member` saying where it is paused and what it waited for: the call fails
     /// `frame.control_stalled`.
     pub(crate) fn stalled(&self, member: MemberFact) -> Option<ControlFinish> {
-        let mut members = MemberFacts::default();
-        // One track: always room.
-        let _ = members.push(member);
         Some(ControlFinish {
             held: self.held?,
             end: ControlEnd::FailedWith(ControlFailure::Stalled {
                 track: member.track,
                 stall_after_ms: self.stall_after_ms,
-                members,
+                members: alone(member),
                 steps_played: Some(member.paused_at.0.saturating_sub(self.from.0)),
             }),
         })
@@ -654,9 +664,7 @@ pub(crate) fn apply_order(
                 order.held.map(|held| (held, steps.then_some(tick)))
             }),
         ];
-        let mut members = MemberFacts::default();
-        // One track: always room.
-        let _ = members.push(MemberFact {
+        let members = alone(MemberFact {
             track,
             paused_at: tick,
             waited: None,
@@ -794,8 +802,9 @@ pub(crate) mod errors {
         .worth_retrying()
     }
 
-    /// The template of `frame.control_lot_failed`, its text built by node 1.
-    pub(crate) static LOT_FAILED: MessageTemplate =
+    /// The template of `frame.control_lot_failed` and `frame.control_superseded`, their text
+    /// built by node 1.
+    pub(crate) static BUILT_TEXT: MessageTemplate =
         MessageTemplate::checked("{what}", &["what"], None, None);
 
     /// The template of `frame.control_stalled`, its text built by node 1.
@@ -805,10 +814,6 @@ pub(crate) mod errors {
         Some("show a stage, give back the source, or raise the setting"),
         Some(crate::commands::FrameStatusCommand::NAME),
     );
-
-    /// The template of `frame.control_superseded`, its text built by node 1.
-    pub(crate) static SUPERSEDED: MessageTemplate =
-        MessageTemplate::checked("{what}", &["what"], None, None);
 
     /// `ticks` of `frame.idle.check` out of 1 to `max_ticks`.
     pub(crate) fn ticks_out_of_range(max_ticks: u64) -> CommandError {

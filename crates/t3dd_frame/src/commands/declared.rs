@@ -1993,7 +1993,7 @@ mod set {
     #[reflect(name = "frame.history_page", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct HistoryPage {
-        /// The track read, for the kind `tick`.
+        /// The track read, for the kinds `tick` and `quota`.
         pub track: Option<u32>,
         /// The output stage read, for the kind `image`.
         pub output: Option<u32>,
@@ -2037,11 +2037,15 @@ mod set {
         Ok(usize::try_from(limit).unwrap_or(usize::MAX))
     }
 
-    /// The stage `text` names, by its name or its number; the stage that sets the phase when
-    /// none is named.
-    fn find_output(reader: &StatusReader, text: Option<&str>) -> Result<u16, CommandError> {
+    /// The stage `text` names, by its name or its number; the stage that sets the phase in
+    /// `conductor` when none is named.
+    fn find_output(
+        reader: &StatusReader,
+        conductor: &ConductorRecord,
+        text: Option<&str>,
+    ) -> Result<u16, CommandError> {
         let Some(text) = text else {
-            return conductor_of(reader)?.phase_master.ok_or_else(|| {
+            return conductor.phase_master.ok_or_else(|| {
                 CommandError::new(
                     UNKNOWN_OUTPUT,
                     t3dd_base::message!("the frame loop has no output stage: name one"; hint_command = FrameStatusCommand::NAME),
@@ -2072,7 +2076,7 @@ mod set {
         })
     }
 
-    /// Read the history of a track or of an output stage, after a number: gaps are said.
+    /// Read the history of a track, its quotas or an output stage, after a number: gaps said.
     ///
     /// The kind `tick` (the default) reads the steps a track played (`track`, the main track by
     /// default), with their due instant, the instants they began and ended (when
@@ -2081,8 +2085,10 @@ mod set {
     /// their duration; a step a pause cut; the passes of the global commands of the main track.
     /// The kind `image` reads the images of a stage (`output`, the stage that sets the phase by
     /// default): their instant, the delay and the case they were drawn in, the steps they took
-    /// and skipped, their load. The history reaches back `frame.history.span_ms`. Read again
-    /// from `last` to follow it; the records lost in between are counted, never silent.
+    /// and skipped, their load. The kind `quota` reads the quotas of the families of a track
+    /// (`track`, the main track by default), each from the step it is in force. The history
+    /// reaches back `frame.history.span_ms`. Read again from `last` to follow it; the records
+    /// lost in between are counted, never silent.
     #[command(
         name = "frame.history.read",
         effect = observe,
@@ -2096,10 +2102,16 @@ mod set {
         args: &HistoryReadArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<HistoryPage, CommandError> {
-        let (images, quotas) = match args.kind.as_deref() {
-            None | Some(HISTORY_KIND_TICK) => (false, false),
-            Some(HISTORY_KIND_IMAGE) => (true, false),
-            Some(HISTORY_KIND_QUOTA) => (false, true),
+        /// What a read reads.
+        enum Kind {
+            Tick,
+            Image,
+            Quota,
+        }
+        let kind = match args.kind.as_deref() {
+            None | Some(HISTORY_KIND_TICK) => Kind::Tick,
+            Some(HISTORY_KIND_IMAGE) => Kind::Image,
+            Some(HISTORY_KIND_QUOTA) => Kind::Quota,
             Some(_) => {
                 return Err(CommandError::new(
                     t3dd_command::codes::INVALID_ARGUMENTS,
@@ -2108,6 +2120,7 @@ mod set {
                 .at_field(history_field(4)));
             }
         };
+        let images = matches!(kind, Kind::Image);
         if !images && args.output.is_some() {
             return Err(CommandError::new(
                 t3dd_command::codes::INVALID_ARGUMENTS,
@@ -2123,69 +2136,63 @@ mod set {
             .at_field(history_field(0)));
         }
         let reader = reader_of(ctx)?;
-        if images {
-            let output = find_output(&reader, args.output.as_deref())?;
-            let mut page = HistoryPage {
-                output: Some(u32::from(output)),
-                last: args.after.unwrap_or(0),
-                ..HistoryPage::default()
-            };
+        let mut page = HistoryPage {
+            last: args.after.unwrap_or(0),
+            ..HistoryPage::default()
+        };
+        let read = if images {
+            let conductor = conductor_of(&reader)?;
+            let output = find_output(&reader, &conductor, args.output.as_deref())?;
+            page.output = Some(u32::from(output));
             let Some(post) = reader.image_history(output) else {
                 // A stage with no history yet: nothing to read.
                 return Ok(page);
             };
             // The limits of a read are those the main track's copies say: global settings.
-            let limit = match conductor_of(&reader)?
+            let limit = match conductor
                 .main_track
                 .and_then(|raw| reader.history(TrackId::from_raw(raw)))
             {
                 Some(steps) => read_limit_of(args.limit, steps)?,
                 None => read_limit_of(args.limit, post)?,
             };
-            let read = post.read(args.after, limit, |number, record| {
+            post.read(args.after, limit, |number, record| {
                 page.images.push(HistoryImageEntry::of(number, record));
-            });
-            page.last = read.last;
-            page.lost = read.lost;
-            return Ok(page);
-        }
-        let record = match args.track.as_deref() {
-            Some(text) => find_track(&reader, text)?,
-            None => conductor_of(&reader)?
-                .main_track
-                .and_then(|raw| reader.track(TrackId::from_raw(raw)))
-                .ok_or_else(|| {
-                    CommandError::new(
-                        UNKNOWN_TRACK,
-                        t3dd_base::message!("the frame loop has no main track: name a track"),
-                    )
-                })?,
-        };
-        let id = TrackId::from_raw(record.track);
-        let mut page = HistoryPage {
-            track: Some(u32::from(record.track)),
-            last: args.after.unwrap_or(0),
-            ..HistoryPage::default()
-        };
-        let Some(post) = reader.history(id) else {
-            // A track with no history yet: nothing to read.
-            return Ok(page);
-        };
-        let limit = read_limit_of(args.limit, post)?;
-        if quotas {
-            // A track without a family keeps no quota: nothing to read.
-            if let Some(quotas) = reader.quota_history(id) {
-                let read = quotas.read(args.after, limit, |number, record| {
+            })
+        } else {
+            let record = match args.track.as_deref() {
+                Some(text) => find_track(&reader, text)?,
+                None => conductor_of(&reader)?
+                    .main_track
+                    .and_then(|raw| reader.track(TrackId::from_raw(raw)))
+                    .ok_or_else(|| {
+                        CommandError::new(
+                            UNKNOWN_TRACK,
+                            t3dd_base::message!("the frame loop has no main track: name a track"),
+                        )
+                    })?,
+            };
+            let id = TrackId::from_raw(record.track);
+            page.track = Some(u32::from(record.track));
+            let Some(post) = reader.history(id) else {
+                // A track with no history yet: nothing to read.
+                return Ok(page);
+            };
+            let limit = read_limit_of(args.limit, post)?;
+            if matches!(kind, Kind::Quota) {
+                // A track without a family keeps no quota: nothing to read.
+                let Some(quotas) = reader.quota_history(id) else {
+                    return Ok(page);
+                };
+                quotas.read(args.after, limit, |number, record| {
                     page.quotas.push(HistoryQuotaEntry::of(number, record));
-                });
-                page.last = read.last;
-                page.lost = read.lost;
+                })
+            } else {
+                post.read(args.after, limit, |number, record| {
+                    page.records.push(HistoryRecordEntry::of(number, record));
+                })
             }
-            return Ok(page);
-        }
-        let read = post.read(args.after, limit, |number, record| {
-            page.records.push(HistoryRecordEntry::of(number, record));
-        });
+        };
         page.last = read.last;
         page.lost = read.lost;
         Ok(page)

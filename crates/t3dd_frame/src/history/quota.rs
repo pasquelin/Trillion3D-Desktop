@@ -5,6 +5,7 @@
 //! family.
 
 use core::num::NonZeroUsize;
+use std::sync::Arc;
 
 use t3dd_base::TickIndex;
 use t3dd_collections::FixedRecord;
@@ -54,7 +55,7 @@ impl FixedRecord for QuotaRecord {
 
 /// The records a ring of quotas holds for `steps` steps of `families` families: every family
 /// may change at each step, and the value in force at the start of the window stays in it.
-pub(crate) fn quotas_for(steps: NonZeroUsize, families: NonZeroUsize) -> NonZeroUsize {
+fn quotas_for(steps: NonZeroUsize, families: NonZeroUsize) -> NonZeroUsize {
     steps
         .saturating_mul(families)
         .saturating_add(families.get())
@@ -74,7 +75,7 @@ impl QuotaHistory {
     pub(crate) fn new(
         steps: NonZeroUsize,
         families: NonZeroUsize,
-        post: std::sync::Arc<HistoryPost<QuotaRecord>>,
+        post: Arc<HistoryPost<QuotaRecord>>,
     ) -> Self {
         Self {
             ring: HistoryRing::new(quotas_for(steps, families), post),
@@ -88,12 +89,7 @@ impl QuotaHistory {
     pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize, families: usize) {
         let families = families.max(self.written.len());
         let counted = NonZeroUsize::new(families).unwrap_or(NonZeroUsize::MIN);
-        drop(
-            self.ring
-                .take_anew(t3dd_collections::SequencedRing::new(quotas_for(
-                    steps, counted,
-                ))),
-        );
+        self.ring.reserve_anew(quotas_for(steps, counted));
         self.written.clear();
         self.written.resize(families, None);
     }
@@ -124,8 +120,6 @@ impl QuotaHistory {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     #[test]

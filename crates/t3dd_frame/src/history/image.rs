@@ -9,10 +9,8 @@ use core::num::NonZeroUsize;
 use t3dd_base::{MS_PER_SECOND, Nanos};
 use t3dd_collections::FixedRecord;
 
+use super::{value_of, word_of};
 use crate::cadence::CadenceCase;
-
-/// Fixed (format): the word of a value absent from a record.
-const ABSENT: u64 = u64::MAX;
 
 /// What the head node of an image says of the instant it shows (`ImageInput::note_shown`): the
 /// delay of display D, where the instant falls in its step, the case of the cadences of the
@@ -70,19 +68,6 @@ const STARVED_SHIFT: u32 = 8;
 const SLOTS_SHIFT: u32 = 9;
 /// Fixed (format): where the steps skipped begin in the packed word.
 const SKIPPED_SHIFT: u32 = 25;
-
-/// An optional word.
-const fn word_of(value: Option<u64>) -> u64 {
-    match value {
-        Some(value) => value,
-        None => ABSENT,
-    }
-}
-
-/// A word as an optional value.
-const fn value_of(word: u64) -> Option<u64> {
-    if word == ABSENT { None } else { Some(word) }
-}
 
 impl FixedRecord for ImageRecord {
     const WORDS: usize = 10;

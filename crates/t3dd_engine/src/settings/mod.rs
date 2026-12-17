@@ -137,23 +137,9 @@ pub(crate) fn inscribe_every_set(
         inscribe(builder, t3dd_ecs::MODULE_NAME, set)?;
     }
     builder.declare_keys(t3dd_frame::FAMILY_KEYS, families);
-    // The sets of the conductor whose every setting has a reader; a refusal names the set that
-    // holds the name refused, found among them.
-    t3dd_frame::declare_sets_to_run(builder).map_err(|refused| {
-        let held = |name: &str| {
-            t3dd_frame::SETS_TO_RUN
-                .iter()
-                .find(|set| set.settings.iter().any(|setting| setting.name == name))
-        };
-        let set = match &refused {
-            SettingsError::Duplicate(name) => held(name),
-            _ => None,
-        };
-        set.map_or_else(
-            || error::declaration("t3dd_frame::SETS_TO_RUN", &refused),
-            |set| refusal(builder, set, &refused),
-        )
-    })?;
+    // The sets of the conductor whose every setting has a reader; a refusal names its set.
+    t3dd_frame::declare_sets_to_run(builder)
+        .map_err(|(set, refused)| refusal(builder, set, &refused))?;
     for set in host_sets {
         inscribe(builder, module_of(set), set)?;
     }

@@ -12,15 +12,16 @@ use std::sync::Arc;
 use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_command::Registry;
 use t3dd_frame::commands::{FRAME_SET, FrameHistoryReadCommand, HistoryPage, StatusBoard};
+use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::FrameHistorySettings;
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::{Address, SettingValue};
 
+use super::clock::running_at;
 use super::commands::project_write;
 use super::service::{served, two_tracks_with};
 use super::trial::{SECOND, service_graph};
 use crate::l2_common::{ImageProbe, Rig, TestStage, image_graph, within};
-use t3dd_frame::service::ServiceTemplate;
 
 /// Fixed (test): the span written, the shortest the setting takes: 120 steps at 120 Hz.
 const SPAN_MS: u64 = 1_000;
@@ -54,16 +55,7 @@ fn write_spans(service: &mut t3dd_settings::commands::SettingsService) {
 /// The running value of the common setting `name`, as the settings service of the main track
 /// says.
 fn running(rig: &mut Rig, name: &str) -> Option<SettingValue> {
-    let service = rig
-        .conductor
-        .main_service_load()
-        .and_then(|load| load.settings.as_deref())?;
-    let registry = service.registry();
-    let key = match registry.decl_index().lookup(name) {
-        t3dd_settings::Lookup::Found { key, .. } => key,
-        _ => return None,
-    };
-    registry.running(key, Address::Common).cloned()
+    running_at(rig, Address::Common, name)
 }
 
 /// What `frame.history.read` answers to `args` from the start.
