@@ -4780,8 +4780,7 @@ mod waited_tests {
     /// waits for wakes it never.
     #[test]
     fn the_waited_worker_costs_no_wake_at_rest() -> Result<(), TaskError> {
-        let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
-        assert!(until(|| waited_asleep(&scheduler)));
+        let (scheduler, _, _) = waited_asleep_scheduler()?;
         let before = wakes_of(&scheduler, Occupant::WaitedWorker);
         let turns = scheduler.shared.waited_test.turns.load(Ordering::Acquire);
         let log = Log::default();

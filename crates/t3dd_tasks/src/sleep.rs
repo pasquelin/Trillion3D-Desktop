@@ -1496,17 +1496,18 @@ mod rule_tests {
         let scheduler = by_hand()?;
         let shared = &scheduler.shared;
         waiting_on(shared, Shelf::Band(Band::Frame))?;
-        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
-        sleepers.insert(5, Ordering::SeqCst);
         // Bands only: work it takes itself; nobody woken.
-        shared.sleep.begin_search(Family::Frame);
-        stop_searching(
-            shared,
-            Family::Frame,
-            4,
-            StopSearch::Sleeping { attached: true },
+        assert!(
+            !last_searcher_wakes(
+                shared,
+                Family::Frame,
+                5,
+                4,
+                StopSearch::Sleeping { attached: true },
+            ),
+            "nobody woken"
         );
-        assert!(sleepers.remove(5, Ordering::SeqCst), "nobody woken");
+        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         // The shelf alone (the band task taken): a frame worker, not the attached participant.
         assert!(shared.globals.pop(Shelf::Band(Band::Frame)).is_some());
         waiting_on(shared, Shelf::DeferredForFrame)?;

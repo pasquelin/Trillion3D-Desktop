@@ -1861,16 +1861,11 @@ mod measure_tests {
     #[test]
     fn a_setting_applied_while_the_loop_is_asked_leaves_it_to_a_worker() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
         let config = SchedulerConfig {
             frame_workers: Count::Set(1),
             ..two_of_frame()
         };
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&config, &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
