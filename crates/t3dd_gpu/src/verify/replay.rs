@@ -613,10 +613,7 @@ impl Judged<'_> {
         used: &DeclaredUse,
     ) -> Result<(), GpuError> {
         let (pass, queue) = (border.pass, border.queue);
-        let Some(seat) = self.seat(used.object) else {
-            return Ok(());
-        };
-        let Some(tracked) = self.held(seat) else {
+        let Some(tracked) = self.seat(used.object).and_then(|seat| self.held(seat)) else {
             return Ok(());
         };
         let verifier = self.verifier;
@@ -852,16 +849,27 @@ impl Judged<'_> {
         }
     }
 
+    /// The seat of the node `node`: the inverse of `node`.
+    fn seat_of_node(&self, node: u32) -> Seat {
+        let buffers = t3dd_base::saturated_u32(self.state.buffers.len());
+        match node.checked_sub(buffers) {
+            Some(index) => Seat {
+                texture: true,
+                index,
+            },
+            None => Seat {
+                texture: false,
+                index: node,
+            },
+        }
+    }
+
     /// What the verifier holds of the node `node`, read in place, and the object it names.
     fn of_node(&self, node: u32) -> Option<(DeviceObject, &Tracked)> {
-        let buffers = t3dd_base::saturated_u32(self.state.buffers.len());
-        let (texture, index) = match node.checked_sub(buffers) {
-            Some(index) => (true, index),
-            None => (false, node),
-        };
-        let tracked = self.state.table(texture).get(widen(index))?;
-        let raw = RawHandle::new(index, NonZeroU32::new(tracked.generation)?);
-        let object = if texture {
+        let seat = self.seat_of_node(node);
+        let tracked = self.held(seat)?;
+        let raw = RawHandle::new(seat.index, NonZeroU32::new(tracked.generation)?);
+        let object = if seat.texture {
             DeviceObject::Texture(TextureId::from_raw(raw))
         } else {
             DeviceObject::Buffer(BufferId::from_raw(raw))
@@ -869,10 +877,11 @@ impl Judged<'_> {
         Some((object, tracked))
     }
 
-    /// The offset in its heap of the object of the node `node`; the end of the heap for none.
+    /// The offset in its heap of the object of the node `node`, read in place, no object named;
+    /// the end of the heap for none.
     fn offset_of(&self, node: u32) -> u64 {
-        self.of_node(node)
-            .and_then(|(_, tracked)| tracked.facts.placed)
+        self.held(self.seat_of_node(node))
+            .and_then(|tracked| tracked.facts.placed)
             .map_or(u64::MAX, |(_, offset, _)| offset)
     }
 

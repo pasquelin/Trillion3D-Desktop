@@ -17,6 +17,7 @@ use crate::settings::validate::GpuValidateSettings;
 use crate::tape::cut::{AccessMask, PassKinds, StageMask, SyncCut, command_kinds, read_cuts};
 use crate::tape::format::{HandleKind, HandleWord, Opcode};
 use crate::tape::recorder::CommandTape;
+use crate::verify::birth::buffer_or_texture;
 
 /// The places of the declared entry of a list of a device opened with `options`: none when
 /// nothing reads it (`gpu.validate.declared_accesses` and `gpu.validate.tracking` off); else a
@@ -95,12 +96,14 @@ pub(crate) fn declared_entry_of(tape: &CommandTape, device: &GpuDevice) -> Decla
 
 /// The handle of `object` when it is a buffer or a texture, the resources a command names
 /// directly; `None` for any other.
-pub(crate) const fn handle_word_of(object: DeviceObject) -> Option<HandleWord> {
-    match object {
-        DeviceObject::Buffer(id) => Some(HandleWord::of(HandleKind::Buffer, id.raw())),
-        DeviceObject::Texture(id) => Some(HandleWord::of(HandleKind::Texture, id.raw())),
-        DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => None,
-    }
+pub(crate) fn handle_word_of(object: DeviceObject) -> Option<HandleWord> {
+    let (texture, raw) = buffer_or_texture(object)?;
+    let kind = if texture {
+        HandleKind::Texture
+    } else {
+        HandleKind::Buffer
+    };
+    Some(HandleWord::of(kind, raw))
 }
 
 /// The cuts of the border of `tape`: those it holds before its first command that serves a
@@ -161,15 +164,16 @@ pub(crate) const BACKGROUND_ENTRY: EntryKind = EntryKind {
 /// The refusal of `entry`, of the kind `kind`, found `full`: said once in the journal, with the
 /// setting that sizes the part full (`gpu.table_full`); the one writing of it.
 pub(crate) fn entry_full(full: EntryFull, entry: &DeclaredEntry, kind: EntryKind) -> GpuError {
+    let places = entry.places();
     let (capacity, part, setting) = match full {
-        EntryFull::Passes => (entry.places().passes, "passes", kind.passes_setting),
+        EntryFull::Passes => (places.passes, "passes", kind.passes_setting),
         EntryFull::Uses => (
-            entry.places().uses,
+            places.uses,
             "accesses",
             GpuValidateSettings::DECLARED_PER_PASS_NAME,
         ),
         EntryFull::Cuts => (
-            entry.places().cuts,
+            places.cuts,
             "cuts",
             GpuValidateSettings::DECLARED_PER_PASS_NAME,
         ),
