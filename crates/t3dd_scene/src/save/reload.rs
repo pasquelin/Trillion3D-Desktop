@@ -210,8 +210,9 @@ impl ReloadedDocument {
     /// identity: the edit is kept, and a new reload says it; refused too while a save of the
     /// document is under way (`scene.save_under_way`).
     ///
-    /// Nothing is freed here: the document replaced, or the one read when refused, comes back
-    /// in `ReloadApplied::released`, for the host to drop off the thread of the frame.
+    /// Nothing is freed here: the document replaced comes back in `ReloadApplied::Applied`,
+    /// and, refused, the whole reading in `ReloadApplied::Refused`, for the host to drop off the
+    /// thread of the frame — or to apply later.
     pub fn apply(self, document: &mut Document, saved: &mut SavedState) -> ReloadApplied {
         let refused = if saved.saves() {
             Some(SaveError::SaveUnderWay)
@@ -223,10 +224,10 @@ impl ReloadedDocument {
         } else {
             None
         };
-        if let Some(refused) = refused {
-            return ReloadApplied {
-                outcome: Err(refused),
-                released: Released::of(Box::new(self.document), None),
+        if let Some(error) = refused {
+            return ReloadApplied::Refused {
+                error,
+                read: Box::new(self),
             };
         }
         let (_, old) = document.replace_with(self.document);
@@ -235,20 +236,39 @@ impl ReloadedDocument {
             self.file,
             self.shards,
         );
-        ReloadApplied {
-            outcome: Ok(self.report),
+        ReloadApplied::Applied {
+            report: self.report,
             released: Released::of(old, None),
         }
     }
 }
 
-/// What `ReloadedDocument::apply` gives: what the reading met, or why the document read was not
-/// put in place; and the document the session no longer needs — the one replaced, or the one
-/// read when refused — for the host to drop off the thread of the frame.
-#[derive(Debug)]
-pub struct ReloadApplied {
-    /// What the reading met; refused when nothing was replaced.
-    pub outcome: Result<ReadReport, SaveError>,
-    /// The document the session no longer needs.
-    pub released: Released,
+/// What `ReloadedDocument::apply` gives. Either way, what the session no longer needs comes
+/// back whole, for the host to drop off the thread of the frame.
+pub enum ReloadApplied {
+    /// The document read is in place: what its reading met, and the document it replaced.
+    Applied {
+        /// What the reading met.
+        report: ReadReport,
+        /// The document replaced.
+        released: Released,
+    },
+    /// Nothing replaced: why, and the whole reading.
+    Refused {
+        /// Why (`scene.unsaved_changes`, `scene.save_under_way`).
+        error: SaveError,
+        /// The reading, untouched.
+        read: Box<ReloadedDocument>,
+    },
+}
+
+impl ReloadApplied {
+    /// What the reading met, or why it was refused; what the session no longer needs dropped
+    /// here, on the calling thread.
+    pub fn outcome(self) -> Result<ReadReport, SaveError> {
+        match self {
+            Self::Applied { report, .. } => Ok(report),
+            Self::Refused { error, .. } => Err(error),
+        }
+    }
 }

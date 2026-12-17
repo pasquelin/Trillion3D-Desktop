@@ -36,7 +36,11 @@ use crate::settings::SceneSaveSettings;
 
 /// The snapshot of a document for a save: its copy, filled page by page.
 pub struct SaveSnapshot {
-    copy: Document,
+    /// The copy, in its box from the start to the job and to the open document that takes it:
+    /// never moved out of it; `None` once taken (`finish`).
+    copy: Option<Box<Document>>,
+    /// The revision of the document the snapshot holds.
+    revision: Revision,
     /// The records of the document at the moment of the save: the objects made since are not
     /// in it.
     length: u32,
@@ -61,7 +65,7 @@ impl SaveSnapshot {
         settings: &SceneSaveSettings,
         room: Option<SnapshotRoom>,
     ) -> Self {
-        let mut copy = room.map_or_else(Document::new, |room| *room.0);
+        let mut copy = room.map_or_else(|| Box::new(Document::new()), |room| room.0);
         copy.compact_dead_factor = document.compact_dead_factor;
         copy.revision = document.revision;
         copy.generation = document.generation;
@@ -78,7 +82,8 @@ impl SaveSnapshot {
             copy.tail.push(range);
         }
         Self {
-            copy,
+            revision: copy.revision(),
+            copy: Some(copy),
             length: to_u32(document.records.len()),
             page_objects: settings.snapshot_page_objects.max(1),
             next: 0,
@@ -87,7 +92,7 @@ impl SaveSnapshot {
 
     /// The revision of the document the snapshot holds.
     pub fn revision(&self) -> Revision {
-        self.copy.revision()
+        self.revision
     }
 
     /// Whether every page is copied.
@@ -180,8 +185,12 @@ impl SaveSnapshot {
 
     /// Takes the copy, once every page is copied; `None` while pages are left. The snapshot is
     /// then spent: its copy is the job's.
-    pub fn finish(&mut self) -> Option<Document> {
-        self.is_done().then(|| core::mem::take(&mut self.copy))
+    pub fn finish(&mut self) -> Option<Box<Document>> {
+        if self.is_done() {
+            self.copy.take()
+        } else {
+            None
+        }
     }
 
     /// Copies the records from `self.next` up to `end`.
@@ -191,8 +200,11 @@ impl SaveSnapshot {
         types: &FrozenTypes,
         end: u32,
     ) -> Result<(), DocumentError> {
+        let Some(copy) = self.copy.as_deref_mut() else {
+            return Ok(());
+        };
         while self.next < end {
-            copy_record(document, types, self.next, &mut self.copy)?;
+            copy_record(document, types, self.next, copy)?;
             self.next += 1;
         }
         Ok(())
@@ -831,6 +843,10 @@ impl Document {
         self.compact_dead_factor = old.compact_dead_factor;
         self.generation = fresh_generation();
         core::mem::swap(&mut self.work, &mut old.work);
+        // What the buffers know of the types goes with the document replaced: a reading may
+        // come with other types (a module reloaded), as `clear` says.
+        core::mem::swap(&mut self.work.copies, &mut old.work.copies);
+        core::mem::swap(&mut self.work.columns, &mut old.work.columns);
         (self.advance_revision(), old)
     }
 
@@ -840,11 +856,24 @@ impl Document {
     pub(crate) fn reserve_for_take(&mut self) {
         let records = self.records.len();
         if self.work.climbed.capacity() < records {
-            self.work.climbed = BitSet::with_capacity(records);
+            // Twice the records: the objects made during the save grow it rarely.
+            self.work.climbed = BitSet::with_capacity(records.saturating_mul(2));
         }
+        let most = records.saturating_mul(KIN_PER_RECORD);
         self.work
             .kin
-            .reserve(records.saturating_sub(self.work.kin.len()));
+            .reserve(most.saturating_sub(self.work.kin.len()));
+    }
+
+    /// Keeps the buffers of the end of the save under way as long as the records, an object
+    /// being made while it is noted (`place_record`): the end never allocates them.
+    pub(crate) fn reserve_for_a_record_made(&mut self) {
+        if self.watch.is_on()
+            && (self.work.climbed.capacity() < self.records.len()
+                || self.work.kin.capacity() < self.records.len().saturating_mul(KIN_PER_RECORD))
+        {
+            self.reserve_for_take();
+        }
     }
 
     /// Forgets the blocks as their file had them of the objects removed or touched since the
@@ -915,8 +944,8 @@ impl Renewed {
     }
 
     /// Hands over the copy these identities renewed, for the open document to take.
-    pub(crate) fn keep_copy(&mut self, copy: Document) {
-        self.copy = Some(Box::new(copy));
+    pub(crate) fn keep_copy(&mut self, copy: Box<Document>) {
+        self.copy = Some(copy);
     }
 }
 
@@ -941,7 +970,17 @@ pub(crate) struct ChangeWatch {
     places: Vec<u32>,
 }
 
+/// Fixed (structure): the most places the neighbours of the end of a save take per record:
+/// for each record changed, in each of the two versions, itself, its two siblings and the first
+/// child of its parent (eight), and each record climbed once as an ancestor (one).
+const KIN_PER_RECORD: usize = 9;
+
 impl ChangeWatch {
+    /// Whether the changes are noted.
+    pub(crate) fn is_on(&self) -> bool {
+        self.from.is_some()
+    }
+
     /// The object at `at`, of the revision `before`, changes.
     #[inline]
     pub(crate) fn note(&mut self, at: u32, before: u64) {
@@ -1334,7 +1373,6 @@ mod tests {
         let mut ids = IdSource::new(SessionSeed(seed), 1)?;
         let options = SaveOptions {
             overwrite: false,
-            room: None,
             save_as: Some(SaveAs {
                 path,
                 key: DocumentKey(ids.next()),
@@ -1415,6 +1453,65 @@ mod tests {
         Ok(())
     }
 
+    /// A reload keeps the buffers of the document, but not what they know of the types: those
+    /// leave with the document replaced, as `clear` drops them, a reading coming maybe with
+    /// other types.
+    #[test]
+    fn a_reload_leaves_the_type_caches_with_the_document_replaced() -> Outcome {
+        let mut document = opened(TWO)?;
+        document.work.copies.push(1);
+        document.work.columns.push(None);
+        let (_, old) = document.replace_with(opened(TWO)?);
+        assert!(document.work.copies.is_empty() && document.work.columns.is_empty());
+        assert_eq!(old.work.copies, vec![1]);
+        assert_eq!(old.work.columns.len(), 1);
+        Ok(())
+    }
+
+    /// The end of a followed save allocates nothing for its neighbours nor its ancestors, even
+    /// when most objects moved and some were made during the save: reserved at its start, and
+    /// as objects are made.
+    #[test]
+    fn the_take_allocates_no_buffer_when_most_objects_moved() -> Outcome {
+        let types = things()?;
+        let mut text = String::from("format = \"t3dd.scene.v1\"\n");
+        for rank in 1..=64 {
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\n"
+            ));
+        }
+        let mut document = opened(&text)?;
+        let mut state = crate::save::SavedState::default();
+        let mut renewed = followed_copy(&mut document, &mut state, &types, 15)?;
+        let first = document
+            .find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1))
+            .ok_or("the first")?;
+        // Each object under the one before it: a chain as deep as the document.
+        let mut parent = first;
+        for rank in 2..=60 {
+            let slot = document
+                .find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank))
+                .ok_or("an object")?;
+            document.set_parent(slot, Some(parent), None)?;
+            parent = slot;
+        }
+        let mut ids = IdSource::new(t3dd_base::SessionSeed(17), 1)?;
+        let mut last = None;
+        for _ in 0..80 {
+            last = Some(document.insert_object(ids.next(), Some(parent), last, None, "")?);
+        }
+        let (climbed, kin) = (
+            document.work.climbed.capacity(),
+            document.work.kin.capacity(),
+        );
+        let taken = document.take_renewed(&mut renewed, &types)?;
+        assert!(matches!(taken, Taken::Taken(_)));
+        assert_eq!(document.work.climbed.capacity(), climbed);
+        assert_eq!(document.work.kin.capacity(), kin);
+        assert_eq!(document.len(), 64 + 80);
+        Ok(())
+    }
+
     /// A followed save that ends without its copy taken stops the note of the changes; the next
     /// one notes only the changes made since its own start.
     #[test]
@@ -1466,7 +1563,6 @@ mod tests {
             let mut ids = IdSource::new(SessionSeed(5), 1)?;
             let options = SaveOptions {
                 overwrite: false,
-                room: None,
                 save_as: Some(SaveAs {
                     path: path.clone(),
                     key: DocumentKey(ids.next()),

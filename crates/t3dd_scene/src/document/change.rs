@@ -865,6 +865,7 @@ impl Document {
                 let at = to_u32(self.records.len());
                 self.records.push(record);
                 self.watch.note(at, AS_READ);
+                self.reserve_for_a_record_made();
                 at
             }
         };

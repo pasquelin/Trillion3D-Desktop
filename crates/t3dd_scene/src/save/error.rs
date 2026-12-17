@@ -35,8 +35,9 @@ pub mod codes {
     );
 
     t3dd_base::error_code!(
-        /// A save of the document is under way: another save is refused until it ends
-        /// (`scene.saved`), and so is a reload while it runs.
+        /// A save of the document is under way: until it ends (`scene.saved`), another save of
+        /// any kind is refused; a reload is refused at its start while the save under way is
+        /// one under another path that the session follows, and at its end while any save is.
         pub SAVE_UNDER_WAY = "scene.save_under_way"
     );
 

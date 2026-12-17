@@ -30,7 +30,7 @@ pub use reload::{
 };
 pub use run::{
     FileStamp, Recorded, Released, SaveAs, SaveBegin, SaveOptions, SaveRun, SaveStorage, SaveWork,
-    Saved, SavedState, begin_save, snapshot_budget,
+    Saved, SavedState, begin_save, begin_save_in, snapshot_budget,
 };
 pub use serialize::{SaveLimits, SaveSerializer};
 pub use shards::{ShardStamp, read_shards, shard_count_in, shard_count_of, shard_path};

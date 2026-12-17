@@ -178,19 +178,33 @@ impl SavedState {
     /// A save under another path that leaves the session on the old file (`switch: false`)
     /// changes nothing here.
     ///
-    /// The save ends here, whatever comes. The document the copy replaces is not freed here:
-    /// it goes to `saved` (`Saved::released`), which the host drops off the thread of the
-    /// frame, in a job of the service family. Refused (`scene.save_not_followed`), the session
-    /// left on its file, when the document was read again or replaced whole since the copy: the
-    /// copy is written, the document is not the one it was taken from.
+    /// The save ends here, whatever comes: its mark, and only its own, leaves `SavedState`. The
+    /// document the copy replaces is not freed here: it comes back in `Recorded::released`,
+    /// with the identities the copy gave, for the host to drop off the thread of the frame, in
+    /// a job of the service family. Refused (`scene.save_not_followed`), the session left on its
+    /// file, when the document was replaced whole since the copy: the copy is written, the
+    /// document is not the one it was taken from; the copy comes back the same way. A `Saved`
+    /// already recorded changes nothing: whether `document` is clean, and nothing released.
     pub fn record(
         &mut self,
         saved: &mut Saved,
         document: &mut Document,
         types: &FrozenTypes,
     ) -> Recorded {
-        self.under_way = None;
-        drop(saved.token.take());
+        let Some(token) = saved.token.take() else {
+            return Recorded {
+                outcome: Ok(self.is_clean(document)),
+                released: None,
+            };
+        };
+        if self
+            .under_way
+            .as_ref()
+            .is_some_and(|mark| Arc::ptr_eq(&mark.ended, &token.0))
+        {
+            self.under_way = None;
+        }
+        drop(token);
         let mut released = None;
         if saved.followed {
             if let Some(mut renewed) = saved.renewed.take() {
@@ -203,9 +217,10 @@ impl SavedState {
                             released: Some(Released::of(copy, Some(renewed))),
                         };
                     }
-                    Ok(Taken::Nothing) => {}
+                    Ok(Taken::Nothing) => saved.renewed = Some(renewed),
                     Err(error) => {
                         document.stop_watch();
+                        saved.renewed = Some(renewed);
                         return Recorded {
                             outcome: Err(error.into()),
                             released: None,
@@ -226,11 +241,17 @@ impl SavedState {
         }
     }
 
-    /// Ends a save without `record`: refused by its job, or dropped. The host calls it on any
-    /// end of a save that is not recorded, so that the next save, or a reload, is not refused
-    /// for it, and the document stops noting its changes for a copy that will never come.
+    /// Forgets a save that ended without `record` — refused by its job, given up: its token
+    /// dropped —, and stops the note of the changes it took for a copy that will never come.
+    /// Only a mark whose token is dropped goes: a save begun since, still under way, keeps its
+    /// own.
     pub fn save_ended(&mut self, document: &mut Document) {
-        if self.under_way.take().map(|mark| mark.kind) == Some(UnderWay::Followed) {
+        if self
+            .under_way
+            .as_ref()
+            .is_some_and(|mark| mark.ended.load(Ordering::Acquire))
+            && self.under_way.take().map(|mark| mark.kind) == Some(UnderWay::Followed)
+        {
             document.stop_watch();
         }
     }
@@ -274,9 +295,6 @@ pub struct SaveOptions {
     pub overwrite: bool,
     /// `scene.save_as`: the path of the copy, and whether the session follows it (`switch`).
     pub save_as: Option<SaveAs>,
-    /// The room a former save released, emptied off the frame (`Released::into_room`): the
-    /// copy of this save fills it instead of a new document.
-    pub room: Option<SnapshotRoom>,
 }
 
 /// A save under another path (`scene.save_as`, docs/design/scene.md §3.13): a copy with an
@@ -309,8 +327,20 @@ pub enum SaveBegin {
 pub fn begin_save(
     document: &mut Document,
     saved: &mut SavedState,
-    mut options: SaveOptions,
+    options: SaveOptions,
     settings: &SceneSaveSettings,
+) -> Result<SaveBegin, SaveError> {
+    begin_save_in(document, saved, options, (settings, &mut None))
+}
+
+/// As `begin_save`, the copy filling `room` — a document a former save released, emptied off
+/// the thread of the frame (`Released::into_room`) — instead of a new one. The room is taken
+/// only when the save begins: refused or `Unchanged`, it stays in `room`, never freed here.
+pub fn begin_save_in(
+    document: &mut Document,
+    saved: &mut SavedState,
+    options: SaveOptions,
+    (settings, room): (&SceneSaveSettings, &mut Option<SnapshotRoom>),
 ) -> Result<SaveBegin, SaveError> {
     let followed = options
         .save_as
@@ -362,7 +392,7 @@ pub fn begin_save(
         },
         ended: Arc::clone(&ended),
     });
-    let room = options.room.take();
+    let room = room.take();
     Ok(SaveBegin::Begun(Box::new(SaveRun {
         token: Some(SaveToken(ended)),
         snapshot: SaveSnapshot::begin_in(document, settings, room),
@@ -479,7 +509,7 @@ impl SaveStorage for JobCtx<'_> {
 pub struct SaveWork {
     /// Ends the save when dropped, unless handed to what the job gives.
     token: Option<SaveToken>,
-    copy: Document,
+    copy: Box<Document>,
     revision: Revision,
     plan: WorkPlan,
     /// The path hints `refresh_path_hints` brought up to date.
@@ -703,7 +733,7 @@ fn oversized(files: &[SaveFile<'_>], warn_bytes: u64) -> Vec<(StoragePath, u64)>
 /// taken, the one a reload replaced or the one it read and could not apply —, whole, with the
 /// identities a renewal gave: the host drops it off the thread of the frame, in a job of the
 /// service family, so that its millions of buffers are never freed in a frame; or empties it
-/// there as the room of the next copy (`into_room`, `SaveOptions::room`).
+/// there as the room of the next copy (`into_room`, `begin_save_in`).
 pub struct Released {
     document: Box<Document>,
     renewed: Option<Renewed>,
@@ -721,7 +751,7 @@ impl Released {
     }
 
     /// The document emptied, its buffers kept, as the room the copy of a next save fills
-    /// (`SaveOptions::room`): the emptying frees its values, so it runs in the job.
+    /// (`begin_save_in`): the emptying frees its values, so it runs in the job.
     pub fn into_room(self) -> SnapshotRoom {
         drop(self.renewed);
         SnapshotRoom::emptied(self.document)
