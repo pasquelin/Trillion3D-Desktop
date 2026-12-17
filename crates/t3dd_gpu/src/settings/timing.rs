@@ -7,12 +7,14 @@
 //! size here, at its creation; the history of the ranges, at the opening of the device. Each
 //! default and each bound is written once, here.
 
-use core::num::{NonZeroU32, NonZeroUsize};
+use core::num::NonZeroU32;
 
 use t3dd_base::{MS_PER_SECOND, noise::real};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::fact_names::DISPLAY_MAX_REFRESH_HZ;
-use t3dd_settings::{FactView, SettingChoice, SettingSetValue, SettingValue, Settings};
+use t3dd_settings::{
+    FactView, FieldIndex, SettingChoice, SettingSetDecl, SettingSetValue, SettingValue, Settings,
+};
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
@@ -190,16 +192,6 @@ pub struct GpuTimingSettings {
     pub drift_tolerance_ppm: u32,
 }
 
-/// The size of the history of the ranges of timing, as the settings ask it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct RangeHistorySize {
-    /// Its places: `gpu.timing.history_images` × `gpu.timing.ranges_per_image`, at most the
-    /// ceiling.
-    pub(crate) places: NonZeroUsize,
-    /// Whether the ceiling, `gpu.timing.range_history_bytes`, cut it.
-    pub(crate) capped: bool,
-}
-
 /// Which ranges of timing the card times (`gpu.timing.scopes`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.timing_scopes_choice")]
@@ -257,30 +249,19 @@ impl GpuTimingSettings {
         Ok(NonZeroU32::new(ranges).unwrap_or(NonZeroU32::MIN))
     }
 
-    /// The size of the history of the ranges, `per_image` ranges an image:
-    /// `gpu.timing.history_images` × `per_image` places, at most
-    /// `gpu.timing.range_history_bytes` ÷ the bytes of a place, each checked against its range.
+    /// The most places of the history of the ranges: `gpu.timing.range_history_bytes` ÷ the
+    /// bytes of a place, checked against its range.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` outside its range.
-    pub(crate) fn range_history_size(
-        &self,
-        per_image: NonZeroU32,
-    ) -> Result<RangeHistorySize, GpuError> {
-        let images = self.history_images()?;
+    pub(crate) fn range_history_ceiling(&self) -> Result<usize, GpuError> {
         let bytes = within(
             Self::RANGE_HISTORY_BYTES,
             Self::RANGE_HISTORY_BYTES_RANGE,
             self.range_history_bytes,
         )?;
-        let ceiling = crate::retire::widen(bytes) / crate::timing::RANGE_PLACE_BYTES;
-        let wanted = crate::retire::widen(images.get())
-            .saturating_mul(crate::retire::widen(per_image.get()));
-        Ok(RangeHistorySize {
-            places: NonZeroUsize::new(wanted.min(ceiling)).unwrap_or(NonZeroUsize::MIN),
-            capped: wanted > ceiling,
-        })
+        Ok(crate::retire::widen(bytes) / crate::timing::RANGE_PLACE_BYTES)
     }
 
     /// The places of the outputs, `gpu.timing.outputs`, checked against its range.
@@ -353,6 +334,29 @@ pub(crate) fn carry_timing_setting(device: &GpuDevice, values: &dyn SettingSetVa
     if let Some(timing) = value_as::<GpuTimingSettings>(values) {
         device.timing.carry(timing);
     }
+}
+
+/// Tells `device` the value of `gpu.timing.history_images` that waits for the reload of the
+/// surfaces (`waiting`, `None` once none waits), when `set` and `field` name it: the history of
+/// the ranges takes it at its next service point, needing no reload. A value the set refuses,
+/// or outside the range, waits as if none did.
+pub(crate) fn carry_waiting_timing_setting(
+    device: &GpuDevice,
+    set: &'static SettingSetDecl,
+    field: FieldIndex,
+    waiting: Option<&SettingValue>,
+) {
+    if !core::ptr::eq(set, GpuTimingSettings::DECL)
+        || field != GpuTimingSettings::HISTORY_IMAGES.field
+    {
+        return;
+    }
+    let images = waiting.and_then(|value| {
+        let mut next = GpuTimingSettings::default();
+        next.write(field, value).ok()?;
+        next.history_images().ok().map(NonZeroU32::get)
+    });
+    device.timing.carry_waiting_history_images(images);
 }
 
 /// `gpu.timing.history_images` on `history_ms` milliseconds at `rate_hz` images a second,

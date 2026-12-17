@@ -2066,6 +2066,37 @@ mod objects_served {
         Ok(test_settings_service(registry, TEST_SAVES_SOURCE))
     }
 
+    /// A display of another rate read while the module runs, through the registry of the
+    /// settings: `gpu.timing.history_images` follows its rule and waits for the reload of the
+    /// surfaces; the module is told it waits, and the history of the ranges, which needs no
+    /// reload, takes it at its next service point, reaching `gpu.timing.history_ms` back at the
+    /// new rate (amendment 75 line 3). Fault seen failing: the value held waiting, the module
+    /// not told, the history kept at its size of the opening.
+    #[test]
+    fn a_display_of_another_rate_resizes_the_history_of_the_times() -> Outcome {
+        use t3dd_settings::SettingsEntry;
+        use t3dd_settings::fact_names::DISPLAY_MAX_REFRESH_HZ;
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        // Opened without a display read: 2 000 images of 32 ranges.
+        assert_eq!(device.timing.history_images(), 2_000);
+        assert_eq!(device.timing.history_places(), 64_000);
+        // A display of 240 Hz: two seconds are 480 images.
+        let facts = FactSet::new().with(DISPLAY_MAX_REFRESH_HZ, FactValue::Float(240.0));
+        let _ = running.settings.apply(1, SettingsEntry::Facts(facts));
+        running.settings.close_pass(&running.registry);
+        let mut ctx = ServiceContext::main(&mut running.world);
+        let report = serve_point_lending(&mut running.host, &mut ctx, Some(&mut running.settings));
+        assert_eq!(report.waits_told, 1, "{report:?}");
+        assert_eq!(device.timing.history_images(), 480);
+        device.serve_timing();
+        assert_eq!(device.timing.history_places(), 480 * 32);
+        assert_eq!(device.timing.images_held(), 480);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
     /// The buffers, the views and the samplers `device` holds.
     fn held(device: &GpuDevice) -> (u32, u32, u32) {
         let objects = &device.objects;

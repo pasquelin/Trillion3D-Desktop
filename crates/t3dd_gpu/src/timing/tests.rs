@@ -265,28 +265,48 @@ fn the_history_is_resized_at_the_service_point_when_its_images_change() {
     // Unchanged, the next service point allocates nothing.
     let counted = t3dd_base::test_support::allocations_of!(|| device.serve_timing());
     assert_eq!(counted, 0, "no allocation once resized");
-    // A ceiling under the size asked: cut, said and counted once per size.
+    // A ceiling under the size asked: cut, said and counted once the size is taken, once per
+    // size asked.
     let capped = GpuTimingSettings {
         history_images: 4_000,
         range_history_bytes: 65_536,
         ..GpuTimingSettings::default()
     };
     device.timing.carry(&capped);
-    device.timing.carry(&capped);
+    assert_eq!(device.timing_counts().history_cuts, 0, "counted when taken");
+    device.serve_timing();
     device.serve_timing();
     let counts = device.timing_counts();
     assert_eq!(counts.history_places, 65_536 / 56);
     assert_eq!((counts.history_capped, counts.history_cuts), (true, 1));
     assert_eq!(ranges(&device), before);
-    // A command reading the history at the service point puts the resize off, never waits.
+    // The size already at the ceiling, more images asked: the same size, cut once more.
+    device.timing.carry(&GpuTimingSettings {
+        history_images: 5_000,
+        ..capped
+    });
+    device.serve_timing();
+    let counts = device.timing_counts();
+    assert_eq!(counts.history_places, 65_536 / 56);
+    assert_eq!((counts.history_capped, counts.history_cuts), (true, 2));
+    // A command reading the history at the service point puts the swap off, never waits: the
+    // ring made stays ready, takes the ranges that came since, and is swapped at a next service
+    // point without being made again.
     device.timing.carry(&fewer);
     {
         let _reading = device.timing.history.try_borrow();
         device.serve_timing();
         assert_eq!(device.timing.history_places(), 65_536 / 56);
+        assert!(device.timing_counts().history_capped, "settled at the swap");
     }
-    device.serve_timing();
+    let point = submit_nested(&device, outer, inner);
+    device.timing.note_image(main, point.value, IMAGE);
+    let counted = t3dd_base::test_support::allocations_of!(|| device.serve_timing());
+    assert_eq!(counted, 0, "the ring ready swapped, not made again");
     assert_eq!(device.timing.history_places(), 320);
+    let counts = device.timing_counts();
+    assert_eq!((counts.history_capped, counts.history_cuts), (false, 2));
+    assert_eq!(ranges(&device).len(), before.len() + 1);
 }
 
 #[test]

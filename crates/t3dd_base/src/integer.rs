@@ -188,6 +188,15 @@ narrowing!(
     u64 => u8
 );
 
+/// A count of the machine (a length, a capacity) as a `u64`, `u64::MAX` past what a `u64`
+/// holds: exact wherever a count of the machine is at most 64 bits wide, saturated on a wider
+/// one, never cut.
+#[must_use]
+#[inline]
+pub fn saturated_u64(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
 /// Fixed (structure): the halves of a word, and the values of a pair a word holds.
 const HALVES: usize = 2;
 
@@ -240,8 +249,19 @@ mod tests {
         greatest_common_divisor_u64, greatest_common_divisor_u128, high_half, low_half,
         pair_of_word, saturated_u8, saturated_u8_of, saturated_u8_of_u16, saturated_u8_of_u32,
         saturated_u16, saturated_u16_of_u32, saturated_u16_of_u128, saturated_u32,
-        saturated_u32_of, saturated_u32_of_u128, word_of_halves, word_of_pair,
+        saturated_u32_of, saturated_u32_of_u128, saturated_u64, word_of_halves, word_of_pair,
     };
+
+    /// A count of the machine is kept whole in 64 bits.
+    #[test]
+    fn a_count_of_the_machine_is_kept_whole_in_64_bits() {
+        assert_eq!(saturated_u64(0), 0);
+        assert_eq!(saturated_u64(7), 7);
+        assert_eq!(
+            saturated_u64(usize::MAX),
+            u64::try_from(usize::MAX).unwrap_or(u64::MAX)
+        );
+    }
 
     #[test]
     fn the_greatest_common_divisor_divides_both() {

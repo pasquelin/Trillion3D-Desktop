@@ -121,7 +121,7 @@ impl ReferenceTiming {
         };
         let mut count = 0;
         for (rank, (written, kept)) in self.written.iter().zip(aside.iter_mut()).enumerate() {
-            let queue = NativeQueue(u32::try_from(rank).unwrap_or(u32::MAX));
+            let queue = NativeQueue(t3dd_base::saturated_u32(rank));
             let reached = objects.completed(queue);
             while count < out.len() {
                 let Some(stamp) = kept.take().or_else(|| written.pop()) else {

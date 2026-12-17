@@ -59,7 +59,9 @@ use std::sync::Mutex;
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{FrameIndex, MonotonicClock, NS_PER_MS, Nanos, low_half};
+use t3dd_base::{
+    FrameIndex, MonotonicClock, NS_PER_MS, Nanos, low_half, saturated_u32, saturated_u64,
+};
 use t3dd_collections::{FixedRecord, NameId, RingRead, RingReader, SequencedRing};
 use t3dd_profiling::{GpuApi, GpuClock, GpuTimeline};
 
@@ -510,7 +512,7 @@ impl QueueRanges {
 
     /// Drops the ranges left open, their zones closed where they began; their count.
     fn drop_open(&mut self) -> u64 {
-        let lost = count_of(self.open.len()).saturating_add(u64::from(self.beyond));
+        let lost = saturated_u64(self.open.len()).saturating_add(u64::from(self.beyond));
         while let Some(open) = self.open.pop() {
             if open.zone {
                 self.close_zone(open.ticks);
@@ -614,6 +616,14 @@ struct TimingServe {
     calibrated_at: Option<Nanos>,
     /// The history, written here alone.
     history: SequencedRing<KeptRange>,
+    /// The size the history was last settled to (the places asked, `history_images` ×
+    /// `ranges_per_image`, and those taken under its ceiling): a change of it, cut or not, is
+    /// settled once.
+    history_size: HistorySize,
+    /// The history of the new size, made and filled at a service point whose swap a command
+    /// reading the history put off: kept, filled again with what came since, swapped at a next
+    /// one, never made again for the same size.
+    history_ready: Option<ReadyHistory>,
     /// The images being summed, one per place of output (`gpu.timing.outputs`).
     sums: Box<[OutputSum]>,
     /// The service points served.
@@ -626,6 +636,39 @@ struct TimingServe {
     /// Whether the timelines were taken or made, at the first calibration: one the profiler
     /// refused is asked no more.
     timelines_asked: bool,
+}
+
+/// A history of a new size, waiting for its swap.
+struct ReadyHistory {
+    /// The ring, its places the new size.
+    ring: SequencedRing<KeptRange>,
+    /// The sequence of the newest range of the old history copied in it.
+    copied: u64,
+}
+
+/// The size of the history of the ranges: `images` × `per_image` places asked, at most
+/// `ceiling`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct HistorySize {
+    /// The places asked, before the ceiling.
+    asked: usize,
+    /// The places taken: those asked, at most the ceiling, at least one.
+    places: NonZeroUsize,
+}
+
+impl HistorySize {
+    fn of(images: u32, per_image: NonZeroU32, ceiling: usize) -> Self {
+        let asked = widen(images).saturating_mul(widen(per_image.get()));
+        Self {
+            asked,
+            places: NonZeroUsize::new(asked.min(ceiling)).unwrap_or(NonZeroUsize::MIN),
+        }
+    }
+
+    /// Whether the ceiling cut it.
+    const fn capped(self) -> bool {
+        self.asked > self.places.get()
+    }
 }
 
 /// The times of the card of a device: made at its opening, served at the service point of the
@@ -646,15 +689,17 @@ pub(crate) struct DeviceTiming {
     images_held: AtomicU32,
     /// `gpu.timing.ranges_per_image` at the opening.
     ranges_per_image: NonZeroU32,
-    /// `gpu.timing.history_images`, carried at each change: the bound of `images` in
-    /// `gpu.timing.get`.
+    /// `gpu.timing.history_images` as it runs, carried at each change.
     history_images: AtomicU32,
-    /// The places the settings ask of the history, carried at each change; the service point
-    /// resizes the history to them.
-    history_wanted: AtomicUsize,
-    /// Whether `gpu.timing.range_history_bytes` cut the size asked last.
+    /// The value of `gpu.timing.history_images` that waits for the reload of the surfaces
+    /// (a display of another rate, `gpu.timing.history_ms` changed), told by the registry; 0
+    /// for none. The history takes it at once: it needs no reload.
+    history_images_waiting: AtomicU32,
+    /// `gpu.timing.range_history_bytes` ÷ 56, carried at each change: the most places.
+    history_ceiling: AtomicUsize,
+    /// Whether `gpu.timing.range_history_bytes` cut the size of the history now.
     history_capped: AtomicBool,
-    /// The sizes `gpu.timing.range_history_bytes` cut since the opening.
+    /// The sizes of the history `gpu.timing.range_history_bytes` cut since the opening.
     history_cuts: AtomicU64,
     /// `gpu.timing.scopes`, carried at each change.
     scopes: AtomicU8,
@@ -711,8 +756,9 @@ impl DeviceTiming {
         settings: &GpuTimingSettings,
     ) -> Result<Self, GpuError> {
         let per_image = settings.ranges_per_image()?;
-        let size = settings.range_history_size(per_image)?;
         let history_images = settings.history_images()?;
+        let ceiling = settings.range_history_ceiling()?;
+        let size = HistorySize::of(history_images.get(), per_image, ceiling);
         let calibration_ms = settings.calibration_ms()?;
         let max_deviation_ns = settings.calibration_max_deviation_ns()?;
         let calibration_tries = settings.calibration_tries()?;
@@ -742,6 +788,8 @@ impl DeviceTiming {
                 calibration: None,
                 calibrated_at: None,
                 history,
+                history_size: size,
+                history_ready: None,
                 sums: vec![OutputSum::default(); widen(outputs)].into_boxed_slice(),
                 serves: 0,
                 was_off: false,
@@ -755,9 +803,10 @@ impl DeviceTiming {
             images_held: AtomicU32::new(images_in(size.places.get(), per_image)),
             ranges_per_image: per_image,
             history_images: AtomicU32::new(history_images.get()),
-            history_wanted: AtomicUsize::new(size.places.get()),
-            history_capped: AtomicBool::new(size.capped),
-            history_cuts: AtomicU64::new(u64::from(size.capped)),
+            history_images_waiting: AtomicU32::new(0),
+            history_ceiling: AtomicUsize::new(ceiling),
+            history_capped: AtomicBool::new(size.capped()),
+            history_cuts: AtomicU64::new(u64::from(size.capped())),
             scopes: AtomicU8::new(scopes_word(settings.scopes)),
             calibration_ms: AtomicU32::new(calibration_ms),
             max_deviation_ns: AtomicU32::new(max_deviation_ns),
@@ -783,22 +832,21 @@ impl DeviceTiming {
     /// Takes the new values of `gpu.timing.scopes`, `gpu.timing.calibration_ms`,
     /// `gpu.timing.calibration_max_deviation_ns`, `gpu.timing.calibration_tries`,
     /// `gpu.timing.drift_tolerance_ppm`, and the size of the history of the ranges
-    /// (`gpu.timing.history_images`, `gpu.timing.range_history_bytes`; a size the ceiling cuts
-    /// is counted): read from the next service point. A value outside its range keeps the one
-    /// before.
+    /// (`gpu.timing.history_images` as it runs, `gpu.timing.range_history_bytes`): read from the
+    /// next service point, which resizes the history. A value outside its range keeps the one
+    /// before. A value of `history_images` that waited and now runs waits no more.
     pub(crate) fn carry(&self, settings: &GpuTimingSettings) {
-        if let (Ok(images), Ok(size)) = (
-            settings.history_images(),
-            settings.range_history_size(self.ranges_per_image),
-        ) {
+        if let Ok(images) = settings.history_images() {
             self.history_images.store(images.get(), Ordering::Relaxed);
-            let before = self
-                .history_wanted
-                .swap(size.places.get(), Ordering::Relaxed);
-            self.history_capped.store(size.capped, Ordering::Relaxed);
-            if size.capped && before != size.places.get() {
-                self.history_cuts.fetch_add(1, Ordering::Relaxed);
-            }
+            let _ = self.history_images_waiting.compare_exchange(
+                images.get(),
+                0,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+        if let Ok(ceiling) = settings.range_history_ceiling() {
+            self.history_ceiling.store(ceiling, Ordering::Relaxed);
         }
         self.scopes
             .store(scopes_word(settings.scopes), Ordering::Relaxed);
@@ -892,9 +940,22 @@ impl DeviceTiming {
         self.images_held.load(Ordering::Relaxed)
     }
 
-    /// `gpu.timing.history_images` as carried: the most images `gpu.timing.get` is asked.
+    /// Takes the value of `gpu.timing.history_images` that waits for the reload of the
+    /// surfaces, `None` when none waits any more: the history of the ranges, which needs no
+    /// reload, takes it from the next service point, so that it reaches `gpu.timing.history_ms`
+    /// back at the rate of the displays as soon as that rate changes.
+    pub(crate) fn carry_waiting_history_images(&self, waiting: Option<u32>) {
+        self.history_images_waiting
+            .store(waiting.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// `gpu.timing.history_images` the history follows: the value that waits for the surfaces,
+    /// else the one that runs. The most images `gpu.timing.get` is asked.
     pub(crate) fn history_images(&self) -> u32 {
-        self.history_images.load(Ordering::Relaxed)
+        match self.history_images_waiting.load(Ordering::Relaxed) {
+            0 => self.history_images.load(Ordering::Relaxed),
+            waiting => waiting,
+        }
     }
 
     /// The ranges an image counts in the history, `gpu.timing.ranges_per_image` at the opening.
@@ -919,38 +980,68 @@ impl DeviceTiming {
     }
 
     /// Resizes the history of the ranges to the places the settings ask, at the service point,
-    /// off the image: a new ring, the newest ranges copied into it, swapped for the old one.
-    /// A command reading the history at that instant puts it off to the next service point.
-    /// Nothing when the size did not change: no allocation at a service point of the steady
-    /// state.
+    /// off the image: a new ring, made once per size, the newest ranges copied into it from the
+    /// writer, then swapped for the old one. A command reading the history at that instant puts
+    /// the swap off: the ring stays ready, and the next service point copies what came since
+    /// and tries the swap again, without making it again. Nothing when the size asked did not
+    /// change: no allocation at a service point of the steady state. A change the ceiling cuts
+    /// is counted once it is settled, the size taken or not.
     fn resize_history(&self, part: &mut TimingServe) {
-        let wanted = self.history_wanted.load(Ordering::Relaxed);
-        let Some(places) = NonZeroUsize::new(wanted) else {
+        let size = HistorySize::of(
+            self.history_images(),
+            self.ranges_per_image,
+            self.history_ceiling.load(Ordering::Relaxed),
+        );
+        if size.places.get() == part.history.capacity() {
+            part.history_ready = None;
+            self.settle_history(part, size);
             return;
+        }
+        let ready = match part.history_ready.take() {
+            Some(ready) if ready.ring.capacity() == size.places.get() => ready,
+            _ => ReadyHistory {
+                ring: SequencedRing::new(size.places),
+                copied: 0,
+            },
         };
-        if places.get() == part.history.capacity() {
-            return;
-        }
-        let mut ring = SequencedRing::new(places);
-        {
-            let Ok(old) = self.history.try_borrow() else {
-                return;
-            };
-            let newest = old.newest();
-            let after = newest.saturating_sub(count_of(places.get().min(old.capacity())));
-            old.read_after(after, |_, kept| {
-                ring.push(kept);
-            });
-        }
+        let ReadyHistory { mut ring, copied } = ready;
+        let source = part.history.reader();
+        let newest = source.newest();
+        let after = newest
+            .saturating_sub(saturated_u64(size.places.get().min(source.capacity())))
+            .max(copied);
+        source.read_after(after, |_, kept| {
+            ring.push(kept);
+        });
         let Ok(mut reader) = self.history.try_borrow_mut() else {
+            part.history_ready = Some(ReadyHistory {
+                ring,
+                copied: newest,
+            });
             return;
         };
         *reader = ring.reader();
-        part.history = ring;
+        drop(reader);
+        let old = core::mem::replace(&mut part.history, ring);
+        drop(old);
         self.images_held.store(
-            images_in(places.get(), self.ranges_per_image),
+            images_in(size.places.get(), self.ranges_per_image),
             Ordering::Relaxed,
         );
+        self.settle_history(part, size);
+    }
+
+    /// Notes that the history has the size `size` asks: whether its ceiling cut it, and, for a
+    /// size asked or cut anew that it cuts, one cut more.
+    fn settle_history(&self, part: &mut TimingServe, size: HistorySize) {
+        if part.history_size == size {
+            return;
+        }
+        part.history_size = size;
+        self.history_capped.store(size.capped(), Ordering::Relaxed);
+        if size.capped() {
+            self.history_cuts.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// `gpu.timing.scopes` as carried.
@@ -1095,7 +1186,7 @@ impl DeviceTiming {
         let begun = match stamp.mark {
             TimestampMark::Begin(label) => {
                 if queue.open.len() < queue.open.capacity() {
-                    let depth = u32::try_from(queue.open.len()).unwrap_or(u32::MAX);
+                    let depth = saturated_u32(queue.open.len());
                     let zone = scopes.keeps(depth) && queue.open_zone(label, stamp.ticks);
                     queue.open.push(OpenRange {
                         label,
@@ -1126,7 +1217,7 @@ impl DeviceTiming {
         if zone {
             queue.close_zone(stamp.ticks);
         }
-        let depth = u32::try_from(queue.open.len()).unwrap_or(u32::MAX);
+        let depth = saturated_u32(queue.open.len());
         if !scopes.keeps(depth) {
             return;
         }
@@ -1250,7 +1341,7 @@ impl DeviceTiming {
             lost_by_realization,
             marks_lost: self.marks_lost.load(Ordering::Relaxed),
             outputs_replaced: self.outputs_replaced.load(Ordering::Relaxed),
-            history_places: count_of(self.history_places()),
+            history_places: saturated_u64(self.history_places()),
             images_held: self.images_held(),
             history_capped: self.history_capped.load(Ordering::Relaxed),
             history_cuts: self.history_cuts.load(Ordering::Relaxed),
@@ -1264,7 +1355,7 @@ impl DeviceTiming {
     pub(crate) fn read_history(&self, mut visit: impl FnMut(TimedRange)) {
         let history = self.reader();
         let newest = history.newest();
-        let after = newest.saturating_sub(count_of(history.capacity()));
+        let after = newest.saturating_sub(saturated_u64(history.capacity()));
         history.read_after(after, |_, kept| {
             if let Some(range) = kept.range() {
                 visit(range);
@@ -1417,7 +1508,7 @@ fn mark_of(
 ) -> Option<NumberedImage> {
     let newest = reader.newest();
     let oldest = newest
-        .saturating_sub(count_of(reader.capacity()))
+        .saturating_sub(saturated_u64(reader.capacity()))
         .max(*seen);
     *seen = newest;
     ((oldest + 1)..=newest)
@@ -1430,16 +1521,9 @@ fn mark_of(
         })
 }
 
-/// `count` as a count of 64 bits; past it, its highest.
-fn count_of(count: usize) -> u64 {
-    u64::try_from(count).unwrap_or(u64::MAX)
-}
-
 /// The images `places` hold at `per_image` ranges an image, at least one.
 fn images_in(places: usize, per_image: NonZeroU32) -> u32 {
-    u32::try_from(places / widen(per_image.get()))
-        .unwrap_or(u32::MAX)
-        .max(1)
+    saturated_u32(places / widen(per_image.get())).max(1)
 }
 
 /// Fixed (structure): the bit of the sequence of a publication set while it is written.
