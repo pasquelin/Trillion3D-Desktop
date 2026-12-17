@@ -837,10 +837,12 @@ fn the_steps_after_a_trim_make_no_buffer() {
 }
 
 /// Fixed (test): the least entities born at a step of `play_varying`, and how many more a step
-/// may bear: the records a step publishes (the births, the disappearances of the step before)
-/// vary from step to step, always past the power of two under them, so that the room a trim
-/// leaves (the power of two above the need of the last lots) holds every step after it.
-const BORN_LEAST: u64 = 40;
+/// may bear: the records a step publishes (its births, the disappearances of the births of the
+/// step before, and the sixteen movers at most) vary from step to step within one power of two,
+/// from 2 × 34 = 68 past 64 to 2 × 53 + 16 = 122 under 128, so that the room a trim leaves (the
+/// power of two above the need of the last lots) holds every step after it, whatever the slots
+/// the trim measured.
+const BORN_LEAST: u64 = 34;
 const BORN_SPREAD: u64 = 20;
 
 /// Plays `steps` of `track` from `start`, one at a time, the entities born at the step before

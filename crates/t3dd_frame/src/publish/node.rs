@@ -56,7 +56,7 @@ use t3dd_tasks::{
 };
 
 use super::channel_out::ChannelRounds;
-use super::lanes::{KeptLanes, LaneReserve, SlotPublication, TrimBytes};
+use super::lanes::{KeptLanes, LaneReserve, Reserved, SlotPublication, TrimBytes};
 use super::record::{TransformRecord, flags};
 use super::sets::{CpuInterpolated, LatePresented};
 use crate::ring::FrameSlot;
@@ -269,39 +269,73 @@ pub(crate) struct PublishReserves {
 }
 
 impl PublishReserves {
+    /// The families a step marked, which the trim brings (`FrameSlot::trim_measured`).
+    #[inline]
+    pub(crate) fn reserved(&self) -> Reserved {
+        Reserved {
+            transforms: self.transforms.marked(),
+            sets: self.sets.marked(),
+        }
+    }
+
     /// The trim of the lot of service, node S5, off the steps (`frame.md` amendment 71): the
     /// last lots of the free slots it trimmed needed `transforms` and `sets`
-    /// (`FrameSlot::release_capacity_measured`); the marks of each family come down to them
+    /// (`FrameSlot::trim_measured`, none for a family no slot measured). For each family
+    /// measured, its marks come down to the part `keep_permille` of that need
     /// (`LaneReserve::lower_marks`), the lanes of each slot of `slots` are brought to them
-    /// (`LaneFamily::bring_to`), the spares last (`LaneReserve::settle_spares`); then the cases of
-    /// the publication `feed` the track last published by (`PublishFeed::bring_cases`); and each
-    /// slot is given the shape the families its consumers give it must have now. Every buffer the
-    /// trim frees, shrinks or makes, here, never in a step. What was freed and made.
+    /// (`LaneFamily::bring_to`), the spares last (`LaneReserve::settle_spares`), then the cases
+    /// of the publication `feed` the track last published by (`PublishFeed::bring_cases`); a
+    /// family not measured is left as it is, never brought to marks the trim did not read; and
+    /// each slot is given the shape the families its consumers give it must have now. Every
+    /// buffer the trim frees, shrinks or makes, here, never in a step. What was freed and made.
     pub(crate) fn trim(
         &mut self,
-        transforms: Option<KeptLanes>,
-        sets: Option<KeptLanes>,
+        (transforms, sets): (Option<KeptLanes>, Option<KeptLanes>),
+        keep_permille: u32,
         slots: &mut [FrameSlot],
         feed: Option<&PublishFeed>,
     ) -> TrimBytes {
-        self.transforms.lower_marks(transforms);
-        self.sets.lower_marks(sets);
         let mut bytes = TrimBytes::default();
-        for slot in slots.iter_mut() {
-            let publication = slot.publication_mut();
-            bytes.add(publication.transforms_mut().bring_to(&mut self.transforms));
-            bytes.add(publication.sets_mut().bring_to(&mut self.sets));
+        for (reserve, kept, family) in [
+            (&mut self.transforms, transforms, Family::Transforms),
+            (&mut self.sets, sets, Family::Sets),
+        ] {
+            let Some(kept) = kept else {
+                continue;
+            };
+            reserve.lower_marks(kept, keep_permille);
+            for slot in slots.iter_mut() {
+                bytes.add(family.of(slot).bring_to(reserve));
+            }
+            bytes.add(reserve.settle_spares());
         }
-        bytes.add(self.transforms.settle_spares());
-        bytes.add(self.sets.settle_spares());
         if let Some(feed) = feed {
-            bytes.add(feed.bring_cases(self));
+            bytes.add(feed.bring_cases(self, transforms.is_some(), sets.is_some()));
         }
-        for slot in slots {
-            let shape = self.transforms.shape(slot.capacity());
-            slot.publication_mut().transforms_mut().set_shape(shape);
+        if transforms.is_some() {
+            for slot in slots {
+                let shape = self.transforms.shape(slot.capacity());
+                slot.publication_mut().transforms_mut().set_shape(shape);
+            }
         }
         bytes
+    }
+}
+
+/// One family of the lanes of a slot, as the trim walks them.
+#[derive(Clone, Copy)]
+enum Family {
+    Transforms,
+    Sets,
+}
+
+impl Family {
+    /// The lanes of this family of `slot`.
+    fn of(self, slot: &mut FrameSlot) -> &mut super::lanes::Lanes {
+        match self {
+            Self::Transforms => slot.publication_mut().transforms_mut(),
+            Self::Sets => slot.publication_mut().sets_mut(),
+        }
     }
 }
 
@@ -353,6 +387,10 @@ pub(crate) struct PublishFeed {
     output: BlockOutput<PartCase>,
     /// The version node 9 planned to publish at.
     planned: AtomicU64,
+    /// The parts of the last round handed over: the cases a plan of the track writes, which the
+    /// trim of the lot of service raises to the room; those past them it only gives back down
+    /// (`bring_cases`).
+    last_parts: AtomicU32,
     /// What the round planned is (`ROUND_COMPLETE`, `ROUND_CARRIES`): one word node 10 reads
     /// once.
     round: AtomicU32,
@@ -408,6 +446,7 @@ impl PublishFeed {
             read_through: AtomicU64::new(0),
             output,
             planned: AtomicU64::new(0),
+            last_parts: AtomicU32::new(0),
             round: AtomicU32::new(0),
             carried: AtomicRefCell::new(FrameBuffer::new(account, 0)),
             published: AtomicU64::new(PublishCursor::NEVER.raw()),
@@ -595,6 +634,7 @@ impl PublishFeed {
         if parts == 0 {
             return Ok((0, None));
         }
+        self.last_parts.store(parts, Ordering::Relaxed);
         let planned = WorldVersion(self.planned.load(Ordering::Relaxed));
         let Some(slot) = slot.filter(|_| step.is_some_and(|step| step.contains(planned))) else {
             // Nothing given, the cursor where it was; the round closed.
@@ -670,11 +710,19 @@ impl PublishFeed {
         }
     }
 
-    /// The trim of the lot of service, node S5, off the steps: every case of the publication
-    /// brought to the room of `reserves` (`LaneReserve::bring`): one past twice it, from a peak,
-    /// that never writes again, gives its room back here. Nothing when a round is left open (a
-    /// step that failed after node 9, whose cases the next plan throws). What was freed and made.
-    pub(crate) fn bring_cases(&self, reserves: &PublishReserves) -> TrimBytes {
+    /// The trim of the lot of service, node S5, off the steps: the cases of the last plan, the
+    /// parts it wrote, brought to the room of `reserves` (`LaneReserve::bring`), raised below it
+    /// and given back down to it past twice it; the cases past them, which a plan of this many
+    /// parts never writes, only given back down to the room, never made (`LaneReserve::lower`);
+    /// each family only when the trim measured it (`transforms`, `sets`). Nothing when a round
+    /// is left open (a step that failed after node 9, whose cases the next plan throws). What
+    /// was freed and made.
+    pub(crate) fn bring_cases(
+        &self,
+        reserves: &PublishReserves,
+        transforms: bool,
+        sets: bool,
+    ) -> TrimBytes {
         let mut bytes = TrimBytes::default();
         if self.output.cases() != 0 {
             return bytes;
@@ -683,10 +731,24 @@ impl PublishFeed {
         if self.output.begin(cases).is_err() {
             return bytes;
         }
+        let written = self.last_parts.load(Ordering::Relaxed);
         for part in 0..cases {
             let _brought = self.output.write(part, |case| {
-                bytes.add(reserves.transforms.bring(&mut case.transforms));
-                bytes.add(reserves.sets.bring(&mut case.sets));
+                if part < written {
+                    if transforms {
+                        bytes.add(reserves.transforms.bring(&mut case.transforms));
+                    }
+                    if sets {
+                        bytes.add(reserves.sets.bring(&mut case.sets));
+                    }
+                } else {
+                    if transforms {
+                        bytes.freed += reserves.transforms.lower(&mut case.transforms);
+                    }
+                    if sets {
+                        bytes.freed += reserves.sets.lower(&mut case.sets);
+                    }
+                }
             });
         }
         self.close_round();

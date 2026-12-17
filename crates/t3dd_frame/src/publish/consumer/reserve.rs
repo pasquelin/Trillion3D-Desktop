@@ -405,11 +405,11 @@ impl ConsumerReserve {
                 return self.take_short_of(steps, shape);
             }
             if let Some(shape) = shape
-                && self.trims(shape, self.floor)
+                && self.trims(shape, self.shape.or(self.floor))
             {
-                // A trim of the track brought its shape under the floor: the floor follows, so
-                // that a package made later is never made at the peak gone.
-                self.floor = Some(shape);
+                // A trim of the track brought its shape under the one asked or the floor: both
+                // follow, so that no package is made again at the peak gone.
+                self.lower_to(shape);
             }
             return self.empty.pop();
         }
@@ -452,13 +452,24 @@ impl ConsumerReserve {
     fn want_shape(&mut self, shape: Option<FamilyShape>) {
         if let Some(shape) = shape {
             if self.trims(shape, self.shape.or(self.floor)) {
+                self.lower_to(shape);
                 self.shape = Some(shape);
-                self.floor = Some(shape);
             } else {
                 self.shape = Some(shape.covering(self.shape));
             }
         }
         self.reshape = true;
+    }
+
+    /// The cold path of a trim of the track: the shape asked, if any, and the floor brought
+    /// down to `shape`.
+    #[cold]
+    #[inline(never)]
+    fn lower_to(&mut self, shape: FamilyShape) {
+        if self.shape.is_some() {
+            self.shape = Some(shape);
+        }
+        self.floor = Some(shape);
     }
 
     /// Whether `shape`, of a smaller room than `than`, is the mark of a trim: only while one
@@ -816,6 +827,45 @@ mod tests {
         assert!(taken.is_some());
         assert_eq!(reserve.shape, Some(small), "never covered by the peak");
         assert_eq!(reserve.floor, Some(small), "the floor follows the trim");
+    }
+
+    /// A trim of the track brings its shape under the peak still asked: a package that holds
+    /// the smaller shape is taken, and both the shape asked and the floor come down, so that the
+    /// next growth never makes the empty packages again at the peak.
+    #[test]
+    fn a_trim_brings_the_shape_asked_down() {
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("scene")),
+            module: ModuleName("reserve_unit"),
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let (Some(one), Some(two)) = (NonZeroU32::new(1), NonZeroU32::new(2)) else {
+            panic!("counts");
+        };
+        let steps = 4;
+        let mut reserve =
+            ConsumerReserve::new(&wants, two, one).unwrap_or_else(|error| panic!("{error}"));
+        let small = FamilyShape {
+            lanes: steps,
+            kept: 1,
+            room: 64,
+        };
+        let peak = FamilyShape {
+            room: 4_096,
+            ..small
+        };
+        // Every package at the small shape, then the peak asked of one that lacks it.
+        reserve.floor = Some(small);
+        reserve.grow(0, steps, 1);
+        let taken = reserve.take_empty(TrackId::MAIN, steps, Some(peak));
+        reserve.hold(taken.into_iter());
+        assert_eq!(reserve.shape, Some(peak));
+        // The trim: the empty package holds the smaller shape the slot now asks.
+        let _taken = reserve.take_empty(TrackId::MAIN, steps, Some(small));
+        assert_eq!(reserve.shape, Some(small), "the shape asked comes down");
+        assert_eq!(reserve.floor, Some(small), "the floor comes down");
     }
 
     /// A consumer of every track: a smaller shape asked by another track than the one that

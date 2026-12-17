@@ -36,7 +36,8 @@ use t3dd_base::{TickIndex, TrackId};
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    KeptLanes, PublishCursor, PublishedSteps, SegmentEnds, SlotPublication, SlotSettings, TrimShare,
+    KeptLanes, PublishCursor, PublishedSteps, Reserved, SegmentEnds, SlotPublication, SlotSettings,
+    TrimShare,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -225,29 +226,58 @@ impl FrameSlot {
         self.publication.release_capacity_keeping(share)
     }
 
-    /// `release_capacity_keeping`, with what the last lot of the slot needed of its two families,
-    /// read before the trim empties them, for the reserve of the publication of the track
-    /// (`LaneReserve::lower_marks`, `frame.md` amendment 71): the most lanes one step of that
-    /// lot wrote, and the most values a lane in use held. None for a family when no step of the
-    /// lot entered the index (a lot refused, or failed before its first step closed: its lanes
-    /// were never a step's), or when its lanes in use hold nothing (a family a consumer took).
-    pub(crate) fn release_capacity_measured(
+    /// The trim of the slot at the lot of service when the track's publication keeps its lanes
+    /// ready (`frame.md` amendment 71): what the last lot needed of the placements and of the
+    /// display sets, read before the slot starts again — the most lanes one step of that lot
+    /// wrote, and the most values node 10 noted in a case it exchanged —; then the lanes give back
+    /// their room above `keep_permille` thousandths of their need, but those of a family the
+    /// reserve brings (`reserved`): brought to the reserve's room by the trim of the reserve
+    /// (`PublishReserves::trim`), never shrunk here first; a family the reserve does not bring
+    /// is not measured. A second trim at a share as high gives
+    /// nothing and measures nothing; a lot that closed no step (refused, or failed before its
+    /// first step entered the index) measures nothing. The bytes given back, and the needs.
+    pub(crate) fn trim_measured(
         &mut self,
         keep_permille: u32,
+        reserved: Reserved,
     ) -> (usize, Option<KeptLanes>, Option<KeptLanes>) {
-        let (mut transforms, mut sets) = (0_u32, 0_u32);
-        let mut before = SegmentEnds::default();
-        for step in &self.steps {
-            transforms = transforms.max(step.ends.transforms.saturating_sub(before.transforms));
-            sets = sets.max(step.ends.sets.saturating_sub(before.sets));
-            before = step.ends;
-        }
-        let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
+        let whole = t3dd_base::PERMILLE_U32;
+        let share = match self.trimmed_at {
+            None if self.steps.is_empty() => TrimShare::OfRoom {
+                keep_permille,
+                kept_permille: whole,
+            },
+            None => TrimShare::OfNeed { keep_permille },
+            Some(kept_permille) if keep_permille < kept_permille => TrimShare::OfRoom {
+                keep_permille,
+                kept_permille,
+            },
+            Some(_) => return (0, None, None),
+        };
+        let needed = if self.steps.is_empty() {
+            (None, None)
+        } else {
+            let (mut transforms, mut sets) = (0_u32, 0_u32);
+            let mut before = SegmentEnds::default();
+            for step in &self.steps {
+                transforms = transforms.max(step.ends.transforms.saturating_sub(before.transforms));
+                sets = sets.max(step.ends.sets.saturating_sub(before.sets));
+                before = step.ends;
+            }
+            let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
+            (
+                Some(self.publication.transforms().needed(width(transforms))),
+                Some(self.publication.sets().needed(width(sets))),
+            )
+        };
+        self.trimmed_at = Some(keep_permille);
+        self.steps.clear();
+        self.last_changed = None;
+        let given = self.publication.release_unreserved_keeping(share, reserved);
         let needed = (
-            self.publication.transforms().needed(width(transforms)),
-            self.publication.sets().needed(width(sets)),
+            needed.0.filter(|_| reserved.transforms),
+            needed.1.filter(|_| reserved.sets),
         );
-        let given = self.release_capacity_keeping(keep_permille);
         (given, needed.0, needed.1)
     }
 

@@ -56,8 +56,8 @@ impl ExclusiveTask for ClosingNode {
             None => None,
         };
         // What node 9 wrote, exchanged against the lanes of the slot, in the order of its parts.
+        hold_publication(lot, self.publication.as_ref());
         if let Some(publication) = &self.publication {
-            hold_publication(lot, publication);
             publication
                 .hand_over(lot.slot.as_mut(), lot.world.step(), &mut lot.reserves)
                 .map_err(|error| TaskFault { code: error.code() })?;
@@ -108,15 +108,17 @@ impl ExclusiveTask for ClosingNode {
 /// Makes `publication` the one the lot of the track holds, for the trim of its lot of service
 /// (`TrackLot::publication`): one comparison of two words when it already is; a graph of steps
 /// that takes the place of another sets it once, an atomic count of a shared pointer, nothing
-/// allocated.
+/// allocated; a graph without a publication (the types of the placements gone with a module)
+/// lets the one before go, so that no trim walks the cases of a publication gone.
 #[inline]
-fn hold_publication(lot: &mut TrackLot, publication: &Arc<PublishFeed>) {
-    if !lot
-        .publication
-        .as_ref()
-        .is_some_and(|held| Arc::ptr_eq(held, publication))
-    {
-        lot.publication = Some(Arc::clone(publication));
+fn hold_publication(lot: &mut TrackLot, publication: Option<&Arc<PublishFeed>>) {
+    let held = match (&lot.publication, publication) {
+        (Some(held), Some(publication)) => Arc::ptr_eq(held, publication),
+        (None, None) => true,
+        _ => false,
+    };
+    if !held {
+        lot.publication = publication.map(Arc::clone);
     }
 }
 
@@ -185,5 +187,43 @@ pub struct TemplatePanicAsked(());
 impl Drop for TemplatePanicAsked {
     fn drop(&mut self) {
         PANIC_ONCE.store(false, core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::Outcome;
+    use t3dd_ecs::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
+    use t3dd_ecs::{TypeRegistry, World};
+
+    use super::*;
+    use crate::publish::Publication;
+    use crate::step::PublishPolicy;
+
+    /// A graph of steps without a publication (the types of the placements gone with a module)
+    /// lets go the publication the lot held, so that no trim walks the cases of a publication
+    /// gone (`frame.md` amendment 71).
+    #[test]
+    fn a_graph_without_a_publication_lets_the_one_held_go() -> Outcome {
+        let mut types = TypeRegistry::new();
+        types.declare(&SPATIAL_TYPES);
+        types.declare_resources(&SPATIAL_RESOURCES);
+        types.declare(&crate::publish::DISPLAY_SET_TYPES);
+        let world = World::new(&types.freeze()?, &t3dd_ecs::test_support::test_rules())?;
+        let cases = core::num::NonZeroU32::MIN;
+        let publication =
+            Publication::of(world.types(), world.id(), PublishPolicy::EveryStep, cases)?
+                .ok_or("a world that publishes")?
+                .feed();
+        let mut lot = crate::step::tests::step_lot(world);
+        hold_publication(&mut lot, Some(&publication));
+        assert!(
+            lot.publication
+                .as_ref()
+                .is_some_and(|held| Arc::ptr_eq(held, &publication))
+        );
+        hold_publication(&mut lot, None);
+        assert!(lot.publication.is_none(), "the publication gone is let go");
+        Ok(())
     }
 }

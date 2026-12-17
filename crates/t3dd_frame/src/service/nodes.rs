@@ -482,7 +482,11 @@ impl ExclusiveTask for ServiceTrim {
             &mut lot.reserves,
             lot.publication.as_deref(),
         );
-        let given = stores.saturating_add(world).saturating_add(slots.freed);
+        // What the trim gave back in all, net of what the reserve of the publication made again
+        // at its room; the journal says both apart.
+        let given = stores
+            .saturating_add(world)
+            .saturating_add(slots.freed.saturating_sub(slots.made));
         t3dd_journal::journal!(
             info,
             crate::CHANNEL,
@@ -521,11 +525,14 @@ fn trim_world(world: &mut World) -> u64 {
 /// The free slots the conductor lent the lot that trims give back the room of their lanes above
 /// `frame.pipeline.trim_keep_permille` thousandths of their need, read in the copies of `world`
 /// (its declared default where it holds none), on the worker of the lot: the conductor never
-/// gives memory back. Then the lanes the publication keeps ready, `reserves`, come down to what
-/// those slots kept, and each slot takes the shape the families of its consumers must have now
-/// (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim frees, shrinks or makes
-/// is freed, shrunk or made here, off the steps. None lent — memory never returns to the system
-/// here — and nothing is read. The bytes given back, by the slots and the reserve, and made.
+/// gives memory back. The lanes of the placements and of the display sets a step marked the
+/// reserve of are not shrunk there: the reserve of the publication, `reserves`, comes down to
+/// that part of what the last lots of those slots needed, brings their lanes, its spares and the
+/// cases of the publication `feed` to its room, and each slot takes the shape the families of its
+/// consumers must have now (`PublishReserves::trim`, `frame.md` amendment 71): every buffer a trim
+/// frees, shrinks or makes is freed, shrunk or made here, off the steps. None lent — memory never
+/// returns to the system here — and nothing is read. The bytes given back, by the slots and the
+/// reserve, and made.
 fn trim_slots(
     world: &World,
     slots: &mut [FrameSlot],
@@ -542,13 +549,14 @@ fn trim_slots(
     .and_then(|keep| u32::try_from(keep).ok())
     .unwrap_or(FramePipelineSettings::default().trim_keep_permille);
     let mut kept: (Option<KeptLanes>, Option<KeptLanes>) = (None, None);
+    let reserved = reserves.reserved();
     let given = slots.iter_mut().fold(0_u64, |given, slot| {
-        let (bytes, transforms, sets) = slot.release_capacity_measured(keep);
+        let (bytes, transforms, sets) = slot.trim_measured(keep, reserved);
         kept.0 = KeptLanes::join(kept.0, transforms);
         kept.1 = KeptLanes::join(kept.1, sets);
         given.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     });
-    let mut bytes = reserves.trim(kept.0, kept.1, slots, feed);
+    let mut bytes = reserves.trim(kept, keep, slots, feed);
     bytes.freed = bytes.freed.saturating_add(given);
     bytes
 }
