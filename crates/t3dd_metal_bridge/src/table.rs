@@ -1165,6 +1165,44 @@ mod tests {
         table.release(slot, ALWAYS, &mut |_, _| {})
     }
 
+    /// Plays the next of the three steps of a retirement (mark, count, note) on `slot`.
+    fn retire_step(table: &TestTable, epochs: &Epochs, slot: NativeSlot, retirer: &mut usize) {
+        match *retirer {
+            0 => table.retire_mark(slot, false).must(),
+            1 => epochs.count_retirement(),
+            _ => table.retire_note(slot),
+        }
+        *retirer += 1;
+    }
+
+    /// A service point, the GPU done with all it was given, then a release try: whether it
+    /// freed `slot`.
+    fn service_step(
+        values: &TestValues<'_>,
+        epochs: &Epochs,
+        table: &TestTable,
+        slot: NativeSlot,
+    ) -> bool {
+        values.finish_all();
+        epochs.service(values).must();
+        release(table, slot) == Ok(ReleaseStep::Freed)
+    }
+
+    /// An object freed after a batch named it: the batch is closed and the GPU finished it.
+    fn assert_freed_after_gpu(
+        closed: bool,
+        values: &TestValues<'_>,
+        submitted_value: Option<u64>,
+        schedule: &[usize],
+    ) {
+        assert!(closed, "{schedule:?}");
+        let done = values.completed[0].get();
+        assert!(
+            submitted_value.is_some_and(|value| done >= value),
+            "{schedule:?}"
+        );
+    }
+
     /// `kept_objects_count_only_what_holds_a_native_object`: every object is kept, only those the
     /// caller says hold something of their own are counted.
     #[test]
@@ -1764,28 +1802,12 @@ mod tests {
                         }
                         encoder += 1;
                     }
-                    1 => {
-                        match retirer {
-                            0 => table.retire_mark(slot, false).must(),
-                            1 => epochs.count_retirement(),
-                            _ => table.retire_note(slot),
-                        }
-                        retirer += 1;
-                    }
-                    _ => {
-                        values.finish_all();
-                        epochs.service(&values).must();
-                        freed |= release(&table, slot) == Ok(ReleaseStep::Freed);
-                    }
+                    1 => retire_step(&table, &epochs, slot, &mut retirer),
+                    _ => freed |= service_step(&values, &epochs, &table, slot),
                 }
                 if freed && resolved {
                     // The batch that named the object is closed and the GPU finished it.
-                    assert!(guard.is_none(), "{schedule:?}");
-                    let done = values.completed[0].get();
-                    assert!(
-                        submitted_value.is_some_and(|value| done >= value),
-                        "{schedule:?}"
-                    );
+                    assert_freed_after_gpu(guard.is_none(), &values, submitted_value, schedule);
                 }
             }
         });
@@ -1832,27 +1854,11 @@ mod tests {
                         }
                         step += 1;
                     }
-                    1 => {
-                        match retirer {
-                            0 => table.retire_mark(slot, false).must(),
-                            1 => epochs.count_retirement(),
-                            _ => table.retire_note(slot),
-                        }
-                        retirer += 1;
-                    }
-                    _ => {
-                        values.finish_all();
-                        epochs.service(&values).must();
-                        freed |= release(&table, slot) == Ok(ReleaseStep::Freed);
-                    }
+                    1 => retire_step(&table, &epochs, slot, &mut retirer),
+                    _ => freed |= service_step(&values, &epochs, &table, slot),
                 }
                 if freed && executed {
-                    assert!(guard.is_none(), "{schedule:?}");
-                    let done = values.completed[0].get();
-                    assert!(
-                        submitted_value.is_some_and(|value| done >= value),
-                        "{schedule:?}"
-                    );
+                    assert_freed_after_gpu(guard.is_none(), &values, submitted_value, schedule);
                 }
             }
         });
