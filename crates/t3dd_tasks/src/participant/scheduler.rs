@@ -2521,7 +2521,7 @@ mod tests {
 
     /// The calling thread attached to `scheduler` as a participant of the tests, asleep while it
     /// waits.
-    fn attached(scheduler: &Scheduler) -> AttachedThread {
+    fn attach_participant(scheduler: &Scheduler) -> AttachedThread {
         let Ok(attached) = scheduler.attach_current_thread(
             crate::participant::AttachedRole::Participant("test"),
             crate::threads::CoreOccupancy::Sleeping,
@@ -2766,7 +2766,7 @@ mod tests {
         let moved = config.spins_before_yield + 1;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
-                let mut me = attached(&scheduler);
+                let mut me = attach_participant(&scheduler);
                 assert_eq!(crate::atomics::spins_taken(), config.spins_before_yield);
                 let changed = SchedulerConfig {
                     spins_before_yield: moved,
@@ -2792,7 +2792,7 @@ mod tests {
         let words = &scheduler.shared.arena_words;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
-                let mut me = attached(&scheduler);
+                let mut me = attach_participant(&scheduler);
                 let first = me.arena_sequence();
                 assert_eq!(first, words.sequence());
                 config.arena_retention = ArenaRetention::HighWater;
@@ -2826,9 +2826,9 @@ mod tests {
             let attached = scope.spawn(|| {
                 // The thread's own turns, other than the default.
                 crate::atomics::take_spins_before_yield(own);
-                let to_one = attached(&one);
+                let to_one = attach_participant(&one);
                 assert_eq!(crate::atomics::spins_taken(), first);
-                let to_two = attached(&two);
+                let to_two = attach_participant(&two);
                 assert_eq!(crate::atomics::spins_taken(), second);
                 // The first leaves before the second: nothing changes for the second.
                 drop(to_one);
@@ -2837,8 +2837,8 @@ mod tests {
                 assert_eq!(crate::atomics::spins_taken(), own);
                 // The second leaves before the first: the first gets its turns back. Each
                 // attachment is told apart by its name, unique in the thread.
-                let to_one = attached(&one);
-                let to_two = attached(&two);
+                let to_one = attach_participant(&one);
+                let to_two = attach_participant(&two);
                 drop(to_two);
                 assert_eq!(crate::atomics::spins_taken(), first);
                 drop(to_one);
