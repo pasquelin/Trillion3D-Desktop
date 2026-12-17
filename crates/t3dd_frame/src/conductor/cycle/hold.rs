@@ -411,9 +411,55 @@ impl FrameConductor {
         facts
     }
 
+    /// The check of the hold at `place`, of `group` paused at `at`, superseded by the pause `by`:
+    /// the group stays paused, the pause answered unchanged, every other call superseded.
+    fn end_superseded_check(
+        &mut self,
+        place: usize,
+        (group, at): (GroupId, TickIndex),
+        by: InvocationId,
+    ) {
+        let steps = self.paused_steps(place);
+        let hold = self.end_hold(place);
+        for receipt in hold.receipts.iter() {
+            let end = match receipt.ask {
+                ControlAsk::Pause => ControlEnd::Paused {
+                    paused_at: at,
+                    unchanged: true,
+                    group,
+                    members: steps.clone(),
+                },
+                _ => ControlEnd::FailedWith(ControlFailure::Superseded {
+                    track: receipt.track,
+                    by,
+                }),
+            };
+            self.post_end(receipt, end);
+        }
+    }
+
     /// Whether the lot of service of `track` may run the check of its group now: every other
-    /// track of the group home, its lot to lend.
+    /// track of the group home, its lot to lend. A pause that came before the check left wins
+    /// at once: the check, whose verdict the pause would set aside, never runs.
     pub(super) fn group_check_ready(&mut self, track: TrackId) -> bool {
+        if let Some(place) = self.checking(track)
+            && let Some(&GroupHold {
+                group,
+                kind:
+                    HoldKind::Checking {
+                        at,
+                        paused: Some(by),
+                        ..
+                    },
+                ..
+            }) = self.holds.get(place)
+        {
+            if let Some(member) = self.member(track) {
+                member.checks = false;
+            }
+            self.end_superseded_check(place, (group, at), by);
+            return false;
+        }
         let Some(place) = self.checking(track) else {
             if let Some(member) = self.member(track) {
                 member.checks = false;
@@ -509,23 +555,7 @@ impl FrameConductor {
             return;
         };
         if let Some(by) = paused {
-            let steps = self.paused_steps(place);
-            let hold = self.end_hold(place);
-            for receipt in hold.receipts.iter() {
-                let end = match receipt.ask {
-                    ControlAsk::Pause => ControlEnd::Paused {
-                        paused_at: at,
-                        unchanged: true,
-                        group,
-                        members: steps.clone(),
-                    },
-                    _ => ControlEnd::FailedWith(ControlFailure::Superseded {
-                        track: receipt.track,
-                        by,
-                    }),
-                };
-                self.post_end(receipt, end);
-            }
+            self.end_superseded_check(place, (group, at), by);
             return;
         }
         // None: the lot of the check failed.

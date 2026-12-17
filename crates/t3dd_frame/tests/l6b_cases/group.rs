@@ -215,7 +215,12 @@ fn pause_during_the_check_of_a_group_wins() {
             let paused = bench.final_answer(pause);
             // Paused already, either way: the pause changes nothing.
             assert_eq!(paused.status, Status::Unchanged, "{paused:?}");
-            assert_eq!(seen.calls.load(Ordering::Relaxed), 1, "the check ran once");
+            // Once at most: a pause that came before the check left wins at once, and the
+            // check never runs.
+            assert!(
+                seen.calls.load(Ordering::Relaxed) <= 1,
+                "the check ran once at most"
+            );
             if resumed.status == Status::Done {
                 // The pause came first: the resume followed it, checked.
                 continue;

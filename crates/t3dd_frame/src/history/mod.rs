@@ -87,6 +87,14 @@ impl HistoryWaits {
 /// no real instant). Shared by every record of the history.
 const ABSENT: u64 = u64::MAX;
 
+/// Fixed (format): where the rank of a step in its lot begins in the packed word of
+/// `t3dd.frame.step.v1`, after the eight bits of the flags.
+const RANK_SHIFT: u32 = 8;
+
+/// Fixed (format): where the count of the calls applied at the boundary of a step begins in
+/// the packed word of `t3dd.frame.step.v1`, after the sixteen bits of the rank.
+const COMMANDS_SHIFT: u32 = 24;
+
 /// Fixed (format): the flag of a step that wrote the world.
 pub(crate) const FLAG_WROTE: u8 = 1;
 /// Fixed (format): the flag of a step a version of the settings was applied at.
@@ -146,8 +154,9 @@ impl FixedRecord for StepRecord {
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
-        let packed =
-            u64::from(self.flags) | (u64::from(self.rank) << 8) | (u64::from(self.commands) << 24);
+        let packed = u64::from(self.flags)
+            | (u64::from(self.rank) << RANK_SHIFT)
+            | (u64::from(self.commands) << COMMANDS_SHIFT);
         let words = [
             self.tick,
             word_of(self.due.map(|at| at.0)),
@@ -172,8 +181,8 @@ impl FixedRecord for StepRecord {
             start: at_of(word(2)),
             end: at_of(word(3)),
             flags: (packed & 0xFF) as u8,
-            rank: ((packed >> 8) & 0xFFFF) as u16,
-            commands: (packed >> 24) as u32,
+            rank: ((packed >> RANK_SHIFT) & 0xFFFF) as u16,
+            commands: (packed >> COMMANDS_SHIFT) as u32,
             lot: word(5),
             slept: word(6),
             duration_ns: word(7),
