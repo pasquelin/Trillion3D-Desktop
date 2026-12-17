@@ -1868,13 +1868,46 @@ pub(crate) mod tests {
         t3dd_base::test_support::until_within(TEST_DEVICE_WAIT_LIMIT, TEST_PAUSE, &mut done)
     }
 
-    /// `call` on `device`, on a thread of its own.
+    /// A thread of a test and the failure it names if it panicked.
+    struct OwnThread<T> {
+        /// The thread.
+        thread: thread::JoinHandle<T>,
+        /// The failure of the thread that panicked.
+        panicked: &'static str,
+    }
+
+    impl<T> OwnThread<T> {
+        /// Whether the thread has ended.
+        fn is_finished(&self) -> bool {
+            self.thread.is_finished()
+        }
+
+        /// What the thread answered, or the failure of a thread that panicked.
+        fn join(self) -> Outcome<T> {
+            let panicked = self.panicked;
+            Ok(self.thread.join().map_err(|_| panicked)?)
+        }
+    }
+
+    /// `call` on `device`, on a thread of its own, that fails with `panicked` if it panics.
+    fn spawned_on<T: Send + 'static>(
+        device: &Arc<GpuDevice>,
+        panicked: &'static str,
+        call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
+    ) -> OwnThread<T> {
+        let device = Arc::clone(device);
+        OwnThread {
+            thread: thread::spawn(move || call(&device)),
+            panicked,
+        }
+    }
+
+    /// `call` on `device`, as a tool on a thread of its own.
     fn on_own_thread<T: Send + 'static>(
         device: &Arc<GpuDevice>,
         call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
-    ) -> thread::JoinHandle<T> {
-        let device = Arc::clone(device);
-        thread::spawn(move || call(&device))
+    ) -> OwnThread<T> {
+        spawned_on(device, "the tool panicked", call)
     }
 
     /// What `call` answers on `device` on a thread of the standard library of its own, or the
@@ -1883,9 +1916,7 @@ pub(crate) mod tests {
         device: &Arc<GpuDevice>,
         call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
     ) -> Outcome<T> {
-        Ok(on_own_thread(device, call)
-            .join()
-            .map_err(|_| "the thread of the standard library panicked")?)
+        spawned_on(device, "the thread of the standard library panicked", call).join()
     }
 
     /// What `call` answers on `device` in a task of the frame band of `scheduler`, played by a
@@ -1911,7 +1942,7 @@ pub(crate) mod tests {
     fn timed_on_own_thread<T: Send + 'static>(
         device: &Arc<GpuDevice>,
         call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
-    ) -> thread::JoinHandle<(T, Duration)> {
+    ) -> OwnThread<(T, Duration)> {
         on_own_thread(device, |device| {
             let start = Instant::now();
             (call(device), start.elapsed())
@@ -1927,9 +1958,9 @@ pub(crate) mod tests {
         hold: &'a AtomicBool,
         held: &AtomicBool,
         stops: &str,
-    ) -> (Lift<'a>, thread::JoinHandle<()>) {
+    ) -> (Lift<'a>, OwnThread<()>) {
         let holding = Lift::holding(hold);
-        let end = on_own_thread(device, GpuDevice::end_service_point);
+        let end = spawned_on(device, "the end panicked", GpuDevice::end_service_point);
         assert!(until(|| held.load(Ordering::SeqCst)), "{stops}");
         (holding, end)
     }
@@ -1939,7 +1970,7 @@ pub(crate) mod tests {
         /// Raised once the thread is woken.
         woken: Arc<AtomicBool>,
         /// The thread.
-        thread: thread::JoinHandle<()>,
+        thread: OwnThread<()>,
     }
 
     impl Sleeper {
@@ -1950,8 +1981,7 @@ pub(crate) mod tests {
 
         /// The end of the thread, or the failure of a thread that panicked.
         fn join(self) -> Outcome {
-            self.thread.join().map_err(|_| "the sleeper panicked")?;
-            Ok(())
+            self.thread.join()
         }
     }
 
@@ -1962,11 +1992,14 @@ pub(crate) mod tests {
         let (handle_out, handle_in) = mpsc::channel();
         let thread = {
             let woken = Arc::clone(&woken);
-            thread::spawn(move || {
-                let sent = handle_out.send(WakeHandle::of_current_thread());
-                thread::park();
-                woken.store(sent.is_ok(), Ordering::SeqCst);
-            })
+            OwnThread {
+                thread: thread::spawn(move || {
+                    let sent = handle_out.send(WakeHandle::of_current_thread());
+                    thread::park();
+                    woken.store(sent.is_ok(), Ordering::SeqCst);
+                }),
+                panicked: "the sleeper panicked",
+            }
         };
         device.arm_wake(point, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
         Ok(Sleeper { woken, thread })
@@ -2215,7 +2248,7 @@ pub(crate) mod tests {
         });
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         reach(&device, point);
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
@@ -2288,7 +2321,7 @@ pub(crate) mod tests {
         let sleeper = armed_sleeper(&device, armed)?;
         reach(&device, armed);
         assert!(sleeper.is_woken(), "the handle is woken");
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
@@ -2364,7 +2397,7 @@ pub(crate) mod tests {
             "the place of the wait is given back as the watcher ends"
         );
         assert!(held, "the watcher stops before its end");
-        assert_eq!(joined.map_err(|_| "the tool panicked")?, Ok(()));
+        assert_eq!(joined?, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT / 2,
             "seen within a hang: {took:?}"
@@ -2385,7 +2418,7 @@ pub(crate) mod tests {
         });
         thread::sleep(SHORT);
         reach(&device, point);
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT / 2,
@@ -2404,7 +2437,7 @@ pub(crate) mod tests {
         let services = || !device.watch.shared.tools.services.is_empty();
         assert!(until(services), "the wait is in the box");
         device.end_service_point();
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(true));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
@@ -2448,13 +2481,13 @@ pub(crate) mod tests {
         );
         drop(holding);
         // The end emptied the box: a thread in it now went back after its wake.
-        first.join().map_err(|_| "the end panicked")?;
+        first.join()?;
         assert!(
             until(|| !tools.services.is_empty()),
             "the wait woken by the end it counted goes back into the box"
         );
         device.end_service_point();
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(true));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
@@ -2503,7 +2536,7 @@ pub(crate) mod tests {
             assert!(tools.services.push(thread::current()).is_ok());
         }
         drop(holding);
-        end.join().map_err(|_| "the end panicked")?;
+        end.join()?;
         assert_eq!(
             tools.services.len(),
             2,
@@ -2532,12 +2565,12 @@ pub(crate) mod tests {
             until(|| tool.is_finished()),
             "the wait ends with the emptying held"
         );
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(false));
         assert!(took >= SHORT, "{took:?} before its deadline");
         assert!(tools.services.is_empty(), "no place taken at the deadline");
         drop(holding);
-        end.join().map_err(|_| "the end panicked")?;
+        end.join()?;
         Ok(())
     }
 
@@ -2572,7 +2605,7 @@ pub(crate) mod tests {
         );
         assert_eq!(ended.map_err(|error| error.code()), Err(codes::TABLE_FULL));
         device.end_service_point();
-        assert_eq!(tool.join().map_err(|_| "the tool panicked")?, Ok(true));
+        assert_eq!(tool.join()?, Ok(true));
         Ok(())
     }
 
@@ -2637,7 +2670,7 @@ pub(crate) mod tests {
         });
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         reach(&device, first);
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
