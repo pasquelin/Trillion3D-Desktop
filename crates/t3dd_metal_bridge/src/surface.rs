@@ -1424,6 +1424,12 @@ fn set_color_space(layer: &CAMetalLayer, space: SurfaceColorSpace) -> Result<(),
         }
         // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
         // `objc2-core-graphics` links; read once per `configure`, off the image.
+        SurfaceColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
+        // SAFETY: P191 — as above.
+        SurfaceColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
+        // SAFETY: P191 — as above.
+        SurfaceColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
+        // SAFETY: P191 — as above.
         #[cfg(not(target_os = "macos"))]
         SurfaceColorSpace::Srgb => unsafe { objc2_core_graphics::kCGColorSpaceSRGB },
         // SAFETY: P191 — as above.
@@ -1434,13 +1440,6 @@ fn set_color_space(layer: &CAMetalLayer, space: SurfaceColorSpace) -> Result<(),
         SurfaceColorSpace::ExtendedSrgb => unsafe {
             objc2_core_graphics::kCGColorSpaceExtendedSRGB
         },
-        // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
-        // `objc2-core-graphics` links; read once per `configure`, off the image.
-        SurfaceColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
-        // SAFETY: P191 — as above.
-        SurfaceColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
-        // SAFETY: P191 — as above.
-        SurfaceColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
     };
     let made = CGColorSpace::with_name(Some(name)).ok_or(BridgeError::PathBlocked)?;
     layer.setColorspace(Some(&made));
