@@ -1255,6 +1255,7 @@ fn take_out_consumer(
 /// The track at `place` among the `len` places of the entries, and `place` moved past it;
 /// `None` at the end of the places, or past the places a track number holds. The walk of the
 /// tracks by their places, without a list of them: nothing allocated, one comparison a place.
+#[inline]
 fn next_track(place: &mut usize, len: usize) -> Option<TrackId> {
     if *place >= len {
         return None;

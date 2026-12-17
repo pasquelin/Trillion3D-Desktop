@@ -282,10 +282,9 @@ impl FrameConductor {
     pub(super) fn sweep_alone_holds(&mut self, now: Nanos) {
         let mut left = self.alone_holds;
         let mut place = 0;
-        while left > 0 {
-            let Some(track) = next_track(&mut place, self.entries.len()) else {
-                break;
-            };
+        while left > 0
+            && let Some(track) = next_track(&mut place, self.entries.len())
+        {
             if !self.entry(track).is_some_and(|entry| entry.hold.is_some()) {
                 continue;
             }
