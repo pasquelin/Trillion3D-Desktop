@@ -15,7 +15,7 @@ use p1_simulation::world_demo;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, Nanos};
 use t3dd_command::test_support::KeptAnswers;
-use t3dd_command::{CallRequest, CallTicket, InvocationId, Registry, Status};
+use t3dd_command::{CallRequest, CallTicket, Envelope, InvocationId, Registry, Status};
 use t3dd_ecs::EntityHandle;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
@@ -128,6 +128,15 @@ static CALLED: Mutex<Option<(InvocationId, KeptAnswers)>> = Mutex::new(None);
 /// The answer to `demo.move`: its status and its code of error, if any.
 static ANSWERED: Mutex<Option<(Status, Option<String>)>> = Mutex::new(None);
 
+/// Notes the answer `envelope` to `demo.move`, then asks the stop.
+fn note_answer(commands: &Registry, envelope: &Envelope) {
+    *ANSWERED.locked() = Some((
+        envelope.status,
+        envelope.error_code().map(|code| code.as_str().to_owned()),
+    ));
+    ask_stop(commands);
+}
+
 /// At each service: once the watch saw a mover, calls `demo.move` on it; then takes its answer
 /// once it came out, and asks the stop; gives up after `GIVE_UP_AFTER` services.
 fn play(commands: &Registry) {
@@ -138,11 +147,7 @@ fn play(commands: &Registry) {
     let mut called = CALLED.locked();
     if let Some((invocation, kept)) = called.as_mut() {
         if let Some(envelope) = kept.take(commands, *invocation) {
-            *ANSWERED.locked() = Some((
-                envelope.status,
-                envelope.error_code().map(|code| code.as_str().to_owned()),
-            ));
-            ask_stop(commands);
+            note_answer(commands, &envelope);
         }
         return;
     }
@@ -152,13 +157,7 @@ fn play(commands: &Registry) {
     let args = format!(r#"{{"entity": "{mover}", "metres_per_second": [0.0, 5.0, 0.0]}}"#);
     match commands.call(&mut person(), CallRequest::json("demo.move", &args)) {
         CallTicket::Queued(invocation) => *called = Some((invocation, KeptAnswers::default())),
-        CallTicket::Ready(envelope) => {
-            *ANSWERED.locked() = Some((
-                envelope.status,
-                envelope.error_code().map(|code| code.as_str().to_owned()),
-            ));
-            ask_stop(commands);
-        }
+        CallTicket::Ready(envelope) => note_answer(commands, &envelope),
     }
 }
 
