@@ -26,7 +26,8 @@ use t3dd_engine::{EngineBuilder, MainTrackHolder, ProgramCommands, start};
 use self::calls::{call, json};
 use self::common::{Project, alone, look_for, started};
 use self::program::{
-    PROGRAM, Plays, WindowEnd, answer_of, open_window, program_host, program_launch, serve_program,
+    ADD_ONE, PROGRAM, Plays, WindowEnd, answer_of, open_window, program_host, program_launch,
+    serve_program, serve_program_window,
 };
 use program::counter_commands::{AddCommand, FillCommand, GetCommand, RunCommand};
 use t3dd_command::COMMAND_LIST;
@@ -57,10 +58,8 @@ fn called(
 fn a_program_track_serves_the_commands_of_the_program_on_its_thread() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = program_host(&project, &[]);
-    let boundary = host.service_loop().boundary();
-    let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary, Plays::OfItself)?;
+    let host = program_host(&project, &[]);
+    serve_program_window(host, Plays::OfItself, |served, window| {
         let registry = served.commands();
         let (status, error) = called(&registry, AddCommand::NAME, r#"{"by": 3}"#)?;
         if status != Status::Done {
@@ -75,7 +74,6 @@ fn a_program_track_serves_the_commands_of_the_program_on_its_thread() {
         }
         window.end(WindowEnd::Close).map(drop)
     });
-    assert_eq!(code, ExitCode::SUCCESS);
 }
 
 /// `command.list`, read through the outbound queue, names both a command of the program and a
@@ -163,7 +161,7 @@ fn the_program_track_is_open_before_any_server() {
             .spawn_dedicated(
                 "t3dd-test-server",
                 Box::new(move || {
-                    let _said = said.send(called(&registry, AddCommand::NAME, r#"{"by": 1}"#));
+                    let _said = said.send(called(&registry, AddCommand::NAME, ADD_ONE));
                 }),
             )
             .map_err(|refused| t3dd_engine::error_text(&refused))?;
@@ -190,11 +188,9 @@ const GLOBAL_ANSWER_WITHIN: Duration = Duration::from_secs(1);
 fn a_setting_call_crosses_the_program_track_to_the_service() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = program_host(&project, &[]);
-    let boundary = host.service_loop().boundary();
+    let host = program_host(&project, &[]);
     let state = Arc::clone(host.state());
-    let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary, Plays::OfItself)?;
+    serve_program_window(host, Plays::OfItself, move |served, window| {
         let registry = served.commands();
         let _rest = common::counts_at_rest(&state, "the loop asleep before the call");
         let began = Instant::now();
@@ -211,7 +207,6 @@ fn a_setting_call_crosses_the_program_track_to_the_service() {
         }
         window.end(WindowEnd::Close).map(drop)
     });
-    assert_eq!(code, ExitCode::SUCCESS);
 }
 
 /// The window closed — or let go by a panic of its thread —: an `engine.stop` received after
@@ -222,10 +217,8 @@ fn a_stop_after_the_program_track_closed_passes() {
     for how in [WindowEnd::Close, WindowEnd::Panic] {
         let _alone = alone();
         let project = Project::new(None);
-        let mut host = program_host(&project, &[]);
-        let boundary = host.service_loop().boundary();
-        let (code, _report) = serve_program(host, move |served| {
-            let window = open_window(&served, boundary, Plays::OfItself)?;
+        let host = program_host(&project, &[]);
+        serve_program_window(host, Plays::OfItself, move |served, window| {
             let panicked = window.end(how)?;
             if panicked != (how == WindowEnd::Panic) {
                 return Err(format!("the window ended {how:?}, panicked {panicked}"));
@@ -243,7 +236,6 @@ fn a_stop_after_the_program_track_closed_passes() {
             // Answered: node S2 ran it, the loop takes it.
             Ok(())
         });
-        assert_eq!(code, ExitCode::SUCCESS, "{how:?}");
     }
 }
 
@@ -330,10 +322,9 @@ fn a_program_track_whose_thread_panicked_is_closed_and_answered() {
         let mut calls = Vec::new();
         // The queue of the track filled: every call it takes.
         let mut fill = |calls: &mut Vec<_>| {
-            while let CallTicket::Queued(invocation) = registry.call(
-                &mut source,
-                CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
-            ) {
+            while let CallTicket::Queued(invocation) =
+                registry.call(&mut source, CallRequest::json(AddCommand::NAME, ADD_ONE))
+            {
                 calls.push(invocation);
             }
         };
@@ -405,10 +396,8 @@ const CUT_ROUNDS_MOST: usize = 8;
 fn the_window_s_own_deposit_wakes_nothing() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = program_host(&project, &[]);
-    let boundary = host.service_loop().boundary();
-    let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary, Plays::WhenTold)?;
+    let host = program_host(&project, &[]);
+    serve_program_window(host, Plays::WhenTold, |served, window| {
         let registry = served.commands();
         let wakes = || window.seen.wakes.load(std::sync::atomic::Ordering::SeqCst);
         let before = wakes();
@@ -419,12 +408,7 @@ fn the_window_s_own_deposit_wakes_nothing() {
         window.play()?;
         let mut answers = KeptAnswers::default();
         answer_of(&registry, &mut answers, own)?;
-        let CallTicket::Queued(other) = registry.call(
-            &mut interface_person(),
-            CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
-        ) else {
-            return Err(String::from("the call of another thread is queued"));
-        };
+        let other = queued_add(&registry)?;
         if wakes() != before + 1 {
             return Err(format!(
                 "a deposit from another thread wakes the track once: {}",
@@ -435,7 +419,6 @@ fn the_window_s_own_deposit_wakes_nothing() {
         answer_of(&registry, &mut answers, other)?;
         window.end(WindowEnd::Close).map(drop)
     });
-    assert_eq!(code, ExitCode::SUCCESS);
 }
 
 /// A program that returns from its serve without closing its track — its window lives on, and
@@ -445,24 +428,15 @@ fn the_window_s_own_deposit_wakes_nothing() {
 fn a_program_track_left_open_is_closed_at_the_stop() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = program_host(&project, &[]);
-    let boundary = host.service_loop().boundary();
+    let host = program_host(&project, &[]);
     let registry = Arc::clone(host.commands());
     let (kept, left) = std::sync::mpsc::channel();
-    let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary, Plays::WhenTold)?;
-        let registry = served.commands();
-        let CallTicket::Queued(invocation) = registry.call(
-            &mut interface_person(),
-            CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
-        ) else {
-            return Err(String::from("the call is queued"));
-        };
+    serve_program_window(host, Plays::WhenTold, move |served, window| {
+        let invocation = queued_add(&served.commands())?;
         // The window is kept past the serve: it lives on, holding its track.
         kept.send((window, invocation))
             .map_err(|_| String::from("the window is kept"))
     });
-    assert_eq!(code, ExitCode::SUCCESS);
     let (window, invocation) = left
         .recv()
         .unwrap_or_else(|_| panic!("the window is kept past the serve"));
@@ -488,17 +462,10 @@ const SETTLE_PLAYS: usize = 4;
 fn a_program_boundary_allocates_nothing_when_nothing_comes() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = program_host(&project, &[]);
-    let boundary = host.service_loop().boundary();
-    let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary, Plays::WhenTold)?;
+    let host = program_host(&project, &[]);
+    serve_program_window(host, Plays::WhenTold, |served, window| {
         let registry = served.commands();
-        let CallTicket::Queued(invocation) = registry.call(
-            &mut interface_person(),
-            CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
-        ) else {
-            return Err(String::from("the call is queued"));
-        };
+        let invocation = queued_add(&registry)?;
         for _ in 0..SETTLE_PLAYS {
             window.play()?;
         }
@@ -511,7 +478,6 @@ fn a_program_boundary_allocates_nothing_when_nothing_comes() {
         }
         window.end(WindowEnd::Close).map(drop)
     });
-    assert_eq!(code, ExitCode::SUCCESS);
 }
 
 /// A second set of the program, with a command of the first.
@@ -689,17 +655,14 @@ fn an_opening_refused_gives_the_opener_back() {
 fn a_server_after_the_track_closed_is_told_it_is_closed() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = program_host(&project, &[]);
-    let boundary = host.service_loop().boundary();
-    let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary, Plays::WhenTold)?;
+    let host = program_host(&project, &[]);
+    serve_program_window(host, Plays::WhenTold, |served, window| {
         window.end(WindowEnd::Close)?;
         match served.spawn_dedicated("t3dd-test-late", Box::new(|| {})) {
             Err(refused) if t3dd_engine::error_text(&refused).contains("has closed it") => Ok(()),
             other => Err(format!("a server after the track closed: {other:?}")),
         }
     });
-    assert_eq!(code, ExitCode::SUCCESS);
 }
 
 /// `ProgramTrack` stays on the thread of its holder: it is not `Send`. Two blanket answers to one
@@ -728,6 +691,11 @@ fn deposited(
     }
 }
 
+/// Calls `test.counter.add` as a person, adding one, queued: its invocation.
+fn queued_add(registry: &Registry) -> Result<t3dd_command::InvocationId, String> {
+    deposited(registry, CallRequest::json(AddCommand::NAME, ADD_ONE))
+}
+
 /// Fixed (test): the boundaries a call run again in slices takes, one unit each.
 const SLICES: u32 = 3;
 
@@ -739,10 +707,8 @@ const SLICES: u32 = 3;
 fn a_call_run_again_is_answered_by_the_holder_alone() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = program_host(&project, &[]);
-    let boundary = host.service_loop().boundary();
-    let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary, Plays::WhenTold)?;
+    let host = program_host(&project, &[]);
+    serve_program_window(host, Plays::WhenTold, |served, window| {
         let registry = served.commands();
         let args = format!(r#"{{"by": {SLICES}}}"#);
         let invocation = deposited(&registry, CallRequest::json(FillCommand::NAME, &args))?;
@@ -762,7 +728,6 @@ fn a_call_run_again_is_answered_by_the_holder_alone() {
         }
         window.end(WindowEnd::Close).map(drop)
     });
-    assert_eq!(code, ExitCode::SUCCESS);
 }
 
 /// Fixed (test): the wait of the stop behind stuck calls, far past every wait of the test: a stop
@@ -776,10 +741,8 @@ const STOP_WAIT_NEVER_REACHED: &str = "--set=command.stop_wait_max_ms=600000";
 fn a_stop_that_waits_for_reads_passes_without_its_due() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = program_host(&project, &[STOP_WAIT_NEVER_REACHED]);
-    let boundary = host.service_loop().boundary();
-    let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary, Plays::WhenTold)?;
+    let host = program_host(&project, &[STOP_WAIT_NEVER_REACHED]);
+    serve_program_window(host, Plays::WhenTold, |served, window| {
         let registry = served.commands();
         let read = deposited(&registry, CallRequest::json(GetCommand::NAME, "{}"))?;
         let stop = deposited(&registry, CallRequest::json(EngineStopCommand::NAME, "{}"))?;
@@ -797,7 +760,6 @@ fn a_stop_that_waits_for_reads_passes_without_its_due() {
         }
         Ok(())
     });
-    assert_eq!(code, ExitCode::SUCCESS);
 }
 
 /// Fixed (test): the step a dated game action aims at: past the one boundary the test plays, within
@@ -811,14 +773,12 @@ const LATER_STEP: u64 = 3;
 fn a_dated_call_held_is_answered_at_the_closing() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = program_host(&project, &[]);
-    let boundary = host.service_loop().boundary();
-    let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary, Plays::WhenTold)?;
+    let host = program_host(&project, &[]);
+    serve_program_window(host, Plays::WhenTold, |served, window| {
         let registry = served.commands();
         let dated = deposited(
             &registry,
-            CallRequest::json(RunCommand::NAME, r#"{"by": 1}"#).at(t3dd_command::DateTarget::Tick(
+            CallRequest::json(RunCommand::NAME, ADD_ONE).at(t3dd_command::DateTarget::Tick(
                 t3dd_base::TickIndex(LATER_STEP),
             )),
         )?;
@@ -836,5 +796,4 @@ fn a_dated_call_held_is_answered_at_the_closing() {
         }
         Ok(())
     });
-    assert_eq!(code, ExitCode::SUCCESS);
 }
