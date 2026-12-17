@@ -689,15 +689,7 @@ mod apple {
         what: &str,
     ) -> Result<BridgeSurface, String> {
         must(
-            create_surface(
-                device,
-                &handle_of(parent),
-                desc,
-                EXTENT,
-                times,
-                one_reserve(device)?,
-                main,
-            ),
+            surface_of(device, parent, desc, times, one_reserve(device)?, main),
             what,
         )
     }
@@ -908,13 +900,12 @@ mod apple {
     /// Not seen by this test (amendment 28 line 5 (c)): the flag set too early, on the commit that
     /// presents, which the event signaled after the last commit masks; the reading alone sees it.
     fn a_submission_that_presents_reaches_its_value(main: MainThreadMarker) -> Ran {
-        let Some(mut made) = made(main, ApiPath::Metal4)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, ApiPath::Metal4)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         if made.opened.device.api() != ApiPath::Metal4 {
             return Ok(Some("Metal 3 has no return of its commits"));
         }
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let queue = must(device.queue(0), "the queue")?;
         let mut after = must(device.create_pool(queue), "a pool")?;
@@ -1570,11 +1561,10 @@ mod apple {
                 images: Some(image_count(refused)?),
                 ..COPY_LAYER
             };
-            let made = create_surface(
+            let made = surface_of(
                 &opened.device,
-                &handle_of(&parent),
+                &parent,
                 &desc,
-                EXTENT,
                 TIMES,
                 one_reserve(&opened.device)?,
                 main,
@@ -2636,12 +2626,25 @@ mod apple {
         reserves: PresentReserves,
         main: MainThreadMarker,
     ) -> Result<BridgeSurface, BridgeError> {
+        surface_of(device, parent, &COPY_LAYER, TIMES, reserves, main)
+    }
+
+    /// The making of a surface of `device` on `parent`, of [`EXTENT`], with `desc`, `times` and
+    /// `reserves`: the one call of [`create_surface`] on a view of these tests.
+    fn surface_of(
+        device: &BridgeDevice,
+        parent: &NSView,
+        desc: &LayerDesc,
+        times: SurfaceTimes,
+        reserves: PresentReserves,
+        main: MainThreadMarker,
+    ) -> Result<BridgeSurface, BridgeError> {
         create_surface(
             device,
             &handle_of(parent),
-            &COPY_LAYER,
+            desc,
             EXTENT,
-            TIMES,
+            times,
             reserves,
             main,
         )
