@@ -6,12 +6,12 @@
 use std::sync::Arc;
 
 use t3dd_base::test_support::Outcome;
-use t3dd_command::{DocumentAccess, GestureId, HistoryBounds, StepGroup};
+use t3dd_command::{DocumentAccess, GestureId, StepGroup};
 use t3dd_scene::edit::Edit;
 use t3dd_scene::migrate::MigrationRegistry;
 
 use super::documents::open_document;
-use super::{Bench, CRATE, CRATE_2, Crate, FLOOR, LAMP, MASS, Placement, ROOM, field, types};
+use super::{BOUNDS, Bench, CRATE, CRATE_2, Crate, FLOOR, LAMP, MASS, ROOM, field, types};
 
 /// The room with `from` written `to`, open for edition.
 fn room_with(from: &str, to: &str) -> Outcome<Bench> {
@@ -19,14 +19,7 @@ fn room_with(from: &str, to: &str) -> Outcome<Bench> {
     let types = Arc::new(types()?);
     let text = ROOM.replacen(from, to, 1);
     let (document, _) = open_document(&text, &types, &MigrationRegistry::new())?;
-    Bench::of(
-        document,
-        types,
-        HistoryBounds {
-            max_steps: 1_000,
-            max_bytes: 64 << 20,
-        },
-    )
+    Bench::of(document, types, BOUNDS)
 }
 
 /// The revision of the document.
@@ -37,7 +30,7 @@ fn revision(bench: &mut Bench) -> Outcome<u64> {
 #[test]
 fn a_field_without_effect_is_bit_for_bit() -> Outcome {
     let mut bench = Bench::standard()?;
-    let key = bench.types.key_of::<Placement>().ok_or("a type")?;
+    let key = bench.placement_key()?;
     // `-0.0` is not `0.0`: the floor at the origin takes it, a step.
     let negative = Edit::SetField {
         object: FLOOR,
@@ -135,14 +128,7 @@ fn a_move_among_tied_siblings_comes_back() -> Outcome {
     );
     let types = bench.types.clone();
     let (document, _) = open_document(&text, &types, &MigrationRegistry::new())?;
-    let mut bench = Bench::of(
-        document,
-        types,
-        HistoryBounds {
-            max_steps: 1_000,
-            max_bytes: 64 << 20,
-        },
-    )?;
+    let mut bench = Bench::of(document, types, BOUNDS)?;
     let before = bench.text()?;
     let between = Edit::Move {
         object: LAMP,

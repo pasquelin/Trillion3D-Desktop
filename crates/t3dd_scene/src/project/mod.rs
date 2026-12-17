@@ -41,6 +41,7 @@ pub use map::ProjectionMap;
 pub use node::{SCENE_NODE, SceneNode, with_scene_node};
 pub use partial::{AddRequest, PartialLoad};
 pub use pending::{PendingFlags, has_pending};
+pub(crate) use plan::written_by_projection;
 pub use plan::{BatchFill, FillInputs, PlanOptions, ProjectionPlan};
 pub(crate) use resource::with_projection_map;
 pub use resource::{

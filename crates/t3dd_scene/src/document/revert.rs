@@ -8,6 +8,8 @@
 //! with everything under it, the header and the blocks outside any object are taken whole.
 //! The document then writes what the file writes, by construction.
 
+use core::fmt;
+
 use t3dd_base::StableId;
 use t3dd_ecs::FrozenTypes;
 
@@ -20,8 +22,8 @@ use crate::document::write::DocumentWriter;
 use crate::format::syntax::SourceTree;
 
 /// What differs between a document and a file of it, record by record (`Document::revert_diff`).
-/// Its buffers keep their capacity from one comparison to the next.
-#[derive(Debug, Default)]
+/// Its buffers, and its writer, keep their capacity from one comparison to the next.
+#[derive(Default)]
 pub struct RevertDiff {
     head: bool,
     loose: bool,
@@ -38,6 +40,19 @@ pub struct RevertDiff {
     stack: Vec<ObjectSlot>,
     /// The records of a subtree of the file.
     subtree: Vec<u32>,
+    /// What writes `ours` and `theirs`.
+    writer: DocumentWriter,
+}
+
+impl fmt::Debug for RevertDiff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RevertDiff")
+            .field("head", &self.head)
+            .field("loose", &self.loose)
+            .field("going", &self.going)
+            .field("changed", &self.changed)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RevertDiff {
@@ -95,11 +110,10 @@ impl Document {
         diff.going.clear();
         diff.changed.clear();
         diff.stack.clear();
-        let mut writer = DocumentWriter::new();
-        writer
+        diff.writer
             .write_tree(self, &mut diff.ours)
             .map_err(|_| DocumentError::Unwritable)?;
-        writer
+        diff.writer
             .write_tree(file, &mut diff.theirs)
             .map_err(|_| DocumentError::Unwritable)?;
         diff.head = !self.same_head(file);

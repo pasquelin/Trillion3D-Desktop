@@ -151,6 +151,12 @@ fn field(rank: u32) -> Outcome<FieldPath> {
     Ok(path)
 }
 
+/// The bounds of the histories of the tests: far above what they keep.
+const BOUNDS: HistoryBounds = HistoryBounds {
+    max_steps: 1_000,
+    max_bytes: 64 << 20,
+};
+
 /// The room, open for edition, in the history of one track.
 struct Bench {
     history: HistoryStore,
@@ -191,10 +197,7 @@ impl Bench {
     }
 
     fn standard() -> Outcome<Self> {
-        Self::new(HistoryBounds {
-            max_steps: 1_000,
-            max_bytes: 64 << 20,
-        })
+        Self::new(BOUNDS)
     }
 
     fn edited(&mut self) -> Outcome<&mut EditedDocument> {
@@ -271,6 +274,14 @@ impl Bench {
         Ok(())
     }
 
+    /// The key of the placements.
+    fn placement_key(&self) -> Outcome<t3dd_ecs::ComponentKey> {
+        Ok(self
+            .types
+            .key_of::<Placement>()
+            .ok_or("a type of the tests")?)
+    }
+
     fn placement(&mut self, object: StableId) -> Outcome<Placement> {
         let types = self.types.clone();
         let document = self.edited()?.document();
@@ -303,10 +314,7 @@ fn move_to(
 fn field_edit_undo_redo_gives_same_bytes() -> Outcome {
     let mut bench = Bench::standard()?;
     let before = bench.text()?;
-    let key = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let key = bench.placement_key()?;
     let position = [1.0, 2.0, 3.0];
     assert!(bench.call(&move_to(CRATE, &position, key)?, StepGroup::Call)?);
     let after = bench.text()?;
@@ -322,10 +330,7 @@ fn field_edit_undo_redo_gives_same_bytes() -> Outcome {
 #[test]
 fn every_kind_of_edit_undoes_and_redoes() -> Outcome {
     let mut bench = Bench::standard()?;
-    let placement = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let placement = bench.placement_key()?;
     let crate_key = bench.types.key_of::<Crate>().ok_or("a type of the tests")?;
     let mass = 7.5_f32;
     let made = Placement {
@@ -440,10 +445,7 @@ fn a_copy_draws_one_identity_per_object_and_undoes_whole() -> Outcome {
 #[test]
 fn two_calls_same_objects_two_steps() -> Outcome {
     let mut bench = Bench::standard()?;
-    let key = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let key = bench.placement_key()?;
     let before = bench.text()?;
     bench.call(&move_to(CRATE, &[1.0, 0.0, 0.0], key)?, StepGroup::Call)?;
     let middle = bench.text()?;
@@ -458,10 +460,7 @@ fn two_calls_same_objects_two_steps() -> Outcome {
 #[test]
 fn an_edit_without_effect_pushes_nothing() -> Outcome {
     let mut bench = Bench::standard()?;
-    let key = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let key = bench.placement_key()?;
     assert!(!bench.call(&move_to(CRATE, &[12.5, 0.0, -3.25], key)?, StepGroup::Call)?);
     assert!(!bench.call(
         &Edit::Rename {
@@ -479,10 +478,7 @@ fn an_edit_without_effect_pushes_nothing() -> Outcome {
 #[test]
 fn a_gesture_is_one_step_with_the_first_old_and_the_last_new_value() -> Outcome {
     let mut bench = Bench::standard()?;
-    let key = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let key = bench.placement_key()?;
     let crate_key = bench.types.key_of::<Crate>().ok_or("a type of the tests")?;
     let before = bench.text()?;
     let gesture = StepGroup::Gesture(GestureId(1));
@@ -513,10 +509,7 @@ fn a_gesture_is_one_step_with_the_first_old_and_the_last_new_value() -> Outcome 
 #[test]
 fn gesture_edit_allocates_nothing() -> Outcome {
     let mut bench = Bench::standard()?;
-    let key = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let key = bench.placement_key()?;
     let gesture = StepGroup::Gesture(GestureId(1));
     // The first value of the gesture makes its step; the second warms the buffers.
     bench.call(&move_to(CRATE, &[1.0, 0.0, 0.0], key)?, gesture)?;
@@ -537,10 +530,7 @@ fn gesture_edit_allocates_nothing() -> Outcome {
 #[test]
 fn field_edit_allocates_one_step_box() -> Outcome {
     let mut bench = Bench::standard()?;
-    let key = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let key = bench.placement_key()?;
     // Warm: the history (room for more steps than the test makes), the buffers of the
     // document and the copy of the component.
     for step in 0..8 {
@@ -582,14 +572,7 @@ fn a_step_that_takes_unknown_fields_away_allocates_their_buffers() -> Outcome {
     );
     let types = Arc::new(types()?);
     let (document, _) = open_document(&text, &types, &MigrationRegistry::new())?;
-    let mut bench = Bench::of(
-        document,
-        types,
-        HistoryBounds {
-            max_steps: 1_000,
-            max_bytes: 64 << 20,
-        },
-    )?;
+    let mut bench = Bench::of(document, types, BOUNDS)?;
     let before = bench.text()?;
     assert!(before.contains("color = \"red\""));
     let crate_key = bench.types.key_of::<Crate>().ok_or("a type of the tests")?;
@@ -656,10 +639,7 @@ fn history_trim_is_announced() -> Outcome {
         max_steps: 2,
         max_bytes: 64 << 20,
     })?;
-    let key = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let key = bench.placement_key()?;
     let mut removed = 0;
     for step in 0..4 {
         let scope = bench.scope(StepGroup::Call);
@@ -680,10 +660,7 @@ fn history_trim_is_announced() -> Outcome {
 #[test]
 fn conditional_edit_checks_revisions() -> Outcome {
     let mut bench = Bench::standard()?;
-    let key = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let key = bench.placement_key()?;
     let edited = bench.edited()?;
     let revision = edited.revision();
     let crate_revision = {
@@ -794,10 +771,7 @@ fn any_sequence_of_edits_undone_gives_the_document_back() -> Outcome {
     let names = ["A", "B", "C"];
     for seed in 1..=24_u64 {
         let mut bench = Bench::standard()?;
-        let placement = bench
-            .types
-            .key_of::<Placement>()
-            .ok_or("a type of the tests")?;
+        let placement = bench.placement_key()?;
         let crate_key = bench.types.key_of::<Crate>().ok_or("a type of the tests")?;
         let mut draw = Draw(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut texts = vec![bench.text()?];
@@ -1025,14 +999,7 @@ fn several_new_objects_are_one_step_in_their_order() -> Outcome {
 fn hall() -> Outcome<Bench> {
     let types = Arc::new(types()?);
     let (document, _) = open_document(HALL, &types, &MigrationRegistry::new())?;
-    Bench::of(
-        document,
-        types,
-        HistoryBounds {
-            max_steps: 1_000,
-            max_bytes: 64 << 20,
-        },
-    )
+    Bench::of(document, types, BOUNDS)
 }
 
 #[test]

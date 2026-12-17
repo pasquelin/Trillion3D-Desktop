@@ -33,9 +33,37 @@ impl Document {
         keys: &mut KeysReplaced,
         head: &mut HeadReplaced,
     ) -> Result<(), DocumentError> {
-        let map: FastMap<StableId, StableId> = pairs.iter().copied().collect();
+        self.reidentify_oriented(pairs, false, document, keys, head)
+    }
+
+    /// `reidentify` with `pairs` read (to, from): what gives back what they gave, without a
+    /// copy of the pairs swapped.
+    pub(crate) fn reidentify_back(
+        &mut self,
+        pairs: &[(StableId, StableId)],
+        keys: &mut KeysReplaced,
+        head: &mut HeadReplaced,
+    ) -> Result<(), DocumentError> {
+        self.reidentify_oriented(pairs, true, None, keys, head)
+    }
+
+    /// `reidentify`, each pair read (to, from) when `back`.
+    fn reidentify_oriented(
+        &mut self,
+        pairs: &[(StableId, StableId)],
+        back: bool,
+        document: Option<DocumentKey>,
+        keys: &mut KeysReplaced,
+        head: &mut HeadReplaced,
+    ) -> Result<(), DocumentError> {
+        let oriented = || {
+            pairs
+                .iter()
+                .map(move |&(from, to)| if back { (to, from) } else { (from, to) })
+        };
+        let map: FastMap<StableId, StableId> = oriented().collect();
         let mut given = FastSet::with_capacity_and_hasher(pairs.len(), FastHash::default());
-        if let Some(&(_, taken)) = pairs.iter().find(|(_, to)| {
+        if let Some((_, taken)) = oriented().find(|(_, to)| {
             !given.insert(*to) || (self.index.contains_key(to) && !map.contains_key(to))
         }) {
             return Err(DocumentError::IdTaken(taken));
@@ -152,18 +180,26 @@ impl Document {
         if self.index.contains_key(&new) {
             return Err(DocumentError::IdTaken(new));
         }
-        if self.occurrences(id) < 2 {
-            return Err(DocumentError::Stale);
+        // One walk: how many hold `id`, the one named, and the first of the others.
+        let (mut count, mut named, mut first) = (0_u32, None, None);
+        for (at, record) in self.records.iter().enumerate() {
+            if record.has(flag::LIVE) && record.id == id {
+                count += 1;
+                if count == occurrence {
+                    named = Some(to_u32(at));
+                } else if first.is_none() {
+                    first = Some(to_u32(at));
+                }
+            }
         }
-        let at = self
-            .occurrence_at(id, occurrence)
-            .ok_or(DocumentError::Stale)?;
+        let (true, Some(at), Some(first)) = (count >= 2, named, first) else {
+            return Err(DocumentError::Stale);
+        };
         self.rename_record(at, new);
-        // The others of `id`: the first is the one the index names, and one left alone is
-        // read only no more.
-        let others = self.occurrences(id);
-        if let Some(first) = self.index_first(id)
-            && others == 1
+        // The first of the others is the one the indexes name; one left alone is read only
+        // no more.
+        self.index_as_first(id, first);
+        if count == 2
             && let Some(record) = self.records.get_mut(first as usize)
         {
             record.flags &= !flag::DUPLICATE;
@@ -182,22 +218,28 @@ impl Document {
         {
             self.syntax.index.remove(&new);
         }
-        // Every object of `id` read only again; the first is the one the index names.
+        // Every object of `id` read only again, in one walk; the first is the one the indexes
+        // name.
         let revision = self.revision;
-        for record in &mut self.records {
-            if record.has(flag::LIVE) && record.id == id && !record.has(flag::DUPLICATE) {
-                record.flags |= flag::DUPLICATE;
-                record.revision = revision;
+        let mut first = None;
+        for (rank, record) in self.records.iter_mut().enumerate() {
+            if record.has(flag::LIVE) && record.id == id {
+                first = first.or(Some(to_u32(rank)));
+                if !record.has(flag::DUPLICATE) {
+                    record.flags |= flag::DUPLICATE;
+                    record.revision = revision;
+                }
             }
         }
-        self.index_first(id);
+        if let Some(first) = first {
+            self.index_as_first(id, first);
+        }
         Ok(())
     }
 
-    /// Makes the first object of identity `id` the one its indexes name: the records, and the
-    /// keys held by syntax. Its record.
-    fn index_first(&mut self, id: StableId) -> Option<u32> {
-        let first = self.occurrence_at(id, 1)?;
+    /// Makes the record at `first`, of identity `id`, the one its indexes name: the records,
+    /// and the keys held by syntax.
+    fn index_as_first(&mut self, id: StableId, first: u32) {
         self.index.insert(id, first);
         match self.syntax_node_of(first) {
             Some(node) => {
@@ -207,18 +249,6 @@ impl Document {
                 self.syntax.index.remove(&id);
             }
         }
-        Some(first)
-    }
-
-    /// The record of the `occurrence`-th object of identity `id`, from 1.
-    fn occurrence_at(&self, id: StableId, occurrence: u32) -> Option<u32> {
-        let rank = usize::try_from(occurrence.checked_sub(1)?).ok()?;
-        self.records
-            .iter()
-            .enumerate()
-            .filter(|(_, record)| record.has(flag::LIVE) && record.id == id)
-            .nth(rank)
-            .map(|(at, _)| to_u32(at))
     }
 
     /// Names the record at `at` `id`, one object: not read only, in the index, its keys held

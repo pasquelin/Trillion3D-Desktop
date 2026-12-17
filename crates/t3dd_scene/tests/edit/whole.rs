@@ -16,7 +16,7 @@ use t3dd_scene::migrate::MigrationRegistry;
 
 use super::documents::open_document;
 use super::written::written;
-use super::{Bench, CRATE, CRATE_2, FLOOR, LAMP, Placement, ROOM, move_to, types};
+use super::{Bench, CRATE, CRATE_2, FLOOR, LAMP, ROOM, move_to, types};
 
 /// Applies `edit`, then checks that its undo gives `before` back and its redo the bytes it
 /// made; those bytes.
@@ -189,14 +189,7 @@ const TWIN: StableId = StableId::from_parts(0x1f2e_0000_0000_0000, 0x10);
 fn an_occurrence_of_an_identity_held_twice_undoes_and_redoes() -> Outcome {
     let types = std::sync::Arc::new(types()?);
     let (document, _) = open_document(TWINS, &types, &MigrationRegistry::new())?;
-    let mut bench = Bench::of(
-        document,
-        types,
-        t3dd_command::HistoryBounds {
-            max_steps: 1_000,
-            max_bytes: 64 << 20,
-        },
-    )?;
+    let mut bench = Bench::of(document, types, super::BOUNDS)?;
     assert_eq!(bench.edited()?.document().occurrences(TWIN), 2);
     let rename = Edit::Rename {
         object: TWIN,
@@ -257,10 +250,7 @@ fn an_occurrence_of_an_identity_held_twice_undoes_and_redoes() -> Outcome {
 #[test]
 fn coming_back_to_the_file_undoes_and_redoes() -> Outcome {
     let mut bench = Bench::standard()?;
-    let key = bench
-        .types
-        .key_of::<Placement>()
-        .ok_or("a type of the tests")?;
+    let key = bench.placement_key()?;
     let position = [1.0, 2.0, 3.0];
     let made = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x40);
     let new = [t3dd_scene::edit::NewObject {

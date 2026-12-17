@@ -47,6 +47,9 @@ pub const MERGE_CONFLICT_PATH: &str = "merge_conflict";
 /// The key of an inclusion that names its document.
 pub(crate) const INCLUDE_DOCUMENT: &str = "document";
 
+/// The key of an inclusion that gives the path of its file, a hint.
+pub(crate) const INCLUDE_PATH: &str = "path";
+
 /// The key of a variant that names it.
 pub(crate) const VARIANT_NAME: &str = "name";
 

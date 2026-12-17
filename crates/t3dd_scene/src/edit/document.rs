@@ -158,13 +158,15 @@ impl EditedDocument {
         &self.document
     }
 
-    /// What `edit` would change, into `changes`: the plan, nothing changed (the dry run).
+    /// What `edit` would change, into `changes`: the plan, nothing changed (the dry run). The
+    /// comparison with the file of a coming back to it fills the buffers of the document,
+    /// warm from one to the next.
     ///
     /// # Errors
     ///
     /// What the edit refuses (`plan`).
-    pub fn plan(&self, edit: &Edit<'_>, changes: &mut ChangeSet) -> Result<(), EditError> {
-        plan(&self.document, &self.types, edit, changes)
+    pub fn plan(&mut self, edit: &Edit<'_>, changes: &mut ChangeSet) -> Result<(), EditError> {
+        self.planned(edit, changes)
     }
 
     /// Applies `edit`, made by the command `label`, inside the gesture `gesture` when one is
@@ -354,16 +356,12 @@ impl EditedDocument {
                 value,
             } => {
                 let slot = writable(&self.document, object)?;
-                let old = if keep {
-                    let current = self
-                        .document
-                        .component(slot, component)
-                        .ok_or(EditError::ComponentNotFound(object))?;
-                    Some(KeptValue::of(resolve(current, &field)?)?)
-                } else {
-                    None
-                };
+                // The old value is taken from the place the write reaches: one resolution.
+                let mut old = None;
                 self.write(slot, object, component, &field, &mut |place| {
+                    if keep {
+                        old = Some(KeptValue::of(place)?);
+                    }
                     write_value(place, value)
                 })?;
                 Ok(old.map(|old| Before::Field {
@@ -591,10 +589,9 @@ impl EditedDocument {
                 {
                     // All or nothing: the identities given come back (the header is named
                     // last, never before a refusal).
-                    let back = swapped(&pairs);
                     let undone =
                         self.document
-                            .reidentify(&back, None, &mut self.work.keys, &mut head);
+                            .reidentify_back(&pairs, &mut self.work.keys, &mut head);
                     return Err(rolled_back(error, undone.map_err(EditError::from)));
                 }
                 Ok(Some(Before::Identities {
@@ -1214,9 +1211,8 @@ impl EditedDocument {
                 Ok(Some(After::Loose(after)))
             }
             Before::Identities { pairs, head, .. } => {
-                let back = swapped(pairs);
                 self.document
-                    .reidentify(&back, None, &mut self.work.keys, &mut self.work.head)?;
+                    .reidentify_back(pairs, &mut self.work.keys, &mut self.work.head)?;
                 if let Some(head) = head {
                     self.document.restore_head(head, &mut self.work.head);
                 }
@@ -1414,11 +1410,6 @@ impl EditedDocument {
         }
         Ok(())
     }
-}
-
-/// The pairs of identities `pairs` (from, to) the other way: what gives them back.
-fn swapped(pairs: &[(StableId, StableId)]) -> Vec<(StableId, StableId)> {
-    pairs.iter().map(|&(from, to)| (to, from)).collect()
 }
 
 /// Writes `value` into `place`: by `set_from` for a scalar or a value of the type that carries

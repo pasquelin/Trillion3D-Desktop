@@ -13,8 +13,8 @@ use t3dd_base::{HostSet, KnownModule, ModuleName, RawHandle, StableId, TickIndex
 use t3dd_command::test_support::{local_person, test_registry_after};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket, DocumentId,
-    Envelope, HistoryBounds, HistoryStore, OpenDocuments, PlayLimits, PlayerTable, Registry,
-    Status, TrackCommands, WorldAccess, WorldRead, apply_surface_writes,
+    Envelope, HistoryStore, OpenDocuments, PlayLimits, PlayerTable, Registry, Status,
+    TrackCommands, WorldAccess, WorldRead, apply_surface_writes,
 };
 use t3dd_ecs::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::test_support::test_rules;
@@ -331,10 +331,7 @@ impl Bench {
                 players,
             },
             commands,
-            history: HistoryStore::new(HistoryBounds {
-                max_steps: 1_000,
-                max_bytes: 64 << 20,
-            }),
+            history: HistoryStore::new(super::BOUNDS),
             limits,
             source: local_person(false),
             registry,

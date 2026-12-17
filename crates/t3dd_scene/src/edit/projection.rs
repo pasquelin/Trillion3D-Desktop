@@ -9,13 +9,13 @@ use core::num::NonZeroU32;
 use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::FastMap;
 use t3dd_ecs::spatial::ParentLink;
-use t3dd_ecs::{ComponentKey, DetachedColumn, EntityHandle, FrozenTypes, Role, World};
+use t3dd_ecs::{ComponentKey, DetachedColumn, EntityHandle, FrozenTypes, World};
 
 use crate::document::walk::renumber_held;
 use crate::document::{Document, DocumentKey};
 use crate::edit::changes::ChangeSet;
 use crate::edit::error::EditError;
-use crate::project::{TrackWork, deposit, with_projection_map};
+use crate::project::{TrackWork, deposit, with_projection_map, written_by_projection};
 
 /// What an edit, an undo or a redo changed of one object, for the world to follow.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -368,9 +368,5 @@ pub(crate) fn column_for<'c>(
 /// type the document authors, with a starting value, and no type of link (what the projection
 /// of a document writes too).
 fn projects(types: &FrozenTypes, key: ComponentKey) -> bool {
-    types.decl(key).is_ok_and(|decl| {
-        matches!(decl.role, Role::Authored)
-            && decl.desc.default_value.is_some()
-            && decl.relation.is_none()
-    })
+    types.decl(key).is_ok_and(written_by_projection)
 }

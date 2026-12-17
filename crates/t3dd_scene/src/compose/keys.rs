@@ -5,8 +5,9 @@
 
 use t3dd_base::StableId;
 
+use crate::diff::tree::{INCLUDE_DOCUMENT, INCLUDE_PATH};
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
-use crate::format::syntax::{LoadMode, SourceTree, TableKind};
+use crate::format::syntax::{LoadMode, SourceTree, Table, TableKind};
 
 /// Whether `slot` or one of its ancestors is deferred.
 pub(crate) fn deferred_here_or_above(document: &Document, slot: ObjectSlot) -> bool {
@@ -34,15 +35,26 @@ pub(crate) fn includes(
 ) -> impl DoubleEndedIterator<Item = (DocumentKey, Option<&str>)> {
     tree.head_tables()
         .iter()
-        .filter(|table| table.kind() == TableKind::Include)
-        .filter_map(|table| {
-            let key = tree
-                .entry(table, "document")
-                .and_then(|entry| tree.text(entry))
-                .and_then(|text| StableId::parse(text).ok())?;
-            let hint = tree.entry(table, "path").and_then(|entry| tree.text(entry));
-            Some((DocumentKey(key), hint))
-        })
+        .filter_map(|table| included(tree, table))
+}
+
+/// The document the table `table` of `tree` includes, with its path hint; `None` for a table
+/// that is no inclusion of a document.
+pub(crate) fn included<'t>(
+    tree: &'t SourceTree,
+    table: &Table,
+) -> Option<(DocumentKey, Option<&'t str>)> {
+    if table.kind() != TableKind::Include {
+        return None;
+    }
+    let key = tree
+        .entry(table, INCLUDE_DOCUMENT)
+        .and_then(|entry| tree.text(entry))
+        .and_then(|text| StableId::parse(text).ok())?;
+    let hint = tree
+        .entry(table, INCLUDE_PATH)
+        .and_then(|entry| tree.text(entry));
+    Some((DocumentKey(key), hint))
 }
 
 /// Whether the header of `tree` carries settings of the scene.

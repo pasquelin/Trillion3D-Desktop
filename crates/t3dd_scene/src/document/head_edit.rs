@@ -8,19 +8,16 @@
 
 use t3dd_base::StableId;
 
-use crate::compose::keys::includes;
+use crate::compose::keys::{included, includes};
+use crate::diff::tree::{INCLUDE_DOCUMENT, INCLUDE_PATH};
 use crate::document::error::DocumentError;
 use crate::document::store::{Document, DocumentKey, id_text};
 use crate::document::syntax_copy::{
-    Replacement, copy_comment, copy_comments, copy_entry, copy_table, copy_table_replacing,
-    shape_of,
+    Replacement, copy_table, copy_table_but, copy_table_replacing, shape_of,
 };
 use crate::format::syntax::value::{NONE, to_u32};
 use crate::format::syntax::{SourceTree, Table, TableKind};
 
-/// The key of the document an `[[include]]` names, and the hint of its path.
-const INCLUDE_DOCUMENT: &str = "document";
-const INCLUDE_PATH: &str = "path";
 /// The table of the direct values of the scene settings (`[settings.values]`).
 const SETTING_VALUES: &str = "values";
 /// The key of the header that names the document.
@@ -67,19 +64,14 @@ impl Document {
         present: bool,
         replaced: &mut HeadReplaced,
     ) -> Result<bool, DocumentError> {
-        let included = includes(&self.head).any(|(key, _)| key == document);
-        if included == present {
+        let held = includes(&self.head).any(|(key, _)| key == document);
+        if held == present {
             return Ok(false);
         }
         self.rewrite_head(
             replaced,
             &mut |from, table, to| {
-                let named = table.kind() == TableKind::Include
-                    && from
-                        .entry(table, INCLUDE_DOCUMENT)
-                        .and_then(|entry| from.text(entry))
-                        .and_then(|text| StableId::parse(text).ok())
-                        == Some(document.0);
+                let named = included(from, table).is_some_and(|(key, _)| key == document);
                 if !named {
                     copy_table(from, table, to);
                 }
@@ -269,18 +261,7 @@ fn copy_table_without(from: &SourceTree, table: &Table, key: &str, to: &mut Sour
     if !others && !commented {
         return;
     }
-    to.begin_table(table.kind(), from.name(table), table.version());
-    let leading = copy_comments(from, table.leading, to);
-    let trailing = copy_comment(from, table.trailing, to);
-    if let Some(last) = to.tables.last_mut() {
-        last.leading = leading;
-        last.trailing = trailing;
-    }
-    for entry in from.entries(table) {
-        if from.key(entry) != key {
-            copy_entry(from, entry, to);
-        }
-    }
+    copy_table_but(from, table, Some(key), to);
 }
 
 /// Whether the tables `ours` of `a` and `theirs` of `b` write the same: kind, name, version,
