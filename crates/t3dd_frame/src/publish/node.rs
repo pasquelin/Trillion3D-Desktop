@@ -60,7 +60,9 @@ use super::lanes::SlotPublication;
 use super::record::{TransformRecord, flags};
 use super::sets::{CpuInterpolated, LatePresented};
 use crate::ring::FrameSlot;
-use crate::settings::{FramePipelineSettings, FramePublishSettings, publish_threads, read_copy};
+use crate::settings::{
+    FramePipelineSettings, FramePublishSettings, publish_threads, read_copy, trim_keep_permille,
+};
 use crate::step::PublishPolicy;
 
 /// Fixed (format): the name of node 9, as `task.graph.get` shows it.
@@ -396,13 +398,7 @@ impl PublishFeed {
         // What the writers of the channels keep of the room of their head case after a trim: the
         // share the trim of the lot of service keeps of the lanes (`frame.md` amendment 57 point
         // 10), its declared default where the world holds no copy.
-        let trim_keep = read_copy(world, FramePipelineSettings::DECL, |copy| {
-            copy.read(FramePipelineSettings::TRIM_KEEP_PERMILLE.field)
-                .as_unsigned()
-        })
-        .and_then(|keep| u32::try_from(keep).ok())
-        .unwrap_or(FramePipelineSettings::default().trim_keep_permille);
-        self.rounds.post_trim_keep(trim_keep);
+        self.rounds.post_trim_keep(trim_keep_permille(world));
         self.tolerance.store(tolerance.to_bits(), Ordering::Relaxed);
         self.threads.store(threads, Ordering::Relaxed);
         self.read_through

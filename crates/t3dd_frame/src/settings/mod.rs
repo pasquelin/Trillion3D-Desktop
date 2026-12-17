@@ -52,3 +52,15 @@ pub(crate) fn read_copy<T>(
     let _ = world.with_settings(set, &mut |copy, _| value = read(copy));
     value
 }
+
+/// `frame.pipeline.trim_keep_permille` read in the copies of `world`, its declared default
+/// where the world holds no copy: the share of their need the trim of the lot of service leaves
+/// the lanes and the writers of the channels (`frame.md` amendment 57 point 10).
+pub(crate) fn trim_keep_permille(world: &World) -> u32 {
+    read_copy(world, FramePipelineSettings::DECL, |copy| {
+        copy.read(FramePipelineSettings::TRIM_KEEP_PERMILLE.field)
+            .as_unsigned()
+    })
+    .and_then(|keep| u32::try_from(keep).ok())
+    .unwrap_or(FramePipelineSettings::default().trim_keep_permille)
+}
