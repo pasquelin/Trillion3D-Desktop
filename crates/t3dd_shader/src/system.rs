@@ -493,6 +493,10 @@ pub struct ShaderSystem {
     /// names pipelines forgotten, or some left by the last giving back (a fallback held, or the
     /// queue of the retirements of the layer full; one still pending asks at its end).
     give_back_due: bool,
+    /// Some pipelines forgotten are still a fallback of a pipeline held: tried again at every
+    /// point of service, which the layer asks when a pipeline is given back (its fallbacks then
+    /// lose a user), never by a period.
+    give_back_held: bool,
     /// The neutral matters of each slot (family, pass), in the order of their loadings, kept with
     /// the declarations and the unloadings: a creation finds the last one loaded without walking
     /// the recipes, and one unloaded leaves its place to the one before.
@@ -682,6 +686,7 @@ impl ShaderSystem {
             forgotten: Vec::new(),
             published: 0,
             give_back_due: false,
+            give_back_held: false,
             neutrals: FastMap::default(),
             loads: 0,
             gate: LoadGate::new(),
@@ -1158,6 +1163,12 @@ impl ShaderSystem {
         self.give_back_due
     }
 
+    /// For the tests: whether pipelines forgotten wait, still a fallback of a pipeline held.
+    #[cfg(test)]
+    pub(crate) fn give_back_held(&self) -> bool {
+        self.give_back_held
+    }
+
     /// Gives back to the layer the pipelines forgotten that no published table names, in passes
     /// until one gives nothing back, so that a pipeline that falls back on another goes first;
     /// one still pending, one a held pipeline falls back on, or one the queue of the retirements
@@ -1190,7 +1201,10 @@ impl ShaderSystem {
                 break;
             }
         }
-        self.give_back_due = full || held;
+        // The queue of the retirements full: tried again after `shader.prepare.retry_ms`. Held as
+        // a fallback: at the point of service the layer asks once it gives a pipeline back.
+        self.give_back_due = full;
+        self.give_back_held = held;
     }
 
     /// Forgets the pipelines no content asks any more (`shader.trim`), to give them back to the
@@ -1674,16 +1688,17 @@ impl ShaderSystem {
     }
 
     /// For the tests: the pipeline of `variant` of `recipe` asked of the layer apart from the
-    /// system, without fallbacks, known to nothing of the module: what fills the table of the
-    /// layer.
+    /// system, with `fallbacks`, known to nothing of the module: what fills the table of the
+    /// layer, or holds a fallback.
     #[cfg(test)]
     pub(crate) fn create_apart(
         &self,
         device: &GpuDevice,
         recipe: RecipeId,
         variant: usize,
+        fallbacks: PipelineFallbacks,
     ) -> Result<PipelineId, ShaderError> {
-        self.describe(recipe, variant, PipelineFallbacks::default(), |desc| {
+        self.describe(recipe, variant, fallbacks, |desc| {
             device.create_pipeline(desc)
         })
     }
@@ -2179,6 +2194,16 @@ impl ShaderSystem {
             Ok(made) => made,
             Err(rank) => return Ok(self.share(rank, recipe, variant, gate)),
         };
+        // The table of the layer full, for now: nothing kept nor indexed (its handle is shared by
+        // every such refusal), the caller asks again once the layer gives a pipeline back.
+        if matches!(
+            device.pipeline_state(pipeline),
+            PipelineState::Failed {
+                error: GpuError::TableFull { .. }
+            }
+        ) {
+            return Err(ShaderError::PipelinesFull);
+        }
         if gate == GateEntry::Enter {
             self.gate.enter();
         }
@@ -2205,9 +2230,8 @@ impl ShaderSystem {
             asked_ns: now,
             took_us: None,
         };
-        // A creation the layer refused at once (its table full, said by no end in the ring of the
-        // watcher; or a description refused before any call) ends here: counted, out of the gate,
-        // never waited for.
+        // A creation the layer refused at once (a description refused before any call) ends here:
+        // counted, out of the gate, never waited for.
         let ended = Ends {
             device,
             counts: &mut self.counts,
@@ -2242,20 +2266,27 @@ impl ShaderSystem {
         need: Need,
         in_gate: bool,
     ) -> Result<PipelineId, ShaderError> {
-        let queued = self.take_queued(recipe, variant);
         if let Some(rank) = self.by_key.get(&(recipe, variant)).copied() {
+            let queued = self.take_queued(recipe, variant);
             // Made already: it counts in the gate as its owner does, its failure seen.
             self.join_gate(rank, GateEntry::of(queued, in_gate));
             return Ok(self.made[rank].pipeline);
         }
-        let rank = self.create(
-            device,
-            recipe,
-            variant,
-            need,
-            GateEntry::of(queued, in_gate),
-        )?;
-        Ok(self.made[rank].pipeline)
+        // Its entry of the queue of the gate, if any, leaves it once the creation is asked: a
+        // table of the layer full leaves it waiting there, counted in the gate as before.
+        let queued = !self.queued.is_empty() && self.queued.contains(&queue_key(recipe, variant));
+        let entry = GateEntry::of(queued, in_gate);
+        let created = self.create_with_fallbacks(device, recipe, variant, need, entry);
+        if created == Err(ShaderError::PipelinesFull) {
+            return Err(ShaderError::PipelinesFull);
+        }
+        if queued {
+            let _ = self.take_queued(recipe, variant);
+        }
+        if created.is_err() && entry == GateEntry::Counted {
+            self.gate.leave(true);
+        }
+        Ok(self.made[created?].pipeline)
     }
 
     /// `variant` of `recipe` takes the pipeline of `rank`, made already for another variant of
@@ -2469,7 +2500,7 @@ impl ShaderSystem {
             });
         }
         // An end may free a pipeline to give back: one pending, or a fallback.
-        if self.give_back_due || !ended.is_empty() || reread {
+        if self.give_back_due || self.give_back_held || !ended.is_empty() || reread {
             self.give_back_forgotten(device);
         }
         // The pause suspends the creations outside the gate only: those of the gate go on.
@@ -2500,14 +2531,23 @@ impl ShaderSystem {
             }
             // The queue of the gate has entries only during the loading, and bytes are given back
             // only after it: its bytes are held. A creation that cannot be asked gives its place
-            // back as failed (`create`).
-            let _ = self.create(
+            // back as failed; a table of the layer full keeps it in the queue, and this point of
+            // service hands no more: asked again once the layer gives a pipeline back.
+            match self.create_with_fallbacks(
                 device,
                 item.recipe,
                 variant,
                 Need::ForLoad,
                 GateEntry::Counted,
-            );
+            ) {
+                Err(ShaderError::PipelinesFull) => {
+                    self.queued.insert(item.key);
+                    self.queue.put_back(item);
+                    break;
+                }
+                Err(_) => self.gate.leave(true),
+                Ok(_) => {}
+            }
         }
         self.serve_later(device, limit);
         self.release_if_due();
@@ -2552,8 +2592,15 @@ impl ShaderSystem {
                         Need::Ahead,
                         GateEntry::Outside,
                     );
-                    if created.is_err() {
-                        self.counts.later_dropped += 1;
+                    match created {
+                        // The table of the layer full: kept, asked again once it gives one back.
+                        Err(ShaderError::PipelinesFull) => {
+                            self.later_keys.insert(item.key);
+                            self.later.put_back(item);
+                            break;
+                        }
+                        Err(_) => self.counts.later_dropped += 1,
+                        Ok(_) => {}
                     }
                 }
                 // Its bytes read again first: it goes back to the queue, which waits for them, so

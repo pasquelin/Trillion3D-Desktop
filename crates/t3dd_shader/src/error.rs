@@ -54,6 +54,11 @@ pub mod codes {
         /// `wait_offline`) (C-3). What to do: prepare before the loading ends, in a host of
         /// development, or under a policy that creates.
         pub PREPARE_AFTER_LOAD = "shader.prepare_after_load";
+        /// The table of the pipelines of the layer is full (`gpu.table_full`): nothing was
+        /// created nor kept, the creation waits in its queue and is asked again once the layer
+        /// gives a pipeline back. What to do: give pipelines back (`shader.trim`), or raise
+        /// `gpu.objects.max_pipelines`.
+        pub PIPELINES_FULL = "shader.pipelines_full";
     }
 
     use t3dd_shader_package::codes as format;
@@ -61,7 +66,7 @@ pub mod codes {
     /// Fixed (format): the number of each code, of the module and of the format of a package, the
     /// word an event of refusal carries. A number is never moved nor reused: a new code, of either
     /// list, takes the next free one, so that adding a code shifts none published.
-    static NUMBERS: [(&t3dd_base::ErrorCode, u64); 16] = [
+    static NUMBERS: [(&t3dd_base::ErrorCode, u64); 17] = [
         (&UNKNOWN_RECIPE, 1),
         (&UNKNOWN_PACKAGE, 2),
         (&UNKNOWN_PIPELINE, 3),
@@ -78,6 +83,7 @@ pub mod codes {
         (&format::PACKAGE_VERSION, 14),
         (&UNKNOWN_ENTRY, 15),
         (&PREPARE_AFTER_LOAD, 16),
+        (&PIPELINES_FULL, 17),
     ];
 
     /// The number of `code` (`NUMBERS`): the word an event of refusal carries; 0 for a code of
@@ -111,7 +117,7 @@ pub mod codes {
             let mut numbers: Vec<u64> = NUMBERS.iter().map(|(_, number)| *number).collect();
             numbers.sort_unstable();
             numbers.dedup();
-            assert_eq!(numbers, (1..=16).collect::<Vec<u64>>());
+            assert_eq!(numbers, (1..=17).collect::<Vec<u64>>());
             assert_eq!(rank_of(FILE_EXISTS), 11);
             assert_eq!(rank_of(format::PACKAGE_UNREADABLE), 12);
             assert_eq!(rank_of(UNKNOWN_ENTRY), 15);
@@ -161,6 +167,8 @@ pub enum ShaderError {
     NotPrepared,
     /// `shader.prepare_after_load`.
     PrepareAfterLoad,
+    /// `shader.pipelines_full`: the table of the layer is full, for now.
+    PipelinesFull,
     /// `shader.unknown_entry`, naming the stage.
     UnknownEntry {
         /// The stage whose entry point is missing.
@@ -183,6 +191,7 @@ impl HasErrorCode for ShaderError {
             Self::NotPrepared => codes::NOT_PREPARED,
             Self::UnknownEntry { .. } => codes::UNKNOWN_ENTRY,
             Self::PrepareAfterLoad => codes::PREPARE_AFTER_LOAD,
+            Self::PipelinesFull => codes::PIPELINES_FULL,
         }
     }
 }
@@ -226,6 +235,9 @@ impl fmt::Display for ShaderError {
             Self::UnknownEntry { stage } => write!(
                 f,
                 "the package holds no such entry point at the stage {stage}"
+            ),
+            Self::PipelinesFull => f.write_str(
+                "the table of the pipelines of the layer is full: asked again once a pipeline is given back",
             ),
         }
     }

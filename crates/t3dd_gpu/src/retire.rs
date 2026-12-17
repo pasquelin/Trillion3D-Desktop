@@ -1337,6 +1337,12 @@ impl GpuDevice {
             .shared
             .table
             .release(id, |native| self.backend_ref().retire(native));
+        if released.is_ok() {
+            // Its fallbacks lost a user, or its slot is free: the watchers of the ends are woken,
+            // so that a module retries what waited for that (a fallback to give back, a creation
+            // refused by a full table) at once, never by a period.
+            self.pipelines.shared.ends.wake_all();
+        }
         match released {
             Ok(ReleaseStep::Retiring(handle)) => {
                 // It holds a place: the queue holds every place, it never refuses.
@@ -1514,7 +1520,11 @@ impl GpuDevice {
             RetiredKind::Sampler => {
                 objects.samplers.release(handle);
             }
-            RetiredKind::Pipeline => self.pipelines.shared.table.released(handle),
+            RetiredKind::Pipeline => {
+                self.pipelines.shared.table.released(handle);
+                // Its slot free: a creation refused by a full table may be asked again.
+                self.pipelines.shared.ends.wake_all();
+            }
         }
         Attempt::Released
     }

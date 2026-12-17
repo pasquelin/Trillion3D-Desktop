@@ -50,8 +50,8 @@ const CLOSED: u32 = 1 << 31;
 /// A device, by its number in its module (`docs/design/gpu.md` amendment 78 line 4): what the
 /// commands and the modules above the layer name a device by, the same number as the group of its
 /// images (`ImageAccess::group`). Two devices of two identical cards have two numbers. A device
-/// opened outside a module has a number of its own, drawn at its opening, which no device of a module shares. Said by a
-/// command as the number itself.
+/// opened outside a module has a number of its own, drawn at its opening, which no device of a
+/// module shares. Said by a command as the number itself.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct DeviceId(pub u32);
 

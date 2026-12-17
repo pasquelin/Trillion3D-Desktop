@@ -951,6 +951,37 @@ fn pipeline_used_as_fallback_is_not_released() {
     );
 }
 
+/// A pipeline given back wakes the watchers of the ends, no end told: its fallbacks lost a user
+/// or its slot is free, and a module retries at once what waited for that, never by a period.
+/// Fault seen failing: a fallback forgotten by a module, freed by the layer, never given back
+/// until an unrelated point of service.
+#[test]
+fn a_pipeline_given_back_wakes_the_watchers() {
+    let sealed = package();
+    let device = device();
+    let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
+    let fallback = device.create_pipeline(&kernel_desc(&sealed));
+    let falls_back = device.create_pipeline(&PipelineDesc {
+        fallbacks: PipelineFallbacks {
+            branching: None,
+            neutral: Some(fallback),
+        },
+        ..kernel_desc(&sealed)
+    });
+    run_all(&device);
+    let mut ended = Vec::new();
+    let _ = ends.take(&mut ended);
+    assert!(!ends.woken());
+    assert_eq!(device.release_pipeline(falls_back), Ok(()));
+    assert!(ends.woken());
+    ended.clear();
+    assert!(!ends.take(&mut ended));
+    assert!(ended.is_empty());
+    // Its native object given back at the service point: its slot free, the watchers woken.
+    device.serve_objects();
+    assert!(ends.woken());
+}
+
 /// `loading_done_read_by_a_module` (amendment 78 line 3): the end of the loading the host says is
 /// read by a module, one load, from the moment it is said; the watchers of the ends are woken by
 /// it, so that a module reads it at once. Fault seen failing: a module that learns the end of the

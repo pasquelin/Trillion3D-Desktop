@@ -718,7 +718,8 @@ impl EndWatchers {
     }
 
     /// Wakes every watcher whose last `take` was not followed by a wake yet, no end told: what the
-    /// end of the loading does, so that a module reads it at once (`GpuDevice::loading_done`).
+    /// end of the loading does, so that a module reads it at once (`GpuDevice::loading_done`), and
+    /// a pipeline given back, so that it retries what waited for a fallback or a free slot.
     pub(crate) fn wake_all(&self) {
         for inbox in self.watchers().iter().filter_map(Weak::upgrade) {
             if !inbox.woken.swap(true, Ordering::SeqCst) {

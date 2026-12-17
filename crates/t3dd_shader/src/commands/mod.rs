@@ -48,7 +48,7 @@ fn refusal(error: ShaderError) -> CommandError {
 /// # Errors
 ///
 /// `shader.no_device` for a device the module does not serve.
-fn on_device(state: &ShaderState, device: Option<u32>) -> Result<(), CommandError> {
+pub(crate) fn on_device(state: &ShaderState, device: Option<u32>) -> Result<(), CommandError> {
     let module_device = state.device().map(|device| device.id());
     if names_served(&state.system, module_device, device) {
         Ok(())
@@ -1564,8 +1564,9 @@ mod set {
     pub(crate) struct TrimResult {
         /// The pipelines no content asked before the trim.
         pub unowned: u32,
-        /// The pipelines given back to the layer.
-        pub given_back: u32,
+        /// The pipelines forgotten by the module: given back to the layer once a table of the
+        /// variants that no longer names them is published, at a later point of service.
+        pub forgotten: u32,
     }
 
     /// Gives back the pipelines no content asks any more.
@@ -1584,14 +1585,11 @@ mod set {
         ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         *result = ctx.with_module_state::<ShaderState, _>(|state| {
             let unowned = state.system.unowned();
-            let given_back = state.system.trim();
-            if given_back > 0 {
+            let forgotten = state.system.trim();
+            if forgotten > 0 {
                 state.ask_service();
             }
-            TrimResult {
-                unowned,
-                given_back,
-            }
+            TrimResult { unowned, forgotten }
         })?;
         Ok(Applied::Done)
     }

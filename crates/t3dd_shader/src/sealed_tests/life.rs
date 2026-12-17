@@ -1,6 +1,6 @@
 //! The sealed tests of what the module takes of the layer by `gpu.md` amendment 78 (lot
 //! `gpu-pipelines-vie`): the gate opened by the ends of the creations the layer gives, never by a
-//! reading of every creation in flight, a creation refused by a full table included; the
+//! reading of every creation in flight, a creation refused by a full table waiting for a place; the
 //! pipelines no content asks given back by `shader.trim`, and those of a package unloaded, once a
 //! table that no longer names them is published.
 
@@ -8,7 +8,7 @@ use core::time::Duration;
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use t3dd_frame::conductor::WakeHandle;
-use t3dd_gpu::{GpuError, GpuHandleSettings, PipelineId, PipelineState};
+use t3dd_gpu::{GpuError, GpuHandleSettings, PipelineFallbacks, PipelineId, PipelineState};
 
 use super::load::{package_of, package_with, shipped, test_recipes};
 use super::system::{config, load, on_device, on_device_with, system_of, until_open};
@@ -71,12 +71,14 @@ fn until_open_by_the_ends(
 }
 
 /// A table of pipelines of the layer full (`gpu.objects.max_pipelines` at its lowest, filled
-/// apart): every creation of the gate is refused at once, by a handle no end is ever told of; the
-/// module counts each failed at once and lets it out of the gate, which opens on the ends alone.
-/// Fault seen failing: a creation refused by a full table kept pending, the gate never open.
+/// apart) is a wait, never a failure: a creation it refuses (by a handle no end is ever told of) is
+/// neither kept nor indexed, it stays in the queue of the gate, and the point of service hands no
+/// more; once the layer gives pipelines back, the gate opens on the ends alone, nothing failed.
+/// Fault seen failing: a creation refused by a full table kept pending and the gate never open;
+/// then every entry of the queue failed for good, kept in the indexes, never created again.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
-fn a_full_table_of_the_layer_fails_the_gate_without_an_end() {
+fn a_full_table_of_the_layer_waits_for_a_place() {
     let lowest = GpuHandleSettings {
         max_pipelines: GpuHandleSettings::MAX_PIPELINES_RANGE.start().to_owned(),
         ..GpuHandleSettings::default()
@@ -89,26 +91,51 @@ fn a_full_table_of_the_layer_fails_the_gate_without_an_end() {
             panic!("the kernel is declared");
         };
         // The table filled apart, until the layer refuses.
+        let mut fillers: Vec<PipelineId> = Vec::new();
         let full = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-            let made = system.create_apart(device, kernel, 0);
+            let made = system.create_apart(device, kernel, 0, PipelineFallbacks::default());
             let Ok(made) = made else {
                 panic!("the kernel is described: {made:?}");
             };
-            matches!(
+            let refused = matches!(
                 device.pipeline_state(made),
                 PipelineState::Failed {
                     error: GpuError::TableFull { .. }
                 }
-            )
+            );
+            if !refused {
+                fillers.push(made);
+            }
+            refused
         });
         assert!(full, "the table of the layer is full");
         assert_eq!(system.prepare_inventory(), 3);
-        let failed_before = device.pipeline_counts().failed;
-        until_open_by_the_ends(&mut system, device, &ends, host);
+        // Refused for now: nothing kept, the entries wait in the queue, the gate closed.
         let gate = system.gate();
-        assert!(gate.failed() > 0);
-        assert!(device.pipeline_counts().failed > failed_before);
+        let mut ended: Vec<PipelineId> = Vec::new();
+        for _ in 0..3 {
+            host();
+            let reread = ends.take(&mut ended);
+            let _ = system.serve(device, &ended, reread);
+            ended.clear();
+        }
+        assert_eq!(system.waiting(), (3, 0));
+        assert_eq!(system.pipelines().count(), 0);
+        assert!(!gate.is_open());
+        assert_eq!(gate.failed(), 0);
+        // The fillers made, then given back: places free once the card passed them.
+        let made = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            device.pipeline_counts().pending == 0
+        });
+        assert!(made, "the fillers are made");
+        for filler in fillers {
+            assert_eq!(device.release_pipeline(filler), Ok(()));
+        }
+        until_open_by_the_ends(&mut system, device, &ends, host);
+        assert_eq!(gate.failed(), 0);
         assert_eq!(system.waiting(), (0, 0));
+        assert_eq!(system.pipelines().count(), 3);
     });
 }
 
@@ -180,5 +207,64 @@ fn trim_gives_back_unowned_pipelines() {
             device.pipeline_counts().released,
             released + u64::try_from(made).unwrap_or(u64::MAX)
         );
+    });
+}
+
+/// A pipeline forgotten that a pipeline held still falls back on waits without a due of service
+/// (`gpu.md` amendment 78: never a period); the layer wakes the watchers of the ends as it takes a
+/// pipeline back, and the next point of service gives the fallback back. Fault seen failing: a
+/// wake every `shader.prepare.retry_ms` for the whole session while the fallback is held.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_forgotten_fallback_held_waits_for_the_layer_without_a_period() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let package = load(&mut system, device, package_of(shaders));
+        assert_eq!(system.prepare_inventory(), 3);
+        until_open(&mut system, device, host);
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the triangle is declared");
+        };
+        let Some(branching) = system
+            .pipelines()
+            .find(|line| line.quality == PipelineQuality::Branching && line.recipe == triangle)
+            .map(|line| line.pipeline)
+        else {
+            panic!("the variant with branches of the triangle is made");
+        };
+        // A pipeline the module does not know holds the variant with branches as its fallback.
+        let holder = system.create_apart(
+            device,
+            triangle,
+            1,
+            PipelineFallbacks {
+                branching: Some(branching),
+                neutral: None,
+            },
+        );
+        let Ok(holder) = holder else {
+            panic!("the holder is asked: {holder:?}");
+        };
+        let made = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            device.pipeline_state(holder) == PipelineState::Ready
+        });
+        assert!(made, "the holder is made");
+        let released = device.pipeline_counts().released;
+        assert_eq!(system.unload_package(package), Ok(()));
+        let (_, _, _, build) = system.table_builder();
+        system.table_published(build);
+        let _ = system.serve(device, &[], false);
+        // Every pipeline of the package given back but the fallback held: owed, without a due.
+        assert_eq!(device.pipeline_counts().released, released + 2);
+        assert!(system.give_back_held());
+        assert!(!system.give_back_due());
+        // The holder given back (the layer wakes the watchers of the ends): the fallback given
+        // back at the next point of service.
+        assert_eq!(device.release_pipeline(holder), Ok(()));
+        let _ = system.serve(device, &[], false);
+        assert_eq!(device.pipeline_counts().released, released + 4);
+        assert!(!system.give_back_held());
+        assert!(!system.give_back_due());
     });
 }

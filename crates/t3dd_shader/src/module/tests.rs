@@ -264,19 +264,35 @@ fn retry_at(now: u64) -> u64 {
 fn a_lost_table_is_built_again() {
     let mut pacing = pacing();
     assert!(pacing.table_wanted(true));
-    pacing.table_posted(None);
+    pacing.table_posted(None, false);
     let _ = pacing.end_of_service(NOW, None, false);
     assert_eq!(pacing.due, Some(retry_at(NOW)));
     assert!(pacing.table_wanted(false));
-    pacing.table_posted(Some(4));
+    pacing.table_posted(Some(4), false);
     assert!(!pacing.table_wanted(true));
     assert_eq!(pacing.ended(4, false), Ended::Table);
     assert!(pacing.table_wanted(false));
-    pacing.table_posted(Some(5));
+    pacing.table_posted(Some(5), false);
     assert_eq!(pacing.ended(5, true), Ended::Table);
     assert!(!pacing.table_wanted(false));
     let _ = pacing.end_of_service(NOW, None, false);
     assert_eq!(pacing.due, None);
+}
+
+/// A building refused because the scheduler stops is owed, never tried again by a due: the module
+/// is stopped next. Fault seen failing: a wake every `shader.prepare.retry_ms` while the scheduler
+/// stops.
+#[test]
+fn a_table_refused_by_a_stop_wants_no_due() {
+    let mut pacing = pacing();
+    assert!(pacing.table_wanted(true));
+    pacing.table_posted(None, true);
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, None);
+    assert!(pacing.table_wanted(false));
+    pacing.table_posted(None, false);
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, Some(retry_at(NOW)));
 }
 
 /// Pipelines the layer did not take back yet (still drawn as a fallback, its queue of
@@ -442,4 +458,57 @@ fn idle_shader_module_does_nothing_per_image() {
     assert!(!served.0);
     assert_eq!(served.1, crate::known::Drained::default());
     assert_eq!(system.waiting(), (0, 0));
+}
+
+/// The module `shader` the test hosts beside `gpu`, which it requires.
+static SHADER: t3dd_module::PresentModule = t3dd_module::PresentModule::new(
+    MODULE_NAME,
+    &["gpu"],
+    t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
+    &MODULE,
+);
+
+/// A command names the device of the module `gpu` once `shader` is installed, its state set by the
+/// installation itself, nothing posed by hand: `{"device":0}` is taken whenever `{}` is, another
+/// number refused. (The host serves the module in the lot of its installation, so the state is
+/// read after that lot.) Fault seen failing: the device of the state never set by the module.
+#[test]
+fn a_command_names_the_device_of_a_module_just_installed() {
+    let Ok(topology) =
+        t3dd_topology::CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)
+    else {
+        panic!("the machine of the test");
+    };
+    let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
+        panic!("the scheduler of the test");
+    };
+    let mut host = crate::sealed_tests::load::host_of_modules(
+        &scheduler,
+        &[&crate::sealed_tests::load::GPU, &SHADER],
+        Vec::new(),
+    );
+    let Ok(mut world) =
+        t3dd_ecs::test_support::test_world(t3dd_module::test_support::types_of(&host))
+    else {
+        panic!("the world of the test");
+    };
+    let mut ctx = t3dd_module::ServiceContext::main(&mut world);
+    // The installations: `gpu`, then `shader`, whose first point of service is only asked.
+    crate::sealed_tests::load::serve(&mut host, &mut ctx);
+    {
+        let Ok(state) = ctx.world.resource::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        let Some(device) = state.device() else {
+            panic!("the state knows the device of the module gpu from its installation");
+        };
+        let number = device.id().0;
+        drop(device);
+        assert!(crate::commands::on_device(&state, None).is_ok());
+        assert!(crate::commands::on_device(&state, Some(number)).is_ok());
+        assert!(crate::commands::on_device(&state, Some(number + 1)).is_err());
+    }
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    drop(host);
+    scheduler.stop();
 }

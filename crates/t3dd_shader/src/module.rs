@@ -287,7 +287,11 @@ impl PreparedModule for Prepared {
         ctx: &mut ServiceContext<'_>,
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        ctx.world.insert_resource(self.state).map_err(|error| {
+        let mut state = self.state;
+        // The device of the module `gpu` (installed first, as `shader` requires it), known from
+        // the installation: a command names it before the first point of service.
+        state.device = t3dd_gpu::module_device(ctx.world);
+        ctx.world.insert_resource(state).map_err(|error| {
             EngineError::new(
                 error.code(),
                 t3dd_base::message!("the module shader could not place its state"),
@@ -420,6 +424,8 @@ struct Pacing<T> {
     /// one was lost, or one could not be posted; posted at the end of the next work of the
     /// module or at its next point of service.
     table_again: bool,
+    /// The last post of a building was refused because the scheduler stops: no due for it.
+    table_stopped: bool,
     /// The gate as last found: closed since when, or said closed too long.
     gate: GateWatch,
     /// When the module wants to be served again.
@@ -436,6 +442,7 @@ impl<T: Copy + PartialEq> Pacing<T> {
             hashes: Vec::new(),
             table: None,
             table_again: false,
+            table_stopped: false,
             gate: GateWatch::Open,
             due: None,
         };
@@ -460,9 +467,10 @@ impl<T: Copy + PartialEq> Pacing<T> {
         self.due = Some(self.due.map_or(at, |due| due.min(at)));
     }
 
-    /// Whether a building of the table is owed and none is in flight, whose end would post it.
+    /// Whether a building of the table is owed and none is in flight, whose end would post it, its
+    /// last post not refused because the scheduler stops.
     fn table_owed(&self) -> bool {
-        self.table_again && self.table.is_none()
+        self.table_again && self.table.is_none() && !self.table_stopped
     }
 
     /// The work of `ticket` ended, `finished` or not.
@@ -497,8 +505,9 @@ impl<T: Copy + PartialEq> Pacing<T> {
     }
 
     /// The building posted under `ticket`; `None` when it could not be, owed for the next point
-    /// of service.
-    fn table_posted(&mut self, ticket: Option<T>) {
+    /// of service, `stopping` when it was refused because the scheduler stops.
+    fn table_posted(&mut self, ticket: Option<T>, stopping: bool) {
+        self.table_stopped = stopping;
         match ticket {
             Some(ticket) => self.table = Some(ticket),
             None => self.table_again = true,
@@ -666,11 +675,14 @@ impl Running {
             build,
             built: None,
         };
-        let ticket = self
-            .opener
-            .spawn_background(Box::new(work), traits(false))
-            .ok();
-        self.pacing.table_posted(ticket);
+        let posted = self.opener.spawn_background(Box::new(work), traits(false));
+        // Refused because the scheduler stops, or the life of the module ended: never tried again
+        // by a due, the module being stopped next.
+        let stopping = posted.as_ref().is_err_and(|refused| {
+            refused.code == t3dd_tasks::codes::STOPPING
+                || refused.code == t3dd_tasks::codes::OWNER_REVOKED
+        });
+        self.pacing.table_posted(posted.ok(), stopping);
         if self.pacing.table_owed() {
             // Refused with no building in flight, whose end would post it again.
             self.pacing.retry_from(self.clock.now().0);
@@ -1064,6 +1076,8 @@ impl RunningModule for Running {
         }
         self.post_reading(&mut state);
         let mut changed = false;
+        // A giving back is tried again only for a device served: without one, nothing gives back.
+        let served = device.is_some();
         if let Some(device) = device {
             // The end of the loading is the layer's (amendment 78 line 3): read, never held apart.
             state.system.follow_loading(&device);
@@ -1087,7 +1101,7 @@ impl RunningModule for Running {
         let closed = (!gate.is_open()).then(|| gate.closings());
         let late = self
             .pacing
-            .end_of_service(now, closed, state.system.give_back_due());
+            .end_of_service(now, closed, served && state.system.give_back_due());
         self.say_preparation(&state);
         if let Some(late_ms) = late {
             let _ = self.emitters.late.emit([

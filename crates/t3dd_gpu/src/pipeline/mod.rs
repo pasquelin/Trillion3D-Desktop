@@ -426,7 +426,7 @@ pub(crate) struct PipelineShared {
     /// The device closed: no creation runs any more, and every one asked is refused.
     closed: AtomicBool,
     /// The watchers of the ends.
-    ends: EndWatchers,
+    pub(crate) ends: EndWatchers,
     /// The bytes of the artifacts of the creations waiting, one copy per artifact.
     artifact_bytes: ArtifactBytes,
     /// The ends a watcher holds.

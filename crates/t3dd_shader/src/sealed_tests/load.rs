@@ -33,7 +33,7 @@ use crate::system::{AfterLoadPolicy, ShaderConfig, ShaderSystem, prepare_package
 use crate::variants::{UnforeseenFallback, UnforeseenQueue};
 
 /// The module `gpu` the tests host, under the name `gpu`.
-static GPU: PresentModule = PresentModule::new(
+pub(crate) static GPU: PresentModule = PresentModule::new(
     t3dd_gpu::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game]),
@@ -249,14 +249,24 @@ pub(super) fn gpu_host_with(
     scheduler: &t3dd_tasks::Scheduler,
     extra: Vec<Box<dyn SettingSetValue>>,
 ) -> ModuleHost {
+    host_of_modules(scheduler, &[&GPU], extra)
+}
+
+/// A host of `modules` (the module `gpu` on the reference backend among them), prepared on
+/// `scheduler`, reading `extra` beside the choice of the backend of `gpu`.
+pub(crate) fn host_of_modules(
+    scheduler: &t3dd_tasks::Scheduler,
+    modules: &[&'static PresentModule],
+    extra: Vec<Box<dyn SettingSetValue>>,
+) -> ModuleHost {
     let clock = MonotonicClock::start();
     let Ok(mut host) = ModuleHost::declare(
-        &[&GPU],
+        modules,
         NO_MODULES,
         host_values(TEST_DEDICATED_THREADS),
         clock,
     ) else {
-        panic!("the module gpu is declared");
+        panic!("the modules of the test are declared");
     };
     let mut builder = t3dd_command::test_support::test_registry_builder(
         NO_MODULES,
@@ -268,7 +278,7 @@ pub(super) fn gpu_host_with(
     for (_, declared) in host.declarations() {
         for set in declared.command_sets() {
             let Ok(()) = builder.add_set(set) else {
-                panic!("the commands of the module gpu");
+                panic!("the commands of the modules of the test");
             };
         }
     }
@@ -286,13 +296,13 @@ pub(super) fn gpu_host_with(
         clock,
     };
     let Ok(()) = prepare(&mut host, scheduler, &Arc::new(registry), &given, &|_| true) else {
-        panic!("the module gpu is prepared on the reference backend");
+        panic!("the modules of the test are prepared, gpu on the reference backend");
     };
     host
 }
 
 /// One point of service of the host, as the facade makes it.
-pub(super) fn serve(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) {
+pub(crate) fn serve(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) {
     let wanted = host.board().wanted_generation();
     host.graphs_in_force(wanted);
     let _ = host.serve(

@@ -12,7 +12,7 @@
 //! hashes each artifact as the boundaries do, so that the road of the game is the one proved.
 
 mod life;
-mod load;
+pub(crate) mod load;
 mod system;
 
 use std::path::{Path, PathBuf};
