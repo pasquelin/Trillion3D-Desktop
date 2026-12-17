@@ -48,12 +48,11 @@ fn a_greeting_longer_than_its_bound_is_refused() -> Outcome {
     let mut long = Vec::new();
     wire::prefix(&mut long, past);
     send_raw(&mut raw, &long)?;
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut raw)?)?,
-        ToClient::Refused { code, message, .. }
-            if code == "command.limit_exceeded" && message.contains(LinkSettings::GREETING_MAX_BYTES_NAME)
-    ));
-    assert!(ended(&mut raw)?);
+    let (_, message) = refused_then_ended(&mut raw, "command.limit_exceeded")?;
+    assert!(
+        message.contains(LinkSettings::GREETING_MAX_BYTES_NAME),
+        "{message}"
+    );
     // A greeting under the bound is taken.
     served
         .client()?
@@ -74,10 +73,7 @@ fn a_silent_connection_gives_its_place_to_a_new_one() -> Outcome {
     let mut greeting = greet_raw(&stepped)?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut greeting)?)?,
-        ToClient::Welcome { .. }
-    ));
+    welcomed(&mut greeting)?;
     // The oldest silent connection gave its place: it reads the end.
     assert!(ended(&mut oldest)?);
     let status = stepped.endpoint.handle().status();
@@ -122,10 +118,7 @@ fn the_loop_has_no_deadline_when_every_connection_greeted() -> Outcome {
     let mut second = greet_raw(&stepped)?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 2)?;
     for stream in [&mut first, &mut second] {
-        assert!(matches!(
-            wire::read_to_client(&read_raw(stream)?)?,
-            ToClient::Welcome { .. }
-        ));
+        welcomed(stream)?;
     }
     // Greeted and at rest: still none.
     assert_eq!(stepped.endpoint.next_timeout(start), None);

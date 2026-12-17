@@ -756,6 +756,39 @@ fn ended(stream: &mut impl std::io::Read) -> std::io::Result<bool> {
     }
 }
 
+/// What the refusal `message` says: the call it names, and its text; the test fails when it is
+/// not a refusal of `code`.
+#[track_caller]
+fn refused_with(message: &[u8], code: &str) -> Outcome<(Option<u64>, String)> {
+    match wire::read_to_client(message)? {
+        ToClient::Refused {
+            id,
+            code: said,
+            message,
+        } if said == code => Ok((id, message)),
+        other => panic!("not a refusal {code}: {other:?}"),
+    }
+}
+
+/// Reads the next message of `stream`, a refusal of `code`, then the end of its writing: what
+/// the refusal says, as [`refused_with`] reads it.
+#[track_caller]
+fn refused_then_ended(
+    stream: &mut impl std::io::Read,
+    code: &str,
+) -> Outcome<(Option<u64>, String)> {
+    let refused = refused_with(&read_raw(stream)?, code)?;
+    assert!(ended(stream)?, "more after the refusal {code}");
+    Ok(refused)
+}
+
+/// Ends the writing of the refused client of `stream`, then turns at `start` until the host has
+/// read its socket to the end and closed it: no connection drains any more.
+fn drained(stepped: &mut Stepped, start: Instant, stream: &impl std::os::fd::AsRawFd) -> Outcome {
+    nix::sys::socket::shutdown(stream.as_raw_fd(), nix::sys::socket::Shutdown::Write)?;
+    stepped.turn_until(start, |endpoint| endpoint.draining() == 0)
+}
+
 #[test]
 fn a_greeted_client_calls_and_its_files_are_private_then_removed() -> Outcome {
     use std::os::unix::fs::PermissionsExt as _;
@@ -824,11 +857,7 @@ fn link_rejects_bad_token() -> Outcome {
     // Another wire is refused too, and the right token still opens.
     let mut raw = served.raw()?;
     send_raw(&mut raw, &hello_of(&other_wire(), &served.token, None))?;
-    let answer = read_raw(&mut raw)?;
-    assert!(matches!(
-        wire::read_to_client(&answer)?,
-        ToClient::Refused { code, .. } if code == "command.invalid_arguments"
-    ));
+    refused_with(&read_raw(&mut raw)?, "command.invalid_arguments")?;
     served
         .client()?
         .call(&ClientCall::new("command.status", "{}"))?;
@@ -929,13 +958,8 @@ fn connections_past_the_bound_are_busy() -> Outcome {
     stepped.turn_until(start, |endpoint| {
         endpoint.handle().status().busy_refused == 1
     })?;
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut second)?)?,
-        ToClient::Refused { code, .. } if code == "command.busy"
-    ));
-    assert!(ended(&mut second)?);
-    second.shutdown(std::net::Shutdown::Write)?;
-    stepped.turn_until(start, |endpoint| endpoint.draining() == 0)?;
+    refused_then_ended(&mut second, "command.busy")?;
+    drained(&mut stepped, start, &second)?;
     // Its place given back, the next connection is taken.
     drop(first);
     stepped.turn_until(start, |endpoint| endpoint.handle().status().open == 0)?;
@@ -960,11 +984,7 @@ fn a_draining_connection_closes_at_its_deadline() -> Outcome {
     assert_eq!(stepped.endpoint.next_timeout(start), Some(due));
     stepped.turn_now(start + due)?;
     assert_eq!(stepped.endpoint.draining(), 0);
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut second)?)?,
-        ToClient::Refused { code, .. } if code == "command.busy"
-    ));
-    assert!(ended(&mut second)?);
+    refused_then_ended(&mut second, "command.busy")?;
     Ok(())
 }
 
@@ -982,8 +1002,7 @@ fn draining_connections_stay_within_the_places() -> Outcome {
         assert_eq!(stepped.endpoint.draining(), 1);
     }
     for stream in &mut refused {
-        read_raw(stream)?;
-        assert!(ended(stream)?);
+        refused_then_ended(stream, "command.busy")?;
     }
     Ok(())
 }
@@ -1015,10 +1034,7 @@ fn a_refusal_past_the_bound_of_a_greeted_client_is_read() -> Outcome {
         let refused = read_raw(raw)?;
         Ok((refused, ended(raw)?))
     })?;
-    assert!(matches!(
-        wire::read_to_client(&refused)?,
-        ToClient::Refused { code, .. } if code == "command.limit_exceeded"
-    ));
+    refused_with(&refused, "command.limit_exceeded")?;
     assert!(over);
     // Read to the bound of its messages, the socket is closed.
     stepped.turn_until(start, |endpoint| endpoint.draining() == 0)?;
@@ -1119,19 +1135,12 @@ fn malformed_messages_are_refused_and_the_host_goes_on() -> Outcome {
     let mut call = Vec::new();
     push_call(&mut call, 3, "command.status", "{}");
     send_raw(&mut raw, &call)?;
-    let answer = read_raw(&mut raw)?;
-    assert!(matches!(
-        wire::read_to_client(&answer)?,
-        ToClient::Refused { id: Some(3), code, .. } if code == "command.invalid_arguments"
-    ));
-    assert!(ended(&mut raw)?);
+    let (id, _) = refused_then_ended(&mut raw, "command.invalid_arguments")?;
+    assert_eq!(id, Some(3));
     // Greeted, each malformed message is refused by its code, and the connection goes on.
     let mut raw = served.raw()?;
     send_raw(&mut raw, &hello(&served.token))?;
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut raw)?)?,
-        ToClient::Welcome { .. }
-    ));
+    welcomed(&mut raw)?;
     let mut bad = Vec::new();
     for body in [
         &b"not json"[..],
@@ -1148,10 +1157,7 @@ fn malformed_messages_are_refused_and_the_host_goes_on() -> Outcome {
     bad.extend_from_slice(&not_text);
     send_raw(&mut raw, &bad)?;
     for _ in 0..5 {
-        assert!(matches!(
-            wire::read_to_client(&read_raw(&mut raw)?)?,
-            ToClient::Refused { code, .. } if code == "command.invalid_arguments"
-        ));
+        refused_with(&read_raw(&mut raw)?, "command.invalid_arguments")?;
     }
     send_raw(&mut raw, &call)?;
     assert!(matches!(
@@ -1162,11 +1168,7 @@ fn malformed_messages_are_refused_and_the_host_goes_on() -> Outcome {
     let mut long = Vec::new();
     wire::prefix(&mut long, u32::MAX);
     send_raw(&mut raw, &long)?;
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut raw)?)?,
-        ToClient::Refused { code, .. } if code == "command.limit_exceeded"
-    ));
-    assert!(ended(&mut raw)?);
+    refused_then_ended(&mut raw, "command.limit_exceeded")?;
     // Six messages that could not be read; the call before the greeting was read, and refused.
     assert_eq!(served.handle.status().malformed, 6);
     // The host still serves.
@@ -1371,10 +1373,7 @@ fn a_client_that_ends_its_input_still_gets_its_answers() -> Outcome {
     push_call(&mut messages, 5, "command.status", "{}");
     send_raw(&mut raw, &messages)?;
     raw.shutdown(std::net::Shutdown::Write)?;
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut raw)?)?,
-        ToClient::Welcome { .. }
-    ));
+    welcomed(&mut raw)?;
     assert!(matches!(
         wire::read_to_client(&read_raw(&mut raw)?)?,
         ToClient::Answer { id: 5, .. }

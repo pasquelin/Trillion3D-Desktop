@@ -160,14 +160,9 @@ fn an_answer_past_the_bound_leaves_a_small_buffer() -> Outcome {
     let room = usize::try_from(SMALL_BOUND)? + answer.head_bytes();
     let held = stepped.endpoint.largest_outbox();
     assert!(held <= room, "{held} bytes held for a bound of {room}");
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut raw)?)?,
-        ToClient::Welcome { .. }
-    ));
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut raw)?)?,
-        ToClient::Refused { id: Some(1), code, .. } if code == "command.answer_too_large"
-    ));
+    welcomed(&mut raw)?;
+    let (id, _) = refused_with(&read_raw(&mut raw)?, "command.answer_too_large")?;
+    assert_eq!(id, Some(1));
     Ok(())
 }
 

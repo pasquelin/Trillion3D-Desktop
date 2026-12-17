@@ -35,20 +35,45 @@ fn push_keyed(out: &mut Vec<u8>, id: u64) {
     push_keyed_call(out, id, "probe.text.run", r#"{"bytes":1}"#);
 }
 
-/// A client sends `sent`, its greeting and its calls, then its last byte while a call still
-/// waits, which keeps its connection open for the answer: its socket, and the number of its
-/// source.
-fn left_while_waiting(
-    stepped: &mut Stepped,
-    start: Instant,
-    sent: &[u8],
-) -> Outcome<(UnixStream, u32)> {
+/// An endpoint of `registry` with `settings`, and a client that sends its greeting and the
+/// calls `calls` writes, then its last byte while a call still waits, which keeps its
+/// connection open for the answer: the endpoint, the socket of the client, the number of its
+/// source, and the instant the test turns at.
+fn keyed_left_while_waiting(
+    registry: Arc<Registry>,
+    settings: LinkSettings,
+    calls: impl FnOnce(&mut Vec<u8>),
+) -> Outcome<(Stepped, UnixStream, u32, Instant)> {
+    let mut stepped = Stepped::open_on(registry, settings)?;
+    let start = Instant::now();
+    let mut sent = hello(&stepped.token);
+    calls(&mut sent);
     let mut first = stepped.raw()?;
-    send_raw(&mut first, sent)?;
+    send_raw(&mut first, &sent)?;
     first.shutdown(Shutdown::Write)?;
     stepped.turn_until(start, |endpoint| endpoint.inputs_ended() == 1)?;
     let (source, _) = welcomed(&mut first)?;
-    Ok((first, source))
+    Ok((stepped, first, source, start))
+}
+
+/// An endpoint of `registry` with `settings`, and a client that sends its greeting and the
+/// calls `calls` writes, one of them held by its job: the endpoint, the socket of the client,
+/// its welcome read, and the instant the test turns at.
+fn keyed_call_waiting(
+    registry: &Arc<Registry>,
+    jobs: &probe::HeldJobs,
+    settings: LinkSettings,
+    calls: impl FnOnce(&mut Vec<u8>),
+) -> Outcome<(Stepped, UnixStream, Instant)> {
+    let mut stepped = Stepped::open_on(Arc::clone(registry), settings)?;
+    let start = Instant::now();
+    let mut raw = stepped.raw()?;
+    let mut sent = hello(&stepped.token);
+    calls(&mut sent);
+    send_raw(&mut raw, &sent)?;
+    stepped.turn_until(start, |_| jobs.given() == 1)?;
+    welcomed(&mut raw)?;
+    Ok((stepped, raw, start))
 }
 
 /// A new connection that takes `source` back, `then` sent in the same write as its greeting:
@@ -76,6 +101,17 @@ fn answered(stream: &mut UnixStream) -> Outcome<(Option<u64>, String)> {
     answer_of(&read_raw(stream)?)
 }
 
+/// Ends every job held, then turns once at `start`: their answers taken by the endpoint.
+fn finish(
+    stepped: &mut Stepped,
+    registry: &Registry,
+    jobs: &probe::HeldJobs,
+    start: Instant,
+) -> Outcome {
+    jobs.finish(registry);
+    stepped.turn_now(start)
+}
+
 /// Ends every job held, then turns until `stream` has something to read.
 fn finish_then_read(
     stepped: &mut Stepped,
@@ -84,9 +120,50 @@ fn finish_then_read(
     start: Instant,
     stream: &UnixStream,
 ) -> Outcome {
-    jobs.finish(registry);
-    stepped.turn_now(start)?;
+    finish(stepped, registry, jobs, start)?;
     stepped.turn_until(start, |_| readable(stream))
+}
+
+/// Ends every job held, then reads on `stream` the answer to the call `id`, done, and nothing
+/// after it: the command ran once.
+#[track_caller]
+fn answered_once_done(
+    stepped: &mut Stepped,
+    registry: &Registry,
+    jobs: &probe::HeldJobs,
+    start: Instant,
+    stream: &mut UnixStream,
+    id: u64,
+) -> Outcome {
+    finish_then_read(stepped, registry, jobs, start, stream)?;
+    let (answered_id, envelope) = answered(stream)?;
+    assert_eq!(answered_id, Some(id), "{envelope}");
+    assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
+    stepped.turn_now(start)?;
+    assert!(!readable(stream), "more after the answer to the call {id}");
+    assert_eq!(jobs.given(), 1);
+    Ok(())
+}
+
+/// Sends on `stream` the calls `calls` writes from the call `id` on, turns until it has
+/// something to read or a second job was given, and reads the answer to the call `id`: its
+/// envelope, or the code and the text of its refusal.
+#[track_caller]
+fn called_again(
+    stepped: &mut Stepped,
+    jobs: &probe::HeldJobs,
+    start: Instant,
+    stream: &mut UnixStream,
+    id: u64,
+    calls: impl FnOnce(&mut Vec<u8>, u64),
+) -> Outcome<String> {
+    let mut again = Vec::new();
+    calls(&mut again, id);
+    send_raw(stream, &again)?;
+    stepped.turn_until(start, |_| readable(stream) || jobs.given() > 1)?;
+    let (answered_id, envelope) = answered(stream)?;
+    assert_eq!(answered_id, Some(id), "{envelope}");
+    Ok(envelope)
 }
 
 #[test]
@@ -118,16 +195,10 @@ fn a_call_again_after_a_resume_finds_the_answer_that_came_late() -> Outcome {
     let (source, _) = welcomed(&mut first)?;
     // A new connection takes the source back; then the answer of the job comes.
     let mut back = taken_back(&mut stepped, start, source, &[])?;
-    jobs.finish(&registry);
-    stepped.turn_now(start)?;
+    finish(&mut stepped, &registry, &jobs, start)?;
     // Called again with its key: the answer kept, never a second job.
-    let mut again = Vec::new();
-    push_keyed(&mut again, 3);
-    send_raw(&mut back, &again)?;
-    stepped.turn_until(start, |_| readable(&back) || jobs.given() > 1)?;
+    let envelope = called_again(&mut stepped, &jobs, start, &mut back, 3, push_keyed)?;
     assert_eq!(jobs.given(), 1);
-    let (id, envelope) = answered(&mut back)?;
-    assert_eq!(id, Some(3));
     assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
     assert_eq!(stepped.endpoint.handle().status().unclaimed, 0);
     Ok(())
@@ -136,37 +207,30 @@ fn a_call_again_after_a_resume_finds_the_answer_that_came_late() -> Outcome {
 #[test]
 fn a_resume_while_the_old_connection_waits_takes_its_source() -> Outcome {
     let (registry, jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
-    let start = Instant::now();
     // A call held by its job; the client sends its last byte while the call still waits.
-    let mut sent = hello(&stepped.token);
-    push_keyed(&mut sent, 1);
-    let (mut first, source) = left_while_waiting(&mut stepped, start, &sent)?;
+    let (mut stepped, mut first, source, start) =
+        keyed_left_while_waiting(Arc::clone(&registry), LinkSettings::default(), |sent| {
+            push_keyed(sent, 1);
+        })?;
     assert_eq!(jobs.given(), 1);
     // The client comes back: its source is taken back, and the connection it left closed.
     let mut back = taken_back(&mut stepped, start, source, &[])?;
     assert_eq!(stepped.endpoint.handle().status().open, 1);
     assert!(ended(&mut first)?);
     // The answer of the job comes; called again with its key, the call never applies twice.
-    jobs.finish(&registry);
-    stepped.turn_now(start)?;
-    let mut again = Vec::new();
-    push_keyed(&mut again, 2);
-    send_raw(&mut back, &again)?;
-    stepped.turn_until(start, |_| readable(&back) || jobs.given() > 1)?;
+    finish(&mut stepped, &registry, &jobs, start)?;
+    called_again(&mut stepped, &jobs, start, &mut back, 2, push_keyed)?;
     assert_eq!(jobs.given(), 1);
-    assert_eq!(answered(&mut back)?.0, Some(2));
     Ok(())
 }
 
 #[test]
 fn a_call_again_before_the_end_of_the_first_runs_it_once() -> Outcome {
     let (registry, jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
-    let start = Instant::now();
-    let mut sent = hello(&stepped.token);
-    push_keyed(&mut sent, 1);
-    let (_first, source) = left_while_waiting(&mut stepped, start, &sent)?;
+    let (mut stepped, _first, source, start) =
+        keyed_left_while_waiting(Arc::clone(&registry), LinkSettings::default(), |sent| {
+            push_keyed(sent, 1);
+        })?;
     assert_eq!(jobs.given(), 1);
     // Taken back, then called again while the first call still runs, then a quick call.
     let mut then = Vec::new();
@@ -177,13 +241,7 @@ fn a_call_again_before_the_end_of_the_first_runs_it_once() -> Outcome {
     assert_eq!(answered(&mut back)?.0, Some(3));
     assert_eq!(jobs.given(), 1);
     // The job ends: the call again gets its answer, once.
-    finish_then_read(&mut stepped, &registry, &jobs, start, &back)?;
-    let (id, envelope) = answered(&mut back)?;
-    assert_eq!(id, Some(2));
-    assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
-    stepped.turn_now(start)?;
-    assert!(!readable(&back));
-    assert_eq!(jobs.given(), 1);
+    answered_once_done(&mut stepped, &registry, &jobs, start, &mut back, 2)?;
     assert_eq!(stepped.endpoint.handle().status().unclaimed, 0);
     Ok(())
 }
@@ -200,11 +258,10 @@ fn busy_again(envelope: &str) -> bool {
 #[test]
 fn two_calls_again_with_one_key_one_waits_the_other_is_busy() -> Outcome {
     let (registry, jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
-    let start = Instant::now();
-    let mut sent = hello(&stepped.token);
-    push_keyed(&mut sent, 1);
-    let (_first, source) = left_while_waiting(&mut stepped, start, &sent)?;
+    let (mut stepped, _first, source, start) =
+        keyed_left_while_waiting(Arc::clone(&registry), LinkSettings::default(), |sent| {
+            push_keyed(sent, 1);
+        })?;
     let mut then = Vec::new();
     push_keyed(&mut then, 2);
     push_keyed(&mut then, 3);
@@ -216,36 +273,20 @@ fn two_calls_again_with_one_key_one_waits_the_other_is_busy() -> Outcome {
     assert!(busy_again(&refused), "{refused}");
     assert_eq!(answered(&mut back)?.0, Some(4));
     // The job ends: its answer is written once, to the call that waits.
-    finish_then_read(&mut stepped, &registry, &jobs, start, &back)?;
-    let (id, envelope) = answered(&mut back)?;
-    assert_eq!(id, Some(2));
-    assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
-    stepped.turn_now(start)?;
-    assert!(!readable(&back));
-    assert_eq!(jobs.given(), 1);
-    Ok(())
+    answered_once_done(&mut stepped, &registry, &jobs, start, &mut back, 2)
 }
 
 #[test]
 fn a_call_again_while_the_first_waits_on_its_connection_is_busy() -> Outcome {
     let (registry, jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
-    let start = Instant::now();
-    let mut raw = stepped.raw()?;
-    let mut sent = hello(&stepped.token);
-    push_keyed(&mut sent, 1);
-    send_raw(&mut raw, &sent)?;
-    stepped.turn_until(start, |_| jobs.given() == 1)?;
-    welcomed(&mut raw)?;
+    let (mut stepped, mut raw, start) =
+        keyed_call_waiting(&registry, &jobs, LinkSettings::default(), |sent| {
+            push_keyed(sent, 1);
+        })?;
     // Called again, twice, while the first waits on this connection: refused each time, its key
     // still in flight, nothing run again.
     for id in [2, 3] {
-        let mut again = Vec::new();
-        push_keyed(&mut again, id);
-        send_raw(&mut raw, &again)?;
-        stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
-        let (answered_id, refused) = answered(&mut raw)?;
-        assert_eq!(answered_id, Some(id));
+        let refused = called_again(&mut stepped, &jobs, start, &mut raw, id, push_keyed)?;
         assert!(busy_again(&refused), "{refused}");
         assert_eq!(jobs.given(), 1);
     }
@@ -254,12 +295,7 @@ fn a_call_again_while_the_first_waits_on_its_connection_is_busy() -> Outcome {
     let (id, first) = answered(&mut raw)?;
     assert_eq!(id, Some(1));
     assert!(first.contains("\"status\":\"done\""), "{first}");
-    let mut after = Vec::new();
-    push_keyed(&mut after, 4);
-    send_raw(&mut raw, &after)?;
-    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
-    let (id, kept) = answered(&mut raw)?;
-    assert_eq!(id, Some(4));
+    let kept = called_again(&mut stepped, &jobs, start, &mut raw, 4, push_keyed)?;
     assert_eq!(kept, first);
     assert_eq!(jobs.given(), 1);
     Ok(())
@@ -301,12 +337,8 @@ fn ten_thousand_calls_again_of_one_key_hold_one_wait() -> Outcome {
     assert_eq!(most.get(), 1);
     assert_eq!(jobs.given(), 1);
     // The job ends: one answer goes, to the first call, and nothing after it.
-    finish_then_read(&mut stepped, &registry, &jobs, start, &raw)?;
     let mut raw = raw;
-    assert_eq!(answered(&mut raw)?.0, Some(0));
-    stepped.turn_now(start)?;
-    assert!(!readable(&raw));
-    Ok(())
+    answered_once_done(&mut stepped, &registry, &jobs, start, &mut raw, 0)
 }
 
 /// Writes after `out` the call `id` of `command.call` naming `probe.text.run`, waiting for its
@@ -324,36 +356,22 @@ fn push_by_name(out: &mut Vec<u8>, id: u64, in_header: bool) {
 /// command runs once, one call waits, and its answer goes once, to the first.
 fn a_call_by_name_again_is_busy(in_header: bool) -> Outcome {
     let (registry, jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
-    let start = Instant::now();
-    let mut raw = stepped.raw()?;
-    let mut sent = hello(&stepped.token);
-    push_by_name(&mut sent, 1, in_header);
-    send_raw(&mut raw, &sent)?;
-    stepped.turn_until(start, |_| jobs.given() == 1)?;
-    welcomed(&mut raw)?;
+    let (mut stepped, mut raw, start) =
+        keyed_call_waiting(&registry, &jobs, LinkSettings::default(), |sent| {
+            push_by_name(sent, 1, in_header);
+        })?;
     // Called again, then a quick call: the call again is answered first, refused.
-    let mut again = Vec::new();
-    push_by_name(&mut again, 2, in_header);
-    push_call(&mut again, 3, "command.status", "{}");
-    send_raw(&mut raw, &again)?;
-    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
-    let (id, refused) = answered(&mut raw)?;
-    assert_eq!(id, Some(2), "{refused}");
+    let refused = called_again(&mut stepped, &jobs, start, &mut raw, 2, |again, id| {
+        push_by_name(again, id, in_header);
+        push_call(again, id + 1, "command.status", "{}");
+    })?;
     assert!(busy_again(&refused), "{refused}");
     stepped.turn_until(start, |_| readable(&raw))?;
     assert_eq!(answered(&mut raw)?.0, Some(3));
     assert_eq!(stepped.endpoint.most_calls_waiting(), 1);
     assert_eq!(jobs.given(), 1);
     // The job ends: its answer goes once, to the first call.
-    finish_then_read(&mut stepped, &registry, &jobs, start, &raw)?;
-    let (id, envelope) = answered(&mut raw)?;
-    assert_eq!(id, Some(1));
-    assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
-    stepped.turn_now(start)?;
-    assert!(!readable(&raw));
-    assert_eq!(jobs.given(), 1);
-    Ok(())
+    answered_once_done(&mut stepped, &registry, &jobs, start, &mut raw, 1)
 }
 
 #[test]
@@ -370,12 +388,11 @@ fn a_call_again_with_both_keys_equal_is_busy() -> Outcome {
 fn a_boundary_call_again_after_a_resume_is_applied_once() -> Outcome {
     let main = TrackId::MAIN.to_raw();
     let (registry, _main, _other) = two_tracks(main + 1)?;
-    let mut stepped = Stepped::open_on(registry, LinkSettings::default())?;
-    let start = Instant::now();
     // A game action queued for the boundary of its track, its answer to come with it.
-    let mut sent = hello(&stepped.token);
-    push_keyed_call(&mut sent, 1, "probe.step.run", r#"{"bytes":1}"#);
-    let (_first, source) = left_while_waiting(&mut stepped, start, &sent)?;
+    let (mut stepped, _first, source, start) =
+        keyed_left_while_waiting(registry, LinkSettings::default(), |sent| {
+            push_keyed_call(sent, 1, "probe.step.run", r#"{"bytes":1}"#);
+        })?;
     let mut then = Vec::new();
     push_keyed_call(&mut then, 2, "probe.step.run", r#"{"bytes":1}"#);
     push_call(&mut then, 3, "command.status", "{}");
@@ -449,30 +466,20 @@ fn a_dry_run_then_the_call_with_one_key_applies() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn a_late_answer_past_the_bound_is_kept_as_its_refusal() -> Outcome {
+/// A call under the key of these tests whose answer, past what a key keeps, comes after the cut
+/// of its client, with `max_message_bytes` the bound of a message: kept as its refusal, which
+/// advises the lower bound; called again, that refusal said, never run again.
+fn a_late_answer_past_the_bounds(max_message_bytes: u64) -> Outcome {
     let settings = LinkSettings {
-        max_message_bytes: crate::MESSAGE_BYTES_LEAST,
+        max_message_bytes,
         ..LinkSettings::default()
     };
     let (registry, jobs) = least_kept_registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), settings)?;
-    let start = Instant::now();
-    // A call whose answer passes the bound of a message, which comes after the cut.
-    let mut sent = hello(&stepped.token);
-    let args = format!(r#"{{"bytes":{PAST_THE_LEAST}}}"#);
-    push_keyed_call(&mut sent, 1, "probe.text.run", &args);
-    let (_first, source) = left_while_waiting(&mut stepped, start, &sent)?;
+    let (mut stepped, _first, source, start) =
+        keyed_left_while_waiting(Arc::clone(&registry), settings, |sent| push_long(sent, 1))?;
     let mut back = taken_back(&mut stepped, start, source, &[])?;
-    jobs.finish(&registry);
-    stepped.turn_now(start)?;
-    // Kept as its refusal, within what a key keeps: called again, said applied, never run.
-    let mut again = Vec::new();
-    push_keyed_call(&mut again, 2, "probe.text.run", &args);
-    send_raw(&mut back, &again)?;
-    stepped.turn_until(start, |_| readable(&back) || jobs.given() > 1)?;
-    let (id, refused) = answered(&mut back)?;
-    assert_eq!(id, Some(2));
+    finish(&mut stepped, &registry, &jobs, start)?;
+    let refused = called_again(&mut stepped, &jobs, start, &mut back, 2, push_long)?;
     assert!(
         refused.starts_with("command.answer_too_large")
             && refused.contains(&advised_under(crate::MESSAGE_BYTES_LEAST)),
@@ -483,30 +490,26 @@ fn a_late_answer_past_the_bound_is_kept_as_its_refusal() -> Outcome {
 }
 
 #[test]
+fn a_late_answer_past_the_bound_is_kept_as_its_refusal() -> Outcome {
+    // A call whose answer passes the bound of a message, which comes after the cut. Kept as its
+    // refusal, within what a key keeps: called again, said applied, never run.
+    a_late_answer_past_the_bounds(crate::MESSAGE_BYTES_LEAST)
+}
+
+#[test]
 fn an_answer_past_the_bytes_of_the_keys_is_kept_as_its_refusal() -> Outcome {
     let (registry, jobs) = least_kept_registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
-    let start = Instant::now();
-    let mut raw = stepped.raw()?;
-    let mut sent = hello(&stepped.token);
-    let args = format!(r#"{{"bytes":{PAST_THE_LEAST}}}"#);
-    push_keyed_call(&mut sent, 1, "probe.text.run", &args);
-    send_raw(&mut raw, &sent)?;
-    stepped.turn_until(start, |_| jobs.given() == 1)?;
-    welcomed(&mut raw)?;
+    let (mut stepped, mut raw, start) =
+        keyed_call_waiting(&registry, &jobs, LinkSettings::default(), |sent| {
+            push_long(sent, 1);
+        })?;
     // Written whole, under the bound of a message, read while the endpoint writes it.
-    jobs.finish(&registry);
-    stepped.turn_now(start)?;
+    finish(&mut stepped, &registry, &jobs, start)?;
     let (id, envelope) = answer_of(&while_turning(&mut stepped, &raw, start, read_raw)?)?;
     assert_eq!(id, Some(1));
-    assert!(envelope.contains("\"status\":\"done\""));
+    assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
     // Past what a key keeps: kept as its refusal, said again, never run again.
-    let mut again = Vec::new();
-    push_keyed_call(&mut again, 2, "probe.text.run", &args);
-    send_raw(&mut raw, &again)?;
-    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
-    let (id, refused) = answered(&mut raw)?;
-    assert_eq!(id, Some(2));
+    let refused = called_again(&mut stepped, &jobs, start, &mut raw, 2, push_long)?;
     assert!(
         refused.starts_with("command.answer_too_large") && refused.contains("do not call it again"),
         "{refused}"
@@ -518,25 +521,16 @@ fn an_answer_past_the_bytes_of_the_keys_is_kept_as_its_refusal() -> Outcome {
 #[test]
 fn an_answer_that_cannot_be_written_frees_no_key() -> Outcome {
     let (registry, jobs) = probe::registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
-    let start = Instant::now();
-    let mut raw = stepped.raw()?;
-    let mut sent = hello(&stepped.token);
-    push_keyed_call(&mut sent, 1, "probe.number.run", r#"{"bytes":1}"#);
-    send_raw(&mut raw, &sent)?;
-    stepped.turn_until(start, |_| jobs.given() == 1)?;
-    welcomed(&mut raw)?;
+    let (mut stepped, mut raw, start) =
+        keyed_call_waiting(&registry, &jobs, LinkSettings::default(), |sent| {
+            push_number(sent, 1);
+        })?;
     finish_then_read(&mut stepped, &registry, &jobs, start, &raw)?;
     let (id, refused) = answered(&mut raw)?;
     assert_eq!(id, Some(1));
     assert!(refused.starts_with("command.io_failed"), "{refused}");
     // Called again with its key: the same refusal, from what the key kept; nothing runs again.
-    let mut again = Vec::new();
-    push_keyed_call(&mut again, 2, "probe.number.run", r#"{"bytes":1}"#);
-    send_raw(&mut raw, &again)?;
-    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
-    let (id, refused) = answered(&mut raw)?;
-    assert_eq!(id, Some(2));
+    let refused = called_again(&mut stepped, &jobs, start, &mut raw, 2, push_number)?;
     assert!(refused.starts_with("command.io_failed"), "{refused}");
     assert_eq!(jobs.given(), 1);
     Ok(())
@@ -544,36 +538,9 @@ fn an_answer_that_cannot_be_written_frees_no_key() -> Outcome {
 
 #[test]
 fn a_late_answer_past_both_bounds_keeps_the_one_text() -> Outcome {
-    // A key keeps less than a message holds, and the answer passes both.
-    let settings = LinkSettings {
-        max_message_bytes: PAST_THE_LEAST,
-        ..LinkSettings::default()
-    };
-    let (registry, jobs) = least_kept_registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), settings)?;
-    let start = Instant::now();
-    let mut sent = hello(&stepped.token);
-    let args = format!(r#"{{"bytes":{PAST_THE_LEAST}}}"#);
-    push_keyed_call(&mut sent, 1, "probe.text.run", &args);
-    let (_first, source) = left_while_waiting(&mut stepped, start, &sent)?;
-    let mut back = taken_back(&mut stepped, start, source, &[])?;
-    jobs.finish(&registry);
-    stepped.turn_now(start)?;
-    // Called again: the one text, which advises the lower bound, never a read again that would
-    // pass one.
-    let mut again = Vec::new();
-    push_keyed_call(&mut again, 2, "probe.text.run", &args);
-    send_raw(&mut back, &again)?;
-    stepped.turn_until(start, |_| readable(&back) || jobs.given() > 1)?;
-    let (id, refused) = answered(&mut back)?;
-    assert_eq!(id, Some(2));
-    assert!(
-        refused.starts_with("command.answer_too_large")
-            && refused.contains(&advised_under(crate::MESSAGE_BYTES_LEAST)),
-        "{refused}"
-    );
-    assert_eq!(jobs.given(), 1);
-    Ok(())
+    // A key keeps less than a message holds, and the answer passes both. Called again: the one
+    // text, which advises the lower bound, never a read again that would pass one.
+    a_late_answer_past_the_bounds(PAST_THE_LEAST)
 }
 
 /// What the refusal of an answer too long advises: a read again in parts under `most` bytes,
@@ -589,6 +556,23 @@ fn least_kept_registry() -> Outcome<(Arc<Registry>, Arc<probe::HeldJobs>)> {
         request_keys_bytes: t3dd_command::settings::bounds::REQUEST_KEYS_BYTES_LEAST,
         ..command_settings()
     })
+}
+
+/// Writes after `out` the call `id` of `probe.text.run` under the key of these tests, its text
+/// just past the least bound of a message.
+fn push_long(out: &mut Vec<u8>, id: u64) {
+    push_keyed_call(
+        out,
+        id,
+        "probe.text.run",
+        &format!(r#"{{"bytes":{PAST_THE_LEAST}}}"#),
+    );
+}
+
+/// Writes after `out` the call `id` of `probe.number.run` under the key of these tests: an
+/// answer that cannot be written.
+fn push_number(out: &mut Vec<u8>, id: u64) {
+    push_keyed_call(out, id, "probe.number.run", r#"{"bytes":1}"#);
 }
 
 /// Writes after `out` the call `id` of `probe.number.run` under the key of these tests, its
@@ -613,29 +597,22 @@ fn push_quick(out: &mut Vec<u8>, id: u64, key: &'static str) {
 #[test]
 fn an_answer_that_cannot_be_written_is_kept_as_a_short_refusal() -> Outcome {
     let (registry, jobs) = least_kept_registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
-    let start = Instant::now();
-    let mut raw = stepped.raw()?;
     // A quick call kept under its key, then a call whose answer cannot be written.
-    let mut sent = hello(&stepped.token);
-    push_quick(&mut sent, 1, "other");
-    push_unwritable(&mut sent, 2);
-    send_raw(&mut raw, &sent)?;
-    stepped.turn_until(start, |_| jobs.given() == 1)?;
-    welcomed(&mut raw)?;
+    let (mut stepped, mut raw, start) =
+        keyed_call_waiting(&registry, &jobs, LinkSettings::default(), |sent| {
+            push_quick(sent, 1, "other");
+            push_unwritable(sent, 2);
+        })?;
     let quick = read_raw(&mut raw)?;
     finish_then_read(&mut stepped, &registry, &jobs, start, &raw)?;
     let (id, refused) = answered(&mut raw)?;
     assert_eq!(id, Some(2));
     assert!(refused.starts_with("command.io_failed"), "{refused}");
     // Called again: the short refusal kept, nothing run again; the other key kept too.
-    let mut again = Vec::new();
-    push_unwritable(&mut again, 3);
-    push_quick(&mut again, 4, "other");
-    send_raw(&mut raw, &again)?;
-    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
-    let (id, refused) = answered(&mut raw)?;
-    assert_eq!(id, Some(3));
+    let refused = called_again(&mut stepped, &jobs, start, &mut raw, 3, |again, id| {
+        push_unwritable(again, id);
+        push_quick(again, id + 1, "other");
+    })?;
     assert!(
         refused.starts_with("command.io_failed") && refused.contains("do not call it again"),
         "{refused}"
@@ -651,23 +628,16 @@ fn an_answer_that_cannot_be_written_is_kept_as_a_short_refusal() -> Outcome {
 #[test]
 fn an_answer_that_cannot_be_written_after_a_cut_is_kept_as_a_short_refusal() -> Outcome {
     let (registry, jobs) = least_kept_registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
-    let start = Instant::now();
     // Its text within the bounds: its measure, which stops at the lower bound, reaches the
     // number that cannot be written.
-    let mut sent = hello(&stepped.token);
-    push_keyed_call(&mut sent, 1, "probe.number.run", r#"{"bytes":1}"#);
-    let (_first, source) = left_while_waiting(&mut stepped, start, &sent)?;
+    let (mut stepped, _first, source, start) =
+        keyed_left_while_waiting(Arc::clone(&registry), LinkSettings::default(), |sent| {
+            push_number(sent, 1);
+        })?;
     let mut back = taken_back(&mut stepped, start, source, &[])?;
     // Its answer comes after the cut, no call waiting for it: kept as its short refusal.
-    jobs.finish(&registry);
-    stepped.turn_now(start)?;
-    let mut again = Vec::new();
-    push_keyed_call(&mut again, 2, "probe.number.run", r#"{"bytes":1}"#);
-    send_raw(&mut back, &again)?;
-    stepped.turn_until(start, |_| readable(&back) || jobs.given() > 1)?;
-    let (id, refused) = answered(&mut back)?;
-    assert_eq!(id, Some(2));
+    finish(&mut stepped, &registry, &jobs, start)?;
+    let refused = called_again(&mut stepped, &jobs, start, &mut back, 2, push_number)?;
     assert!(refused.starts_with("command.io_failed"), "{refused}");
     assert_eq!(jobs.given(), 1);
     Ok(())
@@ -692,14 +662,9 @@ fn a_pending_answer_gives_way_to_its_end(
     partial: Box<dyn t3dd_reflect::Reflect>,
 ) -> Outcome {
     let (registry, jobs) = least_kept_registry()?;
-    let mut stepped = Stepped::open_on(Arc::clone(&registry), settings)?;
-    let start = Instant::now();
-    let mut raw = stepped.raw()?;
-    let mut sent = hello(&stepped.token);
-    push_keyed(&mut sent, 1);
-    send_raw(&mut raw, &sent)?;
-    stepped.turn_until(start, |_| jobs.given() == 1)?;
-    welcomed(&mut raw)?;
+    let (mut stepped, mut raw, start) = keyed_call_waiting(&registry, &jobs, settings, |sent| {
+        push_keyed(sent, 1);
+    })?;
     // Its `pending` at the deadline of its wait, with its result so far, then read.
     let job = jobs.first().ok_or("the job of the call is held")?;
     let mut pending = t3dd_command::Envelope::link_interrupted(t3dd_command::InvocationId::NONE);
@@ -714,22 +679,11 @@ fn a_pending_answer_gives_way_to_its_end(
     assert_eq!(id, Some(1));
     assert!(pending_with(&first, job)?, "{first}");
     // Called again while it runs: `pending`, and the job to follow.
-    let mut again = Vec::new();
-    push_keyed(&mut again, 2);
-    send_raw(&mut raw, &again)?;
-    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
-    let (id, kept) = answered(&mut raw)?;
-    assert_eq!(id, Some(2));
+    let kept = called_again(&mut stepped, &jobs, start, &mut raw, 2, push_keyed)?;
     assert!(pending_with(&kept, job)?, "{kept}");
     // The job ends: its end replaces the `pending` kept.
-    jobs.finish(&registry);
-    stepped.turn_now(start)?;
-    let mut after = Vec::new();
-    push_keyed(&mut after, 3);
-    send_raw(&mut raw, &after)?;
-    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
-    let (id, end) = answered(&mut raw)?;
-    assert_eq!(id, Some(3));
+    finish(&mut stepped, &registry, &jobs, start)?;
+    let end = called_again(&mut stepped, &jobs, start, &mut raw, 3, push_keyed)?;
     assert!(end.contains("\"status\":\"done\""), "{end}");
     assert_eq!(jobs.given(), 1);
     Ok(())
@@ -770,6 +724,56 @@ fn a_pending_answer_past_the_bytes_of_the_keys_gives_way_to_its_end() -> Outcome
     )
 }
 
+/// Writes after `out` the call `id` of `probe.text.remove` under the key of these tests: a call
+/// that waits for a person.
+fn push_remove(out: &mut Vec<u8>, id: u64) {
+    push_keyed_call(out, id, "probe.text.remove", r#"{"bytes":1}"#);
+}
+
+/// The call of `probe.text.remove` under the key of these tests, through a client: a call that
+/// waits for a person.
+fn keyed_remove() -> ClientCall<'static> {
+    ClientCall {
+        request_key: Some(KEY),
+        ..ClientCall::new("probe.text.remove", r#"{"bytes":1}"#)
+    }
+}
+
+/// Fixed (structure): the wait the arguments of a call by name carry, far shorter than the time
+/// a person has to confirm, far longer than an answer given at once.
+const ARGS_WAIT_MS: u32 = 200;
+
+/// The arguments of a call by name of `probe.text.remove`, the key of these tests and the wait
+/// [`ARGS_WAIT_MS`] in them.
+fn remove_by_name_args() -> String {
+    format!(
+        r#"{{"name":"probe.text.remove","args":{{"bytes":1}},"request_key":"{KEY}","wait_ms":{ARGS_WAIT_MS}}}"#
+    )
+}
+
+/// Fails the test unless `envelope` asks a person to confirm.
+#[track_caller]
+fn asked_to_confirm(envelope: &str) {
+    assert!(
+        envelope.contains("command.needs_confirmation"),
+        "{envelope}"
+    );
+}
+
+/// An endpoint of `registry` served on a thread of its own, and a client that called `parked`,
+/// a call that waits for a person: the endpoint, the client, and the answer that asks.
+#[track_caller]
+fn parked_call(
+    registry: Arc<Registry>,
+    parked: &ClientCall<'_>,
+) -> Outcome<(Served, LinkClient, crate::ClientEnvelope)> {
+    let served = serve_with(registry, LinkSettings::default(), |_| {})?;
+    let mut client = served.client()?;
+    let asked = client.call(parked)?;
+    asked_to_confirm(text(&asked)?);
+    Ok((served, client, asked))
+}
+
 #[test]
 fn a_parked_call_again_after_a_cut_asks_a_person_again() -> Outcome {
     let (registry, _jobs) = probe::registry()?;
@@ -778,7 +782,7 @@ fn a_parked_call_again_after_a_cut_asks_a_person_again() -> Outcome {
     // A call that waits for a person, under a key; its client goes once told so.
     let mut first = stepped.raw()?;
     let mut sent = hello(&stepped.token);
-    push_keyed_call(&mut sent, 1, "probe.text.remove", r#"{"bytes":1}"#);
+    push_remove(&mut sent, 1);
     send_raw(&mut first, &sent)?;
     first.shutdown(Shutdown::Write)?;
     stepped.turn_until(start, |endpoint| {
@@ -788,15 +792,15 @@ fn a_parked_call_again_after_a_cut_asks_a_person_again() -> Outcome {
     let (source, _) = welcomed(&mut first)?;
     let (id, asked) = answered(&mut first)?;
     assert_eq!(id, Some(1));
-    assert!(asked.contains("command.needs_confirmation"), "{asked}");
+    asked_to_confirm(&asked);
     // Its source taken back, called again under the key: answered, a person asked again.
     let mut again = Vec::new();
-    push_keyed_call(&mut again, 2, "probe.text.remove", r#"{"bytes":1}"#);
+    push_remove(&mut again, 2);
     let mut back = taken_back(&mut stepped, start, source, &again)?;
     stepped.turn_until(start, |_| readable(&back))?;
     let (id, asked) = answered(&mut back)?;
     assert_eq!(id, Some(2));
-    assert!(asked.contains("command.needs_confirmation"), "{asked}");
+    asked_to_confirm(&asked);
     Ok(())
 }
 
@@ -806,18 +810,8 @@ fn a_joined_call_hears_the_expiry_of_its_parked_call_at_its_hour() -> Outcome {
     let mut settings = command_settings();
     settings.confirmation_ttl_ms = t3dd_command::settings::bounds::CONFIRMATION_TTL_MS_LEAST;
     let (registry, _jobs) = probe::registry_with(&settings)?;
-    let served = serve_with(registry, LinkSettings::default(), |_| {})?;
-    let mut client = served.client()?;
-    let remove = ClientCall {
-        request_key: Some(KEY),
-        ..ClientCall::new("probe.text.remove", r#"{"bytes":1}"#)
-    };
-    let asked = client.call(&remove)?;
-    assert!(
-        text(&asked)?.contains("command.needs_confirmation"),
-        "{}",
-        text(&asked)?
-    );
+    let remove = keyed_remove();
+    let (_served, mut client, asked) = parked_call(registry, &remove)?;
     // Called again without a cut, nothing else happening, waiting longer than a person has: it
     // joins the call parked, and hears its expiry at its hour.
     let joined = client.call(&ClientCall {
@@ -831,11 +825,7 @@ fn a_joined_call_hears_the_expiry_of_its_parked_call_at_its_hour() -> Outcome {
     );
     // Its key let go: a call again asks a person again, with a new token.
     let again = client.call(&remove)?;
-    assert!(
-        text(&again)?.contains("command.needs_confirmation"),
-        "{}",
-        text(&again)?
-    );
+    asked_to_confirm(text(&again)?);
     assert_ne!(again, asked);
     Ok(())
 }
@@ -845,18 +835,8 @@ fn a_joined_call_waits_its_own_bound_then_hears_its_first_runs_still() -> Outcom
     // Fixed (structure): a wait far shorter than the time a person has to confirm.
     const SHORT_WAIT_MS: u32 = 20;
     let (registry, _jobs) = probe::registry()?;
-    let served = serve_with(Arc::clone(&registry), LinkSettings::default(), |_| {})?;
-    let mut client = served.client()?;
-    let remove = ClientCall {
-        request_key: Some(KEY),
-        ..ClientCall::new("probe.text.remove", r#"{"bytes":1}"#)
-    };
-    let asked = client.call(&remove)?;
-    assert!(
-        text(&asked)?.contains("command.needs_confirmation"),
-        "{}",
-        text(&asked)?
-    );
+    let remove = keyed_remove();
+    let (_served, mut client, _asked) = parked_call(Arc::clone(&registry), &remove)?;
     // Called again with a wait of its own, which nobody answers: it waits it, then hears that its
     // first call runs still, worth retrying after the delay `busy` advises.
     let advised = format!(" in {} ms ", registry.retry_after_ms(TrackId::MAIN));
@@ -882,23 +862,11 @@ fn a_joined_call_waits_its_own_bound_then_hears_its_first_runs_still() -> Outcom
 
 #[test]
 fn a_joined_call_by_name_waits_the_bound_of_its_arguments() -> Outcome {
-    // Fixed (structure): a wait far shorter than the time a person has to confirm, far longer
-    // than an answer given at once.
-    const ARGS_WAIT_MS: u32 = 200;
     let (registry, _jobs) = probe::registry()?;
-    let served = serve_with(Arc::clone(&registry), LinkSettings::default(), |_| {})?;
-    let mut client = served.client()?;
     // The key and the wait in the arguments of the call by name; none in its header.
-    let args = format!(
-        r#"{{"name":"probe.text.remove","args":{{"bytes":1}},"request_key":"{KEY}","wait_ms":{ARGS_WAIT_MS}}}"#
-    );
+    let args = remove_by_name_args();
     let by_name = ClientCall::new(t3dd_command::CALL_BY_NAME, &args);
-    let asked = client.call(&by_name)?;
-    assert!(
-        text(&asked)?.contains("command.needs_confirmation"),
-        "{}",
-        text(&asked)?
-    );
+    let (_served, mut client, _asked) = parked_call(registry, &by_name)?;
     // Called again the same way: it joins the call parked, waits the bound of its arguments,
     // then hears that its first call runs still.
     let started = Instant::now();
@@ -918,23 +886,13 @@ fn a_joined_call_by_name_waits_the_longer_of_its_two_waits() -> Outcome {
     // Fixed (structure): a wait in the header far shorter than that of the arguments, which is
     // far shorter than the time a person has to confirm.
     const HEADER_WAIT_MS: u32 = 1;
-    const ARGS_WAIT_MS: u32 = 200;
     let (registry, _jobs) = probe::registry()?;
-    let served = serve_with(Arc::clone(&registry), LinkSettings::default(), |_| {})?;
-    let mut client = served.client()?;
-    let args = format!(
-        r#"{{"name":"probe.text.remove","args":{{"bytes":1}},"request_key":"{KEY}","wait_ms":{ARGS_WAIT_MS}}}"#
-    );
+    let args = remove_by_name_args();
     let by_name = ClientCall {
         wait_ms: HEADER_WAIT_MS,
         ..ClientCall::new(t3dd_command::CALL_BY_NAME, &args)
     };
-    let asked = client.call(&by_name)?;
-    assert!(
-        text(&asked)?.contains("command.needs_confirmation"),
-        "{}",
-        text(&asked)?
-    );
+    let (_served, mut client, _asked) = parked_call(registry, &by_name)?;
     // Called again the same way: it waits the longer wait, that of its arguments, as the gate
     // reads it.
     let started = Instant::now();

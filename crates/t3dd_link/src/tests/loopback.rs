@@ -80,14 +80,9 @@ fn a_busy_refusal_reaches_a_tcp_client_that_greeted() -> Outcome {
         endpoint.handle().status().busy_refused == 1
     })?;
     assert_eq!(stepped.endpoint.draining(), 1);
-    assert!(matches!(
-        wire::read_to_client(&read_raw(&mut second)?)?,
-        ToClient::Refused { code, .. } if code == "command.busy"
-    ));
-    assert!(ended(&mut second)?);
+    refused_then_ended(&mut second, "command.busy")?;
     // Its client gone, the socket is read to its end and closed.
-    second.shutdown(std::net::Shutdown::Write)?;
-    stepped.turn_until(start, |endpoint| endpoint.draining() == 0)?;
+    drained(&mut stepped, start, &second)?;
     drop(first);
     Ok(())
 }
