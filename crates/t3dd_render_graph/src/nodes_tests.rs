@@ -21,17 +21,16 @@ use t3dd_topology::test_support::one_level_machine;
 
 use crate::bind::{CardObject, bind};
 use crate::compile::{CompileInput, CutsMode, OrderMode, compile};
-use crate::declare::{
-    ContributionId, ImageBlockId, ImportedTexture, PassSetBuilder, ReadStage, Use,
-};
+use crate::declare::{ImageBlockId, ImportedTexture, PassSetBuilder, ReadStage, Use};
 use crate::graphs::open_upload_regions;
-use crate::graphs_tests::{fixed_window, import_window};
+use crate::graphs_tests::fixed_window;
 use crate::image_tests::small_input;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{OutputExtent, OutputHooks};
 use crate::record::{ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp};
 use crate::test_kit::{
-    Flat, SWITCHES, WITHOUT_KEPT, attach, clear_pass, declared, install, test_account, test_name,
+    Flat, SWITCHES, WITHOUT_KEPT, attach, clear_pass, copy_pass, declared, install, test_account,
+    test_name,
 };
 use crate::version::VersionCell;
 
@@ -427,15 +426,14 @@ impl PassRecord for FirstReads {
 /// A long render pass of `items` into the window, reading the block of the image in its first
 /// unit, and the window's object.
 fn long_pass(device: &GpuDevice, items: u32) -> (crate::declare::PassSet, Vec<Vec<CardObject>>) {
-    let (texture, index) = target(device);
-    let (mut builder, out) = fixed_window(texture, VersionCell::new());
+    let (mut builder, out, objects, _) = versioned_window(device);
     let block = builder.image_block(name_key("camera"), 64);
     let mut pass = builder.pass(name_key("long"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
     pass.splittable(items);
     pass.record(Box::new(FirstReads { block }));
     let set = declared(builder);
-    (set, vec![vec![CardObject::Texture { texture, index }]])
+    (set, vec![objects])
 }
 
 /// One image of `image` played node by node on the thread of the test: the plan, each unit
@@ -514,8 +512,7 @@ fn a_block_read_by_any_unit_keeps_no_tape() {
 #[test]
 fn a_lost_image_gives_its_claim_back() {
     let (_scheduler, device) = reference();
-    let (texture, index) = target(&device);
-    let (mut builder, out) = fixed_window(texture, VersionCell::new());
+    let (mut builder, out, objects, _) = versioned_window(&device);
     // A block past what a region of the ring holds: the head of the image is refused.
     let too_large = u32::MAX / 2;
     builder.image_block(name_key("huge"), too_large);
@@ -525,7 +522,7 @@ fn a_lost_image_gives_its_claim_back() {
     let image = output_image(
         &device,
         set,
-        &[vec![CardObject::Texture { texture, index }]],
+        &[objects],
         Arc::clone(&claims),
         CutsMode::Precise,
     );
@@ -578,8 +575,7 @@ impl PassRecord for Quiet {
 #[test]
 fn image_graph_allocates_nothing_once_warm() {
     let (_scheduler, device) = reference();
-    let (texture, index) = target(&device);
-    let (mut builder, out) = fixed_window(texture, VersionCell::new());
+    let (mut builder, out, objects, _) = versioned_window(&device);
     // Passes that write no log: what the author does in `record` is its own (§6).
     clear_pass(&mut builder, "clear", out, Box::new(Quiet));
     let mut pass = builder.pass(name_key("glow"));
@@ -587,13 +583,7 @@ fn image_graph_allocates_nothing_once_warm() {
     pass.optional();
     pass.record(Box::new(Quiet));
     let set = declared(builder);
-    let image = output_image(
-        &device,
-        set,
-        &[vec![CardObject::Texture { texture, index }]],
-        Arc::default(),
-        CutsMode::Precise,
-    );
+    let image = output_image(&device, set, &[objects], Arc::default(), CutsMode::Precise);
     assert!(image.switch_pass(name_key("glow"), true).is_ok());
     // Every pass records at each image: what is measured is the recording itself.
     image.set_switches(WITHOUT_KEPT);
@@ -613,25 +603,25 @@ fn image_graph_allocates_nothing_once_warm() {
     assert_eq!(counted, 0, "the nodes of an image allocate nothing");
 }
 
-/// A window imported of a version, its object and its cell.
+/// A contribution and its window imported of a version: the builder, the window, its object and
+/// its cell.
 fn versioned_window(
     device: &GpuDevice,
-    builder: &mut PassSetBuilder,
 ) -> (
+    PassSetBuilder,
     crate::declare::DeclaredTexture,
     Vec<CardObject>,
     VersionCell,
 ) {
     let (texture, index) = target(device);
     let version = VersionCell::new();
-    let out = import_window(
+    let (builder, out) = fixed_window(texture, version.clone());
+    (
         builder,
-        ImportedTexture::Fixed {
-            texture,
-            version: version.clone(),
-        },
-    );
-    (out, vec![CardObject::Texture { texture, index }], version)
+        out,
+        vec![CardObject::Texture { texture, index }],
+        version,
+    )
 }
 
 /// A pass that faults while `fault` is set.
@@ -662,8 +652,7 @@ impl PassRecord for Faults {
 fn faulting_clear(
     device: &Arc<GpuDevice>,
 ) -> (Arc<OutputImage>, Arc<core::sync::atomic::AtomicBool>) {
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let (out, objects, _) = versioned_window(device, &mut builder);
+    let (mut builder, out, objects, _) = versioned_window(device);
     let fault = Arc::new(core::sync::atomic::AtomicBool::new(false));
     clear_pass(
         &mut builder,
@@ -756,8 +745,7 @@ fn buffer(device: &GpuDevice) -> CardObject {
 #[test]
 fn a_lost_import_from_another_process_reads_the_neutral_texture() {
     let (_scheduler, device) = reference();
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let (window, mut objects, window_version) = versioned_window(&device, &mut builder);
+    let (mut builder, window, mut objects, window_version) = versioned_window(&device);
     let data_version = VersionCell::new();
     let data_object = buffer(&device);
     let data_buffer = match data_object {
@@ -794,10 +782,13 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
         buffer: read,
         given: Arc::clone(&given),
     }));
-    let mut pass = builder.pass(name_key("grab"));
-    pass.copy_from(crate::declare::DeclaredResource::Texture(window));
-    pass.copy_to(crate::declare::DeclaredResource::Texture(shown));
-    pass.record(Clear::of(&Log::default()));
+    copy_pass(
+        &mut builder,
+        "grab",
+        window,
+        shown,
+        Clear::of(&Log::default()),
+    );
     let set = declared(builder);
     let own = match objects.first() {
         Some(&CardObject::Texture { texture, index }) => (texture, index),
@@ -946,8 +937,7 @@ fn recording_spreads_over_participants() {
     let (_scheduler, device) = reference();
     for (participants, units) in [(1u32, 1u32), (4, 4)] {
         let ranges = Arc::new(Mutex::new(Vec::new()));
-        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-        let (out, objects, _) = versioned_window(&device, &mut builder);
+        let (mut builder, out, objects, _) = versioned_window(&device);
         let mut pass = builder.pass(name_key("long"));
         pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
         pass.splittable(64);
@@ -995,8 +985,7 @@ fn recording_spreads_over_participants() {
 #[test]
 fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
     let (_scheduler, device) = reference();
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let (out, objects, _) = versioned_window(&device, &mut builder);
+    let (mut builder, out, objects, _) = versioned_window(&device);
     let camera = builder.image_block(name_key("camera"), 64);
     let seen: Vec<Arc<AtomicU64>> = (0..2).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
     for (rank, seen) in seen.iter().enumerate() {
@@ -1044,8 +1033,7 @@ fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
 #[test]
 fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
     let (_scheduler, device) = reference();
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let (out, objects, _) = versioned_window(&device, &mut builder);
+    let (mut builder, out, objects, _) = versioned_window(&device);
     let camera = builder.image_block(name_key("camera"), 64);
     clear_pass(&mut builder, "clear", out, Box::new(Quiet));
     let mut pass = builder.pass(name_key("camera"));

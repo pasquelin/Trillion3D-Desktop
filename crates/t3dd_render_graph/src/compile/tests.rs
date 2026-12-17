@@ -15,8 +15,8 @@ use crate::compile::{
     ResourceShape, compile,
 };
 use crate::declare::{
-    ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, Extent,
-    ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
+    ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, ImportedTexture,
+    PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
 use crate::test_kit::{
@@ -634,11 +634,8 @@ fn drawn(draws: &mut Draws) -> Result<PassSet, RenderGraphError> {
         let target = builder.texture(
             name_key(&format!("t{pass}")),
             &DeclaredTextureDesc {
-                extent: Extent::OutputScaled {
-                    permille: 250 * (1 + draws.below(4)),
-                },
                 mips,
-                ..whole(format)
+                ..scaled(format, 250 * (1 + draws.below(4)))
             },
         );
         let reads: Vec<(DeclaredTexture, u32, ReadStage, u32)> = (0..draws.below(3))

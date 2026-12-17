@@ -376,15 +376,13 @@ mod tests {
                 crate::declare::Use::Sampled(crate::declare::ReadStage::Fragment),
             )
             .unwrap_or_else(|error| panic!("{error}"));
-        let mut pass = builder.pass(t3dd_base::test_support::name_key("draw"));
-        pass.color(
+        crate::test_kit::clear_pass(
+            &mut builder,
+            "draw",
             scene,
-            t3dd_gpu::LoadAction::Clear([0.0; 4]),
-            t3dd_gpu::StoreAction::Store,
+            crate::nodes_tests::Clear::stamped(&Arc::default(), 0),
         );
-        pass.record(crate::nodes_tests::Clear::stamped(&Arc::default(), 0));
-        let set = builder.finish().unwrap_or_else(|error| panic!("{error}"));
-        Arc::new(vec![set])
+        Arc::new(vec![crate::test_kit::declared(builder)])
     }
 
     /// The compilation of the contributions `sets`, its footprints counted by `calls`.

@@ -9,7 +9,7 @@ use t3dd_tasks::{AttachedRole, AttachedThread, BoundGraph, CoreOccupancy, GraphS
 use crate::compile::{CompiledRenderGraph, Footprint, FootprintSource, ResourceShape};
 use crate::declare::{
     DeclaredResource, DeclaredTexture, DeclaredTextureDesc, Extent, PassSet, PassSetBuilder,
-    ReadStage,
+    ReadStage, UseToken,
 };
 use crate::image::PlanSwitches;
 use crate::record::{PassContext, PassRecord, RecordFault};
@@ -125,16 +125,19 @@ pub(crate) fn declared(builder: PassSetBuilder) -> PassSet {
     }
 }
 
-/// A clear of `target` by the pass `name`, recorded by `record`.
+/// A clear of `target` by the pass `name`, recorded by `record`: the token of its use.
 pub(crate) fn clear_pass(
     builder: &mut PassSetBuilder,
     name: &str,
     target: DeclaredTexture,
     record: Box<dyn PassRecord>,
-) {
+) -> UseToken {
     let mut pass = builder.pass(name_key(name));
-    pass.color(target, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    let token = pass
+        .color(target, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
     pass.record(record);
+    token
 }
 
 /// A copy of `from` into `to` by the pass `name`, recorded by `record`.

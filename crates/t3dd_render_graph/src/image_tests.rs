@@ -8,7 +8,9 @@ use t3dd_base::test_support::{allocations_of, handle_at, name_key};
 use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat, TextureId};
 
 use crate::compile::{CompileInput, CompiledRenderGraph, CutsMode, OrderMode, compile};
-use crate::declare::{ContributionId, ImportedTexture, PassSetBuilder, ReadStage, Use};
+use crate::declare::{
+    ContributionId, DeclaredTexture, ImportedTexture, PassSetBuilder, ReadStage, Use,
+};
 use crate::error::RenderGraphError;
 use crate::image::{ImagePlan, PassDecision, PlanSwitches, SkipReason};
 use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
@@ -66,6 +68,20 @@ pub(crate) fn small_input(api: ApiFamily) -> CompileInput {
     }
 }
 
+/// The window of the tests imported into `builder`, the one texture read through the cell
+/// `version`, entering and leaving presented.
+fn presented_window(builder: &mut PassSetBuilder, version: VersionCell) -> DeclaredTexture {
+    builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture: TextureId::from_raw(handle_at(1)),
+            version,
+        },
+        Use::Present,
+        Use::Present,
+    )
+}
+
 /// The scene, its glow optional when `glow_optional`.
 fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
     let camera = Arc::new(AtomicU64::new(1));
@@ -78,15 +94,7 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
     let view = builder.texture(name_key("view"), &desc);
     let glow = builder.texture(name_key("glow"), &desc);
     builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture: TextureId::from_raw(handle_at(1)),
-            version: output_version.clone(),
-        },
-        Use::Present,
-        Use::Present,
-    );
+    let out = presented_window(&mut builder, output_version.clone());
     let mut pass = builder.pass(name_key("depth_pass"));
     pass.depth(depth, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
     pass.record(Box::new(Stamped(Arc::clone(&camera))));
@@ -446,15 +454,7 @@ fn every_decision_reads_back_from_its_byte() {
 fn a_switched_off_writer_of_a_lost_import_forgets_its_tapes() -> Result<(), RenderGraphError> {
     let version = VersionCell::new();
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture: TextureId::from_raw(handle_at(1)),
-            version: version.clone(),
-        },
-        Use::Present,
-        Use::Present,
-    );
+    let out = presented_window(&mut builder, version.clone());
     let stamp = Arc::new(AtomicU64::new(1));
     clear_pass(
         &mut builder,

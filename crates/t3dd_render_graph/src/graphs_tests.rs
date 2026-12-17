@@ -13,8 +13,8 @@ use t3dd_module::BackgroundTicket;
 use t3dd_tasks::{AttachedThread, BoundGraph, GraphCompiler, GraphSlot, Scheduler};
 
 use crate::compile::{Footprint, FootprintSource, OrderMode, ResourceShape};
-use crate::compile_work::CompileEnd;
 use crate::compile_work::fake::{FakePoster, serve_through};
+use crate::compile_work::{CompileEnd, CompileWork};
 use crate::declare::{
     ContributionId, DeclaredTexture, ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
     UseToken,
@@ -52,10 +52,7 @@ impl FootprintSource for Generous {
 }
 
 /// Imports `imported` into `builder` as the window, drawn into then sampled.
-pub(crate) fn import_window(
-    builder: &mut PassSetBuilder,
-    imported: ImportedTexture,
-) -> DeclaredTexture {
+fn import_window(builder: &mut PassSetBuilder, imported: ImportedTexture) -> DeclaredTexture {
     builder.import_texture(
         name_key("window"),
         imported,
@@ -407,6 +404,12 @@ impl Opened {
         }
     }
 
+    /// Where the form in place of the output `id` lives, to tell whether it changed; nothing
+    /// without one.
+    fn image_ptr(&self, id: RenderOutputId) -> Option<*const OutputImage> {
+        self.graphs.image(id).map(|image| Arc::as_ptr(&image))
+    }
+
     /// The capacity of the form in place of the output opened first; nothing without one.
     fn capacity(&self) -> [u32; 2] {
         self.graphs
@@ -454,12 +457,27 @@ impl Opened {
     /// Plays the work of `ticket` taken from `poster` and hands its end: what that did.
     #[track_caller]
     fn end(&mut self, poster: &mut FakePoster, ticket: BackgroundTicket, now: u64) -> ServeReport {
-        let Some(mut work) = poster.take(ticket) else {
-            panic!("the work of {ticket:?}");
-        };
+        let mut work = taken(poster, ticket);
         work.run(false);
         self.graphs
             .compile_ended(ticket, CompileEnd::Finished(work), &self.compiler, now)
+    }
+
+    /// The work of `ticket` taken from `poster` unplayed, its end handed `Interrupted` at `now`.
+    fn interrupt(&mut self, poster: &mut FakePoster, ticket: BackgroundTicket, now: u64) {
+        let _ = poster.take(ticket);
+        let _ = self
+            .graphs
+            .compile_ended(ticket, CompileEnd::Interrupted, &self.compiler, now);
+    }
+
+    /// The scene of the tests deposited on the output opened first, its compilation posted at 0
+    /// to `poster`: the ticket of the work.
+    #[track_caller]
+    fn deposit_and_post(&mut self, poster: &mut FakePoster) -> BackgroundTicket {
+        self.deposit(1_000);
+        assert_eq!(self.post(0, poster).posted, 1);
+        last_ticket(poster)
     }
 
     /// Plays the last work posted to `poster` and hands its end: what that did.
@@ -477,6 +495,15 @@ impl Opened {
         extent.write([400, 400]);
         assert_eq!(self.post(1, poster).posted, 1);
         (extent, last_ticket(poster))
+    }
+}
+
+/// The work of `ticket`, taken from `poster`.
+#[track_caller]
+fn taken(poster: &mut FakePoster, ticket: BackgroundTicket) -> Box<CompileWork> {
+    match poster.take(ticket) {
+        Some(work) => work,
+        None => panic!("the work of {ticket:?}"),
     }
 }
 
@@ -591,7 +618,7 @@ fn arena_change_drops_the_kept_tapes_of_its_forms() {
     let large = opened.open("large");
     opened.deposit(1_000);
     assert_eq!(opened.serve(0).arenas, 1);
-    let before = opened.graphs.image(small).map(|image| Arc::as_ptr(&image));
+    let before = opened.image_ptr(small);
     opened.deposit_on(large, 4_000);
     let report = opened.serve(0);
     assert_eq!(report.arenas, 1, "the arena grows for the large output");
@@ -600,7 +627,7 @@ fn arena_change_drops_the_kept_tapes_of_its_forms() {
         report.rebound, 1,
         "the small output is bound again on the new arena"
     );
-    let after = opened.graphs.image(small).map(|image| Arc::as_ptr(&image));
+    let after = opened.image_ptr(small);
     assert_ne!(
         before, after,
         "a new form, without the kept tapes of the old one"
@@ -681,12 +708,7 @@ impl crate::record::PassRecord for Foreign {
 /// The pass `first` of `builder`, a clear of `out` saying into `log`: the token of its use, for
 /// a pass that has no right to it.
 fn foreign_token(builder: &mut PassSetBuilder, out: DeclaredTexture, log: &Log) -> UseToken {
-    let mut pass = builder.pass(name_key("first"));
-    let token = pass
-        .color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store)
-        .token();
-    pass.record(Clear::of(log));
-    token
+    clear_pass(builder, "first", out, Clear::of(log))
 }
 
 /// The texture the own token of a pass of `seen` named.
@@ -1821,7 +1843,7 @@ fn compilation_never_stalls_the_image() {
     let report = opened.post(0, &mut poster);
     assert_eq!((report.compiled, report.posted), (0, 1), "posted, not made");
     let ticket = last_ticket(&poster);
-    let mut work = poster.take(ticket).unwrap_or_else(|| panic!("the work"));
+    let mut work = taken(&mut poster, ticket);
     let compiling = std::thread::spawn(move || {
         work.run(false);
         work
@@ -1958,7 +1980,7 @@ fn a_cancelled_compilation_gives_back_its_work_and_keeps_the_form() {
     let id = opened.id;
     opened.deposit_and_compile();
     let _ = opened.graphs.take_ready_graph(id);
-    let before = opened.graphs.image(id).map(|image| Arc::as_ptr(&image));
+    let before = opened.image_ptr(id);
     let mut poster = FakePoster::default();
     opened.deposit(500);
     let _ = opened.post(0, &mut poster);
@@ -1980,10 +2002,7 @@ fn a_cancelled_compilation_gives_back_its_work_and_keeps_the_form() {
             .graphs
             .compile_ended(ticket, CompileEnd::Cancelled(work), &opened.compiler, 0);
     assert_eq!(report.compiled, 0);
-    assert_eq!(
-        opened.graphs.image(id).map(|image| Arc::as_ptr(&image)),
-        before
-    );
+    assert_eq!(opened.image_ptr(id), before);
     assert!(opened.graphs.take_ready_graph(id).is_none());
     drop(poster);
     assert_eq!(Arc::strong_count(&footprints), 2, "the works let go");
@@ -1997,12 +2016,12 @@ fn a_cancel_by_command_keeps_the_form_until_a_new_demand() {
     let mut opened = Opened::new(8);
     let id = opened.id;
     opened.deposit_and_compile();
-    let before = opened.graphs.image(id).map(|image| Arc::as_ptr(&image));
+    let before = opened.image_ptr(id);
     let mut poster = FakePoster::default();
     opened.deposit(500);
     let _ = opened.post(0, &mut poster);
     let ticket = last_ticket(&poster);
-    let work = poster.take(ticket).unwrap_or_else(|| panic!("the work"));
+    let work = taken(&mut poster, ticket);
     let _ = opened
         .graphs
         .compile_ended(ticket, CompileEnd::Cancelled(work), &opened.compiler, 0);
@@ -2010,10 +2029,7 @@ fn a_cancel_by_command_keeps_the_form_until_a_new_demand() {
         assert_eq!(opened.post(at, &mut poster).posted, 0, "service {at}");
     }
     assert_eq!(poster.asked, 1, "never posted again of itself");
-    assert_eq!(
-        opened.graphs.image(id).map(|image| Arc::as_ptr(&image)),
-        before
-    );
+    assert_eq!(opened.image_ptr(id), before);
     opened.deposit(500);
     assert_eq!(opened.post(6, &mut poster).posted, 1, "a new demand");
 }
@@ -2028,30 +2044,21 @@ fn an_interrupted_compilation_keeps_the_form_and_waits_for_a_new_demand() {
     let mut opened = Opened::new(8);
     let id = opened.id;
     opened.deposit_and_compile();
-    let before = opened.graphs.image(id).map(|image| Arc::as_ptr(&image));
+    let before = opened.image_ptr(id);
     let mut poster = FakePoster::default();
     opened.deposit(500);
     let _ = opened.post(0, &mut poster);
     let ticket = last_ticket(&poster);
-    let _ = poster.take(ticket);
-    let _ = opened
-        .graphs
-        .compile_ended(ticket, CompileEnd::Interrupted, &opened.compiler, 0);
+    opened.interrupt(&mut poster, ticket, 0);
     for at in 1..=10 {
         assert_eq!(opened.post(at, &mut poster).posted, 0, "service {at}");
     }
-    assert_eq!(
-        opened.graphs.image(id).map(|image| Arc::as_ptr(&image)),
-        before
-    );
+    assert_eq!(opened.image_ptr(id), before);
     // The same declarations deposited again: posted.
     opened.deposit(500);
     assert_eq!(opened.post(11, &mut poster).posted, 1);
     let ticket = last_ticket(&poster);
-    let _ = poster.take(ticket);
-    let _ = opened
-        .graphs
-        .compile_ended(ticket, CompileEnd::Interrupted, &opened.compiler, 11);
+    opened.interrupt(&mut poster, ticket, 11);
     // An extent past the capacity: other words, posted at once.
     let extent = opened.extent();
     extent.write([64, 64]);
@@ -2061,10 +2068,7 @@ fn an_interrupted_compilation_keeps_the_form_and_waits_for_a_new_demand() {
     poster.start(ticket);
     extent.write([128, 128]);
     assert_eq!(opened.post(13, &mut poster).posted, 0);
-    let _ = poster.take(ticket);
-    let _ = opened
-        .graphs
-        .compile_ended(ticket, CompileEnd::Interrupted, &opened.compiler, 13);
+    opened.interrupt(&mut poster, ticket, 13);
     assert_eq!(opened.post(13, &mut poster).posted, 1);
     assert_eq!(opened.facts().compilations_interrupted, 3);
 }
@@ -2395,10 +2399,7 @@ fn a_code_deposited_during_a_flight_of_other_words_goes_to_the_form_in_place() {
         1,
         "the code goes to the form in place during the flight"
     );
-    let _ = poster.take(ticket);
-    let _ = opened
-        .graphs
-        .compile_ended(ticket, CompileEnd::Interrupted, &opened.compiler, 3);
+    opened.interrupt(&mut poster, ticket, 3);
     let (mut me, slot) = opened.install_ready();
     run_once(&mut me, slot);
     assert_eq!(said(&opened.log), ["new"]);
@@ -2496,9 +2497,7 @@ fn a_compilation_finished_without_its_form_counts_as_interrupted() {
     let last_ns = opened.facts().last_compile_ns;
     let mut poster = FakePoster::default();
     let (_, ticket) = opened.resized_and_posted(&mut poster);
-    let mut work = poster
-        .take(ticket)
-        .unwrap_or_else(|| panic!("the work posted"));
+    let mut work = taken(&mut poster, ticket);
     work.run(true);
     let report =
         opened
@@ -2523,13 +2522,9 @@ fn a_compilation_finished_without_its_form_counts_as_interrupted() {
 #[test]
 fn a_cancel_by_command_without_a_board_is_not_posted_again() {
     let mut opened = Opened::new(PLACES);
-    opened.deposit(1_000);
     let mut poster = FakePoster::default();
-    assert_eq!(opened.post(0, &mut poster).posted, 1);
-    let ticket = last_ticket(&poster);
-    let work = poster
-        .take(ticket)
-        .unwrap_or_else(|| panic!("the work posted"));
+    let ticket = opened.deposit_and_post(&mut poster);
+    let work = taken(&mut poster, ticket);
     opened
         .graphs
         .let_go_compilation(ticket, CompileEnd::Cancelled(work));
@@ -2599,10 +2594,7 @@ fn a_closed_output_in_flight_is_waited_by_its_end() {
         None,
         "waited by the end of the orphan"
     );
-    let _ = poster.take(ticket);
-    let _ = opened
-        .graphs
-        .compile_ended(ticket, CompileEnd::Interrupted, &opened.compiler, 2);
+    opened.interrupt(&mut poster, ticket, 2);
     assert_eq!(opened.post(2, &mut poster).posted, 1);
 }
 
@@ -2663,13 +2655,9 @@ fn a_refusal_answered_by_the_form_in_place_no_longer_stands() {
 #[test]
 fn a_work_without_its_form_and_without_a_board_is_not_posted_again() {
     let mut opened = Opened::new(PLACES);
-    opened.deposit(1_000);
     let mut poster = FakePoster::default();
-    assert_eq!(opened.post(0, &mut poster).posted, 1);
-    let ticket = last_ticket(&poster);
-    let mut work = poster
-        .take(ticket)
-        .unwrap_or_else(|| panic!("the work posted"));
+    let ticket = opened.deposit_and_post(&mut poster);
+    let mut work = taken(&mut poster, ticket);
     work.run(true);
     opened
         .graphs
@@ -2711,10 +2699,7 @@ fn a_refusal_goes_with_its_demand_back_to_words_tried() {
     // The words of 400: tried, interrupted.
     let mut poster = FakePoster::default();
     let (extent, ticket) = opened.resized_and_posted(&mut poster);
-    let _ = poster.take(ticket);
-    let _ = opened
-        .graphs
-        .compile_ended(ticket, CompileEnd::Interrupted, &opened.compiler, 2);
+    opened.interrupt(&mut poster, ticket, 2);
     // The words of 800: refused for the cases.
     extent.write([800, 800]);
     poster.refuse = Some(t3dd_module::codes::BACKGROUND_BUSY);
@@ -2735,13 +2720,9 @@ fn a_refusal_goes_with_its_demand_back_to_words_tried() {
 #[test]
 fn a_form_without_a_board_is_counted_let_go() {
     let mut opened = Opened::new(PLACES);
-    opened.deposit(1_000);
     let mut poster = FakePoster::default();
-    assert_eq!(opened.post(0, &mut poster).posted, 1);
-    let ticket = last_ticket(&poster);
-    let mut work = poster
-        .take(ticket)
-        .unwrap_or_else(|| panic!("the work posted"));
+    let ticket = opened.deposit_and_post(&mut poster);
+    let mut work = taken(&mut poster, ticket);
     work.run(false);
     opened
         .graphs
