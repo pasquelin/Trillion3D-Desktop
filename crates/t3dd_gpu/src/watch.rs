@@ -1876,7 +1876,15 @@ pub(crate) mod tests {
         panicked: &'static str,
     }
 
-    impl<T> OwnThread<T> {
+    impl<T: Send + 'static> OwnThread<T> {
+        /// `body` on a thread of its own, that fails with `panicked` if it panics.
+        fn spawn(panicked: &'static str, body: impl FnOnce() -> T + Send + 'static) -> Self {
+            Self {
+                thread: thread::spawn(body),
+                panicked,
+            }
+        }
+
         /// Whether the thread has ended.
         fn is_finished(&self) -> bool {
             self.thread.is_finished()
@@ -1896,10 +1904,7 @@ pub(crate) mod tests {
         call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
     ) -> OwnThread<T> {
         let device = Arc::clone(device);
-        OwnThread {
-            thread: thread::spawn(move || call(&device)),
-            panicked,
-        }
+        OwnThread::spawn(panicked, move || call(&device))
     }
 
     /// `call` on `device`, as a tool on a thread of its own.
@@ -1992,14 +1997,11 @@ pub(crate) mod tests {
         let (handle_out, handle_in) = mpsc::channel();
         let thread = {
             let woken = Arc::clone(&woken);
-            OwnThread {
-                thread: thread::spawn(move || {
-                    let sent = handle_out.send(WakeHandle::of_current_thread());
-                    thread::park();
-                    woken.store(sent.is_ok(), Ordering::SeqCst);
-                }),
-                panicked: "the sleeper panicked",
-            }
+            OwnThread::spawn("the sleeper panicked", move || {
+                let sent = handle_out.send(WakeHandle::of_current_thread());
+                thread::park();
+                woken.store(sent.is_ok(), Ordering::SeqCst);
+            })
         };
         device.arm_wake(point, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
         Ok(Sleeper { woken, thread })
