@@ -395,3 +395,34 @@ pub fn changed_lines(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
     }
     (gone, came)
 }
+
+/// The file of the author `text` with `edits` made, which the edit must accept.
+#[cfg(feature = "author-files")]
+#[track_caller]
+pub fn edited_file(
+    text: &str,
+    edits: &[t3dd_settings::file::FileEdit],
+    index: &DeclIndex,
+) -> String {
+    match t3dd_settings::file::edit_settings_file(text, edits, index) {
+        Ok(edited) => edited,
+        Err(error) => panic!("the file is edited: {error:?}"),
+    }
+}
+
+/// The merge of the three versions of a file of the author, which must merge.
+#[cfg(feature = "author-files")]
+#[track_caller]
+pub fn merged_files(base: &str, ours: &str, theirs: &str) -> t3dd_settings::file::MergeOutcome {
+    match t3dd_settings::file::merge3(base, ours, theirs) {
+        Ok(merged) => merged,
+        Err(error) => panic!("the files merge: {error:?}"),
+    }
+}
+
+/// Asserts that the merged `text` keeps one conflict.
+#[cfg(feature = "author-files")]
+#[track_caller]
+pub fn assert_one_conflict(text: &str) {
+    assert_eq!(text.matches("[[merge_conflict]]").count(), 1, "{text}");
+}

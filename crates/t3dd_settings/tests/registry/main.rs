@@ -204,6 +204,34 @@ pub fn swap_refused(replies: &[ReplyOutcome]) -> Vec<(String, t3dd_base::ErrorCo
     refusals(&swap.refused)
 }
 
+/// Asserts that the one write of `replies` is refused by the judgment of the checks, as its dry
+/// run is.
+#[track_caller]
+pub fn assert_judged(replies: &[ReplyOutcome]) {
+    assert!(
+        matches!(
+            replies,
+            [ReplyOutcome::Written(Err(
+                t3dd_settings::Refusal::Judged { .. }
+            ))]
+        ),
+        "the write is refused as its dry run: {replies:?}"
+    );
+}
+
+/// The one line the judgment refused to the one write of `replies`: the path of its file
+/// (empty for a write, which is in no file) and its error.
+#[track_caller]
+pub fn the_one_line_judged(replies: &[ReplyOutcome]) -> (&str, &FileError) {
+    let [ReplyOutcome::Written(Err(t3dd_settings::Refusal::Judged { refused }))] = replies else {
+        panic!("the choice is refused: {replies:?}");
+    };
+    let [(path, _, error)] = &refused[..] else {
+        panic!("one line refused: {refused:?}");
+    };
+    (path, error)
+}
+
 /// Swaps in `parsed` compared to `held`, the version before, which it then holds; the
 /// replies of the batch.
 pub fn swap_held(
