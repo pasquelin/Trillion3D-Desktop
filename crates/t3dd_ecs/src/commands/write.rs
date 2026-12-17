@@ -4,6 +4,8 @@
 //! replaced, so that calling it again with that puts the world back (docs/design/ecs.md
 //! amendment 32).
 
+use std::borrow::Cow;
+
 use t3dd_command::grammar::cited_below;
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_math::{Affine, Vec3A, WorldPosition};
@@ -19,7 +21,7 @@ use crate::commands::reach::{entity_of, entity_text, invalid, refused, type_of};
 use crate::entity::EntityHandle;
 use crate::entity::world::{World, WorldCells};
 use crate::identity::WorldSeed;
-use crate::registry::frozen::TypeRegistry;
+use crate::registry::frozen::{FrozenTypes, TypeRegistry};
 use crate::spatial::{ChildPlace, GlobalPlacement, Placement};
 
 /// `entity.destroy`: everything decided and checked first (`destruction`), then the children
@@ -258,6 +260,17 @@ pub(crate) fn random_set(
     })
 }
 
+/// The freeze a reload gives the world: the one the host publishes with its declarations,
+/// made once out of the frame, when it publishes one, borrowed; else the declarations frozen
+/// now.
+pub(crate) fn declared_freeze(registry: &Registry) -> Result<Cow<'_, FrozenTypes>, CommandError> {
+    if let Some(frozen) = published::<FrozenTypes>(registry) {
+        return Ok(Cow::Borrowed(frozen));
+    }
+    let frozen = declared_types(registry)?.freeze().map_err(refused)?;
+    Ok(Cow::Owned(frozen))
+}
+
 /// The types the modules of the host declared, which the host publishes with the registry of
 /// the commands: what a reload freezes again.
 pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, CommandError> {
@@ -270,30 +283,40 @@ pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, Comma
 }
 
 /// `world.types.reload`: a freeze that holds, rank by rank, the very declarations of the world
-/// changes nothing and renumbers nothing.
+/// changes nothing and renumbers nothing. A world that carries the mark of a running pair
+/// refuses it (`world.pair_running`); one a graph is bound to (a running host) refuses it too
+/// (`ecs.binding_open`) until a service of the host gives the new keys out of the frame
+/// (`World::prepare_rekey`, `World::apply_rekey`): the lot `frame-regel` lifts this refusal and
+/// keeps the asking of the call for that service, the result then saying `scheduled`
+/// (docs/design/ecs.md amendment 52 point 10 (c), amendment 79 point 4).
 pub(crate) fn types_reload(
     world: &mut World,
-    declared: &TypeRegistry,
+    frozen: &FrozenTypes,
 ) -> Result<TypesReloadResult, CommandError> {
-    let frozen = declared.freeze().map_err(refused)?;
     // The same declarations and descriptions at every rank, none added, none forgotten: every
     // key and everything a type says are the world's already, nothing to renumber. Any other
     // freeze goes to `rekey`, which renumbers (a type renamed, a range changed) or refuses (a
     // declaration changed at the same shape: `DeclarationChanged`).
-    if world.types().same_declarations(&frozen) {
+    if world.types().same_declarations(frozen) {
         return Ok(TypesReloadResult {
             rekeyed: false,
             types: t3dd_base::saturated_u32(world.types().len()),
-            archetypes: 0,
-            log_records: 0,
+            ..TypesReloadResult::default()
         });
     }
-    let report = world.rekey(&frozen).map_err(refused)?;
+    if world.pair_running() {
+        return Err(refused(crate::EcsError::PairRunning));
+    }
+    if world.cells.binding_open() {
+        return Err(refused(crate::EcsError::BindingOpen));
+    }
+    let report = world.rekey(frozen).map_err(refused)?;
     Ok(TypesReloadResult {
         rekeyed: true,
         types: report.types_kept.saturating_add(report.types_added),
         archetypes: report.archetypes,
         log_records: report.log_records,
+        scheduled: false,
     })
 }
 
@@ -304,6 +327,7 @@ mod tests {
 
     use crate::registry::decl::{Component, ComponentDecl, ComponentSet};
     use crate::registry::frozen::TypeRegistry;
+    use crate::resource::{Resource, ResourceDecl, ResourceSet};
 
     use crate::ReflectedValues;
 
@@ -357,7 +381,7 @@ mod tests {
         world.create_now(&mut ReflectedValues(&[(Gauge::DECL, &Gauge { level: 50 })]))?;
         let mut after = TypeRegistry::new();
         after.declare(&WIDER);
-        let reloaded = super::types_reload(&mut world, &after)?;
+        let reloaded = super::types_reload(&mut world, &after.freeze()?)?;
         assert!(
             reloaded.rekeyed,
             "never `rekeyed: false` for a range changed"
@@ -402,7 +426,7 @@ mod tests {
         world.create_now(&mut ReflectedValues(&[(Health::DECL, &Health(3))]))?;
         let mut after = TypeRegistry::new();
         after.declare(&RENAMED);
-        let reloaded = super::types_reload(&mut world, &after)?;
+        let reloaded = super::types_reload(&mut world, &after.freeze()?)?;
         assert!(
             reloaded.rekeyed,
             "never `rekeyed: false` for a type renamed"
@@ -410,7 +434,135 @@ mod tests {
         let key = world.types().type_by_name("test.hp")?;
         assert_eq!(world.types().name_of(key), "test.hp");
         // The same declarations once more: nothing to change now.
-        assert!(!super::types_reload(&mut world, &after)?.rekeyed);
+        assert!(!super::types_reload(&mut world, &after.freeze()?)?.rekeyed);
+        Ok(())
+    }
+
+    /// A level of the tests, placed as a resource.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Resource)]
+    #[reflect(name = "test.tank")]
+    struct Tank(u32);
+
+    /// The module of the tests, its resource under its first name.
+    static TANKS: ResourceSet = ResourceSet {
+        module: "test",
+        resources: &[Tank::DECL],
+        events: &[],
+    };
+
+    /// The same type of Rust renamed `test.cistern`, its first name kept as a former one.
+    static CISTERN_DESC: TypeDesc = TypeDesc {
+        stable_name: "test.cistern",
+        aliases: &["test.tank"],
+        ..*<Tank as Reflected>::TYPE_DESC
+    };
+
+    /// The same type of Rust renamed `test.vat`, its first name lost.
+    static VAT_DESC: TypeDesc = TypeDesc {
+        stable_name: "test.vat",
+        aliases: &[],
+        ..*<Tank as Reflected>::TYPE_DESC
+    };
+
+    /// The declaration of the resource renamed, its first name kept.
+    static CISTERN: ResourceDecl = ResourceDecl::opaque::<Tank>(&CISTERN_DESC);
+
+    /// The declaration of the resource renamed, its first name lost.
+    static VAT: ResourceDecl = ResourceDecl::opaque::<Tank>(&VAT_DESC);
+
+    /// The module of the tests, its resource renamed under its first name kept.
+    static CISTERNS: ResourceSet = ResourceSet {
+        module: "test",
+        resources: &[&CISTERN],
+        events: &[],
+    };
+
+    /// The module of the tests, its resource renamed without its first name.
+    static VATS: ResourceSet = ResourceSet {
+        module: "test",
+        resources: &[&VAT],
+        events: &[],
+    };
+
+    /// The types of `set`, frozen.
+    fn tanks(set: &'static ResourceSet) -> Result<crate::FrozenTypes, crate::EcsError> {
+        let mut types = TypeRegistry::new();
+        types.declare_resources(set);
+        types.freeze()
+    }
+
+    /// A resource is judged forgotten by its names, as the reload finds it, never by its type of
+    /// Rust: renamed under its first name kept, the dry run and the reload keep it; renamed
+    /// without it, both refuse the resource placed. Fault caught: a dry run that judged the
+    /// resources by their type of Rust, saying « types kept » where the reload refuses.
+    #[test]
+    fn a_resource_renamed_is_judged_by_its_names() -> Outcome {
+        let mut world = crate::World::new(&tanks(&TANKS)?, &crate::test_support::test_rules())?;
+        world.insert_resource(Tank(4))?;
+        let lost = tanks(&VATS)?;
+        let gone = crate::entity::world::ReloadOutlook::Refused {
+            ty: Some("test.tank"),
+            reason: crate::RekeyRefusal::TypeGone,
+        };
+        assert_eq!(world.cells.reload_outlook(&lost)?, gone);
+        assert!(super::types_reload(&mut world, &lost).is_err());
+        let kept = tanks(&CISTERNS)?;
+        assert!(matches!(
+            world.cells.reload_outlook(&kept)?,
+            crate::entity::world::ReloadOutlook::Rekeys { .. }
+        ));
+        assert!(super::types_reload(&mut world, &kept)?.rekeyed);
+        assert_eq!(*world.resource::<Tank>()?, Tank(4), "the resource kept");
+        Ok(())
+    }
+
+    /// The module of the tests, its two types.
+    static BOTH: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Health::DECL, Gauge::DECL],
+    };
+
+    /// `test.health`, claiming `test.gauge` as a former name.
+    static CLAIMING_DESC: TypeDesc = TypeDesc {
+        aliases: &["test.gauge"],
+        ..*<Health as Reflected>::TYPE_DESC
+    };
+
+    /// The declaration of `test.health` that claims the name of the gauge.
+    static CLAIMING_DECL: ComponentDecl = Health::DECL.described_as(&CLAIMING_DESC);
+
+    /// The module of the tests, its gauge gone, its health claiming its name.
+    static CLAIMING: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[&CLAIMING_DECL],
+    };
+
+    /// A new type that takes the former name of another type of the world, while it keeps its
+    /// own: the reload gives it to the type of its own name, and the other is forgotten. The dry
+    /// run judges the same way, the gauge held refused by both. Fault caught: a dry run that
+    /// found the gauge by the former name, saying « types kept » (or comparing it with the
+    /// health) where the reload refuses it.
+    #[test]
+    fn a_former_name_taken_by_a_type_kept_forgets_the_other() -> Outcome {
+        let mut before = TypeRegistry::new();
+        before.declare(&BOTH);
+        let mut world = crate::test_support::test_world(before)?;
+        world.create_now(&mut ReflectedValues(&[(Gauge::DECL, &Gauge { level: 1 })]))?;
+        let mut after = TypeRegistry::new();
+        after.declare(&CLAIMING);
+        let claiming = after.freeze()?;
+        let gone = crate::entity::world::ReloadOutlook::Refused {
+            ty: Some("test.gauge"),
+            reason: crate::RekeyRefusal::TypeGone,
+        };
+        assert_eq!(world.cells.reload_outlook(&claiming)?, gone);
+        assert_eq!(
+            world.rekey(&claiming),
+            Err(crate::EcsError::RekeyRefused {
+                ty: Some("test.gauge"),
+                reason: crate::RekeyRefusal::TypeGone,
+            })
+        );
         Ok(())
     }
 }

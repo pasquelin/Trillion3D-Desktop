@@ -96,7 +96,11 @@ impl Bench {
     /// A bench whose world holds the types of `declared`, the registry publishing `published`
     /// for a reload: the declarations of a code of the game reloaded.
     pub fn publishing(published: TypeRegistry) -> Outcome<Self> {
-        let types = declared();
+        Self::holding(declared(), published)
+    }
+
+    /// A bench whose world holds the types of `types`, the registry publishing `published`.
+    pub fn holding(types: TypeRegistry, published: TypeRegistry) -> Outcome<Self> {
         let registry = t3dd_command::test_support::test_registry(
             &[&t3dd_command::CORE_SET, &t3dd_ecs::commands::SET],
             vec![Box::new(published)],
@@ -170,6 +174,13 @@ impl Bench {
     /// The plan of a dry run of `name` with `args`.
     pub fn plan(&mut self, name: &str, args: &str) -> Outcome<t3dd_command::Plan> {
         let envelope = self.answer(CallRequest::json(name, args).dry_run(), false)?;
+        Ok(result_of(name, &envelope)?)
+    }
+
+    /// The plan of a dry run of `name` with `args`, read on a share of the storage, as node 2
+    /// of a step reads.
+    pub fn plan_on_share(&mut self, name: &str, args: &str) -> Outcome<t3dd_command::Plan> {
+        let envelope = self.answer(CallRequest::json(name, args).dry_run(), true)?;
         Ok(result_of(name, &envelope)?)
     }
 
