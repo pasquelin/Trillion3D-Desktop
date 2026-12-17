@@ -232,7 +232,9 @@ impl RmcpClient {
         match line {
             Some(line) => Ok(line),
             None => {
-                (&mut self.serving).await??;
+                tokio::time::timeout(FACT_WAIT, &mut self.serving)
+                    .await
+                    .map_err(|_| "the output ended, the server still serving")???;
                 Err("the server stopped before its answer".into())
             }
         }
