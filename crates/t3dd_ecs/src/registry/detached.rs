@@ -45,7 +45,7 @@ pub trait DetachedColumn: Any + Send + Sync {
     fn assigns_whole(&self) -> bool;
     /// Keeps the first `len` rows, the others dropped: what a buffer that keeps its rows from
     /// one use to the next gives back past what it needs. The room of the rows is kept, but for
-    /// a room of more than twice `len` rows, given back down to `len`.
+    /// a room of more than `ROOM_KEPT_FACTOR` times `len` rows, given back down to `len`.
     fn truncate(&mut self, len: u32);
     /// Appends a copy of each of `rows`, in order, to `dest`, a column of the same type.
     /// `NotCopyable` when the type is not `Clone`; nothing is copied on a refusal.
@@ -59,6 +59,13 @@ pub trait DetachedColumn: Any + Send + Sync {
         self.len() == 0
     }
 }
+
+/// Fixed (structure): how far past the rows `DetachedColumn::truncate` keeps a column keeps its
+/// room before giving it back. Not a choice of behaviour but the hysteresis of the rule: a
+/// buffer whose use swings around the rows it keeps (a few more one time, a few fewer the next)
+/// must not give back and take again its room at each use; twice is the least factor for which
+/// a use that at most doubles keeps its room, as `Vec` itself grows by doubling.
+const ROOM_KEPT_FACTOR: usize = 2;
 
 /// The detached column of `T`.
 pub(crate) struct DetachedVec<T> {
@@ -155,8 +162,8 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
     fn truncate(&mut self, len: u32) {
         let len = usize::try_from(len).unwrap_or(usize::MAX);
         self.rows.truncate(len);
-        // Room well past what is kept goes back too: more than twice the rows kept.
-        if self.rows.capacity() > len.saturating_mul(2) {
+        // Room well past what is kept goes back too.
+        if self.rows.capacity() > len.saturating_mul(ROOM_KEPT_FACTOR) {
             self.rows.shrink_to(len);
         }
     }

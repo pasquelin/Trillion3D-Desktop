@@ -30,6 +30,15 @@ pub struct SceneEditSettings {
               origin = "reasoning: a gesture or a small edit touches a few components per type; a large edit is rare and gives its rows back",
               sources = "project", writer = author)]
     pub projection_kept_rows: u32,
+    /// The bytes of texts and lists the copy of a component a document keeps for a write that
+    /// cannot be made in place (one per type) keeps from one write to the next: past them, the
+    /// copy goes after the write, and a large text does not keep its room for the life of the
+    /// document.
+    #[reflect(range(0..=67_108_864), unit = "bytes")]
+    #[setting(default = 65_536, machine = none,
+              origin = "reasoning: the text of a name or a label fits many times; a large value written once gives its room back",
+              sources = "project", writer = author)]
+    pub copy_kept_bytes: u64,
 }
 
 #[cfg(test)]

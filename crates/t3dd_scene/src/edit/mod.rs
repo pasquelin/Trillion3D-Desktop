@@ -21,7 +21,7 @@
 mod changes;
 mod document;
 mod error;
-mod kept;
+pub(crate) mod kept;
 mod plan;
 mod projection;
 mod step;

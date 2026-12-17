@@ -131,6 +131,13 @@ pub struct EditedDocument {
     gesture: Option<OpenGesture>,
     /// The keys of the open gesture's step.
     gesture_keys: Vec<(ChangeKey, ChangeKind)>,
+    /// The key of the last change the open gesture's step took: a move goes on over its key only
+    /// when it is that one, so that its place is undone first and redone last, after what
+    /// came between.
+    gesture_last: Option<(ChangeKey, ChangeKind)>,
+    /// The bytes of texts and lists the copy of a component kept for a write keeps
+    /// (`scene.edit.copy_kept_bytes`).
+    copy_kept_bytes: u64,
     /// What changed since the world of the track last followed: by edits, undos and redos.
     marks: Vec<Mark>,
     /// The buffer of the projection, taken out while the world takes it.
@@ -159,6 +166,8 @@ impl EditedDocument {
             next_step: 1,
             gesture: None,
             gesture_keys: Vec::new(),
+            gesture_last: None,
+            copy_kept_bytes: settings.copy_kept_bytes,
             marks: Vec::new(),
             projection: Projection::new(settings.projection_kept_rows),
             reserve: Arc::new(BoundedQueue::new(RESERVED_REMOVALS)),
@@ -272,7 +281,10 @@ impl EditedDocument {
             && changes
                 .changes()
                 .iter()
-                .all(|change| self.gesture_keys.contains(&(change.key, change.kind)));
+                .all(|change| self.gesture_keys.contains(&(change.key, change.kind)))
+            && (!matches!(edit, Edit::Move { .. })
+                || matches!(changes.changes(), [change]
+                    if self.gesture_last == Some((change.key, change.kind))));
         self.document.advance_revision();
         // Going on, nothing of the state of before is copied: the step holds it already. A
         // move that renews keys of its siblings joins the step with them, its old order key
@@ -282,12 +294,19 @@ impl EditedDocument {
             self.drop_redo();
             match *edit {
                 Edit::SetField { .. } | Edit::Rename { .. } | Edit::Move { .. } => {
-                    match self.change(edit, false, ids)? {
-                        None => {
+                    match self.change(edit, false, ids) {
+                        Ok(None) => {
                             self.mark_edit(edit);
                             return Ok(Applied::GestureGoesOn);
                         }
-                        Some(before) => joining = Some(before),
+                        Ok(Some(before)) => joining = Some(before),
+                        Err(EditError::HalfDone) => {
+                            // As a change kept: the document as far as it got, marked.
+                            self.mark_half_done(edit);
+                            self.drop_redo();
+                            return Err(EditError::HalfDone);
+                        }
+                        Err(error) => return Err(error),
                     }
                 }
                 Edit::SetComponent { object, value } => {
@@ -372,6 +391,10 @@ impl EditedDocument {
             (Some(_), Some(_)) => {}
             (None, _) => self.gesture = None,
         }
+        self.gesture_last = match (gesture, changes.changes()) {
+            (Some(_), [one]) => Some((one.key, one.kind)),
+            _ => None,
+        };
         if gesture.is_some() && joinable {
             for change in changes.changes() {
                 let held = (change.key, change.kind);
@@ -810,7 +833,7 @@ impl EditedDocument {
     ) -> Result<(), EditError> {
         match self.document.set_field(
             slot,
-            &self.types,
+            (&self.types, self.copy_kept_bytes),
             (component, field),
             value,
             before,

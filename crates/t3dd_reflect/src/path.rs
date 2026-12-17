@@ -72,32 +72,51 @@ pub fn resolve<'a>(
     Ok(current)
 }
 
-/// The value at `path` in `root`, to read, with the description of the last field the path
-/// reaches by the same steps as `resolve` (an optional value takes no step and keeps the field
-/// that holds it; an enumeration takes two, its variant then its field): what a write of that
-/// value alone checks its bounds against. An item of a list falls back to the item the list
-/// describes (`TypeDesc::item`). `None` for the value as a whole (an empty path).
+/// The field a path reaches (`resolve_field`): the field whose bounds a write of the value
+/// at the end of the path alone checks, and whether that value is an item of it.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldReached {
+    /// The field: the last the path names, or the list or the optional value that holds the
+    /// value (neither has a field of its own for its items).
+    pub field: &'static FieldDesc,
+    /// Whether the value is an item of the list `field` (at any depth of lists): checked
+    /// against the range and the pattern of the field, never its length, which counts the
+    /// list (`check_reached_bounds_keeping_infinities`).
+    pub item: bool,
+}
+
+/// The value at `path` in `root`, to read, with the field the path reaches by the same steps
+/// as `resolve` (an optional value takes no step and keeps the field that holds it; an
+/// enumeration takes two, its variant then its field; an item of a list keeps the field of
+/// the list): what a write of that value alone checks its bounds against. `None` for the
+/// value as a whole (an empty path), or a path whose first step is into a list or an optional
+/// value at the root.
 pub fn resolve_field<'a>(
     root: &'a dyn Reflect,
     path: &FieldPath,
-) -> Result<(&'a dyn Reflect, Option<&'static FieldDesc>), ReflectError> {
+) -> Result<(&'a dyn Reflect, Option<FieldReached>), ReflectError> {
     if path.is_truncated() {
         return Err(ReflectError::PathTooLong);
     }
     let mut current = root;
-    let mut last = None;
+    let mut reached: Option<FieldReached> = None;
     let mut steps = path.steps().peekable();
     while let Some((rank, field)) = next_step(current, &mut steps)? {
-        let desc = current.type_desc();
-        match (field, desc.value_kind) {
-            (Some(field), _) => last = Some(field),
-            (None, ValueKind::List { .. }) => last = desc.item(),
+        match (field, current.type_desc().value_kind) {
+            (Some(field), _) => reached = Some(FieldReached { field, item: false }),
+            // An item: the field of the list still says its range and its pattern.
+            (None, ValueKind::List { .. }) => {
+                reached = reached.map(|reached| FieldReached {
+                    item: true,
+                    ..reached
+                });
+            }
             // An optional value: the field that holds it still says its bounds.
             (None, _) => {}
         }
         current = current.field(rank).ok_or(ReflectError::NoSuchField)?;
     }
-    Ok((current, last))
+    Ok((current, reached))
 }
 
 /// The value at `path` in `root`, to write. A read-only field on the way is refused

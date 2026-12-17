@@ -967,6 +967,51 @@ fn a_gesture_of_moves_redone_lands_at_its_last_place() -> Outcome {
     Ok(())
 }
 
+/// A move, then an object made, then a move after that object, in one gesture: the second move
+/// is no longer the last change of the step, so it joins the step after the object made; one
+/// undo gives back the document of before, one redo the document of after, byte for byte.
+#[test]
+fn moves_around_an_object_made_in_a_gesture_redo_in_their_order() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let before = bench.text()?;
+    let gesture = StepGroup::Gesture(GestureId(1));
+    let made = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x9c);
+    bench.call(
+        &Edit::Move {
+            object: CRATE,
+            parent: None,
+            after: Some(FLOOR),
+        },
+        gesture,
+    )?;
+    bench.call(
+        &Edit::CreateObjects {
+            parent: None,
+            after: Some(LAMP),
+            objects: &[NewObject {
+                id: made,
+                name: Some("Made"),
+                components: &[],
+            }],
+        },
+        gesture,
+    )?;
+    bench.call(
+        &Edit::Move {
+            object: CRATE,
+            parent: None,
+            after: Some(made),
+        },
+        gesture,
+    )?;
+    let after = bench.text()?;
+    bench.undo()?;
+    assert_eq!(bench.text()?, before, "the whole gesture undone");
+    bench.redo()?;
+    assert_eq!(bench.text()?, after, "redone in its order");
+    Ok(())
+}
+
 /// A component holding a text, set at each frame of a gesture, allocates nothing once warm:
 /// nothing of before is copied while the gesture goes on, and the text is written in place.
 #[test]

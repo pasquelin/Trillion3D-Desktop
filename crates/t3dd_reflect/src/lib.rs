@@ -72,7 +72,8 @@ mod visit;
 pub use t3dd_base::FieldPath;
 
 pub use bounds::{
-    Admitted, check_bounds, check_bounds_keeping_infinities, check_fields_bounds, holds_bounds,
+    Admitted, check_bounds, check_bounds_keeping_infinities, check_fields_bounds,
+    check_reached_bounds_keeping_infinities, holds_bounds,
 };
 pub use catalog::{CATALOG_FORMAT, CatalogFingerprint, catalog_fingerprint, export_catalog};
 pub use cell::{CELL_COORDS_TEXT_BYTES, CellCoords};
@@ -82,7 +83,8 @@ pub use desc::{
 };
 pub use error::{ReflectError, codes};
 pub use path::{
-    FieldPathOverflow, check_field_paths_fit, resolve, resolve_field, resolve_mut, write_path_names,
+    FieldPathOverflow, FieldReached, check_field_paths_fit, resolve, resolve_field, resolve_mut,
+    write_path_names,
 };
 pub use pattern::TextPattern;
 pub use pattern_tables::{

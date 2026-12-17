@@ -1,8 +1,8 @@
-//! The columns of copies a document and its edits keep from one change to the next: one per
-//! type of component, made at its first copy, a copy assigned over the one kept there (its
-//! texts and lists keeping their room). Written once, for the copy of a component a write that
-//! cannot be made in place goes through (`Document::set_field`) and for the buffer of the
-//! projection of an edited document.
+//! The columns of copies kept from one change to the next: one per type of component, made at
+//! its first copy, a copy assigned over the one kept there (its texts and lists keeping their
+//! room). `copy_over` serves the copy of a component a write that cannot be made in place goes
+//! through (`Document::set_field`, its columns by the rank of their key) and the buffer of the
+//! projection of an edited document, which also finds its columns by `column_for`.
 
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;

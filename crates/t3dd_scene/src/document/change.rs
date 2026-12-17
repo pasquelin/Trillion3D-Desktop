@@ -14,14 +14,14 @@ use t3dd_ecs::{
     each_entity_reference_under,
 };
 use t3dd_reflect::{
-    Reflect, ReflectError, check_bounds_keeping_infinities, resolve_field, resolve_mut,
+    Reflect, ReflectError, check_reached_bounds_keeping_infinities, resolve_field, resolve_mut,
 };
 
 use crate::document::Document;
 use crate::document::compact::{WithTexts, moved};
 use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
-use crate::document::scratch::{column_for, copy_over};
+use crate::document::scratch::copy_over;
 use crate::document::store::{
     CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot,
     References, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slice, slot_of,
@@ -29,6 +29,7 @@ use crate::document::store::{
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, renumber_held};
+use crate::edit::kept::held_bytes;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{DocumentClass, DocumentFormat, SourceTree};
 use crate::format::{KeptReason, SourceSpot};
@@ -357,7 +358,7 @@ impl Document {
     pub fn set_field(
         &mut self,
         slot: ObjectSlot,
-        types: &FrozenTypes,
+        (types, copy_kept_bytes): (&FrozenTypes, u64),
         (key, field): (ComponentKey, &FieldPath),
         value: &dyn Reflect,
         before: &mut dyn FnMut(&dyn Reflect) -> Result<(), ReflectError>,
@@ -374,8 +375,8 @@ impl Document {
         let column = self
             .column(key)
             .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
-        // A component assigned whole has every field assigned whole: the answer its column
-        // keeps, the type of the field walked only for one that is not.
+        // A component assigned whole has every part assigned whole: the answer its column
+        // keeps, the type of the part walked only for one that is not.
         let component_whole = column.values.assigns_whole();
         let current = column
             .values
@@ -383,24 +384,25 @@ impl Document {
             .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
         // The value and its field by the steps of a path: an optional value takes none, an
         // enumeration two.
-        let (held, desc) = resolve_field(current, field).map_err(refused)?;
+        let (held, reached) = resolve_field(current, field).map_err(refused)?;
         before(held).map_err(refused)?;
-        let whole = desc.filter(|desc| component_whole || (desc.kind)().assigns_whole());
-        let Some(desc) = whole else {
+        // The value written in place is the one the path reaches: its type says.
+        let whole = reached.filter(|_| component_whole || held.type_desc().assigns_whole());
+        let Some(reached) = whole else {
             // Through the copy of the component this document keeps for its type, given whole:
             // all or nothing.
             let mut scratch = core::mem::take(&mut self.work.scratch);
             let done = self.set_through_copy(
                 &mut scratch,
                 (slot, row),
-                types,
+                (types, copy_kept_bytes),
                 (key, field, value),
                 replaced,
             );
             self.work.scratch = scratch;
             return done.map(|()| true);
         };
-        check_bounds_keeping_infinities(desc, value).map_err(refused)?;
+        check_reached_bounds_keeping_infinities(reached, value).map_err(refused)?;
         let mut named = core::mem::take(&mut self.work.named);
         let written = self.write_in_place(
             (at, key, row),
@@ -419,9 +421,9 @@ impl Document {
     /// `set_component`, which checks it all before anything changes.
     fn set_through_copy(
         &mut self,
-        scratch: &mut Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
+        scratch: &mut Vec<Option<Box<dyn DetachedColumn>>>,
         (slot, row): (ObjectSlot, u32),
-        types: &FrozenTypes,
+        (types, copy_kept_bytes): (&FrozenTypes, u64),
         (key, field, value): (ComponentKey, &FieldPath, &dyn Reflect),
         replaced: &mut Replaced,
     ) -> Result<(), DocumentError> {
@@ -430,8 +432,8 @@ impl Document {
             .column(key)
             .and_then(|column| column.values.row(row))
             .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
-        let (_, copy) = column_for(scratch, types, key)?;
-        let made = copy_over(copy, 0, current)?;
+        let copy = scratch_column(scratch, types, key)?;
+        let made = copy_over(&mut **copy, 0, current)?;
         let place = copy
             .row_mut(made)
             .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
@@ -439,7 +441,14 @@ impl Document {
         let written = copy
             .row(made)
             .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
-        self.set_component(slot, types, written, replaced)
+        // The texts and lists a copy holds keep their room for the next write, up to
+        // `copy_kept_bytes`: past it, the copy goes with them.
+        let large = u64::try_from(held_bytes(written)).unwrap_or(u64::MAX) > copy_kept_bytes;
+        let set = self.set_component(slot, types, written, replaced);
+        if large {
+            copy.truncate(0);
+        }
+        set
     }
 
     /// Writes `value` into the field `field` of the row `row` of the component `key` of the
@@ -455,12 +464,19 @@ impl Document {
     ) -> Result<(), DocumentError> {
         let refused = |error: ReflectError| DocumentError::Ecs(EcsError::Reflect(error));
         if holds {
-            // The references of the value judged where it lies, the path down to the field
-            // counted: one the component could not name is refused before anything changes.
+            // The references of the value judged where it will lie, the way down to the field
+            // counted as the walk of the whole component counts it: one the component could
+            // not name is refused before anything changes.
+            let Self { columns, work, .. } = &mut *self;
+            let root = columns
+                .get(usize::from(key.raw()))
+                .and_then(Option::as_ref)
+                .and_then(|column| column.values.row(row))
+                .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
             each_entity_reference_under(
+                (root, field),
                 value,
-                field,
-                (&mut ReferenceJudgments::new(), &mut self.work.walk_path),
+                (&mut ReferenceJudgments::new(), &mut work.walk_path),
                 &mut |_, _| {},
             )?;
         }
@@ -2687,6 +2703,8 @@ pub(crate) mod tests {
         #[reflect(range(0.0..=1.0))]
         level: Option<f32>,
         mode: Mode,
+        #[reflect(range(0..=10))]
+        counts: Vec<u32>,
     }
 
     impl Component for Gauges {
@@ -2694,11 +2712,19 @@ pub(crate) mod tests {
             &ComponentDecl::of_cloneable::<Gauges>().with_role(Role::Authored);
     }
 
-    /// A count, and a cache the reflection skips: never written in place.
+    /// An item without a starting value: a list of them is not assigned whole.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.bare")]
+    struct Bare {
+        value: u32,
+    }
+
+    /// A count, a list written only through a copy, and a cache the reflection skips.
     #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
     #[reflect(name = "test.counted")]
     struct Counted {
         count: u32,
+        items: Vec<Bare>,
         #[reflect(skip)]
         cache: u32,
     }
@@ -2732,7 +2758,7 @@ pub(crate) mod tests {
     ) -> Outcome<bool> {
         Ok(document.set_field(
             slot,
-            types,
+            (types, u64::MAX),
             (key, &path_of(ranks)?),
             value,
             &mut |_| Ok(()),
@@ -2741,8 +2767,9 @@ pub(crate) mod tests {
     }
 
     /// The bounds of a field are those of the field the path reaches by the steps of a path:
-    /// through an optional value (no step) and through an enumeration (two steps), a value out
-    /// of them is refused, nothing written; one within them is written.
+    /// through an optional value (no step), through an enumeration (two steps) and for an item
+    /// of a list (the range of the list's field), a value out of them is refused, nothing
+    /// written; one within them is written.
     #[test]
     fn a_field_through_an_option_or_an_enum_keeps_its_bounds() -> Outcome {
         let types = types_of(&[&FIELDS])?;
@@ -2752,6 +2779,7 @@ pub(crate) mod tests {
         let start = Gauges {
             level: Some(0.5),
             mode: Mode::Set { count: 1 },
+            counts: vec![1, 2],
         };
         document.set_component(slot, &types, &start, &mut Replaced::default())?;
         let held = |document: &Document| {
@@ -2762,7 +2790,10 @@ pub(crate) mod tests {
         };
         assert!(set_at(&mut document, &types, (slot, key), &[0], &2.0_f32).is_err());
         assert!(set_at(&mut document, &types, (slot, key), &[1, 1, 0], &11_u32).is_err());
+        // An item of a list: the range of the field of the list, not its length.
+        assert!(set_at(&mut document, &types, (slot, key), &[2, 1], &11_u32).is_err());
         assert_eq!(held(&document), Some(start), "nothing written");
+        assert!(set_at(&mut document, &types, (slot, key), &[2, 1], &7_u32)?);
         assert!(set_at(&mut document, &types, (slot, key), &[0], &0.25_f32)?);
         assert!(set_at(
             &mut document,
@@ -2776,6 +2807,7 @@ pub(crate) mod tests {
             Some(Gauges {
                 level: Some(0.25),
                 mode: Mode::Set { count: 5 },
+                counts: vec![1, 7],
             })
         );
         Ok(())
@@ -2814,7 +2846,7 @@ pub(crate) mod tests {
         let deeper = vec![chained(8, handle)];
         let refused = document.set_field(
             holder,
-            &types,
+            (&types, u64::MAX),
             (key, &path_of(&ranks)?),
             &deeper,
             &mut |_| Ok(()),
@@ -2830,7 +2862,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A field of a component that is not written in place (a field the reflection skips) goes
+    /// A field that is not written in place (a list of items without a starting value) goes
     /// through the copy the document keeps for its type: once warm, a write allocates nothing.
     #[test]
     fn a_field_written_through_a_copy_allocates_nothing_once_warm() -> Outcome {
@@ -2839,31 +2871,42 @@ pub(crate) mod tests {
         let (mut document, _, roots) = rooted(1, 69)?;
         let slot = *roots.first().ok_or("a root")?;
         document.set_component(slot, &types, &Counted::default(), &mut Replaced::default())?;
-        let path = path_of(&[0])?;
+        let path = path_of(&[1])?;
+        let items: Vec<Bare> = Vec::new();
         let mut replaced = Replaced::default();
-        for count in 0..4_u32 {
+        for _ in 0..4 {
             document.set_field(
                 slot,
-                &types,
+                (&types, u64::MAX),
                 (key, &path),
-                &count,
+                &items,
                 &mut |_| Ok(()),
                 &mut replaced,
             )?;
         }
+        assert!(
+            document
+                .work
+                .scratch
+                .get(usize::from(key.raw()))
+                .and_then(Option::as_ref)
+                .is_some_and(|copy| copy.len() == 1),
+            "written through the copy"
+        );
         let mut written = Ok(false);
         let counted = t3dd_base::test_support::allocations_of!(|| {
             written = document.set_field(
                 slot,
-                &types,
+                (&types, u64::MAX),
                 (key, &path),
-                &9_u32,
+                &items,
                 &mut |_| Ok(()),
                 &mut replaced,
             );
         });
         assert!(written?);
         assert_eq!(counted, 0);
+        assert!(set_at(&mut document, &types, (slot, key), &[0], &9_u32)?);
         assert_eq!(
             document
                 .component(slot, key)
@@ -2871,6 +2914,104 @@ pub(crate) mod tests {
                 .map(|counted| counted.count),
             Some(9)
         );
+        Ok(())
+    }
+
+    /// A text, and a list written only through a copy.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.noted")]
+    struct Noted {
+        text: String,
+        items: Vec<Bare>,
+    }
+
+    impl Component for Noted {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Noted>().with_role(Role::Authored);
+    }
+
+    static NOTED: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Noted::DECL],
+    };
+
+    static COUNTED_FIRST: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Counted::DECL],
+    };
+
+    /// The copy kept for a write through a copy goes when its texts pass the bytes it may keep
+    /// (`scene.edit.copy_kept_bytes`); a small one stays.
+    #[test]
+    fn a_large_copy_does_not_keep_its_room() -> Outcome {
+        let types = types_of(&[&NOTED])?;
+        let key = types.key_of::<Noted>().ok_or("the note")?;
+        let (mut document, _, roots) = rooted(1, 70)?;
+        let slot = *roots.first().ok_or("a root")?;
+        document.set_component(slot, &types, &Noted::default(), &mut Replaced::default())?;
+        let path = path_of(&[1])?;
+        let kept = |document: &Document| {
+            document
+                .work
+                .scratch
+                .get(usize::from(key.raw()))
+                .and_then(Option::as_ref)
+                .map_or(0, |column| column.len())
+        };
+        let items: Vec<Bare> = Vec::new();
+        let write = |document: &mut Document| -> Outcome<bool> {
+            Ok(document.set_field(
+                slot,
+                (&types, 64),
+                (key, &path),
+                &items,
+                &mut |_| Ok(()),
+                &mut Replaced::default(),
+            )?)
+        };
+        assert!(write(&mut document)?);
+        assert_eq!(kept(&document), 1, "a small copy stays");
+        let large = Noted {
+            text: "x".repeat(1_000),
+            items: Vec::new(),
+        };
+        document.set_component(slot, &types, &large, &mut Replaced::default())?;
+        assert!(write(&mut document)?);
+        assert_eq!(kept(&document), 0, "a large one goes after its write");
+        Ok(())
+    }
+
+    /// The copies kept for writes go with the types (`Document::clear`): read again with other
+    /// types under the same keys, a write through a copy takes a copy of the new type.
+    #[test]
+    fn a_clear_drops_the_copies_with_the_types() -> Outcome {
+        let first = types_of(&[&NOTED])?;
+        let (mut document, _, roots) = rooted(1, 71)?;
+        let slot = *roots.first().ok_or("a root")?;
+        let noted = first.key_of::<Noted>().ok_or("the note")?;
+        document.set_component(slot, &first, &Noted::default(), &mut Replaced::default())?;
+        document.set_field(
+            slot,
+            (&first, u64::MAX),
+            (noted, &path_of(&[1])?),
+            &Vec::<Bare>::new(),
+            &mut |_| Ok(()),
+            &mut Replaced::default(),
+        )?;
+        document.clear();
+        let second = types_of(&[&COUNTED_FIRST])?;
+        let counted = second.key_of::<Counted>().ok_or("the count")?;
+        assert_eq!(counted.raw(), noted.raw(), "the same key, another type");
+        let slot = document.insert_object(StableId::from_parts(7, 7), None, None, None, "")?;
+        document.set_component(slot, &second, &Counted::default(), &mut Replaced::default())?;
+        assert!(document.set_field(
+            slot,
+            (&second, u64::MAX),
+            (counted, &path_of(&[1])?),
+            &Vec::<Bare>::new(),
+            &mut |_| Ok(()),
+            &mut Replaced::default(),
+        )?);
         Ok(())
     }
 }
