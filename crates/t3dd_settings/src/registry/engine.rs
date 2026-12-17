@@ -5709,6 +5709,7 @@ mod tests {
 
     use super::*;
     use crate::source::{ParsedSettingsFile, prepare_source};
+    use crate::test_support::{freeze, frozen_sets};
     use crate::{SettingList, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
 
     /// A pace per world, imposed by an authority, that every source of a world may give.
@@ -5776,15 +5777,13 @@ mod tests {
         // Room for every set from the freeze: a pass that writes every field of every set,
         // more fields than sets, marks each set once, never grows the list, and the next
         // opening clears it.
-        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        for decl in [MarkFirstSettings::DECL, MarkSecondSettings::DECL] {
-            if let Err(error) = start.add_set(ModuleName("mark"), decl) {
-                panic!("the set is declared: {error}");
-            }
-        }
-        let Ok((mut registry, _)) = start.freeze() else {
-            panic!("the registry freezes");
-        };
+        let mut registry = frozen_sets(
+            HostKind::Game,
+            &[
+                ("mark", MarkFirstSettings::DECL),
+                ("mark", MarkSecondSettings::DECL),
+            ],
+        );
         assert!(registry.pass.marked_sets.capacity() >= registry.sets.len());
         let room = registry.pass.marked_sets.capacity();
         let mut out = VersionOut::new();
@@ -5833,14 +5832,8 @@ mod tests {
         // The file of a profile born with it gives a list one item past the cap of every list:
         // refused, its setting is kept, as a swap of the same file keeps it, for the next write
         // of the file to copy the list back.
-        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        if let Err(error) = start.add_set(ModuleName("pin"), PinSettings::DECL) {
-            panic!("the set is declared: {error}");
-        }
-        let index = start.decl_index().clone();
-        let Ok((mut registry, _)) = start.freeze() else {
-            panic!("the registry freezes");
-        };
+        let mut registry = frozen_sets(HostKind::Game, &[("pin", PinSettings::DECL)]);
+        let index = registry.decl_index().clone();
         let id = crate::test_support::user_profile("player");
         let items = (0..=registry.own.max_list_items)
             .map(|_| SettingValue::Unsigned(1))
@@ -5893,9 +5886,7 @@ mod tests {
         }
         let index = start.decl_index().clone();
         start.add_source_file(file(&index, FileLayer::Project, 2));
-        let Ok((mut registry, _)) = start.freeze() else {
-            panic!("the registry freezes");
-        };
+        let mut registry = freeze(start);
         let track = TrackId::MAIN;
         let main = t3dd_base::test_support::name_key("main");
         let scene = prepare_source(
@@ -5954,15 +5945,10 @@ mod tests {
     #[cfg(feature = "author-files")]
     #[test]
     fn an_auto_tried_with_the_value_it_reads_is_computed_on_it() {
-        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        if let Err(error) =
-            start.add_set(ModuleName("cx"), crate::test_support::ChainSettings::DECL)
-        {
-            panic!("the chain is declared: {error}");
-        }
-        let Ok((mut registry, _)) = start.freeze() else {
-            panic!("the registry freezes");
-        };
+        let mut registry = frozen_sets(
+            HostKind::Game,
+            &[("cx", crate::test_support::ChainSettings::DECL)],
+        );
         let named = |name: &str| match registry.decl_index().lookup(name) {
             Lookup::Found { key, .. } => key,
             _ => panic!("{name} is declared"),

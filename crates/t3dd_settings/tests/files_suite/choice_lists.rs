@@ -6,7 +6,7 @@
 use crate::common::{index_with_choices, own, player};
 use t3dd_base::ColorSpace;
 use t3dd_settings::file::read_command_line;
-use t3dd_settings::test_support::setting_key;
+use t3dd_settings::test_support::{frozen, setting_key};
 use t3dd_settings::{
     DeclIndex, EntryValue, ParsedSettingsFile, SettingKey, SettingType, SettingValue,
 };
@@ -348,10 +348,7 @@ fn frozen_with_project(
 ) -> (t3dd_settings::SettingsRegistry, t3dd_settings::FreezeReport) {
     let mut builder = crate::common::builder_with_choices();
     builder.add_source_file(crate::common::project(text, &index_with_choices()));
-    match builder.freeze() {
-        Ok(frozen) => frozen,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    frozen(builder)
 }
 
 /// The count of notes `registry` holds.
@@ -455,10 +452,7 @@ fn a_session_list_past_the_cap_is_refused_in_its_own_file_and_the_one_before_sta
     builder.add_source_file(crate::common::project(&toml, &index));
     builder.add_source_file(session("session/a.json", 10));
     builder.add_source_file(session("session/b.json", 800));
-    let (registry, report) = match builder.freeze() {
-        Ok(frozen) => frozen,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let (registry, report) = frozen(builder);
     // The refusal names the file of the list refused; the list of the file before it stays.
     let refused: Vec<_> = report
         .file_errors

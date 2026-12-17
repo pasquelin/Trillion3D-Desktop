@@ -17,7 +17,7 @@ mod writes;
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos, TrackId};
 use t3dd_settings::{
-    DeclIndex, EntryValue, FactSet, FileEntry, FileError, FileLayer, FilePosition, FreezeReport,
+    DeclIndex, EntryValue, FactSet, FileEntry, FileError, FileLayer, FilePosition,
     ParsedSettingsFile, PreparedSource, PublishTarget, Refusal, ReplyOutcome, SettingKey,
     SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion,
     Source, SourceSnapshot, TrackDelta, VersionOut, WriteOutcome, WriteRequest, codes,
@@ -39,21 +39,6 @@ pub fn builder(profile: HostProfile) -> SettingsBuilder {
         }
     }
     builder
-}
-
-/// Freezes, or fails the test.
-#[track_caller]
-pub fn freeze(builder: SettingsBuilder) -> SettingsRegistry {
-    frozen(builder).0
-}
-
-/// Freezes, with the report of the freeze, or fails the test.
-#[track_caller]
-pub fn frozen(builder: SettingsBuilder) -> (SettingsRegistry, FreezeReport) {
-    match builder.freeze() {
-        Ok(frozen) => frozen,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
 }
 
 /// Freezes; the judgment refuses one line of the file `path`, the line `line`, at its first
@@ -118,6 +103,7 @@ pub fn all_values(
 use t3dd_base::test_support::name_key;
 pub use t3dd_settings::test_support::file_origin;
 use t3dd_settings::test_support::{file_with_values, setting_key};
+pub use t3dd_settings::test_support::{freeze, frozen};
 
 /// A file of `layer` with `values`, each on its own line.
 pub fn file(

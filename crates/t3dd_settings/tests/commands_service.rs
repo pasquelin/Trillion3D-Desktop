@@ -16,7 +16,7 @@ use t3dd_settings::commands::{
     SettingsService, TOPICS, WaitMoment, declare_sets, invocation_of, invocation_word,
 };
 use t3dd_settings::test_support::{
-    project_path, put_text, session_write, setting_key, test_settings_service, user_profile,
+    freeze, project_path, put_text, session_write, setting_key, test_settings_service, user_profile,
 };
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
@@ -138,10 +138,7 @@ fn registry(facts: FactSet) -> SettingsRegistry {
         panic!("the demo set is taken: {error}");
     }
     builder.add_facts(facts);
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    freeze(builder)
 }
 
 /// A registry with the worlds `main` and 1 born.

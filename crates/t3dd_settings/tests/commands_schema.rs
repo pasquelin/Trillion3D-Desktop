@@ -14,7 +14,7 @@ use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{SETTING_MODULE, SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
-use t3dd_settings::test_support::setting_key;
+use t3dd_settings::test_support::{freeze, setting_key};
 use t3dd_settings::{
     FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, ParsedSettingsFile, SettingChoice,
     SettingKey, SettingList, SettingTarget, SettingValue, Settings, SettingsBuilder,
@@ -187,10 +187,7 @@ fn registry_knowing(
     if probe && let Err(error) = builder.add_set(ModuleName("probe"), ProbeSettings::DECL) {
         panic!("the probe set is taken: {error}");
     }
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    freeze(builder)
 }
 
 /// The full schema of `catalog`, parsed.
@@ -1392,9 +1389,7 @@ fn no_host_computes_the_coverage_at_its_start() {
         if let Err(error) = builder.add_set(ModuleName("counted"), CountedSettings::DECL) {
             panic!("the counted set is taken: {error}");
         }
-        let Ok((registry, _)) = builder.freeze() else {
-            panic!("the registry freezes");
-        };
+        let registry = freeze(builder);
         let before = COUNTED_RULES.load(Ordering::Relaxed);
         let catalog = SettingsCatalog::freeze(&registry);
         let _search = t3dd_settings::commands::SettingsSearch::freeze(
