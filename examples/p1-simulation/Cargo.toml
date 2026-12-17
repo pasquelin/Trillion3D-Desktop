@@ -23,7 +23,8 @@ definition = "world_demo::MODULE"
 # Every dependency the lots that write in this example need, written once here (docs/plan/
 # P1-lots.md §3.3): the facade and the contract of the modules, the allocator its generated list
 # installs, the world (`world_demo`), the loop and its output stages (`output_stage`), the
-# commands, the settings and the reflection. The module `link` is taken with the mark `test`:
+# commands, the settings, the reflection, the maths of the moves of the world and the journal
+# (what the stop of the module of the game says). The module `link` is taken with the mark `test`:
 # present in a build for development and in the output "test", absent from "production".
 [dependencies]
 t3dd_alloc = { path = "../../crates/t3dd_alloc" }
@@ -32,6 +33,7 @@ t3dd_command = { path = "../../crates/t3dd_command" }
 t3dd_ecs = { path = "../../crates/t3dd_ecs" }
 t3dd_engine = { path = "../../crates/t3dd_engine" }
 t3dd_frame = { path = "../../crates/t3dd_frame" }
+t3dd_journal = { path = "../../crates/t3dd_journal" }
 t3dd_link = { path = "../../crates/t3dd_link", optional = true }
 t3dd_math = { path = "../../crates/t3dd_math" }
 t3dd_module = { path = "../../crates/t3dd_module" }
@@ -40,8 +42,8 @@ t3dd_settings = { path = "../../crates/t3dd_settings" }
 
 # For the tests only: the allocator that counts every allocation of the process (criterion C-2,
 # `tests/alloc_frame.rs`), the probe that names a task that allocates (`tests/alloc_per_task.rs`),
-# the reader of the envelopes the tests call commands through, the reader of the journal that names
-# what an image that allocates wrote (`tests/alloc_frame.rs`).
+# the reader of the envelopes the tests call commands through; the journal, a dependency of the
+# program, whose reader names what an image that allocates wrote (`tests/alloc_frame.rs`).
 [dev-dependencies]
 # The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`), and the
 # launch of the engine with the folders of the user given as facts
@@ -55,7 +57,6 @@ t3dd_alloc = { path = "../../crates/t3dd_alloc", features = ["counting"] }
 t3dd_ecs = { path = "../../crates/t3dd_ecs", features = ["test-support"] }
 t3dd_command = { path = "../../crates/t3dd_command", features = ["test-support"] }
 t3dd_settings = { path = "../../crates/t3dd_settings", features = ["test-support"] }
-t3dd_journal = { path = "../../crates/t3dd_journal" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks", features = ["allocation-probe"] }
 
 # For the test of the stop on a signal only (`tests/stop_on_signal.rs`, Unix): the number of

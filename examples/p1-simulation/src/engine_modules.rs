@@ -192,32 +192,32 @@ pub static DIRECTORY: &[t3dd_base::KnownModule] = &[
 /// The build mark of this build.
 #[cfg(all(feature = "multiplayer-test", feature = "t3dd-development", feature = "t3dd-test"))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=development;features=multiplayer-test,t3dd-development,t3dd-test;modules=demo,link;rollback=on;paired-tracks=on;replication=on;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=e4e30e33aa9ca8e7dc113d068cc622afd459626220b69dc354d22315e51fb584;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=development;features=multiplayer-test,t3dd-development,t3dd-test;modules=demo,link;rollback=on;paired-tracks=on;replication=on;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=d6e98bc1e686a072891fc9edd6c8581df94e69f355ad25529dd90c9323e914e8;end;");
 
 /// The build mark of this build.
 #[cfg(all(not(feature = "multiplayer-test"), feature = "t3dd-development", feature = "t3dd-test"))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=development;features=t3dd-development,t3dd-test;modules=demo,link;rollback=off;paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=bf7b2435c45329403409c69c45c62bdb6c1e0afdc755902a90db0b3296ead245;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=development;features=t3dd-development,t3dd-test;modules=demo,link;rollback=off;paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=a145e7c70b61212b15dd5316c8f4faf334131e8a5d9933f84d7245b54b108dbb;end;");
 
 /// The build mark of this build.
 #[cfg(all(feature = "multiplayer-test", not(feature = "t3dd-development"), feature = "t3dd-test"))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=test;features=multiplayer-test,t3dd-test;modules=demo,link;rollback=on;paired-tracks=on;replication=on;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=6c4f46aeffe368bd927a518f3e2f0fd19614bccd64941e5e22bd5dff17f2337b;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=test;features=multiplayer-test,t3dd-test;modules=demo,link;rollback=on;paired-tracks=on;replication=on;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=8871bf099fd5de72c3aac97b4c75cd8f7b9b47140040c0a60067155197f2eeee;end;");
 
 /// The build mark of this build.
 #[cfg(all(not(feature = "multiplayer-test"), not(feature = "t3dd-development"), feature = "t3dd-test"))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=test;features=t3dd-test;modules=demo,link;rollback=off;paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=baf60e87dcfa8042d3fed9c70a663d26937be8b35b6562cf290cab979d0a523c;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=test;features=t3dd-test;modules=demo,link;rollback=off;paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=f25a7cd6711ff453d4de0535c5e1ffeffa196be6dfa4670a80a173ff2699d183;end;");
 
 /// The build mark of this build.
 #[cfg(all(not(feature = "multiplayer-test"), not(feature = "t3dd-development"), not(feature = "t3dd-test")))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=production;features=;modules=demo;rollback=off;paired-tracks=off;replication=off;texts=absent;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=f38164e5c921725b94d202ae56015ac0b81759e65c14f37e202d50440bd4a880;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=production;features=;modules=demo;rollback=off;paired-tracks=off;replication=off;texts=absent;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=a7916d7a70bae1aeb4782d9c80a489dec68ff5471aba5f7c5eff9a2876c0a2de;end;");
 
 /// The build mark of this build.
 #[cfg(all(feature = "multiplayer-test", not(feature = "t3dd-development"), not(feature = "t3dd-test")))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=production;features=multiplayer-test;modules=demo;rollback=on;paired-tracks=on;replication=on;texts=absent;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=d8299d0f7002c18e000fdb714a339015881efdd6e434f0e0a4fe086f0648340f;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=production;features=multiplayer-test;modules=demo;rollback=on;paired-tracks=on;replication=on;texts=absent;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=9c649f93ecdb23292f5e6ace0b4d622960669cd6936239fb39c64345aa5f109c;end;");
 
 /// The build mark of a build whose features this list has no variant for: refused by
 /// `t3dd project.module.check_presence`; generate the list again.

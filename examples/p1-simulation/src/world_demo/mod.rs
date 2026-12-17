@@ -33,6 +33,14 @@ use t3dd_settings::Settings;
 /// settings.
 pub const MODULE_NAME: ModuleName = ModuleName("demo");
 
+/// Fixed (format): the journal channel of the module: another name than `MODULE_NAME`, a channel
+/// of the journal, that happens to be the same word; one may change without the other.
+pub const DEMO_CHANNEL: &str = "demo";
+
+/// Setting default (journal.level.demo): what the module says, its warnings first; read in
+/// development, a shipped game keeping its warnings only (the rule of the levels of the facade).
+pub const DEMO_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalLevel::Info;
+
 /// Setting bound (demo.spawn_per_step): the most movers born at one step. With the longest span,
 /// at most `SPAWN_PER_STEP_MOST × LIFESPAN_STEPS_MOST` movers live at once: about 3.7 million, some
 /// 500 MB of rows, a swarm a machine of today holds, which a mistyped value never passes.
@@ -127,21 +135,28 @@ pub struct DemoRules {
     /// was read.
     #[reflect(read_only)]
     pub taken_at: Option<u64>,
-    /// The version of every copy of the settings of the world (`World::settings_changed_at`) when
-    /// the copies were last looked at, `None` before any look: while it stands, no copy is read.
+}
+
+/// Where `demo.take_rules` last looked: the version of every copy of the settings of the world
+/// (`World::settings_changed_at`) then, `None` before any look; while it stands, no copy is
+/// read. Not predicted: a move of any set of settings changes it, never the rules the predicted
+/// state holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "demo.rules_look", version = 1, default)]
+pub struct RulesLook {
+    /// The version of every copy at the last look.
     #[reflect(read_only)]
     pub looked_at: Option<u64>,
 }
 
 impl DemoRules {
     /// The rules of `settings`, taken at the version `taken_at` of their copy.
-    pub fn of(settings: &DemoSettings, taken_at: Option<u64>, looked_at: Option<u64>) -> Self {
+    pub fn of(settings: &DemoSettings, taken_at: Option<u64>) -> Self {
         Self {
             spawn_per_step: settings.spawn_per_step,
             lifespan_steps: settings.lifespan_steps,
             speed_m_per_s: settings.speed_m_per_s,
             taken_at,
-            looked_at,
         }
     }
 
@@ -152,14 +167,13 @@ impl DemoRules {
     ///
     /// The copies are being written (`Busy`).
     pub fn of_world(world: &World) -> Result<Option<Self>, EcsError> {
-        let looked_at = Some(world.settings_changed_at().0);
         let Some(version) = world.settings_version(DemoSettings::DECL)? else {
             return Ok(None);
         };
         let mut rules = None;
         world.with_settings(DemoSettings::DECL, &mut |copy, _| {
             rules = t3dd_reflect::value_as::<DemoSettings>(copy)
-                .map(|settings| Self::of(settings, Some(version.0), looked_at));
+                .map(|settings| Self::of(settings, Some(version.0)));
         })?;
         Ok(rules)
     }
@@ -171,12 +185,15 @@ pub(crate) static DEMO_COMPONENTS: ComponentSet = component_set!(demo: Velocity,
 /// The resources of the module.
 pub(crate) static DEMO_RESOURCES: ResourceSet = ResourceSet {
     module: MODULE_NAME.0,
-    resources: &[DemoRules::DECL],
+    resources: &[DemoRules::DECL, RulesLook::DECL],
     events: &[],
 };
 
 /// The name of the rules, as the installation registers them.
 const RULES_RESOURCE: &str = <DemoRules as Resource>::DECL.desc.stable_name;
+
+/// The name of the look at the copies, as the installation registers it.
+const LOOK_RESOURCE: &str = <RulesLook as Resource>::DECL.desc.stable_name;
 
 /// Takes the rules from the copy of the settings of the world when its version moved: one atomic
 /// read of the version of every copy at each step; the copies borrowed only when it moved, the
@@ -185,17 +202,18 @@ const RULES_RESOURCE: &str = <DemoRules as Resource>::DECL.desc.stable_name;
 #[system(module = "demo", exclusive, predicted)]
 pub fn take_rules(world: &mut World) -> Result<(), EcsError> {
     let looked_at = Some(world.settings_changed_at().0);
-    let held = *world.resource::<DemoRules>()?;
-    if held.looked_at == looked_at {
+    if world.resource::<RulesLook>()?.looked_at == looked_at {
         return Ok(());
     }
-    let taken = match world.settings_version(DemoSettings::DECL)? {
-        // The copy of `demo.*` moved: read again.
-        Some(version) if held.taken_at != Some(version.0) => DemoRules::of_world(world)?,
-        // Another set moved, or the world holds no copy: only the look is noted.
-        _ => None,
-    };
-    *world.resource_mut::<DemoRules>()? = taken.unwrap_or(DemoRules { looked_at, ..held });
+    world.resource_mut::<RulesLook>()?.looked_at = looked_at;
+    let taken_at = world.resource::<DemoRules>()?.taken_at;
+    // Another set moved, or the world holds no copy: only the look is noted, the rules untouched.
+    if let Some(version) = world.settings_version(DemoSettings::DECL)?
+        && taken_at != Some(version.0)
+        && let Some(rules) = DemoRules::of_world(world)?
+    {
+        *world.resource_mut::<DemoRules>()? = rules;
+    }
     Ok(())
 }
 
@@ -331,29 +349,14 @@ pub mod codes {
 }
 
 /// Refuses `entity` unless it is a mover of the swarm: it has a `Lifespan`, and so a `Velocity`
-/// the action replaces in place, the archetype of the entity left as it was.
+/// the action replaces in place, the archetype of the entity left as it was. Read on what a game
+/// action or its plan is lent, by the one check of the world (`PlayWorld::holds`), whose refusals
+/// are those of the commands of the world.
 fn check_mover(
-    world: &mut dyn t3dd_command::WorldAccess,
+    world: Option<&dyn t3dd_command::WorldRead>,
     entity: t3dd_ecs::EntityHandle,
 ) -> Result<(), t3dd_command::CommandError> {
-    // A track that lends no world of this crate: `PlayWorld::of` says it, with its own code.
-    let Some(world) = world.as_any_mut().downcast_ref::<World>() else {
-        return Ok(());
-    };
-    let mover = match world.types().key_of::<Lifespan>() {
-        Some(key) => world.has(entity, key).map_err(|refused| {
-            t3dd_command::CommandError::new(
-                t3dd_base::HasErrorCode::code(&refused),
-                t3dd_base::message!(
-                    "demo.move cannot read the entity: {refused}",
-                    refused = refused.to_string().as_str()
-                ),
-            )
-        })?,
-        // A world that does not declare the span holds no mover.
-        None => false,
-    };
-    if mover {
+    if t3dd_ecs::commands::PlayWorld::holds::<Lifespan>(world, entity)? {
         return Ok(());
     }
     Err(t3dd_command::CommandError::new(
@@ -365,33 +368,52 @@ fn check_mover(
     ))
 }
 
-/// What `demo.move` with `args` would change: the velocity of the mover it names.
-fn move_plan(args: &MoveArgs) -> t3dd_command::Plan {
+/// What `demo.move` with `args` would change on `world`: the velocity of the mover it names,
+/// after the check the call makes, so that a plan never says a change the call refuses.
+fn move_plan(
+    world: Option<&dyn t3dd_command::WorldRead>,
+    args: &MoveArgs,
+) -> Result<t3dd_command::Plan, t3dd_command::CommandError> {
+    check_mover(world, args.entity)?;
     let speed = args.metres_per_second;
     let velocity = format!("[{}, {}, {}] m/s", speed.x, speed.y, speed.z);
-    t3dd_command::Plan {
+    Ok(t3dd_command::Plan {
         summary: format!("gives the mover {} the velocity {velocity}", args.entity),
         changes: vec![format!("{}: demo.velocity = {velocity}", args.entity)],
         ..t3dd_command::Plan::default()
-    }
+    })
 }
 
 /// Ends every mover of the swarm in `world`, at once: what the stop of the module leaves no
-/// trace of. Gives the count ended. Off the frame, at the stop: the handles are gathered first.
+/// trace of. Gives the count ended. Off the frame, at the stop: the handles are gathered first,
+/// in a list made once at the size of the swarm, then each mover destroyed by a whole change of
+/// the world (no destruction of a list of entities out of a node yet, `ecs.md` amendment 83
+/// point 10: at the bound of the settings, millions of changes at the stop). A mover no longer in
+/// the world (taken by a link that destroys its source) is skipped.
 ///
 /// # Errors
 ///
-/// The refusals of the world: its stores borrowed elsewhere, a step open.
-pub fn end_swarm(world: &mut World) -> Result<usize, EcsError> {
+/// The refusals of the world but a mover already gone: its stores borrowed elsewhere, a step
+/// open.
+fn end_swarm(world: &mut World) -> Result<usize, EcsError> {
     let mut state = t3dd_ecs::query::QueryState::<&Lifespan>::new(world.types())?;
-    let mut movers = Vec::new();
+    let mut count = 0;
+    world
+        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .for_each_chunk(|view| count += view.len())?;
+    let mut movers = Vec::with_capacity(count);
     world
         .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
         .for_each_chunk(|view| movers.extend_from_slice(view.entities()))?;
+    let mut ended = 0;
     for &mover in &movers {
-        world.destroy_now(mover)?;
+        match world.destroy_now(mover) {
+            Ok(()) => ended += 1,
+            Err(EcsError::Stale) => {}
+            Err(refused) => return Err(refused),
+        }
     }
-    Ok(movers.len())
+    Ok(ended)
 }
 
 /// The game action of the module.
@@ -407,7 +429,8 @@ pub mod commands {
     #[command(name = "demo.move", play = input, alloc_free, errors(NOT_A_MOVER),
               example(args = r#"{"entity": "0v1", "metres_per_second": [1.0, 0.0, 0.0]}"#))]
     pub fn push(args: MoveArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
-        check_mover(ctx.world(), args.entity)?;
+        let world: &dyn t3dd_command::WorldRead = ctx.world();
+        check_mover(Some(world), args.entity)?;
         let _written = PlayWorld::of(ctx)?.insert(
             args.entity,
             Velocity {
@@ -419,8 +442,8 @@ pub mod commands {
 
     /// What `demo.move` would change.
     #[plan]
-    pub fn push_plan(args: &MoveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(move_plan(args))
+    pub fn push_plan(args: &MoveArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        move_plan(ctx.world(), args)
     }
 }
 
@@ -439,6 +462,10 @@ impl ModuleDefinition for DemoModule {
         declared.resources(&DEMO_RESOURCES);
         declared.commands(&commands::SET);
         declared.error_codes(&codes::LIST);
+        declared.journal_channel(
+            DEMO_CHANNEL,
+            t3dd_module::channel_level!(DEMO_CHANNEL_LEVEL),
+        );
         for system in SYSTEMS {
             declared.system(system);
         }
@@ -451,7 +478,7 @@ impl ModuleDefinition for DemoModule {
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let settings = context.settings_or_default::<DemoSettings>(DemoSettings::DECL);
         Ok(Box::new(Prepared {
-            rules: DemoRules::of(&settings, None, None),
+            rules: DemoRules::of(&settings, None),
         }))
     }
 }
@@ -488,6 +515,12 @@ impl PreparedModule for Prepared {
             .insert_resource(rules)
             .map_err(|error| refused("place its rules", &error))?;
         output.resource(HeldResource::of::<DemoRules>(RULES_RESOURCE));
+        ctx.world
+            .insert_resource(RulesLook {
+                looked_at: Some(ctx.world.settings_changed_at().0),
+            })
+            .map_err(|error| refused("place its look at the settings", &error))?;
+        output.resource(HeldResource::of::<RulesLook>(LOOK_RESOURCE));
         Ok(Box::new(Running))
     }
 }
@@ -501,10 +534,17 @@ impl RunningModule for Running {
     /// Ends the movers, so that a module switched off leaves no swarm frozen in the world, then
     /// takes its rules out.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
-        // The world refuses only while its stores are borrowed or a step is open, which a stop,
-        // between two steps, never meets; the movers then stay, as after any refused write.
-        let _ended = end_swarm(context.world());
+        if let Err(refused) = end_swarm(context.world()) {
+            t3dd_journal::journal!(
+                warn,
+                DEMO_CHANNEL,
+                "the stop of the module demo left movers in the world ({}): {}",
+                t3dd_base::HasErrorCode::code(&refused).as_str(),
+                refused.to_string()
+            );
+        }
         let _removed = context.remove_resource(RULES_RESOURCE);
+        let _removed = context.remove_resource(LOOK_RESOURCE);
     }
 }
 
@@ -515,12 +555,13 @@ mod tests {
     use t3dd_command::run_sent;
     use t3dd_command::test_support::{CountingSink, test_registry};
     use t3dd_ecs::query::QueryState;
+    use t3dd_ecs::settings::EcsSpatialSettings;
     use t3dd_ecs::test_support::test_rules;
     use t3dd_ecs::{EntityHandle, TestWorld};
     use t3dd_frame::clock::{RateAnchor, SimClock};
     use t3dd_frame::step::STEP_RESOURCES;
-    use t3dd_settings::test_support::registry_of_sets;
-    use t3dd_settings::{FactSet, SettingValue};
+    use t3dd_settings::test_support::{project_swap, registry_of_sets};
+    use t3dd_settings::{FactSet, PublishTarget, SettingValue, SettingsBatch, VersionOut};
 
     use super::*;
 
@@ -576,8 +617,8 @@ mod tests {
             lifespan_steps: lifespan,
             speed_m_per_s: speed,
             taken_at: None,
-            looked_at: None,
         })?;
+        world.insert_resource(RulesLook::default())?;
         Ok(world)
     }
 
@@ -681,12 +722,33 @@ mod tests {
     }
 
     #[test]
-    fn the_stop_of_the_module_leaves_no_mover() -> Outcome {
-        let mut world = swarm(8, 20, 1.0)?;
-        for tick in 0..5 {
-            step(&mut world, tick)?;
-        }
-        assert_eq!(end_swarm(&mut world)?, 40);
+    fn the_end_of_the_swarm_skips_a_mover_already_gone() -> Outcome {
+        let mut world = TestWorld::new(
+            &[&DEMO_COMPONENTS, &TETHERS],
+            &[&DEMO_RESOURCES, &STEP_RESOURCES],
+            &test_rules(),
+        )?;
+        world.insert_resource(SimClock::of_tick(anchor(), TickIndex(0)))?;
+        world.insert_resource(DemoRules {
+            spawn_per_step: 3,
+            lifespan_steps: 100,
+            speed_m_per_s: 1.0,
+            taken_at: None,
+        })?;
+        world.insert_resource(RulesLook::default())?;
+        step(&mut world, 0)?;
+        let born: Vec<EntityHandle> = movers(&mut world)?.into_iter().map(|(e, _, _)| e).collect();
+        let [first, tethered, _] = born[..] else {
+            return Err("three movers".into());
+        };
+        // The second mover, tied to the first, goes with it: gathered, then gone at its turn.
+        let tether = world.types().key_of::<Tether>().ok_or("a tether type")?;
+        world.relate_now(tether, tethered, first, &Tether)?;
+        assert_eq!(
+            end_swarm(&mut world)?,
+            2,
+            "the one taken by the link is skipped"
+        );
         assert!(movers(&mut world)?.is_empty(), "no mover left frozen");
         Ok(())
     }
@@ -747,15 +809,53 @@ mod tests {
 
     #[test]
     fn the_plan_of_demo_move_names_the_mover_and_its_velocity() -> Outcome {
-        let (_world, mover) = one_mover()?;
-        let plan = move_plan(&MoveArgs {
-            entity: mover,
-            metres_per_second: Vec3::new(0.0, 5.0, 0.0),
-        });
+        let (mut world, mover) = one_mover()?;
+        let still = world.create_now(&mut ReflectedValues(&[(
+            Placement::DECL,
+            &Placement::default(),
+        )]))?;
+        let read: &dyn t3dd_command::WorldRead = &*world;
+        let refused = move_plan(
+            Some(read),
+            &MoveArgs {
+                entity: still,
+                metres_per_second: Vec3::ZERO,
+            },
+        )
+        .err()
+        .ok_or("the plan of a refused call is refused")?;
+        assert_eq!(refused.code(), codes::NOT_A_MOVER);
+        let plan = move_plan(
+            Some(read),
+            &MoveArgs {
+                entity: mover,
+                metres_per_second: Vec3::new(0.0, 5.0, 0.0),
+            },
+        )?;
         let named = mover.to_string();
         assert!(plan.summary.contains(&named), "{}", plan.summary);
         assert!(plan.summary.contains("[0, 5, 0] m/s"), "{}", plan.summary);
         assert_eq!(plan.changes.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn demo_move_says_a_mover_gone_as_the_commands_of_the_world_do() -> Outcome {
+        let registry = test_registry(&[&t3dd_command::CORE_SET, &commands::SET], Vec::new())?;
+        let mut sink = CountingSink::new(&registry, IdSource::new(SessionSeed(0x1f), 0)?);
+        let (mut world, mover) = one_mover()?;
+        world.destroy_now(mover)?;
+        let read: &dyn t3dd_command::WorldRead = &*world;
+        let refused = check_mover(Some(read), mover)
+            .err()
+            .ok_or("a mover gone is refused")?;
+        assert_eq!(refused.code(), t3dd_command::codes::STALE_REFERENCE);
+        let args = MoveArgs {
+            entity: mover,
+            metres_per_second: Vec3::ZERO,
+        };
+        run_sent::<commands::PushCommand>(&args, &mut *world, &mut sink);
+        assert_eq!((sink.done, sink.failed), (0, 1));
         Ok(())
     }
 
@@ -773,25 +873,78 @@ mod tests {
     }
 
     #[test]
-    fn the_rules_are_not_read_again_while_no_copy_moved() -> Outcome {
+    fn the_rules_are_not_read_again_when_another_set_moved() -> Outcome {
+        let track = TrackId::MAIN;
         let mut registry = registry_of_sets(
             HostKind::Game,
-            &[(MODULE_NAME.0, DemoSettings::DECL)],
+            &[
+                (MODULE_NAME.0, DemoSettings::DECL),
+                (t3dd_ecs::MODULE_NAME.0, EcsSpatialSettings::DECL),
+            ],
             FactSet::new(),
             None,
         )?;
         let mut world = swarm(0, 1, 0.0)?;
         world.install_settings(
-            registry.track_born(TrackId::MAIN, None, None),
+            registry.track_born(track, None, None),
             registry.decl_index(),
         )?;
         let _report = world.run(&TAKE_RULES)?;
-        let taken = *world.resource::<DemoRules>()?;
-        assert_eq!(taken.looked_at, Some(world.settings_changed_at().0));
-        // A value no copy holds: kept, since no copy moved and none is read.
+        assert_eq!(
+            world.resource::<RulesLook>()?.looked_at,
+            Some(world.settings_changed_at().0)
+        );
+        // A value no copy holds, kept while `demo.*` is not read again.
         world.resource_mut::<DemoRules>()?.spawn_per_step = 7;
         let _report = world.run(&TAKE_RULES)?;
-        assert_eq!(world.resource::<DemoRules>()?.spawn_per_step, 7);
+        assert_eq!(
+            world.resource::<DemoRules>()?.spawn_per_step,
+            7,
+            "nothing moved"
+        );
+        // Another set moves: the look follows it, the rules are not read again.
+        let mut batch = SettingsBatch::new();
+        batch.push(
+            1,
+            project_swap(
+                registry.decl_index(),
+                &[(
+                    EcsSpatialSettings::LEVEL_PASS_MARGIN_NAME,
+                    SettingValue::Float(2.0),
+                )],
+                1,
+            ),
+        );
+        let mut out = VersionOut::new();
+        let mut version = registry
+            .apply_batch(&mut batch, &mut out)
+            .ok_or_else(|| format!("a version: {:?}", out.replies))?;
+        let mut delta = version
+            .take_delta(PublishTarget::Track(track))
+            .ok_or("a delta")?;
+        let before = world.settings_changed_at();
+        world.apply_settings_delta(&mut delta)?;
+        assert_ne!(world.settings_changed_at(), before, "a copy moved");
+        let _report = world.run(&TAKE_RULES)?;
+        assert_eq!(
+            world.resource::<RulesLook>()?.looked_at,
+            Some(world.settings_changed_at().0)
+        );
+        assert_eq!(
+            world.resource::<DemoRules>()?.spawn_per_step,
+            7,
+            "demo.* not read again"
+        );
         Ok(())
     }
+
+    /// A link that ends its source with its target: what takes a mover out of the world before
+    /// the end of the swarm reaches it.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+    #[reflect(name = "tether.tether")]
+    #[component(relation(targets = "one", on_target_destroyed = "destroy_source"))]
+    struct Tether;
+
+    /// The types of the tests of the links.
+    static TETHERS: ComponentSet = component_set!(tether: Tether);
 }

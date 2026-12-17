@@ -6,7 +6,8 @@
 //! by setting, as the guards of C-2 turn them off. The tasks of the engine are the business of
 //! `alloc_frame.rs` and `alloc_per_task.rs`: this program judges the systems of the game. A module
 //! of the tests counts the movers of the world at each service, so that the swarm is seen to run:
-//! as many movers as the births of a span.
+//! as many movers as the births of a span; then the module of the game is switched off
+//! (`module.disable`), and its stop leaves no mover.
 
 mod common;
 
@@ -47,8 +48,16 @@ const LIFESPAN_STEPS: usize = 30;
 /// the watch at each lot of service of the main track.
 const PASSED: Nanos = Nanos(0);
 
+/// Fixed (test): the services the module of the game is given to stop once switched off, before
+/// the test gives up on it.
+const STOP_WAIT: u32 = 120;
+
 /// The movers of the world at the last service of the watch.
 static MOVERS: AtomicUsize = AtomicUsize::new(0);
+
+/// The movers the watch counted when the module of the game was switched off, then once it
+/// stopped (or `STOP_WAIT` services after).
+static MOVERS_AT_SWITCH: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
 /// The watch of the swarm: a module of the tests served at each lot, which counts the movers of
 /// the world. Its query is made at its first service, before the warm-up ends: a count then
@@ -116,17 +125,28 @@ static SERVICES: AtomicU32 = AtomicU32::new(0);
 static SAID: Mutex<Option<(serde_json::Value, serde_json::Value)>> = Mutex::new(None);
 
 /// At each service: gives the probe the counting allocator once warmed up; once every image is
-/// counted, reads what the probe saw, then the description of the game action, and asks the
-/// stop.
+/// counted, reads what the probe saw, then the description of the game action, and switches the
+/// module of the game off (`module.disable`); once the watch counts no mover, or `STOP_WAIT`
+/// services after, asks the stop.
 fn count(commands: &Registry) {
     let service = SERVICES.fetch_add(1, Ordering::Relaxed);
+    let switched = WARM_UP + MEASURED;
     if service == WARM_UP {
         assert!(t3dd_tasks::install_allocation_probe(&COUNTING_ALLOCATOR));
-    } else if service == WARM_UP + MEASURED {
+    } else if service == switched {
         let status = answer(commands, "task.probe.status", "{}");
         let described = answer(commands, "command.describe", r#"{"name": "demo.move"}"#);
         *SAID.locked() = status.zip(described);
-        ask_stop(commands);
+        *MOVERS_AT_SWITCH.locked() = Some((MOVERS.load(Ordering::Relaxed), usize::MAX));
+        let _switching = answer(commands, "module.disable", r#"{"name": "demo"}"#);
+    } else if service > switched {
+        let left = MOVERS.load(Ordering::Relaxed);
+        if left == 0 || service >= switched + STOP_WAIT {
+            if let Some((_, after)) = MOVERS_AT_SWITCH.locked().as_mut() {
+                *after = left;
+            }
+            ask_stop(commands);
+        }
     }
 }
 
@@ -150,13 +170,14 @@ static PRESENT: [&PresentModule; 3] = [&GAME, &WATCH_ENTRY, &ENTRY];
 #[test]
 fn the_systems_of_the_game_allocate_nothing() {
     let folder = Folder::new();
+    // A span of the movers within the warm-up: the swarm has its size before the first image
+    // counted, each step then ending as many movers as it makes.
+    let span = format!("--set=demo.lifespan_steps={LIFESPAN_STEPS}");
     let (engine, commands) = started(
         &folder,
         &PRESENT,
         &[
-            // A span of the movers within the warm-up: the swarm has its size before the first
-            // image counted, each step then ending as many movers as it makes.
-            "--set=demo.lifespan_steps=30",
+            &span,
             "--set=task.frame_workers=1",
             "--set=memory.pressure.poll_interval_ms=0",
             "--set=task.throttle.probe=off",
@@ -170,10 +191,18 @@ fn the_systems_of_the_game_allocate_nothing() {
     assert_eq!(described["status"], "done", "{described}");
     let per_step =
         usize::try_from(world_demo::DemoSettings::default().spawn_per_step).unwrap_or(usize::MAX);
+    let (at_switch, after_stop) = MOVERS_AT_SWITCH
+        .locked()
+        .take()
+        .unwrap_or_else(|| panic!("the module of the game was never switched off"));
     assert_eq!(
-        MOVERS.load(Ordering::Relaxed),
+        at_switch,
         per_step * LIFESPAN_STEPS,
         "the swarm ran: the births of a span live"
+    );
+    assert_eq!(
+        after_stop, 0,
+        "the stop of the module of the game ends its movers"
     );
     let result = &status["result"];
     assert_eq!(result["counting"], true, "{status}");
