@@ -950,18 +950,28 @@ mod tests {
         assert!(same.differing_from_default(["neon", "bf16"]).is_empty());
     }
 
+    /// The folder of this crate, in which the compiler of this machine is asked.
+    fn here() -> &'static Path {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// The level of this machine, read in [`here`]; a reading that fails fails the test.
+    fn read_here() -> CpuLevel {
+        match machine_cpu(here()) {
+            Ok(read) => read,
+            Err(error) => panic!("the level of this machine is read: {error}"),
+        }
+    }
+
     /// Cargo takes the key as it is written, quoted host included: read for this machine's host
     /// and level, given to `cargo metadata` on this project, which parses every `--config` and
     /// refuses one it cannot.
     #[test]
     fn cargo_takes_the_config_as_written() {
-        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let read = machine_cpu(here);
-        assert!(read.is_ok(), "{read:?}");
-        let Ok(read) = read else { return };
+        let read = read_here();
         let metadata = |config: &str| {
             crate::text_in(
-                here,
+                here(),
                 "cargo",
                 &[
                     "metadata",
@@ -999,10 +1009,7 @@ mod tests {
     /// is built for the host read, never a host written in a bench.
     #[test]
     fn a_level_the_compiler_does_not_know_is_refused() {
-        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let read = machine_cpu(here);
-        assert!(read.is_ok(), "{read:?}");
-        let Ok(read) = read else { return };
+        let read = read_here();
         let unknown = read.named("t3dd-no-such-level");
         assert!(
             unknown.as_ref().is_err_and(|w| matches!(w, Stop::Failed(_))
@@ -1039,9 +1046,7 @@ mod tests {
     /// for one.
     #[test]
     fn the_level_of_this_machine_is_read() {
-        let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
-        assert!(read.is_ok(), "{read:?}");
-        let Ok(read) = read else { return };
+        let read = read_here();
         assert!(!read.host.is_empty() && !read.level.is_empty());
         assert_eq!(read.arch, std::env::consts::ARCH);
         assert!(read.version.contains(&format!("host: {}", read.host)));
@@ -1054,7 +1059,7 @@ mod tests {
         if !read.feature_gap().is_empty() {
             args.extend(["-C", &gap]);
         }
-        let built = crate::text_in(Path::new(env!("CARGO_MANIFEST_DIR")), "rustc", &args);
+        let built = crate::text_in(here(), "rustc", &args);
         assert!(built.is_ok(), "{built:?}");
         assert_eq!(
             target_features_in(&built.unwrap_or_default()),
