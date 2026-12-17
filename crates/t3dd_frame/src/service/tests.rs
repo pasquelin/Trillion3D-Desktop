@@ -305,14 +305,20 @@ fn the_service_due_is_the_nearer_of_settings_and_modules() -> Outcome {
     Ok(())
 }
 
+/// A settings service of `frame.pipeline.*`, and the world of the main track born in it.
+fn pipeline_world() -> Outcome<(World, SettingsService)> {
+    let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
+    let mut world = world(0)?;
+    world.install_settings(
+        born(&mut registry, TrackId::MAIN, "main"),
+        registry.decl_index(),
+    )?;
+    Ok((world, test_settings_service(registry)))
+}
+
 #[test]
 fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
-    // A settings service of `frame.pipeline.*`, the world of the main track born in it.
-    let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
-    let track = TrackId::MAIN;
-    let mut world = world(0)?;
-    world.install_settings(born(&mut registry, track, "main"), registry.decl_index())?;
-    let service = test_settings_service(registry);
+    let (world, service) = pipeline_world()?;
     // Before the lot: a value that waits for the reload of the ring of the track, and the room
     // the conductor reserved in the list node S2 tells the waits in.
     let room = core::cell::Cell::new(0);
@@ -432,12 +438,8 @@ fn swollen_slot() -> Outcome<(FrameSlot, FrameBuffer<TransformRecord>)> {
 /// everything goes back.
 #[test]
 fn a_trim_keeps_the_last_need() -> Outcome {
-    // A settings service of `frame.pipeline.*`, the world of the main track born in it.
-    let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
+    let (world, service) = pipeline_world()?;
     let track = TrackId::MAIN;
-    let mut world = world(0)?;
-    world.install_settings(born(&mut registry, track, "main"), registry.decl_index())?;
-    let service = test_settings_service(registry);
     let cases = core::cell::RefCell::new(Vec::new());
     // Before each lot: the lot trims and carries a swollen free slot; at the first, the share
     // kept is lowered to 0 for the lots after it.

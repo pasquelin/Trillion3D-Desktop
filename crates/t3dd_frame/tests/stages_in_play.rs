@@ -290,6 +290,17 @@ fn try_conductor_with(
     )
 }
 
+/// A board of `settings` (`board_on`), its handle, and a conductor on it driven as
+/// `ConductorDrive::Owned`, of the default settings (`conductor_on`).
+fn owned_conductor(
+    scheduler: &Scheduler,
+    settings: &OutputBoardSettings,
+) -> (OutputBoard, WakeHandle, FrameConductor) {
+    let (board, handle) = board_on(scheduler, settings);
+    let conductor = conductor_on(scheduler, board.clone(), &handle, ConductorDrive::Owned);
+    (board, handle, conductor)
+}
+
 /// A board of `settings` on the clock of `scheduler`, woken by the handle of the calling thread,
 /// and that handle: the board, given to the modules, is made before the conductor, as a host
 /// makes it.
@@ -732,8 +743,8 @@ fn a_lease_dropped_unread_after_a_refusal_gives_its_case_back() {
 fn a_board_serves_one_conductor() {
     within(|| {
         let scheduler = start_scheduler(&config(2, None));
-        let (board, handle) = board_on(&scheduler, &OutputBoardSettings::default());
-        let conductor = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
+        let (board, handle, conductor) =
+            owned_conductor(&scheduler, &OutputBoardSettings::default());
         let _ = conductor
             .close(&scheduler, &mut NoServices)
             .unwrap_or_else(|error| panic!("{error}"));
@@ -947,8 +958,7 @@ fn race_a_deposit_against(end: impl Fn(FrameConductor, &Scheduler)) {
             "the race not seen both ways within the bound: {given_back} given back, {leased} leased"
         );
         let scheduler = start_scheduler(&racing_config);
-        let (board, handle) = board_on(&scheduler, &bounded(BOUND));
-        let mut conductor = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
+        let (board, _handle, mut conductor) = owned_conductor(&scheduler, &bounded(BOUND));
         let _ = conductor
             .add_output_stage(
                 &scheduler,
@@ -1769,8 +1779,8 @@ fn a_stage_removed_gives_its_returns_to_the_service() {
 fn a_conductor_dropped_without_close_refuses_what_waits() {
     within(|| {
         let scheduler = start_scheduler(&config(2, None));
-        let (board, handle) = board_on(&scheduler, &OutputBoardSettings::default());
-        let conductor = conductor_on(&scheduler, board.clone(), &handle, ConductorDrive::Owned);
+        let (board, _handle, conductor) =
+            owned_conductor(&scheduler, &OutputBoardSettings::default());
         let mut waiting = deposit(&board, quiet(&scheduler, "waiting"));
         drop(conductor);
         assert_eq!(
