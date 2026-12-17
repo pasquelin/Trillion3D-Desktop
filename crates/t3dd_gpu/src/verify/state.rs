@@ -91,7 +91,7 @@ impl PassDeclaration {
 
     /// Whether a command may make `wanted` of the resource of native rank `rank`: always in a
     /// pass that declared nothing.
-    pub(crate) fn allows(&self, rank: u32, wanted: Wanted) -> bool {
+    fn allows(&self, rank: u32, wanted: Wanted) -> bool {
         !self.tested || self.bits(rank) & wanted.bit() != 0
     }
 

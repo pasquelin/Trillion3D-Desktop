@@ -71,14 +71,8 @@ fn list_of(device: &GpuDevice, tapes: &[(&CommandTape, PassKinds)]) -> BatchList
     let mut list = BatchList::with_places(1, 0).declaring(PLACES);
     let handles = device.handles();
     for (tape, head) in tapes {
-        declare_tape(
-            list.declared_mut(),
-            tape,
-            &handles,
-            *head,
-            &mut |pass, object| device.verify.retired(pass, object),
-        )
-        .unwrap_or_else(|_| panic!("an entry of room"));
+        declare_tape(list.declared_mut(), tape, &handles, *head, &device.verify)
+            .unwrap_or_else(|_| panic!("an entry of room"));
     }
     list
 }
@@ -361,7 +355,7 @@ fn declared_entry_full_refuses_its_image() {
         &tape,
         &device.handles(),
         PassKinds::NONE,
-        &mut |_, _| {},
+        &device.verify,
     );
     assert!(declared.is_err());
     assert_eq!(
@@ -408,13 +402,9 @@ fn api_validation_requested_is_said() {
         .unwrap_or_else(|error| panic!("a status: {error}"));
     assert!(status.api);
     assert!(!status.api_active, "the reference runs without it");
-    assert_eq!(api_validation_text(&status), "needs_relaunch");
+    assert_eq!(asked.verify.api_validation_text(), "needs_relaunch");
     let unasked = tracked_device();
-    let status = unasked
-        .verify
-        .status(false, &mut |_| {})
-        .unwrap_or_else(|error| panic!("a status: {error}"));
-    assert_eq!(api_validation_text(&status), "off");
+    assert_eq!(unasked.verify.api_validation_text(), "off");
 }
 
 /// Tapes recorded by several threads at once, then submitted in one list: the cut forgotten in

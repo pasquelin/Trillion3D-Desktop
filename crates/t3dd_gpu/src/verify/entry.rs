@@ -6,11 +6,13 @@ use crate::backend::submit::{DeclaredEntry, DeclaredUse, EntryFull, EntryPlaces}
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::DeviceObject;
 use crate::model::error::GpuError;
+use crate::retire::widen;
 use crate::settings::memory::within;
 use crate::settings::tape::GpuTapeSettings;
 use crate::tape::cut::{AccessMask, PassKinds, StageMask, SyncCut, command_kinds, read_cuts};
 use crate::tape::format::{HandleKind, HandleWord, Opcode};
 use crate::tape::recorder::CommandTape;
+use crate::verify::replay::Verifier;
 
 /// The places of the declared entry of a list of a device opened with `options`: none when
 /// nothing reads it (`gpu.validate.declared_accesses` and `gpu.validate.tracking` off); else a
@@ -33,13 +35,10 @@ pub fn declared_entry_places(options: &DeviceOptions) -> Result<EntryPlaces, Gpu
     )?;
     let growth = tapes.sizes()?.growth_factor;
     let per_pass = options.validate.declared_per_pass()?.get();
-    let passes = to_places(per_image.saturating_mul(growth));
-    let uses = to_places(per_image.saturating_mul(per_pass));
-    Ok(EntryPlaces {
-        passes,
-        uses,
-        cuts: uses.saturating_add(passes),
-    })
+    Ok(places(
+        per_image.saturating_mul(growth),
+        per_image.saturating_mul(per_pass),
+    ))
 }
 
 /// The places of the declared entry of a case of ticket of a device opened with `options`
@@ -56,18 +55,21 @@ pub(crate) fn background_entry_places(options: &DeviceOptions) -> Result<EntryPl
         return Ok(EntryPlaces::default());
     }
     let passes = validate.background_passes()?.get();
-    let uses = to_places(passes.saturating_mul(validate.declared_per_pass()?.get()));
-    let passes = to_places(passes);
-    Ok(EntryPlaces {
+    Ok(places(
+        passes,
+        passes.saturating_mul(validate.declared_per_pass()?.get()),
+    ))
+}
+
+/// The places of an entry of `passes` passes and `uses` accesses: a cut per access plus one per
+/// pass.
+fn places(passes: u32, uses: u32) -> EntryPlaces {
+    let (passes, uses) = (widen(passes), widen(uses));
+    EntryPlaces {
         passes,
         uses,
         cuts: uses.saturating_add(passes),
-    })
-}
-
-/// A count of places, as an index.
-fn to_places(count: u32) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
+    }
 }
 
 /// The declared entry of the pass of `tape` alone, sized to it: what a kept form keeps, made
@@ -77,27 +79,39 @@ fn to_places(count: u32) -> usize {
 pub(crate) fn declared_entry_of(
     tape: &CommandTape,
     handles: &HandleTable<'_>,
-    retired: &mut dyn FnMut(u32, DeviceObject),
+    verifier: &Verifier,
 ) -> DeclaredEntry {
     let uses = tape.accesses().count();
-    let mut cuts = 0;
-    for (opcode, words) in tape.read() {
-        if opcode == Opcode::Cuts {
-            cuts += read_cuts(words).count();
-            continue;
-        }
-        if command_kinds(opcode, words).0 != PassKinds::NONE {
-            break;
-        }
-    }
+    let cuts = border_cuts(tape).count();
     let mut entry = DeclaredEntry::with_places(EntryPlaces {
         passes: 1,
         uses,
         cuts,
     });
     // Sized to the tape: never full.
-    let _ = declare_tape(&mut entry, tape, handles, PassKinds::NONE, retired);
+    let _ = declare_tape(&mut entry, tape, handles, PassKinds::NONE, verifier);
     entry
+}
+
+/// The handle of `object` when it is a buffer or a texture, the resources a command names
+/// directly; `None` for any other.
+pub(crate) const fn handle_word_of(object: DeviceObject) -> Option<HandleWord> {
+    match object {
+        DeviceObject::Buffer(id) => Some(HandleWord::of(HandleKind::Buffer, id.raw())),
+        DeviceObject::Texture(id) => Some(HandleWord::of(HandleKind::Texture, id.raw())),
+        DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => None,
+    }
+}
+
+/// The cuts of the border of `tape`: those it holds before its first command that serves a
+/// sort of pass.
+fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
+    tape.read()
+        .take_while(|&(opcode, words)| {
+            opcode == Opcode::Cuts || command_kinds(opcode, words).0 == PassKinds::NONE
+        })
+        .filter(|&(opcode, _)| opcode == Opcode::Cuts)
+        .flat_map(|(_, words)| read_cuts(words))
 }
 
 /// The cut at the head of a tape the plan marked towards `after` (`HeadCuts::after_of`), as the
@@ -122,8 +136,8 @@ pub(crate) fn head_cut(after: PassKinds) -> Option<SyncCut> {
 }
 
 /// Adds the pass of `tape` to `entry`: its name and its logical queue, its accesses resolved by
-/// `handles` (an object gone or retiring does not enter: no command can name it live; `retired`
-/// is called with the pass and it, for the verifier to say), the cuts of its tape before its first command that serves a sort, then
+/// `handles` (an object gone or retiring does not enter: no command can name it live; `verifier`
+/// says it with the pass), the cuts of its tape before its first command that serves a sort, then
 /// the cut at its head when the plan marked it towards `head`. Nothing allocated.
 ///
 /// # Errors
@@ -135,16 +149,14 @@ pub(crate) fn declare_tape(
     tape: &CommandTape,
     handles: &HandleTable<'_>,
     head: PassKinds,
-    retired: &mut dyn FnMut(u32, DeviceObject),
+    verifier: &Verifier,
 ) -> Result<(), EntryFull> {
     let header = tape.header();
     entry.open_pass(header.pass, header.queue)?;
     for access in tape.accesses() {
-        let word = match access.resource {
-            DeviceObject::Buffer(id) => HandleWord::of(HandleKind::Buffer, id.raw()),
-            DeviceObject::Texture(id) => HandleWord::of(HandleKind::Texture, id.raw()),
-            // Neither a buffer nor a texture: it has no record.
-            DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => continue,
+        // Neither a buffer nor a texture: it has no record.
+        let Some(word) = handle_word_of(access.resource) else {
+            continue;
         };
         match handles.resolve(word) {
             Resolved::Live(slot) => entry.add_use(DeclaredUse {
@@ -154,19 +166,11 @@ pub(crate) fn declare_tape(
                 accesses: access.accesses,
                 writes: access.writes,
             })?,
-            Resolved::Stale | Resolved::Retiring => retired(header.pass, access.resource),
+            Resolved::Stale | Resolved::Retiring => verifier.retired(header.pass, access.resource),
         }
     }
-    for (opcode, words) in tape.read() {
-        if opcode == Opcode::Cuts {
-            for cut in read_cuts(words) {
-                entry.add_cut(cut)?;
-            }
-            continue;
-        }
-        if command_kinds(opcode, words).0 != PassKinds::NONE {
-            break;
-        }
+    for cut in border_cuts(tape) {
+        entry.add_cut(cut)?;
     }
     if let Some(cut) = head_cut(head) {
         entry.add_cut(cut)?;

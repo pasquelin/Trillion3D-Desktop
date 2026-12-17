@@ -1534,9 +1534,7 @@ impl MetalDevice {
             });
         }
         for wait in waits {
-            if let Some(queue) = QueueRole::ALL
-                .into_iter()
-                .find(|role| self.logical_natives[role.rank()] == wait.queue.0)
+            if let Some(queue) = self.first_on(wait.queue.0)
                 && out.waits.len() < out.waits.capacity()
             {
                 out.waits.push(bridge::WaitEntry {
@@ -1550,11 +1548,16 @@ impl MetalDevice {
 
     /// The first logical queue the native queue of `role` serves.
     fn served_first(&self, role: QueueRole) -> QueueRole {
-        let native = self.logical_natives[role.rank()];
+        self.first_on(self.logical_natives[role.rank()])
+            .unwrap_or(role)
+    }
+
+    /// The first logical queue the native queue of rank `native` serves; `None` for a rank no
+    /// logical queue is served by.
+    fn first_on(&self, native: u32) -> Option<QueueRole> {
         QueueRole::ALL
             .into_iter()
-            .find(|first| self.logical_natives[first.rank()] == native)
-            .unwrap_or(role)
+            .find(|role| self.logical_natives[role.rank()] == native)
     }
 
     /// The body of `submit`, with the scratch of its queue held.

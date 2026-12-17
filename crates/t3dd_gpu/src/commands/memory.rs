@@ -882,7 +882,7 @@ pub(crate) struct ResourceEntryResult {
 }
 
 /// The sort and the handle of `object`, when it is a resource.
-fn resource_handle(object: DeviceObject) -> Option<(ResourceSort, RawHandle)> {
+pub(crate) fn resource_handle(object: DeviceObject) -> Option<(ResourceSort, RawHandle)> {
     match object {
         DeviceObject::Buffer(id) => Some((ResourceSort::Buffer, id.raw())),
         DeviceObject::Texture(id) => Some((ResourceSort::Texture, id.raw())),

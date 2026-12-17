@@ -682,11 +682,9 @@ impl GpuDevice {
             return true;
         };
         let handles = self.handles();
-        let verify = &self.verify;
-        let mut retired = |pass, object| verify.retired(pass, object);
         let declared = work.blocks.write(block, |case| {
             case.each_tape(self, &tapes, &mut |tape, head| {
-                declare_tape(entry, tape, &handles, head, &mut retired).is_ok()
+                declare_tape(entry, tape, &handles, head, &self.verify).is_ok()
             })
         });
         if !matches!(declared, Ok(true)) {
@@ -722,15 +720,12 @@ impl GpuDevice {
             .filter(|on| present & (1 << on.rank()) != 0)
         {
             for of in QueueRole::ALL.into_iter().filter(|of| *of != on) {
-                let folded = queues.native(of) == queues.native(on);
                 let by_value = tapes.wait_value(on, of);
                 let this_image = tapes.holds(of) && tapes.waits_this_image(on, of);
                 if by_value == 0 && !this_image {
                     continue;
                 }
-                let value = if folded {
-                    DeclaredWait::SAME_QUEUE
-                } else if this_image {
+                let value = if this_image {
                     values
                         .get(widen(queues.native(of).0))
                         .copied()
@@ -740,7 +735,7 @@ impl GpuDevice {
                 } else {
                     by_value
                 };
-                entry.add_wait(DeclaredWait { on, of, value });
+                entry.add_wait(DeclaredWait::between(queues, on, of, value));
             }
         }
     }
@@ -1598,11 +1593,9 @@ impl GpuDevice {
         }
         entry.clear();
         let handles = self.handles();
-        let verify = &self.verify;
-        let mut retired = |pass, object| verify.retired(pass, object);
         for (rank, tape) in (0_u32..).zip(tapes) {
             let head = cuts.after_of(rank).unwrap_or(PassKinds::NONE);
-            if declare_tape(&mut entry, tape, &handles, head, &mut retired).is_err() {
+            if declare_tape(&mut entry, tape, &handles, head, &self.verify).is_err() {
                 let passes = t3dd_base::saturated_u32(entry.places_of_passes());
                 journal!(
                     warn,
@@ -1624,16 +1617,7 @@ impl GpuDevice {
             .iter()
             .filter(|point| point.value > 0 && point.role != role)
         {
-            let folded = queues.native(point.role) == queues.native(role);
-            entry.add_wait(DeclaredWait {
-                on: role,
-                of: point.role,
-                value: if folded {
-                    DeclaredWait::SAME_QUEUE
-                } else {
-                    point.value
-                },
-            });
+            entry.add_wait(DeclaredWait::between(queues, role, point.role, point.value));
         }
         Ok(())
     }

@@ -269,9 +269,10 @@ fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
         reached_epoch: table.reached_epoch,
     };
     status.image_gate = device.gate.reading();
-    if let Ok(verify) = device.verify.status(false, &mut |_| {}) {
-        crate::verify::replay::api_validation_text(&verify).clone_into(&mut status.api_validation);
-    }
+    device
+        .verify
+        .api_validation_text()
+        .clone_into(&mut status.api_validation);
     status
 }
 

@@ -17,10 +17,11 @@ use crate::model::handles::{BufferId, TextureId};
 use crate::model::identity::GpuApiLevel;
 use crate::module::GPU_CHANNEL;
 use crate::queue::{QueueMap, QueueRole};
+use crate::retire::widen;
 use crate::settings::memory::ObjectSizes;
 use crate::tape::cut::{AccessMask, Layout, StageMask, SyncCut};
 use crate::verify::LastAccess;
-use crate::verify::birth::{Births, Facts};
+use crate::verify::birth::{Births, Facts, buffer_or_texture};
 
 /// Fixed (format): a free list or a link that names no case.
 const NO_CASE: u32 = u32::MAX;
@@ -114,6 +115,26 @@ struct TrackState {
     lost_undo: u64,
 }
 
+impl TrackState {
+    /// The table of the textures when `texture`, else of the buffers.
+    fn table(&self, texture: bool) -> &[Tracked] {
+        if texture {
+            &self.textures
+        } else {
+            &self.buffers
+        }
+    }
+
+    /// The table of the textures when `texture`, else of the buffers, to change.
+    fn table_mut(&mut self, texture: bool) -> &mut [Tracked] {
+        if texture {
+            &mut self.textures
+        } else {
+            &mut self.buffers
+        }
+    }
+}
+
 /// A fault the verifier found, kept in its ring.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct VerifyFault {
@@ -188,7 +209,6 @@ pub(crate) struct Verifier {
     refuses_missing: bool,
     /// The API has no layouts: the verifier refuses a layout mismatch.
     refuses_layout: bool,
-    busy: AtomicBool,
     /// A judgement refused while the state was taken: whoever gives it back rereads the queues.
     contended: AtomicBool,
     state: AtomicRefCell<TrackState>,
@@ -223,15 +243,15 @@ impl Verifier {
                 validate.max_subresources()?.get(),
                 validate.error_ring()?.get(),
                 // A change per access and per cut of an image of one pass per tape, and room.
-                to_index(options.tapes.tape.tapes_per_image)
-                    .saturating_mul(to_index(per_pass).saturating_mul(4)),
+                widen(options.tapes.tape.tapes_per_image)
+                    .saturating_mul(widen(per_pass).saturating_mul(4)),
             )
         } else {
             (0, 0, 0)
         };
         let objects = |count: u32| {
             if tracking {
-                vec![Tracked::UNSEEN; to_index(count)]
+                vec![Tracked::UNSEEN; widen(count)]
             } else {
                 Vec::new()
             }
@@ -246,26 +266,25 @@ impl Verifier {
                 api,
                 GpuApiLevel::Metal4 | GpuApiLevel::Metal3 | GpuApiLevel::Reference
             ),
-            busy: AtomicBool::new(false),
             contended: AtomicBool::new(false),
             state: AtomicRefCell::new(TrackState {
                 buffers: objects(sizes.max_buffers),
                 textures: objects(sizes.max_textures),
                 heads: if tracking {
-                    vec![NO_CASE; to_index(sizes.max_heaps)]
+                    vec![NO_CASE; widen(sizes.max_heaps)]
                 } else {
                     Vec::new()
                 },
                 links: if tracking {
                     vec![
                         (NO_CASE, NO_CASE);
-                        to_index(sizes.max_buffers).saturating_add(to_index(sizes.max_textures))
+                        widen(sizes.max_buffers).saturating_add(widen(sizes.max_textures))
                     ]
                 } else {
                     Vec::new()
                 },
                 clock: 0,
-                cases: Vec::with_capacity(to_index(cases)),
+                cases: Vec::with_capacity(widen(cases)),
                 free: [NO_CASE; CLASSES],
                 coarse: 0,
                 undo: Vec::with_capacity(undo),
@@ -273,7 +292,7 @@ impl Verifier {
             }),
             births: Births::new(tracking, sizes.max_buffers, sizes.max_textures),
             faults: AtomicRefCell::new(FaultRing {
-                faults: Vec::with_capacity(to_index(ring)),
+                faults: Vec::with_capacity(widen(ring)),
                 next: 0,
                 found: 0,
                 mark: 0,
@@ -316,17 +335,8 @@ impl Verifier {
         if !self.tracking || view.is_empty() {
             return Ok(None);
         }
-        if self
-            .busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            self.contended.store(true, Ordering::SeqCst);
-            return Err(GpuError::QueueBusy);
-        }
         let Ok(state) = self.state.try_borrow_mut() else {
-            // Never: the flag taken, nobody else borrows it.
-            self.busy.store(false, Ordering::Release);
+            self.contended.store(true, Ordering::SeqCst);
             return Err(GpuError::QueueBusy);
         };
         let mut judged = Judged {
@@ -348,7 +358,9 @@ impl Verifier {
 
     /// Whether a judgement was refused while the state was taken, the mark cleared.
     pub(crate) fn take_contended(&self) -> bool {
-        self.contended.swap(false, Ordering::SeqCst)
+        // A read first, of the same order as the mark: the line shared by every submitting
+        // thread is written only when a judgement was refused, never while the verifier is off.
+        self.contended.load(Ordering::SeqCst) && self.contended.swap(false, Ordering::SeqCst)
     }
 
     /// Keeps the fault `error` in the ring, said once per fingerprint in the journal.
@@ -432,6 +444,17 @@ impl Verifier {
         Ok(status)
     }
 
+    /// What `gpu.status` says of the validation of the API: `off` when not asked, `on` when in
+    /// force, `needs_relaunch` when asked and not in force. Fixed at the opening, read without
+    /// the ring.
+    pub(crate) fn api_validation_text(&self) -> &'static str {
+        match (self.api, self.api_active) {
+            (false, _) => "off",
+            (true, true) => "on",
+            (true, false) => "needs_relaunch",
+        }
+    }
+
     /// Marks the faults found so far: the count of those under the mark.
     ///
     /// # Errors
@@ -468,16 +491,6 @@ fn say_at_opening(declared_accesses: bool, api: bool, api_active: bool) {
             "gpu.validate.api_needs_relaunch: {} asks the validation of the API, which is not in force; launch the process again with it (under Metal, MTL_DEBUG_LAYER=1)",
             crate::GpuValidateSettings::API_NAME
         );
-    }
-}
-
-/// What `gpu.status` says of the validation of the API: `off` when not asked, `on` when in
-/// force, `needs_relaunch` when asked and not in force.
-pub(crate) fn api_validation_text(status: &VerifyStatus) -> &'static str {
-    match (status.api, status.api_active) {
-        (false, _) => "off",
-        (true, true) => "on",
-        (true, false) => "needs_relaunch",
     }
 }
 
@@ -525,7 +538,7 @@ impl Judged<'_> {
                 } else {
                     &mut *buffers
                 };
-                if let Some(tracked) = table.get_mut(to_index(index)) {
+                if let Some(tracked) = table.get_mut(widen(index)) {
                     if let Some(writer) = tracked.writer.as_mut()
                         && writer.value == LastAccess::PENDING
                     {
@@ -558,7 +571,7 @@ impl Judged<'_> {
                         if let Some((index, tracked)) = self.tracked(DeviceObject::Texture(texture))
                         {
                             self.log_object(true, index, tracked);
-                            if let Some(tracked) = self.state.textures.get_mut(to_index(index)) {
+                            if let Some(tracked) = self.state.textures.get_mut(widen(index)) {
                                 tracked.produced = false;
                             }
                         }
@@ -679,12 +692,7 @@ impl Judged<'_> {
         } else {
             0
         };
-        let table = if texture {
-            &mut state.textures
-        } else {
-            &mut state.buffers
-        };
-        let Some(tracked) = table.get_mut(to_index(index)) else {
+        let Some(tracked) = state.table_mut(texture).get_mut(widen(index)) else {
             return;
         };
         tracked.claimed = claimed;
@@ -741,7 +749,7 @@ impl Judged<'_> {
                         .first
                         .saturating_add(mip.saturating_mul(tracked.layers).saturating_add(layer))
                 };
-                let Some(before) = self.state.cases.get(to_index(case)).copied() else {
+                let Some(before) = self.state.cases.get(widen(case)).copied() else {
                     continue;
                 };
                 if !whole && from != Layout::Undefined && before.layout != from {
@@ -752,7 +760,7 @@ impl Judged<'_> {
                     self.verifier.say(&error);
                 }
                 self.log(Undo::Case(case, before));
-                if let Some(subresource) = self.state.cases.get_mut(to_index(case)) {
+                if let Some(subresource) = self.state.cases.get_mut(widen(case)) {
                     subresource.layout = to;
                 }
             }
@@ -764,20 +772,10 @@ impl Judged<'_> {
     /// objects when its slot holds another generation, its cases taken then. `None` for neither
     /// a buffer nor a texture, or a slot out of the table.
     fn tracked(&mut self, object: DeviceObject) -> Option<(u32, Tracked)> {
-        let (texture, raw) = match object {
-            DeviceObject::Buffer(id) => (false, id.raw()),
-            DeviceObject::Texture(id) => (true, id.raw()),
-            DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => {
-                return None;
-            }
-        };
+        let (texture, raw) = buffer_or_texture(object)?;
         let index = raw.index();
         let generation = raw.generation().get();
-        let known = if texture {
-            self.state.textures.get(to_index(index)).copied()?
-        } else {
-            self.state.buffers.get(to_index(index)).copied()?
-        };
+        let known = self.state.table(texture).get(widen(index)).copied()?;
         if known.generation == generation {
             return Some((index, known));
         }
@@ -802,12 +800,7 @@ impl Judged<'_> {
         if let Some((heap, ..)) = facts.placed {
             self.link(heap, node);
         }
-        let table = if texture {
-            &mut self.state.textures
-        } else {
-            &mut self.state.buffers
-        };
-        *table.get_mut(to_index(index))? = fresh;
+        *self.state.table_mut(texture).get_mut(widen(index))? = fresh;
         Some((index, fresh))
     }
 
@@ -827,11 +820,7 @@ impl Judged<'_> {
             Some(index) => (true, index),
             None => (false, node),
         };
-        let tracked = if texture {
-            self.state.textures.get(to_index(index)).copied()?
-        } else {
-            self.state.buffers.get(to_index(index)).copied()?
-        };
+        let tracked = self.state.table(texture).get(widen(index)).copied()?;
         let raw = RawHandle::new(index, NonZeroU32::new(tracked.generation)?);
         let object = if texture {
             DeviceObject::Texture(TextureId::from_raw(raw))
@@ -844,15 +833,15 @@ impl Judged<'_> {
     /// Puts `node` at the head of the list of the heap `heap`.
     fn link(&mut self, heap: u32, node: u32) {
         let state = &mut *self.state;
-        let Some(head) = state.heads.get_mut(to_index(heap)) else {
+        let Some(head) = state.heads.get_mut(widen(heap)) else {
             return;
         };
         let next = *head;
         *head = node;
-        if let Some(links) = state.links.get_mut(to_index(node)) {
+        if let Some(links) = state.links.get_mut(widen(node)) {
             *links = (NO_CASE, next);
         }
-        if let Some(links) = state.links.get_mut(to_index(next)) {
+        if let Some(links) = state.links.get_mut(widen(next)) {
             links.0 = node;
         }
     }
@@ -860,20 +849,20 @@ impl Judged<'_> {
     /// Takes `node` out of the list of the heap `heap`.
     fn unlink(&mut self, heap: u32, node: u32) {
         let state = &mut *self.state;
-        let Some((before, after)) = state.links.get(to_index(node)).copied() else {
+        let Some((before, after)) = state.links.get(widen(node)).copied() else {
             return;
         };
-        if let Some(links) = state.links.get_mut(to_index(before)) {
+        if let Some(links) = state.links.get_mut(widen(before)) {
             links.1 = after;
-        } else if let Some(head) = state.heads.get_mut(to_index(heap))
+        } else if let Some(head) = state.heads.get_mut(widen(heap))
             && *head == node
         {
             *head = after;
         }
-        if let Some(links) = state.links.get_mut(to_index(after)) {
+        if let Some(links) = state.links.get_mut(widen(after)) {
             links.0 = before;
         }
-        if let Some(links) = state.links.get_mut(to_index(node)) {
+        if let Some(links) = state.links.get_mut(widen(node)) {
             *links = (NO_CASE, NO_CASE);
         }
     }
@@ -883,7 +872,7 @@ impl Judged<'_> {
     /// verifier tracks is read, its list walked; `None` for an object not placed, or alone.
     fn alias_live(&self, object: DeviceObject, tracked: &Tracked) -> Option<DeviceObject> {
         let (heap, offset, bytes) = tracked.placed?;
-        let mut node = self.state.heads.get(to_index(heap)).copied()?;
+        let mut node = self.state.heads.get(widen(heap)).copied()?;
         while node != NO_CASE {
             if let Some((other, held)) = self.of_node(node)
                 && other != object
@@ -897,7 +886,7 @@ impl Judged<'_> {
             node = self
                 .state
                 .links
-                .get(to_index(node))
+                .get(widen(node))
                 .map_or(NO_CASE, |links| links.1);
         }
         None
@@ -912,12 +901,12 @@ impl Judged<'_> {
             let class = count.next_power_of_two();
             let rank = class.trailing_zeros();
             let state = &mut *self.state;
-            let Some(head) = state.free.get_mut(to_index(rank)) else {
+            let Some(head) = state.free.get_mut(widen(rank)) else {
                 continue;
             };
             let first = if *head == NO_CASE {
                 let first = state.cases.len();
-                if first.saturating_add(to_index(class)) > state.cases.capacity() {
+                if first.saturating_add(widen(class)) > state.cases.capacity() {
                     continue;
                 }
                 for _ in 0..class {
@@ -931,14 +920,9 @@ impl Judged<'_> {
                 let first = *head;
                 *head = state
                     .cases
-                    .get(to_index(first))
+                    .get(widen(first))
                     .map_or(NO_CASE, |case| case.next);
-                for case in state
-                    .cases
-                    .iter_mut()
-                    .skip(to_index(first))
-                    .take(to_index(class))
-                {
+                for case in state.cases.iter_mut().skip(widen(first)).take(widen(class)) {
                     *case = Subresource {
                         layout: Layout::Undefined,
                         next: NO_CASE,
@@ -965,7 +949,7 @@ impl Judged<'_> {
         let Some(head) = state.free.get_mut(usize::from(tracked.class)) else {
             return;
         };
-        if let Some(case) = state.cases.get_mut(to_index(tracked.first)) {
+        if let Some(case) = state.cases.get_mut(widen(tracked.first)) {
             case.next = *head;
             *head = tracked.first;
         }
@@ -995,25 +979,18 @@ impl Drop for Judged<'_> {
             while let Some(change) = state.undo.pop() {
                 match change {
                     Undo::Object(texture, index, before) => {
-                        let table = if texture {
-                            &mut state.textures
-                        } else {
-                            &mut state.buffers
-                        };
-                        if let Some(place) = table.get_mut(to_index(index)) {
+                        if let Some(place) = state.table_mut(texture).get_mut(widen(index)) {
                             *place = before;
                         }
                     }
                     Undo::Case(case, before) => {
-                        if let Some(place) = state.cases.get_mut(to_index(case)) {
+                        if let Some(place) = state.cases.get_mut(widen(case)) {
                             *place = before;
                         }
                     }
                 }
             }
         }
-        // Release: the next judge (acquire) finds the state as it was left.
-        self.verifier.busy.store(false, Ordering::Release);
     }
 }
 
@@ -1056,11 +1033,6 @@ impl Border<'_> {
         });
         waited && (!folded || cut())
     }
-}
-
-/// A count of 32 bits, as an index.
-fn to_index(count: u32) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]

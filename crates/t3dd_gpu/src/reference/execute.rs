@@ -69,7 +69,7 @@ use crate::backend::submit::{
     check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
-use crate::memory::kinds::{BufferUsage, DeviceObject, TextureFormat, TextureUsage};
+use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
 use crate::model::capability::widen_limit;
 use crate::model::error::GpuError;
 use crate::queue::QueueRole;
@@ -1993,13 +1993,9 @@ impl ReferenceDevice {
         let mut any = false;
         for access in tape.accesses() {
             any = true;
-            let word = match access.resource {
-                DeviceObject::Buffer(id) => HandleWord::of(HandleKind::Buffer, id.raw()),
-                DeviceObject::Texture(id) => HandleWord::of(HandleKind::Texture, id.raw()),
-                // Neither a buffer nor a texture: no command names it directly.
-                DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => {
-                    continue;
-                }
+            // Neither a buffer nor a texture: no command names it directly.
+            let Some(word) = crate::verify::entry::handle_word_of(access.resource) else {
+                continue;
             };
             // A resource gone: a command that names it is skipped by its handle first.
             if let Resolved::Live(slot) = handles.resolve(word) {

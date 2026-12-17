@@ -1,9 +1,8 @@
 //! The commands `gpu.validate.*` (`docs/design/gpu.md` §9, amendment 77 lines 6 (f) and 7): what
 //! the strict verifier found, and the mark of what was read.
 
-use crate::commands::memory::{ResourceSort, handle_text};
+use crate::commands::memory::{handle_text, resource_handle};
 use crate::device::GpuDevice;
-use crate::memory::kinds::DeviceObject;
 use crate::verify::replay::VerifyFault;
 
 /// A fault of the verifier, as `gpu.validate.status` says it.
@@ -29,12 +28,10 @@ pub(crate) struct FaultLine {
 impl FaultLine {
     /// `fault`, said.
     fn of(fault: &VerifyFault) -> Self {
-        let resource = match fault.resource {
-            Some(DeviceObject::Buffer(id)) => handle_text(ResourceSort::Buffer, id.raw()),
-            Some(DeviceObject::Texture(id)) => handle_text(ResourceSort::Texture, id.raw()),
-            Some(DeviceObject::Heap(id)) => handle_text(ResourceSort::Heap, id.raw()),
-            Some(DeviceObject::View(_) | DeviceObject::Sampler(_)) | None => String::new(),
-        };
+        let resource = fault
+            .resource
+            .and_then(resource_handle)
+            .map_or_else(String::new, |(sort, raw)| handle_text(sort, raw));
         Self {
             code: fault.code.as_str().to_owned(),
             pass: fault.pass,
@@ -192,7 +189,9 @@ mod set {
     #[plan]
     fn gpu_validate_clear_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let found = observe_device(ctx, |device| {
-            status_of(device, false)
+            device
+                .verify
+                .status(false, &mut |_| {})
                 .map(|status| status.since_mark)
                 .map_err(|error| gpu_refusal(&error))
         })?;

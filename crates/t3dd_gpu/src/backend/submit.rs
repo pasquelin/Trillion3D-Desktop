@@ -15,7 +15,8 @@ use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::handle_table::HandleTable;
 use crate::memory::kinds::DeviceObject;
 use crate::model::error::{GpuError, codes};
-use crate::queue::QueueRole;
+use crate::queue::{QueueMap, QueueRole};
+use crate::retire::widen;
 use crate::tape::cut::PassKinds;
 use crate::tape::cut::{AccessMask, StageMask, SyncCut};
 use crate::tape::format::{EXTENT_AXES, FILL_ALIGN};
@@ -184,6 +185,17 @@ pub struct DeclaredWait {
 impl DeclaredWait {
     /// Fixed (format): the value of a wait folded on its own native queue.
     pub const SAME_QUEUE: u64 = u64::MAX;
+
+    /// The wait of `on` for `of` at `value`: `SAME_QUEUE` when both are folded on one native
+    /// queue (`docs/design/gpu.md` amendment 77 line 4).
+    pub(crate) fn between(queues: &QueueMap, on: QueueRole, of: QueueRole, value: u64) -> Self {
+        let value = if queues.native(on) == queues.native(of) {
+            Self::SAME_QUEUE
+        } else {
+            value
+        };
+        Self { on, of, value }
+    }
 }
 
 /// Fixed (structure): the waits of one list at most, each logical queue waiting for each other.
@@ -230,9 +242,9 @@ impl<'a> DeclaredView<'a> {
     ) -> impl Iterator<Item = (DeclaredPass, &'a [DeclaredUse], &'a [SyncCut])> + 'a {
         let (mut uses, mut cuts) = (self.uses, self.cuts);
         self.passes.iter().map(move |pass| {
-            let (own_uses, rest) = uses.split_at(widen_count(pass.accesses).min(uses.len()));
+            let (own_uses, rest) = uses.split_at(widen(pass.accesses).min(uses.len()));
             uses = rest;
-            let (own_cuts, rest) = cuts.split_at(widen_count(pass.cuts).min(cuts.len()));
+            let (own_cuts, rest) = cuts.split_at(widen(pass.cuts).min(cuts.len()));
             cuts = rest;
             (*pass, own_uses, own_cuts)
         })
@@ -242,11 +254,6 @@ impl<'a> DeclaredView<'a> {
     pub fn is_empty(&self) -> bool {
         self.passes.is_empty()
     }
-}
-
-/// A count of 32 bits, as an index.
-fn widen_count(count: u32) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
 }
 
 /// A declared entry full: what its filling refuses its image by (`gpu.table_full`).

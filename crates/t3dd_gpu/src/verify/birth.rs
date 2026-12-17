@@ -5,6 +5,8 @@
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
+use t3dd_base::RawHandle;
+
 use crate::memory::kinds::DeviceObject;
 use crate::model::error::GpuError;
 use crate::retire::Backing;
@@ -81,12 +83,11 @@ impl Births {
     /// The table of `object` and its slot and generation; `None` for neither a buffer nor a
     /// texture.
     fn slot_of(&self, object: DeviceObject) -> Option<(&Birth, u32)> {
-        let (table, raw) = match object {
-            DeviceObject::Buffer(id) => (&self.buffers, id.raw()),
-            DeviceObject::Texture(id) => (&self.textures, id.raw()),
-            DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => {
-                return None;
-            }
+        let (texture, raw) = buffer_or_texture(object)?;
+        let table = if texture {
+            &self.textures
+        } else {
+            &self.buffers
         };
         let birth = table.get(usize::try_from(raw.index()).ok()?)?;
         Some((birth, raw.generation().get()))
@@ -139,5 +140,14 @@ impl Births {
             layers: t3dd_base::high_half(shape),
             placed: heap.checked_sub(1).map(|heap| (heap, offset, bytes)),
         })
+    }
+}
+
+/// Whether `object` is a texture, and its handle; `None` for neither a buffer nor a texture.
+pub(crate) fn buffer_or_texture(object: DeviceObject) -> Option<(bool, RawHandle)> {
+    match object {
+        DeviceObject::Buffer(id) => Some((false, id.raw())),
+        DeviceObject::Texture(id) => Some((true, id.raw())),
+        DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => None,
     }
 }
