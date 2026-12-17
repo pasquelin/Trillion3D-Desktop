@@ -539,7 +539,7 @@ mod tests {
         TaskHandle, WaitReport,
     };
     use crate::queue::Band;
-    use crate::test_support::{FinishingNode, IdleBlocks, threadless_on_one_core};
+    use crate::test_support::{FinishingNode, IdleBlocks, installed, threadless_on_one_core};
     use crate::threads::CoreOccupancy;
 
     /// A scheduler without workers nor threads on one core, the thread of the test attached to
@@ -567,16 +567,10 @@ mod tests {
     #[test]
     fn a_cleared_slot_keeps_its_place() {
         let (scheduler, mut me, spec) = finishing_alone();
-        let (Ok(slot), Ok(compiled)) = (
-            scheduler.reserve_graph_slot(),
-            scheduler.compile_graph(spec),
-        ) else {
-            panic!("no slot or no graph");
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
         };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+        installed(&scheduler, slot, spec);
         let run = |me: &mut AttachedThread| {
             me.run_graph(slot, Band::Frame, VersionBase(0))
                 .map(|ticket| me.wait(ticket))
@@ -606,13 +600,7 @@ mod tests {
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        let Ok(compiled) = scheduler.compile_graph(spec) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+        installed(&scheduler, slot, spec);
         let count = || {
             let state = scheduler.shared.graphs.slot(slot.index);
             state
@@ -708,17 +696,6 @@ mod tests {
         )
     }
 
-    /// Compiles, binds and installs `spec` in `slot`.
-    fn install_in(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
-        let Ok(compiled) = scheduler.compile_graph(spec) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
-    }
-
     /// One run of `slot`, waited for.
     fn run_once(me: &mut AttachedThread, slot: GraphSlot, band: Band) {
         let Ok(ticket) = me.run_graph(slot, band, VersionBase(0)) else {
@@ -735,11 +712,11 @@ mod tests {
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        install_in(&scheduler, slot, blocks_then_finish());
+        installed(&scheduler, slot, blocks_then_finish());
         for _ in 0..50 {
             run_once(&mut me, slot, Band::Frame);
         }
-        install_in(&scheduler, slot, blocks_then_finish());
+        installed(&scheduler, slot, blocks_then_finish());
         // A run between two looks, kept in the fact waited for.
         assert!(t3dd_base::test_support::until_within(
             t3dd_base::test_support::TEST_WAIT_LIMIT,
@@ -771,7 +748,7 @@ mod tests {
                 let Ok(slot) = scheduler.reserve_graph_slot() else {
                     panic!("no slot");
                 };
-                install_in(&scheduler, slot, finishes());
+                installed(&scheduler, slot, finishes());
                 slot
             })
             .collect();
@@ -798,7 +775,7 @@ mod tests {
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        install_in(&scheduler, slot, finishes());
+        installed(&scheduler, slot, finishes());
         let Some(state) = scheduler.shared.graphs.slot(slot.index) else {
             panic!("no state");
         };
@@ -832,7 +809,7 @@ mod tests {
             let Ok(slot) = scheduler.reserve_graph_slot() else {
                 panic!("no slot");
             };
-            install_in(&scheduler, slot, halves(band));
+            installed(&scheduler, slot, halves(band));
             run_once(&mut me, slot, band);
             assert!(
                 scheduler.shared.band_masks[band.rank()].is_empty(Ordering::Acquire),
@@ -852,7 +829,7 @@ mod tests {
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        install_in(&scheduler, slot, halves(Band::Frame));
+        installed(&scheduler, slot, halves(Band::Frame));
         let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
             panic!("refused");
         };
@@ -903,7 +880,7 @@ mod tests {
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        install_in(&scheduler, slot, halves(Band::Frame));
+        installed(&scheduler, slot, halves(Band::Frame));
         // A run open beside the images: a bit posed would be taken for work.
         scheduler.open_frame_run();
         for _ in 0..5 {
@@ -1049,7 +1026,7 @@ mod tests {
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        install_in(&scheduler, slot, halves(Band::Frame));
+        installed(&scheduler, slot, halves(Band::Frame));
         // The frame worker held, then the global shelf filled. The guard falls before the
         // scheduler.
         let release = Lift::releasing(&RELEASED);
