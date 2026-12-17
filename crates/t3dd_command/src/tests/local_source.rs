@@ -642,15 +642,11 @@ fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
         assert!(local.next_answer(&registry).is_some());
     }
     // An export reads the calls of its own source: the local one, the only one that called.
-    let script = local
+    let exported = local
         .call(&registry, CallRequest::json("session.export_script", "{}"))
         .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| result.script.clone())
-        })
         .ok_or("a script")?;
+    let script = export_of(&exported)?.script;
     track.world.value = 0;
     // A replay by `script.run`: its calls come from the source of its run (`REPLAYED_SOURCE`),
     // never the number of the local source; their answers go to the box of the script, never to

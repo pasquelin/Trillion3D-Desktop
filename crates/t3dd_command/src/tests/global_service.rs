@@ -4060,9 +4060,8 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
         }
     }
     let exported = exported_with(&session.registry, &mut source, "{}")?;
-    let (text, lost) = (exported.script, exported.lost_calls);
-    assert_eq!(lost, 0);
-    let script = crate::record::Script::parse(&text)?;
+    assert_eq!(exported.lost_calls, 0);
+    let script = crate::record::Script::parse(&exported.script)?;
     // The global call is in the script at the step of the boundary that accepted it, after
     // the calls that boundary applied: the pass of node S2 orders it, not its rank.
     let lines: Vec<(String, Option<u64>)> = script

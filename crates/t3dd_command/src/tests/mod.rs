@@ -1197,6 +1197,11 @@ pub(crate) fn exported_with(
     args: &str,
 ) -> Outcome<crate::scripts::ExportResult> {
     let envelope = called_at_once(registry, source, "session.export_script", args)?;
+    export_of(&envelope)
+}
+
+/// The result `envelope` of `session.export_script` carries: joined means the export was done.
+pub(crate) fn export_of(envelope: &Envelope) -> Outcome<crate::scripts::ExportResult> {
     Ok(envelope
         .result_as::<crate::scripts::ExportResult>()
         .cloned()
