@@ -6,7 +6,9 @@
 use crate::common::{index_with_choices, own, player};
 use t3dd_base::ColorSpace;
 use t3dd_settings::file::read_command_line;
-use t3dd_settings::test_support::{frozen, setting_key};
+#[cfg(feature = "author-files")]
+use t3dd_settings::test_support::frozen;
+use t3dd_settings::test_support::setting_key;
 use t3dd_settings::{
     DeclIndex, EntryValue, ParsedSettingsFile, SettingKey, SettingType, SettingValue,
 };

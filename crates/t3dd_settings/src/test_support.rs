@@ -124,13 +124,16 @@ pub fn frozen_sets(
     host: HostKind,
     sets: &[(&'static str, &'static SettingSetDecl)],
 ) -> SettingsRegistry {
-    or_fail(registry_of_sets(host, sets, FactSet::new(), None))
+    or_fail(
+        registry_of_sets(host, sets, FactSet::new(), None),
+        "the sets are declared and the registry freezes",
+    )
 }
 
 /// Freezes `builder`, with the report of the freeze, or fails the test.
 #[track_caller]
 pub fn frozen(builder: SettingsBuilder) -> (SettingsRegistry, FreezeReport) {
-    or_fail(builder.freeze())
+    or_fail(builder.freeze(), "the registry freezes")
 }
 
 /// Freezes `builder`, or fails the test.
@@ -139,12 +142,13 @@ pub fn freeze(builder: SettingsBuilder) -> SettingsRegistry {
     frozen(builder).0
 }
 
-/// What a freeze gave, or the failure of the test that names its error: the one writing of it.
+/// What a freeze gave, or the failure of the test that says `said` and names its error: the
+/// one writing of it.
 #[track_caller]
-fn or_fail<T>(frozen: Result<T, SettingsError>) -> T {
+fn or_fail<T>(frozen: Result<T, SettingsError>, said: &str) -> T {
     match frozen {
         Ok(frozen) => frozen,
-        Err(error) => panic!("the registry freezes: {error}"),
+        Err(error) => panic!("{said}: {error}"),
     }
 }
 

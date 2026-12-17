@@ -5833,14 +5833,13 @@ mod tests {
         // refused, its setting is kept, as a swap of the same file keeps it, for the next write
         // of the file to copy the list back.
         let mut registry = frozen_sets(HostKind::Game, &[("pin", PinSettings::DECL)]);
-        let index = registry.decl_index().clone();
         let id = crate::test_support::user_profile("player");
         let items = (0..=registry.own.max_list_items)
             .map(|_| SettingValue::Unsigned(1))
             .collect();
         // The list, a million items long, is moved into the file, never copied.
         let parsed = crate::test_support::file_with_owned_values(
-            &index,
+            registry.decl_index(),
             crate::test_support::file_origin(
                 FileLayer::UserProfile(id),
                 "user:profiles/player.json",
