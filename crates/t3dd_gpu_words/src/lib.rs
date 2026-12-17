@@ -45,4 +45,4 @@ pub use seal::{SealWritten, write_seal_table};
 pub use surface::{
     DisplayLinkDesc, DisplayLinkSink, FrameRateRange, HdrMetadata, PresentedKind, SurfaceColorSpace,
 };
-pub use sync::{AccessMask, PassKinds, StageMask};
+pub use sync::{AccessMask, LastAccess, PassKinds, StageMask};

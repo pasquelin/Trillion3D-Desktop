@@ -41,6 +41,22 @@ pub fn length_of(bytes: &[u8]) -> u64 {
 pub const TEST_DEVICE_WAIT: t3dd_base::NanoDuration =
     t3dd_base::NanoDuration::from_duration(TEST_DEVICE_WAIT_LIMIT);
 
+/// The codes of the faults the strict verifier of `device` kept since its opening, each once:
+/// what `gpu.validate.status` says with `from_start`, for the programs of tests of a realization.
+///
+/// # Errors
+///
+/// `gpu.queue_busy` while a list holds the ring at this instant.
+pub fn verifier_fault_codes(
+    device: &crate::GpuDevice,
+) -> Result<Vec<t3dd_base::ErrorCode>, crate::GpuError> {
+    let mut codes = Vec::new();
+    device
+        .verify
+        .status(true, &mut |fault| codes.push(fault.code))?;
+    Ok(codes)
+}
+
 #[cfg(test)]
 /// What an adapter under the floor misses in the tests, and why.
 pub(crate) const BELOW: FloorVerdict = FloorVerdict::Below {

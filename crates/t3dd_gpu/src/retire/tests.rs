@@ -750,6 +750,18 @@ impl DeviceBackend for ProbeDevice {
     fn set_watch_slice(&self, slice_us: u32) {
         self.inner.set_watch_slice(slice_us);
     }
+
+    fn api_validation(&self) -> bool {
+        self.inner.api_validation()
+    }
+
+    fn judges_declared_accesses(&self) -> bool {
+        self.inner.judges_declared_accesses()
+    }
+
+    fn has_layouts(&self) -> bool {
+        self.inner.has_layouts()
+    }
 }
 
 impl SubmitBackend for ProbeDevice {
@@ -1058,6 +1070,10 @@ impl ObjectBackend for ProbeDevice {
 
     fn native_table(&self) -> NativeTableReading {
         self.inner.native_table()
+    }
+
+    fn boundary_word(&self, slot: NativeSlot) -> u64 {
+        self.inner.boundary_word(slot)
     }
 }
 

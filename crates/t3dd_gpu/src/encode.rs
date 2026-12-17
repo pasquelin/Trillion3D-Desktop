@@ -39,6 +39,7 @@ use crate::settings::tape::GpuTapeSettings;
 use crate::tape::cut::PassKinds;
 use crate::tape::kept::KeptTape;
 use crate::tape::recorder::CommandTape;
+use crate::verify::entry::declared_entry_places;
 
 /// A tape of an image, owned: recorded for this image, or kept from one image to the next. A
 /// kept tape whose form the plan chose counts for no word and enters no block: its native form
@@ -218,6 +219,14 @@ impl ImageTapes {
     /// machine. A wait by value (`wait`) never takes part in a cycle.
     pub fn wait_this_image(&mut self, on: QueueRole, of: QueueRole) {
         self.waits.this_image |= pair_bit(on, of);
+    }
+
+    /// The value of `of` that `on` waits for, already submitted; 0 for none (`gpu-L5`, the
+    /// declared waits of a list, `docs/design/gpu.md` amendment 77 line 4).
+    pub(crate) fn wait_value(&self, on: QueueRole, of: QueueRole) -> u64 {
+        wait_place(on, of)
+            .and_then(|place| self.waits.values.get(place).copied())
+            .unwrap_or(0)
     }
 
     /// Whether `on` waits for the submission of `of` in this image.
@@ -623,6 +632,44 @@ impl ImageBlock {
         self.last = self.last.max(last);
     }
 
+    /// Calls `each` with every tape of `tapes` the block encodes, in the order of its encoding
+    /// (group by group, in the order of the image within a group), and the sorts of the cut at
+    /// its head (`gpu-L5`, the declared entry of a list, `docs/design/gpu.md` amendment 77 line
+    /// 5 (a)): a tape of a lease, without a word, or whose kept form the plan chose on `device`
+    /// (its entry made with its form) is passed over, its mark moving on to the next.
+    pub(crate) fn each_tape(
+        &self,
+        device: &GpuDevice,
+        tapes: &ImageTapes,
+        each: &mut dyn FnMut(&CommandTape, PassKinds) -> bool,
+    ) -> bool {
+        let mut pending = PassKinds::NONE;
+        for role in self
+            .roles
+            .get(..usize::from(self.role_count))
+            .unwrap_or(&[])
+        {
+            let role = usize::from(*role);
+            let (from, to) = self.spans.get(role).copied().unwrap_or((1, 0));
+            let held = tapes.tapes.get(widen(from)..=widen(to)).unwrap_or(&[]);
+            for (rank, image_tape) in (from..).zip(held) {
+                let tape = image_tape.command();
+                if tape.header().queue.rank() != role || tape.words() == 0 {
+                    continue;
+                }
+                pending = pending.with(self.marks.after_of(rank).unwrap_or_default());
+                if tape.header().region.lease().is_some() || image_tape.resubmitted(device) {
+                    continue;
+                }
+                if !each(tape, pending) {
+                    return false;
+                }
+                pending = PassKinds::NONE;
+            }
+        }
+        true
+    }
+
     /// Takes its batch and its report, leaving an empty batch of the same queue and kind and
     /// a report of nothing.
     pub(crate) fn take(&mut self) -> (NativeBatch, EncodeReport) {
@@ -807,6 +854,7 @@ impl ImageWork {
         let places = widen(max_per_queue);
         let kept_places = widen(options.kept_tapes()?);
         let tape_places = usize::try_from(per_image.saturating_mul(growth)).unwrap_or(usize::MAX);
+        let entry_places = declared_entry_places(device_options)?;
         Ok(Self {
             tapes: AtomicRefCell::new(None),
             tape_places,
@@ -815,7 +863,11 @@ impl ImageWork {
                 ImageBlock::empty,
             ),
             lists: (0..natives)
-                .map(|_| AtomicRefCell::new(BatchList::with_places(places, kept_places)))
+                .map(|_| {
+                    AtomicRefCell::new(
+                        BatchList::with_places(places, kept_places).declaring(entry_places),
+                    )
+                })
                 .collect(),
             refused: AtomicBool::new(false),
             refusal: AtomicRefCell::new(None),
@@ -1249,7 +1301,7 @@ impl ImageWork {
 
     /// The tapes lent, borrowed for reading by the plan or by a part; `None` when the cell is
     /// held (the image refused) or nothing is lent.
-    fn lent(&self) -> Option<AtomicRef<'_, ImageTapes>> {
+    pub(crate) fn lent(&self) -> Option<AtomicRef<'_, ImageTapes>> {
         let Ok(tapes) = self.tapes.try_borrow() else {
             self.refuse(codes::USAGE_MISMATCH);
             return None;
