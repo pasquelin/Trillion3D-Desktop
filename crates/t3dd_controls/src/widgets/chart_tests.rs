@@ -131,7 +131,7 @@ fn a_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() {
     };
     let size = surface.size;
     // The lines, in the pixels of its surface: padding, title, Dupliquer, Coller.
-    let line = |index: i64| ((size.0 / 2) as f32, list_line_y(&look, index));
+    let line = |index: i64| list_line_middle(&look, size.0, index);
     let play = |menu: &mut Menu, point| {
         click(point)
             .map(|event| menu.event_surface((Level::List, event), &look, &Entries(&ENTRIES), size))
@@ -255,11 +255,9 @@ fn a_locked_vector_keeps_its_proportions_step_by_step_through_zero_and_after_esc
     play(&mut vector, Event::Up((from.0 + 20.0, 10.0), NONE));
     assert_eq!(vector.values(), [1.2, 0.6, 2.4]);
     // Typed: « 0 » then « 0.5 »: the others never stay at zero.
-    let [down, up] = click(from);
-    play(&mut vector, down);
-    play(&mut vector, up);
-    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
-    play(&mut vector, Event::Text("0"));
+    for event in typed_over(from, "0") {
+        play(&mut vector, event);
+    }
     assert_eq!(vector.values(), [0.0, 0.0, 0.0]);
     play(&mut vector, Event::Text(",6"));
     assert_eq!(vector.values(), [0.6, 0.3, 1.2]);
@@ -272,11 +270,9 @@ fn a_locked_vector_keeps_its_proportions_step_by_step_through_zero_and_after_esc
 fn tab_out_of_an_emptied_axis_of_a_locked_vector_puts_back_every_axis_then_types_the_next() {
     let (look, text, spec, rect, mut vector) = vector_rig([1.0, 0.5, 2.0], true);
     let play = |vector: &mut VectorField, event| vector.event(event, rect, &spec, &look, &text);
-    for event in click((30.0, 10.0)) {
+    for event in typed_over((30.0, 10.0), "2") {
         play(&mut vector, event);
     }
-    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
-    play(&mut vector, Event::Text("2"));
     assert_eq!(vector.values(), [2.0, 1.0, 4.0]);
     // Emptied, then Tab: the first comes back, and the next follows it before it is typed.
     play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
@@ -402,13 +398,11 @@ fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_
     for ending in [Event::Key(Key::Escape, NONE), Event::Text("1")] {
         let mut field = ColorField::new(before, None);
         let mut play = |event| field.event_field(event, rect, &look, &text);
-        play(Event::Down(hex_point, NONE));
-        play(Event::Up(hex_point, NONE));
-        play(Event::Key(Key::Letter('a'), COMMAND));
-        assert_eq!(
-            play(Event::Text("#ff0000")),
-            ColorIntent::Changed(rgb(255, 0, 0))
-        );
+        let [down, up, all, typed] = typed_over(hex_point, "#ff0000");
+        for event in [down, up, all] {
+            play(event);
+        }
+        assert_eq!(play(typed), ColorIntent::Changed(rgb(255, 0, 0)));
         let last = match ending {
             Event::Key(..) => play(ending),
             _ => {
@@ -426,11 +420,11 @@ fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_and_the_picker_keeps_i
     let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(rgb(40, 80, 160), None);
-    let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
+    let swatch = field.parts(&look, rect).0;
     for event in click(Rect::middle(swatch)) {
         field.event_field(event, rect, &look, &text);
     }
-    let window = (ColorField::window_size(&look), PICKER_WORDS);
+    let window = picker_window(&look);
     let size = window.0;
     let middle = ((size.0 / 2) as f32, (look.gap + 40) as f32);
     let corner = ((size.0 - look.gap - 1) as f32, look.gap as f32);
@@ -470,7 +464,7 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
             .filter(|intent| *intent != ColorIntent::None)
             .collect()
     };
-    let window = (ColorField::window_size(&look), PICKER_WORDS);
+    let window = picker_window(&look);
     let in_picker = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {
         events
             .iter()
@@ -480,15 +474,10 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     };
     // The value in hexadecimal, clicked, typed and validated.
     let hex_point = ((10 + look.swatch.0 + look.gap + 10) as f32, 20.0);
+    let [down, up, all, typed] = typed_over(hex_point, "#ff8000");
     let intents = play(
         &mut field,
-        &[
-            Event::Down(hex_point, NONE),
-            Event::Up(hex_point, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text("#ff8000"),
-            Event::Key(Key::Enter, NONE),
-        ],
+        &[down, up, all, typed, Event::Key(Key::Enter, NONE)],
     );
     assert_eq!(
         intents,
@@ -599,18 +588,13 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
         field.event_field(event, rect, &look, &text);
     }
     assert!(field.is_open(), "the picker is open");
-    let window = (ColorField::window_size(&look), PICKER_WORDS);
+    let window = picker_window(&look);
     // The field of red, first of the row under the band of hues, in the pixels of the window.
     let row = look.gap * 3 + 140 + 12;
     let red = ((look.gap + 30) as f32, (row + look.control / 2) as f32);
     let mut last = ColorIntent::None;
-    for event in [
-        Event::Down(red, NONE),
-        Event::Up(red, NONE),
-        Event::Key(Key::Letter('a'), COMMAND),
-        Event::Text("200"),
-        Event::Key(Key::Enter, NONE),
-    ] {
+    let [down, up, all, typed] = typed_over(red, "200");
+    for event in [down, up, all, typed, Event::Key(Key::Enter, NONE)] {
         let intent = field.event_window(event, (&text, &look), window);
         if intent != ColorIntent::None {
             last = intent;
@@ -788,10 +772,7 @@ fn tabs_that_do_not_fit_stay_in_their_band_the_chosen_shown_the_rest_in_the_menu
     let lines = 3 * look.control + 2 * look.menu_gap + 2 * look.menu_padding;
     assert_eq!(surface.size.1, lines, "every tab");
     let size = surface.size;
-    let first = (
-        (size.0 / 2) as f32,
-        (look.menu_padding + look.control / 2) as f32,
-    );
+    let first = list_line_middle(&look, size.0, 0);
     strip.event_surface(Event::Down(first, NONE), &look, (&TABS, 2), size);
     assert_eq!(
         strip.event_surface(Event::Up(first, NONE), &look, (&TABS, 2), size),
@@ -2222,7 +2203,7 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
     assert_eq!(surface.side, Side::Below);
     // Its third line, in the pixels of its surface.
     let size = surface.size;
-    let line = ((size.0 / 2) as f32, list_line_y(&look, 2));
+    let line = list_line_middle(&look, size.0, 2);
     let [down, up] = click(line);
     bar.event_surface((Level::List, down), &look, &items, size);
     assert_eq!(

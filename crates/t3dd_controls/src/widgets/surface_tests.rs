@@ -3,7 +3,9 @@
 //! window), its events in its own pixels, what closes it, and nothing allocated at a second
 //! opening.
 
-use super::test_kit::{NONE, PICKER_WORDS, canvas, click, drag, list_line_y, look_and_text, text};
+use super::test_kit::{
+    NONE, canvas, click, drag, list_line_middle, list_line_y, look_and_text, picker_window, text,
+};
 use super::window::Grip;
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
@@ -183,7 +185,7 @@ fn the_release_of_the_press_that_opens_a_list_never_chooses() {
     else {
         panic!("open");
     };
-    let first = (20.0, (look.menu_padding + look.control / 2) as f32);
+    let first = (20.0, list_line_y(&look, 0));
     assert_eq!(
         select.event_surface(Event::Up(first, NONE), &look, options, size),
         Intent::None
@@ -487,7 +489,7 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
     let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
-    let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
+    let swatch = field.parts(&look, rect).0;
     let [down, up] = click(Rect::middle(swatch));
     field.event_field(down, rect, &look, &text);
     assert_eq!(
@@ -499,9 +501,8 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
     field.draw(&mut window, &text, &look, rect);
     let below = (rect.bottom()..400).all(|y| (0..400).all(|x| window.pixel(x, y) == ground));
     assert!(below, "nothing of the picker in the window of the field");
-    let words = PICKER_WORDS;
-    let size = ColorField::window_size(&look);
-    let content = (size, words);
+    let content = picker_window(&look);
+    let (size, words) = content;
     // Drawn at an origin of a larger canvas, it is the same as drawn at (0, 0) of its own.
     let mut own = canvas(size.0 as u32, size.1 as u32);
     field.draw_window(&mut own, (&text, &look), content);
@@ -562,10 +563,10 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
 fn a_picker_opened_again_allocates_nothing() {
     let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 200, look.control);
-    let swatch = Rect::middle(Rect::new(rect.x, rect.y, look.swatch.0, rect.h));
     let mut own = canvas(400, 400);
     let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
-    let content = (ColorField::window_size(&look), PICKER_WORDS);
+    let swatch = Rect::middle(field.parts(&look, rect).0);
+    let content = picker_window(&look);
     let mut open_draw_close = |field: &mut ColorField| {
         for event in click(swatch) {
             field.event_field(event, rect, &look, &text);
@@ -791,7 +792,7 @@ fn a_field_of_a_file_folds_its_tools_into_one_box_that_opens_them_in_a_menu() {
     };
     assert_eq!(surface.anchor, more, "under « ⋯ »");
     let size = (surface.size.0, surface.size.1);
-    let line = |index: i64| ((size.0 / 2) as f32, list_line_y(&look, index));
+    let line = |index: i64| list_line_middle(&look, size.0, index);
     let choose = |asset: &mut AssetField, index: i64| {
         let [down, up] = click(line(index));
         [down, up].map(|event| asset.event_surface(event, (&text, &look), &FILES, size))

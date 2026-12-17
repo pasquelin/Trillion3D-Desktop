@@ -266,9 +266,8 @@ impl Canvas {
 
     /// Walks the rows of `other` laid with its top left at `x`, `y`: for each, gives `op` the
     /// pixels of this canvas inside the clip and the pixels of `other` over them, of one length.
-    /// The operation is a type of its own for each caller, laid in line: no call through a
-    /// pointer, no allocation.
-    #[inline]
+    /// The operation is a type of its own for each caller: no call through a pointer, no
+    /// allocation.
     fn each_clipped_row(
         &mut self,
         other: &Self,

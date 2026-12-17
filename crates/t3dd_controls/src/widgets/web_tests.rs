@@ -1212,7 +1212,7 @@ fn a_menu_keeps_8_at_its_end_for_its_bar_writes_its_shortcuts_in_10_and_grows_to
     let mut menu = Menu::default();
     menu.open_beside(Rect::new(0, 0, 40, 40));
     let size = (200, 40);
-    let middle = (100.0, (look.menu_padding + look.control / 2) as f32);
+    let middle = (100.0, list_line_y(&look, 0));
     menu.event_surface(
         (Level::List, Event::Move(middle, NONE)),
         &look,
@@ -1313,10 +1313,7 @@ fn a_list_framed_under_a_search_shows_the_hand_over_its_lines_and_the_bar_of_tex
     let middle_x = (size.0 / 2) as f32;
     assert_eq!(at((middle_x, (look.control / 2) as f32)), Cursor::Text);
     let list_top = look.control + look.menu_gap;
-    let first = (
-        middle_x,
-        (list_top + look.menu_padding + look.control / 2) as f32,
-    );
+    let first = (middle_x, list_top as f32 + list_line_y(&look, 0));
     assert_eq!(at(first), Cursor::Pointer);
 }
 

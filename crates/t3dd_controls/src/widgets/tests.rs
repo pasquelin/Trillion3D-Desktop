@@ -292,13 +292,8 @@ fn exact_spec() -> NumberSpec {
 fn type_number(typed: &str, spec: &NumberSpec, look: &Look, text: &Text) -> Vec<Intent> {
     let mut field = NumberField::new(3.0);
     let inside = (40.0, 20.0);
-    let events = [
-        Event::Down(inside, NONE),
-        Event::Up(inside, NONE),
-        Event::Key(Key::Letter('a'), COMMAND),
-        Event::Text(typed),
-        Event::Key(Key::Enter, NONE),
-    ];
+    let [down, up, all, typed] = typed_over(inside, typed);
+    let events = [down, up, all, typed, Event::Key(Key::Enter, NONE)];
     play_number(&mut field, &events, spec, look, text)
 }
 
@@ -317,13 +312,14 @@ fn typing_a_number_then_enter_gives_it() {
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(3.0);
     let inside = (40.0, 20.0);
+    let [down, up, all, typed] = typed_over(inside, "1");
     let intents = play_number(
         &mut field,
         &[
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text("1"),
+            down,
+            up,
+            all,
+            typed,
             Event::Text("2"),
             Event::Text(","),
             Event::Text("5"),
@@ -399,8 +395,7 @@ fn a_field_given_the_focus_back_selects_all_its_text_and_typing_replaces_it() {
 
 #[test]
 fn a_drag_moves_the_value_by_its_step_per_point_and_shift_by_ten() {
-    let look = crate::widgets::test_kit::look(1.0);
-    let text = text(1.0);
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(1.0);
     let intents = play_number(
@@ -590,12 +585,7 @@ fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
     let spec = exact_spec();
     let mut vector = VectorField::new([1.0, 2.0, 3.0], false);
     let first = (rect.x as f32 + 20.0, inside.1);
-    for event in [
-        Event::Down(first, NONE),
-        Event::Up(first, NONE),
-        Event::Key(Key::Letter('a'), COMMAND),
-        Event::Text("7"),
-    ] {
+    for event in typed_over(first, "7") {
         vector.event(event, rect, &spec, &look, &text);
     }
     assert_eq!(
@@ -610,13 +600,14 @@ fn a_number_emptied_then_validated_comes_back_to_its_value_of_before() {
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(12.0);
     let inside = (40.0, 20.0);
+    let [down, up, all, typed] = typed_over(inside, "7");
     let intents = play_number(
         &mut field,
         &[
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text("7"),
+            down,
+            up,
+            all,
+            typed,
             Event::Key(Key::Backspace, NONE),
             Event::Key(Key::Enter, NONE),
         ],
@@ -867,15 +858,10 @@ fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
     let spec = NumberSpec::new(1.0, 0).within(0.0, 100.0);
     let mut field = NumberField::new(50.0);
     let inside = (40.0, 20.0);
+    let [down, up, all, typed] = typed_over(inside, "250");
     let intents = play_number(
         &mut field,
-        &[
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text("250"),
-            Event::Down((500.0, 500.0), NONE),
-        ],
+        &[down, up, all, typed, Event::Down((500.0, 500.0), NONE)],
         &spec,
         &look,
         &text,
@@ -895,15 +881,10 @@ fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
     );
     assert_eq!(intents.last(), Some(&Intent::Committed(0.0)));
     let mut field = NumberField::new(50.0);
+    let [down, up, all, typed] = typed_over(inside, "-");
     let intents = play_number(
         &mut field,
-        &[
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text("-"),
-            Event::FocusLost,
-        ],
+        &[down, up, all, typed, Event::FocusLost],
         &spec,
         &look,
         &text,

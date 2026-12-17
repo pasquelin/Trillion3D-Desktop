@@ -440,7 +440,7 @@ fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
     };
     assert_eq!(surface.anchor, list, "it hangs from the end of the bar");
     // The third line, the lights, in the pixels of the surface.
-    let lights = ((surface.size.0 / 2) as f32, list_line_y(&look, 2));
+    let lights = list_line_middle(&look, surface.size.0, 2);
     let [down, up] = click(lights);
     panel.event_surface(down, &look, (&shelf, all), surface.size);
     assert_eq!(
@@ -1671,6 +1671,12 @@ fn form_rect() -> (Rect, i64) {
     (Rect::new(0, 0, 400, 600), 0)
 }
 
+/// A blank canvas the size of where the forms of these tests lie.
+fn form_canvas() -> Canvas {
+    let (rect, _) = form_rect();
+    canvas(rect.w as u32, rect.h as u32)
+}
+
 /// A form of `FIELDS` at their defaults, where it lies, and the look and the text it is laid with.
 fn form_rig() -> (Look, Text, (Rect, i64), Form) {
     let (look, text) = look_and_text();
@@ -1687,7 +1693,7 @@ fn bounded_form(look: &Look, text: &Text) -> (Form, Rect, Canvas) {
         look,
     );
     let control = form_line(look, 1).control;
-    let mut drawn = canvas(400, 600);
+    let mut drawn = form_canvas();
     form.draw(&mut drawn, (text, look), form_rect(), (&FIELDS, ""));
     (form, control, drawn)
 }
@@ -1751,9 +1757,9 @@ fn the_prompt_stands_under_its_name_on_four_lines_and_enter_breaks_a_line() {
     let prompt = line.control;
     assert_eq!((prompt.x, prompt.w), (0, 400), "the width of the line");
     let mut form = Form::new(&fields, &[], &look);
-    let mut drawn = canvas(400, 600);
+    let mut drawn = form_canvas();
     form.draw(&mut drawn, (&text, &look), rect, (&fields, REFUSAL));
-    let (name, blank) = (line.label, canvas(400, 600));
+    let (name, blank) = (line.label, form_canvas());
     let inked = (name.x..name.x + 60)
         .any(|x| (name.y..name.bottom()).any(|y| drawn.pixel(x, y) != blank.pixel(x, y)));
     assert!(inked, "its name above its box");
@@ -1897,7 +1903,7 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
     assert!(fields[0].required && fields[0].default == FormValue::Text(""));
     let mut form = Form::new(&fields, &[], &look);
     let drawn = |form: &mut Form| {
-        let mut drawn = canvas(400, 600);
+        let mut drawn = form_canvas();
         form.draw(&mut drawn, (&text, &look), rect, (&fields, REFUSAL));
         drawn
     };
@@ -1905,7 +1911,6 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
     let play = |form: &mut Form, event| {
         let _ = form.event_form(event, (&text, &look), rect, &fields);
     };
-    let whole = Rect::new(0, 0, 400, 600);
     assert_eq!(edge(&mut form), Some(look.field_edge), "shown");
     for event in click(Rect::middle(prompt)) {
         play(&mut form, event);
@@ -1917,7 +1922,7 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
     play(&mut form, Event::FocusLost);
     assert_eq!(edge(&mut form), Some(look.field_edge), "emptied, then left");
     assert!(
-        !danger_within(&drawn(&mut form), &look, whole),
+        !danger_within(&drawn(&mut form), &look, rect.0),
         "no alert before a sending"
     );
     let height = form.height((&text, &look), &fields);
@@ -1956,7 +1961,7 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
         play(&mut form, event);
     }
     assert!(
-        !danger_within(&drawn(&mut form), &look, whole),
+        !danger_within(&drawn(&mut form), &look, rect.0),
         "accepted at once"
     );
     assert!(form.send(&fields));
@@ -2010,9 +2015,9 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     // An unbounded number has none: its whole control is typed.
     let seed = form_line(&look, 2).control;
     let start = ((seed.x + 6) as f32, Rect::middle(seed).1);
-    clicked(&mut form, start);
-    play(&mut form, Event::Key(Key::Letter('a'), COMMAND));
-    play(&mut form, Event::Text("42"));
+    for event in typed_over(start, "42") {
+        play(&mut form, event);
+    }
     assert_eq!(
         play(&mut form, Event::Key(Key::Enter, NONE)),
         FormIntent::Committed(2)
@@ -2452,7 +2457,7 @@ fn the_pointer_gone_puts_out_the_search_of_the_models_while_the_list_holds_a_pre
     let models = studio(5_000);
     let (mut choice, size) = opened_models(&look, &text, &models);
     choice.event_surface(Event::Text("a"), (&text, &look), &models, size);
-    let y = (look.menu_padding + look.control / 2) as f32;
+    let y = list_line_y(&look, 0);
     let over_clear = (0..size.0).rev().map(|x| (x as f32, y)).find(|point| {
         choice.event_surface(Event::Move(*point, NONE), (&text, &look), &models, size);
         choice.surface_cursor(&look, &models, (size, *point)) == super::Cursor::Pointer

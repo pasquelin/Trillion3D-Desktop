@@ -51,10 +51,26 @@ pub(super) fn list_line_y(look: &super::Look, index: i64) -> f32 {
     (look.menu_padding + index * (look.control + look.menu_gap) + look.control / 2) as f32
 }
 
+/// The middle of the line `index` of a list of lines a control high, `width` wide, in the pixels
+/// of its surface.
+#[cfg(test)]
+pub(super) fn list_line_middle(look: &super::Look, width: i64, index: i64) -> (f32, f32) {
+    ((width / 2) as f32, list_line_y(look, index))
+}
+
 /// The words of the buttons of the window of a picker of a color, in the tests: the one that
 /// keeps, the one that puts back.
 #[cfg(test)]
 pub(super) const PICKER_WORDS: super::color::PickerWords<'static> = ("Valider", "Annuler");
+
+/// The window of a picker of a color laid with `look`, in the tests: its size and the words of its
+/// buttons.
+#[cfg(test)]
+pub(super) fn picker_window(
+    look: &super::Look,
+) -> ((i64, i64), super::color::PickerWords<'static>) {
+    (super::color::ColorField::window_size(look), PICKER_WORDS)
+}
 
 /// The text at `scale` made with `values`.
 pub fn text_with(scale: f64, values: &crate::settings::TextValues) -> Text {
@@ -115,6 +131,22 @@ const CLICK_EVENTS: usize = 2;
 /// A press and a release at `point`.
 pub fn click(point: (f32, f32)) -> [Event<'static>; CLICK_EVENTS] {
     [Event::Down(point, NONE), Event::Up(point, NONE)]
+}
+
+/// Fixed (structure): the events of a value typed over: a click, all its text chosen, the text.
+#[cfg(test)]
+const TYPED_OVER_EVENTS: usize = 4;
+
+/// A click at `point`, all the text there chosen, then `value` typed over it.
+#[cfg(test)]
+pub(super) fn typed_over(point: (f32, f32), value: &str) -> [Event<'_>; TYPED_OVER_EVENTS] {
+    let [down, up] = click(point);
+    [
+        down,
+        up,
+        Event::Key(super::Key::Letter('a'), COMMAND),
+        Event::Text(value),
+    ]
 }
 
 /// The events of a press at `from`, a move to `to`, and a release there.

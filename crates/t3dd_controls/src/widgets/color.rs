@@ -333,7 +333,7 @@ impl ColorField {
 
     /// The parts of the field at `rect`: the swatch, the value in hexadecimal, the reset. The
     /// swatch alone takes the whole of it, its value nowhere.
-    fn parts(&self, look: &Look, rect: Rect) -> (Rect, Rect, Option<Rect>) {
+    pub(super) fn parts(&self, look: &Look, rect: Rect) -> (Rect, Rect, Option<Rect>) {
         if self.swatch_only {
             return (rect, Rect::new(rect.right(), rect.y, 0, rect.h), None);
         }
@@ -1041,13 +1041,16 @@ mod tests {
     use super::super::test_kit;
     use super::*;
 
-    /// The window of the picker laid with `text` and `look`: its picker, its size, the words of
-    /// its buttons.
-    fn picker((text, look): (&Text, &Look)) -> (Picker, (i64, i64), PickerWords<'static>) {
-        let size = ColorField::window_size(look);
-        let frame = Rect::new(0, 0, size.0, size.1);
-        let (picker, _) = ColorField::window_parts((text, look), frame, test_kit::PICKER_WORDS);
-        (picker, size, test_kit::PICKER_WORDS)
+    /// The window of the picker laid with `text` and `look`: its picker, and its size with the
+    /// words of its buttons.
+    fn picker((text, look): (&Text, &Look)) -> (Picker, ((i64, i64), PickerWords<'static>)) {
+        let window = test_kit::picker_window(look);
+        let ((width, height), words) = window;
+        let frame = Rect::new(0, 0, width, height);
+        (
+            ColorField::window_parts((text, look), frame, words).0,
+            window,
+        )
     }
 
     /// A click in the middle of `part`, each of its events given to `play`.
@@ -1069,9 +1072,11 @@ mod tests {
         value: &'static str,
         mut play: impl FnMut(&mut ColorField, Event<'static>) -> R,
     ) -> R {
-        press(field, part, &mut play);
-        play(field, Event::Key(Key::Letter('a'), test_kit::COMMAND));
-        play(field, Event::Text(value))
+        let [down, up, all, typed] = test_kit::typed_over(Rect::middle(part), value);
+        for event in [down, up, all] {
+            play(field, event);
+        }
+        play(field, typed)
     }
 
     #[test]
@@ -1084,7 +1089,7 @@ mod tests {
             field.event_field(event, rect, &look, &text)
         });
         assert!(field.is_open());
-        let content = (ColorField::window_size(&look), test_kit::PICKER_WORDS);
+        let content = test_kit::picker_window(&look);
         let size = content.0;
         let mut canvas = test_kit::canvas(size.0 as u32, size.1 as u32);
         field.draw_window(&mut canvas, (&text, &look), content);
@@ -1140,10 +1145,9 @@ mod tests {
         );
         // In the picker, a field of a channel typed in, then a press on the square: the drag
         // starts at once.
-        let (picker, size, words) = picker((&text, &look));
-        let in_picker = |field: &mut ColorField, event| {
-            field.event_window(event, (&text, &look), (size, words))
-        };
+        let (picker, window) = picker((&text, &look));
+        let in_picker =
+            |field: &mut ColorField, event| field.event_window(event, (&text, &look), window);
         press(&mut field, picker.channels[0], in_picker);
         in_picker(&mut field, Event::Text("7"));
         let corner = ((picker.square.right() - 1) as f32, picker.square.y as f32);
@@ -1165,10 +1169,9 @@ mod tests {
         press(&mut field, swatch, |field, event| {
             field.event_field(event, rect, &look, &text)
         });
-        let (picker, size, words) = picker((&text, &look));
-        let in_picker = |field: &mut ColorField, event| {
-            field.event_window(event, (&text, &look), (size, words))
-        };
+        let (picker, window) = picker((&text, &look));
+        let in_picker =
+            |field: &mut ColorField, event| field.event_window(event, (&text, &look), window);
         type_over(&mut field, picker.channels[0], "7", in_picker);
         // One click in green: red is kept and green is typed, no second click.
         press(&mut field, picker.channels[1], in_picker);
@@ -1186,10 +1189,9 @@ mod tests {
         press(&mut field, swatch, |field, event| {
             field.event_field(event, rect, &look, &text)
         });
-        let (picker, size, words) = picker((&text, &look));
-        let in_picker = |field: &mut ColorField, event| {
-            field.event_window(event, (&text, &look), (size, words))
-        };
+        let (picker, window) = picker((&text, &look));
+        let in_picker =
+            |field: &mut ColorField, event| field.event_window(event, (&text, &look), window);
         type_over(&mut field, picker.channels[0], "7", in_picker);
         // Another application in front, then this window again.
         in_picker(&mut field, Event::FocusLost);
@@ -1286,10 +1288,10 @@ mod tests {
         press(&mut field, swatch, |field, event| {
             field.event_field(event, rect, &look, &text)
         });
-        let (picker, size, words) = picker((&text, &look));
+        let (picker, window) = picker((&text, &look));
         for channel in picker.channels {
             type_over(&mut field, channel, "7", |field, event| {
-                field.event_window(event, (&text, &look), (size, words))
+                field.event_window(event, (&text, &look), window)
             });
         }
         assert!(field.channels[2].is_editing(), "blue typed");
@@ -1320,9 +1322,9 @@ mod tests {
             ColorIntent::Changed(rgb(255, 0, 0))
         );
         assert!(field.is_open() && !field.typed_in_picker());
-        let (picker, size, words) = picker((&text, &look));
+        let (picker, window) = picker((&text, &look));
         type_over(&mut field, picker.channels[2], "64", |field, event| {
-            field.event_window(event, (&text, &look), (size, words))
+            field.event_window(event, (&text, &look), window)
         });
         assert!(field.typed_in_picker(), "a channel");
         assert_eq!(

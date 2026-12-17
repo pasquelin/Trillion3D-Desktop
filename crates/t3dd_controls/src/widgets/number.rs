@@ -650,16 +650,18 @@ impl NumberField {
         self.draw_value(canvas, (text, look), spec, rect);
     }
 
-    /// Draws the letter of the axis of `spec`, if it has one, in its slot at the start of `rect`:
-    /// muted, centred, in the words of a label (the color alone names nothing). Gives the frame of
-    /// the field.
-    fn draw_letter(
-        &self,
+    /// Draws what every way of showing the field starts with: the letter of its axis, if it has
+    /// one, then the frame of the field (edged while it is typed in), its value in the style of a
+    /// value. Gives the frame.
+    fn draw_frame(
+        &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         spec: &NumberSpec,
         rect: Rect,
     ) -> Rect {
+        // The letter: muted, centred in its slot, in the words of a label (the color alone names
+        // nothing).
         if !spec.letter.is_empty() {
             let style = look.menu_style;
             let slot = look.letter_slot.0;
@@ -675,20 +677,7 @@ impl NumberField {
                 spec.letter,
             );
         }
-        spec.framed(look, rect)
-    }
-
-    /// Draws what every way of showing the field starts with: the letter of its axis, if it has
-    /// one, then the frame of the field (edged while it is typed in), its value in the style of a
-    /// value. Gives the frame.
-    fn draw_frame(
-        &mut self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        spec: &NumberSpec,
-        rect: Rect,
-    ) -> Rect {
-        let rect = self.draw_letter(canvas, (text, look), spec, rect);
+        let rect = spec.framed(look, rect);
         self.field.set_style(look.value_style);
         let edge = self.is_editing().then_some(look.text);
         paint::field_frame(canvas, look, rect, self.disabled, edge);
