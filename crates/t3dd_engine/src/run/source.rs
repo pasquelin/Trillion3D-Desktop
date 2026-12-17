@@ -1571,7 +1571,9 @@ mod tests {
     use super::super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
     use super::super::start::pass_counts;
     use super::super::tests::{answer, commands_of, launch_in, run_a_little};
-    use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
+    use super::super::world::{
+        WorldFacts, main_rate, main_rules, main_types, main_world, world_declarations,
+    };
     use super::{
         ApplyJob, CompileEnd, CompileJob, FacadeServices, FacadeSorter, Fate, IDLE, NodeOrigin,
         RecipeCompiler, RunOutcome, apply_body, compile_body,
@@ -1912,7 +1914,8 @@ mod tests {
         );
         let registry = service.registry();
         let rate = main_rate(registry);
-        let types = main_types(&host).unwrap_or_else(|error| panic!("{error:?}"));
+        let types = main_types(&world_declarations(Some(&host)), &host)
+            .unwrap_or_else(|error| panic!("{error:?}"));
         let rules = main_rules(
             registry,
             &WorldFacts {

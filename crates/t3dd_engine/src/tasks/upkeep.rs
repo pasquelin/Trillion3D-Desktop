@@ -25,7 +25,7 @@ use t3dd_tasks::{
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
 use super::{SchedulerFacts, scheduler_config};
-use crate::boot::facts::{energy_facts, topology_facts};
+use crate::boot::facts::{energy_facts, frame_worker_facts, topology_facts};
 use crate::settings::{memory_sets, task_sets};
 
 /// What a rereading of the topology gives back: the topology and the energy read, or why the
@@ -433,8 +433,8 @@ impl UpkeepOut {
         self.reread_waits.load(Ordering::Acquire)
     }
 
-    /// A rereading was asked, or ended: the conductor woken, the facade asks a lot, whose return
-    /// posts the pump.
+    /// A rereading was asked, or ended, or facts wait in the pump: the conductor woken, the facade
+    /// asks a lot, whose return posts the pump.
     fn wants_the_pump(&self) {
         self.reread_waits.store(true, Ordering::Release);
         self.wake.wake();
@@ -496,6 +496,9 @@ struct Pump {
     /// The configuration the scheduler took last: a topology read again whose facts move
     /// nothing in the registry goes to the scheduler with it.
     in_force: SchedulerConfig,
+    /// The cache domain of each frame worker, as `cpu.levels` says them last
+    /// (`SchedulerControl::frame_worker_domains`).
+    frame_domains: Vec<u16>,
 }
 
 /// The pump of the host that runs a conductor, while it runs.
@@ -575,6 +578,8 @@ pub(crate) fn start_pump(parts: PumpParts<'_>) -> Arc<UpkeepOut> {
         out: Arc::clone(&out),
         pending: None,
         in_force: scheduler_config(settings, &memory_sets(settings), resolution_ns),
+        // Those the start wrote in `cpu.levels` (`run::start`).
+        frame_domains: scheduler.control().frame_worker_domains(),
     });
     out
 }
@@ -727,6 +732,25 @@ fn pump(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
 }
 
 impl Pump {
+    /// The frame workers of each level told again in `cpu.levels` (docs/design/core.md amendment
+    /// 49 point 3), once the scheduler took a plan: when it placed them otherwise than the fact
+    /// says — the facts of a topology read again say none —, or when `retold`: the scheduler runs
+    /// on another topology, whose domains are other ones. The fact goes with the next pass of the
+    /// pump; its pass in the registry recomputes the settings that read it. Off the frame: it
+    /// allocates.
+    fn tell_frame_workers(&mut self, domains: Vec<u16>, retold: bool) {
+        if !retold && domains == self.frame_domains {
+            return;
+        }
+        frame_worker_facts(
+            self.pending.get_or_insert_with(FactSet::new),
+            &self.upkeep.topology,
+            &domains,
+        );
+        self.frame_domains = domains;
+        self.out.wants_the_pump();
+    }
+
     /// One pass of the pump, its cell held.
     fn serve(&mut self) {
         self.upkeep
@@ -767,6 +791,11 @@ impl Pump {
     /// once, by the job of `task.*`, with the configuration in force.
     fn take_reread(&mut self) {
         self.upkeep.take_reread(&mut self.pending);
+        if self.upkeep.topology_waits == TopologyWait::Facts {
+            // The facts of the topology read again say no frame worker: the next application
+            // tells those the scheduler placed (`tell_frame_workers`).
+            self.frame_domains.clear();
+        }
         let Some(read) = &self.upkeep.topology_read else {
             return;
         };
@@ -820,11 +849,15 @@ pub(crate) fn apply_task_values(
     let applied = control.apply(&config, &topology);
     let after = control.topology();
     let changed = !after.same_machine(&before);
+    // Where the frame workers are now, read out of the cell: a growth refused part way may have
+    // placed some all the same.
+    let domains = control.frame_worker_domains();
     let mut cell = PUMP.locked();
     let Some(pump) = cell.as_mut() else {
         return changed.then_some(after);
     };
-    match applied {
+    // What the application tells, and whether the scheduler runs on another topology since.
+    let (told, retold) = match applied {
         Ok(report) => {
             pump.in_force = config;
             if with_read {
@@ -845,7 +878,10 @@ pub(crate) fn apply_task_values(
             if changed {
                 pump.upkeep.topology = after.clone();
             }
-            (changed || report.topology_changed).then_some(after)
+            (
+                (changed || report.topology_changed).then_some(after),
+                with_read || changed,
+            )
         }
         Err(refused) => {
             t3dd_journal::journal!(
@@ -872,7 +908,9 @@ pub(crate) fn apply_task_values(
             if changed {
                 pump.upkeep.topology = after.clone();
             }
-            changed.then_some(after)
+            (changed.then_some(after), read_taken || changed)
         }
-    }
+    };
+    pump.tell_frame_workers(domains, retold);
+    told
 }

@@ -230,6 +230,21 @@ impl SchedulerControl {
         self.shared.topology.locked().clone()
     }
 
+    /// The cache domain of each frame worker in its place and not asked to leave, by its index in
+    /// `CpuTopology::domains` of the topology it runs on: the plan of workers as it is applied
+    /// (`WorkerPlan::frame_domains` for the workers that run). Read on the words of the places,
+    /// without a lock; off the frame: it allocates.
+    pub fn frame_worker_domains(&self) -> Vec<u16> {
+        let shared = &self.shared;
+        shared.slots[..shared.worker_places]
+            .iter()
+            .filter(|slot| {
+                slot.occupant() == Occupant::FrameWorker && !slot.state.departure_asked()
+            })
+            .filter_map(|slot| u16::try_from(slot.state.domain.load(Ordering::Relaxed)).ok())
+            .collect()
+    }
+
     /// Starts `count` more workers of `family`, in free places, each with its domain and
     /// the units `task.pin_workers` gives it.
     fn grow(&self, family: Family, count: u32, resolved: &Resolved) -> Result<(), TaskError> {

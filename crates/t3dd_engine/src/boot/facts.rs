@@ -16,6 +16,7 @@ use t3dd_settings::fact_names::{
 use t3dd_settings::{CpuLevel, FactSet, FactValue};
 use t3dd_topology::{
     CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription, TopologyFact,
+    UnitSet,
 };
 use t3dd_user_folders::UserFolders;
 
@@ -63,12 +64,14 @@ fn folder(path: Option<&std::path::Path>) -> FactValue {
         .map_or(FactValue::Absent, |text| FactValue::Text(Box::from(text)))
 }
 
-/// The levels of `topology` as the fact `cpu.levels`.
-fn levels_of(topology: &CpuTopology) -> FactValue {
+/// The levels of `topology` as the fact `cpu.levels`, each with the frame workers
+/// `frame_workers` gives it by its rank in `CpuTopology::levels` (0 where it gives none).
+fn levels_of(topology: &CpuTopology, frame_workers: &[u32]) -> FactValue {
     let levels: Vec<CpuLevel> = topology
         .levels()
         .iter()
-        .filter_map(|level| {
+        .enumerate()
+        .filter_map(|(rank, level)| {
             Some(CpuLevel {
                 name: NameKey::new(level.label.as_str()).ok()?,
                 available: u32::from(level.units_permitted),
@@ -76,9 +79,7 @@ fn levels_of(topology: &CpuTopology) -> FactValue {
                 l1d_bytes: u64::from(level.l1d_bytes),
                 l2_bytes: level.l2_bytes,
                 cores_per_l2: u32::from(level.cores_per_l2),
-                // The topology says no plan of workers: the facade fills it from the plan
-                // applied (docs/design/core.md amendment 49 point 3).
-                frame_workers: 0,
+                frame_workers: frame_workers.get(rank).copied().unwrap_or(0),
             })
         })
         .collect();
@@ -98,9 +99,39 @@ fn available_total(topology: &CpuTopology) -> u64 {
 /// function for the start, a topology given, and every rereading.
 pub fn topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
     let units = count(available_total(topology));
-    facts.set(CPU_LEVELS, levels_of(topology));
+    // The topology says no plan of workers: the facade fills them from the plan applied, once
+    // the scheduler runs on it (`frame_worker_facts`, docs/design/core.md amendment 49 point 3).
+    facts.set(CPU_LEVELS, levels_of(topology, &[]));
     facts.set(CPU_ALLOWED_UNITS, units.clone());
     facts.set(CPU_AVAILABLE_TOTAL, units);
+}
+
+/// The fact `cpu.levels` of `topology` with, for each level, the frame workers the scheduler
+/// placed on it: `frame_domains`, the cache domain of each frame worker that runs
+/// (`SchedulerControl::frame_worker_domains`), each taken to its level by `topology` — the
+/// fastest level whose permitted units meet the domain, the units of the frame workers being
+/// those of the fastest levels. Never supposed of a machine (DEC-148): counted from the plan
+/// applied. Off the frame: it allocates.
+pub fn frame_worker_facts(facts: &mut FactSet, topology: &CpuTopology, frame_domains: &[u16]) {
+    let levels = topology.levels();
+    let units_of_levels: Vec<UnitSet> = levels
+        .iter()
+        .map(|level| topology.permitted_units_of_level(level.rank))
+        .collect();
+    let mut counts = vec![0_u32; levels.len()];
+    for domain in frame_domains {
+        let Some(domain) = topology.domains().get(usize::from(*domain)) else {
+            continue;
+        };
+        if let Some(count) = units_of_levels
+            .iter()
+            .position(|units| units.meets(&domain.units))
+            .and_then(|rank| counts.get_mut(rank))
+        {
+            *count += 1;
+        }
+    }
+    facts.set(CPU_LEVELS, levels_of(topology, &counts));
 }
 
 /// What the host is, as facts.
@@ -256,5 +287,77 @@ pub fn energy_of(facts: &FactSet, read: &EnergyState) -> EnergyState {
             })
             .copied()
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_settings::fact_names::CPU_LEVELS;
+    use t3dd_settings::{FactSet, FactValue};
+    use t3dd_topology::{
+        CpuTopology, DomainDescription, LevelDescription, TopologyDescription, UnitSet,
+    };
+
+    /// Fixed (test): the cores of each of the two levels of the machine of the test.
+    const CORES: u16 = 4;
+
+    /// Fixed (test): the cache line and the page of the machine of the test, in bytes.
+    const LINE_AND_PAGE: (u32, u32) = (64, 4_096);
+
+    /// A machine of two levels of `CORES` cores, each in a cache domain of its own: domain 0
+    /// over the fast level, domain 1 over the slow one.
+    fn two_levels() -> CpuTopology {
+        let mut description = TopologyDescription::of_levels(
+            vec![
+                LevelDescription::cores("performance", CORES),
+                LevelDescription::cores("efficiency", CORES),
+            ],
+            LINE_AND_PAGE.0,
+            LINE_AND_PAGE.1,
+        );
+        let domain = |units: UnitSet| DomainDescription {
+            units,
+            last_level_bytes: None,
+            memory_node: 0,
+        };
+        description.domains = vec![
+            domain(UnitSet::range(0, CORES)),
+            domain(UnitSet::range(CORES, CORES)),
+        ];
+        CpuTopology::from_description(&description)
+            .unwrap_or_else(|refused| panic!("the machine of the test: {refused}"))
+    }
+
+    /// The frame workers of each level `cpu.levels` says in `facts`.
+    fn said(facts: &FactSet) -> Vec<u32> {
+        let FactValue::Levels(levels) = facts.get(CPU_LEVELS) else {
+            panic!("cpu.levels is written");
+        };
+        levels.iter().map(|level| level.frame_workers).collect()
+    }
+
+    /// The frame workers of each level `cpu.levels` says, the frame workers in `domains`.
+    fn frame_workers(topology: &CpuTopology, domains: &[u16]) -> Vec<u32> {
+        let mut facts = FactSet::new();
+        super::frame_worker_facts(&mut facts, topology, domains);
+        said(&facts)
+    }
+
+    /// `cpu.levels` says, for each level, the frame workers the scheduler placed there: none
+    /// before a plan, on one level, then on both; a domain the topology does not hold counts
+    /// nowhere.
+    #[test]
+    fn cpu_levels_say_the_frame_workers_of_each_level() {
+        let topology = two_levels();
+        let mut facts = FactSet::new();
+        super::topology_facts(&mut facts, &topology);
+        assert_eq!(said(&facts), [0, 0], "the topology alone says none");
+        assert_eq!(frame_workers(&topology, &[0, 0, 0]), [3, 0], "on one level");
+        assert_eq!(frame_workers(&topology, &[0, 0, 1]), [2, 1], "on both");
+        assert_eq!(
+            frame_workers(&topology, &[0, u16::MAX]),
+            [1, 0],
+            "a domain the topology does not hold counts nowhere"
+        );
     }
 }
