@@ -9,7 +9,7 @@ use t3dd_base::test_support::Outcome;
 
 use crate::clock::SimInstant;
 use t3dd_base::{TickIndex, TrackId};
-use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
@@ -679,23 +679,23 @@ fn bound_node(world: &World, cases: u32) -> Outcome<(PublishNode, Arc<PublishFee
 /// Plays node 9 of `node` alone in the step `tick` of `world`, no propagation with it: the
 /// version it planned at and the parts it planned, or the fault its parts gave.
 fn played(node: &PublishNode, world: &mut World, tick: u64) -> Outcome<(WorldVersion, u32)> {
-    let mut played: Outcome<(WorldVersion, u32)> = Err("the step was not played".into());
+    let mut outcome: Outcome<(WorldVersion, u32)> = Err("the step was not played".into());
     one_step(world, tick, |_, boundary| {
         let version = WorldVersion(boundary.0 + 1);
         let parts = node.plan_at(version).blocks;
-        played = match node.run_parts(0..parts) {
+        outcome = match node.run_parts(0..parts) {
             Ok(()) => Ok((version, parts)),
             Err(fault) => Err(format!("{:?}", fault.code).into()),
         };
     })?;
-    played
+    outcome
 }
 
 /// Runs node 10 of `feed` in the step of two versions from `start` into a new slot, closed:
 /// the records of the transforms it handed over.
 fn handed_over(feed: &PublishFeed, start: WorldVersion) -> Outcome<Vec<TransformRecord>> {
     let mut slot = FrameSlot::new(TrackId::MAIN, 4);
-    let step = t3dd_ecs::change::VersionRange::starting(start, 2);
+    let step = VersionRange::starting(start, 2);
     let _ = feed.hand_over(Some(&mut slot), Some(step))?;
     slot.close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
@@ -828,19 +828,12 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
     // Said once: the task that gave it lowered the flag.
     assert!(!node.refused.load(Ordering::Relaxed));
     // Then all goes well: a sound plan, and its one task gives no fault.
-    let mut sound: Outcome<(u32, Option<t3dd_base::ErrorCode>)> =
-        Err("the step was not played".into());
-    one_step(&mut world, 1, |_, boundary| {
-        let parts = node.plan_at(WorldVersion(boundary.0 + 1)).blocks;
-        sound = Ok((parts, fault(node.run_parts(0..parts))));
-    })?;
-    assert_eq!(sound?, (1, None));
+    assert_eq!(played(&node, &mut world, 1)?.1, 1);
     Ok(())
 }
 
 #[test]
 fn a_failed_step_hands_over_nothing() -> Outcome {
-    use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     // One row whose global placement is sheared: no propagation runs in these steps.
