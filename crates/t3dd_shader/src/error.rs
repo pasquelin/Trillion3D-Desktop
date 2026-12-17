@@ -32,8 +32,9 @@ pub mod codes {
         /// `wait_offline` asked under a clock of real time: a creation would make an image wait.
         /// What to do: keep `never`, or run an output whose clock is not real time.
         pub WAIT_OFFLINE_REFUSED = "shader.wait_offline_refused";
-        /// No device of the module `gpu` to create on. What to do: turn the module `gpu` on, with
-        /// an adapter at the floor.
+        /// No device of the module `gpu` to create on, or a device the module does not serve. What
+        /// to do: turn the module `gpu` on, with an adapter at the floor; name the device of the
+        /// module `gpu` (`gpu.status`), or none.
         pub NO_DEVICE = "shader.no_device";
         /// A combination of values its recipe does not declare, asked after the loading: drawn by
         /// the variant with branches, captured, never created. What to do: export the capture
@@ -229,7 +230,9 @@ impl fmt::Display for ShaderError {
             Self::WaitOfflineRefused => {
                 f.write_str("wait_offline is refused under a clock of real time")
             }
-            Self::NoDevice => f.write_str("the module gpu has no device"),
+            Self::NoDevice => {
+                f.write_str("the module gpu has no device, or the module does not serve that device")
+            }
             Self::NotPrepared => f.write_str("that combination of values was not prepared"),
             Self::PrepareAfterLoad => f.write_str(
                 "this host creates no pipeline after its loading (neither a host of development nor a policy that creates, background or wait_offline): shader.prepare.run is refused",

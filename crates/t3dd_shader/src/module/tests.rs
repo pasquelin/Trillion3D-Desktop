@@ -508,6 +508,31 @@ fn a_command_names_the_device_of_a_module_just_installed() {
         assert!(crate::commands::on_device(&state, Some(number)).is_ok());
         assert!(crate::commands::on_device(&state, Some(number + 1)).is_err());
     }
+    // The table of a device the module does not serve holds nothing; the one served is the table
+    // published (amendment 4 line 2).
+    {
+        let Ok(mut state) = ctx.world.resource_mut::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        let Some(served) = state.device_id() else {
+            panic!("the device of the module gpu");
+        };
+        let recipe = RecipeId::from_raw(handle_at(0));
+        let mut builder = VariantTableBuilder::new();
+        builder.recipe(recipe, None, None);
+        builder.variant(
+            recipe,
+            AxisValues(1),
+            Candidate {
+                pipeline: PipelineId::from_raw(handle_at(1)),
+                ready: true,
+            },
+        );
+        let queue = Arc::clone(state.system.unforeseen_queue());
+        state.table = builder.build(UnforeseenFallback::Branching, false, &queue);
+        assert_eq!(state.variant_table(served).variants(), 1);
+        assert_eq!(state.variant_table(DeviceId(served.0 + 1)).variants(), 0);
+    }
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     drop(host);
     scheduler.stop();

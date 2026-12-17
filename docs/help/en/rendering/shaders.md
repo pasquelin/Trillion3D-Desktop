@@ -55,7 +55,7 @@ module `gpu`.
 
 | Command | What it does |
 |---------|--------------|
-| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, the policies, the paths blocked |
+| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, whether creations wait for a place in the table of the pipelines of the layer (`awaits_room`) and the entries of the gate failed because nothing could free one (`failed_for_room`), the policies, the paths blocked (the end of the loading among them, until the host calls `mark_loading_done`) |
 | `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners), in the order they were made, a page at a time (`cursor`, `limit`; `next_cursor` 0 at the end); the cursor is the number of a creation, so a package unloaded between two pages makes no entry skipped or repeated; its native state is at `gpu.pipeline.list` |
 | `shader.pipeline.get` | one pipeline: the description the module filled (sort, stages and entry points, constants, pushed bytes, fixed state, the stencil and the blending of each target written included, each part said by a word of its own), and its state, targets (formats by name, at their ranks), reflection (the fields of the indices it reads, the layouts it reads by index) and fallbacks, read from the layer at the answer |
 | `shader.recipe.list`, `shader.recipe.get` | the recipes, their axes; one recipe with its pipelines and each variant's statistics (its entry of the inventory and what was measured there, its pipeline, its state, how long its creation took here) |
@@ -68,7 +68,7 @@ module `gpu`.
 | `shader.fallback.list` | the unforeseen cases captured, each with what it is drawn with now (`specialized`, `branching`, `neutral`, `skipped`, `gone`) and its uses in fallback |
 | `shader.package.list` | the packages loaded, their API, the signature of their table and the bytes they hold |
 | `shader.package.load` | reads a package, or every package of a folder (its regular files only), in the background |
-| `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot; the refusal names those owners and recipes |
+| `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot; the refusal names those owners and recipes. Its pipelines go back to the layer once a table of the variants that no longer names them is published (one still being made, at its end; one another pipeline falls back on, once that one is given back) |
 | `shader.stats.read` | the counters of the module: per need, pipelines asked of the layer, ready, failed (a variant that shares a pipeline by its key counts as deduplicated, not asked); created after the loading (read from the layer); unforeseen cases and uses in fallback; passes skipped; deposits lost; durations of creation (median, 99th centile, longest); progress of the gate |
 | `shader.trim` | forgets the specialized pipelines no content asks: without an owner, and named by no entry of the inventory of a loaded package (the fallbacks of a loaded recipe stay); says how many (`forgotten`). Each is given back to the layer later, once a table of the variants that no longer names it is published, and the layer gives its native object back after the last submission that may bind it |
 
@@ -79,7 +79,8 @@ changes: a new code takes the next free number), `shader.package_unloaded`,
 the gate entered, ended, pending, failed, when it moved), `shader.prepare.done` (once per opening
 of the gate), `shader.fallback_used` (lookups answered by a fallback and passes skipped since it
 was last said), `shader.gate_late` (the gate closed past `shader.prepare.warn_after_ms`, once per
-closing; the loading goes on). Each is said at a point of service of the module.
+closing; the loading goes on; its fourth word is 1 when the creations wait for a place in the
+full table of the pipelines of the layer). Each is said at a point of service of the module.
 
 ## Settings
 

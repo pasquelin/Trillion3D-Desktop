@@ -203,7 +203,7 @@ pub(crate) struct ShaderPrepareSettings {
     /// instead. Never a period: no due while nothing is refused.
     #[reflect(range(1..=60_000), unit = "ms")]
     #[setting(default = 100, machine = none,
-              origin = "reasoning: (gpu amendment 80): a refusal of the scheduler or a full queue of retirements clears within a few images; 100 ms tries again at most ten times a second, never at each image",
+              origin = "reasoning: (shaders-et-pipelines.md amendment 4 line 5): a refusal of the scheduler or a full queue of retirements clears within a few images; 100 ms tries again at most ten times a second, never at each image",
               sources = "project, user", writer = author)]
     pub retry_ms: u32,
 }

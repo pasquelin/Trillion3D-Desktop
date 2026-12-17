@@ -49,8 +49,7 @@ fn refusal(error: ShaderError) -> CommandError {
 ///
 /// `shader.no_device` for a device the module does not serve.
 pub(crate) fn on_device(state: &ShaderState, device: Option<u32>) -> Result<(), CommandError> {
-    let module_device = state.device().map(|device| device.id());
-    if names_served(&state.system, module_device, device) {
+    if names_served(&state.system, state.device_id(), device) {
         Ok(())
     } else {
         Err(refusal(ShaderError::NoDevice))
@@ -396,6 +395,7 @@ mod set {
                     "wait_offline: no output whose clock is not real time yet".to_owned(),
                     "device: one device served at a time until several GPUs (lot gpu-L9)".to_owned(),
                     "package.dir: empty reads nothing until a module is given the folder of its project".to_owned(),
+                    "end of the loading: until the host calls mark_loading_done (lot porte-chargement-modules)".to_owned(),
                 ],
             }
         })
@@ -1569,7 +1569,7 @@ mod set {
     #[reflect(name = "shader.trim_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TrimResult {
-        /// The pipelines no content asked before the trim.
+        /// The pipelines without an owner before the trim.
         pub unowned: u32,
         /// The pipelines forgotten by the module: given back to the layer once a table of the
         /// variants that no longer names them is published, at a later point of service.

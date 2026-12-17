@@ -110,10 +110,11 @@ pub struct ShaderState {
     /// How a command asks the point of service.
     #[reflect(skip)]
     service: ServiceRequester,
-    /// The device of the module `gpu`, as the last point of service found it: what the commands
-    /// read the layer through at their answer, never a copy of its state.
+    /// The device of the module `gpu`, as the installation and the last point of service found it
+    /// (`t3dd_gpu::module_devices`): its number, which a command names, and a weak reference the
+    /// commands read the layer through at their answer, never a copy of its state.
     #[reflect(skip)]
-    device: Option<Weak<GpuDevice>>,
+    device: Option<(DeviceId, Weak<GpuDevice>)>,
     /// The packages unloaded by a command, said by `shader.package_unloaded` at the next point
     /// of service.
     #[reflect(skip)]
@@ -158,7 +159,12 @@ impl ShaderState {
 
     /// The device of the module `gpu`, while it lives.
     pub(crate) fn device(&self) -> Option<Arc<GpuDevice>> {
-        self.device.as_ref()?.upgrade()
+        self.device.as_ref()?.1.upgrade()
+    }
+
+    /// The number of the device of the module `gpu`, read without reaching the device.
+    pub(crate) fn device_id(&self) -> Option<DeviceId> {
+        self.device.as_ref().map(|(id, _)| *id)
     }
 
     /// The table of the variants of `device`, as last published, which its passes read: for a
@@ -290,7 +296,7 @@ impl PreparedModule for Prepared {
         let mut state = self.state;
         // The device of the module `gpu` (installed first, as `shader` requires it), known from
         // the installation: a command names it before the first point of service.
-        state.device = t3dd_gpu::module_device(ctx.world);
+        state.device = t3dd_gpu::module_devices(ctx.world).next();
         ctx.world.insert_resource(state).map_err(|error| {
             EngineError::new(
                 error.code(),
@@ -1057,12 +1063,12 @@ impl RunningModule for Running {
         let _zone = t3dd_profiling::cpu_zone!("shader.serve");
         let now = self.clock.now().0;
         // One lookup of the device: the module's handle kept for the commands, a strong one here.
-        let weak = t3dd_gpu::module_device(ctx.world);
-        let device = weak.as_ref().and_then(Weak::upgrade);
+        let named = t3dd_gpu::module_devices(ctx.world).next();
+        let device = named.as_ref().and_then(|(_, weak)| weak.upgrade());
         let Ok(mut state) = ctx.world.resource_mut::<ShaderState>() else {
             return;
         };
-        state.device = weak;
+        state.device = named;
         // Drained in place: the list keeps its room for the next unloading.
         for package in state.unloaded.drain(..) {
             let raw = package.raw();

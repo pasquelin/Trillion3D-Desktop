@@ -24,6 +24,14 @@ alive: every task of an image enters it for the time of its work and leaves it a
 run: never started, or ended as the device closes. Ask again only when `module_device` gives
 another device.
 
+**Naming a device.** Each device has a number, `DeviceId` (`GpuDevice::id()`): its number in its
+module, the same number as the group of its images (`ImageAccess::group`). Two devices of two
+identical cards have two numbers; a device opened outside the module draws a number of its own at
+its opening, which no device of a module shares. A command says it as the number itself.
+`t3dd_gpu::module_devices(world)` gives every device of the module with its number and a weak
+reference, without reaching the device and without an allocation (`ModuleDevices`, one device
+today); `module_device` gives the first.
+
 ### A device opened outside the module
 
 A bench, a tool or a test that opens a device itself starts its watcher on a scheduler it
@@ -150,6 +158,33 @@ The thread lives only while the device opens. It takes one place of
 `task.max_dedicated_threads` meanwhile, and the preparation waits for it to give that place back
 before it starts the watcher of the device. A panic while the device opens interrupts the
 preparation, as a panic on its own thread does; a stop asked before the opening refuses it.
+
+## The pipelines: their ends, their giving back, the end of the loading
+
+- **The end of a creation wakes who waits for it.** A thread watches the ends with
+  `watch_pipeline_ends(wake)`; a module, which has no thread of its own, with
+  `watch_pipeline_ends_for(requester)`: at each end the pipeline is put in the ring of the
+  watcher (`gpu.pipeline.ends_per_watcher` places) and the point of service of the module is
+  asked, with no lock and no allocation. `PipelineEnds::take` gives the ends since the last call,
+  and says when the ring was full (then read the state of every creation you wait for, once).
+  Nothing is read by a period.
+- **Giving a pipeline back.** `release_pipeline(id)` makes every handle of before stale at once
+  (`gpu.stale_handle`); the native object is given back by the queue of the retirements, after
+  the last submission that may bind it, never in the middle of an image, and its memory leaves its
+  account then. A pipeline whose creation failed has no native object: its place is free at once.
+  It is refused with `gpu.pipeline_in_use` while its creation runs, or while a pipeline held
+  names it as its fallback (give that one back first); with `gpu.retire_full` when the queue of
+  the retirements is full.
+- **Pipelines given back wake the watchers once.** At the next service point of the objects, for
+  every pipeline given back since, each watcher is woken once, and `PipelineEnds::take_given_back`
+  says it: a module then tries again what waited for a fallback freed or for a place in the table.
+- **The end of the loading.** `mark_loading_done` (called by the host once the scene is ready)
+  is read by a module with `loading_done()`, one load; it wakes the watchers of the ends too, so
+  that a module reads it at once.
+
+`gpu.pipeline.status` says, beside `asked`, `ready`, `pending`, `failed` and
+`created_after_load`: `released`, the pipelines given back since the opening, and `retiring`,
+those whose native object still waits for the card (their places free once it passed them).
 
 ## Settings
 
