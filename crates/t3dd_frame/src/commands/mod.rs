@@ -28,10 +28,10 @@ pub use consumers::{
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use control::ControlReads;
 pub(crate) use control::{
-    ControlAsk, ControlEnd, ControlFinish, ControlOrder, MemberSteps, StepHold, apply_order,
-    errors as control_errors, stepped, view_of,
+    ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, MemberSteps, StepHold,
+    apply_order, errors as control_errors, stepped, view_of,
 };
-pub(crate) use control::{IdleRecord, IdleWriter};
+pub(crate) use control::{IdleRecord, IdleWriter, MemberFact, MemberFacts, Waited};
 pub use control::{LOOP_HELD_PLACES, TrackControl, codes as control_codes};
 /// The marker of each command `frame.*`: its name (`NAME`) and its reference (`REF`).
 pub use declared::markers::*;

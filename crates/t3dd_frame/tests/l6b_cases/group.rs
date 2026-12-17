@@ -225,6 +225,12 @@ fn pause_during_the_check_of_a_group_wins() {
                 Some(control_codes::CONTROL_SUPERSEDED),
                 "{resumed:?}"
             );
+            // The pause that superseded it, named.
+            assert_eq!(
+                super::bench::detail(&resumed, "superseded_by"),
+                Some(pause.to_string()),
+                "{resumed:?}"
+            );
             for track in [first, other] {
                 assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(0) });
             }
@@ -257,6 +263,10 @@ fn a_control_under_way_refuses_another() {
                 answer.error_code(),
                 Some(control_codes::CONTROL_IN_PROGRESS)
             );
+            // The hold that refused it, and the delay to wait.
+            let hold = super::bench::detail(&answer, "hold").unwrap_or_default();
+            assert!(hold.contains("group_stepping"), "{answer:?}");
+            assert!(super::bench::detail(&answer, "retry_after_ms").is_some());
         }
         // A resume stops the steps: both answer.
         let resume = bench.call(second, FrameResumeCommand::NAME, "{}");

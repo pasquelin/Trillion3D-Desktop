@@ -10,7 +10,7 @@
 //! order. The conductor reads the cell only from a lot that ended by `Ended`, which it already
 //! tells from a lot that ran out; it writes the view only when it changes.
 
-use t3dd_base::{TickIndex, TrackId};
+use t3dd_base::{ErrorCode, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::{CommandError, HeldCall, InvocationId};
 
@@ -142,6 +142,180 @@ pub enum ControlEnd {
     },
     /// The control failed: its error.
     Failed(CommandError),
+    /// The control failed, with what node 1 says in the details of its error, built there, on
+    /// a worker, in the lot without a step (`frame.md` amendment 69 point 14 (c),
+    /// `commandes.md` amendment 119): the conductor posts the facts, never a text.
+    FailedWith(ControlFailure),
+}
+
+/// What a track of a group waited for when its control stalled (`frame.md` amendment 17
+/// point 155 (c)).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Waited {
+    /// Nothing: it was paused already.
+    Paused,
+    /// A place in its ring.
+    Place,
+    /// A beat of the external source.
+    Beat,
+    /// An image of the phase master.
+    Image,
+}
+
+impl Waited {
+    /// The text form.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Paused => "paused",
+            Self::Place => "place",
+            Self::Beat => "beat",
+            Self::Image => "image",
+        }
+    }
+}
+
+/// A track of a control that failed: the step it is paused at, and, for a stall, what it
+/// waited for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct MemberFact {
+    /// The track.
+    pub track: TrackId,
+    /// The step it is paused at.
+    pub paused_at: TickIndex,
+    /// What it waited for, for a stall.
+    pub waited: Option<Waited>,
+}
+
+/// The tracks of a control that failed, in the order of the group: a fixed table.
+pub(crate) type MemberFacts = InlineVec<MemberFact, GROUP_TRACKS>;
+
+/// Why a control failed, with every value its error gives in its details: posted by the
+/// conductor without a text nor an allocation, made an error by node 1 (`error`).
+#[derive(Clone, Debug)]
+pub(crate) enum ControlFailure {
+    /// A lot of `track` failed at `tick` (`frame.control_lot_failed`).
+    LotFailed {
+        /// The track whose lot failed.
+        track: TrackId,
+        /// The step of the fault.
+        tick: TickIndex,
+        /// The code of the fault; none for a lot ended inside a step without one.
+        fault: Option<ErrorCode>,
+        /// The step each track is paused at.
+        members: MemberFacts,
+        /// For a `frame.step` or a `frame.idle.check`, the steps it played.
+        steps_played: Option<u64>,
+    },
+    /// The control of `track` waited `stall_after_ms` for what will not come
+    /// (`frame.control_stalled`).
+    Stalled {
+        /// The track that received the call.
+        track: TrackId,
+        /// `frame.command.hold_stall_ms` as the control read it.
+        stall_after_ms: u64,
+        /// The step each track is paused at, and what it waited for.
+        members: MemberFacts,
+        /// For a `frame.step` or a `frame.idle.check`, the steps it played.
+        steps_played: Option<u64>,
+    },
+    /// A pause, the call `by`, kept the group of `track` paused (`frame.control_superseded`).
+    Superseded {
+        /// The track that received the call superseded.
+        track: TrackId,
+        /// The pause that superseded it.
+        by: InvocationId,
+    },
+}
+
+/// Fixed (format): the names of the details of each track of a group, at its rank: its number,
+/// its step of pause, what it waited for. As many as a group has tracks.
+const MEMBER_DETAILS: [(&str, &str, &str); GROUP_TRACKS] = [
+    ("member_0_track", "member_0_paused_at", "member_0_waited"),
+    ("member_1_track", "member_1_paused_at", "member_1_waited"),
+];
+
+impl ControlFailure {
+    /// The error of the failure, its text and its details built: called by node 1, on a worker,
+    /// in a lot without a step, where the lists of the answers of a group are already written
+    /// (`frame.md` amendment 66 point 10); never in a step nor on the thread of the conductor.
+    pub(crate) fn error(&self) -> CommandError {
+        use t3dd_base::BuiltDetail::{Text, Unsigned};
+        let mut details = Vec::new();
+        let (code, template, text) = match self {
+            Self::LotFailed {
+                track,
+                tick,
+                fault,
+                members,
+                steps_played,
+            } => {
+                details.push(("track", Unsigned(u64::from(track.to_raw()))));
+                details.push(("tick", Unsigned(tick.0)));
+                if let Some(fault) = fault {
+                    details.push(("fault", Text(fault.as_str().to_owned())));
+                }
+                push_members(&mut details, members);
+                if let Some(steps) = steps_played {
+                    details.push(("steps_played", Unsigned(*steps)));
+                }
+                (
+                    codes::CONTROL_LOT_FAILED,
+                    &errors::LOT_FAILED,
+                    format!(
+                        "a lot of the track {} failed at step {}: the track is paused there",
+                        track.to_raw(),
+                        tick.0
+                    ),
+                )
+            }
+            Self::Stalled {
+                track,
+                stall_after_ms,
+                members,
+                steps_played,
+            } => {
+                details.push(("track", Unsigned(u64::from(track.to_raw()))));
+                details.push(("stall_after_ms", Unsigned(*stall_after_ms)));
+                push_members(&mut details, members);
+                if let Some(steps) = steps_played {
+                    details.push(("steps_played", Unsigned(*steps)));
+                }
+                (
+                    codes::CONTROL_STALLED,
+                    &errors::STALLED,
+                    format!(
+                        "the control of the track {} waited {stall_after_ms} ms for an image, a beat or a place that does not come: its tracks are paused where they are",
+                        track.to_raw()
+                    ),
+                )
+            }
+            Self::Superseded { track, by } => {
+                details.push(("track", Unsigned(u64::from(track.to_raw()))));
+                details.push(("superseded_by", Text(by.to_string())));
+                (
+                    codes::CONTROL_SUPERSEDED,
+                    &errors::SUPERSEDED,
+                    format!(
+                        "the pause {by} came during the control of the track {}: the group stays paused",
+                        track.to_raw()
+                    ),
+                )
+            }
+        };
+        CommandError::built(code, template, text, details)
+    }
+}
+
+/// The details of each track of `members`, at its rank.
+fn push_members(details: &mut Vec<(&'static str, t3dd_base::BuiltDetail)>, members: &MemberFacts) {
+    use t3dd_base::BuiltDetail::{Text, Unsigned};
+    for (member, (track, paused_at, waited)) in members.iter().zip(MEMBER_DETAILS) {
+        details.push((track, Unsigned(u64::from(member.track.to_raw()))));
+        details.push((paused_at, Unsigned(member.paused_at.0)));
+        if let Some(what) = member.waited {
+            details.push((waited, Text(what.as_str().to_owned())));
+        }
+    }
 }
 
 /// What wrote in a step the sleep would have skipped, as `frame.idle.check` says it.
@@ -411,12 +585,21 @@ impl StepHold {
         Some(ControlFinish { held, end })
     }
 
-    /// The end of steps of `track` that waited `frame.command.hold_stall_ms` for what will not
-    /// come: the call fails `frame.control_stalled`.
-    pub(crate) fn stalled(&self, track: t3dd_base::TrackId) -> Option<ControlFinish> {
+    /// The end of steps of a track that waited `frame.command.hold_stall_ms` for what will not
+    /// come, `member` saying where it is paused and what it waited for: the call fails
+    /// `frame.control_stalled`.
+    pub(crate) fn stalled(&self, member: MemberFact) -> Option<ControlFinish> {
+        let mut members = MemberFacts::default();
+        // One track: always room.
+        let _ = members.push(member);
         Some(ControlFinish {
             held: self.held?,
-            end: ControlEnd::Failed(errors::stalled(track, self.stall_after_ms)),
+            end: ControlEnd::FailedWith(ControlFailure::Stalled {
+                track: member.track,
+                stall_after_ms: self.stall_after_ms,
+                members,
+                steps_played: Some(member.paused_at.0.saturating_sub(self.from.0)),
+            }),
         })
     }
 }
@@ -447,7 +630,7 @@ pub(crate) fn apply_order(
     sim: &mut crate::track::SimTrack,
     hold: &mut Option<StepHold>,
     control: &mut TrackControl,
-    (order, failed): (Option<ControlOrder>, bool),
+    (order, failed, fault): (Option<ControlOrder>, bool, Option<ErrorCode>),
     (track, now): (t3dd_base::TrackId, t3dd_base::Nanos),
 ) -> bool {
     let mut posted = false;
@@ -459,17 +642,38 @@ pub(crate) fn apply_order(
     if failed {
         // The track is paused at its fault: the steps of a `frame.step` end there, and a
         // `frame.step` the lot brought never begins; each answer it held says the fault.
+        let tick = sim.clock.next_tick();
+        let stepping = hold.take();
         let receipts = [
-            hold.take().and_then(|ended| ended.held),
-            order.and_then(|order| order.held),
+            stepping.and_then(|ended| ended.held.map(|held| (held, Some(ended.from)))),
+            order.and_then(|order| {
+                let steps = matches!(
+                    order.ask,
+                    ControlAsk::Step { .. } | ControlAsk::IdleCheck { .. }
+                );
+                order.held.map(|held| (held, steps.then_some(tick)))
+            }),
         ];
-        for held in receipts.into_iter().flatten() {
-            let error = errors::lot_failed(track, sim.clock.next_tick());
+        let mut members = MemberFacts::default();
+        // One track: always room.
+        let _ = members.push(MemberFact {
+            track,
+            paused_at: tick,
+            waited: None,
+        });
+        for (held, from) in receipts.into_iter().flatten() {
+            let failure = ControlFailure::LotFailed {
+                track,
+                tick,
+                fault,
+                members: members.clone(),
+                steps_played: from.map(|from| tick.0.saturating_sub(from.0)),
+            };
             post(
                 control,
                 Some(ControlFinish {
                     held,
-                    end: ControlEnd::Failed(error),
+                    end: ControlEnd::FailedWith(failure),
                 }),
             );
         }
@@ -557,7 +761,7 @@ pub mod codes {
 
 /// The errors of the commands of control, made at the boundary without a built text.
 pub(crate) mod errors {
-    use t3dd_base::{TickIndex, TrackId};
+    use t3dd_base::{MessageTemplate, TrackId};
     use t3dd_command::CommandError;
 
     use super::codes;
@@ -571,30 +775,40 @@ pub(crate) mod errors {
         )
     }
 
-    /// A control already holds the track: worth retrying after `retry_after_ms`.
-    pub(crate) fn in_progress(track: TrackId, retry_after_ms: u64) -> CommandError {
+    /// A control already holds the track, `hold` saying which (a word of `frame.status`, or
+    /// `order_at_boundary`, `answers_full`): worth retrying after `retry_after_ms`.
+    pub(crate) fn in_progress(
+        track: TrackId,
+        retry_after_ms: u64,
+        hold: &'static str,
+    ) -> CommandError {
         CommandError::new(
             codes::CONTROL_IN_PROGRESS,
             t3dd_base::message!(
-                "a control already holds the track {track}; retry in {retry_after_ms} ms",
+                "a control already holds the track {track} ({hold}); retry in {retry_after_ms} ms",
                 track = track,
+                hold = hold,
                 retry_after_ms = retry_after_ms
             ),
         )
         .worth_retrying()
     }
 
-    /// A lot of the track under a control failed at `tick`.
-    pub(crate) fn lot_failed(track: TrackId, tick: TickIndex) -> CommandError {
-        CommandError::new(
-            codes::CONTROL_LOT_FAILED,
-            t3dd_base::message!(
-                "a lot of the track {track} failed at step {tick}: the track is paused there",
-                track = track,
-                tick = tick.0
-            ),
-        )
-    }
+    /// The template of `frame.control_lot_failed`, its text built by node 1.
+    pub(crate) static LOT_FAILED: MessageTemplate =
+        MessageTemplate::checked("{what}", &["what"], None, None);
+
+    /// The template of `frame.control_stalled`, its text built by node 1.
+    pub(crate) static STALLED: MessageTemplate = MessageTemplate::checked(
+        "{what}",
+        &["what"],
+        Some("show a stage, give back the source, or raise the setting"),
+        Some(crate::commands::FrameStatusCommand::NAME),
+    );
+
+    /// The template of `frame.control_superseded`, its text built by node 1.
+    pub(crate) static SUPERSEDED: MessageTemplate =
+        MessageTemplate::checked("{what}", &["what"], None, None);
 
     /// `ticks` of `frame.idle.check` out of 1 to `max_ticks`.
     pub(crate) fn ticks_out_of_range(max_ticks: u64) -> CommandError {
@@ -624,31 +838,6 @@ pub(crate) mod errors {
                                 hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
         )
         .at_field(field)
-    }
-
-    /// A pause that came during the check of the group of `track` kept it paused.
-    pub(crate) fn superseded(track: TrackId) -> CommandError {
-        CommandError::new(
-            codes::CONTROL_SUPERSEDED,
-            t3dd_base::message!(
-                "a pause came during the check of the group of the track {track}: the group stays paused",
-                track = track
-            ),
-        )
-    }
-
-    /// The control of `track` waited `stall_after_ms` for what will not come.
-    pub(crate) fn stalled(track: TrackId, stall_after_ms: u64) -> CommandError {
-        CommandError::new(
-            codes::CONTROL_STALLED,
-            t3dd_base::message!(
-                "the control of the track {track} waited {stall_after_ms} ms for an image, a beat or a place that does not come: its tracks are paused where they are",
-                track = track,
-                stall_after_ms = stall_after_ms;
-                hint = "show a stage, give back the source, or raise the setting";
-                hint_command = crate::commands::FrameStatusCommand::NAME
-            ),
-        )
     }
 
     /// `track` left its group, or the group was undone, during the control.

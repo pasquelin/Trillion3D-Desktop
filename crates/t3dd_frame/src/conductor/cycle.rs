@@ -4944,6 +4944,7 @@ impl FrameConductor {
         let ended = matches!(back.outcome, RunOutcome::Ended { .. });
         let failed = matches!(back.outcome, RunOutcome::Failed { .. })
             || (ended && lot.plan.ticks > 0 && !lot.control.was_cut());
+        let fault = fault_code(&back.outcome);
         let mut control_order = if ended {
             lot.control.take_order()
         } else {
@@ -5094,7 +5095,7 @@ impl FrameConductor {
                 sim,
                 &mut entry.hold,
                 &mut lot.control,
-                (control_order, failed),
+                (control_order, failed, fault),
                 (track, now),
             )
             && !entry.finish_due
@@ -5112,7 +5113,7 @@ impl FrameConductor {
         // Every track that waited on this one is asked again.
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
         if group_back {
-            self.group_lot_back(track, group_order, failed, now);
+            self.group_lot_back(track, group_order, (failed, fault), now);
         }
         if is_main {
             if markers && stepped {
@@ -5140,6 +5141,7 @@ impl FrameConductor {
         mut back: Returned,
     ) {
         let failed = matches!(back.outcome, RunOutcome::Failed { .. });
+        let fault = fault_code(&back.outcome);
         let (now, period) = (self.last_now, self.target_period);
         let Some(lot) = back.input.as_any_mut().downcast_mut::<TrackLot>() else {
             return;
@@ -5416,7 +5418,7 @@ impl FrameConductor {
         self.say_history_reloaded();
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
         if let Some(lent) = group_lent {
-            self.group_check_back(track, lent, verdict, failed, now);
+            self.group_check_back(track, lent, verdict, (failed, fault), now);
         }
     }
 
@@ -8548,6 +8550,14 @@ impl Drop for FrameConductor {
                 self.tracks.len()
             );
         }
+    }
+}
+
+/// The code of the fault a lot ended on; none for a lot that did not fail by a fault.
+fn fault_code(outcome: &RunOutcome) -> Option<t3dd_base::ErrorCode> {
+    match outcome {
+        RunOutcome::Failed { code, .. } => Some(*code),
+        _ => None,
     }
 }
 

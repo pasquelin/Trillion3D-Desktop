@@ -11,7 +11,7 @@ use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::settings::FrameCommandSettings;
 use t3dd_frame::track::TrackState;
 
-use super::bench::{Bench, result_of};
+use super::bench::{Bench, detail, result_of};
 use crate::l2_common::{STEP_120, within};
 
 /// Fixed (test): the steps of time played before a fault.
@@ -37,6 +37,17 @@ fn a_failed_lot_ends_the_control() {
         assert_eq!(answer.status, Status::Failed, "{answer:?}");
         assert_eq!(answer.error_code(), Some(control_codes::CONTROL_LOT_FAILED));
         assert!(matches!(bench.state(alone), TrackState::Paused { .. }));
+        // Its details, built by node 1: the fault, its step, its code, the step of pause of
+        // the track, the steps played.
+        let paused_at = match bench.state(alone) {
+            TrackState::Paused { at } => at.0.to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(detail(&answer, "track"), Some(alone.to_raw().to_string()));
+        assert_eq!(detail(&answer, "tick"), Some(paused_at.clone()));
+        assert!(detail(&answer, "fault").is_some(), "{answer:?}");
+        assert_eq!(detail(&answer, "member_0_paused_at"), Some(paused_at));
+        assert!(detail(&answer, "steps_played").is_some(), "{answer:?}");
         // A group: the other track stops at its first step not planned, then the call fails.
         let first = bench.track("l6b.failed.first", true);
         let (second, world) = bench.track_breaking("l6b.failed.second", true);
@@ -55,6 +66,59 @@ fn a_failed_lot_ends_the_control() {
                 bench.state(track)
             );
         }
+        // The step of pause of each track of the group, at its rank.
+        for (rank, track) in [first, second].into_iter().enumerate() {
+            let TrackState::Paused { at } = bench.state(track) else {
+                panic!("{track:?} paused");
+            };
+            assert_eq!(
+                detail(&answer, &format!("member_{rank}_track")),
+                Some(track.to_raw().to_string())
+            );
+            assert_eq!(
+                detail(&answer, &format!("member_{rank}_paused_at")),
+                Some(at.0.to_string())
+            );
+        }
+        assert_eq!(detail(&answer, "track"), Some(second.to_raw().to_string()));
+        assert!(detail(&answer, "fault").is_some(), "{answer:?}");
+        assert!(detail(&answer, "steps_played").is_some(), "{answer:?}");
+    });
+}
+
+/// Fixed (test): the steps of time that bring a fault of a group to the end of its call.
+const STEPS_TO_FAIL: u32 = 24;
+
+#[test]
+fn a_failed_control_allocates_nothing_on_the_conductor() {
+    within(|| {
+        // The conductor posts the facts of a failure, never a text: its thread allocates
+        // nothing from the fault to the end posted; node 1 builds the error on a worker, in the
+        // lot without a step (`frame.md` amendment 69 point 14 (c)).
+        let mut bench = Bench::new();
+        let first = bench.track("l6b.failed_quiet.first", true);
+        let (second, world) = bench.track_breaking("l6b.failed_quiet.second", true);
+        bench.group(&[first, second], None);
+        let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+        assert_eq!(bench.first_answer(step).status, Status::Pending);
+        bench.steps_of_time(WARM);
+        Bench::break_next(world);
+        let counted = allocation_counter::measure(|| bench.steps_of_time(STEPS_TO_FAIL));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        // The fault came, and the hold ended, within the steps counted.
+        for track in [first, second] {
+            assert!(
+                matches!(bench.state(track), TrackState::Paused { .. }),
+                "{:?}",
+                bench.state(track)
+            );
+        }
+        let answer = bench.final_answer(step);
+        assert_eq!(answer.error_code(), Some(control_codes::CONTROL_LOT_FAILED));
+        assert!(
+            detail(&answer, "member_1_paused_at").is_some(),
+            "{answer:?}"
+        );
     });
 }
 
@@ -76,6 +140,9 @@ fn a_stalled_control_ends() {
         assert_eq!(answer.status, Status::Failed, "{answer:?}");
         assert_eq!(answer.error_code(), Some(control_codes::CONTROL_STALLED));
         assert_eq!(bench.state(alone), TrackState::Paused { at: TickIndex(0) });
+        // What it waited for: a beat of a source that is not there; no step played.
+        assert_eq!(detail(&answer, "member_0_waited"), Some("beat".to_owned()));
+        assert_eq!(detail(&answer, "steps_played"), Some("0".to_owned()));
         // A group.
         let first = bench.track("l6b.stalled.first", true);
         let second = bench.track("l6b.stalled.second", true);
@@ -87,6 +154,17 @@ fn a_stalled_control_ends() {
         for track in [first, second] {
             assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(0) });
         }
+        for rank in 0..2 {
+            assert_eq!(
+                detail(&answer, &format!("member_{rank}_paused_at")),
+                Some("0".to_owned())
+            );
+            assert!(
+                detail(&answer, &format!("member_{rank}_waited")).is_some(),
+                "{answer:?}"
+            );
+        }
+        assert_eq!(detail(&answer, "stall_after_ms"), Some(stall.to_string()));
     });
 }
 

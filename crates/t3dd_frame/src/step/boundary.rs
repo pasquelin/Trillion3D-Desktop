@@ -334,6 +334,9 @@ fn give_end(
             unchanged: true, ..
         } => HeldOutcome::Unchanged,
         ControlEnd::Failed(error) => HeldOutcome::Failed(error.clone()),
+        // Its text and its details built here, on a worker, in a lot without a step
+        // (`frame.md` amendment 69 point 14 (c)).
+        ControlEnd::FailedWith(failure) => HeldOutcome::Failed(failure.error()),
         _ => HeldOutcome::Done,
     };
     // Called for an end done or unchanged only, on a worker: the lists of a group are the one
@@ -388,7 +391,7 @@ fn give_end(
                 result.cut_short = *cut_short;
             }
         }
-        ControlEnd::Failed(_) => {}
+        ControlEnd::Failed(_) | ControlEnd::FailedWith(_) => {}
     };
     boundary.answer_held(
         registry,

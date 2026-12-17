@@ -37,6 +37,7 @@ mod set {
     };
     use t3dd_reflect::Reflect;
 
+    use super::super::HoldWord;
     use super::super::control::codes::{
         CONTROL_GROUP_CHANGED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_STALLED,
         CONTROL_SUPERSEDED, NOT_PAUSED,
@@ -1094,6 +1095,23 @@ mod set {
     #[event_topic(name = "frame.state_published")]
     pub type StatePublished;
 
+    /// Fixed (format): what `frame.control_in_progress` says holds the track when this boundary
+    /// already applied an order.
+    const ORDER_AT_BOUNDARY: &str = "order_at_boundary";
+
+    /// Fixed (format): what `frame.control_in_progress` says holds the track when its table of
+    /// the answers held is full.
+    const ANSWERS_FULL: &str = "answers_full";
+
+    /// The word of `frame.status` of the steps a track alone plays under `view`.
+    fn alone_hold(view: ControlView) -> &'static str {
+        if view.idle_check {
+            HoldWord::IdleChecking.as_str()
+        } else {
+            HoldWord::Stepping.as_str()
+        }
+    }
+
     /// The cell of control the loop lends the call, or why the call has none.
     fn cell_of<'c>(ctx: &'c mut ControlCtx<'_>) -> Result<&'c mut TrackControl, CommandError> {
         ctx.owner_state()
@@ -1108,7 +1126,11 @@ mod set {
         let retry_after_ms = ctx.registry().retry_after_ms(track);
         let cell = cell_of(ctx)?;
         if cell.ordered() {
-            return Err(control_errors::in_progress(track, retry_after_ms));
+            return Err(control_errors::in_progress(
+                track,
+                retry_after_ms,
+                ORDER_AT_BOUNDARY,
+            ));
         }
         Ok(cell.view())
     }
@@ -1126,7 +1148,11 @@ mod set {
         let held = match ctx.site().hold_answer() {
             Ok(held) => Some(held),
             Err(error) if error.code() == t3dd_command::codes::BUSY => {
-                return Err(control_errors::in_progress(track, retry_after_ms));
+                return Err(control_errors::in_progress(
+                    track,
+                    retry_after_ms,
+                    ANSWERS_FULL,
+                ));
             }
             Err(_) => None,
         };
@@ -1331,7 +1357,11 @@ mod set {
         match view.state {
             ControlState::Playing => return Err(control_errors::not_paused(track)),
             ControlState::Stepping { .. } => {
-                return Err(control_errors::in_progress(track, retry_after_ms));
+                return Err(control_errors::in_progress(
+                    track,
+                    retry_after_ms,
+                    alone_hold(view),
+                ));
             }
             ControlState::Paused { .. } => {}
         }
@@ -1445,7 +1475,11 @@ mod set {
         match view.state {
             ControlState::Playing => return Err(control_errors::not_paused(track)),
             ControlState::Stepping { .. } => {
-                return Err(control_errors::in_progress(track, retry_after_ms));
+                return Err(control_errors::in_progress(
+                    track,
+                    retry_after_ms,
+                    alone_hold(view),
+                ));
             }
             ControlState::Paused { .. } => {}
         }
