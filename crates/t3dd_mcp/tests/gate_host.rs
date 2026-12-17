@@ -336,7 +336,26 @@ fn value_args(value: u32) -> String {
 
 /// A gate over `registry`, on the threads of the tool.
 fn gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
-    gate_on(registry, agent_source(7, false), &StdThreads)
+    agent_gate_on(registry, &StdThreads)
+}
+
+/// A gate over `registry` for the agent of the tests, its router started on `threads`.
+fn agent_gate_on(registry: &Arc<Registry>, threads: &dyn ServeThreads) -> io::Result<GateHost> {
+    gate_on(registry, agent_source(7, false), threads)
+}
+
+/// The token of the answer `asked` of a call that waits for a person; a failure of the test,
+/// said, when the call was answered otherwise.
+#[track_caller]
+fn waiting_for_a_person(asked: &Value) -> Outcome<String> {
+    assert_eq!(
+        asked["error"]["code"], "command.needs_confirmation",
+        "{asked}"
+    );
+    Ok(asked["error"]["details"]["token"]
+        .as_str()
+        .ok_or("a token")?
+        .to_owned())
 }
 
 /// A gate over `registry` for `source`, with the settings by default, its router started on
@@ -549,7 +568,7 @@ fn interrupted(answer: &[u8]) -> Result<bool, serde_json::Error> {
 fn gate_host_close_answers_waiting_calls() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let (go, threads) = HeldRouter::held();
-    let gate = gate_on(&registry, agent_source(7, false), &threads)?;
+    let gate = agent_gate_on(&registry, &threads)?;
     let queued = 3;
     let callers: Vec<_> = (0..queued)
         .map(|value| set_on_a_thread(&gate, value))
@@ -1288,14 +1307,7 @@ fn gate_host_router_takes_an_approved_call() -> Outcome {
     let gate = confirming_gate(&registry)?;
     asleep_at_rest(&gate)?;
     let asked = json_of(&gate.call(&HostCall::new(LaterCommand::NAME, &value_args(3))))?;
-    assert_eq!(
-        asked["error"]["code"], "command.needs_confirmation",
-        "{asked}"
-    );
-    let token = asked["error"]["details"]["token"]
-        .as_str()
-        .ok_or("a token")?
-        .to_owned();
+    let token = waiting_for_a_person(&asked)?;
     // A person approves it, the source holding no wait: the router takes the call again all the
     // same, at the wake of the approval, and its boundary applies it.
     let mut person = t3dd_command::test_support::ordinary_interface_person();
@@ -2052,7 +2064,7 @@ fn a_cancellation_that_needs_a_thread_more_waits_for_the_thread_there_is() -> Ou
 fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let (go, threads) = HeldRouter::held();
-    let gate = gate_on(&registry, agent_source(7, false), &threads)?;
+    let gate = agent_gate_on(&registry, &threads)?;
     // Every place of the table taken by a call that waits for its envelope (the router not
     // started), and at least two calls more waiting for a place than the close gives places
     // back: each place given back wakes one of them, which finds the gate closed and wakes no
@@ -2141,7 +2153,7 @@ impl ServeThreads for NoThread {
 #[test]
 fn gate_host_whose_router_does_not_start_is_an_error() -> Outcome {
     let (registry, _boundary) = registry()?;
-    let refused = gate_on(&registry, agent_source(7, false), &NoThread);
+    let refused = agent_gate_on(&registry, &NoThread);
     assert!(refused.is_err());
     // Nothing left behind: no waker installed, a gate made after it serves the registry.
     let gate = gate(&registry)?;
@@ -2172,9 +2184,8 @@ impl ServeThreads for EndsTold {
 fn the_last_handle_dropped_closes_the_gate() -> Outcome {
     let (registry, _boundary) = registry()?;
     let ended = Arc::new(AtomicBool::new(false));
-    let gate = gate_on(
+    let gate = agent_gate_on(
         &registry,
-        agent_source(7, false),
         &EndsTold {
             ended: Arc::clone(&ended),
         },
@@ -2287,7 +2298,7 @@ fn called_by_name(gate: &GateHost, args: &str) -> Result<Value, serde_json::Erro
 fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let (go, threads) = HeldRouter::held();
-    let gate = gate_on(&registry, agent_source(7, false), &threads)?;
+    let gate = agent_gate_on(&registry, &threads)?;
     let args = keyed_args(LaterCommand::NAME, 5, "set-five");
     let first = {
         let (gate, args) = (gate.clone(), args.clone());
@@ -2465,14 +2476,7 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
     let gate = confirming_gate(&registry)?;
     let key = "set-eight";
     let asked = called_by_name(&gate, &keyed_args(LaterCommand::NAME, 8, key))?;
-    assert_eq!(
-        asked["error"]["code"], "command.needs_confirmation",
-        "{asked}"
-    );
-    let token = asked["error"]["details"]["token"]
-        .as_str()
-        .ok_or("a token")?
-        .to_owned();
+    let token = waiting_for_a_person(&asked)?;
     // Called again while it waits for a person: no second question, a wait of its own that
     // runs out.
     let again = called_by_name(
@@ -2513,10 +2517,7 @@ fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
     let gate = confirming_gate(&registry)?;
     let key = "set-nine";
     let asked = called_by_name(&gate, &keyed_args(LaterCommand::NAME, 9, key))?;
-    assert_eq!(
-        asked["error"]["code"], "command.needs_confirmation",
-        "{asked}"
-    );
+    waiting_for_a_person(&asked)?;
     // No key kept any more: the key of the call waiting for a person stays in flight, and a call
     // again joins it all the same, waiting the bound it asked.
     let before = command_settings();
