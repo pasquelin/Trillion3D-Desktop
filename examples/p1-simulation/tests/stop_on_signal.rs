@@ -223,6 +223,24 @@ impl Spawned {
         self.send("-TERM");
     }
 
+    /// Sends `SIGTERM` to the child, then gives how it ended; the lines it wrote meanwhile are
+    /// kept in `seen`.
+    fn terminated(&mut self, seen: &mut Vec<String>) -> ExitStatus {
+        self.terminate();
+        let status = self.ended();
+        seen.extend(self.rest());
+        status
+    }
+
+    /// Waits until the child says it is ready, then `terminated`: how it ended, and every line it
+    /// wrote.
+    fn terminated_when_ready(&mut self) -> (ExitStatus, Vec<String>) {
+        let mut seen = Vec::new();
+        self.wait_for(READY, &mut seen);
+        let status = self.terminated(&mut seen);
+        (status, seen)
+    }
+
     /// Sends the signal `flag` (`-TERM`, `-HUP`) to the child, by its exact process number.
     fn send(&self, flag: &str) {
         let sent = Command::new("kill")
@@ -265,11 +283,7 @@ impl Drop for Spawned {
 #[test]
 fn a_stop_signal_stops_the_engine_in_order() {
     let mut spawned = Spawned::new("child_that_stops_on_a_signal");
-    let mut seen = Vec::new();
-    spawned.wait_for(READY, &mut seen);
-    spawned.terminate();
-    let status = spawned.ended();
-    seen.extend(spawned.rest());
+    let (status, seen) = spawned.terminated_when_ready();
     assert_eq!(
         status.signal(),
         None,
@@ -288,11 +302,7 @@ fn a_stop_signal_stops_the_engine_in_order() {
 #[test]
 fn a_signal_during_a_stop_that_hangs_forces_the_exit() {
     let mut spawned = Spawned::new("child_whose_stop_hangs");
-    let mut seen = Vec::new();
-    spawned.wait_for(READY, &mut seen);
-    spawned.terminate();
-    let status = spawned.ended();
-    seen.extend(spawned.rest());
+    let (status, seen) = spawned.terminated_when_ready();
     assert_eq!(
         status.signal(),
         None,
@@ -325,9 +335,7 @@ fn a_signal_the_launcher_ignores_stays_ignored() {
         Ok(Some(status)) => panic!("SIGHUP ended the process: {status:?}, {seen:?}"),
         Err(error) => panic!("the child is waited for: {error}"),
     }
-    spawned.terminate();
-    let status = spawned.ended();
-    seen.extend(spawned.rest());
+    let status = spawned.terminated(&mut seen);
     assert_eq!(
         status.code(),
         Some(0),
@@ -345,9 +353,6 @@ fn a_signal_the_launcher_ignores_stays_ignored() {
 #[test]
 fn a_forced_exit_ends_the_process_with_its_standard_error_gone() {
     let mut spawned = Spawned::with_standard_error_gone("child_whose_stop_hangs");
-    let mut seen = Vec::new();
-    spawned.wait_for(READY, &mut seen);
-    spawned.terminate();
-    let status = spawned.ended();
+    let (status, _) = spawned.terminated_when_ready();
     assert_eq!(status.code(), Some(FORCED_BY_SIGTERM), "{status:?}");
 }
