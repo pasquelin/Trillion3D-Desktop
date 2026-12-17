@@ -1356,6 +1356,46 @@ mod tests {
         ViewTools::new(speeds())
     }
 
+    /// The words of the bars on the default settings, written in French.
+    fn french_words() -> Words {
+        let mut words = Words::new(speeds());
+        words.write(Language::French);
+        words
+    }
+
+    /// The lines of the lists of the bars on the default settings, in French, from `words`.
+    fn bare_lines(words: &Words) -> Lines<'_> {
+        Lines::new(words, bars().chosen, (Language::French, ""))
+    }
+
+    /// The lines of the lists of the bars on the default settings, in French, from `words`, the
+    /// camera at a speed none of the lines of its list has, written in `odd`.
+    fn odd_speed_lines<'a>(words: &'a Words, odd: &'a mut SpeedWord) -> Lines<'a> {
+        let (line, speed) = odd.of(3.0, Language::French, &speeds().choices);
+        Lines::new(
+            words,
+            bars().chosen.with_speed(line),
+            (Language::French, speed),
+        )
+    }
+
+    /// The menu of the views of `tools` opened by a click on its button, laid as `state` holds:
+    /// that button.
+    #[cfg(debug_assertions)]
+    fn open_views_menu(
+        tools: &mut ViewTools,
+        setup: (&Text, &Look),
+        state: (Held, Language),
+    ) -> Rect {
+        let Some(button) = tools.item_rect(Bar::Column, setup, state, views(false)) else {
+            panic!("the menu of the views is laid");
+        };
+        for event in t3dd_controls::widgets::test_kit::click(button.middle()) {
+            tools.event(Bar::Column, event, setup, state);
+        }
+        button
+    }
+
     /// The tool that chooses armed, nothing chosen.
     const BARE: Held = Held {
         moving: false,
@@ -1422,9 +1462,8 @@ mod tests {
 
     #[test]
     fn the_transport_plays_in_green_and_stops_in_red_at_the_end_of_the_row() {
-        let mut words = Words::new(speeds());
-        words.write(Language::French);
-        let lines = Lines::new(&words, bars().chosen, (Language::French, ""));
+        let words = french_words();
+        let lines = bare_lines(&words);
         let (items, count) = lines.items(Bar::Row, BARE, ROW_ITEMS);
         let tone = |item: ToolItem<'_>| match item {
             ToolItem::Tool(tool) => (tool.icon, tool.tone),
@@ -1455,9 +1494,8 @@ mod tests {
     /// The glyph of each item of the column as `held` holds (none: a rule), and whether it is
     /// greyed.
     fn column_glyphs(held: Held) -> Vec<Option<(Icon, bool)>> {
-        let mut words = Words::new(speeds());
-        words.write(Language::French);
-        let lines = Lines::new(&words, bars().chosen, (Language::French, ""));
+        let words = french_words();
+        let lines = bare_lines(&words);
         let (items, count) = lines.items(Bar::Column, held, 0);
         items[..count]
             .iter()
@@ -1528,9 +1566,8 @@ mod tests {
     fn the_tool_that_places_an_object_lists_every_thing_to_place_but_shapes_and_lights() {
         // The web editor's `add:objects`: what the tool that places an object offers that is
         // neither a shape nor a light, in its order; greyed, the engine places none yet.
-        let mut words = Words::new(speeds());
-        words.write(Language::French);
-        let lines = Lines::new(&words, bars().chosen, (Language::French, ""));
+        let words = french_words();
+        let lines = bare_lines(&words);
         let (items, _) = lines.items(Bar::Column, BARE, 0);
         let ToolItem::Tool(tool) = items[ADD_SHAPE + 2] else {
             panic!("the tool that places an object");
@@ -1675,15 +1712,8 @@ mod tests {
         }
         assert_eq!(speed_line(8.0, &speeds().choices), Some(4));
         assert_eq!(speed_line(3.0, &speeds().choices), None);
-        let words = {
-            let mut words = Words::new(speeds());
-            words.write(Language::French);
-            words
-        };
-        let chosen = bars().chosen;
-        let mut odd = SpeedWord::default();
-        let (line, speed) = odd.of(3.0, Language::French, &speeds().choices);
-        let lines = Lines::new(&words, chosen.with_speed(line), (Language::French, speed));
+        let (words, mut odd) = (french_words(), SpeedWord::default());
+        let lines = odd_speed_lines(&words, &mut odd);
         let (items, count) = lines.items(Bar::Row, BARE, ROW_ITEMS - ENDING);
         let list = |index: usize| match items[..count].get(index) {
             Some(ToolItem::List(list)) => *list,
@@ -1758,15 +1788,8 @@ mod tests {
     /// others stay as they are.
     #[test]
     fn the_tools_that_edit_the_world_are_greyed_and_say_why_while_one_is_being_made() {
-        let words = {
-            let mut words = Words::new(speeds());
-            words.write(Language::French);
-            words
-        };
-        let chosen = bars().chosen;
-        let mut odd = SpeedWord::default();
-        let (line, speed) = odd.of(3.0, Language::French, &speeds().choices);
-        let lines = Lines::new(&words, chosen.with_speed(line), (Language::French, speed));
+        let (words, mut odd) = (french_words(), SpeedWord::default());
+        let lines = odd_speed_lines(&words, &mut odd);
         let at = |slot| COLUMN_CHOSEN.iter().position(|s| *s == slot).unwrap_or(0);
         // A tool greyed, and its list, if it has one, with no line played.
         let greyed = |held: Held, slot| {
@@ -1916,9 +1939,8 @@ mod tests {
     #[test]
     fn the_menu_of_the_views_has_a_submenu_by_family_and_greys_what_the_engine_does_not_draw() {
         assert_eq!(VIEW_FAMILIES.iter().sum::<usize>(), ENGINE_VIEW_COUNT);
-        let mut words = Words::new(speeds());
-        words.write(Language::French);
-        let lines = Lines::new(&words, bars().chosen, (Language::French, ""));
+        let words = french_words();
+        let lines = bare_lines(&words);
         let (items, _) = lines.items(Bar::Column, BARE, 0);
         let foot = views(false);
         let ToolItem::Tool(tool) = items[foot] else {
@@ -1972,17 +1994,11 @@ mod tests {
     fn the_face_of_a_bar_says_a_move_to_another_item_and_not_one_along_the_same() {
         use crate::test_kit::text;
         use t3dd_controls::widgets::Mods;
-        use t3dd_controls::widgets::test_kit::click;
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let setup = (&text, &look);
         let mut tools = bars();
         let bare = (BARE, Language::French);
-        let Some(button) = tools.item_rect(Bar::Column, setup, bare, views(false)) else {
-            panic!("the menu of the views is laid");
-        };
-        for event in click(button.middle()) {
-            tools.event(Bar::Column, event, setup, bare);
-        }
+        let button = open_views_menu(&mut tools, setup, bare);
         tools.event(
             Bar::Column,
             Event::Move(button.middle(), Mods::NONE),
@@ -2013,17 +2029,11 @@ mod tests {
     #[test]
     fn the_menu_of_the_views_closes_when_a_choice_lays_the_column_again() {
         use crate::test_kit::text;
-        use t3dd_controls::widgets::test_kit::click;
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let setup = (&text, &look);
         let mut tools = bars();
         let bare = (BARE, Language::French);
-        let Some(button) = tools.item_rect(Bar::Column, setup, bare, views(false)) else {
-            panic!("the menu of the views is laid");
-        };
-        for event in click(button.middle()) {
-            tools.event(Bar::Column, event, setup, bare);
-        }
+        open_views_menu(&mut tools, setup, bare);
         let list = (Level::List, Rect::default());
         let Some(surface) = tools.surface(Bar::Column, list, setup, bare) else {
             panic!("a click opens the menu of the views");
@@ -2056,12 +2066,7 @@ mod tests {
         let (setup, state) = ((&text, &look), (BARE, Language::French));
         let work = Rect::new(0, 0, 4000, 4000);
         let mut tools = bars();
-        let Some(button) = tools.item_rect(Bar::Column, setup, state, views(false)) else {
-            panic!("the menu of the views is laid");
-        };
-        for event in click(button.middle()) {
-            tools.event(Bar::Column, event, setup, state);
-        }
+        open_views_menu(&mut tools, setup, state);
         let list = (Level::List, Rect::default());
         let Some(surface) = tools.surface(Bar::Column, list, setup, state) else {
             panic!("a click opens the menu of the views");
