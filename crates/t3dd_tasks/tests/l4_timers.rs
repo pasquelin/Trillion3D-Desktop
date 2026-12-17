@@ -426,7 +426,8 @@ fn the_table_of_the_timers_refuses_when_full() {
         let mut config = SchedulerConfig::for_tests(1, 1);
         config.timers.max_timers = 2;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        let spec = timer_spec(&PERIODIC_KIND, far_due(&scheduler), None, None);
+        let far = far_due(&scheduler);
+        let spec = timer_spec(&PERIODIC_KIND, far, None, None);
         let first = scheduler.arm_timer(spec)?;
         scheduler.arm_timer(spec)?;
         assert_eq!(
