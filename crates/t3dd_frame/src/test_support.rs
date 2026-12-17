@@ -11,6 +11,8 @@ use t3dd_settings::PublishedCopies;
 
 use crate::conductor::{ImageReport, ImageRequest, OutputRedraw, OutputStage};
 
+use crate::publish::{ChannelRegistry, PublishChannel};
+
 use crate::family::{
     FAMILY_BUDGET_DEFAULT_PERMILLE, Families, FamilyCadence, FamilyPasses, SystemFamily,
 };
@@ -110,4 +112,22 @@ impl OutputStage for NeverDueStage {
     fn redraw(&self) -> OutputRedraw {
         self.0
     }
+}
+
+/// The only channel of `u32` of a fresh registry, under the account `account`: the channel the
+/// tests of the crate publish into, written once.
+///
+/// # Panics
+///
+/// When the account or the channel is refused: a test that cannot start.
+#[must_use]
+pub fn test_channel(account: &'static str) -> PublishChannel<u32> {
+    let account = t3dd_alloc::declare_account(account).unwrap_or_else(|_| panic!("an account"));
+    ChannelRegistry::new(1)
+        .declare::<u32>(
+            t3dd_base::test_support::name_key("test_channel"),
+            t3dd_base::ModuleName("frame_test"),
+            account,
+        )
+        .unwrap_or_else(|_| panic!("a channel"))
 }

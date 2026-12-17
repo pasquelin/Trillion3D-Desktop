@@ -291,7 +291,7 @@ fn try_conductor_with(
 }
 
 /// A board of `settings` (`board_on`), its handle, and a conductor on it driven as
-/// `ConductorDrive::Owned`, of the default settings (`conductor_on`).
+/// `ConductorDrive::Owned`, the conductor of the default `FrameSettings` (`conductor_on`).
 fn owned_conductor(
     scheduler: &Scheduler,
     settings: &OutputBoardSettings,

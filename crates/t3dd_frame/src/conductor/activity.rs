@@ -158,10 +158,22 @@ const fn word_of(taken: bool, epoch: u64, generation: u64, count: u64) -> u64 {
         | (count & COUNT_MASK)
 }
 
+/// Whether the word `word` is of a place that stands taken: taken, out of writing.
+#[inline]
+const fn standing(word: u64) -> bool {
+    word & (TAKEN | WRITING) == TAKEN
+}
+
 /// The word of a place given back: free, its next epoch, its next generation, no hold.
 #[inline]
 const fn freed(word: u64) -> u64 {
     word_of(false, epoch_of(word) + 1, generation_of(word) + 1, 0)
+}
+
+/// The word of a place reset: still taken, the same epoch, its next generation, no hold.
+#[inline]
+const fn cleared(word: u64) -> u64 {
+    word_of(true, epoch_of(word), generation_of(word) + 1, 0)
 }
 
 /// Why the holds of a place ended all at once, as the event `frame.output_activity_released`
@@ -210,10 +222,9 @@ impl Place {
         }
     }
 
-    /// Replaces the word of the place by `next` of it, while the place is still the taking of
-    /// `epoch` (taken, out of writing): its names, read while it is still this taking's (once
-    /// free, another may take it and write its own), and the word replaced; `None` once given
-    /// back or taken again by another.
+    /// Swaps the word for `next(word)` while the place stands as the taking of `epoch`. Its
+    /// names (holder, module), read first, while they are still this taking's, and the word
+    /// replaced; `None` once given back or taken again by another.
     #[inline]
     fn swap_taking(&self, epoch: u64, next: impl Fn(u64) -> u64) -> Option<((u32, u32), u64)> {
         let names = (
@@ -222,11 +233,28 @@ impl Place {
         );
         self.word
             .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-                let own = word & TAKEN != 0 && word & WRITING == 0 && epoch_of(word) == epoch;
-                own.then(|| next(word))
+                (standing(word) && epoch_of(word) == epoch).then(|| next(word))
             })
             .ok()
             .map(|word| (names, word))
+    }
+
+    /// Its names (holder, module) and the word of its taking, if it stands taken: the word read
+    /// first, a place in writing skipped, its names not yet its own; the names belong to the
+    /// taking of that word only if it still stands after them, the same epoch (its holds may
+    /// have moved meanwhile).
+    #[inline]
+    fn standing_names(&self) -> Option<((u32, u32), u64)> {
+        let word = self.word.load(Ordering::Acquire);
+        if !standing(word) {
+            return None;
+        }
+        let names = (
+            self.holder.load(Ordering::Acquire),
+            self.module.load(Ordering::Acquire),
+        );
+        let after = self.word.load(Ordering::Acquire);
+        (standing(after) && epoch_of(after) == epoch_of(word)).then_some((names, word))
     }
 }
 
@@ -555,7 +583,7 @@ impl Board {
         activity.resets.store(0, Ordering::Relaxed);
         for (at, held) in activity.places.iter().enumerate() {
             let word = held.word.load(Ordering::SeqCst);
-            if word & TAKEN != 0 && word & WRITING == 0 {
+            if standing(word) {
                 let _ = self.give_back(place, at, epoch_of(word), Some(ReleaseCause::StageRemoved));
             }
         }
@@ -904,7 +932,7 @@ impl OutputBoard {
                 .iter()
                 .filter_map(|held| {
                     let word = held.word.load(Ordering::Acquire);
-                    (word & TAKEN != 0 && word & WRITING == 0).then(|| PlaceView {
+                    standing(word).then(|| PlaceView {
                         holder: text_of(held.holder.load(Ordering::Acquire)),
                         module: text_of(held.module.load(Ordering::Acquire)),
                         holds: count_of(word),
@@ -959,11 +987,9 @@ impl OutputBoard {
     ) -> Result<u64, FrameError> {
         let stage = output.to_raw();
         let (activity, place, epoch) = self.place_of(output, module, holder)?;
-        // Given back, or taken again by another, since it was found: not the place named.
         let (names, word) = place
-            .swap_taking(epoch, |word| {
-                word_of(true, epoch_of(word), generation_of(word) + 1, 0)
-            })
+            .swap_taking(epoch, cleared)
+            // Given back, or taken again by another, since it was found: not the place named.
             .ok_or_else(|| unknown_holder(output))?;
         let holds = count_of(word);
         self.board.lower_total(stage, activity, holds);
@@ -995,18 +1021,8 @@ impl OutputBoard {
             .places
             .iter()
             .find_map(|place| {
-                let word = place.word.load(Ordering::Acquire);
-                if word & TAKEN == 0 || word & WRITING != 0 {
-                    return None;
-                }
-                let named = place.holder.load(Ordering::Acquire) == holder
-                    && place.module.load(Ordering::Acquire) == module;
-                // The names read belong to the taking of `word` only if it still stands, as in
-                // `register`.
-                let after = place.word.load(Ordering::Acquire);
-                let stands =
-                    after & (TAKEN | WRITING) == TAKEN && epoch_of(after) == epoch_of(word);
-                (named && stands).then_some((activity, place, epoch_of(word)))
+                let (names, word) = place.standing_names()?;
+                (names == (holder, module)).then_some((activity, place, epoch_of(word)))
             })
             .ok_or_else(|| unknown_holder(output))
     }
@@ -1114,16 +1130,9 @@ impl OutputActivity {
         };
         let holder_name = interned(holder)?.raw().saturating_add(1);
         let named_already = activity.places.iter().any(|place| {
-            let word = place.word.load(Ordering::Acquire);
-            if word & TAKEN == 0 || word & WRITING != 0 {
-                return false;
-            }
-            let named = place.module.load(Ordering::Acquire) == self.module
-                && place.holder.load(Ordering::Acquire) == holder_name;
-            // The names read belong to the taking of `word` only if it still stands: taken, out
-            // of writing, the same epoch (its holds may have moved meanwhile).
-            let after = place.word.load(Ordering::Acquire);
-            named && after & (TAKEN | WRITING) == TAKEN && epoch_of(after) == epoch_of(word)
+            place
+                .standing_names()
+                .is_some_and(|(names, _)| names == (holder_name, self.module))
         });
         if named_already {
             return Err(holder_taken(stage));
@@ -1376,10 +1385,7 @@ impl ActivityReleaser {
                 // The word first: a place in writing is skipped, its names not yet its own; the
                 // names read after belong to the taking of that word, which `give_back` checks.
                 let word = place.word.load(Ordering::Acquire);
-                if word & TAKEN == 0
-                    || word & WRITING != 0
-                    || place.module.load(Ordering::Acquire) != name
-                {
+                if !standing(word) || place.module.load(Ordering::Acquire) != name {
                     continue;
                 }
                 if self

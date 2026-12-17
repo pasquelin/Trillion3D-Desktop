@@ -12,7 +12,7 @@ use t3dd_command::CallSource;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_settings::commands::{SETTING_MODULE, SettingsService, UserSettings};
 use t3dd_settings::test_support::user_profile;
-use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta};
+use t3dd_settings::{Address, Lookup, SettingSetDecl, SettingValue, SettingsPublisher, TrackDelta};
 use t3dd_tasks::RunInput;
 
 use super::{MainSettings, ServiceTemplate};
@@ -159,12 +159,7 @@ const VERSIONS: u32 = 1_000;
 
 #[test]
 fn applied_settings_go_back_without_allocation() -> Outcome {
-    // A settings service of `frame.reload.*`, the world of the main track born in it.
-    let mut registry = registry_of(&[(FRAME_MODULE.0, FrameReloadSettings::DECL)]);
-    let track = TrackId::MAIN;
-    let mut world = world(0)?;
-    world.install_settings(born(&mut registry, track, "main"), registry.decl_index())?;
-    let service = test_settings_service(registry);
+    let (world, service) = main_world_of(FrameReloadSettings::DECL)?;
     // Before each lot: a write waits; the buffer of the version before, applied by a step,
     // waits in the list of returns.
     let applied: core::cell::RefCell<Option<TrackDelta>> = core::cell::RefCell::new(None);
@@ -305,9 +300,9 @@ fn the_service_due_is_the_nearer_of_settings_and_modules() -> Outcome {
     Ok(())
 }
 
-/// A settings service of `frame.pipeline.*`, and the world of the main track born in it.
-fn pipeline_world() -> Outcome<(World, SettingsService)> {
-    let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
+/// A settings service of the frame's set `decl`, and the world of the main track born in it.
+fn main_world_of(decl: &'static SettingSetDecl) -> Outcome<(World, SettingsService)> {
+    let mut registry = registry_of(&[(FRAME_MODULE.0, decl)]);
     let mut world = world(0)?;
     world.install_settings(
         born(&mut registry, TrackId::MAIN, "main"),
@@ -318,7 +313,7 @@ fn pipeline_world() -> Outcome<(World, SettingsService)> {
 
 #[test]
 fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
-    let (world, service) = pipeline_world()?;
+    let (world, service) = main_world_of(FramePipelineSettings::DECL)?;
     // Before the lot: a value that waits for the reload of the ring of the track, and the room
     // the conductor reserved in the list node S2 tells the waits in.
     let room = core::cell::Cell::new(0);
@@ -438,13 +433,12 @@ fn swollen_slot() -> Outcome<(FrameSlot, FrameBuffer<TransformRecord>)> {
 /// everything goes back.
 #[test]
 fn a_trim_keeps_the_last_need() -> Outcome {
-    let (world, service) = pipeline_world()?;
-    let track = TrackId::MAIN;
+    let (world, service) = main_world_of(FramePipelineSettings::DECL)?;
     let cases = core::cell::RefCell::new(Vec::new());
     // Before each lot: the lot trims and carries a swollen free slot; at the first, the share
     // kept is lowered to 0 for the lots after it.
     let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
-        lot.service.bundle = Some(ServiceBundle::new(track, ServiceDemand::TRIM));
+        lot.service.bundle = Some(ServiceBundle::new(TrackId::MAIN, ServiceDemand::TRIM));
         let (slot, case) = swollen_slot()?;
         lot.service.trim_slots.push(slot);
         cases.borrow_mut().push(case);

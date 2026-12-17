@@ -708,11 +708,6 @@ fn scaled(count: usize, numerator: u32, denominator: u64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_alloc::declare_account;
-
-    use t3dd_base::test_support::name_key;
-
-    use super::super::registry::ChannelRegistry;
     use super::*;
     use crate::step::tests::trim::lanes_account;
 
@@ -723,16 +718,7 @@ mod tests {
 
     #[test]
     fn a_channel_swollen_by_a_peak_gives_its_capacity_back() {
-        let Ok(account) = declare_account("test.frame.channel_release") else {
-            panic!("an account");
-        };
-        let Ok(bones) = ChannelRegistry::new(1).declare::<u32>(
-            name_key("bones"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        ) else {
-            panic!("a channel");
-        };
+        let bones = crate::test_support::test_channel("test.frame.channel_release");
         let mut publication = SlotPublication::new(2);
         let Some(lane) = publication.channels_mut().lane_mut(bones) else {
             panic!("the lane of the channel");
