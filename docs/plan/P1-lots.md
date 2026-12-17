@@ -107,7 +107,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | [01-01-p10-1-3-ordonnanceur-md-14.md](P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md) | 17 | 1.3 ordonnanceur.md (§14) |
 | [01-01-p11-1-4-ecs-md-14.md](P1-lots/01-01-p11-1-4-ecs-md-14.md) | 5 | 1.4 ecs.md (§14) |
 | [01-01-p12-lignes-de-tableau-id.md](P1-lots/01-01-p12-lignes-de-tableau-id.md) | 21 | lignes de tableau : Id … mondes-graphe-de-pas (créé par le conducteur le 2026-12-10,  |
-| [01-01-p13-lignes-de-tableau-modules-ressources.md](P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md) | 23 | lignes de tableau : modules-ressources-rechargees (créé par le conducteur le 202 … ecs-L9 |
+| [01-01-p13-lignes-de-tableau-modules-ressources.md](P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md) | 24 | lignes de tableau : modules-ressources-rechargees (créé par le conducteur le 202 … ecs-L9 |
 | [01-01-p14-lignes-de-tableau-ecs-l10.md](P1-lots/01-01-p14-lignes-de-tableau-ecs-l10.md) | 9 | lignes de tableau : ecs-L10 … ecs-L12 (ecs.md amendement 28 point 1, 2026-11-27) |
 | [01-01-p15-suite-ecs-l3-et-core-l5-verifie-le-m.md](P1-lots/01-01-p15-suite-ecs-l3-et-core-l5-verifie-le-m.md) | 16 | suite : ecs-L3 et core-L5, vérifié : le manifeste de t3dd_ecs nomme t3dd_journal, crate neuve |
 | [01-01-p16-1-5-frame-md-14.md](P1-lots/01-01-p16-1-5-frame-md-14.md) | 7 | 1.5 frame.md (§14) |

@@ -154,14 +154,25 @@ impl Registry {
         loop {
             let envelope = match self.outbound.pop() {
                 Some(envelope) => {
-                    // A place freed: what node S2 left waiting for one can go on.
-                    self.outbound_room_made();
+                    // A place freed: what a frame or node S2 left waiting for one can go on,
+                    // unless the overflow holds answers, which a frame does not pass: the take
+                    // of the last one tells the room then.
+                    if self.overflowed.load(Ordering::Acquire) == 0 {
+                        self.outbound_room_made();
+                    }
                     envelope
                 }
                 // The overflow is read under its lock only when something went there.
                 None if self.overflowed.load(Ordering::Acquire) > 0 => {
-                    let envelope = self.overflow.lock().ok()?.pop_front()?;
-                    self.overflowed.fetch_sub(1, Ordering::AcqRel);
+                    let envelope = self
+                        .overflow
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .pop_front()?;
+                    // The last one taken: the room comes back for the frames.
+                    if self.overflowed.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        self.outbound_room_made();
+                    }
                     envelope
                 }
                 None => return None,

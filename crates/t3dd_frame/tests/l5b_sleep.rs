@@ -51,9 +51,7 @@ use t3dd_tasks::GraphSlot;
 use l2_common::facts::test_rules;
 use l2_common::journal::{journal_holds, journal_holds_after};
 use l2_common::source::lockstep;
-use l2_common::{
-    ImageProbe, Rig, STEP_120, TestStage, image_graph, spec, wait_for, within, world_of,
-};
+use l2_common::{ImageProbe, Rig, TestStage, image_graph, spec, wait_for, within, world_of};
 use trial::{TestSettings, add_track_in, bound_step, idle};
 
 /// The record of the systems called back: the step of the last call, and the calls.
@@ -313,24 +311,6 @@ fn add_track(rig: &mut Rig, name: &str, systems: &[StepSystem], late: u64) -> Tr
     track
 }
 
-/// The track `track` of the conductor.
-fn track_of(rig: &Rig, track: TrackId) -> &t3dd_frame::track::SimTrack {
-    match rig.conductor.tracks().get(track) {
-        Some(found) => found,
-        None => panic!("no track {track}"),
-    }
-}
-
-/// The state of `track`.
-fn state_of(rig: &Rig, track: TrackId) -> TrackState {
-    track_of(rig, track).state
-}
-
-/// The clock of `track`.
-fn clock_of(rig: &Rig, track: TrackId) -> TrackClock {
-    track_of(rig, track).clock
-}
-
 /// The steps `track` played, and those it skipped asleep.
 fn played_and_slept(rig: &Rig, track: TrackId) -> (u64, u64) {
     (
@@ -352,13 +332,6 @@ fn step_played(rig: &mut Rig, track: TrackId) -> SimClock {
     resource_of::<SimClock>(rig, track)
 }
 
-/// Cycles at the instant of each step from `from`, `steps` of them, at 120 steps a second.
-fn play_steps(rig: &mut Rig, start: Nanos, from: u64, steps: u64) {
-    for step in from..from + steps {
-        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-    }
-}
-
 /// Cycles at the start of each step of `clock` up to `last`, included.
 fn play_through(rig: &mut Rig, clock: &TrackClock, last: u64) {
     for step in 0..=last {
@@ -376,11 +349,11 @@ fn wake_at_wakes_on_tick() {
             &[StepSystem::core(&CALLED_AT_A_STEP)],
             0,
         );
-        let clock = clock_of(&rig, track);
+        let clock = rig.track_clock(track);
         rig.settle(clock.due_at(TickIndex(0)));
         // Its first step asked for a call back and wrote nothing: asleep until that step.
         assert_eq!(
-            state_of(&rig, track),
+            rig.track_state(track),
             TrackState::Asleep {
                 since: TickIndex(1),
                 until: Some(TickIndex(CALLED_AT))
@@ -417,7 +390,7 @@ fn equal_wake_at_order_is_fixed() {
                     &[StepSystem::core(&ASKER_ONE), StepSystem::core(&ASKER_TWO)],
                     late,
                 );
-                let clock = clock_of(&rig, track);
+                let clock = rig.track_clock(track);
                 play_through(&mut rig, &clock, BOTH_AT + 2);
                 let (played, slept) = played_and_slept(&rig, track);
                 // Steps 0, the step between, the common step and the one after its writes; the
@@ -452,7 +425,7 @@ fn wake_after_duration_is_cadence_independent() {
                 );
                 let start = rig.conductor.time();
                 let _ = rig.sim_mut(track).clock.reload_rate(Rate::whole(hz), start);
-                let clock = clock_of(&rig, track);
+                let clock = rig.track_clock(track);
                 play_through(&mut rig, &clock, expected + 1);
                 let called = resource_of::<Called>(&mut rig, track);
                 assert_eq!(called.runs, 1, "{hz} steps a second");
@@ -495,7 +468,7 @@ fn skipped_ticks_change_nothing() {
         settings.write(&mut rig, verified, name, SettingValue::Bool(true));
         let name = FrameIdleSettings::SLEEP_NAME;
         settings.write(&mut rig, awake, name, SettingValue::Bool(false));
-        play_steps(&mut rig, start, 0, PULSE_STEPS);
+        rig.play_steps(start, 0, PULSE_STEPS);
         // The same world, asleep between the pulses or awake at every step.
         let pulses = resource_of::<Called>(&mut rig, awake);
         assert_eq!(pulses.runs, (PULSE_STEPS - 1) / PULSE_PERIOD);
@@ -530,7 +503,7 @@ fn verify_names_the_system_that_wrote() {
         settings.born(&mut rig, track, "named");
         let name = FrameIdleSettings::VERIFY_NAME;
         settings.write(&mut rig, track, name, SettingValue::Bool(true));
-        play_steps(&mut rig, start, 0, 4);
+        rig.play_steps(start, 0, 4);
         let after = t3dd_journal::newest_sequence();
         // A change no system declared, which a system copies: the step wrote, the sleep would
         // have skipped it, and the system that wrote is named.
@@ -538,7 +511,7 @@ fn verify_names_the_system_that_wrote() {
             Ok(mut source) => source.value = 7,
             Err(error) => panic!("the source: {error}"),
         }
-        play_steps(&mut rig, start, 4, 1);
+        rig.play_steps(start, 4, 1);
         assert_eq!(resource_of::<Mirrored>(&mut rig, track).value, 7);
         assert!(
             journal_holds_after(after, "the system sleep_b.mirror wrote there"),
@@ -561,7 +534,7 @@ fn a_resume_ends_the_skip_verify_watches() {
         settings.born(&mut rig, track, "resumed");
         let name = FrameIdleSettings::VERIFY_NAME;
         settings.write(&mut rig, track, name, SettingValue::Bool(true));
-        let clock = clock_of(&rig, track);
+        let clock = rig.track_clock(track);
         play_through(&mut rig, &clock, RESUME_STEPS);
         // Paused while the sleep would skip its steps; changed from outside the systems during
         // the pause; resumed: the sleep plays the step after a resume, which copies the change.
@@ -597,15 +570,10 @@ fn deadline_sleep_allocates_nothing() {
             &[StepSystem::core(&PULSE)],
             0,
         );
-        play_steps(&mut rig, start, 0, 2 * PULSE_PERIOD);
+        rig.play_steps(start, 0, 2 * PULSE_PERIOD);
         let before = resource_of::<Called>(&mut rig, track).runs;
         let counted = allocation_counter::measure(|| {
-            play_steps(
-                &mut rig,
-                start,
-                2 * PULSE_PERIOD,
-                COUNTED_PULSES * PULSE_PERIOD,
-            );
+            rig.play_steps(start, 2 * PULSE_PERIOD, COUNTED_PULSES * PULSE_PERIOD);
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
         let runs = resource_of::<Called>(&mut rig, track).runs - before;
@@ -664,15 +632,15 @@ fn lockstep_skips_the_turns_slept() {
         let mut seen_asleep = false;
         wait_for("the turns played asleep", || {
             turn(&mut rig, start);
-            seen_asleep |= matches!(state_of(&rig, sleeps), TrackState::Asleep { .. });
+            seen_asleep |= matches!(rig.track_state(sleeps), TrackState::Asleep { .. });
             images.images_count() >= TURNS_ASLEEP
         });
         assert!(seen_asleep, "the track in lockstep never slept");
         // Asleep, it kept the step of the images: never behind the awake track by more than
         // the turn it plays.
         let (asleep, playing) = (
-            clock_of(&rig, sleeps).next_tick().0,
-            clock_of(&rig, awake).next_tick().0,
+            rig.track_clock(sleeps).next_tick().0,
+            rig.track_clock(awake).next_tick().0,
         );
         assert!(
             asleep <= playing && playing <= asleep + u64::from(SUBSTEPS),
@@ -691,7 +659,7 @@ fn lockstep_skips_the_turns_slept() {
         wait_for("both turns back", || {
             turn(&mut rig, start);
             home(&mut rig, start, [sleeps, awake]);
-            clock_of(&rig, sleeps).next_tick() == clock_of(&rig, awake).next_tick()
+            rig.track_clock(sleeps).next_tick() == rig.track_clock(awake).next_tick()
         });
         let (a, b) = (step_played(&mut rig, sleeps), step_played(&mut rig, awake));
         assert_eq!(a, b, "the woken track plays the step of the awake one");
@@ -732,9 +700,9 @@ fn external_follows_the_beats_asleep() {
             rig.settle(start);
         }
         assert!(
-            matches!(state_of(&rig, sleeps), TrackState::Asleep { .. }),
+            matches!(rig.track_state(sleeps), TrackState::Asleep { .. }),
             "{:?}",
-            state_of(&rig, sleeps)
+            rig.track_state(sleeps)
         );
         // Woken by a setting after the beats: it plays the step due at the last beat, the one
         // the awake track played, the steps between skipped.
@@ -781,7 +749,7 @@ fn a_variable_step_sleeps_to_the_next_image() {
         for _ in 0..VARIABLE_CYCLES {
             now = now.saturating_add(half);
             turn(&mut rig, now);
-            seen_asleep |= matches!(state_of(&rig, sleeps), TrackState::Asleep { .. });
+            seen_asleep |= matches!(rig.track_state(sleeps), TrackState::Asleep { .. });
         }
         assert!(seen_asleep, "never asleep between two images");
         home(&mut rig, now, [sleeps, awake]);
@@ -802,8 +770,8 @@ fn called_back_alone(rig: &mut Rig, start: Nanos, track: TrackId) -> Called {
     wait_for("the track called back", || {
         now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
         turn(rig, now);
-        seen_asleep |= matches!(state_of(rig, track), TrackState::Asleep { .. });
-        clock_of(rig, track).next_tick().0 > CALLED_AT
+        seen_asleep |= matches!(rig.track_state(track), TrackState::Asleep { .. });
+        rig.track_clock(track).next_tick().0 > CALLED_AT
     });
     assert!(seen_asleep, "it never slept");
     wait_for("the track at home", || {
@@ -992,9 +960,9 @@ fn a_wake_between_two_images_waits_for_the_next() {
                 // step still waits for the next image.
                 home(&mut rig, now, [sleeps, awake]);
                 assert!(
-                    matches!(state_of(&rig, sleeps), TrackState::Asleep { .. }),
+                    matches!(rig.track_state(sleeps), TrackState::Asleep { .. }),
                     "{:?}",
-                    state_of(&rig, sleeps)
+                    rig.track_state(sleeps)
                 );
                 let name = FrameIdleSettings::VERIFY_NAME;
                 settings.write(&mut rig, sleeps, name, SettingValue::Bool(true));
@@ -1251,9 +1219,9 @@ fn a_failed_lot_keeps_the_images_its_wake_asked() {
             turn(&mut rig, now);
         }
         assert!(
-            matches!(state_of(&rig, track), TrackState::Asleep { .. }),
+            matches!(rig.track_state(track), TrackState::Asleep { .. }),
             "{:?}",
-            state_of(&rig, track)
+            rig.track_state(track)
         );
         match rig.home_lot(track).world.resource_mut::<Source>() {
             Ok(mut source) => source.value = FAIL_VALUE,
@@ -1264,7 +1232,7 @@ fn a_failed_lot_keeps_the_images_its_wake_asked() {
         wait_for("the track paused by its failed step", || {
             now = now.saturating_add(half);
             turn(&mut rig, now);
-            matches!(state_of(&rig, track), TrackState::Paused { .. })
+            matches!(rig.track_state(track), TrackState::Paused { .. })
         });
         let played = played_and_slept(&rig, track).0;
         rig.sim_mut(track).resume(now);

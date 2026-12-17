@@ -291,7 +291,10 @@ fn a_read_without_copy_source_is_refused_by_name() {
     // One place of ring, held: a read that made a ring would be refused for the table instead.
     let device = device(&DeviceOptions {
         watch: WatchOptions {
-            readback: GpuReadbackSettings { max_rings: 1 },
+            readback: GpuReadbackSettings {
+                max_rings: 1,
+                ..GpuReadbackSettings::default()
+            },
             ..WatchOptions::default()
         },
         ..DeviceOptions::default()

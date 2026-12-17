@@ -203,16 +203,12 @@ fn resting_stage_draws_to_apply_its_settings() {
             input.copies = copies;
         }
         // Nothing new: the stage at rest draws nothing.
-        for step in 0..5 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 5);
         assert!(images.images.locked().is_empty());
         // A setting of its scope arrives: one image, which applies it.
         script.write("trial.output.rate", 50);
         rig.ask_service(track);
-        for step in 5..10 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 5, 5);
         let seen = images.images.locked().clone();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].applied, 1);
@@ -237,9 +233,7 @@ fn failed_image_is_counted_and_failed_service_pauses() {
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // Each image fails: counted, and the stage goes on.
         images.fail.store(true, Ordering::Release);
-        for step in 0..5 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 5);
         let failed = rig.conductor.status().stage_failed[2];
         assert!(failed >= 4, "{failed} images failed");
         assert_eq!(
@@ -253,10 +247,7 @@ fn failed_image_is_counted_and_failed_service_pauses() {
         rig.ask_service(track);
         rig.settle(start.saturating_add(NanoDuration(6 * STEP_120)));
         assert_eq!(rig.conductor.status().stage_failed[1], 1);
-        assert!(matches!(
-            rig.conductor.tracks().get(track).map(|track| track.state),
-            Some(TrackState::Paused { .. })
-        ));
+        assert!(matches!(rig.track_state(track), TrackState::Paused { .. }));
     });
 }
 

@@ -156,6 +156,13 @@ impl TypeRegistry {
         }
     }
 
+    /// The sets of components declared so far, the socle's first: what the keys of the setting
+    /// of the links are made of (`settings::relation_keys`, docs/design/ecs.md amendment 79
+    /// point 1).
+    pub fn component_sets(&self) -> &[&'static ComponentSet] {
+        &self.sets
+    }
+
     /// Declares the resources and the events of a module, after those already declared. A set
     /// of the socle is not declared twice, as for `declare`.
     pub fn declare_resources(&mut self, set: &'static ResourceSet) {
@@ -165,18 +172,6 @@ impl TypeRegistry {
         {
             self.resource_sets.push(set);
         }
-    }
-
-    /// The types, the resources and the events declared, counted without a freeze: what the
-    /// plan of `world.types.reload` says.
-    pub(crate) fn declared_count(&self) -> usize {
-        let types: usize = self.sets.iter().map(|set| set.components.len()).sum();
-        let others: usize = self
-            .resource_sets
-            .iter()
-            .map(|set| set.resources.len() + set.events.len())
-            .sum();
-        types + others
     }
 
     /// The resources and the events, frozen: each stable name in its module, keys in the
@@ -607,6 +602,55 @@ impl FrozenTypes {
         )
     }
 
+    /// What new keys from `self` to `new` would give, read without a table made: the first
+    /// type of `self` (in the order of the keys) that `new` declares of another shape, version
+    /// or type of value (`LayoutChanged`) or otherwise (`DeclarationChanged`), each found in
+    /// `new` by its stable name or a former name there; else `None`. One read of the table of
+    /// the names per type, nothing allocated:
+    /// what the dry run of `world.types.reload` reads at node 2 (docs/design/ecs.md amendment 52
+    /// point 10 (c)). A type `new` forgets is judged by the world, which knows whether it holds
+    /// it (`TypeGone`); a former name claimed by two types is judged by the reload itself.
+    pub(crate) fn rekey_refusal(&self, new: &FrozenTypes) -> Option<(&'static str, RekeyRefusal)> {
+        (0..self.entries.len()).find_map(|at| {
+            let old = self.entries.get(at)?;
+            let found = new.entries.get(self.matched_in(at, new)?)?;
+            match same_component(old, found) {
+                Err(EcsError::RekeyRefused { reason, .. }) => {
+                    Some((old.decl.desc.stable_name, reason))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// The types of `self` that `new` holds, found as `rekey_refusal` finds them.
+    pub(crate) fn kept_in(&self, new: &FrozenTypes) -> u32 {
+        let kept = (0..self.entries.len())
+            .filter(|&at| self.matched_in(at, new).is_some())
+            .count();
+        t3dd_base::saturated_u32(kept)
+    }
+
+    /// Whether `new` forgets the type of `key`, as the reload judges it (`match_by_name`),
+    /// read without its tables: what the dry run of a reload reads.
+    pub(crate) fn forgets(&self, key: ComponentKey, new: &FrozenTypes) -> bool {
+        self.matched_in(key.index(), new).is_none()
+    }
+
+    /// The rank in `new` of the type of rank `at` of `self`, found as `key_map_to` finds it
+    /// (`matched_by_name`), nothing allocated.
+    fn matched_in(&self, at: usize, new: &FrozenTypes) -> Option<usize> {
+        let name = |entries: &[TypeEntry], at: usize| {
+            entries.get(at).map(|entry| entry.decl.desc.stable_name)
+        };
+        matched_by_name(
+            at,
+            (self.entries.len(), |at| name(&self.entries, at)),
+            |at| name(&new.entries, at),
+            |name| new.names.get(name).map(|key| key.index()),
+        )
+    }
+
     /// How the keys of `self` become those of `new` (`World::rekey`): each type of component,
     /// each resource and each type of event of `self` found in `new` by its stable name, then,
     /// for those not found so, by a former name of a type of `new` not found already; `None` for
@@ -735,6 +779,35 @@ pub(crate) fn match_by_name(
     Ok(KeyTable { to, from })
 }
 
+/// The rank of the new type `match_by_name` gives the old type of rank `old_at`, read without
+/// the tables it makes, so that a dry run judges as the reload: `old` the count of the old types
+/// and the stable name of each by rank, `new_name` the stable name of a new type by rank, `find`
+/// the rank of a new type by its stable name or a former name. Found by its own stable name;
+/// else by a former name of a new type, unless that type is taken, by the old type of its own
+/// stable name (the first pass) or by an old type of a lower rank found by a former name too
+/// (the second pass, in the order of the ranks). Linear in the old types for a type found by a
+/// former name, one search otherwise; nothing allocated.
+pub(crate) fn matched_by_name<'n>(
+    old_at: usize,
+    (old_len, old_name): (usize, impl Fn(usize) -> Option<&'n str>),
+    new_name: impl Fn(usize) -> Option<&'n str>,
+    find: impl Fn(&str) -> Option<usize>,
+) -> Option<usize> {
+    let name = old_name(old_at)?;
+    let new_at = find(name)?;
+    let own = new_name(new_at)?;
+    if own == name {
+        return Some(new_at);
+    }
+    let taken_first = (0..old_len).any(|at| old_name(at) == Some(own));
+    let taken_before = (0..old_at).any(|at| {
+        old_name(at).is_some_and(|earlier| {
+            find(earlier) == Some(new_at) && new_name(new_at) != Some(earlier)
+        })
+    });
+    (!taken_first && !taken_before).then_some(new_at)
+}
+
 /// Refuses a module whose name is not one segment (`t3dd_base::MODULE_NAME_RULE`): the check
 /// of the resources and of the types alike.
 fn check_module_name(module: &'static str) -> Result<(), EcsError> {
@@ -816,6 +889,25 @@ mod tests {
     /// A world of the module `glow`, on a machine of a cache of 128 KiB.
     fn glow_world() -> Result<World, EcsError> {
         crate::test_support::world_of_sets(&[&GLOW_TYPES])
+    }
+
+    /// The comparison of the declarations the dry run of a reload reads at node 2: nothing
+    /// allocated, nothing refused for the same types frozen again with one more.
+    #[test]
+    fn the_comparison_of_the_declarations_allocates_nothing() -> Outcome {
+        let world = glow_world()?;
+        let mut reloaded = crate::TypeRegistry::new();
+        reloaded.declare(&GLOW_TYPES);
+        reloaded.declare(&crate::spatial::SPATIAL_TYPES);
+        let frozen = reloaded.freeze()?;
+        let types = world.types();
+        let mut said = Some(None);
+        let allocations = allocation_counter::measure(|| {
+            said = Some(types.rekey_refusal(&frozen));
+        })
+        .count_total;
+        assert_eq!((allocations, said), (0, Some(None)));
+        Ok(())
     }
 
     #[test]

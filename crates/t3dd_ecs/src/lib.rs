@@ -89,8 +89,8 @@ pub use entity::observer::{
 };
 pub use entity::world::{
     BlockRead, BlockWrite, BorrowedValue, ENTITIES_ACCOUNT, EntityPlace, LayoutsRead,
-    ReservedWorldId, STORAGE_ACCOUNT, StorageBinding, StorageShare, StoreRead, World, WorldId,
-    WorldStatus,
+    PreparedRekey, ReservedWorldId, STORAGE_ACCOUNT, StorageBinding, StorageShare, StoreRead,
+    TypesReloadOutcome, World, WorldId, WorldStatus,
 };
 pub use entity::{BundleVisitor, ComponentBundle, EntityHandle, PendingEntity, ReflectedValues};
 pub use event::{Event, EventDecl, EventInbox, EventKey, EventOutbox, EventReaderId};
@@ -125,7 +125,8 @@ pub use registry::frozen::UI_MODULE;
 pub use stage::{
     Access, AccessKey, AccessList, Activation, AloneReport, BlockRun, BuiltSystem, GraphSlot,
     GraphSystems, NeedBuild, NeedPlan, PhaseName, ReachRule, RowsAdded, RunCtx, STEP_GRAPH_RELOAD,
-    SystemClasses, SystemDecl, SystemNeed, SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
+    SystemClasses, SystemDecl, SystemNeed, SystemOrder, SystemSetup, SystemView, TestWorld, WakeAt,
+    conflicts,
 };
 /// The derivations and the attribute of the world, beside the traits of the same names:
 /// `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SameBits)]`,

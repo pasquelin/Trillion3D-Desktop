@@ -96,7 +96,7 @@ impl RailDrag {
 #[cfg(test)]
 mod tests {
     use super::super::Ground;
-    use super::super::test_kit::{canvas, text};
+    use super::super::test_kit::{canvas, look_and_text};
     use super::*;
 
     #[test]
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn the_ghost_of_an_icon_carried_is_its_glyph_faded_where_it_stood() {
-        let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+        let (look, text) = look_and_text();
         let rect = Rect::new(0, 0, look.rail_button.0, look.rail_button.0);
         let (mut ghost, mut icon) = (canvas(40, 40), canvas(40, 40));
         Ground::window(&mut ghost, &look, Rect::new(0, 0, 40, 40));

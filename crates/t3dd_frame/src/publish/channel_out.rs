@@ -1626,12 +1626,12 @@ mod tests {
             channels: bool,
             systems: &[StepSystem],
         ) -> Outcome<Self> {
-            let copies = TrialSettings::of(&[
+            let mut registry = TrialSettings::of(&[
                 ("frame", FramePublishSettings::DECL),
                 ("ecs", EcsSpatialSettings::DECL),
-            ])
-            .track_born(TrackId::MAIN, "channel_world");
-            world.install_settings(copies)?;
+            ]);
+            let copies = registry.track_born(TrackId::MAIN, "channel_world");
+            world.install_settings(copies, registry.decl_index())?;
             let board = OutputBoard::new(
                 WakeHandle::of_current_thread(),
                 t3dd_base::MonotonicClock::start(),
