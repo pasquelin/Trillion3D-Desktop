@@ -236,6 +236,14 @@ impl<T> TimeKeeper<T> {
 mod tests {
     use super::*;
 
+    /// The image and the kind of each time in `entries`, in their order.
+    fn ids_and_kinds(entries: &[PresentedTime]) -> Vec<(usize, PresentedKind)> {
+        entries
+            .iter()
+            .map(|entry| (entry.drawable_id, entry.kind))
+            .collect()
+    }
+
     /// `presented_image_is_kept_until_its_time` (P149), the bookkeeping, with times given by the
     /// test: an image is kept until its time, then let go as `Shown`; an older one without a time
     /// is `Replaced` and counted; past the bound of the layer, the oldest is let go `Estimated` and
@@ -258,10 +266,7 @@ mod tests {
         assert_eq!(keeper.counts().skipped, 1, "the older one was skipped");
         let entries = keeper.untaken();
         assert_eq!(
-            entries
-                .iter()
-                .map(|entry| (entry.drawable_id, entry.kind))
-                .collect::<Vec<_>>(),
+            ids_and_kinds(&entries),
             [
                 (10, PresentedKind::Displayed),
                 (11, PresentedKind::Replaced),
@@ -309,12 +314,8 @@ mod tests {
         );
         assert_eq!(keeper.kept(), 1, "the image read before the writing stays");
         keeper.read(|image| [2.0, 3.0][*image]);
-        let entries = keeper.untaken();
         assert_eq!(
-            entries
-                .iter()
-                .map(|entry| (entry.drawable_id, entry.kind))
-                .collect::<Vec<_>>(),
+            ids_and_kinds(&keeper.untaken()),
             [
                 (10, PresentedKind::Displayed),
                 (11, PresentedKind::Displayed)
