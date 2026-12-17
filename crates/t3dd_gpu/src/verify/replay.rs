@@ -150,18 +150,18 @@ impl TrackState {
     fn reserved(sizes: &TrackSizes) -> Result<Self, GpuError> {
         let nodes = sizes.buffers.saturating_add(sizes.textures);
         let places = t3dd_alloc::zeroed_u32(nodes)
-            .map_err(|refused| memory_refused(refused.bytes))?
+            .map_err(|refused| memory_refused(STATE, refused.bytes))?
             .into_vec();
-        let mut heads = room(sizes.heaps)?;
+        let mut heads = room(STATE, sizes.heaps)?;
         heads.resize(sizes.heaps, NO_CASE);
         Ok(Self {
             buffers: t3dd_base::saturated_u32(sizes.buffers),
             places,
-            seen: room(nodes)?,
+            seen: room(STATE, nodes)?,
             heads,
-            cases: room(sizes.cases)?,
-            undo_objects: room(sizes.undo_objects)?,
-            undo_cases: room(sizes.undo_cases)?,
+            cases: room(STATE, sizes.cases)?,
+            undo_objects: room(STATE, sizes.undo_objects)?,
+            undo_cases: room(STATE, sizes.undo_cases)?,
             ..Self::EMPTY
         })
     }
@@ -215,29 +215,69 @@ fn undo_cases_per_cut(max_side: u32) -> usize {
     )
 }
 
-/// The refusal of `bytes` of the processor's memory the strict verifier asked.
-fn memory_refused(bytes: u64) -> GpuError {
-    GpuError::ProcessorMemoryRefused {
-        what: "the state of the strict verifier",
-        bytes,
-    }
+/// What a refusal of the memory of the state of the verifier names.
+const STATE: &str = "the state of the strict verifier";
+/// What a refusal of the memory of the ring of the faults names.
+const RING: &str = "the ring of the faults of the strict verifier";
+
+/// The refusal of `bytes` of the processor's memory asked for `what`.
+fn memory_refused(what: &'static str, bytes: u64) -> GpuError {
+    GpuError::ProcessorMemoryRefused { what, bytes }
 }
 
-/// The refusal of room for `len` values of `T`.
-fn room_refused<T>(len: usize) -> GpuError {
-    memory_refused(u64::try_from(len.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX))
+/// The refusal of room for `len` values of `T`, asked for `what`.
+fn room_refused<T>(what: &'static str, len: usize) -> GpuError {
+    memory_refused(
+        what,
+        u64::try_from(len.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX),
+    )
 }
 
-/// Room for `len` values, reserved of the allocator, none written.
+/// Room for `len` values, reserved of the allocator for `what`, none written.
 ///
 /// # Errors
 ///
 /// `gpu.processor_memory_refused` when the allocator refuses it.
-fn room<T>(len: usize) -> Result<Vec<T>, GpuError> {
+fn room<T>(what: &'static str, len: usize) -> Result<Vec<T>, GpuError> {
     let mut room = Vec::new();
     room.try_reserve_exact(len)
-        .map_err(|_| room_refused::<T>(len))?;
+        .map_err(|_| room_refused::<T>(what, len))?;
     Ok(room)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For the tests: on this thread, the parts of the memory of the verifier reserved before
+    /// the next is refused; none, never refused.
+    static PARTS_BEFORE_REFUSAL: core::cell::Cell<Option<u32>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// For the tests: on this thread, the next reservation of the memory of the verifier, at the
+/// opening of a device or at a service point, refused after `parts` of its parts reserved.
+#[cfg(test)]
+pub(crate) fn refuse_reservation_after(parts: u32) {
+    PARTS_BEFORE_REFUSAL.set(Some(parts));
+}
+
+/// For the tests: the part `what` refused when `refuse_reservation_after` asks it.
+///
+/// # Errors
+///
+/// `gpu.processor_memory_refused`, of no byte, for the part asked.
+#[cfg(test)]
+fn refused_for_test(what: &'static str) -> Result<(), GpuError> {
+    match PARTS_BEFORE_REFUSAL.get() {
+        Some(0) => {
+            PARTS_BEFORE_REFUSAL.set(None);
+            Err(memory_refused(what, 0))
+        }
+        Some(left) => {
+            PARTS_BEFORE_REFUSAL.set(Some(left - 1));
+            Ok(())
+        }
+        None => Ok(()),
+    }
 }
 
 impl TrackState {
@@ -382,9 +422,9 @@ impl FaultRing {
         let mut index = FastMap::with_hasher(FastHash::default());
         index
             .try_reserve(rooms)
-            .map_err(|_| room_refused::<(Fingerprint, usize)>(rooms))?;
+            .map_err(|_| room_refused::<(Fingerprint, usize)>(RING, rooms))?;
         Ok(Self {
-            faults: room(places)?,
+            faults: room(RING, places)?,
             places,
             index,
             ..Self::none(counts)
@@ -449,7 +489,7 @@ pub struct VerifyStatus {
     /// The changes not undone after a list not sent, their log full.
     pub lost_undo: u64,
     /// Whether the memory of the verifier was refused for what `gpu.validate.tracking` asks:
-    /// it stays off, and tries again once the setting is carried again.
+    /// it stays off, and tries again once the setting is turned off and on again.
     pub refused: bool,
 }
 
@@ -464,7 +504,7 @@ pub(crate) struct Verifier {
     tracking: AtomicBool,
     /// What `gpu.validate.tracking` asks, carried at its change.
     wanted: AtomicBool,
-    /// The changes of `gpu.validate.tracking` carried: the ask a refusal is of.
+    /// The changes of what `gpu.validate.tracking` asks: the ask a refusal is of.
     asks: AtomicU64,
     /// The ask whose memory was refused, plus one; 0 for none: that ask is not tried again.
     refused_ask: AtomicU64,
@@ -490,10 +530,6 @@ pub(crate) struct Verifier {
     /// For the tests: the next borrows of the state refused, as many as it says.
     #[cfg(test)]
     refuse_borrows: AtomicU32,
-    /// For the tests: the next reservations of the memory of the verifier refused, as many as it
-    /// says.
-    #[cfg(test)]
-    refuse_reservations: AtomicU32,
     state: AtomicRefCell<TrackState>,
     /// What `gpu.validate.status` reads of the state, published as each judgement gives it
     /// back: the status never borrows the state, so that it never refuses a judgement.
@@ -593,8 +629,6 @@ impl Verifier {
             contended: AtomicU64::new(0),
             #[cfg(test)]
             refuse_borrows: AtomicU32::new(0),
-            #[cfg(test)]
-            refuse_reservations: AtomicU32::new(0),
             published: Published::default(),
             state: AtomicRefCell::new(TrackState::EMPTY),
             births: Births::none(),
@@ -623,7 +657,12 @@ impl Verifier {
     /// Carries a change of `gpu.validate.tracking`: taken at the next service point
     /// (`serve`), off the frame. Turned off, it stops judging now.
     pub(crate) fn want_tracking(&self, wanted: bool) {
-        self.wanted.store(wanted, Ordering::Relaxed);
+        // The same wish carried again (another field of `gpu.validate` changed, or every field
+        // told at the installation of the module) is no new ask: a refused reservation is not
+        // asked again for it.
+        if self.wanted.swap(wanted, Ordering::Relaxed) == wanted {
+            return;
+        }
         // Release: a service point that reads this ask (acquire) reads the wish above.
         self.asks.fetch_add(1, Ordering::Release);
         if !wanted {
@@ -659,9 +698,10 @@ impl Verifier {
                 let Ok(mut state) = self.state.try_borrow_mut() else {
                     return false;
                 };
-                if !self.births.replace(Tables::default()) {
+                let Some(mut facts) = self.births.hold() else {
                     return false;
-                }
+                };
+                *facts = Tables::default();
                 *state = TrackState::EMPTY;
                 self.published.publish(&state);
                 self.reserved.store(false, Ordering::Relaxed);
@@ -685,8 +725,8 @@ impl Verifier {
             }
             return false;
         }
-        // Refused for this ask: tried again once the setting is carried again, never at each
-        // service point.
+        // Refused for this ask: tried again once the setting is turned off and on again, never
+        // at each service point.
         if self.refused_for(ask) || !self.turn_on(ask) {
             return false;
         }
@@ -705,12 +745,14 @@ impl Verifier {
     }
 
     /// Turns the verifier on for the ask `ask` of `gpu.validate.tracking`: its state, the facts of
-    /// the objects and its ring reserved, every part taken and reserved before any is changed,
-    /// every object unseen (what it did not see is unknown, never refused). Off the frame.
-    /// Whether it is on: `false`, nothing changed, while a part is held (a judgement still in
-    /// flight, a status reading the ring, a creation writing facts), and the next service point
-    /// tries again; or when its memory is refused, said in the journal and by
-    /// `gpu.validate.status`, and not tried again for this ask.
+    /// the objects and its ring reserved, every object unseen (what it did not see is unknown,
+    /// never refused). Off the frame, the verifier off. Every part taken first, then the facts
+    /// held before given back, then the memory asked, so that no two reservations are held at
+    /// once. Whether it is on: `false`, nothing changed, while a part is held (a judgement still
+    /// in flight, a status reading the ring, a creation writing facts), and the next service
+    /// point tries again; or when its memory is refused: everything it held given back but the
+    /// faults its ring kept, said in the journal and by `gpu.validate.status`, and not tried
+    /// again before `gpu.validate.tracking` is turned off and on again.
     fn turn_on(&self, ask: u64) -> bool {
         let reserved = self.reserved.load(Ordering::Relaxed);
         {
@@ -720,36 +762,42 @@ impl Verifier {
             let Ok(mut ring) = self.faults.try_borrow_mut() else {
                 return false;
             };
-            let (fresh, tables, fresh_ring) = match self.reserve_parts(reserved, &ring) {
-                Ok(parts) => parts,
+            let Some(mut facts) = self.births.hold() else {
+                return false;
+            };
+            // The facts written before are dropped: an object made before it is on is unknown,
+            // its layouts changed meanwhile by lists it did not judge.
+            *facts = Tables::default();
+            match self.reserve_parts(reserved, &ring) {
+                Ok((fresh, tables, fresh_ring)) => {
+                    *facts = tables;
+                    // Turned on again, every object unseen whatever was reserved: the lists that
+                    // ran while it did not judge changed what it held.
+                    match fresh {
+                        Some(fresh) => *state = fresh,
+                        None => state.reset(),
+                    }
+                    if let Some(fresh_ring) = fresh_ring {
+                        *ring = fresh_ring;
+                    }
+                    self.published.publish(&state);
+                    self.reserved.store(true, Ordering::Relaxed);
+                }
                 Err(error) => {
+                    *state = TrackState::EMPTY;
+                    self.published.publish(&state);
+                    self.reserved.store(false, Ordering::Relaxed);
                     self.refused_ask
                         .store(ask.wrapping_add(1), Ordering::Relaxed);
                     journal!(
                         warn,
                         GPU_CHANNEL,
-                        "the strict verifier stays off, its memory refused ({}): it tries again once gpu.validate.tracking is set again",
+                        "the strict verifier stays off, its memory refused ({}): turn gpu.validate.tracking off and on again to try again",
                         error.code().as_str()
                     );
                     return false;
                 }
-            };
-            // The facts written before are dropped with the rest: an object made before it is
-            // on is unknown, its layouts changed meanwhile by lists it did not judge.
-            if !self.births.replace(tables) {
-                return false;
             }
-            // Turned on again, every object unseen whatever was reserved: the lists that ran
-            // while it did not judge changed what it held.
-            match fresh {
-                Some(fresh) => *state = fresh,
-                None => state.reset(),
-            }
-            self.published.publish(&state);
-            if let Some(fresh_ring) = fresh_ring {
-                *ring = fresh_ring;
-            }
-            self.reserved.store(true, Ordering::Relaxed);
         }
         // Release: a judgement that reads it on reads the state reserved above.
         self.tracking.store(true, Ordering::Release);
@@ -769,23 +817,19 @@ impl Verifier {
         reserved: bool,
         ring: &FaultRing,
     ) -> Result<(Option<TrackState>, Tables, Option<FaultRing>), GpuError> {
-        #[cfg(test)]
-        if self
-            .refuse_reservations
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok()
-        {
-            return Err(memory_refused(0));
-        }
         let state = if reserved {
             None
         } else {
+            #[cfg(test)]
+            refused_for_test(STATE)?;
             Some(TrackState::reserved(&self.sizes)?)
         };
+        #[cfg(test)]
+        refused_for_test(crate::verify::birth::FACTS)?;
         let tables = Tables::of(self.sizes.buffers, self.sizes.textures)?;
         let ring = if ring.places == 0 {
+            #[cfg(test)]
+            refused_for_test(RING)?;
             Some(FaultRing::with_places(
                 self.sizes.ring,
                 (ring.found, ring.mark),
@@ -921,12 +965,6 @@ impl Verifier {
         }
         // A judgement still trying may be refused yet: reread for it all the same.
         true
-    }
-
-    /// For the tests: the next `count` reservations of the memory of the verifier are refused.
-    #[cfg(test)]
-    pub(crate) fn refuse_reservations(&self, count: u32) {
-        self.refuse_reservations.store(count, Ordering::Relaxed);
     }
 
     /// For the tests: the next `count` borrows of the state are refused.

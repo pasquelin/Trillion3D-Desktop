@@ -5,7 +5,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering, fence};
 
-use atomic_refcell::AtomicRefCell;
+use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 
 use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u64};
 use t3dd_base::RawHandle;
@@ -71,6 +71,9 @@ const HEAP: usize = 2;
 const OFFSET: usize = 3;
 const BYTES: usize = 4;
 
+/// What a refusal of the memory of the facts names.
+pub(crate) const FACTS: &str = "the facts of the objects the strict verifier reads";
+
 /// The facts of the buffers and of the textures of a device, [`BIRTH_WORDS`] words per slot of
 /// their tables, asked of the allocator at zero (a slot of generation 0 holds nothing): a page is
 /// given once a slot of it is written, so that their reservation follows nothing of the capacity
@@ -92,7 +95,7 @@ impl Tables {
         let words = |count: usize| {
             zeroed_atomics_u64(count.saturating_mul(BIRTH_WORDS)).map_err(
                 |refused: ZeroedRefused| GpuError::ProcessorMemoryRefused {
-                    what: "the facts of the objects the strict verifier reads",
+                    what: FACTS,
                     bytes: refused.bytes,
                 },
             )
@@ -139,16 +142,12 @@ impl Births {
         }
     }
 
-    /// Puts `tables`, reserved before, in place of those held, which are given back: at a
-    /// service point, off the frame. `false` while a creation or a judgement reads them: nothing
-    /// changed, the service point asks again. The facts held before are forgotten: an object
-    /// made before is unknown.
-    pub(crate) fn replace(&self, tables: Tables) -> bool {
-        let Ok(mut held) = self.tables.try_borrow_mut() else {
-            return false;
-        };
-        *held = tables;
-        true
+    /// The tables held, to put others in their place: at a service point, off the frame.
+    /// `None` while a creation or a judgement reads them: the service point asks again. Held,
+    /// a creation writes no facts (its object is unknown), so that the tables are taken before
+    /// any memory is asked for the new ones.
+    pub(crate) fn hold(&self) -> Option<AtomicRefMut<'_, Tables>> {
+        self.tables.try_borrow_mut().ok()
     }
 
     /// Writes the facts of `object`, just made: called by the thread that made it, whose slot

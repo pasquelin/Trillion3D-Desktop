@@ -72,7 +72,7 @@ pub(crate) struct ValidateStatus {
     /// The changes not undone after a list not sent, their log full.
     pub(crate) lost_undo: u64,
     /// Whether the memory of the verifier was refused for what `gpu.validate.tracking` asks: it
-    /// stays off, and tries again once the setting is set again.
+    /// stays off, and tries again once the setting is turned off and on again.
     pub(crate) refused: bool,
     /// The faults of the ring, each once, since the last mark (or since the opening).
     pub(crate) faults: Vec<FaultLine>,

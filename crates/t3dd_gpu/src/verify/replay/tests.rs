@@ -1402,39 +1402,92 @@ fn the_log_of_the_cases_follows_the_largest_texture() {
     assert_eq!(undo_cases_per_cut(u32::MAX), 32);
 }
 
-/// Its memory refused, the verifier stays off and says so; it is not tried again at each service
-/// point, only once `gpu.validate.tracking` is carried again, and then turns on. Faults seen
-/// failing: the reservation tried at each service point (on at the second, the refusal spent);
-/// the refusal kept for the next ask (never on again).
+/// The status of the verifier of `device`.
+fn status_of(device: &GpuDevice) -> VerifyStatus {
+    device
+        .verify
+        .status(false, &mut |_| {})
+        .unwrap_or_else(|error| panic!("the status: {error}"))
+}
+
+/// Whether the verifier of `device` holds nothing: no state, no case, no node.
+fn holds_nothing(device: &GpuDevice) -> bool {
+    let state = device
+        .verify
+        .state
+        .try_borrow()
+        .unwrap_or_else(|_| panic!("the state free"));
+    !device.verify.reserved.load(Ordering::Relaxed)
+        && state.places.is_empty()
+        && state.seen.capacity() == 0
+        && state.cases.capacity() == 0
+        && status_of(device).capacity == 0
+}
+
+/// Its memory refused at the opening, the device opens with the verifier off, which says so; the
+/// same wish carried again (another field of `gpu.validate`, the installation of the module) does
+/// not try again, nor does a service point; turned off and on again, it turns on. Faults seen
+/// failing: the opening refused whole; the reservation tried at each service point or for the
+/// same wish; the refusal kept for the next ask (never on again).
 #[test]
-fn a_refused_reservation_waits_for_the_setting_carried_again() {
+fn a_refused_opening_waits_for_tracking_turned_off_and_on() {
+    refuse_reservation_after(0);
     let device = tracked_device();
-    let status = |device: &GpuDevice| {
-        device
-            .verify
-            .status(false, &mut |_| {})
-            .unwrap_or_else(|error| panic!("the status: {error}"))
-    };
-    device.verify.want_tracking(false);
-    assert!(!device.verify.serve());
-    device.verify.refuse_reservations(1);
-    device.verify.want_tracking(true);
-    assert!(!device.verify.serve());
-    let refused = status(&device);
+    let refused = status_of(&device);
     assert!(!refused.tracking && refused.refused, "{refused:?}");
-    assert!(
-        !device.verify.reserved.load(Ordering::Relaxed),
-        "nothing kept"
-    );
+    assert!(holds_nothing(&device));
+    device.verify.want_tracking(true);
     for _ in 0..3 {
         assert!(!device.verify.serve());
     }
-    assert!(
-        !status(&device).tracking,
-        "not tried again at each service point"
-    );
+    assert!(!status_of(&device).tracking, "not tried again");
+    device.verify.want_tracking(false);
+    assert!(!device.verify.serve());
     device.verify.want_tracking(true);
     assert!(!device.verify.serve());
-    let on = status(&device);
+    let on = status_of(&device);
     assert!(on.tracking && !on.refused, "{on:?}");
+}
+
+/// Refused after a part was reserved (the state, then the facts refused), the verifier gives
+/// back what it reserved. Fault seen failing: the state put in place before the facts were
+/// asked, kept by a verifier off.
+#[test]
+fn a_refusal_after_a_part_gives_it_back() {
+    let mut options = DeviceOptions::default();
+    options.validate.tracking = false;
+    let device = device(&options);
+    refuse_reservation_after(1);
+    device.verify.want_tracking(true);
+    assert!(!device.verify.serve());
+    assert!(status_of(&device).refused);
+    assert!(holds_nothing(&device));
+}
+
+/// Turned off and on again before a service point, its state still reserved, then refused its
+/// memory: everything it held is given back, the facts of the objects made before included, and
+/// nothing holds two reservations at once. Fault seen failing: the old state and facts kept by a
+/// verifier off, given back by nothing.
+#[test]
+fn a_refusal_while_reserved_gives_everything_back() {
+    let device = tracked_device();
+    let made = buffer(&device);
+    assert!(
+        device
+            .verify
+            .births
+            .read(DeviceObject::Buffer(made))
+            .is_some()
+    );
+    device.verify.want_tracking(false);
+    device.verify.want_tracking(true);
+    refuse_reservation_after(0);
+    assert!(!device.verify.serve());
+    assert!(status_of(&device).refused);
+    assert!(holds_nothing(&device));
+    assert_eq!(
+        device.verify.births.read(DeviceObject::Buffer(made)),
+        None,
+        "the facts given back"
+    );
 }

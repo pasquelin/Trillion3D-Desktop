@@ -118,10 +118,17 @@ mod tests {
             zeroed_u64(beyond).err(),
             Some(ZeroedRefused { bytes: u64::MAX })
         );
+        let narrow_bytes = u64::try_from(beyond).unwrap_or(u64::MAX).saturating_mul(4);
         assert_eq!(
             zeroed_atomics_u32(beyond).err(),
             Some(ZeroedRefused {
-                bytes: u64::try_from(beyond).unwrap_or(u64::MAX).saturating_mul(4)
+                bytes: narrow_bytes
+            })
+        );
+        assert_eq!(
+            zeroed_u32(beyond).err(),
+            Some(ZeroedRefused {
+                bytes: narrow_bytes
             })
         );
     }
