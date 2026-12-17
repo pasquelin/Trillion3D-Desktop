@@ -3811,8 +3811,7 @@ impl ModuleDefinition for Placer {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *PLACED_REQUESTER.locked() = Some(context.opener().service_requester());
-        *LENT.locked() = Some(context.shared_commands());
+        keep_requester(context, &PLACED_REQUESTER);
         Ok(Box::new(PlacerRunning {
             commands: context.shared_commands(),
         }))

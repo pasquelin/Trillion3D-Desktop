@@ -2030,7 +2030,7 @@ mod tests {
         }
 
         /// The application of `task.*` replaced by `trial`, then values deposited.
-        fn apply_held(&mut self, trial: &Arc<ApplyTrial>) {
+        fn applied_by(&mut self, trial: &Arc<ApplyTrial>) {
             self.services.trial.apply = Some(Arc::clone(trial));
             self.values_deposited();
         }
@@ -2856,7 +2856,7 @@ mod tests {
             held: Mutex::new(true),
             ..ApplyTrial::default()
         });
-        harness.apply_held(&trial);
+        harness.applied_by(&trial);
         harness.lot_back();
         trial.first_applied();
         assert_eq!(trial.applied(), 1, "an application in flight, held");
@@ -3001,7 +3001,7 @@ mod tests {
             third: Some((Arc::clone(&values), Arc::clone(&board))),
             ..ApplyTrial::default()
         });
-        harness.apply_held(&trial);
+        harness.applied_by(&trial);
         harness.lot_back();
         trial.first_applied();
         assert_eq!(trial.applied(), 1, "the first values are applied, held");
@@ -3063,7 +3063,7 @@ mod tests {
             TEST_WAIT_LIMIT,
         );
         let trial = Arc::new(ApplyTrial::default());
-        harness.apply_held(&trial);
+        harness.applied_by(&trial);
         harness.lot_back();
         let _applied = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || trial.applied() >= 1);
         drop(freeing);
@@ -3119,7 +3119,7 @@ mod tests {
         let _graphs = harness.compilation_ended();
         // The values of `task.*`.
         let trial = Arc::new(ApplyTrial::default());
-        harness.apply_held(&trial);
+        harness.applied_by(&trial);
         harness.services.trial.posts_refused = 1;
         harness.lot_back();
         assert!(
@@ -3954,15 +3954,22 @@ mod tests {
             outcome: RunOutcome,
         ) -> (Vec<t3dd_command::EventPayload>, Option<crate::ExitCause>) {
             harness.services.run_failed(owner, outcome);
-            let told = self
-                .heard
+            (self.told(), self.asked())
+        }
+
+        /// Every event `engine.stopped_on_panic` told so far.
+        fn told(&mut self) -> Vec<t3dd_command::EventPayload> {
+            self.heard
                 .all(&self.commands, PANICS_READ_AT_MOST)
                 .into_iter()
                 .map(|(_, words)| words)
-                .collect();
-            let asked = t3dd_command::published::<crate::engine_commands::StopAsk>(&self.commands)
-                .and_then(crate::engine_commands::StopAsk::take);
-            (told, asked)
+                .collect()
+        }
+
+        /// The cause of the stop asked, if any, taken.
+        fn asked(&self) -> Option<crate::ExitCause> {
+            t3dd_command::published::<crate::engine_commands::StopAsk>(&self.commands)
+                .and_then(crate::engine_commands::StopAsk::take)
         }
     }
 
@@ -4070,10 +4077,7 @@ mod tests {
         let harness = harness_with(
             "\"task.service_class\" = \"standard\"\n\"task.panic.on_system\" = \"stop\"\n",
         );
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard =
-            t3dd_command::test_support::Heard::of(&commands, &["engine.stopped_on_panic"])
-                .unwrap_or_else(|said| panic!("{said}"));
+        let mut heard = PanicsHeard::of(&harness);
         let scheduler = Arc::clone(&harness.services.scheduler);
         let before = harness.counter.wakes(0);
         let panics = scheduler.stopping_worker_panic_count();
@@ -4092,25 +4096,15 @@ mod tests {
             "the panic is counted before the wake"
         );
         let _demand = harness.services.pending(TrackId::MAIN);
-        let told: Vec<_> = heard
-            .all(&commands, PANICS_READ_AT_MOST)
-            .into_iter()
-            .map(|(_, words)| words[0])
-            .collect();
+        let told: Vec<_> = heard.told().into_iter().map(|words| words[0]).collect();
         assert_eq!(
             told,
             [crate::engine_commands::FROM_A_WORKER],
             "told once, from a worker"
         );
-        let asked = t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
-            .and_then(crate::engine_commands::StopAsk::take);
-        assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
+        assert_eq!(heard.asked(), Some(crate::ExitCause::StoppedOnPanic));
         let _again = harness.services.pending(TrackId::MAIN);
-        assert_eq!(
-            heard.all(&commands, PANICS_READ_AT_MOST).len(),
-            1,
-            "a look after reads nothing more"
-        );
+        assert_eq!(heard.told().len(), 1, "a look after reads nothing more");
         assert!(
             !crate::tasks::upkeep::pump_posted(),
             "the pump of the scheduler was never posted"
