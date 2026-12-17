@@ -42,7 +42,7 @@ pub struct ContentPart([u8; CONTENT_HASH_BYTES]);
 
 /// The parts a content of `len` bytes is cut into, in their order: subtrees of the tree of
 /// BLAKE3, which [`ContentHash::join`] joins as they were cut. Each part is the size of a part
-/// ([`part_size`] of `part_bytes`), aligned on it, but along the end of the content, where the
+/// (`part_size` of `part_bytes`), aligned on it, but along the end of the content, where the
 /// last ones may be shorter. One part, the whole, when it fits: hashed then by
 /// [`ContentHash::of`], as two parts at least are joined.
 pub fn content_parts(len: usize, part_bytes: usize) -> Vec<Range<usize>> {
