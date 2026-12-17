@@ -10,6 +10,16 @@ publish.workspace = true
 chantier = "P1"
 design = "docs/design/core.md"
 
+# The module of the game (docs/design/core.md, amendments 49 point 4 and 56): the demonstration
+# of the world (`world_demo`), in every output of the example. The generated list names it after
+# the modules it requires, at the path its definition gives in the library of the example.
+[package.metadata.t3dd.module]
+name = "demo"
+hosts = ["game"]
+requires = []
+initial-state = { development = "on", shipped = "on" }
+definition = "world_demo::MODULE"
+
 # Every dependency the lots that write in this example need, written once here (docs/plan/
 # P1-lots.md §3.3): the facade and the contract of the modules, the allocator its generated list
 # installs, the world (`world_demo`), the loop and its output stages (`output_stage`), the
@@ -23,6 +33,7 @@ t3dd_ecs = { path = "../../crates/t3dd_ecs" }
 t3dd_engine = { path = "../../crates/t3dd_engine" }
 t3dd_frame = { path = "../../crates/t3dd_frame" }
 t3dd_link = { path = "../../crates/t3dd_link", optional = true }
+t3dd_math = { path = "../../crates/t3dd_math" }
 t3dd_module = { path = "../../crates/t3dd_module" }
 t3dd_reflect = { path = "../../crates/t3dd_reflect" }
 t3dd_settings = { path = "../../crates/t3dd_settings" }
@@ -39,6 +50,10 @@ t3dd_base = { path = "../../crates/t3dd_base", features = ["test-support"] }
 t3dd_engine = { path = "../../crates/t3dd_engine", features = ["test-support"] }
 serde_json = { workspace = true }
 t3dd_alloc = { path = "../../crates/t3dd_alloc", features = ["counting"] }
+# For the tests of the demonstration of the world (`src/world_demo`): the registry and the sink
+# its game action runs through, the copies of its settings a world reads.
+t3dd_command = { path = "../../crates/t3dd_command", features = ["test-support"] }
+t3dd_settings = { path = "../../crates/t3dd_settings", features = ["test-support"] }
 t3dd_journal = { path = "../../crates/t3dd_journal" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks", features = ["allocation-probe"] }
 
