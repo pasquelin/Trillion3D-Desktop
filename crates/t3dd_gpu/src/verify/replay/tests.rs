@@ -908,8 +908,9 @@ fn the_head_cut_holds_the_stages_of_its_sorts() {
 
 /// A declared entry found full says the setting that sizes the part full: its passes, the
 /// number of tapes of an image for a list and `gpu.validate.background_passes` for a
-/// background submission, `gpu.tape.max_growth_factor` too for a list, in the journal; its
-/// accesses and its cuts, `gpu.validate.declared_per_pass`; one refusal, `gpu.table_full`.
+/// background submission, `gpu.tape.max_growth_factor` and `gpu.tape.reservoir_max_bytes` too
+/// for a list, in the journal; its accesses and its cuts, `gpu.validate.declared_per_pass`, with
+/// the setting their passes follow; one refusal, `gpu.table_full`.
 /// Faults seen failing: one setting named for every part, the accesses of a list name the tapes
 /// of an image; the growth not named, the journal names one setting.
 #[test]
@@ -948,12 +949,31 @@ fn an_entry_full_names_the_setting_of_its_part() {
         (
             "passes",
             GpuTapeSettings::TAPES_PER_IMAGE_NAME,
-            Some(GpuTapeSettings::MAX_GROWTH_FACTOR_NAME)
+            [
+                Some(GpuTapeSettings::MAX_GROWTH_FACTOR_NAME),
+                Some(GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME)
+            ]
         )
+    );
+    // Its accesses and its cuts, per tape of an image.
+    assert_eq!(
+        LIST_ENTRY.sizing(EntryFull::Uses).2,
+        [Some(GpuTapeSettings::TAPES_PER_IMAGE_NAME), None]
+    );
+    assert_eq!(
+        LIST_ENTRY.sizing(EntryFull::Cuts).2,
+        LIST_ENTRY.sizing(EntryFull::Uses).2
     );
     assert_eq!(
         BACKGROUND_ENTRY.sizing(EntryFull::Passes).2,
-        None,
-        "a background submission sized by one setting"
+        [None, None],
+        "the passes of a background submission sized by one setting"
+    );
+    assert_eq!(
+        BACKGROUND_ENTRY.sizing(EntryFull::Uses).2,
+        [
+            Some(crate::GpuValidateSettings::BACKGROUND_PASSES_NAME),
+            None
+        ]
     );
 }

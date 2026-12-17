@@ -2109,7 +2109,6 @@ impl ReferenceDevice {
                 if format != Some(shape.format) {
                     return Err(faulty_command(READ_OF_ANOTHER_FORMAT));
                 }
-                declared.check(place.texture, native.index, Wanted::Read)?;
                 let row = u64::from(extent[0]) * shape.texel();
                 // The step a multiple of the texel and of the step of the rows of its profile,
                 // with the rows and before the case, as for the copies of rows: a defense the
@@ -2126,6 +2125,8 @@ impl ReferenceDevice {
                 {
                     return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
+                // The declaration last, after the checks of the command.
+                declared.check(place.texture, native.index, Wanted::Read)?;
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
                 let format = shape.format.word();
                 ((native, place.place, 0, extent, format, row_bytes), bytes)

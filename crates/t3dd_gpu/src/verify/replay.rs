@@ -418,8 +418,11 @@ impl Verifier {
         self.state.try_borrow_mut().ok()
     }
 
-    /// Whether a judgement was refused while the state was taken, the mark cleared: called by
-    /// whoever gave the state back, after it did. Nothing when the verifier does not track.
+    /// Whether the queues must be reread: called by whoever gave the state back, after it did.
+    /// `true` when a judgement was refused while the state was taken, and also when one that
+    /// found it taken is still trying again (it may be refused yet). Only the refusals are taken
+    /// out; the marks of the judgements still trying stay, each withdrawn by its own judgement.
+    /// `false` when the verifier does not track.
     pub(crate) fn take_contended(&self) -> bool {
         if !self.tracking {
             return false;
@@ -492,7 +495,9 @@ impl Verifier {
     }
 
     /// What `gpu.validate.status` says, and the faults of the ring found since the opening
-    /// (`from_start`) or since the last mark, given to `each`.
+    /// (`from_start`) or since the last mark, given to `each`. The four counts of the state
+    /// (cases, capacity, textures tracked whole, changes not noted) are read one by one, as the
+    /// judgements published them: two judgements may mix in one status, which is only shown.
     ///
     /// # Errors
     ///

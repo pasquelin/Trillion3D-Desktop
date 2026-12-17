@@ -21,8 +21,8 @@ use crate::verify::birth::buffer_or_texture;
 
 /// The places of the declared entry of a list of a device opened with `options`: none when
 /// nothing reads it (`gpu.validate.declared_accesses` and `gpu.validate.tracking` off); else a
-/// pass per tape an image may hold (`gpu.tapes.tapes_per_image` times its growth),
-/// `gpu.validate.declared_per_pass` accesses per tape of `gpu.tapes.tapes_per_image`, and a cut
+/// pass per tape an image may hold (`gpu.tape.tapes_per_image` times its growth),
+/// `gpu.validate.declared_per_pass` accesses per tape of `gpu.tape.tapes_per_image`, and a cut
 /// per access plus one at the head of each pass.
 ///
 /// # Errors
@@ -148,23 +148,36 @@ const HEAD_STAGES: [StageMask; 1 << PassKinds::BITS] = {
 pub(crate) struct EntryKind {
     table: &'static str,
     passes_setting: &'static str,
-    /// The setting that sizes its passes besides, when another does.
-    passes_also: Option<&'static str>,
+    /// The settings that size its passes besides.
+    passes_also: [Option<&'static str>; ALSO],
+    /// The settings that size its accesses and its cuts besides `gpu.validate.declared_per_pass`.
+    uses_also: [Option<&'static str>; ALSO],
 }
+
+/// Fixed (format): the most settings a refusal names besides the first.
+const ALSO: usize = 2;
 
 /// The entry of a list of an image, its kept forms included.
 pub(crate) const LIST_ENTRY: EntryKind = EntryKind {
     table: "declared entry of a list",
     passes_setting: GpuTapeSettings::TAPES_PER_IMAGE_NAME,
-    // Its passes are the tapes of an image times their growth (`declared_entry_places`).
-    passes_also: Some(GpuTapeSettings::MAX_GROWTH_FACTOR_NAME),
+    // Its passes are the tapes of an image times their growth (`declared_entry_places`), the
+    // growth bounded by the bytes of the reservoir (`GpuTapeSettings::sizes`); its accesses,
+    // `gpu.validate.declared_per_pass` per tape of an image.
+    passes_also: [
+        Some(GpuTapeSettings::MAX_GROWTH_FACTOR_NAME),
+        Some(GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME),
+    ],
+    uses_also: [Some(GpuTapeSettings::TAPES_PER_IMAGE_NAME), None],
 };
 
 /// The entry of a background submission, in its case of ticket.
 pub(crate) const BACKGROUND_ENTRY: EntryKind = EntryKind {
     table: "declared entry of a background submission",
     passes_setting: GpuValidateSettings::BACKGROUND_PASSES_NAME,
-    passes_also: None,
+    passes_also: [None; ALSO],
+    // Its accesses, `gpu.validate.declared_per_pass` per pass of `background_passes`.
+    uses_also: [Some(GpuValidateSettings::BACKGROUND_PASSES_NAME), None],
 };
 
 /// The refusal of `entry`, of the kind `kind`, found `full`: said once in the journal, with the
@@ -176,18 +189,21 @@ pub(crate) fn entry_full(full: EntryFull, entry: &DeclaredEntry, kind: EntryKind
         EntryFull::Uses => places.uses,
         EntryFull::Cuts => places.cuts,
     });
-    let (part, setting, also) = kind.sizing(full);
+    let (part, setting, [first, second]) = kind.sizing(full);
+    let or = |also: Option<&str>| if also.is_some() { " or " } else { "" };
     journal!(
         warn,
         GPU_CHANNEL,
-        "{}: the {} is full at {} {}; raise {}{}{}",
+        "{}: the {} is full at {} {}; raise {}{}{}{}{}",
         codes::TABLE_FULL,
         kind.table,
         capacity,
         part,
         setting,
-        if also.is_some() { " or " } else { "" },
-        also.unwrap_or("")
+        or(first),
+        first.unwrap_or(""),
+        or(second),
+        second.unwrap_or("")
     );
     GpuError::TableFull {
         table: kind.table,
@@ -198,19 +214,17 @@ pub(crate) fn entry_full(full: EntryFull, entry: &DeclaredEntry, kind: EntryKind
 
 impl EntryKind {
     /// What a refusal of its part `full` names: the part, the setting that sizes it, and the
-    /// other setting that sizes it too, when one does.
+    /// other settings that size it too.
     pub(crate) fn sizing(
         self,
         full: EntryFull,
-    ) -> (&'static str, &'static str, Option<&'static str>) {
+    ) -> (&'static str, &'static str, [Option<&'static str>; ALSO]) {
+        let per_pass = GpuValidateSettings::DECLARED_PER_PASS_NAME;
         match full {
             EntryFull::Passes => ("passes", self.passes_setting, self.passes_also),
-            EntryFull::Uses => (
-                "accesses",
-                GpuValidateSettings::DECLARED_PER_PASS_NAME,
-                None,
-            ),
-            EntryFull::Cuts => ("cuts", GpuValidateSettings::DECLARED_PER_PASS_NAME, None),
+            EntryFull::Uses => ("accesses", per_pass, self.uses_also),
+            // A cut per access, and one per pass.
+            EntryFull::Cuts => ("cuts", per_pass, self.uses_also),
         }
     }
 }

@@ -2279,14 +2279,6 @@ fn the_ring_in_use_is_refused_as_in_use_once_a_newer_one_is_marked() {
     );
 }
 
-/// `undeclared_direct_access_is_skipped` (`docs/design/gpu.md` §3.9, "Ce que l'encodage vérifie
-/// en plus", and §12; amendment 10 line 222 (9) (b)), on the reference first: a pass that declares
-/// a source read and a target written encodes its copy between them; a copy into a buffer it did
-/// not declare, and a fill of the source it declared read alone, are skipped and said
-/// (`gpu.access_undeclared`, naming the resource), nothing written to them. A pass that declares
-/// nothing is not tested, nor any pass with `gpu.validate.declared_accesses` off. Fault seen
-/// failing: the test of the declaration taken out of the copies of buffers, the copy into the
-/// buffer not declared runs and the count falls.
 /// A command with two faults, its own and an access its pass does not declare, is refused by its
 /// own: the declaration is checked last, after the checks of the command. Fault seen failing: the
 /// declaration checked where the buffer resolves, the copy is refused as undeclared.
@@ -2317,6 +2309,14 @@ fn a_command_at_fault_is_refused_by_its_own_fault_first() {
     assert_eq!(report.first_skip, Some(crate::COPY_OVERLAPPING));
 }
 
+/// `undeclared_direct_access_is_skipped` (`docs/design/gpu.md` §3.9, "Ce que l'encodage vérifie
+/// en plus", and §12; amendment 10 line 222 (9) (b)), on the reference first: a pass that declares
+/// a source read and a target written encodes its copy between them; a copy into a buffer it did
+/// not declare, and a fill of the source it declared read alone, are skipped and said
+/// (`gpu.access_undeclared`, naming the resource), nothing written to them. A pass that declares
+/// nothing is not tested, nor any pass with `gpu.validate.declared_accesses` off. Fault seen
+/// failing: the test of the declaration taken out of the copies of buffers, the copy into the
+/// buffer not declared runs and the count falls.
 #[test]
 fn undeclared_direct_access_is_skipped() {
     let run_on = |options: &DeviceOptions| {
