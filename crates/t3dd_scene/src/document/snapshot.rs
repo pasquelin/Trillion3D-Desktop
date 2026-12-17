@@ -1409,8 +1409,7 @@ mod tests {
             document.work.climbed.capacity(),
             document.work.kin.capacity(),
         );
-        let (_, replaced) = document.replace_with(opened(TWO)?);
-        drop(replaced);
+        document.replace_with(opened(TWO)?);
         assert_eq!(document.work.climbed.capacity(), climbed);
         assert_eq!(document.work.kin.capacity(), kin);
         Ok(())

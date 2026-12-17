@@ -53,7 +53,7 @@ pub struct FileStamp {
 }
 
 /// What the module keeps of the last opening or save of a document.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct SavedState {
     /// The revision the file holds; `None` for a document never saved.
     revision: Option<Revision>,
@@ -79,19 +79,11 @@ enum UnderWay {
 }
 
 /// A save under way, as `SavedState` knows it: its kind, and whether its token was dropped.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct SaveMark {
     kind: UnderWay,
     ended: Arc<AtomicBool>,
 }
-
-impl PartialEq for SaveMark {
-    fn eq(&self, other: &Self) -> bool {
-        self.kind == other.kind && Arc::ptr_eq(&self.ended, &other.ended)
-    }
-}
-
-impl Eq for SaveMark {}
 
 /// The token of a save under way, held by its run (`SaveRun`), then its job (`SaveWork`), then
 /// what the job gave (`Saved`) until `SavedState::record`: dropped anywhere — a run given up,
@@ -200,33 +192,27 @@ impl SavedState {
         self.under_way = None;
         drop(saved.token.take());
         let mut released = None;
-        if saved.followed
-            && let Some(mut renewed) = saved.renewed.take()
-        {
-            let taken = document
-                .take_renewed(&mut renewed, types)
-                .inspect_err(|_| document.stop_watch());
-            let refused = match taken {
-                Ok(Taken::Taken(old)) => {
-                    released = Some(Released::of(old, Some(renewed)));
-                    None
-                }
-                Ok(Taken::Replaced(copy)) => {
-                    released = Some(Released::of(copy, Some(renewed)));
-                    document.stop_watch();
-                    Some(SaveError::NotFollowed(saved.file.path.clone()))
-                }
-                Ok(Taken::Nothing) => None,
-                Err(error) => Some(error.into()),
-            };
-            if let Some(refused) = refused {
-                return Recorded {
-                    outcome: Err(refused),
-                    released,
-                };
-            }
-        }
         if saved.followed {
+            if let Some(mut renewed) = saved.renewed.take() {
+                match document.take_renewed(&mut renewed, types) {
+                    Ok(Taken::Taken(old)) => released = Some(Released::of(old, Some(renewed))),
+                    Ok(Taken::Replaced(copy)) => {
+                        document.stop_watch();
+                        return Recorded {
+                            outcome: Err(SaveError::NotFollowed(saved.file.path.clone())),
+                            released: Some(Released::of(copy, Some(renewed))),
+                        };
+                    }
+                    Ok(Taken::Nothing) => {}
+                    Err(error) => {
+                        document.stop_watch();
+                        return Recorded {
+                            outcome: Err(error.into()),
+                            released: None,
+                        };
+                    }
+                }
+            }
             apply_path_hints(document, &saved.hints);
             self.revision = Some(saved.revision);
             self.path = Some(saved.file.path.clone());
@@ -336,11 +322,7 @@ pub fn begin_save(
         return Err(SaveError::SaveUnderWay);
     }
     // A followed save whose token was dropped noted the changes for nothing: no more.
-    if let Some(mark) = saved.under_way.take()
-        && mark.kind == UnderWay::Followed
-    {
-        document.stop_watch();
-    }
+    saved.save_ended(document);
     let clean = saved.is_clean(document);
     if options.save_as.is_none() && clean {
         return Ok(SaveBegin::Unchanged);

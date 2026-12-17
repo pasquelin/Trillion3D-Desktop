@@ -2724,8 +2724,7 @@ fn a_followed_save_refuses_a_reload_and_a_second_save() -> Outcome {
         );
     }
     // The document replaced whole meanwhile, as a reading would.
-    let (_, replaced) = document.replace_with(open(&crates(3), &types)?);
-    drop(replaced);
+    document.replace_with(open(&crates(3), &types)?);
     let mut saved = run_work(work, &storage)?;
     let copy = project_path("scenes/copy.scene.toml")?;
     let recorded = state.record(&mut saved, &mut document, &types);
