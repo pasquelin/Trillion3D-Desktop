@@ -347,6 +347,23 @@ fn agent_gate_on(registry: &Arc<Registry>, threads: &dyn ServeThreads) -> io::Re
     gate_on(registry, agent_source(TEST_AGENT, false), threads)
 }
 
+/// `token` approved by `person` through `registry`, answered at once; a failure of the test,
+/// said, when the approval is refused.
+fn approved_by_a_person(registry: &Registry, person: &mut CallSource, token: &str) -> Outcome {
+    let approve = json!({"token": token}).to_string();
+    let approved = registry
+        .call(person, CallRequest::json("confirmation.approve", &approve))
+        .ready()
+        .ok_or("an answer now")?;
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    Ok(())
+}
+
+/// The settings of a gate whose source reads and changes, out of confirmation.
+fn changing_settings() -> McpSettings {
+    McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[])
+}
+
 /// The token of the answer `asked` of a call that waits for a person; a failure of the test,
 /// said, when the call was answered otherwise or without its token.
 #[track_caller]
@@ -355,9 +372,10 @@ fn waiting_for_a_person(asked: &Value) -> Outcome<String> {
         asked["error"]["code"], "command.needs_confirmation",
         "{asked}"
     );
-    let token = asked["error"]["details"]["token"].as_str();
-    assert!(token.is_some(), "a token in {asked}");
-    Ok(token.unwrap_or_default().to_owned())
+    let token = asked["error"]["details"]["token"]
+        .as_str()
+        .ok_or_else(|| format!("a token in {asked}"))?;
+    Ok(token.to_owned())
 }
 
 /// A gate over `registry` for `source`, with the settings by default, its router started on
@@ -1317,15 +1335,7 @@ fn gate_host_router_takes_an_approved_call() -> Outcome {
     // A person approves it, the source holding no wait: the router takes the call again all the
     // same, at the wake of the approval, and its boundary applies it.
     let mut person = t3dd_command::test_support::ordinary_interface_person();
-    let approve = json!({"token": token}).to_string();
-    let approved = registry
-        .call(
-            &mut person,
-            CallRequest::json("confirmation.approve", &approve),
-        )
-        .ready()
-        .ok_or("an answer now")?;
-    assert_eq!(approved.error_code(), None, "{approved:?}");
+    approved_by_a_person(&registry, &mut person, &token)?;
     boundary.apply(&registry, 1)?;
     assert_eq!(registry.approved_calls_to_take(), 0);
     // Its envelope, which no call waits for (its caller heard the confirmation asked), counted.
@@ -1794,11 +1804,9 @@ fn cancelled_in_its_place(
     registry: &Arc<Registry>,
     boundary: &mut Boundary,
 ) -> Outcome<(Sender<()>, Serving, GateHost, Vec<Value>)> {
-    let settings = McpSettings::default()
-        .with_grants(&[Effect::Observe, Effect::Control], false, &[])
-        .with_concurrent_calls(u32::try_from(least_unsigned(
-            McpSettings::CONCURRENT_CALLS,
-        )?)?)?;
+    let settings = changing_settings().with_concurrent_calls(u32::try_from(least_unsigned(
+        McpSettings::CONCURRENT_CALLS,
+    )?)?)?;
     let (go, router) = HeldRouter::held();
     let (serving, gate, _inbox) = served_gate_on(registry, settings, &router)?;
     serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
@@ -1841,8 +1849,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
 #[test]
 fn the_end_of_the_input_during_a_call_returns_after_its_answer() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let settings =
-        McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
+    let settings = changing_settings();
     let (mut serving, gate) = served_gate(&registry, settings)?;
     serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
     serving.end();
@@ -2261,8 +2268,7 @@ fn two_closes_at_once_both_return() -> Outcome {
 #[test]
 fn a_copy_posted_while_a_call_is_in_flight_leaves_that_call_as_it_started() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let settings =
-        McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
+    let settings = changing_settings();
     let (go, router) = HeldRouter::held();
     let (mut serving, _gate, inbox) = served_gate_on(&registry, settings.clone(), &router)?;
     serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
@@ -2497,15 +2503,7 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
         std::thread::spawn(move || called_by_name(&gate, &args))
     };
     let mut person = CallSource::interface(1);
-    let approve = json!({"token": token}).to_string();
-    let approved = registry
-        .call(
-            &mut person,
-            CallRequest::json("confirmation.approve", &approve),
-        )
-        .ready()
-        .ok_or("an answer now")?;
-    assert_eq!(approved.error_code(), None, "{approved:?}");
+    approved_by_a_person(&registry, &mut person, &token)?;
     boundary.apply(&registry, 1)?;
     let answer = joined(waiting, "the answer of the call again")??;
     assert_eq!(answer["status"], "done", "{answer}");
@@ -2823,8 +2821,7 @@ fn a_call_cancelled_before_its_boundary_leaves_at_its_marked_answer() -> Outcome
 #[test]
 fn a_marked_answer_by_the_boundary_waits_for_its_end_through_the_plan_b() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let settings =
-        McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
+    let settings = changing_settings();
     let (mut serving, gate) = served_gate(&registry, settings)?;
     serving.send(&call(1, PLAYER_ADD, json!({})))?;
     serving.end();
