@@ -305,6 +305,17 @@ impl Bench {
         Ok(Self { scheduler, host })
     }
 
+    /// Opens the first window of loading of the host, told to a relay that says it late past
+    /// `late_after`: what the relay hears.
+    fn relay(&mut self, late_after: NanoDuration) -> Arc<Heard> {
+        let heard = Arc::new(Heard::default());
+        self.host.open_first_loading(Box::new(Relay {
+            heard: Arc::clone(&heard),
+            late_after,
+        }));
+        heard
+    }
+
     /// Ends the test: the host stopped, the openers let go, the scheduler stopped; whether the
     /// board went with the host.
     fn end(self, ctx: &mut ServiceContext<'_>, seen: &[&Seen]) -> bool {
@@ -362,11 +373,7 @@ static P_CLOSE_B: PresentModule = present("load_close_b", &[], &CLOSE_B);
 #[test]
 fn window_closes_when_every_hold_is_done() -> Outcome {
     let mut bench = Bench::of(&[&P_CLOSE_A, &P_CLOSE_B])?;
-    let heard = Arc::new(Heard::default());
-    bench.host.open_first_loading(Box::new(Relay {
-        heard: Arc::clone(&heard),
-        late_after: NEVER_LATE,
-    }));
+    let heard = bench.relay(NEVER_LATE);
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut bench.host, &mut ctx));
@@ -424,11 +431,7 @@ fn window_never_closes_on_a_timer() -> Outcome {
     let mut bench = Bench::of(&[&P_TIMER])?;
     // What the module says it waits for, at its service: the late window names it with it.
     TIMER_SEEN.pending.store(2, Ordering::Release);
-    let heard = Arc::new(Heard::default());
-    bench.host.open_first_loading(Box::new(Relay {
-        heard: Arc::clone(&heard),
-        late_after: NanoDuration::from_duration(LATE_AFTER),
-    }));
+    let heard = bench.relay(NanoDuration::from_duration(LATE_AFTER));
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut bench.host, &mut ctx));
@@ -1224,11 +1227,7 @@ static P_BLOCKED: PresentModule = present("load_blocked", &[], &BLOCKED);
 #[test]
 fn first_window_waits_for_a_blocked_module() -> Outcome {
     let mut bench = Bench::of(&[&P_BLOCKED])?;
-    let heard = Arc::new(Heard::default());
-    bench.host.open_first_loading(Box::new(Relay {
-        heard: Arc::clone(&heard),
-        late_after: NEVER_LATE,
-    }));
+    let heard = bench.relay(NEVER_LATE);
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut bench.host, &mut ctx));
@@ -1365,22 +1364,17 @@ impl LoadingRelay for CountsLate {
     fn closed(&mut self, _epoch: u64, _kind: WindowKind, _lasted: NanoDuration) {}
 }
 
-/// The pass that says a window late allocates nothing: its lists are reserved at the birth of
-/// the host for every module (fault planted: the lists made in the pass).
-#[test]
-fn a_late_window_is_said_without_allocation() -> Outcome {
-    let mut bench = Bench::of(&[&P_LATE])?;
-    let late = Arc::new(AtomicU32::new(0));
-    bench.host.open_first_loading(Box::new(CountsLate {
-        late: Arc::clone(&late),
-    }));
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut bench.host, &mut ctx));
+/// Serves `host` until `late` counts a window said late, and checks that the pass that said it
+/// allocated nothing.
+fn late_said_without_allocation(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    late: &AtomicU32,
+) {
     let mut counted = None;
     assert!(until(|| {
         let measured = allocations_of!(|| {
-            serve(&mut bench.host, &mut ctx);
+            serve(host, ctx);
         });
         if late.load(Ordering::Acquire) > 0 {
             counted = Some(measured);
@@ -1394,6 +1388,21 @@ fn a_late_window_is_said_without_allocation() -> Outcome {
         Some(0),
         "the pass that said the window late allocated"
     );
+}
+
+/// The pass that says a window late allocates nothing: its lists are reserved at the birth of
+/// the host for every module (fault planted: the lists made in the pass).
+#[test]
+fn a_late_window_is_said_without_allocation() -> Outcome {
+    let mut bench = Bench::of(&[&P_LATE])?;
+    let late = Arc::new(AtomicU32::new(0));
+    bench.host.open_first_loading(Box::new(CountsLate {
+        late: Arc::clone(&late),
+    }));
+    let mut world = world()?;
+    let mut ctx = ServiceContext::main(&mut world);
+    assert!(rest(&mut bench.host, &mut ctx));
+    late_said_without_allocation(&mut bench.host, &mut ctx, &late);
     drop(LATE_SEEN.opener.take());
     assert!(bench.end(&mut ctx, &[&LATE_SEEN]));
     Ok(())
@@ -1437,23 +1446,7 @@ fn a_taker_of_three_depots_is_said_late_once_without_allocation() -> Outcome {
     bench.host.open_first_loading(Box::new(CountsLate {
         late: Arc::clone(&late),
     }));
-    let mut counted = None;
-    assert!(until(|| {
-        let measured = allocations_of!(|| {
-            serve(&mut bench.host, &mut ctx);
-        });
-        if late.load(Ordering::Acquire) > 0 {
-            counted = Some(measured);
-            true
-        } else {
-            false
-        }
-    }));
-    assert_eq!(
-        counted,
-        Some(0),
-        "the pass that said the window late allocated"
-    );
+    late_said_without_allocation(&mut bench.host, &mut ctx, &late);
     assert_eq!(
         late.load(Ordering::Acquire),
         2,
@@ -1483,11 +1476,7 @@ static P_STAYS_BLOCKED: PresentModule = present("load_stays_blocked", &[], &STAY
 fn a_module_that_keeps_the_first_window_shut_is_said_once() -> Outcome {
     let mut bench = Bench::of(&[&P_STAYS_BLOCKED])?;
     let after = t3dd_journal::newest_sequence();
-    let heard = Arc::new(Heard::default());
-    bench.host.open_first_loading(Box::new(Relay {
-        heard: Arc::clone(&heard),
-        late_after: NanoDuration::from_duration(LATE_AFTER),
-    }));
+    bench.relay(NanoDuration::from_duration(LATE_AFTER));
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     let began = Instant::now();
