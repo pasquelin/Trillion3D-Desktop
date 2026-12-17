@@ -173,7 +173,8 @@ pub(crate) struct ShaderPrepareSettings {
     pub order: OrderChoice,
 
     /// The creations handed to the layer at once. Empty (`{}` in a file, `null` in JSON): the
-    /// rule `auto`, twice the allowed cores read (`cpu.allowed_units`).
+    /// rule `auto`, `shader.prepare.in_flight_per_core` times the allowed cores read
+    /// (`cpu.allowed_units`).
     #[reflect(range(1..=4_096), unit = "count(creations)")]
     #[setting(default = None, machine = none,
               origin = "reasoning: (§3.8): empty is the rule auto; the compiler of the system spreads over its own threads, each with one creation running and one waiting",

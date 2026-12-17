@@ -1001,3 +1001,46 @@ fn an_unloading_keeps_asked_equal_to_ended() {
         }
     });
 }
+
+/// After the loading, with the pause on, a request for the loading is outside the gate and waits
+/// for the resumption like any other: nothing is created until then. Fault seen failing: every
+/// request for the loading exempted from the pause, created while paused.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn the_pause_holds_a_request_for_the_loading_after_it() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(ShaderConfig {
+            policy: AfterLoadPolicy::Background,
+            ..config()
+        });
+        let _ = load(
+            &mut system,
+            device,
+            package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)]),
+        );
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the recipe of the triangle is declared");
+        };
+        assert_eq!(system.prepare_inventory(), 1);
+        until_open(&mut system, device, host);
+        system.mark_loading_done();
+        system.pause(true);
+        let created = system.counts().created;
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(2));
+        assert!(asked.is_ok(), "{asked:?}");
+        let _ = system.serve(device);
+        assert_eq!(
+            system.counts().created,
+            created,
+            "nothing created while paused"
+        );
+        system.pause(false);
+        let _ = system.serve(device);
+        assert_eq!(
+            system.counts().created,
+            created + 1,
+            "created at the resumption"
+        );
+        assert!(system.load_gate().is_open());
+    });
+}

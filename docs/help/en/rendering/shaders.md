@@ -36,7 +36,8 @@ module `gpu`.
 - **A failure is never missed by the gate, and counted once.** A creation of the loading that
   finds its pipeline made already (shared by its key, asked again, admitted with a shape, or
   waiting for bytes read again) is waited for while it is pending, and its failure is counted once
-  per pipeline. Nothing enters the gate after the loading.
+  per pipeline. A request or a shape after the loading enters nothing; a package's inventory
+  queued after it does.
 
 ## The words
 

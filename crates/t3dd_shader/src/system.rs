@@ -425,7 +425,8 @@ pub(crate) struct ShaderCounts {
 /// The counters of one need.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct NeedCounts {
-    /// The pipelines asked for it: requests and creations of the gate.
+    /// The pipelines asked of the layer for it; one pending dropped by an unloading is taken
+    /// back, so that it is always those ready plus those failed plus those pending.
     pub requested: u64,
     /// Those made ready.
     pub ready: u64,
@@ -1716,9 +1717,10 @@ impl ShaderSystem {
     }
 
     /// Whether a creation of `need` waits for the resumption: paused, and outside the gate (not
-    /// `counted` in it from its queue, nor asked for the loading).
+    /// `counted` in it from its queue, nor entering it: asked for the loading while it lasts; a
+    /// request for the loading after it is outside the gate, and waits).
     fn held_by_pause(&self, counted: bool, need: Need) -> bool {
-        self.paused && !counted && need != Need::ForLoad
+        self.paused && !counted && !self.enters_gate(need)
     }
 
     /// Asks the pipeline of `values` of `recipe` for `owner`, why it is asked `need`: the one made
@@ -1812,7 +1814,8 @@ impl ShaderSystem {
     /// Takes the creation of `variant` of `recipe` out of the queue of the gate, if it waits there:
     /// escalated, it is created now, its place in the gate kept. Whether it waited.
     fn take_queued(&mut self, recipe: RecipeId, variant: usize) -> bool {
-        // After the loading nothing waits: no hash taken on the path of a request.
+        // Most often nothing waits (a request or a shape after the loading enters nothing; a
+        // package's inventory queued after it does): no hash taken then on the path of a request.
         if self.queued.is_empty() {
             return false;
         }

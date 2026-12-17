@@ -1414,7 +1414,8 @@ mod set {
     pub(crate) struct NeedStats {
         /// `for_load`, `ahead`, `reconfigure` or `on_demand`.
         pub need: String,
-        /// The pipelines asked for it.
+        /// The pipelines asked of the layer for it; one pending dropped by an unloading is taken
+        /// back.
         pub requested: u64,
         /// Those made ready.
         pub ready: u64,
