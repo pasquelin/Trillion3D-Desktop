@@ -1208,6 +1208,27 @@ pub(crate) fn exported_script(registry: &Registry, source: &mut CallSource) -> O
     Ok(exported_with(registry, source, "{}")?.script)
 }
 
+/// Runs jobs and steps, at most `rounds` times, until the envelope of `invocation` comes
+/// back over; gives it back with the turns of jobs taken.
+pub(crate) fn run_until_answered(
+    registry: &Registry,
+    runner: &HeldJobs,
+    track: &mut Track,
+    invocation: crate::ids::InvocationId,
+    rounds: usize,
+) -> (Option<Box<Envelope>>, usize) {
+    let mut turns = 0;
+    let mut answers = KeptAnswers::default();
+    for _ in 0..rounds {
+        turns += runner.run_once(registry);
+        track.step(registry);
+        if let Some(envelope) = answers.take_final(registry, invocation) {
+            return (Some(envelope), turns);
+        }
+    }
+    (None, turns)
+}
+
 /// Runs `script` by `script.run` as soon as it can (`asap`), checked pending, then jobs and
 /// steps at most `rounds` times until its report: the report.
 pub(crate) fn run_script_asap(
@@ -1225,6 +1246,6 @@ pub(crate) fn run_script_asap(
         crate::envelope::Status::Pending,
         "{pending:?}"
     );
-    let (report, _) = lot::run_until_answered(registry, runner, track, pending.invocation, rounds);
+    let (report, _) = run_until_answered(registry, runner, track, pending.invocation, rounds);
     Ok(report.ok_or("a report")?)
 }

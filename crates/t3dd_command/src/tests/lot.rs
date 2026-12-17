@@ -54,27 +54,6 @@ fn reader() -> CallSource {
     )
 }
 
-/// Runs jobs and steps, at most `rounds` times, until the envelope of `invocation` comes
-/// back over; gives it back with the turns of jobs taken.
-pub(super) fn run_until_answered(
-    registry: &Registry,
-    runner: &HeldJobs,
-    track: &mut Track,
-    invocation: InvocationId,
-    rounds: usize,
-) -> (Option<Box<Envelope>>, usize) {
-    let mut turns = 0;
-    let mut answers = KeptAnswers::default();
-    for _ in 0..rounds {
-        turns += runner.run_once(registry);
-        track.step(registry);
-        if let Some(envelope) = answers.take_final(registry, invocation) {
-            return (Some(envelope), turns);
-        }
-    }
-    (None, turns)
-}
-
 // --- Batches ---------------------------------------------------------------------------
 
 #[test]

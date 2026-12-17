@@ -351,13 +351,12 @@ fn a_local_job_end_is_kept_for_job_status() -> Outcome {
     let job = pending.job.ok_or("the job of the call")?;
     // Another source, served by the endpoint, waits for the end of the job.
     let mut other = interface();
-    let waiting = registry
-        .call(
-            &mut other,
-            CallRequest::json(JOB_WAIT, &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
-        )
-        .ready()
-        .ok_or("now")?;
+    let waiting = called_at_once(
+        &registry,
+        &mut other,
+        JOB_WAIT,
+        &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}"),
+    )?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
     assert_eq!(other.waits.len(), 1, "its wait is registered");
     runner.finish(&registry);
@@ -382,13 +381,12 @@ fn a_local_job_end_is_kept_for_job_status() -> Outcome {
     assert_eq!(answered.len(), 1, "the wait answered");
     assert!(other.waits.is_empty());
     // And `job.status` reads it.
-    let status = registry
-        .call(
-            &mut other,
-            CallRequest::json("job.status", &format!("{{\"id\":\"{job}\"}}")),
-        )
-        .ready()
-        .ok_or("at once")?;
+    let status = called_at_once(
+        &registry,
+        &mut other,
+        "job.status",
+        &format!("{{\"id\":\"{job}\"}}"),
+    )?;
     assert_eq!(status.status, Status::Done, "{status:?}");
     local.close(&registry)?;
     Ok(())
@@ -558,10 +556,7 @@ fn command_status_lists_each_local_source() -> Outcome {
     let (mut busy, _) = open_local(&registry)?;
     busy.reserve_envelopes(&registry)?;
     queued_set(&registry, &mut busy, 2)?;
-    let page = registry
-        .call(&mut interface(), CallRequest::json("command.status", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let page = called_at_once(&registry, &mut interface(), "command.status", "{}")?;
     let page: serde_json::Value = serde_json::from_str(&page.to_json(&registry))?;
     let listed = page
         .pointer("/result/local_sources")
@@ -646,9 +641,16 @@ fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
         track.step(&registry);
         assert!(local.next_answer(&registry).is_some());
     }
-    let script = super::local::exported_script(
-        local.call(&registry, CallRequest::json("session.export_script", "{}")),
-    )?;
+    // An export reads the calls of its own source: the local one, the only one that called.
+    let script = local
+        .call(&registry, CallRequest::json("session.export_script", "{}"))
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| result.script.clone())
+        })
+        .ok_or("a script")?;
     track.world.value = 0;
     // A replay by `script.run`: its calls come from the source of its run (`REPLAYED_SOURCE`),
     // never the number of the local source; their answers go to the box of the script, never to
@@ -1014,10 +1016,7 @@ fn a_close_counts_the_answers_never_read() -> Outcome {
     }
     track.step(&registry);
     local.close(&registry)?;
-    let page = registry
-        .call(&mut interface(), CallRequest::json("command.status", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let page = called_at_once(&registry, &mut interface(), "command.status", "{}")?;
     let page: serde_json::Value = serde_json::from_str(&page.to_json(&registry))?;
     let unread = page
         .pointer("/result/local_answers_unread")
@@ -1665,10 +1664,7 @@ fn a_source_let_go_leaves_nothing_to_the_next() -> Outcome {
         "its answers counted never read"
     );
     next.close(&registry)?;
-    let page = registry
-        .call(&mut interface(), CallRequest::json("command.status", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let page = called_at_once(&registry, &mut interface(), "command.status", "{}")?;
     let page: serde_json::Value = serde_json::from_str(&page.to_json(&registry))?;
     assert!(
         page.pointer("/result/local_answers_late").is_some()

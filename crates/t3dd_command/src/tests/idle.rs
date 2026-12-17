@@ -681,9 +681,8 @@ fn a_job_taking_the_place_of_a_sleeper_being_woken_is_woken() -> Outcome {
         let Ok(mut source) = source.lock() else {
             return;
         };
-        let job = registry
-            .call(&mut source, CallRequest::json("demo.run", "{}"))
-            .ready()
+        let job = called_at_once(registry, &mut source, "demo.run", "{}")
+            .ok()
             .and_then(|envelope| envelope.job);
         if let Some(job) = job {
             assert_eq!(place_of(job), place, "the same place");
