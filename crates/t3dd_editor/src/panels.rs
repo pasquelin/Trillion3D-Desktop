@@ -6496,20 +6496,29 @@ mod tests {
             }
         }
 
+        /// The panel of the generation painted: the rectangle of its form, that of its prompt, and
+        /// the place of the form, in French.
+        fn generation_prompt(&mut self) -> (Rect, Rect, (u8, Language)) {
+            self.paint(PanelId::Generation);
+            let Some(rect) = self.ui.rect_of(Hit::Form(FORM_GENERATION)) else {
+                panic!("the form of the generation noted");
+            };
+            let place = (FORM_GENERATION, Language::French);
+            let Some(prompt) = form_control(&self.inputs, &self.text, place, (rect, 0)) else {
+                panic!("the prompt laid");
+            };
+            (rect, prompt, place)
+        }
+
         /// The first entity with a shape of the world chosen, every section of its properties
         /// open.
         fn choose_shaped(&mut self) {
-            let mut shaped = None;
-            let _ = self.session.swarm.visit(|entity, seen| {
-                if shaped.is_none() && seen.kind.has_shape() {
-                    shaped = Some(entity);
-                }
-            });
-            assert!(shaped.is_some(), "an entity with a shape");
+            let (shaped, _) =
+                crate::test_kit::first_entity(&mut self.session, |seen| seen.kind.has_shape());
             self.session
                 .editor
                 .kept_mut(crate::command::Writ::for_tests())
-                .chosen = shaped;
+                .chosen = Some(shaped);
             let panel = PanelId::Properties;
             for section in (ENTITY_FIRST..).take(ENTITY_SECTIONS.len()) {
                 if !self.folds.open(panel, section) {
@@ -7722,17 +7731,12 @@ mod tests {
     fn the_prompt_of_the_generation_takes_what_is_typed_where_its_form_lays_it() {
         use t3dd_controls::widgets::{Event, Key, Mods};
         let mut bench = FoldBench::new();
-        bench.paint(PanelId::Generation);
-        let hit = Hit::Form(FORM_GENERATION);
-        let Some(rect) = bench.ui.rect_of(hit) else {
-            panic!("the form of the generation noted");
-        };
-        let place = (FORM_GENERATION, Language::French);
-        let Some(prompt) = form_control(&bench.inputs, &bench.text, place, (rect, 0)) else {
-            panic!("the prompt laid");
-        };
+        let (rect, prompt, place) = bench.generation_prompt();
         let point = prompt.middle();
-        assert_eq!(bench.ui.at(prompt.centre()), Some(hit));
+        assert_eq!(
+            bench.ui.at(prompt.centre()),
+            Some(Hit::Form(FORM_GENERATION))
+        );
         let none = Mods::default();
         let mut give = |event| {
             give_form(&mut bench.inputs, &bench.text, place, (event, rect));
@@ -7764,15 +7768,7 @@ mod tests {
     fn a_value_of_a_form_is_kept_once_final_whatever_ended_its_edit() {
         use t3dd_controls::widgets::{Event, Mods};
         let mut bench = FoldBench::new();
-        bench.paint(PanelId::Generation);
-        let hit = Hit::Form(FORM_GENERATION);
-        let Some(rect) = bench.ui.rect_of(hit) else {
-            panic!("the form of the generation noted");
-        };
-        let place = (FORM_GENERATION, Language::French);
-        let Some(prompt) = form_control(&bench.inputs, &bench.text, place, (rect, 0)) else {
-            panic!("the prompt laid");
-        };
+        let (rect, prompt, place) = bench.generation_prompt();
         let none = Mods::default();
         let give = |bench: &mut FoldBench, event| {
             give_form(&mut bench.inputs, &bench.text, place, (event, rect));

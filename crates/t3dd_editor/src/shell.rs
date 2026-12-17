@@ -1320,35 +1320,23 @@ mod tests {
     /// editor at its opening: its zones, the place of its readout, and where its settings and its
     /// chooser of the project are.
     fn painted_header(scale: f64) -> (crate::editor::Zones, ReadoutPlace, Rect, Rect) {
-        let editor = Editor::new(crate::history::DEPTH);
-        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-        let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
-        let text = crate::test_kit::text(scale);
-        let mut canvas = test_canvas(size.0, size.1);
-        let mut ui = crate::ui::Ui::new();
-        let mut inputs = crate::ui::Inputs::new();
-        inputs.look = crate::test_kit::look(scale);
-        let state = FrameState {
-            editor: &editor,
-            project: "sample-project",
-            scene: "Main",
-            counts: "",
-            link_open: false,
-        };
+        let mut frame = crate::test_kit::OpeningFrame::new(scale);
+        let state = crate::test_kit::sample_frame_state(&frame.editor);
         let mut paint = Paint {
-            canvas: &mut canvas,
-            text: &text,
+            canvas: &mut frame.canvas,
+            text: &frame.text,
             scale,
             language: Language::French,
-            ui: &mut ui,
-            inputs: &mut inputs,
+            ui: &mut frame.ui,
+            inputs: &mut frame.inputs,
         };
-        let readout = header(&mut paint, zones.header, &state);
+        let readout = header(&mut paint, frame.zones.header, &state);
+        let ui = &frame.ui;
         let settings = ui.rect_of(Hit::Act(Action::Settings(true)));
         let (Some(settings), Some(project)) = (settings, ui.rect_of(Hit::Project)) else {
             panic!("the settings and the chooser of the project in the header");
         };
-        (zones, readout, settings, project)
+        (frame.zones, readout, settings, project)
     }
 
     /// The header as drawn at whole and fractional scales: the line of its content (the chooser

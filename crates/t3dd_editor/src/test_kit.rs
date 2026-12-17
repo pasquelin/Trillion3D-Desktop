@@ -69,6 +69,109 @@ pub(crate) fn opened_on(
     }
 }
 
+/// Plays `action` through `host`, taken at once, then applies it at the next boundary of
+/// `session`: the name of its command and its first answer, when it has one.
+pub(crate) fn answered(
+    host: &mut crate::session::Host,
+    session: &mut crate::session::Session,
+    action: crate::command::Action,
+) -> (&'static str, Option<Box<t3dd_command::Envelope>>) {
+    let (name, refused) = host.play(action, false);
+    assert!(refused.is_none(), "{name} taken");
+    host.boundary(session);
+    (name, host.answer())
+}
+
+/// Plays `action` as [`answered`] does: the status of its first answer, when it has one.
+pub(crate) fn played(
+    host: &mut crate::session::Host,
+    session: &mut crate::session::Session,
+    action: crate::command::Action,
+) -> Option<t3dd_command::Status> {
+    answered(host, session, action)
+        .1
+        .map(|envelope| envelope.status)
+}
+
+/// The entity chosen in `session`, as the making of a box leaves it.
+pub(crate) fn chosen(session: &crate::session::Session) -> t3dd_ecs::EntityHandle {
+    match session.editor.kept().chosen {
+        Some(entity) => entity,
+        None => panic!("the box made is chosen"),
+    }
+}
+
+/// A box made by its action through `host`, applied in `session`: the entity, chosen.
+pub(crate) fn box_made(
+    host: &mut crate::session::Host,
+    session: &mut crate::session::Session,
+) -> t3dd_ecs::EntityHandle {
+    played(host, session, crate::command::Action::CreateBox);
+    chosen(session)
+}
+
+/// The first entity of the world of `session` that `pick` takes, with what is seen of it; the test
+/// that calls it fails, at its own line, when there is none.
+#[track_caller]
+pub(crate) fn first_entity(
+    session: &mut crate::session::Session,
+    pick: impl Fn(&crate::swarm::Seen) -> bool,
+) -> (t3dd_ecs::EntityHandle, crate::swarm::Seen) {
+    let mut first = None;
+    let walked = session.swarm.visit(|entity, seen| {
+        if first.is_none() && pick(&seen) {
+            first = Some((entity, seen));
+        }
+    });
+    match (walked, first) {
+        (Ok(()), Some(first)) => first,
+        (walked, _) => panic!("no entity of the world taken: {walked:?}"),
+    }
+}
+
+/// The editor at its opening laid at `scale` pixels a point in a window of 1440 by 900 points, and
+/// what paints its frame there: the text and the look at that scale, a canvas of that size, the
+/// places of what is drawn.
+pub(crate) struct OpeningFrame {
+    pub(crate) editor: crate::session::Editor,
+    pub(crate) zones: crate::editor::Zones,
+    pub(crate) text: Text,
+    pub(crate) canvas: t3dd_controls::canvas::Canvas,
+    pub(crate) ui: crate::ui::Ui,
+    pub(crate) inputs: crate::ui::Inputs,
+}
+
+impl OpeningFrame {
+    /// The editor at its opening and what paints its frame, at `scale` pixels a point.
+    pub(crate) fn new(scale: f64) -> Self {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+        let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = look(scale);
+        Self {
+            editor,
+            zones,
+            text: text(scale),
+            canvas: t3dd_controls::widgets::test_kit::canvas(size.0, size.1),
+            ui: crate::ui::Ui::new(),
+            inputs,
+        }
+    }
+}
+
+/// What the frame of `editor` shows of the project: a project and a scene of example, no count,
+/// the entry point of the host closed.
+pub(crate) fn sample_frame_state(editor: &crate::session::Editor) -> crate::shell::FrameState<'_> {
+    crate::shell::FrameState {
+        editor,
+        project: "sample-project",
+        scene: "Main",
+        counts: "",
+        link_open: false,
+    }
+}
+
 /// The options of the command line `arguments` as a run takes them: read, the host of the engine
 /// started with the settings it gives (`--set`), then the values taken back from the host, the one
 /// writer of the values of the settings. The host of the program is stopped for the time of it.

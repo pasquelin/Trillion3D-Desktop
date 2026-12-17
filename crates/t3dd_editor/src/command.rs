@@ -6389,6 +6389,8 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::swarm::Seen;
+    use crate::test_kit::{answered, box_made, chosen, first_entity, played};
 
     /// The action of a key by the shortcuts by default.
     fn key_action(
@@ -6402,6 +6404,13 @@ mod tests {
     /// The registry and the session of the editor over the world of the opening.
     fn opened() -> (crate::session::Host, crate::session::Session) {
         crate::test_kit::opened(0)
+    }
+
+    /// The first entity of the world of `session` away from where the camera looks at the start.
+    #[track_caller]
+    fn entity_away_from_target(session: &mut crate::session::Session) -> (EntityHandle, Seen) {
+        let target = crate::space::Camera::start().target();
+        first_entity(session, |seen| seen.at != target)
     }
 
     #[test]
@@ -6524,14 +6533,8 @@ mod tests {
             t3dd_controls::widgets::Key::Letter('u'),
             t3dd_controls::widgets::Mods::NONE.with_command(true),
         );
-        let (name, refused) = host.play(
-            Action::Shortcut(undo, 0, Held::Given(Some(combination))),
-            false,
-        );
-        assert!(refused.is_none(), "{name} taken");
-        host.boundary(&mut session);
-        let status = host.answer().map(|envelope| envelope.status);
-        assert_eq!(status, Some(Status::Done));
+        let set = Action::Shortcut(undo, 0, Held::Given(Some(combination)));
+        assert_eq!(played(&mut host, &mut session, set), Some(Status::Done));
         let u = Key::Character("u".into());
         let u_place = PhysicalKey::Code(KeyCode::KeyU);
         assert_eq!(
@@ -6540,14 +6543,10 @@ mod tests {
         );
         assert_eq!(session.shortcuts.words(Action::Undo), Some("⌘U"));
         // The same again changes nothing, and says so.
-        let (name, refused) = host.play(
-            Action::Shortcut(undo, 0, Held::Given(Some(combination))),
-            false,
+        assert_eq!(
+            played(&mut host, &mut session, set),
+            Some(Status::Unchanged)
         );
-        assert!(refused.is_none(), "{name} taken");
-        host.boundary(&mut session);
-        let status = host.answer().map(|envelope| envelope.status);
-        assert_eq!(status, Some(Status::Unchanged));
         assert_eq!(
             shortcut_code((&mut host, &mut session), undo, "⌘⌘?!"),
             Some(codes::BAD_KEYS)
@@ -7001,18 +7000,9 @@ mod tests {
     #[test]
     fn hiding_an_entity_hidden_already_is_no_step_and_undoing_gives_back_what_it_was() {
         let (mut host, mut session) = opened();
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, _| {
-            first = first.or(Some(entity));
-        });
-        let (Ok(()), Some(entity)) = (walked, first) else {
-            panic!("an entity in the world");
-        };
+        let (entity, _) = first_entity(&mut session, |_| true);
         let mut play = |session: &mut crate::session::Session, action: Action| {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name} taken");
-            host.boundary(session);
-            host.answer().map(|envelope| envelope.status)
+            played(&mut host, session, action)
         };
         let shown = |session: &mut crate::session::Session| {
             session
@@ -7073,13 +7063,7 @@ mod tests {
     #[test]
     fn what_is_called_before_a_world_in_the_same_image_is_applied_before_it() {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        while host.answer().is_some() {}
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = box_made(&mut host, &mut session);
         let Some(from) = session.swarm.read(entity).map(|values| values.position.at) else {
             panic!("the box made is there");
         };
@@ -7235,9 +7219,7 @@ mod tests {
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
         assert!(rows > 1, "{rows} rows");
         session.editor.kept_mut(super::Writ::for_tests()).tree_first = 1;
-        let (_, refused) = host.play(Action::Scroll(-1e30), false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
+        played(&mut host, &mut session, Action::Scroll(-1e30));
         assert_eq!(session.editor.kept().tree_first, rows - 1);
     }
 
@@ -7721,9 +7703,7 @@ mod tests {
             code_of((&mut host, &mut session), "editor.entity.create", "{}"),
             None
         );
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = chosen(&session);
         let raw = entity_args(entity);
         let held = format!(
             r#"{{"field": "axis_held.1", "value": "true", "entity_index": {}, "entity_generation": {}}}"#,
@@ -8531,19 +8511,9 @@ mod tests {
     #[test]
     fn every_refusal_answers_with_a_code_its_command_declares_and_the_log_has_words_for() {
         let (mut host, mut session) = opened();
-        let mut shaped = None;
-        let mut bare = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            let slot = if seen.kind.has_shape() {
-                &mut shaped
-            } else {
-                &mut bare
-            };
-            slot.get_or_insert(entity_args(entity));
-        });
-        let (Ok(()), Some(shaped), Some(bare)) = (walked, shaped, bare) else {
-            panic!("an entity with a shape and one without");
-        };
+        let shaped = first_entity(&mut session, |seen| seen.kind.has_shape());
+        let bare = first_entity(&mut session, |seen| !seen.kind.has_shape());
+        let (shaped, bare) = (entity_args(shaped.0), entity_args(bare.0));
         let entity = |args: EntityArgs| {
             format!(
                 r#"{{"index": {}, "generation": {}}}"#,
@@ -8697,11 +8667,8 @@ mod tests {
         let french = Language::French;
         let undone = Label::CannotBeUndone.text(french);
         for (action, for_good) in [(Action::CreateBox, false), (Action::ClearHistory, true)] {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name} taken");
-            host.boundary(&mut session);
-            let Some(done) = host.answer() else {
-                panic!("{name} answers");
+            let (name, Some(done)) = answered(&mut host, &mut session, action) else {
+                panic!("{action:?} answers");
             };
             assert_eq!(done.status, Status::Done, "{name}");
             assert_eq!(host.loses_for_good(&done), for_good, "{name}");
@@ -8722,21 +8689,12 @@ mod tests {
     #[test]
     fn a_step_of_a_gesture_writes_no_line_and_a_put_back_one() {
         let (mut host, mut session) = opened();
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = box_made(&mut host, &mut session);
         let mut answer = |action: Action, making: Option<u64>| {
             session.editor.making = making;
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name} taken");
-            host.boundary(&mut session);
-            match host.answer() {
-                Some(envelope) => (name, envelope),
-                None => panic!("{name} answers"),
+            match answered(&mut host, &mut session, action) {
+                (name, Some(envelope)) => (name, envelope),
+                (name, None) => panic!("{name} answers"),
             }
         };
         let mut log = Log::new(LOG_ROOM);
@@ -8883,13 +8841,7 @@ mod tests {
     #[test]
     fn what_edits_the_world_is_greyed_while_one_is_being_made() {
         let (mut host, mut session) = opened();
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = box_made(&mut host, &mut session);
         session.editor.making = Some(1);
         let edits = [
             Action::MoreBoxes,
@@ -8931,19 +8883,10 @@ mod tests {
     #[test]
     fn hiding_an_entity_hidden_already_chooses_it_no_more() {
         let (mut host, mut session) = opened();
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = box_made(&mut host, &mut session);
         assert!(session.swarm.show(entity, false), "hidden from outside");
         let steps = session.editor.history.depths();
-        let (_, refused) = host.play(Action::HideChosen, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
+        played(&mut host, &mut session, Action::HideChosen);
         assert_eq!(session.editor.kept().chosen, None, "chosen no more");
         assert_eq!(session.editor.history.depths(), steps, "no step");
     }
@@ -8953,15 +8896,9 @@ mod tests {
     #[test]
     fn hiding_what_is_chosen_chooses_nothing_and_undoing_gives_both_back() {
         let (mut host, mut session) = opened();
+        let entity = box_made(&mut host, &mut session);
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name}");
-            host.boundary(session);
-            let _ = host.answer();
-        };
-        play(Action::CreateBox, &mut session);
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
+            played(&mut host, session, action);
         };
         let shown = |session: &mut crate::session::Session| {
             session
@@ -8992,10 +8929,7 @@ mod tests {
         use crate::hand::{Hand, Pressed};
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name}");
-            host.boundary(session);
-            let _ = host.answer();
+            played(&mut host, session, action);
         };
         play(Action::CreateBox, &mut session);
         let made = session.swarm.entities();
@@ -9430,15 +9364,7 @@ mod tests {
     fn the_camera_frames_an_entity_by_its_command_and_refuses_one_gone() {
         let (mut host, mut session) = opened();
         // An entity away from where the camera looks at the start.
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.at != crate::space::Camera::start().target() && first.is_none() {
-                first = Some((entity, seen.at));
-            }
-        });
-        let (Ok(()), Some((entity, at))) = (walked, first) else {
-            panic!("an entity away from the target");
-        };
+        let (entity, Seen { at, .. }) = entity_away_from_target(&mut session);
         for (target, refused) in [(entity, false), (EntityHandle::DANGLING, true)] {
             let _ = host.play(Action::Frame(target), false);
             host.boundary(&mut session);
@@ -9458,15 +9384,7 @@ mod tests {
     #[test]
     fn the_camera_put_back_keeps_its_lens_for_a_frame_asked_after() {
         let (mut host, mut session) = opened();
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.kind.has_shape() && first.is_none() {
-                first = Some(entity);
-            }
-        });
-        let (Ok(()), Some(entity)) = (walked, first) else {
-            panic!("an entity with a shape");
-        };
+        let (entity, _) = first_entity(&mut session, |seen| seen.kind.has_shape());
         // A view twice as high as wide, a field of view of 70 degrees.
         let lensed = || {
             let mut camera = crate::space::Camera::start();
@@ -9491,15 +9409,7 @@ mod tests {
     #[test]
     fn the_camera_frames_the_entity_chosen_by_its_command_and_refuses_with_none_chosen() {
         let (mut host, mut session) = opened();
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.at != crate::space::Camera::start().target() && first.is_none() {
-                first = Some((entity, seen.at));
-            }
-        });
-        let (Ok(()), Some((entity, at))) = (walked, first) else {
-            panic!("an entity away from the target");
-        };
+        let (entity, Seen { at, .. }) = entity_away_from_target(&mut session);
         let mut frame = |session: &mut crate::session::Session| {
             let _ = host.play(Action::FrameChosen, false);
             host.boundary(session);
@@ -9519,13 +9429,7 @@ mod tests {
     #[test]
     fn an_entity_named_again_by_its_command_is_one_step_of_undo_and_an_empty_name_is_refused() {
         let (mut host, mut session) = opened();
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            first = first.or(Some((entity, seen.naming)));
-        });
-        let (Ok(()), Some((entity, before))) = (walked, first) else {
-            panic!("an entity in the world");
-        };
+        let (entity, Seen { naming: before, .. }) = first_entity(&mut session, |_| true);
         use crate::session::Session;
         let mut play = |session: &mut Session, name: &str| {
             let args = NameArgs {

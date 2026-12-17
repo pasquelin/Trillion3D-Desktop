@@ -14577,19 +14577,17 @@ mod tests {
         assert!(tip_of(Hit::Scene).is_none(), "its words are its file's");
     }
 
+    /// The box of the scene of the opening, in `session`.
+    #[track_caller]
+    fn scene_cube(session: &mut Session) -> EntityHandle {
+        let pick = |seen: &crate::swarm::Seen| seen.kind == EntityKind::Cube;
+        crate::test_kit::first_entity(session, pick).0
+    }
+
     #[test]
     fn the_tool_that_chooses_arms_no_handle_and_the_tool_that_moves_arms_the_entity_chosen() {
         let (_host, mut session) = crate::test_kit::opened(0);
-        let mut cube = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.kind == EntityKind::Cube {
-                cube = Some(entity);
-            }
-        });
-        assert!(walked.is_ok());
-        let Some(cube) = cube else {
-            panic!("the box of the scene");
-        };
+        let cube = scene_cube(&mut session);
         let editor = &mut session.editor;
         editor.kept_mut(command::Writ::for_tests()).chosen = Some(cube);
         editor.kept_mut(command::Writ::for_tests()).moving = false;
@@ -14616,26 +14614,14 @@ mod tests {
     #[test]
     fn what_edits_the_world_under_way_is_given_up_and_put_back_as_a_world_starts_to_be_made() {
         let (mut host, mut session) = crate::test_kit::opened(0);
-        let mut cube = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.kind == EntityKind::Cube {
-                cube = Some(entity);
-            }
-        });
-        assert!(walked.is_ok());
-        let Some(cube) = cube else {
-            panic!("the box of the scene");
-        };
+        let cube = scene_cube(&mut session);
         let read = |session: &mut Session| match session.swarm.read(cube) {
             Some(values) => (values.position.at, values.tint),
             None => panic!("the box is there"),
         };
         let (from, tint) = read(&mut session);
         let mut play = |session: &mut Session, action: Action| {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name} taken");
-            host.boundary(session);
-            while host.answer().is_some() {}
+            crate::test_kit::played(&mut host, session, action);
         };
         // The box dragged by the field of its position, shown in red by its field of colour.
         let to = from + Vec3::X;

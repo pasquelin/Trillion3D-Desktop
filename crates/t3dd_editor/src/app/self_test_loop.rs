@@ -1185,46 +1185,33 @@ impl Running {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
     /// The frame of the editor at its opening (its rails and its status bar) painted at 2 pixels
     /// a point with `hovered` and `pressed` under the pointer, as the self-test reads it: the look
     /// the probe of the self-test reads of `hit`.
     fn probed(hit: Hit, (hovered, pressed): (bool, bool)) -> Option<Look> {
         let scale = 2.0;
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-        let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
-        let text = crate::test_kit::text(scale);
-        let mut canvas = test_canvas(size.0, size.1);
-        let mut ui = Ui::new();
-        ui.hovered = hovered.then_some(hit);
-        ui.pressed = pressed.then_some(hit);
-        let mut inputs = Inputs::new();
-        inputs.look = crate::test_kit::look(scale);
-        let state = FrameState {
-            editor: &editor,
-            project: "sample-project",
-            scene: "Main",
-            counts: "",
-            link_open: false,
-        };
+        let mut frame = crate::test_kit::OpeningFrame::new(scale);
+        frame.ui.hovered = hovered.then_some(hit);
+        frame.ui.pressed = pressed.then_some(hit);
+        let state = crate::test_kit::sample_frame_state(&frame.editor);
         let mut paint = Paint {
-            canvas: &mut canvas,
-            text: &text,
+            canvas: &mut frame.canvas,
+            text: &frame.text,
             scale,
             language: Language::French,
-            ui: &mut ui,
-            inputs: &mut inputs,
+            ui: &mut frame.ui,
+            inputs: &mut frame.inputs,
         };
+        let zones = &frame.zones;
         shell::rails(
             &mut paint,
             (zones.left_rail, zones.right_rail),
-            &editor,
+            &frame.editor,
             None,
         );
         shell::status(&mut paint, zones.status, &state);
-        look_in(&ui, &canvas, hit)
+        look_in(&frame.ui, &frame.canvas, hit)
     }
 
     /// The probe of the self-test reads the look a button of a rail is drawn in: at rest,
