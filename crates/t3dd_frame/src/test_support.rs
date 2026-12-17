@@ -1,7 +1,8 @@
 //! What the tests of the crate and its programs of tests share, and nothing the crate ships:
 //! declared by `lib.rs` under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
 //! (docs/regles/07-conventions-rust.md): the declaration of a family of the tests, a stage
-//! drawn only when the system asks it, and a stage never due (frame.md amendment 47).
+//! drawn only when the system asks it, a stage never due (frame.md amendment 47), and the one
+//! channel of a fresh registry the tests publish into.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -122,12 +123,10 @@ impl OutputStage for NeverDueStage {
 /// When the account or the channel is refused: a test that cannot start.
 #[must_use]
 pub fn test_channel(account: &'static str) -> PublishChannel<u32> {
-    let account = t3dd_alloc::declare_account(account).unwrap_or_else(|_| panic!("an account"));
+    let account = t3dd_alloc::declare_account(account)
+        .unwrap_or_else(|error| panic!("an account: {error:?}"));
+    let name = NameKey::new("test_channel").unwrap_or_else(|error| panic!("a key: {error:?}"));
     ChannelRegistry::new(1)
-        .declare::<u32>(
-            t3dd_base::test_support::name_key("test_channel"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        )
-        .unwrap_or_else(|_| panic!("a channel"))
+        .declare::<u32>(name, t3dd_base::ModuleName("frame_test"), account)
+        .unwrap_or_else(|error| panic!("a channel: {error:?}"))
 }
