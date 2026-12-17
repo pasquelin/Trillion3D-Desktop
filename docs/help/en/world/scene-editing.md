@@ -76,15 +76,17 @@ Inside a gesture:
 
 - writing again a field the step already holds keeps nothing more: the step keeps the first
   old value, and the last new value is the document's. A drag of ten seconds at 120 images per
-  second stays a step of a few tens of bytes;
+  second stays a step of a few tens of bytes. The same holds for a component set again and a
+  move made again, as long as they take nothing away and renew no order key of a sibling;
 - writing a new field, renaming, and the structural changes — a component added or removed, a
   move, new objects or copies, a removal — **join the same step**. One undo gives back the
   whole gesture, one redo all of it;
 - a value that goes on allocates no memory once the gesture has started, the update of the
   world included: a position, a rotation, a colour, and also a text or a list, which are
   written in place, as long as the new one fits the room of the old one. A longer text grows
-  each copy that holds it once (the document, the world, and the buffers between them), then
-  keeps that room.
+  each copy that holds it once (the document, the world, and the buffer between them), then
+  keeps that room. A component with a field the reflection skips, or with a list of items
+  that have no starting value, is written as a new value instead, as before.
 
 ## Blocks kept read only
 
@@ -94,8 +96,9 @@ removing that component of that object is refused with `scene.component_read_onl
 says why: writing our value would leave two versions of one component on the object, and the
 next save would lose, without a word, what a newer engine wrote.
 
-Removing the whole object stays permitted, and can be undone: the plan of the removal names
-every such block that leaves with it, of the object and of every object under it.
+Removing the whole object stays permitted, and can be undone: the plan of the removal — what
+a dry run shows — names every such block that leaves with it, of the object and of every object
+under it. A coming back to the file names those of every object that leaves the same way.
 
 ## Moving an object inside an instance: the `parent` override
 
@@ -148,11 +151,12 @@ object of the file that differs or is missing comes whole. It is refused with
 | `scene.step_lost` | a step of the history no longer matches the document |
 | `scene.edit_half_done` | an edit refused midway could not be given back: the document stays as far as it got |
 
-## The setting that matters
+## The settings that matter
 
 | Setting | Default | What it changes |
 |---------|---------|-----------------|
 | `scene.edit.step_arena_block_bytes` | 65 536 bytes (4 096 to 67 108 864) | the grain at which the redo stack of a document reserves its room: it reserves this many bytes of entries when it first grows, then grows by as many; a step of a field weighs a few tens of bytes, so a document edited little reserves once |
+| `scene.edit.projection_kept_rows` | 64 (1 to 1 048 576) | the copies of values, per type of component, the buffer between the document and its world keeps at the least after each update of the world: past twice what the last update used, or this, the copies go, so that a large edit (a coming back to the file, an import) gives its memory back at the next small one |
 
 The reference of every setting, with its bounds and where it may be set, is generated from
 the engine's registry: see [Settings](../settings/settings.md). The editor shows it with the
