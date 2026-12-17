@@ -68,11 +68,47 @@ pub struct SaveFile<'a> {
     pub bytes: &'a [u8],
 }
 
+/// What the disk holds of a file a save writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OnDisk {
+    /// No file: the save writes it.
+    Absent,
+    /// The bytes about to be written.
+    Written,
+    /// Other bytes, and no conflict: what was read or written last, or a file the document never
+    /// had.
+    Other,
+    /// Other bytes than what was read or written last: another tool changed it.
+    Changed,
+}
+
+/// What the disk holds of `file`: read whole once, compared to its bytes before any hash — the
+/// storage of the engine has no call that hashes a file as it reads it (amendment 28
+/// point 21).
+pub(crate) fn on_disk(
+    storage: &mut StorageCalls<'_>,
+    file: &SaveFile<'_>,
+) -> Result<OnDisk, SaveError> {
+    let bytes = match storage.read(file.path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.not_found => return Ok(OnDisk::Absent),
+        Err(error) => return Err(SaveError::Storage(error.into_command())),
+    };
+    Ok(if bytes == file.bytes {
+        OnDisk::Written
+    } else if file
+        .known
+        .is_some_and(|known| ContentHash::of(&bytes) != known)
+    {
+        OnDisk::Changed
+    } else {
+        OnDisk::Other
+    })
+}
+
 /// Refuses the save when a file no longer holds what was read or written last (another tool
 /// changed it), unless `overwrite`. A file that holds the bytes about to be written is no
-/// conflict, told by a comparison of the bytes, before any hash. A file gone since is no
-/// conflict either: the save writes it again. Each file is read whole once: the storage of the
-/// engine has no call that hashes a file as it reads it (amendment 28 point 21).
+/// conflict, nor a file gone since (the save writes it again), nor one the document never had.
 pub fn check_unchanged(
     storage: &mut StorageCalls<'_>,
     files: &[SaveFile<'_>],
@@ -81,16 +117,8 @@ pub fn check_unchanged(
     if overwrite {
         return Ok(());
     }
-    for file in files {
-        let Some(known) = file.known else {
-            continue;
-        };
-        let on_disk = match storage.read(file.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.not_found => continue,
-            Err(error) => return Err(SaveError::Storage(error.into_command())),
-        };
-        if on_disk != file.bytes && ContentHash::of(&on_disk) != known {
+    for file in files.iter().filter(|file| file.known.is_some()) {
+        if on_disk(storage, file)? == OnDisk::Changed {
             return Err(SaveError::FileChanged(file.path.clone()));
         }
     }

@@ -15,7 +15,7 @@
 //!    event `scene.saved`): the revision saved, the file and its hash; the document is clean when
 //!    no edit came in between.
 
-use t3dd_base::{IdSource, NanoDuration, StableId, ThreadStopwatch};
+use t3dd_base::{IdSource, NanoDuration, ThreadStopwatch};
 use t3dd_collections::ContentHash;
 use t3dd_command::persist::{FileWrite, StorageCalls, StoragePath, WrittenFiles};
 use t3dd_command::{CommandError, JobCtx, PersistCtx, Revision};
@@ -24,8 +24,8 @@ use t3dd_ecs::FrozenTypes;
 use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot};
 use crate::index::DocumentIndex;
 use crate::save::error::SaveError;
-use crate::save::files::{SaveFile, check_unchanged};
-use crate::save::hints::{apply_path_hints, refresh_path_hints};
+use crate::save::files::{OnDisk, SaveFile, check_unchanged, on_disk};
+use crate::save::hints::{PathHint, apply_path_hints, refresh_path_hints};
 use crate::save::serialize::{SaveLimits, SaveSerializer};
 use crate::save::shards::{ShardLayout, ShardStamp, shard_count_of, shard_path};
 use crate::settings::SceneSaveSettings;
@@ -321,8 +321,8 @@ pub struct SaveWork {
     copy: Document,
     revision: Revision,
     plan: WorkPlan,
-    /// The objects whose path hint `refresh_path_hints` brought up to date, and the hint.
-    hints: Vec<(StableId, Box<str>)>,
+    /// The path hints `refresh_path_hints` brought up to date.
+    hints: Vec<PathHint>,
 }
 
 impl SaveWork {
@@ -345,20 +345,32 @@ impl SaveWork {
         let (followed, renewed) = match self.plan.options.save_as.as_mut() {
             Some(save_as) => {
                 let renewed = self.copy.renew_identities(save_as.key, &mut save_as.ids);
-                for (id, _) in &mut self.hints {
-                    *id = renewed.of(*id).unwrap_or(*id);
+                for hint in &mut self.hints {
+                    hint.id = renewed.of(hint.id).unwrap_or(hint.id);
                 }
                 (save_as.switch, save_as.switch.then_some(renewed))
             }
             None => (true, None),
         };
-        let mut saved = match shard_count_of(&self.copy) {
-            Some(count) => self.run_in_shards(serializer, limits, storage, count, followed)?,
-            None => self.run_in_one_file(serializer, limits, storage, followed)?,
+        let wrote = match shard_count_of(&self.copy) {
+            Some(count) => self.run_in_shards(serializer, limits, storage, count)?,
+            None => self.run_in_one_file(serializer, limits, storage)?,
         };
-        saved.renewed = renewed;
-        saved.hints = self.hints;
-        Ok(saved)
+        Ok(Saved {
+            hints: self.hints,
+            document: self.plan.key,
+            revision: self.revision,
+            bytes: wrote.bytes,
+            file: FileStamp {
+                path: self.plan.path,
+                hash: wrote.hash,
+            },
+            shards: wrote.shards,
+            written: wrote.written,
+            followed,
+            renewed,
+            oversized: wrote.oversized,
+        })
     }
 
     /// The save of a document in one file.
@@ -367,8 +379,7 @@ impl SaveWork {
         serializer: &mut SaveSerializer,
         limits: SaveLimits,
         storage: &mut dyn SaveStorage,
-        followed: bool,
-    ) -> Result<Saved, SaveError> {
+    ) -> Result<Wrote, SaveError> {
         let (text, _) = serializer.serialize(&self.copy, limits)?;
         let files = [SaveFile {
             path: &self.plan.path,
@@ -382,35 +393,26 @@ impl SaveWork {
             path: &self.plan.path,
             bytes: text.as_bytes(),
         }])?;
-        Ok(Saved {
-            document: self.plan.key,
-            revision: self.revision,
+        Ok(Wrote {
             bytes: size,
-            file: FileStamp {
-                path: self.plan.path.clone(),
-                hash: ContentHash::of(text.as_bytes()),
-            },
+            hash: ContentHash::of(text.as_bytes()),
             shards: Vec::new(),
             written,
-            followed,
-            renewed: None,
             oversized,
-            hints: Vec::new(),
         })
     }
 
     /// The save of a document in `count` shards: only its dirty shards serialized and written,
-    /// and its header when its text changed; the header last, in the same batch. The header is
-    /// checked on the disk even when it is not written: a header another tool changed refuses
-    /// the save as a shard does.
+    /// and its header unless the disk already holds its text; the header last, in the same
+    /// batch. The header is read on the disk always: a header another tool changed refuses the
+    /// save as a shard does, unless it is overwritten; one gone is written again.
     fn run_in_shards(
         &self,
         serializer: &mut SaveSerializer,
         limits: SaveLimits,
         storage: &mut dyn SaveStorage,
         count: u32,
-        followed: bool,
-    ) -> Result<Saved, SaveError> {
+    ) -> Result<Wrote, SaveError> {
         let layout = ShardLayout::of(&self.copy, count);
         // A save under another path writes every shard: none of its files exists yet.
         let saved = self
@@ -426,7 +428,7 @@ impl SaveWork {
         let hinted = self
             .hints
             .iter()
-            .filter_map(|(id, _)| self.copy.index.get(id).copied());
+            .filter_map(|hint| self.copy.index.get(&hint.id).copied());
         layout.dirty(&self.copy, saved, stamps, hinted, &mut dirty);
         let (header, shards) = serializer.serialize_shards(&self.copy, limits, &layout, &dirty)?;
         // The files of the dirty shards only: a clean shard costs no path.
@@ -436,8 +438,6 @@ impl SaveWork {
                 .ok_or_else(|| SaveError::BadPath(self.plan.path.clone()))?;
             paths.push((shard as usize, path));
         }
-        let header_hash = ContentHash::of(header.as_bytes());
-        let header_changed = self.plan.known != Some(header_hash);
         let mut files = Vec::with_capacity(paths.len() + 1);
         for (shard, path) in &paths {
             files.push(SaveFile {
@@ -446,18 +446,29 @@ impl SaveWork {
                 bytes: shards.get(*shard).map_or(&[][..], String::as_bytes),
             });
         }
-        // The header last: checked always, written when its text changed.
-        files.push(SaveFile {
+        let overwrite = self.plan.options.overwrite;
+        let header_file = SaveFile {
             path: &self.plan.path,
             known: self.plan.known,
             bytes: header.as_bytes(),
-        });
-        check_unchanged(&mut storage.files()?, &files, self.plan.options.overwrite)?;
-        if !header_changed {
-            files.pop();
-        }
+        };
+        let header_written = {
+            let mut calls = storage.files()?;
+            check_unchanged(&mut calls, &files, overwrite)?;
+            // The header is read always: written unless the disk already holds its text — when
+            // its text changed, when it is gone, or when an overwrite writes over another one.
+            match on_disk(&mut calls, &header_file)? {
+                OnDisk::Changed if !overwrite => {
+                    return Err(SaveError::FileChanged(self.plan.path.clone()));
+                }
+                OnDisk::Written => false,
+                OnDisk::Absent | OnDisk::Other | OnDisk::Changed => true,
+            }
+        };
+        // The header last in the batch, after the shards it names.
         let writes: Vec<FileWrite<'_>> = files
             .iter()
+            .chain(header_written.then_some(&header_file))
             .map(|file| FileWrite {
                 path: file.path,
                 bytes: file.bytes,
@@ -468,6 +479,10 @@ impl SaveWork {
         } else {
             storage.replace_files(&writes)?
         };
+        let header_hash = ContentHash::of(header.as_bytes());
+        if header_written {
+            files.push(header_file);
+        }
         let bytes = files.iter().map(|file| file.bytes.len()).sum::<usize>();
         let oversized = oversized(&files, limits.warn_bytes);
         let new_stamps = layout
@@ -485,22 +500,24 @@ impl SaveWork {
                 },
             })
             .collect();
-        Ok(Saved {
-            document: self.plan.key,
-            revision: self.revision,
+        Ok(Wrote {
             bytes: u64::try_from(bytes).unwrap_or(u64::MAX),
-            file: FileStamp {
-                path: self.plan.path.clone(),
-                hash: header_hash,
-            },
+            hash: header_hash,
             shards: new_stamps,
             written,
-            followed,
-            renewed: None,
             oversized,
-            hints: Vec::new(),
         })
     }
+}
+
+/// What the files of a save hold once written: the part of `Saved` the writing gives.
+struct Wrote {
+    bytes: u64,
+    /// The hash of the file of the document: for a document in shards, its header.
+    hash: ContentHash,
+    shards: Vec<ShardStamp>,
+    written: WrittenFiles,
+    oversized: Vec<(StoragePath, u64)>,
 }
 
 /// The files of `files` larger than `warn_bytes`, and their size.
@@ -517,9 +534,9 @@ fn oversized(files: &[SaveFile<'_>], warn_bytes: u64) -> Vec<(StoragePath, u64)>
 /// What a save did: the content of the event `scene.saved {document, revision, files, bytes}`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Saved {
-    /// The objects whose path hint the save brought up to date, and the hint: the open document
-    /// takes them at the boundary (`SavedState::record`).
-    hints: Vec<(StableId, Box<str>)>,
+    /// The path hints the save brought up to date: the open document takes them at the boundary
+    /// (`SavedState::record`).
+    hints: Vec<PathHint>,
     /// The identity of the document written (that of the copy for a save under another path).
     pub document: Option<DocumentKey>,
     /// The revision saved.

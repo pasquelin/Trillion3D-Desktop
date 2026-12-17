@@ -136,7 +136,7 @@ impl DocumentWriter {
             }
             let left_out = only.is_some_and(|only| !only.get(at).copied().unwrap_or(true));
             if left_out {
-                self.leave_loose_after(record.id);
+                self.loose_after(document, record.id, None);
             } else {
                 self.object(document, at, record, out, &mut written)?;
             }
@@ -260,13 +260,14 @@ impl DocumentWriter {
         }
         out.end_object();
         self.order_kept(document, kept, out);
-        self.loose_after(document, record.id, out);
+        self.loose_after(document, record.id, Some(out));
         Ok(())
     }
 
     /// Writes, after the tables of the object just written, the blocks kept outside any
-    /// object that followed it in its file: in the order they came.
-    fn loose_after(&mut self, document: &Document, id: StableId, out: &mut SourceTree) {
+    /// object that followed it in its file: in the order they came; with no tree (`None`, an
+    /// object left out of the writing), marks them done, unwritten.
+    fn loose_after(&mut self, document: &Document, id: StableId, mut out: Option<&mut SourceTree>) {
         let first = self.loose.partition_point(|&(after, _)| after < id);
         for index in first..self.loose.len() {
             let Some(&(after, rank)) = self.loose.get(index) else {
@@ -285,24 +286,14 @@ impl DocumentWriter {
                 continue;
             }
             *done = true;
+            let Some(out) = out.as_deref_mut() else {
+                continue;
+            };
             out.begin_table(TableKind::Kept, document.text(loose.block.text), 0);
             // The object is closed: its range of tables takes the block.
             let end = to_u32(out.tables.len());
             if let Some(object) = out.objects.last_mut() {
                 object.tables.1 = end;
-            }
-        }
-    }
-
-    /// Leaves out the blocks kept outside any object that followed the object `id`, left out.
-    fn leave_loose_after(&mut self, id: StableId) {
-        let first = self.loose.partition_point(|&(after, _)| after < id);
-        for &(after, rank) in self.loose.get(first..).unwrap_or_default() {
-            if after != id {
-                break;
-            }
-            if let Some(done) = self.loose_written.get_mut(rank as usize) {
-                *done = true;
             }
         }
     }

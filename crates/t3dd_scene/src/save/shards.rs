@@ -47,15 +47,40 @@ pub fn shard_count_of(document: &Document) -> Option<u32> {
 }
 
 /// The count of shards a header file names, its header alone read by syntax (the objects
-/// after it are not even cut); `None` for a document of one file, or a header the syntax
-/// refuses (the reading of the document says why).
+/// after it are neither cut nor checked); `None` for a document of one file, or a header the
+/// syntax refuses (the reading of the document says why).
 pub fn shard_count_in(header: &[u8]) -> Option<u32> {
-    let text = core::str::from_utf8(header).ok()?;
+    let text = header_text(header)?;
     let mut head = SourceTree::new();
-    SyntaxReader::new()
-        .read(text.get(..cut_header(text))?, &mut head)
-        .ok()?;
+    SyntaxReader::new().read(text, &mut head).ok()?;
     shard_count_of_head(&head)
+}
+
+/// Fixed (format): the line that opens the block of an object, after a line break: where the
+/// header of a file ends at the latest.
+const OBJECT_LINE_AFTER_BREAK: &[u8] = b"\n[[object]]";
+
+/// The header of the file `bytes`, as text: its end found on the bytes (up to the line of the
+/// first object, `cut_header`), and only that prefix checked as UTF-8 — a file of one document
+/// costs its header, not its size. A line of an object that `cut_header` does not take as one
+/// checks the whole file.
+fn header_text(bytes: &[u8]) -> Option<&str> {
+    let bound = memchr::memmem::find(bytes, OBJECT_LINE_AFTER_BREAK).map(|found| {
+        let line = found + 1;
+        bytes
+            .get(line..)
+            .and_then(|rest| memchr::memchr(b'\n', rest))
+            .map_or(bytes.len(), |at| line + at)
+    });
+    if let Some(bound) = bound {
+        let prefix = core::str::from_utf8(bytes.get(..bound)?).ok()?;
+        let end = cut_header(prefix);
+        if end < prefix.len() {
+            return prefix.get(..end);
+        }
+    }
+    let text = core::str::from_utf8(bytes).ok()?;
+    text.get(..cut_header(text))
 }
 
 /// The file of the shard `shard` of `count`, beside the header file `header`.
@@ -201,49 +226,39 @@ impl ShardLayout {
     }
 }
 
-/// The files of a document in `count` shards beside its header `path`: the bytes of each shard
-/// file into `parts`, and its hash into `files` (`None` and no bytes for a shard without a
-/// file), both emptied first. Nothing is joined: a reader that finds every hash as known stops
-/// there (`join_shards`).
+/// The text of a document in `count` shards beside its header `path`, as one file, put
+/// together as its files are read: the header `header`, then the objects of each shard file, in
+/// the order of the shards, into `text`; the hash of each shard file into `files` (`None` for a
+/// shard without a file). Both emptied first. Each file is added as soon as it is read and
+/// dropped: the document is held once, never beside its parts.
 pub fn read_shards(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     count: u32,
-    parts: &mut Vec<Vec<u8>>,
+    header: &[u8],
+    text: &mut Vec<u8>,
     files: &mut Vec<Option<ContentHash>>,
 ) -> Result<(), SaveError> {
-    parts.clear();
+    text.clear();
     files.clear();
+    text.extend_from_slice(header);
     let mut paths = Vec::new();
     shard_paths(path, count, &mut paths)?;
     for at in &paths {
         match storage.read(at) {
             Ok(bytes) => {
                 files.push(Some(ContentHash::of(&bytes)));
-                parts.push(bytes);
+                if bytes.is_empty() {
+                    continue;
+                }
+                if !text.is_empty() && !text.ends_with(b"\n") {
+                    text.push(b'\n');
+                }
+                text.extend_from_slice(&bytes);
             }
-            Err(error) if error.not_found => {
-                files.push(None);
-                parts.push(Vec::new());
-            }
+            Err(error) if error.not_found => files.push(None),
             Err(error) => return Err(error.into_command().into()),
         }
     }
     Ok(())
-}
-
-/// The text of a document in shards, as one file: its header `header`, then the objects of each
-/// shard file (`parts`, from `read_shards`), in the order of the shards; built once, at its
-/// size.
-pub fn join_shards(header: &[u8], parts: &[Vec<u8>]) -> Vec<u8> {
-    let size = header.len() + parts.iter().map(|part| part.len() + 1).sum::<usize>();
-    let mut text = Vec::with_capacity(size);
-    text.extend_from_slice(header);
-    for part in parts.iter().filter(|part| !part.is_empty()) {
-        if !text.is_empty() && !text.ends_with(b"\n") {
-            text.push(b'\n');
-        }
-        text.extend_from_slice(part);
-    }
-    text
 }

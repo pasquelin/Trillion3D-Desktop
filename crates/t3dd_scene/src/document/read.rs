@@ -70,7 +70,8 @@ impl DocumentLimits {
     }
 
     /// The same bounds, a migrated block keeping the text its file had only when `keep`
-    /// (`scene.save.migrate = touched`; `all` writes every block at the version of the code).
+    /// (`scene.save.migrate = touched`; `all` writes every block at the version of the code):
+    /// given by `SaveLimits::reading`, the one reading of the setting.
     pub fn keeping_origins(self, keep: bool) -> Self {
         Self {
             keep_origins: keep,
@@ -127,6 +128,7 @@ impl Document {
     ) -> Result<DocumentFormat, SceneError> {
         let mut reading = DocumentReading::new();
         self.clear();
+        reader.keep_origins(context.limits.keep_origins);
         let format = self.with_builder(&mut reading, context, |builder, read_context| {
             reader.read(text, read_context, builder, report)
         })?;
@@ -156,6 +158,7 @@ impl Document {
         }
         reading.clear();
         self.clear();
+        reader.keep_origins(context.limits.keep_origins);
         self.with_builder(reading, context, |builder, read_context| {
             reader.read_head(text, blocks, read_context, builder, report)
         })
@@ -174,6 +177,7 @@ impl Document {
         context: &DocumentRead<'_>,
         (reader, report): (&mut RecordReader, &mut ReadReport),
     ) -> Result<(), SceneError> {
+        reader.keep_origins(context.limits.keep_origins);
         self.with_builder(reading, context, |builder, read_context| {
             reader.read_objects(text, blocks, format, read_context, builder, report)
         })
@@ -536,10 +540,8 @@ impl RecordSink for Builder<'_> {
     }
 
     fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str) {
-        if self.limits.keep_origins {
-            let open = self.reading.open;
-            self.document.origins.keep(open, (component, version), text);
-        }
+        let open = self.reading.open;
+        self.document.origins.keep(open, (component, version), text);
     }
 
     fn comment(&mut self, place: CommentPlace<'_>, text: &str) {

@@ -6,9 +6,10 @@
 use core::any::TypeId;
 
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
+use t3dd_collections::FastMap;
 use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, ValueKind, ValueVisitor, VariantDesc};
 
-use crate::document::{Document, DocumentWriter, DocumentWritten};
+use crate::document::{Document, DocumentLimits, DocumentWriter, DocumentWritten};
 use crate::format::syntax::{SourceTree, TreeWriter};
 use crate::save::error::SaveError;
 use crate::save::shards::ShardLayout;
@@ -21,7 +22,9 @@ pub struct SaveLimits {
     pub inline_max_values: u32,
     /// `scene.file.shard_warn_bytes`.
     pub warn_bytes: u64,
-    /// `scene.save.migrate = all`.
+    /// `scene.save.migrate = all`: the one reading of the setting, which commands the reading
+    /// of a document (`reading`), its writer and the check of its canonical text
+    /// (`Validator::migrate_all`).
     pub migrate_all: bool,
 }
 
@@ -33,6 +36,13 @@ impl SaveLimits {
             warn_bytes: settings.file.shard_warn_bytes,
             migrate_all: settings.save.migrate == SaveMigrate::All,
         }
+    }
+
+    /// The bounds `limits` of a reading of a document that these saves write: a migrated block
+    /// keeps the text its file had only under `scene.save.migrate = touched`, the only one that
+    /// writes it again.
+    pub fn reading(self, limits: DocumentLimits) -> DocumentLimits {
+        limits.keeping_origins(!self.migrate_all)
     }
 }
 
@@ -49,6 +59,10 @@ pub struct SaveSerializer {
     shards: Vec<String>,
     /// The types on the stack of the walk of `may_hold_list`.
     walked: Vec<TypeId>,
+    /// Whether a value of each type met can hold a list past the bound `holds_bound`: walked
+    /// once per type, kept from one save to the next while the bound stays.
+    holds_list: FastMap<TypeId, bool>,
+    holds_bound: u32,
     /// The records a save in shards writes, by their place.
     written: Vec<bool>,
 }
@@ -115,10 +129,18 @@ impl SaveSerializer {
         only: Option<&[bool]>,
     ) -> Result<(), SaveError> {
         let most = limits.inline_max_values;
+        if self.holds_bound != most {
+            self.holds_list.clear();
+            self.holds_bound = most;
+        }
         for column in document.columns.iter().flatten() {
             let desc = column.values.desc();
-            self.walked.clear();
-            if !may_hold_list(desc, most, &mut self.walked) {
+            let walked = &mut self.walked;
+            let holds = *self.holds_list.entry(desc.identity).or_insert_with(|| {
+                walked.clear();
+                may_hold_list(desc, most, walked)
+            });
+            if !holds {
                 continue;
             }
             for (row, &owner) in column.owners.iter().enumerate() {

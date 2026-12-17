@@ -12,11 +12,11 @@ use t3dd_collections::ContentHash;
 use t3dd_command::Revision;
 use t3dd_command::persist::{StorageCalls, StorageError, StoragePath, copies_of};
 
-use crate::document::{Document, DocumentRead};
+use crate::document::{Document, DocumentKey, DocumentRead};
 use crate::format::{ParseProblem, ReadReport, RecordReader, SceneError, SourceSpot};
 use crate::save::error::SaveError;
 use crate::save::run::{FileStamp, SaveStorage, SavedState};
-use crate::save::shards::{ShardStamp, join_shards, read_shards, shard_count_in};
+use crate::save::shards::{ShardStamp, read_shards, shard_count_in};
 
 /// How a reload goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -34,9 +34,17 @@ pub struct ReloadWork {
     /// For a document in shards, the hash of each shard file as read or written last.
     shards: Vec<Option<ContentHash>>,
     backup: Option<u32>,
-    /// The revision of the document when the reload began: an edit made while the files are
-    /// read refuses the end of the reload, never lost.
+    /// The document when the reload began — its revision and its identity, with `path` its
+    /// file: an edit, or a save under another path, made while the files are read refuses the
+    /// end of the reload, never lost.
+    begun: Begun,
+}
+
+/// The document when a reload began: what its end checks again at the boundary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Begun {
     revision: Revision,
+    key: Option<DocumentKey>,
 }
 
 /// What a reload read.
@@ -60,8 +68,8 @@ pub struct ReloadedDocument {
     pub shards: Vec<ShardStamp>,
     /// Read from a kept copy: the document differs from its file until it is saved.
     pub from_backup: bool,
-    /// The revision of the open document when the reload began.
-    begun_at: Revision,
+    /// The open document when the reload began.
+    begun: Begun,
 }
 
 /// Begins a reload of `document` at the boundary: refused while it has unsaved changes
@@ -80,7 +88,10 @@ pub fn begin_reload(
         known: saved.hash(),
         shards: saved.shard_files(),
         backup: options.backup,
-        revision: document.revision(),
+        begun: Begun {
+            revision: document.revision(),
+            key: document.key(),
+        },
     })
 }
 
@@ -101,13 +112,19 @@ impl ReloadWork {
                 let mut shards = Vec::new();
                 let text = match shard_count_in(&current) {
                     Some(count) => {
-                        // The hashes first: nothing is joined when every file is as known.
-                        let mut parts = Vec::new();
-                        read_shards(&mut files, &self.path, count, &mut parts, &mut shards)?;
+                        let mut text = Vec::new();
+                        read_shards(
+                            &mut files,
+                            &self.path,
+                            count,
+                            &current,
+                            &mut text,
+                            &mut shards,
+                        )?;
                         if unchanged && shards == self.shards {
                             return Ok(Reloaded::Unchanged);
                         }
-                        join_shards(&current, &parts)
+                        text
                     }
                     None if unchanged => return Ok(Reloaded::Unchanged),
                     None => current,
@@ -146,7 +163,7 @@ impl ReloadWork {
             },
             shards: stamps,
             from_backup,
-            begun_at: self.revision,
+            begun: self.begun,
         })))
     }
 }
@@ -176,13 +193,17 @@ impl ReloadedDocument {
     /// from it — clean when read from its file; from a kept copy, it differs from its file until
     /// it is saved, and every shard is to be written. What the reading met. Refused
     /// (`scene.unsaved_changes`), nothing replaced, when `document` changed since the reload
-    /// began: the edit is kept, and a new reload says it.
+    /// began — an edit, or a save under another path that gave it another file or another
+    /// identity: the edit is kept, and a new reload says it.
     pub fn apply(
         self,
         document: &mut Document,
         saved: &mut SavedState,
     ) -> Result<ReadReport, SaveError> {
-        if document.revision() != self.begun_at {
+        if document.revision() != self.begun.revision
+            || document.key() != self.begun.key
+            || saved.path() != Some(&self.file.path)
+        {
             return Err(SaveError::UnsavedChanges);
         }
         document.replace_with(self.document);

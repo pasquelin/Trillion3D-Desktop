@@ -254,6 +254,9 @@ pub struct Validator {
     writer: DocumentWriter,
     rewritten: String,
     conflicts: ConflictPlaces,
+    /// `scene.save.migrate = all` (`SaveLimits::migrate_all`): the reading keeps no text of a
+    /// migrated block, the writer writes every block at the version of the code.
+    migrate_all: bool,
 }
 
 /// Where the conflicts of a merge of a file lie, found by the reader of TOML: its buffers
@@ -309,8 +312,10 @@ impl Validator {
     /// `scene.save.migrate`, for the check of the canonical text: `true` (`all`) says a block
     /// at an old version not canonical, as a save would write it at the version of the code;
     /// `false` (`touched`, the default) takes it as canonical, as a save writes it again as it
-    /// is while its object is not touched.
+    /// is while its object is not touched. The reading follows: under `all`, it keeps no text
+    /// of a migrated block.
     pub fn migrate_all(&mut self, all: bool) {
+        self.migrate_all = all;
         self.writer.migrate_all(all);
     }
 
@@ -328,8 +333,13 @@ impl Validator {
     ) -> Result<(), SceneError> {
         out.clear();
         self.report.clear();
+        let context = DocumentRead {
+            types: context.types,
+            migrations: context.migrations,
+            limits: context.limits.keeping_origins(!self.migrate_all),
+        };
         self.document
-            .read(text, context, &mut self.reader, &mut self.report)?;
+            .read(text, &context, &mut self.reader, &mut self.report)?;
         out.add_remarks(&self.report.remarks);
         for filled in &self.report.filled {
             out.subject.clear();
