@@ -13,11 +13,11 @@ use t3dd_topology::CpuTopology;
 
 use crate::participant::{WAITED_ROLE, WORKER_THREAD_PREFIX};
 use crate::{
-    AttachedThread, Band, BindError, BoundGraph, CompletionPort, Count, ExclusiveOutcome,
-    ExclusiveTask, Family, FrameTask, GraphSlot, GraphSpec, JobHandle, NativeThreads, NodeKind,
-    NodeSpec, PlanInput, PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig,
-    SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault, TaskKind, TaskPayload,
-    ThreadProvider, VersionBase, WorkPlan,
+    AttachedThread, Band, BindError, BoundGraph, CompiledGraph, CompletionPort, Count,
+    ExclusiveOutcome, ExclusiveTask, Family, FrameTask, GraphSlot, GraphSpec, JobHandle,
+    NativeThreads, NodeKind, NodeSpec, PlanInput, PortId, RunInput, RunOutcome, RunReport,
+    Scheduler, SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault,
+    TaskKind, TaskPayload, TaskTraits, ThreadProvider, VersionBase, WorkPlan,
 };
 
 /// Fixed (structure): the workers of frame of the scheduler of a host of the tests.
@@ -386,18 +386,33 @@ pub fn exclusive_node(
     NodeSpec::new(name, module, NodeKind::Exclusive(exclusive_task(run)))
 }
 
-/// `spec` compiled on `scheduler` and bound without an input; a failure of the test, said, when
-/// either refuses.
-pub fn bound(scheduler: &Scheduler, spec: GraphSpec) -> BoundGraph {
-    let compiled = scheduler
+/// The traits of a task of the background of the frame family, no blocking work.
+pub fn frame_family() -> TaskTraits {
+    TaskTraits {
+        blocking: false,
+        family: Some(Family::Frame),
+        ..TaskTraits::default()
+    }
+}
+
+/// `spec` compiled on `scheduler`; a failure of the test, said, when it is refused.
+pub fn compiled(scheduler: &Scheduler, spec: GraphSpec) -> CompiledGraph {
+    scheduler
         .compile_graph(spec)
-        .unwrap_or_else(|error| panic!("the graph of the test compiles: {error}"));
-    compiled.bind(&mut ()).unwrap_or_else(|refused| {
-        panic!(
-            "the graph of the test binds: {} ({})",
-            refused.node, refused.error.code
-        )
-    })
+        .unwrap_or_else(|error| panic!("the graph of the test compiles: {error}"))
+}
+
+/// `spec` [`compiled`] and bound without an input; a failure of the test, said, when either
+/// refuses.
+pub fn bound(scheduler: &Scheduler, spec: GraphSpec) -> BoundGraph {
+    compiled(scheduler, spec)
+        .bind(&mut ())
+        .unwrap_or_else(|refused| {
+            panic!(
+                "the graph of the test binds: {} ({})",
+                refused.node, refused.error.code
+            )
+        })
 }
 
 /// The graph `name` of one exclusive node of the same name, of `module`, which runs `task`;

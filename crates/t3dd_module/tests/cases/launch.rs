@@ -46,8 +46,7 @@ fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
     // last, behind the holders on the one worker of service; the second is refused.
     let places = scheduler.status().jobs.stepped_places;
     let holders = HeldPlaces::default();
-    let held = Lift::releasing(holders.let_go());
-    holders.hold(&scheduler, places.saturating_sub(1))?;
+    let held = holders.hold(&scheduler, places.saturating_sub(1))?;
     let (launched, refusal_recorded) = std::thread::scope(|scope| {
         // Lets the holders go once the refusal of the second is in the history: its outcome
         // « interrupted » is then the first of the queue, whatever the speed of the machine.
@@ -152,11 +151,7 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_HELPED], NO_MODULES, values(), clock)?;
     let places = HeldPlaces::default();
-    let held = Lift::releasing(places.let_go());
-    places.hold(&scheduler, 1)?;
-    if !until(|| places.started() == 1) {
-        return Err("the worker of service never took the holder".into());
-    }
+    let held = places.hold_one(&scheduler)?;
     let (ended, launched) = std::sync::mpsc::channel();
     let launch = std::thread::scope(|scope| {
         let runner = scope.spawn(|| {

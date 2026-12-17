@@ -574,6 +574,14 @@ static GIVER_TOLD: Told = Told::new(None);
 static GIVER: Giver = Giver;
 static P_GIVER: PresentModule = present("facade", &[], &GIVER);
 
+/// The facts of the board of `host` taken into `taken`, by name and value, sorted by name.
+fn taken_by_name<'a>(host: &ModuleHost, taken: &'a mut FactSet) -> Vec<(&'a str, &'a FactValue)> {
+    host.board().take_facts(taken);
+    let mut sorted: Vec<(&str, &FactValue)> = taken.iter().collect();
+    sorted.sort_by_key(|(name, _)| *name);
+    sorted
+}
+
 /// The life of a module that gives facts ends: each fact it gives goes absent, and each member
 /// of a family it gives that the registry holds, though it published none of them.
 #[test]
@@ -586,9 +594,7 @@ fn facts_of_a_stopped_module_go_absent() -> Outcome {
     ask(&host, "facade", false, 16)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
     let mut taken = FactSet::new();
-    host.board().take_facts(&mut taken);
-    let mut absent: Vec<(&str, &FactValue)> = taken.iter().collect();
-    absent.sort_by_key(|(name, _)| *name);
+    let absent = taken_by_name(&host, &mut taken);
     assert_eq!(
         absent,
         [(GIVEN, &FactValue::Absent), (MEMBER, &FactValue::Absent)]
@@ -645,9 +651,7 @@ fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
     let before = service.registry().facts_generation();
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     let mut taken = FactSet::new();
-    host.board().take_facts(&mut taken);
-    let mut absent: Vec<(&str, &FactValue)> = taken.iter().collect();
-    absent.sort_by_key(|(name, _)| *name);
+    let absent = taken_by_name(&host, &mut taken);
     assert_eq!(
         absent,
         [

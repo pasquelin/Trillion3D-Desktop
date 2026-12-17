@@ -194,6 +194,37 @@ static GI_JOBS: CommandSet = CommandSet {
 
 // --- The host of these tests -----------------------------------------------------------------
 
+/// A runner that holds the jobs for the test, or refuses them while `refuses` is up: as the
+/// scheduler does when the engine stops (`unavailable`, while `stops` is up), or when its table
+/// is full (`busy`).
+#[derive(Default)]
+struct RefusingJobs {
+    inner: Arc<crate::test_support::HeldJobs>,
+    refuses: core::sync::atomic::AtomicBool,
+    stops: core::sync::atomic::AtomicBool,
+}
+
+impl BackgroundRunner for RefusingJobs {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        if !self.refuses.load(core::sync::atomic::Ordering::Relaxed) {
+            return self.inner.spawn(job);
+        }
+        let code = if self.stops.load(core::sync::atomic::Ordering::Relaxed) {
+            codes::UNAVAILABLE
+        } else {
+            codes::BUSY
+        };
+        Err(Box::new(crate::jobs::SpawnRefused {
+            task: job,
+            error: CommandError::new(code, t3dd_base::message!("the scheduler refuses")),
+        }))
+    }
+
+    fn refused_for_stop(&self, error: &CommandError) -> bool {
+        error.code() == codes::UNAVAILABLE
+    }
+}
+
 /// A session on the main track, its global commands applied by node S2 on `lent`, the record of
 /// the global commands kept across the lots, its jobs held for the test.
 struct Session {
@@ -218,13 +249,36 @@ impl Session {
 
     /// A session of these settings and of the module `demo` and `sets`.
     fn of(values: &CommandSettingsValues, sets: &[&'static CommandSet]) -> Outcome<Self> {
-        let registry = registry_with(values, host(true), |builder| {
+        let registry = Self::registry_of(values, sets)?;
+        let jobs = held_jobs(&registry);
+        Self::on(registry, jobs)
+    }
+
+    /// A session of these settings whose runner refuses the jobs once asked
+    /// (`RefusingJobs::refuses`), and that runner.
+    fn refusing(values: &CommandSettingsValues) -> Outcome<(Self, Arc<RefusingJobs>)> {
+        let registry = Self::registry_of(values, &[&GI_JOBS])?;
+        let runner = Arc::new(RefusingJobs::default());
+        registry.set_runner(Box::new(Arc::clone(&runner)));
+        let session = Self::on(registry, Arc::clone(&runner.inner))?;
+        Ok((session, runner))
+    }
+
+    /// The registry of these settings and of the module `demo` and `sets`.
+    fn registry_of(
+        values: &CommandSettingsValues,
+        sets: &[&'static CommandSet],
+    ) -> Outcome<Registry> {
+        Ok(registry_with(values, host(true), |builder| {
             for set in sets {
                 builder.add_set(set)?;
             }
             Ok(())
-        })?;
-        let jobs = held_jobs(&registry);
+        })?)
+    }
+
+    /// A session on `registry`, its jobs held by `jobs`.
+    fn on(registry: Registry, jobs: Arc<crate::test_support::HeldJobs>) -> Outcome<Self> {
         let main = Track::open(&registry, TrackId::MAIN)?;
         let lent = TestWorld::lent(&main.limits);
         let record = registry.open_global_record();
@@ -2054,5 +2108,253 @@ fn a_provider_line_is_refused_without_the_federation() -> Outcome {
     let unknown = script_of(&["{\"call\":\"dev.check.run\",\"args\":{},\"track\":0}"])?;
     let (_, error) = refusal_of(&session.registry, &unknown)?;
     assert_eq!(error.code(), codes::UNKNOWN_COMMAND);
+    Ok(())
+}
+
+/// A call gone on as a job at a boundary, the outbound queue full: its job, known (`running`),
+/// waits with its `pending` in the table of the track, not spawned, and no step takes the lock of
+/// the overflow; once the `pending` is out, the job is spawned, so its end, sent by its thread,
+/// comes after it: `[Pending, end]`.
+#[test]
+fn a_job_end_never_passes_the_pending_of_its_call() -> Outcome {
+    let mut values = settings();
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    let mut session = Session::with(&values)?;
+    let mut source = interface();
+    for filler in 0..values.outbound_capacity {
+        session.queue(&mut source, "demo.set", &value(i64::from(filler)))?;
+    }
+    let invocation = super::global_service::queued(
+        session
+            .registry
+            .call(&mut source, CallRequest::json("gi.import", "{}")),
+    )?;
+    let locks = crate::probe::counted(crate::probe::Probe::OverflowLock);
+    session.step();
+    assert_eq!(
+        session.main.commands.waiting(),
+        1,
+        "its pending waits for room"
+    );
+    assert_eq!(session.jobs.run_once(&session.registry), 0, "its job waits");
+    // What the client receives, in its order: the steps after send what waited, its job then
+    // spawned and finished at once.
+    let mut kept = KeptAnswers::default();
+    let mut received = kept.take_all(&session.registry);
+    session.step();
+    session.jobs.finish(&session.registry);
+    received.extend(kept.take_all(&session.registry));
+    assert_eq!(
+        crate::probe::counted(crate::probe::Probe::OverflowLock),
+        locks,
+        "a step took the lock of the overflow"
+    );
+    let statuses: Vec<_> = received
+        .iter()
+        .filter(|envelope| envelope.invocation == invocation)
+        .map(|envelope| envelope.status)
+        .collect();
+    assert_eq!(statuses.len(), 2, "{statuses:?}");
+    assert_eq!(statuses.first(), Some(&Status::Pending), "{statuses:?}");
+    Ok(())
+}
+
+/// A slow endpoint leaves the overflow of the outbound queue holding the `pending` of a call,
+/// room made in the queue meanwhile: the frames still find no room, so that they never pass
+/// it. Their answers wait in the table of the track, never in the overflow: no frame takes its
+/// lock; the table fills, and admission answers `busy`. Once the endpoint empties the overflow,
+/// the room comes back, and the end of the job follows its `pending`: `[Pending, Done]`.
+#[test]
+fn a_slow_endpoint_keeps_the_frames_bounded_and_in_order() -> Outcome {
+    let mut values = settings();
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let mut session = Session::with(&values)?;
+    let mut source = interface();
+    let pending = session.start(&mut source, CallRequest::json("gi.generate", &value(4)))?;
+    let invocation = pending.invocation;
+    // The queue full, the `pending` sent past it, off the frame, into the overflow.
+    for _ in 0..values.outbound_capacity {
+        session.registry.send_out(crate::tests::filler());
+    }
+    session.registry.send_out(pending);
+    // The endpoint takes one: room in the queue, the overflow still holding the `pending`.
+    let mut received = vec![session.registry.take_outbound().ok_or("an answer")?];
+    // The job ends; its end waits for the boundary of its track.
+    session.jobs.finish(&session.registry);
+    let locks = crate::probe::counted(crate::probe::Probe::OverflowLock);
+    let mut busy = false;
+    for round in 0..8 * values.inbound_capacity {
+        if let CallTicket::Ready(refused) = session.registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &value(i64::from(round))),
+        ) {
+            assert_eq!(refused.error_code(), Some(codes::BUSY), "{refused:?}");
+            busy = true;
+            break;
+        }
+        session.step();
+    }
+    assert!(busy, "admission answers busy once the table is full");
+    assert_eq!(
+        crate::probe::counted(crate::probe::Probe::OverflowLock),
+        locks,
+        "a frame took the lock of the overflow"
+    );
+    // The endpoint takes everything, lot after lot.
+    for _ in 0..8 * values.inbound_capacity {
+        received.extend(KeptAnswers::default().take_all(&session.registry));
+        if received
+            .iter()
+            .any(|envelope| envelope.invocation == invocation && envelope.status == Status::Done)
+        {
+            break;
+        }
+        session.step();
+    }
+    let statuses: Vec<_> = received
+        .iter()
+        .filter(|envelope| envelope.invocation == invocation)
+        .map(|envelope| envelope.status)
+        .collect();
+    assert_eq!(statuses, [Status::Pending, Status::Done]);
+    Ok(())
+}
+
+/// The job of a call gone on as a job at a boundary is known, running, once its `pending` is
+/// out, before it is spawned: a `job.status` or `job.wait` that reads the number of the `pending`
+/// finds it.
+#[test]
+fn a_job_is_known_once_its_pending_is_out() -> Outcome {
+    let registry = Arc::new(Session::registry_of(&settings(), &[&GI_JOBS])?);
+    let _jobs = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let invocation = super::global_service::queued(
+        registry.call(&mut interface(), CallRequest::json("gi.import", "{}")),
+    )?;
+    let seen = std::rc::Rc::new(core::cell::RefCell::new(Vec::new()));
+    let (endpoint, into) = (Arc::clone(&registry), std::rc::Rc::clone(&seen));
+    crate::boundary::AFTER_PENDING_SENT.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            for envelope in core::iter::from_fn(|| endpoint.take_outbound()) {
+                if envelope.invocation == invocation {
+                    let known = envelope.job.and_then(|job| endpoint.job_info(job));
+                    into.borrow_mut().push(known.map(|info| info.state));
+                }
+            }
+        }));
+    });
+    main.step(&registry);
+    crate::boundary::AFTER_PENDING_SENT.with(|pause| *pause.borrow_mut() = None);
+    assert_eq!(*seen.borrow(), [Some(crate::jobs::JobState::Running)]);
+    Ok(())
+}
+
+/// The job of a call gone on as a job at a boundary that the runner refuses once its `pending`
+/// is out: the conductor runs the pass of node S2 that closes it; the job named by that
+/// `pending` stays known, ended failed, or cancelled when the
+/// engine stops, and its end, naming it, follows its `pending`.
+#[test]
+fn a_job_refused_after_its_pending_stays_known() -> Outcome {
+    for (stops, state) in [
+        (false, crate::jobs::JobState::Failed),
+        (true, crate::jobs::JobState::Cancelled),
+    ] {
+        let (mut session, runner) = Session::refusing(&settings())?;
+        runner
+            .refuses
+            .store(true, core::sync::atomic::Ordering::Relaxed);
+        runner
+            .stops
+            .store(stops, core::sync::atomic::Ordering::Relaxed);
+        let wakes = super::count_service_wakes(&session.registry);
+        let invocation = super::global_service::queued(
+            session
+                .registry
+                .call(&mut interface(), CallRequest::json("gi.import", "{}")),
+        )?;
+        // Its boundary sends its `pending`, then the runner refuses its job: the conductor
+        // learns of the work of node S2 by its mark alone, and runs the pass that closes it.
+        let played = TickIndex(session.main.tick);
+        let before = super::global_service::wakes_of(&wakes);
+        assert!(
+            !session.registry.global_wake_taken(),
+            "no pass asked before"
+        );
+        session.main.step(&session.registry);
+        assert!(
+            super::global_service::wakes_of(&wakes) > before,
+            "the refusal woke no service"
+        );
+        assert!(
+            session.registry.global_wake_taken(),
+            "the refusal asks for no pass of node S2"
+        );
+        session.service(played);
+        let answers: Vec<_> = KeptAnswers::default()
+            .take_all(&session.registry)
+            .into_iter()
+            .filter(|envelope| envelope.invocation == invocation)
+            .collect();
+        let statuses: Vec<_> = answers.iter().map(|envelope| envelope.status).collect();
+        assert_eq!(statuses, [Status::Pending, Status::Failed], "{answers:?}");
+        let job = answers[0].job.ok_or("the pending names its job")?;
+        assert_eq!(answers[1].job, Some(job), "{answers:?}");
+        assert_eq!(
+            session.registry.job_info(job).map(|info| info.state),
+            Some(state)
+        );
+    }
+    Ok(())
+}
+
+/// A call gone on as a job whose `pending` waits for room when the table of its track is let go,
+/// as a host that stops lets it go: its job, never spawned, asks for a pass of node S2, which
+/// closes it, never left `running`; its end names it.
+#[test]
+fn a_job_whose_pending_is_let_go_is_closed() -> Outcome {
+    let mut values = settings();
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    let registry = Session::registry_of(&values, &[&GI_JOBS])?;
+    let jobs = held_jobs(&registry);
+    let wakes = super::count_service_wakes(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut source = interface();
+    for filler in 0..values.outbound_capacity {
+        super::global_service::queued(registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &value(i64::from(filler))),
+        ))?;
+    }
+    let invocation = super::global_service::queued(
+        registry.call(&mut source, CallRequest::json("gi.import", "{}")),
+    )?;
+    main.step(&registry);
+    assert_eq!(main.commands.waiting(), 1, "its pending waits for room");
+    let before = super::global_service::wakes_of(&wakes);
+    drop(main);
+    assert!(
+        super::global_service::wakes_of(&wakes) > before,
+        "the job let go woke no service"
+    );
+    assert!(
+        registry.global_wake_taken(),
+        "the job let go asks for a pass of node S2"
+    );
+    registry.service_storage();
+    assert_eq!(jobs.run_once(&registry), 0, "its job never runs");
+    let end = KeptAnswers::default()
+        .take_all(&registry)
+        .into_iter()
+        .find(|envelope| envelope.invocation == invocation)
+        .ok_or("the end of its job")?;
+    assert_eq!(end.status, Status::Failed, "{end:?}");
+    let job = end.job.ok_or("its end names its job")?;
+    assert!(
+        registry
+            .job_info(job)
+            .is_some_and(|info| info.state.is_over()),
+        "its job is closed"
+    );
     Ok(())
 }

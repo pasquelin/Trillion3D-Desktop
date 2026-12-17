@@ -1095,9 +1095,10 @@ fn the_commands_a_system_sends_of_one_kind_in_a_row_look_up_their_command_once()
     let registry = registry()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let tick = TickIndex(track.tick);
-    let mut sink = track
-        .commands
-        .sent_calls(&registry, tick, TrackId::MAIN, &mut track.history);
+    let mut sink =
+        track
+            .commands
+            .sent_calls(&registry, tick, TrackId::MAIN, &mut track.history, None);
     let mut set = ValueResult::default();
     let mut send_set = |sink: &mut crate::boundary::SentCalls<'_>, world: &mut TestWorld| {
         crate::boundary::run_sent_erased(&DEMO_SET, &ValueArgs { value: 3 }, &mut set, world, sink);

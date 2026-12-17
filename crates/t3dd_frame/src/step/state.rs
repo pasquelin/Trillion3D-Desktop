@@ -425,6 +425,7 @@ impl TrackBoundary {
             tick,
             track,
             &mut **steps,
+            None,
         ))
     }
 
@@ -462,6 +463,7 @@ impl TrackBoundary {
                     Some(hook) => Some(&mut **hook),
                     None => None,
                 },
+                owner_state: None,
             },
         ))
     }

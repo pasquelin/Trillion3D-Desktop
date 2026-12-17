@@ -545,7 +545,10 @@ fn settings_changed_at_follows_applied_and_installed_copies() -> Outcome {
     close_step_unrun(&mut world)?;
     let installed = world.version();
     assert!(installed > born);
-    world.install_settings(registry.track_born(track, None, None))?;
+    world.install_settings(
+        registry.track_born(track, None, None),
+        registry.decl_index(),
+    )?;
     assert_eq!(world.settings_changed_at(), installed);
     // A version of the settings applied at a node: the version of that node, for every set
     // together, while the copy of the set unchanged keeps its version.
