@@ -8,10 +8,10 @@ use core::time::Duration;
 use std::path::{Path, PathBuf};
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, until_within};
-use t3dd_gpu::GpuDevice;
+use t3dd_gpu::{GpuDevice, PipelineId};
 use t3dd_module::ServiceContext;
 use t3dd_module::test_support::types_of;
-use t3dd_shader_package::format::{CullRecord, DrawSlot, Recipe};
+use t3dd_shader_package::format::{CullRecord, DrawSlot, InventoryEntry, Recipe};
 
 use super::TestShaders;
 use super::load::{
@@ -695,24 +695,13 @@ fn a_page_of_the_list_survives_an_unloading() {
 fn the_gate_sees_a_failure_made_before_it() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let mut twins = test_recipes(shaders);
-        twins[0].variants = vec![same_triangle(shaders, 0), same_triangle(shaders, 1)];
-        let mut package = package_value(shaders, twins, Vec::new());
-        // More pushed bytes than any device carries: the layer refuses each creation.
-        package.interfaces[0].push_bytes = u32::MAX;
-        let _ = load(&mut system, device, written(&package));
+        let package = failing_package(shaders, twin_triangles(shaders), Vec::new());
+        let _ = load(&mut system, device, package);
         let Some(triangle) = system.recipe_named("test.triangle") else {
             panic!("the recipe of the triangle is declared");
         };
         let gate = system.load_gate();
-        let asked = system.request(device, triangle, AxisValues(0), Need::OnDemand, OwnerKey(1));
-        assert!(asked.is_ok(), "{asked:?}");
-        let failed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-            host();
-            let _ = system.serve(device);
-            system.counts().failed == 1
-        });
-        assert!(failed, "the creation fails");
+        let _ = failed_outside_gate(&mut system, device, host, triangle);
         assert_eq!((gate.pending(), gate.failed()), (0, 0));
         // The other value folds to the failed pipeline: the gate counts its failure once.
         let shared = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(2));
@@ -734,21 +723,13 @@ fn the_gate_sees_a_failure_made_before_it() {
 fn a_request_for_the_loading_sees_a_failure_made_before() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let mut package = package_value(shaders, test_recipes(shaders), Vec::new());
-        package.interfaces[0].push_bytes = u32::MAX;
-        let _ = load(&mut system, device, written(&package));
+        let package = failing_package(shaders, test_recipes(shaders), Vec::new());
+        let _ = load(&mut system, device, package);
         let Some(triangle) = system.recipe_named("test.triangle") else {
             panic!("the recipe of the triangle is declared");
         };
         let gate = system.load_gate();
-        let asked = system.request(device, triangle, AxisValues(0), Need::OnDemand, OwnerKey(1));
-        assert!(asked.is_ok(), "{asked:?}");
-        let failed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-            host();
-            let _ = system.serve(device);
-            system.counts().failed == 1
-        });
-        assert!(failed, "the creation fails");
+        let _ = failed_outside_gate(&mut system, device, host, triangle);
         assert_eq!(gate.failed(), 0);
         let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, OwnerKey(2));
         assert!(again.is_ok(), "{again:?}");
@@ -809,20 +790,43 @@ fn the_recipes_are_found_by_their_names() {
     });
 }
 
-/// The triangle of the test shaders whose creations the layer refuses (more pushed bytes than any
-/// device carries), its variants folded to one key when `twins`, and `inventory`.
+/// A package of `recipes` and `inventory` whose creations the layer refuses: more pushed bytes
+/// than any device carries.
 fn failing_package(
     shaders: &TestShaders,
-    twins: bool,
-    inventory: Vec<t3dd_shader_package::format::InventoryEntry>,
+    recipes: Vec<Recipe>,
+    inventory: Vec<InventoryEntry>,
 ) -> t3dd_shader_package::PackageBytes {
-    let mut recipes = test_recipes(shaders);
-    if twins {
-        recipes[0].variants = vec![same_triangle(shaders, 0), same_triangle(shaders, 1)];
-    }
     let mut package = package_value(shaders, recipes, inventory);
     package.interfaces[0].push_bytes = u32::MAX;
     written(&package)
+}
+
+/// The recipes of the test shaders, the two variants of the triangle folded to one key.
+fn twin_triangles(shaders: &TestShaders) -> Vec<Recipe> {
+    let mut recipes = test_recipes(shaders);
+    recipes[0].variants = vec![same_triangle(shaders, 0), same_triangle(shaders, 1)];
+    recipes
+}
+
+/// The value 0 of `recipe` asked outside the gate, served until its creation failed: its pipeline.
+fn failed_outside_gate(
+    system: &mut ShaderSystem,
+    device: &GpuDevice,
+    host: &mut dyn FnMut(),
+    recipe: RecipeId,
+) -> PipelineId {
+    let Ok(asked) = system.request(device, recipe, AxisValues(0), Need::OnDemand, OwnerKey(1))
+    else {
+        panic!("the recipe is asked");
+    };
+    let failed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        host();
+        let _ = system.serve(device);
+        system.counts().failed == 1
+    });
+    assert!(failed, "the creation fails");
+    asked.pipeline
 }
 
 /// Two creations of one variant parked for the bytes of its neutral matter, given back, one from
@@ -858,13 +862,12 @@ fn parked_twins_keep_one_place_in_the_gate() {
             };
             assert_eq!(system.configure(late, true), Ok(()));
             // The drawn recipe, whose creations the layer refuses.
-            let mut drawn = package_value(
+            let drawn = failing_package(
                 shaders,
                 vec![slotted(shaders, "test.drawn", false)],
                 vec![shipped(0, 0, 10)],
             );
-            drawn.interfaces[0].push_bytes = u32::MAX;
-            let _ = load(&mut system, device, written(&drawn));
+            let _ = load(&mut system, device, drawn);
             let Some(recipe) = system.recipe_named("test.drawn") else {
                 panic!("the drawn recipe is declared");
             };
@@ -903,25 +906,17 @@ fn parked_twins_keep_one_place_in_the_gate() {
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn nothing_enters_the_gate_after_the_loading() {
     on_device(|shaders, device, _host| {
-        let mut system = system_of(ShaderConfig {
+        let background = ShaderConfig {
             policy: AfterLoadPolicy::Background,
             ..config()
-        });
+        };
+        let mut system = system_of(background);
         let _ = load(&mut system, device, package_of(shaders));
         let Some(triangle) = system.recipe_named("test.triangle") else {
             panic!("the recipe of the triangle is declared");
         };
         system.mark_loading_done();
-        assert_eq!(
-            system.configure(
-                ShaderConfig {
-                    policy: AfterLoadPolicy::Background,
-                    ..config()
-                },
-                true
-            ),
-            Ok(())
-        );
+        assert_eq!(system.configure(background, true), Ok(()));
         let gate = system.load_gate();
         for (values, need) in [(0, Need::OnDemand), (0, Need::ForLoad), (1, Need::ForLoad)] {
             let asked = system.request(device, triangle, AxisValues(values), need, OwnerKey(1));
@@ -947,7 +942,7 @@ fn a_shared_pipeline_fails_once_in_the_gate() {
             let _ = load(
                 &mut system,
                 device,
-                failing_package(shaders, true, inventory),
+                failing_package(shaders, twin_triangles(shaders), inventory),
             );
             assert_eq!(system.prepare_inventory(), 2);
             let gate = system.load_gate();
@@ -969,28 +964,15 @@ fn a_shared_pipeline_fails_once_in_the_gate() {
 fn a_shape_admitted_sees_a_failure_made_before() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let _ = load(
-            &mut system,
-            device,
-            failing_package(shaders, false, Vec::new()),
-        );
+        let package = failing_package(shaders, test_recipes(shaders), Vec::new());
+        let _ = load(&mut system, device, package);
         let Some(triangle) = system.recipe_named("test.triangle") else {
             panic!("the recipe of the triangle is declared");
         };
-        let Ok(asked) =
-            system.request(device, triangle, AxisValues(0), Need::OnDemand, OwnerKey(1))
-        else {
-            panic!("the triangle is asked");
-        };
-        let failed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-            host();
-            let _ = system.serve(device);
-            system.counts().failed == 1
-        });
-        assert!(failed, "the creation fails");
+        let pipeline = failed_outside_gate(&mut system, device, host, triangle);
         let gate = system.load_gate();
         assert_eq!(gate.failed(), 0);
-        assert_eq!(system.admit_shape(&[asked.pipeline], OwnerKey(2)), Ok(()));
+        assert_eq!(system.admit_shape(&[pipeline], OwnerKey(2)), Ok(()));
         assert_eq!((gate.pending(), gate.failed()), (0, 1));
     });
 }
