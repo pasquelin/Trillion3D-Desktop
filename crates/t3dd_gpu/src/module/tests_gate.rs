@@ -18,7 +18,7 @@ use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, allocations_
 use t3dd_ecs::World;
 use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
 use t3dd_settings::SettingSetValue;
-use t3dd_tasks::test_support::exclusive_node;
+use t3dd_tasks::test_support::{exclusive_node, installed};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, ExclusiveOutcome, GraphSlot,
     GraphSpec, NativeThreads, NodeKind, NodeSpec, RunOutcome, RunTicket, RunWait, Scheduler,
@@ -143,15 +143,7 @@ impl Images {
     /// The graph of `nodes`, in their order, installed.
     fn graph(&self, nodes: Vec<NodeSpec>) -> Outcome<GraphSlot> {
         let slot = self.scheduler.reserve_graph_slot()?;
-        let compiled = self
-            .scheduler
-            .compile_graph(GraphSpec::new("image", nodes))?;
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            return Err("the graph of an image is bound".into());
-        };
-        if let Err(refused) = self.scheduler.install_graph(slot, bound) {
-            return Err(refused.error.into());
-        }
+        installed(&self.scheduler, slot, GraphSpec::new("image", nodes));
         Ok(slot)
     }
 
@@ -304,6 +296,69 @@ impl KeptRecorder {
             Ok(ExclusiveOutcome::Continue)
         })
     }
+
+    /// Asserts that its kept tape came from its source once, and that it was never lost
+    /// (`never_lost` says why).
+    fn assert_kept_once(&self, never_lost: &str) {
+        assert_eq!(self.from_source.load(Ordering::SeqCst), 1, "kept once");
+        assert_eq!(self.lost.load(Ordering::SeqCst), 0, "{never_lost}");
+    }
+}
+
+/// A device watched on `images`, its gate, an output of one rank, and the node that records at
+/// rank 0 of that output a kept copy of the word of a buffer of the device into another.
+fn kept_recorder_rig(
+    images: &Images,
+) -> Outcome<(
+    Arc<GpuDevice>,
+    ImageAccess,
+    ImageTapesSlot,
+    Arc<KeptRecorder>,
+)> {
+    let (device, access) = watched_device(images)?;
+    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+    let slot = ImageTapesSlot::new(&access, 1)?;
+    let recorder = KeptRecorder::new(&slot, 0, kept_copy_word(&device, from, to));
+    Ok((device, access, slot, recorder))
+}
+
+/// Runs an image of the output of `slot` whose node of the encoding is at fault after the lend,
+/// `first` recording before it: the image fails, its list left lent.
+fn fails_after_lend(
+    images: &mut Images,
+    first: NodeSpec,
+    access: &ImageAccess,
+    slot: &ImageTapesSlot,
+) -> Outcome {
+    let [lend, encode, submit, take_back] = card_nodes(access, slot);
+    let failing = images.graph(vec![
+        first,
+        lend,
+        fault("encode_at_fault"),
+        encode,
+        submit,
+        take_back,
+    ])?;
+    let outcome = images.run(failing)?;
+    assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
+    assert_eq!(slot.last_outcome(), ImageTapesOutcome::Lent);
+    Ok(())
+}
+
+/// Runs `image` twice after a fault left the list of the output of `slot` behind: each image goes
+/// to its end and takes its list back, the list recovered once, by the first.
+fn assert_recovered_once(
+    images: &mut Images,
+    image: GraphSlot,
+    access: &ImageAccess,
+    slot: &ImageTapesSlot,
+) -> Outcome {
+    for _ in 0..2 {
+        assert_eq!(images.run(image)?, RunOutcome::Done);
+        assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
+    }
+    assert_eq!(access.gate().reading().image_tapes_recovered, 1);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -676,10 +731,7 @@ fn a_refused_lend_ends_the_image_and_counts_it() -> Outcome {
 #[test]
 fn kept_tapes_come_back_to_their_recorder() -> Outcome {
     let mut images = Images::new(1)?;
-    let (device, access) = watched_device(&images)?;
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    let slot = ImageTapesSlot::new(&access, 1)?;
-    let recorder = KeptRecorder::new(&slot, 0, kept_copy_word(&device, from, to));
+    let (device, access, slot, recorder) = kept_recorder_rig(&images)?;
     let image = images.graph(image_nodes(recorder.node(), &access, &slot))?;
     for _ in 0..3 {
         assert_eq!(images.run(image)?, RunOutcome::Done);
@@ -695,8 +747,7 @@ fn kept_tapes_come_back_to_their_recorder() -> Outcome {
     other.put(device.take_back_image_tapes().ok_or("the other list")?);
     assert_eq!(images.run(image)?, RunOutcome::Done);
     assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
-    assert_eq!(recorder.from_source.load(Ordering::SeqCst), 1, "kept once");
-    assert_eq!(recorder.lost.load(Ordering::SeqCst), 0, "never lost");
+    recorder.assert_kept_once("never lost");
     images.scheduler.stop();
     Ok(())
 }
@@ -776,10 +827,7 @@ const COUNTED_IMAGES: u32 = 16;
 #[test]
 fn image_nodes_allocate_nothing_once_warm() -> Outcome {
     let mut images = Images::new(0)?;
-    let (device, access) = watched_device(&images)?;
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    let slot = ImageTapesSlot::new(&access, 1)?;
-    let recorder = KeptRecorder::new(&slot, 0, kept_copy_word(&device, from, to));
+    let (_device, access, slot, recorder) = kept_recorder_rig(&images)?;
     let image = images.graph(image_nodes(recorder.node(), &access, &slot))?;
     for _ in 0..WARM_IMAGES {
         assert_eq!(images.run(image)?, RunOutcome::Done);
@@ -923,25 +971,10 @@ fn a_list_left_lent_by_a_fault_is_taken_back() -> Outcome {
     let x = buffer(&device, 1);
     let slot = ImageTapesSlot::new(&access, 0)?;
     let given = given_fill(&device, x, 3);
-    let [lend, encode, submit, take_back] = card_nodes(&access, &slot);
-    let failing = images.graph(vec![
-        first_recorder(&slot, &given),
-        lend,
-        fault("encode_at_fault"),
-        encode,
-        submit,
-        take_back,
-    ])?;
-    let outcome = images.run(failing)?;
-    assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
-    assert_eq!(slot.last_outcome(), ImageTapesOutcome::Lent);
+    fails_after_lend(&mut images, first_recorder(&slot, &given), &access, &slot)?;
     // No node that records: the lend is the first to look for the list.
     let image = images.graph(card_nodes(&access, &slot).into())?;
-    for _ in 0..2 {
-        assert_eq!(images.run(image)?, RunOutcome::Done);
-        assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
-    }
-    assert_eq!(access.gate().reading().image_tapes_recovered, 1);
+    assert_recovered_once(&mut images, image, &access, &slot)?;
     images.scheduler.stop();
     Ok(())
 }
@@ -954,21 +987,13 @@ fn a_list_left_lent_by_a_fault_is_taken_back() -> Outcome {
 #[test]
 fn a_full_list_left_by_a_fault_is_emptied_first() -> Outcome {
     let mut images = Images::new(1)?;
-    let (device, access) = watched_device(&images)?;
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    let slot = ImageTapesSlot::new(&access, 1)?;
-    let recorder = KeptRecorder::new(&slot, 0, kept_copy_word(&device, from, to));
+    let (_device, access, slot, recorder) = kept_recorder_rig(&images)?;
     let failing = images.graph(vec![recorder.node(), fault("record_at_fault")])?;
     let outcome = images.run(failing)?;
     assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
     let image = images.graph(image_nodes(recorder.node(), &access, &slot))?;
-    for _ in 0..2 {
-        assert_eq!(images.run(image)?, RunOutcome::Done);
-        assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
-    }
-    assert_eq!(access.gate().reading().image_tapes_recovered, 1);
-    assert_eq!(recorder.from_source.load(Ordering::SeqCst), 1, "kept once");
-    assert_eq!(recorder.lost.load(Ordering::SeqCst), 0, "never lost");
+    assert_recovered_once(&mut images, image, &access, &slot)?;
+    recorder.assert_kept_once("never lost");
     images.scheduler.stop();
     Ok(())
 }
@@ -1061,34 +1086,11 @@ fn a_list_lent_by_a_case_gone_never_blocks_the_card() -> Outcome {
 #[test]
 fn a_list_left_lent_is_taken_back_by_the_first_recorder() -> Outcome {
     let mut images = Images::new(1)?;
-    let (device, access) = watched_device(&images)?;
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    let slot = ImageTapesSlot::new(&access, 1)?;
-    let recorder = KeptRecorder::new(&slot, 0, kept_copy_word(&device, from, to));
-    let [lend, encode, submit, take_back] = card_nodes(&access, &slot);
-    let failing = images.graph(vec![
-        recorder.node(),
-        lend,
-        fault("encode_at_fault"),
-        encode,
-        submit,
-        take_back,
-    ])?;
-    let outcome = images.run(failing)?;
-    assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
-    assert_eq!(slot.last_outcome(), ImageTapesOutcome::Lent);
+    let (_device, access, slot, recorder) = kept_recorder_rig(&images)?;
+    fails_after_lend(&mut images, recorder.node(), &access, &slot)?;
     let image = images.graph(image_nodes(recorder.node(), &access, &slot))?;
-    for _ in 0..2 {
-        assert_eq!(images.run(image)?, RunOutcome::Done);
-        assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
-    }
-    assert_eq!(access.gate().reading().image_tapes_recovered, 1);
-    assert_eq!(recorder.from_source.load(Ordering::SeqCst), 1, "kept once");
-    assert_eq!(
-        recorder.lost.load(Ordering::SeqCst),
-        0,
-        "never without its list"
-    );
+    assert_recovered_once(&mut images, image, &access, &slot)?;
+    recorder.assert_kept_once("never without its list");
     images.scheduler.stop();
     Ok(())
 }
