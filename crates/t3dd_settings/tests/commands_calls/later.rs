@@ -7,7 +7,7 @@ use serde_json::json;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::commands::{
-    DiffCommand, FileCheckCommand, ImportCommand, UserSaveCommand, UserSetCommand,
+    DiffCommand, FileCheckCommand, ImportCommand, UserSaveCommand,
 };
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::commands::{GetCommand, MachineCheckCommand, ProjectSetCommand};
@@ -122,15 +122,7 @@ fn import_poses_once_read() -> Outcome {
 
 #[test]
 fn user_save_writes_once_read() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
-    let set = host.run(
-        UserSetCommand::NAME,
-        r#"{"name":"calls.count","value":"6"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
+    let mut host = crate::exchange::six_for_the_player(None);
     let save = host.run_later(UserSaveCommand::NAME, "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
     assert!(save.result_as::<UserSaved>().ok_or("the answer")?.written);

@@ -256,14 +256,7 @@ fn a_change_of_a_profile_made_while_it_is_read_stays() -> Outcome {
     host.lot();
     host.settle();
     let reload = host.answer(reload);
-    assert_eq!(reload.status, Status::Done, "{reload:?}");
-    assert!(
-        reload
-            .warnings
-            .codes()
-            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
-        "{reload:?}"
-    );
+    crate::exchange::assert_changed_during(&reload);
     assert_eq!(host.answer(again).status, Status::Done);
     assert_eq!(guest_follows(&mut host)?, second);
     assert!(!host.lent.0.user_saves().is_empty());
@@ -581,15 +574,7 @@ fn a_clear_counts_an_entry_once() -> Outcome {
 
 #[test]
 fn a_write_of_the_same_text_keeps_the_file() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
-    let set = host.run(
-        UserSetCommand::NAME,
-        r#"{"name":"calls.count","value":"6"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
+    let mut host = crate::exchange::six_for_the_player(None);
     let first = host.run(UserSaveCommand::NAME, "{}");
     assert!(first.result_as::<UserSaved>().ok_or("the answer")?.written);
     let before = host.kept_copies();

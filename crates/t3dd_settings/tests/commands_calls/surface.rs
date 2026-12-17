@@ -740,6 +740,34 @@ pub fn outweighing_warned(envelope: &t3dd_command::Envelope) -> (bool, bool) {
     )
 }
 
+/// A host that declares a value and its floor (`FloorSettings`), with a place for the player's
+/// file when `user_place`.
+fn floored_host(user_place: bool) -> Host {
+    Host::new(Start {
+        floored: true,
+        user_place,
+        ..Start::default()
+    })
+}
+
+/// The floor and the value it holds both set to 1 in the session.
+fn set_floor_both(host: &mut Host) {
+    for (name, value) in [("floor.least", "1"), ("floor.wanted", "1")] {
+        let set = host.run(
+            SetCommand::NAME,
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+    }
+}
+
+/// `name` called with `args`, which must be done: what its warnings say of the floor.
+fn run_done(host: &mut Host, name: &str, args: &str) -> (bool, bool) {
+    let answer = host.run(name, args);
+    assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+    outweighing_warned(&answer)
+}
+
 /// The lines of the plan a dry run answers; none without a plan.
 pub fn plan_changes(envelope: &t3dd_command::Envelope) -> Vec<String> {
     envelope
@@ -756,10 +784,7 @@ pub fn plan_changes(envelope: &t3dd_command::Envelope) -> Vec<String> {
 /// without a warning, as the floor of the class of service did.
 #[test]
 fn a_value_under_its_floor_names_the_floor() -> Outcome {
-    let mut host = Host::new(Start {
-        floored: true,
-        ..Start::default()
-    });
+    let mut host = floored_host(false);
     let mut write = |name: &str, value: &str| {
         let envelope = host.run(
             SetCommand::NAME,
@@ -805,10 +830,7 @@ fn a_value_under_its_floor_names_the_floor() -> Outcome {
 /// posed. Fault seen failing: the plan without the line.
 #[test]
 fn the_plan_of_a_write_says_what_outweighs_it() -> Outcome {
-    let mut host = Host::new(Start {
-        floored: true,
-        ..Start::default()
-    });
+    let mut host = floored_host(false);
     let changes = |host: &mut Host, name: &str, value: &str, source: &str| {
         plan_changes(&host.run_dry(
             &format!("setting.{source}set"),
@@ -844,17 +866,8 @@ fn the_plan_of_a_write_says_what_outweighs_it() -> Outcome {
 /// nothing. Fault seen failing: the clear answered without a warning.
 #[test]
 fn a_clear_says_what_shows_again() -> Outcome {
-    let mut host = Host::new(Start {
-        floored: true,
-        ..Start::default()
-    });
-    for (name, value) in [("floor.least", "1"), ("floor.wanted", "1")] {
-        let set = host.run(
-            SetCommand::NAME,
-            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
-        );
-        assert_eq!(set.status, Status::Done, "{set:?}");
-    }
+    let mut host = floored_host(false);
+    set_floor_both(&mut host);
     let cleared = host.run(ClearCommand::NAME, r#"{"names":["floor.least"]}"#);
     assert_eq!(cleared.status, Status::Done, "{cleared:?}");
     assert_eq!(outweighing_warned(&cleared), (false, true), "{cleared:?}");
@@ -870,35 +883,41 @@ fn a_clear_says_what_shows_again() -> Outcome {
 /// keeps over the one saved, `setting.masked`. Fault seen failing: the save said nothing.
 #[test]
 fn a_save_to_the_user_says_what_its_values_do() -> Outcome {
-    let mut host = Host::new(Start {
-        floored: true,
-        user_place: true,
-        ..Start::default()
-    });
-    let mut run = |name: &str, args: &str| {
-        let answer = host.run(name, args);
-        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
-        outweighing_warned(&answer)
-    };
-    run(SetCommand::NAME, r#"{"name":"floor.wanted","value":"1"}"#);
+    let mut host = floored_host(true);
+    run_done(
+        &mut host,
+        SetCommand::NAME,
+        r#"{"name":"floor.wanted","value":"1"}"#,
+    );
     assert_eq!(
-        run(
+        run_done(
+            &mut host,
             SaveCommand::NAME,
             r#"{"names":["floor.wanted"],"to":"user"}"#
         ),
         (true, false)
     );
-    run(SetCommand::NAME, r#"{"name":"floor.least","value":"3"}"#);
+    run_done(
+        &mut host,
+        SetCommand::NAME,
+        r#"{"name":"floor.least","value":"3"}"#,
+    );
     assert_eq!(
-        run(
+        run_done(
+            &mut host,
             SaveCommand::NAME,
             r#"{"names":["floor.least"],"to":"user"}"#
         ),
         (false, true)
     );
-    run(SetCommand::NAME, r#"{"name":"floor.wanted","value":"9"}"#);
+    run_done(
+        &mut host,
+        SetCommand::NAME,
+        r#"{"name":"floor.wanted","value":"9"}"#,
+    );
     assert_eq!(
-        run(
+        run_done(
+            &mut host,
             SaveCommand::NAME,
             r#"{"names":["floor.wanted"],"to":"user","keep_in_session":true}"#
         ),
@@ -918,17 +937,8 @@ fn a_clear_names_once() -> Outcome {
     // A name given twice beside a prefix that reaches it reads back once, in the order of the
     // names, then the keys the prefix alone reaches (`docs/design/reglages.md`, amendment 45,
     // point 16 (e)). Fault seen failing: the name read back twice.
-    let mut host = Host::new(Start {
-        floored: true,
-        ..Start::default()
-    });
-    for (name, value) in [("floor.least", "1"), ("floor.wanted", "1")] {
-        let set = host.run(
-            SetCommand::NAME,
-            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
-        );
-        assert_eq!(set.status, Status::Done, "{set:?}");
-    }
+    let mut host = floored_host(false);
+    set_floor_both(&mut host);
     let cleared = host.run(
         ClearCommand::NAME,
         r#"{"names":["floor.wanted","floor.wanted"],"prefix":"floor."}"#,
@@ -947,43 +957,48 @@ fn a_clear_names_once() -> Outcome {
 
 #[test]
 fn a_clear_says_what_it_removed_alone() -> Outcome {
-    let mut host = Host::new(Start {
-        floored: true,
-        user_place: true,
-        ..Start::default()
-    });
-    let mut run = |name: &str, args: &str| {
-        let answer = host.run(name, args);
-        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
-        outweighing_warned(&answer)
-    };
-    run(SetCommand::NAME, r#"{"name":"floor.least","value":"1"}"#);
-    run(SetCommand::NAME, r#"{"name":"floor.wanted","value":"1"}"#);
+    let mut host = floored_host(true);
+    set_floor_both(&mut host);
     // By a prefix: the default floor comes back over the value of the session.
     assert_eq!(
-        run(ClearCommand::NAME, r#"{"prefix":"floor.least"}"#),
+        run_done(&mut host, ClearCommand::NAME, r#"{"prefix":"floor.least"}"#),
         (false, true)
     );
-    run(SetCommand::NAME, r#"{"name":"floor.least","value":"1"}"#);
-    assert_eq!(run(ClearCommand::NAME, r#"{"all":true}"#), (false, false));
-    run(SetCommand::NAME, r#"{"name":"floor.wanted","value":"1"}"#);
+    run_done(
+        &mut host,
+        SetCommand::NAME,
+        r#"{"name":"floor.least","value":"1"}"#,
+    );
+    assert_eq!(
+        run_done(&mut host, ClearCommand::NAME, r#"{"all":true}"#),
+        (false, false)
+    );
+    run_done(
+        &mut host,
+        SetCommand::NAME,
+        r#"{"name":"floor.wanted","value":"1"}"#,
+    );
     // The user source holds nothing of the floor: its clear touches nothing.
     let untouched = host.run(UserClearCommand::NAME, r#"{"names":["floor.least"]}"#);
     assert_eq!(untouched.status, Status::Unchanged, "{untouched:?}");
     assert_eq!(outweighing_warned(&untouched), (false, false));
     // The session holds a floor over the one of the user cleared: nothing said of it.
-    let mut run = |name: &str, args: &str| {
-        let answer = host.run(name, args);
-        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
-        outweighing_warned(&answer)
-    };
-    run(
+    run_done(
+        &mut host,
         UserSetCommand::NAME,
         r#"{"name":"floor.least","value":"1"}"#,
     );
-    run(SetCommand::NAME, r#"{"name":"floor.least","value":"5"}"#);
+    run_done(
+        &mut host,
+        SetCommand::NAME,
+        r#"{"name":"floor.least","value":"5"}"#,
+    );
     assert_eq!(
-        run(UserClearCommand::NAME, r#"{"names":["floor.least"]}"#),
+        run_done(
+            &mut host,
+            UserClearCommand::NAME,
+            r#"{"names":["floor.least"]}"#
+        ),
         (false, false)
     );
     Ok(())

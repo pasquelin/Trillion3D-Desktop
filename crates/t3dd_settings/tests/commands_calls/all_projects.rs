@@ -7,12 +7,10 @@
 use crate::host::Host;
 #[cfg(not(feature = "author-files"))]
 use crate::host::Start;
-#[cfg(not(feature = "author-files"))]
 use serde_json::json;
 use t3dd_base::test_support::Outcome;
 #[cfg(not(feature = "author-files"))]
 use t3dd_settings::codes;
-#[cfg(not(feature = "author-files"))]
 use t3dd_settings::commands::commands::{
     AllProjectsClearCommand, AllProjectsSetCommand, SaveCommand,
 };
@@ -37,15 +35,9 @@ fn refused_with(
 
 /// A build without the files of the author says so first, before any word of the source for
 /// all the projects: a shipped game, always built so, answers that.
-#[cfg(not(feature = "author-files"))]
-#[test]
-fn all_projects_commands_say_author_files_absent_first() -> Outcome {
-    let mut host = Host::new(Start {
-        config_folder: true,
-        user_place: true,
-        ..Start::default()
-    });
-    for (name, args) in [
+/// The calls that write the source for all the projects, each with its arguments.
+fn all_projects_writes() -> [(&'static str, serde_json::Value); 3] {
+    [
         (
             AllProjectsSetCommand::NAME,
             json!({"name": "calls.count", "value": "5"}),
@@ -58,7 +50,18 @@ fn all_projects_commands_say_author_files_absent_first() -> Outcome {
             SaveCommand::NAME,
             json!({"names": ["calls.count"], "to": "all_projects"}),
         ),
-    ] {
+    ]
+}
+
+#[cfg(not(feature = "author-files"))]
+#[test]
+fn all_projects_commands_say_author_files_absent_first() -> Outcome {
+    let mut host = Host::new(Start {
+        config_folder: true,
+        user_place: true,
+        ..Start::default()
+    });
+    for (name, args) in all_projects_writes() {
         refused_with(
             &mut host,
             name,
@@ -364,25 +367,13 @@ mod with_files {
             let set = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"6"}"#);
             assert_eq!(set.status, Status::Done, "{set:?}");
             let before = host.storage.snapshot().len();
-            for (name, args) in [
-                (
-                    AllProjectsSetCommand::NAME,
-                    json!({"name": "calls.count", "value": "5"}),
-                ),
-                (
-                    AllProjectsClearCommand::NAME,
-                    json!({"names": ["calls.count"]}),
-                ),
-                (
-                    SaveCommand::NAME,
-                    json!({"names": ["calls.count"], "to": "all_projects"}),
-                ),
+            for (name, args) in super::all_projects_writes().into_iter().chain([
                 (
                     DiffCommand::NAME,
                     json!({"a": {"source": "all_projects"}, "b": {"source": "project"}}),
                 ),
                 (ListCommand::NAME, json!({"winning_source": "all_projects"})),
-            ] {
+            ]) {
                 let message = refused_with(
                     &mut host,
                     name,
