@@ -624,6 +624,15 @@ mod tests {
         signals.read(Signal::WorkerPanicked).1
     }
 
+    /// The second panic that stops the engine, `second` its word, on the place 1, between what
+    /// it keeps and the word it raises: kept with the head of "the second panic", not raised.
+    fn keep_second_stopping_panic(scheduler: &Scheduler, second: u64) {
+        scheduler
+            .shared
+            .signals
+            .keep_stopping_panic(1, second, name_head("the second panic"));
+    }
+
     /// Two panics caught on two places cross: the event of the first, its words read after the
     /// second was counted, tells the head of its own message, never of the other's.
     #[test]
@@ -656,10 +665,7 @@ mod tests {
         // The second, on another place, between what it keeps and the word it raises: its word
         // names its own place, so that a read of the copy of the wrong place is caught too.
         let second = t3dd_base::word_of_pair([1, t3dd_base::low_half(first)]);
-        scheduler
-            .shared
-            .signals
-            .keep_stopping_panic(1, second, name_head("the second panic"));
+        keep_second_stopping_panic(&scheduler, second);
         let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
             panic!("the first panic that stops the engine is read");
         };
@@ -714,10 +720,7 @@ mod tests {
         // The word of a panic of the same place from another origin, told under `suspend`.
         let second = second_panic(&scheduler, "a panic under suspend");
         // The second that stops the engine, between what it keeps and the word it raises.
-        scheduler
-            .shared
-            .signals
-            .keep_stopping_panic(1, second, name_head("the second panic"));
+        keep_second_stopping_panic(&scheduler, second);
         let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
             panic!("a panic that stops the engine is read");
         };
@@ -784,13 +787,7 @@ mod tests {
             "the panic published before the host is woken"
         );
         // A panic under `suspend` of the same place, before the host reads.
-        signals.worker_panicked(
-            1,
-            Some(Family::Service),
-            PanicSource::Engine,
-            "a panic under suspend",
-            false,
-        );
+        second_panic(&scheduler, "a panic under suspend");
         assert_eq!(
             wakes().len(),
             1,
