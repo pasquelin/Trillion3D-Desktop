@@ -2,8 +2,15 @@
 //! without allocating. It names a content (the catalogue of the commands, a scene, an
 //! asset) and derives an identity from a chain of identifiers. Changing the algorithm would
 //! change every hash already written: that is a change of format, with its version.
+//!
+//! A long content may be hashed in parts, each on a worker of its own, then joined
+//! ([`content_parts`], [`ContentHash::part`], [`ContentHash::join`]): the parts are subtrees of
+//! the tree of BLAKE3, so the joined hash is the hash of the whole in one pass.
 
 use core::fmt;
+use core::ops::Range;
+
+use blake3::hazmat::{HasherExt, Mode, merge_subtrees_non_root, merge_subtrees_root};
 
 use t3dd_base::{BaseError, HEX_DIGITS_PER_BYTE, hex_digit_value, write_hex};
 
@@ -28,12 +35,103 @@ pub fn name_head(text: &str) -> u64 {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentHash(pub [u8; CONTENT_HASH_BYTES]);
 
+/// The value of one part of a content cut by [`content_parts`] ([`ContentHash::part`]): what
+/// [`ContentHash::join`] joins. Not a hash of its bytes alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ContentPart([u8; CONTENT_HASH_BYTES]);
+
+/// The parts a content of `len` bytes is cut into, in their order: subtrees of the tree of
+/// BLAKE3, which [`ContentHash::join`] joins as they were cut. Each part is the size of a part
+/// ([`part_size`] of `part_bytes`), aligned on it, but along the end of the content, where the
+/// last ones may be shorter. One part, the whole, when it fits: hashed then by
+/// [`ContentHash::of`], as two parts at least are joined.
+pub fn content_parts(len: usize, part_bytes: usize) -> Vec<Range<usize>> {
+    let mut parts = Vec::new();
+    cut(0, len, part_size(part_bytes), &mut parts);
+    parts
+}
+
+/// The size of a part under `part_bytes`: a power of two of chunks of BLAKE3 (1 KiB), the largest
+/// not over `part_bytes`, one chunk at least.
+fn part_size(part_bytes: usize) -> usize {
+    let chunks = (part_bytes / blake3::CHUNK_LEN).max(1);
+    blake3::CHUNK_LEN << chunks.ilog2()
+}
+
+/// Cuts the subtree of `len` bytes at `offset` into `parts` of at most `part_bytes`.
+fn cut(offset: usize, len: usize, part_bytes: usize, parts: &mut Vec<Range<usize>>) {
+    match left_of(len, part_bytes) {
+        Some(left) => {
+            cut(offset, left, part_bytes, parts);
+            cut(offset + left, len - left, part_bytes, parts);
+        }
+        None => parts.push(offset..offset + len),
+    }
+}
+
+/// The length of the left subtree of a subtree of `len` bytes cut by `part_bytes`; `None` when it
+/// is one part.
+fn left_of(len: usize, part_bytes: usize) -> Option<usize> {
+    if len <= part_size(part_bytes) {
+        return None;
+    }
+    let total = u64::try_from(len).ok()?;
+    usize::try_from(blake3::hazmat::left_subtree_len(total)).ok()
+}
+
+/// Joins the subtree of `len` bytes from the values of its `parts`, in order; a value of a
+/// parent, not the root.
+fn join_subtree(
+    len: usize,
+    part_bytes: usize,
+    parts: &mut core::slice::Iter<'_, ContentPart>,
+) -> Option<[u8; CONTENT_HASH_BYTES]> {
+    match left_of(len, part_bytes) {
+        Some(left) => {
+            let left_value = join_subtree(left, part_bytes, parts)?;
+            let right_value = join_subtree(len - left, part_bytes, parts)?;
+            Some(merge_subtrees_non_root(
+                &left_value,
+                &right_value,
+                Mode::Hash,
+            ))
+        }
+        None => parts.next().map(|part| part.0),
+    }
+}
+
 impl ContentHash {
     /// The hash of `bytes`, in one piece.
     pub fn of(bytes: &[u8]) -> Self {
         let mut hasher = ContentHasher::new();
         hasher.update(bytes);
         hasher.finish()
+    }
+
+    /// The value of the part `bytes` of a content, which starts `offset` bytes into it: one of
+    /// the ranges of [`content_parts`], hashed alone, on any thread.
+    pub fn part(bytes: &[u8], offset: usize) -> ContentPart {
+        let mut hasher = blake3::Hasher::new();
+        hasher.set_input_offset(u64::try_from(offset).unwrap_or(u64::MAX));
+        hasher.update(bytes);
+        ContentPart(hasher.finalize_non_root())
+    }
+
+    /// The hash of a content of `len` bytes cut by [`content_parts`] under `part_bytes`, from the
+    /// values of its parts in their order: the hash of the whole in one pass. `None` when the
+    /// content is one part (hashed by [`ContentHash::of`]) or the count of the values is not the
+    /// count of the parts.
+    pub fn join(len: usize, part_bytes: usize, parts: &[ContentPart]) -> Option<Self> {
+        let left = left_of(len, part_bytes)?;
+        let mut values = parts.iter();
+        let left_value = join_subtree(left, part_bytes, &mut values)?;
+        let right_value = join_subtree(len - left, part_bytes, &mut values)?;
+        if values.next().is_some() {
+            return None;
+        }
+        Some(Self(
+            *merge_subtrees_root(&left_value, &right_value, Mode::Hash).as_bytes(),
+        ))
     }
 
     /// Its first eight bytes as a word, little-endian: how a name travels in the words of an
@@ -125,7 +223,7 @@ impl fmt::Debug for ContentHasher {
 mod tests {
     use t3dd_base::BaseError;
 
-    use super::{CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher};
+    use super::{CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher, content_parts};
 
     /// The BLAKE3 hash of the empty input, as its reference publishes it.
     const EMPTY: &str = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262";
@@ -160,5 +258,46 @@ mod tests {
         assert!(ContentHash::parse(&format!("{text}0")).is_err());
         assert!(ContentHash::parse(&format!("g{}", &text[1..])).is_err());
         Ok(())
+    }
+
+    /// A content hashed in parts then joined has the hash of BLAKE3 in one pass: a last part
+    /// short, an odd count of parts, parts of one chunk, a size of part that is no power of two; a
+    /// content of one part, or values of another count, joins nothing. Fault seen failing: parts
+    /// cut off the tree of BLAKE3, or joined as a root too soon.
+    #[test]
+    fn parts_join_to_the_hash_of_one_pass() {
+        let bytes: Vec<u8> = (0..70_000_u32).map(|at| (at % 251) as u8).collect();
+        // (length, size asked, parts cut)
+        let cases = [
+            (49_252, 16_384, 4),
+            (49_152, 16_384, 3),
+            (5_000, 1, 5),
+            (70_000, 3_000, 35),
+            (1_025, 1_024, 2),
+        ];
+        for (len, part_bytes, count) in cases {
+            let whole = &bytes[..len];
+            let parts = content_parts(len, part_bytes);
+            assert_eq!(parts.len(), count, "{len} bytes in parts of {part_bytes}");
+            let size = super::part_size(part_bytes);
+            assert!(
+                parts
+                    .iter()
+                    .all(|part| part.len() <= size && part.start % size == 0)
+            );
+            let values: Vec<_> = parts
+                .iter()
+                .map(|part| ContentHash::part(&whole[part.clone()], part.start))
+                .collect();
+            assert_eq!(
+                ContentHash::join(len, part_bytes, &values),
+                Some(ContentHash(*blake3::hash(whole).as_bytes())),
+                "{len} bytes in parts of {part_bytes}"
+            );
+            assert_eq!(ContentHash::join(len, part_bytes, &values[1..]), None);
+        }
+        assert_eq!(content_parts(1_024, 1), vec![0..1_024]);
+        assert_eq!(content_parts(5_000, 8_192), vec![0..5_000]);
+        assert_eq!(ContentHash::join(5_000, 8_192, &[]), None);
     }
 }
