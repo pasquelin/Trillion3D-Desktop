@@ -68,6 +68,11 @@ The index of a destroyed entity is held there until its step passes under the fl
 entity takes it meanwhile, so the entity can come back with its own handle. An entity that is
 not followed gives its index back at once.
 
+The graveyard is a sink of removed rows on every store: the window does not open while a sink
+of your own is plugged on a store (`ecs.rollback_sink_taken`); unplug it first. A reload of the
+types of the world waits for the window to close (`ecs.rekey_refused`): close it, reload, and
+open it again.
+
 ## The order of the siblings
 
 The order in which the children of a parent were attached is not a simulated state. A going
