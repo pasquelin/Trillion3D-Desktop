@@ -547,6 +547,20 @@ impl Bench {
             .map(|record| (record.stage, Arc::clone(&record.shared)))
     }
 
+    /// Whether the output of `window` has its stage: the board answered and the module published
+    /// it.
+    fn has_stage(&self, window: WindowId) -> bool {
+        self.output_of(window)
+            .is_some_and(|(stage, _)| stage.is_some())
+    }
+
+    /// The stage of the output of `window`, once added; `None` when it is not within
+    /// `TEST_WAIT_LIMIT`.
+    fn stage_added(&mut self, window: WindowId) -> Option<(u16, u32)> {
+        self.until(|bench| bench.has_stage(window));
+        self.output_of(window).and_then(|(stage, _)| stage)
+    }
+
     /// The shared state of the output of `window`.
     fn shared_of(&self, window: WindowId) -> Arc<OutputShared> {
         self.output_of(window)
@@ -572,6 +586,41 @@ impl Bench {
                 OutputCounters::read(&shared.counters.presented) >= images
             })
         })
+    }
+
+    /// Waits until the output of `window`, of the shared state `shared`, presented `images`
+    /// images more than it has now.
+    fn presents_more(&mut self, window: WindowId, shared: &OutputShared, images: u64) -> bool {
+        let presented = OutputCounters::read(&shared.counters.presented);
+        self.presented(window, presented + images)
+    }
+
+    /// Fails unless the output of `window`, of the shared state `shared`, presents on, no image
+    /// of it ever lost.
+    #[track_caller]
+    fn assert_presents_without_loss(&mut self, window: WindowId, shared: &OutputShared) {
+        assert!(
+            self.presents_more(window, shared, 1),
+            "the output presents on"
+        );
+        assert_eq!(presented_and_lost(&shared.counters).1, 0, "no image lost");
+    }
+
+    /// Fails unless the output of `window`, of the shared state `shared`, keeps the stage `stage`
+    /// (never added again) and presents on, no image of it ever lost.
+    #[track_caller]
+    fn assert_presents_on(
+        &mut self,
+        window: WindowId,
+        shared: &OutputShared,
+        stage: Option<(u16, u32)>,
+    ) {
+        assert_eq!(
+            self.output_of(window).map(|(now, _)| now),
+            Some(stage),
+            "the same stage: never added again"
+        );
+        self.assert_presents_without_loss(window, shared);
     }
 
     /// Holds the main queue of the reference device of the module `gpu` (`held`), or lets it
@@ -820,9 +869,7 @@ fn present_adds_its_stage_through_the_board() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(
-        bench.until(|bench| bench
-            .output_of(window)
-            .is_some_and(|(stage, _)| stage.is_some())),
+        bench.stage_added(window).is_some(),
         "the stage added: {:?} {} {:?}",
         bench.host.board().state_of(crate::MODULE_NAME.0),
         bench.status(),
@@ -1135,9 +1182,8 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     assert_eq!(before, 2, "auto: one image in flight, plus one");
     let shared = bench.shared_of(window);
     bench.hold_the_card(true);
-    let presented = OutputCounters::read(&shared.counters.presented);
     assert!(
-        bench.presented(window, presented + 1),
+        bench.presents_more(window, &shared, 1),
         "an image in flight on the card held"
     );
     let running_before = bench.running(PresentBaseSettings::LAYER_IMAGES_NAME);
@@ -1197,9 +1243,8 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
         "the value ran on a surface of other images"
     );
     assert_eq!(bench.made_images(window), 3);
-    let presented = OutputCounters::read(&shared.counters.presented);
     assert!(
-        bench.presented(window, presented + 1),
+        bench.presents_more(window, &shared, 1),
         "the output presents on its new surface"
     );
 }
@@ -1397,14 +1442,8 @@ fn the_period_follows_the_cadence_of_the_display() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
-    // Its stage, once the board answered and the module published it.
-    assert!(
-        bench.until(|bench| bench
-            .output_of(window)
-            .is_some_and(|(stage, _)| stage.is_some())),
-        "the stage of the output added"
-    );
-    let stage = bench.output_of(window).map(|(stage, _)| stage);
+    let stage = bench.stage_added(window);
+    assert!(stage.is_some(), "the stage of the output added");
     assert_eq!(shared.period(), period(), "at the cadence of its display");
     let faster = t3dd_platform::DisplayInfo {
         nominal: Some(Rate::whole(FASTER_HZ)),
@@ -1419,21 +1458,7 @@ fn the_period_follows_the_cadence_of_the_display() {
         "the period of the new cadence: {:?}",
         shared.period()
     );
-    assert_eq!(
-        bench.output_of(window).map(|(stage, _)| stage),
-        stage,
-        "the same stage: never added again"
-    );
-    let presented = OutputCounters::read(&shared.counters.presented);
-    assert!(
-        bench.presented(window, presented + 1),
-        "the output presents on"
-    );
-    assert_eq!(
-        crate::tests::presented_and_lost(&shared.counters).1,
-        0,
-        "no image lost"
-    );
+    bench.assert_presents_on(window, &shared, stage);
 }
 
 /// A point of service while the displays do not change reads no list of the displays: one load of
@@ -1594,16 +1619,7 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
         surfaces,
         "no surface made again"
     );
-    let presented = OutputCounters::read(&shared.counters.presented);
-    assert!(
-        bench.presented(window, presented + 1),
-        "the output presents on"
-    );
-    assert_eq!(
-        crate::tests::presented_and_lost(&shared.counters).1,
-        0,
-        "no image lost"
-    );
+    bench.assert_presents_without_loss(window, &shared);
 }
 
 /// A new value of `present.fallback_refresh_hz` waits for the periods of the outputs (amendment
@@ -1624,14 +1640,8 @@ fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
-    // Its stage, once the board answered and the module published it.
-    assert!(
-        bench.until(|bench| bench
-            .output_of(window)
-            .is_some_and(|(stage, _)| stage.is_some())),
-        "the stage of the output added"
-    );
-    let stage = bench.output_of(window).map(|(stage, _)| stage);
+    let stage = bench.stage_added(window);
+    assert!(stage.is_some(), "the stage of the output added");
     assert_eq!(
         shared.period(),
         period_at(PresentBaseSettings::default().fallback_refresh_hz),
@@ -1670,21 +1680,7 @@ fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
         Some(period_at(SLOWER_HZ)),
         "the period posed before it ran"
     );
-    assert_eq!(
-        bench.output_of(window).map(|(stage, _)| stage),
-        stage,
-        "the same stage: never added again"
-    );
-    let presented = OutputCounters::read(&shared.counters.presented);
-    assert!(
-        bench.presented(window, presented + 1),
-        "the output presents on"
-    );
-    assert_eq!(
-        crate::tests::presented_and_lost(&shared.counters).1,
-        0,
-        "no image lost"
-    );
+    bench.assert_presents_on(window, &shared, stage);
 }
 
 /// `no_wait_on_frame_threads_for_present` (`docs/design/presentation.md` §3.12, D3): the card
@@ -1735,9 +1731,8 @@ fn no_wait_on_frame_threads_for_present() {
         "no image launched past the bound of the images in flight"
     );
     bench.hold_the_card(false);
-    let presented = OutputCounters::read(&shared.counters.presented);
     assert!(
-        bench.presented(window, presented + 1),
+        bench.presents_more(window, &shared, 1),
         "the output presents again once the card goes on"
     );
 }
@@ -1751,9 +1746,7 @@ fn a_window_written_by_the_loop_as_the_module_serves_keeps_its_output() {
     let mut bench = Bench::new(true);
     let window = bench.window();
     assert!(
-        bench.until(|bench| bench
-            .output_of(window)
-            .is_some_and(|(stage, _)| stage.is_some())),
+        bench.stage_added(window).is_some(),
         "the stage added: {}",
         bench.status()
     );
@@ -1786,9 +1779,7 @@ fn a_window_closed_while_another_is_skipped_loses_its_output() {
     let kept = bench.window();
     let closed = bench.window();
     assert!(
-        bench.until(|bench| [kept, closed].iter().all(|window| bench
-            .output_of(*window)
-            .is_some_and(|(stage, _)| stage.is_some()))),
+        bench.until(|bench| [kept, closed].iter().all(|window| bench.has_stage(*window))),
         "the stages added: {}",
         bench.status()
     );
@@ -1874,9 +1865,8 @@ fn resize_never_waits_for_gpu_idle() {
         "a resize took {held:?} the card held, {quickest_free:?} the card free"
     );
     bench.hold_the_card(false);
-    let presented = OutputCounters::read(&shared.counters.presented);
     assert!(
-        bench.presented(window, presented + 1),
+        bench.presents_more(window, &shared, 1),
         "the output presents at its new size"
     );
 }
@@ -2037,9 +2027,8 @@ fn a_read_again_configures_the_surface_in_a_format_it_carries() {
     );
     assert!(shared.capabilities().2 >= 1, "the change counted");
     let faulty = bench.faulty_commands();
-    let presented = OutputCounters::read(&shared.counters.presented);
     assert!(
-        bench.presented(window, presented + IMAGES),
+        bench.presents_more(window, &shared, IMAGES),
         "presents on in the new format: {}",
         bench.status()
     );
@@ -2108,9 +2097,8 @@ fn a_change_of_the_brightness_alone_is_said_and_configures_nothing() {
         0,
         "nothing configured"
     );
-    let presented = OutputCounters::read(&shared.counters.presented);
     assert!(
-        bench.presented(window, presented + IMAGES),
+        bench.presents_more(window, &shared, IMAGES),
         "presents on: {}",
         bench.status()
     );
