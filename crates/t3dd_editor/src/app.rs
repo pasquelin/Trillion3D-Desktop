@@ -280,7 +280,7 @@ const RELEASED_OUTSIDE_Y: f32 = -1.0;
 /// desktop application gives it up). None, the pointer never over the window.
 fn release_point(cursor: Option<(f64, f64)>, last: Option<(f64, f64)>) -> Option<(f32, f32)> {
     match (cursor, last) {
-        (Some(at), _) => Some((at.0 as f32, at.1 as f32)),
+        (Some(at), _) => Some(point_of(at)),
         (None, Some(at)) => Some((at.0 as f32, RELEASED_OUTSIDE_Y)),
         (None, None) => None,
     }
@@ -2480,7 +2480,7 @@ impl Running {
             {
                 let head = widgets::WindowHead::DIALOG.height(&look) as f64;
                 let shape = if at.1 < head {
-                    window.head_cursor(&look, (at.0 as f32, at.1 as f32))
+                    window.head_cursor(&look, point_of(at))
                 } else {
                     let point = (at.0 as f32, (at.1 - head) as f32);
                     field.cursor_window((&self.text, &look), (size, words), point)
@@ -5071,7 +5071,7 @@ impl Running {
         self.woken = true;
         // The pointer as the line under it says, after what the event changed.
         if let Some(at) = self.host(level).pane_mut().and_then(|pane| pane.cursor) {
-            let shape = self.surface_cursor(level, (at.0 as f32, at.1 as f32));
+            let shape = self.surface_cursor(level, point_of(at));
             if let Some(pane) = self.host(level).pane_mut() {
                 pane.follow_pointer(shape);
             }
@@ -5967,7 +5967,7 @@ impl Running {
         let search = self.inputs.bars.get(usize::from(place))?.search_tip_at(
             (&self.text, &self.inputs.look),
             (rect, kept.lay),
-            (&kept.view(), (at.0 as f32, at.1 as f32)),
+            (&kept.view(), point_of(at)),
         )?;
         Some((search, place))
     }
@@ -5979,7 +5979,7 @@ impl Running {
             return None;
         }
         let rect = self.ui.rect_of(Hit::LogBar)?;
-        let point = (at.0 as f32, at.1 as f32);
+        let point = point_of(at);
         self.inputs
             .log_bar
             .tip_at((&self.text, &self.inputs.look), rect, point)
@@ -6246,7 +6246,7 @@ impl Running {
         self.woken |= changed;
         // The pointer as the control under it says, after what the event changed.
         if changed && let Some(at) = window.pane.cursor {
-            let shape = window.cursor_at((&self.text, look), (at.0 as f32, at.1 as f32));
+            let shape = window.cursor_at((&self.text, look), point_of(at));
             window.pane.follow_pointer(shape);
         }
         match asked {
@@ -6479,7 +6479,7 @@ impl Running {
                 pane.stale = true;
                 // The pointer as the piece under it says, after what the event changed.
                 if let Some(at) = pane.cursor {
-                    let point = (at.0 as f32, at.1 as f32);
+                    let point = point_of(at);
                     pane.follow_pointer(config.cursor_at(&self.inputs.look, point));
                 }
             }
@@ -8103,7 +8103,7 @@ impl Running {
         let inputs = &self.inputs;
         // Where the piece lies and the point over it, for the pieces that say it point by point.
         let rect = self.ui.rect_of(hit).unwrap_or_default();
-        let point = self.cursor.map_or(NOWHERE, |at| (at.0 as f32, at.1 as f32));
+        let point = self.cursor.map_or(NOWHERE, point_of);
         let setup = (&self.text, &inputs.look);
         match hit {
             Hit::Shelves => inputs
@@ -9975,21 +9975,20 @@ impl App {
             (Some(Drag::Rail { .. }), Some(at)) => running.carry_rail(at),
             (Some(Drag::Edge(edge)), Some(at)) => {
                 let mods = mods_of(running.modifiers);
-                running.give_sash(edge, widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                running.give_sash(edge, widgets::Event::Move(point_of(at), mods));
                 running.drag = Some(Drag::Edge(edge));
                 running.follow_pointer();
             }
             (None, None) => running.pointer_left(),
             (None, Some(at)) if running.button_down && running.focus.is_some() => {
                 let mods = mods_of(running.modifiers);
-                running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                running.give_focused(widgets::Event::Move(point_of(at), mods));
             }
             (None, Some(at)) => {
                 // The piece under the pointer and the move told to those that follow it, found
                 // once for every piece below (none of them changes what lies where).
                 let under = running.ui.at(at);
-                let event =
-                    widgets::Event::Move((at.0 as f32, at.1 as f32), mods_of(running.modifiers));
+                let event = widgets::Event::Move(point_of(at), mods_of(running.modifiers));
                 // The panel of things to place lights the line under the pointer, and lets it
                 // go when the pointer leaves.
                 if hovered(under == Some(Hit::Shelves), &mut running.over_shelves) {
@@ -10154,20 +10153,14 @@ impl App {
             let down = -lines * running.inputs.look.control as f32;
             // The clock first: the bar shows from now.
             running.give_shelves(running.tick());
-            running.give_shelves(widgets::Event::Wheel(
-                (cursor.0 as f32, cursor.1 as f32),
-                down,
-            ));
+            running.give_shelves(widgets::Event::Wheel(point_of(cursor), down));
             running.scrolled();
         } else if hit == Some(Hit::Tree) {
             let rows_per_line = running.session.settings.editor().wheel_rows;
             let down = tree_rows(delta, lines, rows_per_line) * running.inputs.look.control as f32;
             // The clock first: the bar shows from now.
             running.give_tree(running.tick());
-            running.give_tree(widgets::Event::Wheel(
-                (cursor.0 as f32, cursor.1 as f32),
-                down,
-            ));
+            running.give_tree(widgets::Event::Wheel(point_of(cursor), down));
             running.scrolled();
         } else if hit == Some(Hit::CalibratorList) {
             // The list of the test scenes of the calibrator scrolls its rows.
@@ -10175,14 +10168,11 @@ impl App {
             let rect = running.ui.rect_of(Hit::CalibratorList).unwrap_or_default();
             let tick = running.tick();
             running.give_calibrator_list(tick, rect);
-            running.give_calibrator_list(
-                widgets::Event::Wheel((cursor.0 as f32, cursor.1 as f32), down),
-                rect,
-            );
+            running.give_calibrator_list(widgets::Event::Wheel(point_of(cursor), down), rect);
             running.scrolled();
         } else if let Some(hit @ (Hit::Folders | Hit::FileList)) = hit {
             let down = -lines * running.inputs.look.control as f32;
-            let wheel = widgets::Event::Wheel((cursor.0 as f32, cursor.1 as f32), down);
+            let wheel = widgets::Event::Wheel(point_of(cursor), down);
             // The clock first: the bar shows from now.
             let tick = running.tick();
             if hit == Hit::Folders {
@@ -10233,7 +10223,7 @@ impl App {
                 }
                 running.take_hand(at);
                 let under = running.ui.at(at);
-                let point = (at.0 as f32, at.1 as f32);
+                let point = point_of(at);
                 let mods = running.press_mods(running.events_window(), point);
                 // A press elsewhere ends the edit of the control that had the focus (it keeps
                 // what was typed).
@@ -10405,7 +10395,7 @@ impl App {
         running.woken = true;
         running.surface_from = running.apart;
         running.take_hand(at);
-        let point = (at.0 as f32, at.1 as f32);
+        let point = point_of(at);
         let mods = mods_of(running.modifiers);
         let under = running.ui.at(at);
         running.end_edit_off(under);
@@ -10568,7 +10558,7 @@ impl App {
             .settings_pane
             .as_ref()
             .and_then(|pane| pane.cursor)
-            .map(|at| (at.0 as f32, at.1 as f32));
+            .map(point_of);
         match event {
             // Closed by the system's button: as by Escape, a question first when a value waits.
             WindowEvent::CloseRequested => running.close_settings_by_system(),
@@ -10581,7 +10571,7 @@ impl App {
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.pointer_moved(point);
                 }
-                running.give_settings(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+                running.give_settings(widgets::Event::Move(point_of(point), mods));
             }
             // Nothing stays lit under a pointer gone (a page of the list, a control); a drag held
             // goes on out of the window, its last point kept for the release.
@@ -10715,13 +10705,13 @@ impl App {
             .host(level)
             .pane_mut()
             .and_then(|pane| pane.cursor)
-            .map(|at| (at.0 as f32, at.1 as f32));
+            .map(point_of);
         match event {
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 let at = Some(input::cursor_in_image(position));
                 if let Some(point) = running.host(level).pointer_at(at) {
-                    let point = (point.0 as f32, point.1 as f32);
+                    let point = point_of(point);
                     running.give_surface(level, widgets::Event::Move(point, mods));
                 }
             }
@@ -10844,7 +10834,7 @@ impl App {
             .windows
             .get(index)
             .and_then(|window| window.pane.cursor)
-            .map(|at| (at.0 as f32, at.1 as f32));
+            .map(point_of);
         match event {
             // Its button of the system closes it.
             WindowEvent::CloseRequested => running.close_window_by_system(index),
@@ -10871,10 +10861,7 @@ impl App {
                 if let Some(window) = running.windows.get_mut(index) {
                     window.pane.pointer_moved(point);
                 }
-                running.give_window(
-                    index,
-                    widgets::Event::Move((point.0 as f32, point.1 as f32), mods),
-                );
+                running.give_window(index, widgets::Event::Move(point_of(point), mods));
             }
             WindowEvent::MouseInput {
                 state,
@@ -11002,7 +10989,7 @@ impl App {
             .picker
             .as_ref()
             .and_then(|picker| picker.pane.cursor)
-            .map(|at| (at.0 as f32, at.1 as f32));
+            .map(point_of);
         match event {
             WindowEvent::CloseRequested => running.close_picker(),
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
@@ -11028,7 +11015,7 @@ impl App {
                 if let Some(picker) = running.picker.as_mut() {
                     picker.pane.pointer_moved(point);
                 }
-                running.give_picker(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+                running.give_picker(widgets::Event::Move(point_of(point), mods));
             }
             // As the other windows: a drag held goes on out of the window, its last point kept
             // for the release; the button up, the pointer is gone.
@@ -11867,7 +11854,7 @@ fn menu_line_tip<'a>(
     lines: &[widgets::MenuEntry<'a>],
     (placed, size, pointer): (Rect, (i64, i64), (f64, f64)),
 ) -> Option<(Rect, widgets::Placement, widgets::Tip<'a>, bool)> {
-    let point = (pointer.0 as f32, pointer.1 as f32);
+    let point = point_of(pointer);
     let (index, row) = menu.line_at(look, &widgets::Entries(lines), (size, point))?;
     let widgets::MenuEntry::Item(item) = lines.get(index).copied()? else {
         return None;
@@ -13196,6 +13183,11 @@ fn left_event(open: bool, mods: widgets::Mods) -> widgets::Event<'static> {
     } else {
         widgets::Event::FocusLost
     }
+}
+
+/// The pointer at `at`, in the pixels of its window, as the controls read it.
+fn point_of(at: (f64, f64)) -> (f32, f32) {
+    (at.0 as f32, at.1 as f32)
 }
 
 /// Whether a piece of the window that follows the pointer hears a move, `over` whether the pointer
