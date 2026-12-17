@@ -527,10 +527,7 @@ fn steps_alone_never_move_a_deadline() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let sleeper = bound(&mut world, &SLEEPER, 0)?;
     // Its first run asks to be called back two steps of the track later.
-    let (step, version) = open(&mut world)?;
-    assert_eq!(sleeper.plan_at(version).blocks, 1);
-    sleeper.run_blocks(0, 0..1)?;
-    close_step(&mut world, step);
+    assert_eq!(play_step(&mut world, &*sleeper)?, 1);
     let asked = sleeper.deadline();
     assert_eq!(asked, Some(track_tick(&world) + 2));
     // Systems run alone open steps of their own, which never move the step of the track.
