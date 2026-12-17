@@ -1160,7 +1160,9 @@ pub(crate) fn request_at_once(
     source: &mut CallSource,
     request: crate::gate::CallRequest<'_>,
 ) -> Outcome<Box<Envelope>> {
-    Ok(registry.call(source, request).ready().ok_or("at once")?)
+    Ok(crate::test_support::answered_now(
+        registry, source, request,
+    )?)
 }
 
 /// The answer of `name` with `args`, called by `source` and answered at once.

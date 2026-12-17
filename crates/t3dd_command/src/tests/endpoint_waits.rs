@@ -862,14 +862,6 @@ fn a_dropped_wait_frees_its_key() -> Outcome {
     Ok(())
 }
 
-/// What `ticket` answers now; fails for a call queued.
-fn answered_now(ticket: CallTicket) -> Result<Box<Envelope>, String> {
-    match ticket {
-        CallTicket::Ready(envelope) => Ok(envelope),
-        CallTicket::Queued(invocation) => Err(format!("an answer now, not {invocation:?} queued")),
-    }
-}
-
 /// Whether the table of `source` keeps `envelope`.
 fn keeps(source: &CallSource, envelope: &Envelope) -> bool {
     source
@@ -884,23 +876,23 @@ fn key_taking_says_whether_the_table_keeps_an_answer() -> Outcome {
     source.keep_request_keys(8, u64::MAX);
     let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("read");
     // A dry run: its key is never noted, its plan never kept.
-    let planned = answered_now(registry.call(&mut source, call().dry_run()))?;
+    let planned = request_at_once(&registry, &mut source, call().dry_run())?;
     assert!(!keeps(&source, &planned));
     assert!(source.key_taking(&planned).is_none());
     // A refusal of the gate (arguments wrong): nothing noted.
     let wrong = CallRequest::json("demo.read", r#"{"seed":1}"#).key("wrong");
-    let refused = answered_now(registry.call(&mut source, wrong))?;
+    let refused = request_at_once(&registry, &mut source, wrong)?;
     assert!(refused.error.is_some());
     assert!(!keeps(&source, &refused));
     // The call: its key in flight, its answer kept; read once, applied without a second search.
-    let first = answered_now(registry.call(&mut source, call()))?;
+    let first = request_at_once(&registry, &mut source, call())?;
     let taken = source.key_taking(&first).ok_or("the key in flight")?;
     assert!(taken.keeps());
     assert!(keeps(&source, &first));
     source.remember_taken(taken, &first, 0);
     // Kept: nothing more to keep of it, nor of the copy given again.
     assert!(!keeps(&source, &first));
-    let again = answered_now(registry.call(&mut source, call()))?;
+    let again = request_at_once(&registry, &mut source, call())?;
     assert_eq!(again.invocation, first.invocation);
     assert!(!keeps(&source, &again));
     Ok(())
@@ -949,9 +941,9 @@ fn an_answer_past_the_bound_of_its_table_keeps_its_key_as_its_refusal() -> Outco
     let mut source = interface();
     source.keep_request_keys(8, KEPT);
     let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("lowered");
-    let first = answered_now(registry.call(&mut source, call()))?;
+    let first = request_at_once(&registry, &mut source, call())?;
     source.remember(&first, KEPT + 1);
-    let again = answered_now(registry.call(&mut source, call()))?;
+    let again = request_at_once(&registry, &mut source, call())?;
     assert_eq!(again.invocation, first.invocation);
     assert_eq!(
         again.error_code(),
@@ -969,13 +961,13 @@ fn a_source_that_gives_no_answer_to_remember_keeps_no_key() -> Outcome {
     let registry = registry()?;
     let mut source = interface();
     let call = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("never");
-    let first = answered_now(registry.call(&mut source, call()))?;
-    let again = answered_now(registry.call(&mut source, call()))?;
+    let first = request_at_once(&registry, &mut source, call())?;
+    let again = request_at_once(&registry, &mut source, call())?;
     assert_ne!(again.invocation, first.invocation);
     assert!(source.request_keys.is_empty());
     // A source of a host that remembers follows the settings.
     source.follow_request_key_settings();
-    let _noted = answered_now(registry.call(&mut source, call()))?;
+    let _noted = request_at_once(&registry, &mut source, call())?;
     assert_eq!(source.request_keys.len(), 1);
     Ok(())
 }
