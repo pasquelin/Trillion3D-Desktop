@@ -4,10 +4,12 @@
 //! selected is refused, the value left as it was. The enumerations here are derived, but the one
 //! that refuses its variants, written by hand like the list that lends nothing.
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{ColorSpace, PhotometricUnit};
 use t3dd_reflect::{
-    ChosenVariant, FieldDesc, Reflect, ReflectError, Reflected, TypeDesc, ValueEvent as E,
-    ValueKind, ValueVisitor, VariantDesc, boxed_default, visit_composite,
+    ChosenVariant, FieldDesc, NameRule, ReaderStacks, Reflect, ReflectError, ReflectReader,
+    Reflected, TextSpan, TypeDesc, UnknownFields, ValueEvent as E, ValueKind, ValueVisitor,
+    VariantDesc, boxed_default, visit_composite,
 };
 
 use crate::Outcome;
@@ -363,6 +365,34 @@ fn a_variant_that_cannot_be_selected_is_refused_and_the_value_stays() {
         assert_eq!(refused, [ReflectError::NoDefault], "{events:?}");
         assert_eq!(latch, Latch::Open, "{events:?}");
     }
+    // From a variant with data: the copy made to put it back, the change refused, is kept for
+    // the next value of its type, which then makes none; the value stays as it was.
+    let mut latch = Latch::Shut { bolt: 2.0 };
+    let mut stacks = ReaderStacks::new();
+    let mut refusals = Vec::new();
+    let mut read_again = |latch: &mut Latch, refusals: &mut Vec<ReflectError>| {
+        let mut reader =
+            ReflectReader::reusing(latch, UnknownFields::Refuse, NameRule::Intern, &mut stacks);
+        for event in cases[1] {
+            reader.push_keeping_errors(*event, TextSpan::NONE, &mut |error| {
+                refusals.push(error.error);
+            });
+        }
+        if let Err(error) = reader.finish() {
+            refusals.push(error.error);
+        }
+    };
+    // The first value grows the stacks, makes the copy and the room of the refusals.
+    read_again(&mut latch, &mut refusals);
+    assert_eq!(refusals, [ReflectError::NoDefault]);
+    assert_eq!(latch, Latch::Shut { bolt: 2.0 });
+    refusals.clear();
+    let counted = allocations_of!(|| read_again(&mut latch, &mut refusals));
+    assert_eq!(
+        (counted, refusals.as_slice()),
+        (0, [ReflectError::NoDefault].as_slice())
+    );
+    assert_eq!(latch, Latch::Shut { bolt: 2.0 });
     // Already the variant: no change, the data read.
     let mut latch = Latch::Shut { bolt: 0.0 };
     assert_eq!(read_into(&mut latch, cases[0]), []);
