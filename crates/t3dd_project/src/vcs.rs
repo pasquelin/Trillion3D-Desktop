@@ -849,12 +849,10 @@ mod tests {
             refused.as_ref().map(|error| error.code),
             Some(t3dd_settings::codes::INVALID_COMBINATION)
         );
+        let text = refused.map(|error| error.to_string()).unwrap_or_default();
         assert!(
-            refused.is_some_and(|error| {
-                let text = error.to_string();
-                text.contains(said) && text.contains(setting)
-            }),
-            "{said}, {setting}"
+            text.contains(said) && text.contains(setting),
+            "{said}, {setting}: {text}"
         );
     }
 

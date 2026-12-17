@@ -274,6 +274,7 @@ mod tests {
 
     /// A host without a track under `task.panic.on_system = stop`, its first lot run, and what
     /// hears `engine.stopped_on_panic` on it.
+    #[track_caller]
     fn panic_stop_heard() -> (TestHost, Arc<Registry>, Heard) {
         let mut test = host(&["--set=task.panic.on_system=stop"]);
         test.host.service_loop().lot();
