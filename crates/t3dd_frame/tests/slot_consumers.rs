@@ -1544,7 +1544,7 @@ fn a_reserve_made_for_other_channels_is_refused() {
         };
         let Ok(channel) = rig.conductor.output_board().channels().declare::<u32>(
             name_key("odd"),
-            t3dd_base::ModuleName("frame_test"),
+            ModuleName("frame_test"),
             account,
         ) else {
             panic!("a channel");
