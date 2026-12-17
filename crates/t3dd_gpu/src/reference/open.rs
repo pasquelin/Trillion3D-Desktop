@@ -1,6 +1,7 @@
 //! The opening of a device of the reference backend.
 
 use core::any::Any;
+use core::num::NonZeroUsize;
 #[cfg(test)]
 use core::sync::atomic::AtomicU64;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
@@ -45,8 +46,12 @@ use crate::reference::memory::{ReferenceRing, objects_of};
 use crate::reference::pipeline::ReferencePipelines;
 use crate::reference::readback::ReferenceReadback;
 use crate::reference::retire::ReferenceObjects;
+use crate::reference::timing::ReferenceTiming;
+use crate::retire::widen;
 use crate::settings::pipeline::GpuPipelineCacheSettings;
 use crate::system::find_adapter;
+use crate::timing::{ClockSample, GpuTimestamp};
+use t3dd_base::MonotonicClock;
 
 /// A device of the reference backend: the adapter it simulates, the capabilities it was
 /// opened with and the options it read. Each holds its own state; nothing is shared between
@@ -63,6 +68,8 @@ pub struct ReferenceDevice {
     pub(super) execution: ReferenceExecution,
     /// Its rings of reading back.
     pub(super) readback: ReferenceReadback,
+    /// Its invented clock of the card and the timestamps its execution writes.
+    pub(super) timing: ReferenceTiming,
     adapter: AdapterId,
     capabilities: GpuCapabilities,
     runtime: Option<RuntimeConstraints>,
@@ -180,6 +187,19 @@ impl ReferenceTrial {
 }
 
 impl ReferenceDevice {
+    /// For the tests: widens each sample of its two clocks by `nanos`, as a reading of the clock
+    /// of a card through the kernel would.
+    #[cfg(test)]
+    pub(crate) fn widen_clock_samples(&self, nanos: u64) {
+        self.timing.widen_samples(nanos);
+    }
+
+    /// For the tests: the samples of its two clocks taken since the opening.
+    #[cfg(test)]
+    pub(crate) fn clock_samples(&self) -> u64 {
+        self.timing.samples()
+    }
+
     /// For the tests: the slots of its table of native objects ever taken once.
     #[cfg(test)]
     pub(crate) fn fresh_taken(&self) -> u32 {
@@ -319,6 +339,27 @@ impl DeviceBackend for ReferenceDevice {
     ) -> Result<u64, GpuError> {
         self.pipelines.store_cache(identity, settings)
     }
+
+    fn calibrate_clocks(&self, clock: &MonotonicClock) -> Result<ClockSample, GpuError> {
+        let (before, gpu_ticks, after) = self.timing.sample(clock);
+        Ok(ClockSample {
+            gpu_ticks,
+            before,
+            after,
+            period: ReferenceTiming::period().ok_or(GpuError::PathBlocked {
+                capability: "timing",
+                reason: "the invented clock states no period",
+            })?,
+        })
+    }
+
+    fn take_timestamps(&self, out: &mut [GpuTimestamp]) -> usize {
+        self.timing.take(&self.objects, out)
+    }
+
+    fn timestamps_lost(&self) -> u64 {
+        self.timing.lost()
+    }
 }
 
 /// Opens a device on `adapter`, one of `adapters`, as `capabilities` chose it.
@@ -331,9 +372,13 @@ pub(super) fn open(
     find_adapter(adapters, adapter)?;
     let max_rings = options.watch.max_rings()?;
     let (objects, ring, sizes) = objects_of(capabilities, &options.objects, max_rings)?;
+    let natives = QueueMap::of(capabilities).native_count();
+    // The timestamps of the images in flight, `gpu.readback.slots` each, per native queue.
+    let timestamps =
+        widen(options.watch.readback_slots()?.get()).saturating_mul(widen(sizes.images_in_flight));
     // The ranks of the execution are those of the table of native objects, one writing.
     let execution = ReferenceExecution::new(
-        QueueMap::of(capabilities).native_count(),
+        natives,
         objects.capacity(),
         sizes.images_in_flight,
         options.tapes.max_per_queue()?,
@@ -350,6 +395,10 @@ pub(super) fn open(
         ring,
         execution,
         readback: ReferenceReadback::new(max_rings),
+        timing: ReferenceTiming::new(
+            natives,
+            NonZeroUsize::new(timestamps).unwrap_or(NonZeroUsize::MIN),
+        ),
         adapter,
         capabilities: *capabilities,
         runtime: options.runtime.clone(),

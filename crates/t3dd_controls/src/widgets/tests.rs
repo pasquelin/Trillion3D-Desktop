@@ -8,7 +8,7 @@ use crate::text::{Style, Text};
 
 #[test]
 fn a_chip_cuts_its_word_within_its_rectangle_and_fades_its_ground_when_it_cannot_play() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(0, 0, 40, look.control);
     let mut canvas = canvas(200, look.control as u32);
     let ground = canvas.pixel(0, 0);
@@ -61,7 +61,7 @@ fn the_middle_of_a_rectangle_lies_on_the_pixel_grid_half_its_size_from_its_corne
 
 #[test]
 fn a_field_of_an_axis_that_cannot_play_fades_beside_its_band_too() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(1.0, 0).axis(look.axes[0]);
     let rect = Rect::new(0, 0, 120, look.control);
     let mut canvas = canvas(120, look.control as u32);
@@ -102,7 +102,7 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
 
 #[test]
 fn the_head_of_a_panel_lays_its_title_its_tools_its_rule_and_its_close_as_the_web_editor() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(0, 0, 300, PanelHead::height(&look));
     assert_eq!(rect.h, 40);
     let tools = [Tool::new(crate::icons::Icon::Reset)];
@@ -154,7 +154,7 @@ fn the_head_of_a_panel_lays_its_title_its_tools_its_rule_and_its_close_as_the_we
 /// shows lost, or drawn over the title or the tools.
 #[test]
 fn the_head_of_the_panel_chosen_has_its_title_in_the_accent_and_its_note_after_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     // The font of dots draws no ink of a style: without the font of the system, nothing to see.
     if !text.smooth() {
         return;
@@ -232,7 +232,7 @@ fn the_head_of_the_panel_chosen_has_its_title_in_the_accent_and_its_note_after_i
 /// The fault: drawing the head of a panel allocates at each image.
 #[test]
 fn drawing_the_head_of_a_panel_allocates_nothing() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(0, 0, 300, PanelHead::height(&look));
     let tools = [Tool::new(crate::icons::Icon::Reset)];
     let title = PanelTitle {
@@ -279,6 +279,24 @@ fn play_number(
     intents_of(events, |event| field.event(event, rect, spec, look, text))
 }
 
+/// The spec of a number to the hundredth whose typing is read exactly.
+fn exact_spec() -> NumberSpec {
+    NumberSpec {
+        exact_typing: true,
+        ..NumberSpec::new(1.0, 2)
+    }
+}
+
+/// `typed` over all the value of a field of a number at 3, clicked at (40, 20), then Enter: the
+/// intents it gives.
+fn type_number(typed: &str, spec: &NumberSpec, look: &Look, text: &Text) -> Vec<Intent> {
+    let mut field = NumberField::new(3.0);
+    let inside = (40.0, 20.0);
+    let [down, up, all, typed] = typed_over(inside, typed);
+    let events = [down, up, all, typed, Event::Key(Key::Enter, NONE)];
+    play_number(&mut field, &events, spec, look, text)
+}
+
 /// The intents that are not `None`, of `events` each played by `play`.
 fn intents_of(events: &[Event<'_>], mut play: impl FnMut(Event<'_>) -> Intent) -> Vec<Intent> {
     events
@@ -290,17 +308,18 @@ fn intents_of(events: &[Event<'_>], mut play: impl FnMut(Event<'_>) -> Intent) -
 
 #[test]
 fn typing_a_number_then_enter_gives_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(3.0);
     let inside = (40.0, 20.0);
+    let [down, up, all, typed] = typed_over(inside, "1");
     let intents = play_number(
         &mut field,
         &[
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text("1"),
+            down,
+            up,
+            all,
+            typed,
             Event::Text("2"),
             Event::Text(","),
             Event::Text("5"),
@@ -326,7 +345,7 @@ fn typing_a_number_then_enter_gives_it() {
 
 #[test]
 fn a_field_given_the_focus_back_selects_all_its_text_and_typing_replaces_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(10, 10, 200, look.control);
     let inside = (40.0, 20.0);
     // A field being typed in, its caret after what was typed.
@@ -376,8 +395,7 @@ fn a_field_given_the_focus_back_selects_all_its_text_and_typing_replaces_it() {
 
 #[test]
 fn a_drag_moves_the_value_by_its_step_per_point_and_shift_by_ten() {
-    let look = crate::widgets::test_kit::look(1.0);
-    let text = text(1.0);
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(1.0);
     let intents = play_number(
@@ -429,7 +447,7 @@ fn a_drag_moves_the_value_by_its_step_per_point_and_shift_by_ten() {
 
 #[test]
 fn a_press_under_the_threshold_is_a_click_that_edits() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 1);
     let mut field = NumberField::new(2.0);
     let intents = play_number(
@@ -446,7 +464,7 @@ fn a_press_under_the_threshold_is_a_click_that_edits() {
 
 #[test]
 fn a_number_validated_as_it_began_says_it_did_not_change() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(1.0, 0);
     let mut field = NumberField::new(2.0);
     let (down, up) = (
@@ -479,22 +497,8 @@ fn a_number_validated_as_it_began_says_it_did_not_change() {
 #[test]
 fn a_number_is_read_with_the_decimal_sign_of_the_language() {
     let text = text(1.0);
-    let spec = NumberSpec {
-        exact_typing: true,
-        ..NumberSpec::new(1.0, 2)
-    };
-    let inside = (40.0, 20.0);
-    let typed = |look: &Look, typed: &str| {
-        let mut field = NumberField::new(3.0);
-        let events = [
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text(typed),
-            Event::Key(Key::Enter, NONE),
-        ];
-        play_number(&mut field, &events, &spec, look, &text)
-    };
+    let spec = exact_spec();
+    let typed = |look: &Look, typed: &str| type_number(typed, &spec, look, &text);
     let mut english = crate::widgets::test_kit::look(1.0);
     english.decimal = '.';
     // In English a comma is no number: refused as typed, the value of before stays, never 1 nor
@@ -518,26 +522,9 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
 
 #[test]
 fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_value() {
-    let text = text(1.0);
-    let look = crate::widgets::test_kit::look(1.0);
-    let spec = NumberSpec {
-        exact_typing: true,
-        ..NumberSpec::new(1.0, 2)
-    };
-    let inside = (40.0, 20.0);
-    let committed = |typed: &str| {
-        let mut field = NumberField::new(3.0);
-        let events = [
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text(typed),
-            Event::Key(Key::Enter, NONE),
-        ];
-        play_number(&mut field, &events, &spec, &look, &text)
-            .last()
-            .copied()
-    };
+    let (look, text) = look_and_text();
+    let spec = exact_spec();
+    let committed = |typed: &str| type_number(typed, &spec, &look, &text).last().copied();
     for (typed, value) in [
         ("2*3", 6.0),
         ("10/4", 2.5),
@@ -582,7 +569,7 @@ fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_v
 
 #[test]
 fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(10, 10, 300, look.control);
     let inside = Rect::middle(rect);
     let away = Event::Down((900.0, 900.0), NONE);
@@ -595,18 +582,10 @@ fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
     assert_eq!(line.event(away, rect, &look, &text), Intent::Submitted);
     assert!(line.text().ends_with("eil"));
     // An axis of a vector.
-    let spec = NumberSpec {
-        exact_typing: true,
-        ..NumberSpec::new(1.0, 2)
-    };
+    let spec = exact_spec();
     let mut vector = VectorField::new([1.0, 2.0, 3.0], false);
     let first = (rect.x as f32 + 20.0, inside.1);
-    for event in [
-        Event::Down(first, NONE),
-        Event::Up(first, NONE),
-        Event::Key(Key::Letter('a'), COMMAND),
-        Event::Text("7"),
-    ] {
+    for event in typed_over(first, "7") {
         vector.event(event, rect, &spec, &look, &text);
     }
     assert_eq!(
@@ -617,17 +596,18 @@ fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
 
 #[test]
 fn a_number_emptied_then_validated_comes_back_to_its_value_of_before() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(12.0);
     let inside = (40.0, 20.0);
+    let [down, up, all, typed] = typed_over(inside, "7");
     let intents = play_number(
         &mut field,
         &[
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text("7"),
+            down,
+            up,
+            all,
+            typed,
             Event::Key(Key::Backspace, NONE),
             Event::Key(Key::Enter, NONE),
         ],
@@ -654,7 +634,7 @@ fn a_number_too_long_to_be_written_whole_is_written_with_its_exponent() {
 
 #[test]
 fn a_large_number_typed_then_validated_untouched_keeps_its_value() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(1.0, 0);
     // Forty-nine figures, written whole: all of them typed from.
     let mut field = NumberField::new(1e48);
@@ -675,7 +655,7 @@ fn a_large_number_typed_then_validated_untouched_keeps_its_value() {
 
 #[test]
 fn a_run_of_arrows_on_the_box_of_a_slider_is_given_by_the_press_or_the_typing_after_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 1).within(0.0, 10.0);
     let rect = Rect::new(10, 10, 120, look.control);
     for (closing, typed) in [
@@ -694,7 +674,7 @@ fn a_run_of_arrows_on_the_box_of_a_slider_is_given_by_the_press_or_the_typing_af
 
 #[test]
 fn the_letter_of_a_number_stands_before_its_frame_as_the_letter_of_an_axis_of_a_vector() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(1.0, 0).letter("R");
     let rect = Rect::new(0, 0, 120, look.control);
     let draw = |draw: &dyn Fn(&mut Canvas)| {
@@ -748,7 +728,7 @@ fn the_letter_of_a_number_stands_before_its_frame_as_the_letter_of_an_axis_of_a_
 /// up: 0.35, a value the rail never lands on).
 #[test]
 fn the_arrows_of_a_field_counted_from_a_base_land_on_its_steps() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 3).within(0.05, 1.0).steps_from(0.0);
     let mut field = NumberField::new(0.25);
     let inside = (40.0, 20.0);
@@ -780,7 +760,7 @@ fn the_arrows_of_a_field_counted_from_a_base_land_on_its_steps() {
 /// value left as it was sent as a change, which makes « Apply » play and moves its provenance.
 #[test]
 fn a_slider_and_its_field_commit_only_a_value_that_moved() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(1.0, 0).within(0.0, 100.0).steps_from(0.0);
     let rect = Rect::new(0, 0, 400, look.control);
     let field = look.setting_controls.field;
@@ -844,7 +824,7 @@ fn a_slider_and_its_field_commit_only_a_value_that_moved() {
 
 #[test]
 fn escape_puts_back_the_value_of_before() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(7.17);
     let inside = (40.0, 20.0);
@@ -874,19 +854,14 @@ fn escape_puts_back_the_value_of_before() {
 
 #[test]
 fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(1.0, 0).within(0.0, 100.0);
     let mut field = NumberField::new(50.0);
     let inside = (40.0, 20.0);
+    let [down, up, all, typed] = typed_over(inside, "250");
     let intents = play_number(
         &mut field,
-        &[
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text("250"),
-            Event::Down((500.0, 500.0), NONE),
-        ],
+        &[down, up, all, typed, Event::Down((500.0, 500.0), NONE)],
         &spec,
         &look,
         &text,
@@ -906,15 +881,10 @@ fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
     );
     assert_eq!(intents.last(), Some(&Intent::Committed(0.0)));
     let mut field = NumberField::new(50.0);
+    let [down, up, all, typed] = typed_over(inside, "-");
     let intents = play_number(
         &mut field,
-        &[
-            Event::Down(inside, NONE),
-            Event::Up(inside, NONE),
-            Event::Key(Key::Letter('a'), COMMAND),
-            Event::Text("-"),
-            Event::FocusLost,
-        ],
+        &[down, up, all, typed, Event::FocusLost],
         &spec,
         &look,
         &text,
@@ -931,7 +901,7 @@ fn a_press_outside_validates_and_a_value_out_of_bounds_is_brought_back() {
 
 #[test]
 fn a_disabled_field_takes_nothing() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(1.0);
     field.disabled = true;
@@ -981,7 +951,7 @@ fn play_text(field: &mut TextField, events: &[Event<'_>], look: &Look, text: &Te
 
 #[test]
 fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let mut field = TextField::new(FieldKind::Text, "Main", 64);
     let end = (200.0, 20.0);
     let intents = play_text(
@@ -1134,7 +1104,7 @@ fn the_host_bounds_the_cache_of_icons_of_the_text() {
 
 #[test]
 fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(10, 4, 160, look.control);
     let mut button = MenuButton::default();
     let mut canvas = canvas(200, 40);
@@ -1220,7 +1190,7 @@ fn a_sentence_of_ideographs_or_kana_wraps_between_its_characters_but_never_befor
 
 #[test]
 fn a_search_clears_by_escape_and_by_its_button() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let mut field = TextField::new(FieldKind::Search, "", 64);
     let inside = (60.0, 20.0);
     let intents = play_text(
@@ -1261,7 +1231,7 @@ fn a_search_clears_by_escape_and_by_its_button() {
 
 #[test]
 fn a_search_validated_then_emptied_by_escape_never_brings_an_old_search_back() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let mut field = TextField::new(FieldKind::Search, "foo", 64);
     let inside = (60.0, 20.0);
     play_text(
@@ -1282,7 +1252,7 @@ fn a_search_validated_then_emptied_by_escape_never_brings_an_old_search_back() {
 
 #[test]
 fn a_search_emptied_by_its_cross_shows_the_bar_of_text_where_the_cross_was() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let mut field = TextField::new(FieldKind::Search, "foo", 64);
     let rect = Rect::new(0, 0, 200, look.control);
     let cross = (
@@ -1302,7 +1272,7 @@ fn a_search_emptied_by_its_cross_shows_the_bar_of_text_where_the_cross_was() {
 
 #[test]
 fn copy_with_nothing_selected_keeps_the_clipboard() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let mut field = TextField::new(FieldKind::Text, "Main", 64);
     let end = (200.0, 20.0);
     let intents = play_text(
@@ -1324,7 +1294,7 @@ fn copy_with_nothing_selected_keeps_the_clipboard() {
 
 #[test]
 fn a_field_of_a_number_refuses_a_pasted_text_that_no_number_holds() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 2);
     let rect = Rect::new(0, 0, 120, look.control);
     let mut number = NumberField::new(1.0);
@@ -1342,7 +1312,7 @@ fn a_field_of_a_number_refuses_a_pasted_text_that_no_number_holds() {
 
 #[test]
 fn a_field_of_a_number_refuses_as_typed_what_no_number_holds() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let spec = NumberSpec::new(0.1, 2);
     let mut field = NumberField::new(3.0);
     let point = (40.0, 20.0);
@@ -1377,7 +1347,7 @@ fn a_field_of_a_number_refuses_as_typed_what_no_number_holds() {
 
 #[test]
 fn a_field_greyed_while_it_is_edited_undoes_its_edit() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let mut field = TextField::new(FieldKind::Text, "ff8800", 64);
     play_text(
         &mut field,
@@ -1394,7 +1364,7 @@ fn a_field_greyed_while_it_is_edited_undoes_its_edit() {
 
 #[test]
 fn a_press_after_a_long_text_was_edited_and_cut_lands_where_it_points_without_failing() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let long = "Une très longue phrase écrite dans un champ étroit pour qu'elle défile";
     let mut field = TextField::new(FieldKind::Text, long, 128);
     let rect = Rect::new(10, 10, 120, look.control);
@@ -1458,7 +1428,7 @@ fn a_section_folds_by_its_row_and_turns_by_its_switch() {
 
 #[test]
 fn the_head_of_a_section_draws_its_chevron_in_the_ink_of_its_title_and_its_value_as_a_row() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let row = Rect::new(0, 0, 300, look.control);
     let spec = SectionSpec {
         title: "Atmosphère",
@@ -1525,12 +1495,21 @@ fn a_switch_turns_on_a_click_on_it() {
     );
 }
 
+/// The options of the lists of three lines of these tests.
+const THREE_OPTIONS: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
+
+/// A list of `THREE_OPTIONS` at (10, 10), 200 wide, in a room of 800 by 600: the look and the text
+/// it is laid with, the room, and the rectangle of its field.
+fn three_options_rig() -> (Look, Text, Rect, Rect) {
+    let (look, text) = look_and_text();
+    let rect = Rect::new(10, 10, 200, look.control);
+    (look, text, Rect::new(0, 0, 800, 600), rect)
+}
+
 #[test]
 fn a_menu_a_click_opened_stays_open_when_the_pointer_leaves_its_window_for_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 600);
-    let rect = Rect::new(10, 10, 200, look.control);
-    let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
+    let (look, text, bounds, rect) = three_options_rig();
+    let options = THREE_OPTIONS;
     // A list of a field: opened by a click, the pointer leaves the window for the list, enters
     // it, and a click on its third line chooses it.
     let mut list = Select::default();
@@ -1547,10 +1526,7 @@ fn a_menu_a_click_opened_stays_open_when_the_pointer_leaves_its_window_for_it() 
         .surface((&text, &look), (&options, 0))
         .map(|surface| surface.place(bounds))
         .unwrap_or_else(|| panic!("the list is open"));
-    let third = (
-        50.0,
-        (look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
-    );
+    let third = (50.0, list_line_y(&look, 2));
     let size = (menu.w, menu.h);
     let in_list = |list: &mut Select, event| list.event_surface(event, &look, (&options, 0), size);
     in_list(&mut list, Event::Move(third, NONE));
@@ -1582,10 +1558,8 @@ fn a_menu_a_click_opened_stays_open_when_the_pointer_leaves_its_window_for_it() 
 
 #[test]
 fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 600);
-    let rect = Rect::new(10, 10, 200, look.control);
-    let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
+    let (look, text, bounds, rect) = three_options_rig();
+    let options = THREE_OPTIONS;
     let mut list = Select::default();
     let play = |list: &mut Select, event: Event<'_>| list.event_field(event, rect, (&options, 0));
     let placed = |list: &Select, rect: Rect| {
@@ -1599,10 +1573,7 @@ fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
     assert!(menu.y >= rect.bottom(), "under the field");
     assert!(menu.w >= rect.w, "at least as wide as the field");
     // The third line, in the pixels of its surface: past the padding, two lines and two gaps.
-    let third = (
-        50.0,
-        (look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
-    );
+    let third = (50.0, list_line_y(&look, 2));
     let size = (menu.w, menu.h);
     let in_list = |list: &mut Select, event| list.event_surface(event, &look, (&options, 0), size);
     play(&mut list, Event::Up(field, NONE));
@@ -2125,7 +2096,7 @@ fn sheet(
     );
     // A list, its menu open (in a window of its own, not drawn here); a slider; buttons; tools; a
     // view that scrolls.
-    let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
+    let options = THREE_OPTIONS;
     let closed = Rect::new(left, row(8.0), at(180.0), look.control);
     Select::default().draw(canvas, text, look, closed, options[0]);
     let list_rect = Rect::new(left, row(13.0), at(150.0), look.control);

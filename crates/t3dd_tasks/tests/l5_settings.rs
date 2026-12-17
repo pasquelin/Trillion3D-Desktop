@@ -703,8 +703,41 @@ fn machine_of(units: u32) -> FactSet {
             l1d_bytes: 0,
             l2_bytes: 0,
             cores_per_l2: 0,
+            frame_workers: 0,
         }])),
     )
+}
+
+/// No rule of `task.*` reads `CpuLevel::frame_workers`: a fact pushed again where only the frame
+/// workers of its levels change gives every setting of the domain the same value, so it never
+/// starts the plan of the workers again (docs/design/reglages.md amendment 38 point 1).
+#[test]
+fn frame_workers_change_no_task_setting() {
+    let with_frame_workers = |frame_workers: u32| {
+        let FactValue::Levels(levels) = machine_of(8)
+            .get(t3dd_settings::fact_names::CPU_LEVELS)
+            .clone()
+        else {
+            panic!("the machine has levels");
+        };
+        let mut levels = levels.into_vec();
+        for level in &mut levels {
+            level.frame_workers = frame_workers;
+        }
+        let facts = FactSet::new().with(
+            t3dd_settings::fact_names::CPU_LEVELS,
+            FactValue::Levels(levels.into_boxed_slice()),
+        );
+        registry(HostProfile::Development, facts)
+    };
+    let (none, some) = (with_frame_workers(0), with_frame_workers(6));
+    assert_eq!(none.len(), some.len());
+    assert!(!none.is_empty());
+    for at in 0..none.len() {
+        let key = t3dd_settings::SettingKey(u32::try_from(at).unwrap_or(u32::MAX));
+        let name = none.name(key);
+        assert_eq!(value(&none, name), value(&some, name), "{name}");
+    }
 }
 
 /// The effective common value of `name`, a count.

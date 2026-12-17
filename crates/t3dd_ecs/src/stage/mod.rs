@@ -316,7 +316,7 @@ pub use decl::{
     Activation, BuiltSystem, PhaseName, ReachRule, STEP_GRAPH_RELOAD, SystemClasses, SystemDecl,
     SystemOrder, SystemSetup,
 };
-pub use graph::{GraphSlot, GraphSystems};
+pub use graph::{GraphSlot, GraphSystems, SystemView};
 pub use need::{
     BlockRun, InboxNeed, NeedBuild, NeedPlan, QueryNeed, RowsAdded, RowsAddedNeed, RunCtx,
     SystemNeed, WakeAt,

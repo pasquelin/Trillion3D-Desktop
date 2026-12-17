@@ -115,8 +115,7 @@ mod tests {
 
     #[test]
     fn a_positive_axis_has_its_disc_at_the_end_of_its_arm_and_a_negative_one_a_faint_dot() {
-        let look = crate::widgets::test_kit::look(1.0);
-        let text = crate::widgets::test_kit::text(1.0);
+        let (look, text) = crate::widgets::test_kit::look_and_text();
         let mut canvas = sized_canvas(200, 200);
         let ground = rgb(80, 80, 80);
         canvas.fill(0, 0, 200, 200, ground);

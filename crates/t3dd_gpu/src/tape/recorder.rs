@@ -33,6 +33,7 @@ use crate::queue::QueueRole;
 use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
 use crate::settings::tape::WORD_BYTES;
+use crate::settings::timing::TimingScopes;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::cut::{
     AccessMask, PassKinds, StageMask, command_kinds, object_of, object_word, raw_of,
@@ -322,6 +323,10 @@ pub struct PassRecorder<'d> {
     /// yet (§3.9, `docs/design/gpu.md` amendment 29 line 1 (a)).
     serves: PassKinds,
     owes: PassKinds,
+    /// `gpu.timing.scopes` read once when the pass began: the same for all its ranges.
+    timing: TimingScopes,
+    /// The ranges of timing open in the tape, recorded or not.
+    timing_depth: u32,
 }
 
 /// The words of a command being written into a chunk.
@@ -396,6 +401,8 @@ impl<'d> PassRecorder<'d> {
             names_upload_ring: false,
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
+            timing: device.timing.scopes(),
+            timing_depth: 0,
         };
         recorder.write_accesses(header.accesses)?;
         Ok(recorder)
@@ -992,14 +999,35 @@ impl<'d> PassRecorder<'d> {
         ))
     }
 
-    /// Opens a range of timing.
+    /// Opens a range of timing. Recorded only when `gpu.timing.scopes`, as the pass began,
+    /// keeps its depth: `off` records nothing, `passes` the outer ranges alone.
+    ///
+    /// A tape kept and replayed (`gpu.md` §3.10) keeps the ranges recorded with the scopes of
+    /// the pass that recorded it until it is recorded again: a change of `gpu.timing.scopes`
+    /// reaches the passes recorded after it. The service point still pairs a replayed range by
+    /// the scopes in force, and drops what they drop.
     pub fn begin_timing(&mut self, label: TimingLabel) {
-        self.command(Opcode::BeginTiming, 1, |sink| sink.word(label.0.raw()));
+        let depth = self.timing_depth;
+        self.timing_depth = depth.saturating_add(1);
+        if self.timing.keeps(depth) {
+            self.command(Opcode::BeginTiming, 1, |sink| sink.word(label.0.raw()));
+        }
     }
 
-    /// Closes the last range of timing opened.
+    /// Closes the last range of timing opened; recorded when its beginning was.
     pub fn end_timing(&mut self) {
-        self.command(Opcode::EndTiming, 0, |_| {});
+        let Some(depth) = self.timing_depth.checked_sub(1) else {
+            // An end without a beginning: recorded while the times are on, to be dropped and
+            // counted when it is read; under `off`, nothing is recorded.
+            if self.timing != TimingScopes::Off {
+                self.command(Opcode::EndTiming, 0, |_| {});
+            }
+            return;
+        };
+        self.timing_depth = depth;
+        if self.timing.keeps(depth) {
+            self.command(Opcode::EndTiming, 0, |_| {});
+        }
     }
 
     /// Ends the pass: its tape, or, when the reservoir was empty on the way or a command was
@@ -1617,10 +1645,17 @@ mod tests {
             .take_range(16, 16)
             .unwrap_or_else(|| panic!("a range"));
         let mut round = 0_u8;
+        // A range of timing around the pass, and one inside it: interned before the count.
+        let label = TimingLabel(
+            t3dd_collections::intern("gpu.test.recorded")
+                .unwrap_or_else(|error| panic!("{error:?}")),
+        );
         let mut record = || {
             let mut recorder = device
                 .begin_copy(&HEADER)
                 .unwrap_or_else(|error| panic!("a pass: {error}"));
+            recorder.begin_timing(label);
+            recorder.begin_timing(label);
             // An upload, its writer lent in place.
             let sent = recorder.upload(mark.len(), &mut |bytes| {
                 assert!(bytes.write(0, &mark).is_ok());
@@ -1639,6 +1674,8 @@ mod tests {
                 let pushed = recorder.push_data(&[1, 2, 3, 4, 5]);
                 assert!(pushed.is_ok());
             }
+            recorder.end_timing();
+            recorder.end_timing();
             recorder
                 .finish()
                 .unwrap_or_else(|error| panic!("the tape: {error}"))

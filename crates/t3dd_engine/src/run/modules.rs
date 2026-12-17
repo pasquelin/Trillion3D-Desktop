@@ -94,6 +94,11 @@ impl DeclaredModules {
             .filter_map(|(module, declared)| Some((module, declared.stop_wait_setting()?)))
     }
 
+    /// The host of the modules born before the freeze.
+    pub(crate) fn host(&self) -> &ModuleHost {
+        &self.host
+    }
+
     /// The modules present, the sets of settings and the lists of codes they declare, in the order
     /// of the start: what a host that only declares them keeps for its program, which reads and
     /// follows those values and answers with those codes (`docs/design/core.md` amendment 110).

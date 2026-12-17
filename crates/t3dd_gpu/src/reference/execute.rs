@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_collections::{BoundedQueue, RankStock};
+use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_math::half::to_half;
 
 use crate::backend::objects::{
@@ -84,10 +84,11 @@ use crate::retire::widen;
 use crate::tape::cut::PassKinds;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
-    PLACE_FIELDS, ReadKind, RenderCounts, WordSink, header, places_overlap, ranges_overlap,
-    read_header,
+    PLACE_FIELDS, ReadKind, RenderCounts, TimingLabel, WordSink, header, places_overlap,
+    ranges_overlap, read_header,
 };
 use crate::tape::recorder::CommandTape;
+use crate::timing::TimestampMark;
 use crate::watch::ReserveCount;
 
 /// Fixed (format): why the reference skips a command it does not execute.
@@ -1887,6 +1888,15 @@ impl ReferenceDevice {
                 Ok(())
             }
             Opcode::ReadBack => self.encode_read_back(handles, words, length, out, head),
+            // A range of timing: its label copied, the clock read at its execution.
+            Opcode::BeginTiming | Opcode::EndTiming => {
+                let mut sink = Recorded(out);
+                sink.word(header(opcode, length));
+                for _ in 0..length {
+                    sink.word(words.word());
+                }
+                Ok(())
+            }
             // The reader yields neither the end of a chunk nor the head of declared accesses.
             Opcode::ChunkEnd
             | Opcode::Accesses
@@ -1895,9 +1905,7 @@ impl ReferenceDevice {
             | Opcode::DrawMesh
             | Opcode::Dispatch
             | Opcode::DispatchIndirect
-            | Opcode::BuildAccel
-            | Opcode::BeginTiming
-            | Opcode::EndTiming => Err((
+            | Opcode::BuildAccel => Err((
                 SkipReason::PathBlocked,
                 GpuError::PathBlocked {
                     capability: opcode.as_str(),
@@ -2187,14 +2195,14 @@ impl ReferenceDevice {
 
     /// Executes the words of the kept form `slot` and notes `value` on its case, the value of
     /// its last resubmission.
-    fn run_kept(&self, slot: NativeSlot, value: u64) {
+    fn run_kept(&self, slot: NativeSlot, queue: NativeQueue, value: u64) {
         let Some(mut form) = self.execution.kept_form(slot) else {
             return;
         };
         if form.generation != slot.generation() {
             return;
         }
-        self.execute(&form.words.words);
+        self.execute(&form.words.words, (queue, value));
         form.last = value;
     }
 
@@ -2212,8 +2220,9 @@ impl ReferenceDevice {
         }
     }
 
-    /// Executes the words of one batch, in order.
-    fn execute(&self, words: &[AtomicU32]) {
+    /// Executes the words of one batch, in order, in `submission`: its native queue and the value
+    /// it signals.
+    fn execute(&self, words: &[AtomicU32], submission: (NativeQueue, u64)) {
         let mut at = 0;
         while let Some(head) = words.get(at) {
             // Relaxed: the words were written under the lock of their case, held here.
@@ -2223,7 +2232,7 @@ impl ReferenceDevice {
             let start = at + 1;
             at = start + widen(length);
             let command = CommandWords::new(words.get(start..at).unwrap_or(&[]));
-            if self.execute_command(opcode, command).is_none() {
+            if self.execute_command(opcode, command, submission).is_none() {
                 self.execution
                     .skipped_at_submit
                     .fetch_add(1, Ordering::Relaxed);
@@ -2236,8 +2245,14 @@ impl ReferenceDevice {
         self.execution.shape(word.index, word.generation)
     }
 
-    /// Executes one command; `None` when an object it names was released since its encoding.
-    fn execute_command(&self, opcode: Opcode, mut words: CommandWords<'_>) -> Option<()> {
+    /// Executes one command of a submission: its native queue and the value it signals;
+    /// `None` when an object it names was released since its encoding.
+    fn execute_command(
+        &self,
+        opcode: Opcode,
+        mut words: CommandWords<'_>,
+        (queue, value): (NativeQueue, u64),
+    ) -> Option<()> {
         match opcode {
             Opcode::CopyBuffer => {
                 let (from, offset, bytes) = words.range()?;
@@ -2330,6 +2345,16 @@ impl ReferenceDevice {
                 Some(())
             }
             Opcode::ReadBack => self.execute_read_back(words),
+            Opcode::BeginTiming => {
+                let label = NameId::from_raw(words.word())?;
+                self.timing
+                    .write(queue, value, TimestampMark::Begin(TimingLabel(label)));
+                Some(())
+            }
+            Opcode::EndTiming => {
+                self.timing.write(queue, value, TimestampMark::End);
+                Some(())
+            }
             _ => Some(()),
         }
     }
@@ -2589,10 +2614,10 @@ impl SubmitBackend for ReferenceDevice {
         let mut entries = batches.kept().iter().peekable();
         for (rank, batch) in batches.as_slice().iter().enumerate() {
             while let Some(entry) = entries.next_if(|entry| widen(entry.before) <= rank) {
-                self.run_kept(entry.slot, value);
+                self.run_kept(entry.slot, queue, value);
             }
             if let Some(mut held) = batch.named().and_then(|(case, ..)| execution.case(case)) {
-                self.execute(&held.words.words);
+                self.execute(&held.words.words, (queue, value));
                 let present = held.present.take();
                 drop(held);
                 if let Some(present) = present {
@@ -2605,7 +2630,7 @@ impl SubmitBackend for ReferenceDevice {
             }
         }
         for entry in entries {
-            self.run_kept(entry.slot, value);
+            self.run_kept(entry.slot, queue, value);
         }
         for mut batch in batches.drain() {
             if !batch.is_empty() && takes_reserve(&batch) {

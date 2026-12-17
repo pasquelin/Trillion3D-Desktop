@@ -785,7 +785,7 @@ mod tests {
     use super::{Centres, IMAGE_CHANNELS, ImagePane, ImageRefused, TapTable, fitted};
     use crate::canvas::{Pixel, rgb};
     use crate::icons::Icon;
-    use crate::widgets::test_kit::{count_of, filled_canvas, look, text};
+    use crate::widgets::test_kit::{count_of, filled_canvas, look, look_and_text, text};
     use crate::widgets::{Look, Rect};
 
     /// An image of `width` by `height`, each pixel `color` (red, green, blue, alpha).
@@ -849,7 +849,7 @@ mod tests {
     /// the room around it the ground of the panel.
     #[test]
     fn an_image_at_its_own_size_lands_pixel_for_pixel() {
-        let (text, look) = (text(1.0), look(1.0));
+        let (look, text) = look_and_text();
         let image: Vec<u8> = (0..8 * 4)
             .flat_map(|at: u8| [at * 7, 255 - at * 5, at * 3 + 9, 255])
             .collect();
@@ -877,7 +877,7 @@ mod tests {
     /// the numbers (which would give 128, a darker grey).
     #[test]
     fn an_image_shrunk_keeps_the_mean_of_its_light() {
-        let (text, look) = (text(1.0), look(1.0));
+        let (look, text) = look_and_text();
         let image: Vec<u8> = (0..16 * 16)
             .flat_map(|at: usize| {
                 let lit = (at % 16 + at / 16).is_multiple_of(2);
@@ -904,7 +904,7 @@ mod tests {
     /// drawing at that size allocates nothing.
     #[test]
     fn an_image_prepared_is_only_copied_when_drawn() {
-        let (text, look) = (text(1.0), look(1.0));
+        let (look, text) = look_and_text();
         let rect = Rect::new(0, 0, 160, 90);
         let mut pane = ImagePane::new();
         assert_eq!(
@@ -1017,7 +1017,7 @@ mod tests {
     /// While the size moves, a drawing that copies the image scaled before allocates nothing.
     #[test]
     fn a_copy_while_the_size_moves_allocates_nothing() {
-        let (text, look) = (text(1.0), look(1.0));
+        let (look, text) = look_and_text();
         let mut pane = ImagePane::new();
         assert_eq!(
             pane.show((64, 48), &plain(64, 48, [30, 60, 90, 255])),
@@ -1044,7 +1044,7 @@ mod tests {
     /// scaled again, and the pane stays stale; at a size that rests, it is scaled once.
     #[test]
     fn while_the_size_moves_the_image_is_copied_and_scaled_once_at_rest() {
-        let (text, look) = (text(1.0), look(1.0));
+        let (look, text) = look_and_text();
         let mut pane = ImagePane::new();
         assert_eq!(
             pane.show((640, 360), &plain(640, 360, [30, 60, 90, 255])),
@@ -1075,7 +1075,7 @@ mod tests {
     /// takes, about twice the step between two rows shown and two, never the whole image.
     #[test]
     fn an_image_shrunk_keeps_only_a_ring_of_rows() {
-        let (text, look) = (text(1.0), look(1.0));
+        let (look, text) = look_and_text();
         let mut pane = ImagePane::new();
         assert_eq!(
             pane.show((1920, 1080), &plain(1920, 1080, [40, 80, 120, 255])),
@@ -1098,7 +1098,7 @@ mod tests {
     /// pixel shown sum to the whole however many they are.
     #[test]
     fn an_image_shrunk_to_a_few_pixels_keeps_its_white() {
-        let (text, look) = (text(1.0), look(1.0));
+        let (look, text) = look_and_text();
         let white = [255, 255, 255, 255];
         let mut pane = ImagePane::new();
         assert_eq!(pane.show((18_331, 1), &plain(18_331, 1, white)), Ok(()));
@@ -1122,7 +1122,7 @@ mod tests {
     /// it lies over the ground by half.
     #[test]
     fn an_image_shrunk_keeps_its_colour() {
-        let (text, look) = (text(1.0), look(1.0));
+        let (look, text) = look_and_text();
         let colour = [200, 30, 90, 255];
         let mut pane = ImagePane::new();
         assert_eq!(pane.show((12, 12), &plain(12, 12, colour)), Ok(()));
@@ -1174,7 +1174,7 @@ mod tests {
     /// With no image, the pane shows the empty state: its glyph, in the middle of the ground.
     #[test]
     fn a_pane_with_no_image_shows_the_empty_state() {
-        let (text, look) = (text(1.0), look(1.0));
+        let (look, text) = look_and_text();
         let mut canvas = filled_canvas(300, 200, rgb(9, 9, 9));
         let mut pane = ImagePane::new();
         let rect = Rect::new(0, 0, 300, 200);
