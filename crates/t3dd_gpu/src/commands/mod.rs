@@ -11,6 +11,7 @@ pub(crate) mod read;
 pub(crate) mod status;
 pub(crate) mod surface;
 pub(crate) mod timing;
+pub(crate) mod validate;
 
 use std::sync::Arc;
 

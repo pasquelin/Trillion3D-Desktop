@@ -1301,21 +1301,17 @@ mod tests {
         TaskError, until,
     };
     use crate::queue::Band;
-    use crate::test_support::{FinishingNode, IdleBlocks, start_without_workers};
-    use crate::threads::{CoreOccupancy, NoThreads};
+    use crate::test_support::{
+        FinishingNode, IdleBlocks, start_without_workers, threadless_on_one_core,
+    };
+    use crate::threads::CoreOccupancy;
 
     /// A scheduler without workers nor threads, on `SchedulerConfig::for_tests(0, 0)`, its
     /// settings `adjust`ed.
     fn threadless(adjust: impl FnOnce(&mut SchedulerConfig)) -> Scheduler {
         let mut config = SchedulerConfig::for_tests(0, 0);
         adjust(&mut config);
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
-        scheduler
+        threadless_on_one_core(&config)
     }
 
     /// Installs in `slot` a graph of one node that finishes.

@@ -2049,17 +2049,28 @@ mod tests {
         });
     }
 
+    /// The word of a place whose job of generation 1 runs, the word of its cancel, and a thread
+    /// that cancels that job.
+    fn cancelling_the_first() -> (
+        Arc<AtomicU64>,
+        Arc<AtomicU64>,
+        thread::JoinHandle<Cancelled>,
+    ) {
+        let word_of = Arc::new(AtomicU64::new(word(1, RUNNING)));
+        let cancel = Arc::new(AtomicU64::new(0));
+        let canceller = {
+            let (word_of, cancel) = (Arc::clone(&word_of), Arc::clone(&cancel));
+            thread::spawn(move || cancel_place::<Explored>(&word_of, &cancel, 1))
+        };
+        (word_of, cancel, canceller)
+    }
+
     /// A cancel of the job of generation 1 races its end and a new job that takes the place
     /// and is never cancelled (amendment 23 point 2): the new job reads no cancel.
     #[test]
     fn job_cancel_never_reaches_the_next_job_of_its_place() {
         checker().check(|| {
-            let word_of = Arc::new(AtomicU64::new(word(1, RUNNING)));
-            let cancel = Arc::new(AtomicU64::new(0));
-            let late = {
-                let (word_of, cancel) = (Arc::clone(&word_of), Arc::clone(&cancel));
-                thread::spawn(move || cancel_place::<Explored>(&word_of, &cancel, 1))
-            };
+            let (word_of, cancel, late) = cancelling_the_first();
             word_of.store(word(2, QUEUED), Ordering::SeqCst);
             assert!(late.join().is_ok());
             assert!(
@@ -2074,12 +2085,7 @@ mod tests {
     #[test]
     fn job_late_cancel_never_hides_the_next() {
         checker().check(|| {
-            let word_of = Arc::new(AtomicU64::new(word(1, RUNNING)));
-            let cancel = Arc::new(AtomicU64::new(0));
-            let late = {
-                let (word_of, cancel) = (Arc::clone(&word_of), Arc::clone(&cancel));
-                thread::spawn(move || cancel_place::<Explored>(&word_of, &cancel, 1))
-            };
+            let (word_of, cancel, late) = cancelling_the_first();
             // The job ends, the next takes the place and is cancelled.
             word_of.store(word(2, QUEUED), Ordering::SeqCst);
             assert_eq!(
@@ -2099,12 +2105,7 @@ mod tests {
     #[test]
     fn job_cancel_reaches_a_job_that_pauses() {
         checker().check(|| {
-            let word_of = Arc::new(AtomicU64::new(word(1, RUNNING)));
-            let cancel = Arc::new(AtomicU64::new(0));
-            let canceller = {
-                let (word_of, cancel) = (Arc::clone(&word_of), Arc::clone(&cancel));
-                thread::spawn(move || cancel_place::<Explored>(&word_of, &cancel, 1))
-            };
+            let (word_of, cancel, canceller) = cancelling_the_first();
             let paused = pause_unless_cancelled::<Explored>(&word_of, &cancel, 1);
             let cancelled_with = canceller.join().unwrap_or(Cancelled::Gone);
             let posts = u32::from(paused == Paused::Resumed)
@@ -2242,12 +2243,11 @@ mod energy_tests {
 #[cfg(test)]
 pub(crate) mod panic_tests {
     use std::backtrace::Backtrace;
-    use t3dd_topology::CpuTopology;
 
     use t3dd_command::BackgroundRunner;
 
-    use crate::test_support::start_without_workers;
-    use crate::threads::NoThreads;
+    use crate::SchedulerConfig;
+    use crate::test_support::threadless_on_one_core;
 
     /// This thread taken off the capture of stacks when it drops, even past a panic.
     struct CaptureOn;
@@ -2273,12 +2273,7 @@ pub(crate) mod panic_tests {
     /// stack the hook kept for that panic is let go, not kept until the next panic.
     #[test]
     fn a_stack_the_registry_caught_is_let_go() {
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = start_without_workers(&topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
+        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
         let runner = scheduler.job_runner(std::sync::Weak::new());
         let (caught, left) = stack_left_by(|| {
             let caught = std::panic::catch_unwind(|| panic!("a handler of the test panics"));
@@ -2296,12 +2291,7 @@ pub(crate) mod panic_tests {
     /// (`commandes.md` amendment 75, `ordonnanceur.md` amendment 65).
     #[test]
     fn a_refusal_says_a_stop_by_its_code() {
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = start_without_workers(&topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
+        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
         let runner = scheduler.job_runner(std::sync::Weak::new());
         assert!(runner.refused_for_stop(&super::refusal(&crate::TaskError::Stopping)));
         assert!(!runner.refused_for_stop(&super::refusal(&crate::TaskError::JobTableFull)));

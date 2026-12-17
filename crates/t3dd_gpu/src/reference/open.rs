@@ -298,6 +298,11 @@ impl DeviceBackend for ReferenceDevice {
         // The reference never waits by slices: its waits are woken by the queues they await.
     }
 
+    fn has_layouts(&self) -> bool {
+        // The reference holds no layout: an image is read as written.
+        false
+    }
+
     fn verify_package(
         &self,
         table: &[u8],
@@ -385,7 +390,8 @@ pub(super) fn open(
         options.image_case_bound()?,
         options.tapes.background_reserves()?,
         options.tapes.kept_tapes()?,
-    )?;
+    )?
+    .checking_declared(options.validate.declared_accesses);
     Ok(Box::new(ReferenceDevice {
         pipelines: ReferencePipelines::new(
             objects.device(),

@@ -274,6 +274,33 @@ fn call_id(job: JobId) -> ProviderCallId {
     ProviderCallId(job.raw().to_word())
 }
 
+/// Calls `demo.set` with the value `round` from `source`, steps `track` and gives the answer
+/// back, the allocations counted: none once warm, from the round 8 on.
+#[track_caller]
+fn host_call_allocates_nothing_once_warm(
+    registry: &Registry,
+    source: &mut CallSource,
+    track: &mut Track,
+    answers: &mut KeptAnswers,
+    args: &mut ValueArgs,
+    round: i32,
+) {
+    args.value = i64::from(round);
+    let counted = allocations_of!(|| {
+        let ticket = registry.call(source, CallRequest::lent("demo.set", args));
+        let CallTicket::Queued(invocation) = ticket else {
+            return;
+        };
+        track.step(registry);
+        if let Some(envelope) = answers.take(registry, invocation) {
+            source.give_back(envelope);
+        }
+    });
+    if round >= 8 {
+        assert_eq!(counted, 0, "round {round}");
+    }
+}
+
 /// The final answer to `invocation`, once out.
 fn final_answer(registry: &Registry, invocation: InvocationId) -> Outcome<Box<Envelope>> {
     final_answer_among(registry, &mut KeptAnswers::default(), invocation)
@@ -328,6 +355,15 @@ pub(super) fn enable(
     catalogue: Vec<u8>,
 ) -> Outcome<Box<Envelope>> {
     enable_with(registry, jobs, script, ProviderOutcome::Written(catalogue))
+}
+
+/// A federated registry of the settings of the tests, the provider `dev` declared on it and its
+/// catalogue of the tooling inscribed: the registry, its jobs and the script of `dev`.
+fn enabled_federation() -> Outcome<(Registry, Arc<HeldJobs>, Arc<Script>)> {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    enable(&registry, &jobs, &script, tooling())?;
+    Ok((registry, jobs, script))
 }
 
 /// The result of an envelope, as a JSON value read back from its writing.
@@ -424,9 +460,7 @@ fn a_provider_s_commands_enter_after_the_freeze_in_a_new_generation() -> Outcome
 
 #[test]
 fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut heard = Heard::of(&registry, &["command.catalog_changed"])?;
     let generation = registry.generation();
     let builds = registry.catalog_builds();
@@ -611,9 +645,7 @@ fn a_provider_domain_taken_by_the_host_is_refused() -> Outcome {
 
 #[test]
 fn a_federated_call_is_a_job_whatever_its_class() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let result = json!({"text": "ok", "steps": [1, 2], "ratio": 0.1});
     for (name, args) in [
         ("dev.check.run", "{\"steps\":2}"),
@@ -667,9 +699,7 @@ fn a_federated_call_is_a_job_whatever_its_class() -> Outcome {
 
 #[test]
 fn the_answer_goes_to_the_caller_s_source() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let (mut first, _) = open_local(&registry)?;
     let (mut second, _) = open_local(&registry)?;
     let mut linked = linked_agent(3);
@@ -701,9 +731,7 @@ fn the_answer_goes_to_the_caller_s_source() -> Outcome {
 
 #[test]
 fn the_tool_s_event_lines_move_job_progress() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut heard = Heard::of(&registry, &["job.progress"])?;
     let mut source = local_person(true);
     let pending = call_federated(
@@ -768,9 +796,7 @@ fn the_tool_s_event_lines_move_job_progress() -> Outcome {
 
 #[test]
 fn a_queued_call_cancelled_is_skipped() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut source = local_person(true);
     let pending = call_federated(
         &registry,
@@ -834,9 +860,7 @@ fn an_in_flight_persist_cancelled_says_written_unknown() -> Outcome {
 
 #[test]
 fn a_cancel_that_meets_an_end_stays_cancelled() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     script.deaf_to_cancels.store(true, Ordering::Relaxed);
     for (status, written) in [
         ("done", "all"),
@@ -870,9 +894,7 @@ fn a_cancel_that_meets_an_end_stays_cancelled() -> Outcome {
 
 #[test]
 fn each_outcome_reaches_the_caller_with_its_code() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let outcomes = [
         (ProviderOutcome::Busy, codes::BUSY),
         (
@@ -944,9 +966,7 @@ fn each_outcome_reaches_the_caller_with_its_code() -> Outcome {
 
 #[test]
 fn a_reply_dropped_unanswered_ends_the_call_failed() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut source = local_person(true);
     let pending = call_federated(
         &registry,
@@ -1048,9 +1068,7 @@ fn the_mailbox_never_overflows() -> Outcome {
 
 #[test]
 fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut source = local_person(true);
     let first = call_federated(
         &registry,
@@ -1142,9 +1160,7 @@ fn a_connection_that_saw_an_older_generation_asks_a_person_first() -> Outcome {
 
 #[test]
 fn a_name_back_with_the_same_entry_keeps_its_rank_and_its_generation() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut agent = linked_agent(8);
     sees_the_catalogue(&registry, &mut agent)?;
     let first = call_federated(
@@ -1185,9 +1201,7 @@ fn a_name_back_with_the_same_entry_keeps_its_rank_and_its_generation() -> Outcom
 
 #[test]
 fn a_replaced_registry_takes_its_providers_again() -> Outcome {
-    let (old, old_jobs) = federated_registry(&settings())?;
-    let (old_script, _) = declare_dev(&old)?;
-    enable(&old, &old_jobs, &old_script, tooling())?;
+    let (old, old_jobs, old_script) = enabled_federation()?;
     let mut agent = linked_agent(9);
     sees_the_catalogue(&old, &mut agent)?;
     let in_flight = call_federated(
@@ -1233,9 +1247,7 @@ fn a_replaced_registry_takes_its_providers_again() -> Outcome {
 
 #[test]
 fn typed_arguments_to_a_federated_command_are_refused() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut source = local_person(true);
     let value = answered_now(
         &registry,
@@ -1276,9 +1288,7 @@ fn listed(registry: &Registry) -> Outcome<Value> {
 
 #[test]
 fn a_failed_reread_keeps_the_commands_inscribed() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let generation = registry.generation();
     let failed = enable_with(
         &registry,
@@ -1392,9 +1402,7 @@ fn provider_list_says_state_generation_and_last_error() -> Outcome {
 
 #[test]
 fn a_relayed_code_is_read_by_its_text() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut source = local_person(true);
     let pending = call_federated(
         &registry,
@@ -1465,9 +1473,7 @@ fn a_relayed_code_is_read_by_its_text() -> Outcome {
 
 #[test]
 fn a_host_call_allocates_nothing_more_with_the_federation_on() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, _jobs, _script) = enabled_federation()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     source.reserve_envelopes(&registry);
@@ -1478,20 +1484,14 @@ fn a_host_call_allocates_nothing_more_with_the_federation_on() -> Outcome {
         .map(|federation| federation.today_reads.load(Ordering::Relaxed));
     let mut args = ValueArgs::default();
     for round in 0..200 {
-        args.value = i64::from(round);
-        let counted = allocations_of!(|| {
-            let ticket = registry.call(&mut source, CallRequest::lent("demo.set", &args));
-            let CallTicket::Queued(invocation) = ticket else {
-                return;
-            };
-            track.step(&registry);
-            if let Some(envelope) = answers.take(&registry, invocation) {
-                source.give_back(envelope);
-            }
-        });
-        if round >= 8 {
-            assert_eq!(counted, 0, "round {round}");
-        }
+        host_call_allocates_nothing_once_warm(
+            &registry,
+            &mut source,
+            &mut track,
+            &mut answers,
+            &mut args,
+            round,
+        );
     }
     assert_eq!(track.world.value, 199);
     // The catalogue of today was never read for a command of the host.
@@ -1535,9 +1535,7 @@ fn a_provider_woken_through_the_registry_is_served_by_the_next_pass() -> Outcome
 
 #[test]
 fn a_federated_command_is_never_a_step_of_a_batch() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, _jobs, script) = enabled_federation()?;
     let refused = call_as_person(
         &registry,
         RUN_BATCH,
@@ -1614,9 +1612,7 @@ fn a_cancel_before_the_reading_is_asked_never_lets_it_leave() -> Outcome {
 
 #[test]
 fn disable_stops_a_call_admitted_before_it_leaves_and_a_reading_in_flight() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     // A reading in flight, which the disable cancels.
     let reading = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     jobs.run_once(&registry);
@@ -1800,9 +1796,7 @@ fn a_person_asked_to_confirm_sees_the_name_of_the_federated_command() -> Outcome
 
 #[test]
 fn a_federated_call_takes_its_envelope_from_the_reserve_and_chases_none_of_the_host() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     source.reserve_envelopes(&registry);
@@ -1823,29 +1817,21 @@ fn a_federated_call_takes_its_envelope_from_the_reserve_and_chases_none_of_the_h
         let end = answers.take_final(&registry, invocation).ok_or("no end")?;
         source.give_back(end);
         // Then a call of the host, which allocates nothing once warm.
-        args.value = i64::from(round);
-        let counted = allocations_of!(|| {
-            let ticket = registry.call(&mut source, CallRequest::lent("demo.set", &args));
-            let CallTicket::Queued(invocation) = ticket else {
-                return;
-            };
-            track.step(&registry);
-            if let Some(envelope) = answers.take(&registry, invocation) {
-                source.give_back(envelope);
-            }
-        });
-        if round >= 8 {
-            assert_eq!(counted, 0, "round {round}");
-        }
+        host_call_allocates_nothing_once_warm(
+            &registry,
+            &mut source,
+            &mut track,
+            &mut answers,
+            &mut args,
+            round,
+        );
     }
     Ok(())
 }
 
 #[test]
 fn command_call_reaches_a_federated_command() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let pending = call_as_person(
         &registry,
         CALL_BY_NAME,
@@ -1901,9 +1887,7 @@ fn a_refused_catalogue_interns_none_of_its_names() -> Outcome {
 
 #[test]
 fn the_gate_never_admits_a_command_being_withdrawn_with_the_new_epoch() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     // The disable comes between the read of the epoch and the read of the catalogue of today.
     let hooked = registry
         .federation
@@ -1993,9 +1977,7 @@ fn a_disable_during_a_hand_over_never_leaves_a_call_after_the_close() -> Outcome
 
 #[test]
 fn a_relayed_needs_confirmation_leaves_no_key_in_flight() -> Outcome {
-    let (registry, jobs) = federated_registry(&settings())?;
-    let (script, _) = declare_dev(&registry)?;
-    enable(&registry, &jobs, &script, tooling())?;
+    let (registry, jobs, script) = enabled_federation()?;
     let mut agent = linked_agent(12);
     agent.keep_request_keys(8, u64::MAX);
     let pending = call_federated(

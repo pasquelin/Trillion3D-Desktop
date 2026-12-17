@@ -577,21 +577,7 @@ impl SwitchQueue<Explored> {
             return PlaceRead::Elsewhere;
         }
         let request = place.request.load(Ordering::Acquire);
-        match first.state() {
-            PlaceState::Deposited => PlaceRead::Deposited { request },
-            PlaceState::Taken => PlaceRead::Taken { request },
-            PlaceState::Answered => PlaceRead::Answered {
-                request,
-                outcome: self.outcome_of(
-                    PlaceUse {
-                        rank,
-                        count: first.count(),
-                    },
-                    &mut [],
-                ),
-            },
-            PlaceState::Free | PlaceState::Refused => PlaceRead::Elsewhere,
-        }
+        self.read_kept(rank, first, request)
     }
 
     /// Reconstruction (QF11): the late read done once, thrown away on any change of the word,
@@ -613,6 +599,12 @@ impl SwitchQueue<Explored> {
         if second.count() != first.count() || second.state() != first.state() {
             return PlaceRead::Moved;
         }
+        self.read_kept(rank, first, request)
+    }
+
+    /// The end of the late read of a reconstruction that keeps `first`, the word of the place of
+    /// `rank`, and `request`: by its state, the outcome read when it says answered.
+    fn read_kept(&self, rank: u32, first: PlaceWord, request: u64) -> PlaceRead {
         match first.state() {
             PlaceState::Deposited => PlaceRead::Deposited { request },
             PlaceState::Taken => PlaceRead::Taken { request },

@@ -1043,7 +1043,7 @@ mod tests {
     /// written at the first pass, the opening refused while a retirement holds the region.
     #[test]
     fn a_failed_retire_never_refuses_a_reopening() {
-        /// The openings tried, at least, while the retirements run.
+        /// The openings tried, at least, once the retirements run.
         const OPENINGS: usize = 20_000;
         for (adapter, api) in paths() {
             let opened = open(adapter, &options(api)).must();
@@ -1052,25 +1052,37 @@ mod tests {
             let live = ring.upload_slice(REGIONS.get() - 1, SLICE).must();
             let reached = Some(reached_value(device));
             let done = AtomicBool::new(false);
+            let retired = AtomicU64::new(0);
             std::thread::scope(|scope| {
                 let retiring = scope.spawn(|| {
-                    let mut tries = 0_u64;
                     while !done.load(Ordering::Acquire) {
                         assert_eq!(ring.retire(device), Ok(RetireOutcome::NotYet), "{api:?}");
-                        tries += 1;
+                        retired.fetch_add(1, Ordering::Release);
                     }
-                    tries
                 });
                 let _raise = RaiseOnDrop(&done);
-                for _ in 0..OPENINGS {
+                // The openings begin once the retiring thread ran, and go on until a retirement
+                // ran between them: never a count of openings supposed long enough.
+                wait_until("the retiring thread never ran a retirement", || {
+                    retired.load(Ordering::Acquire) > 0
+                });
+                let before = retired.load(Ordering::Acquire);
+                let start = std::time::Instant::now();
+                let mut openings = 0;
+                while openings < OPENINGS || retired.load(Ordering::Acquire) == before {
+                    assert!(
+                        start.elapsed() < crate::common::FAULT_DELAY,
+                        "{api:?}: no retirement ran during the openings"
+                    );
                     let outcome = ring.begin_region(device, 0, reached);
                     assert!(
                         matches!(outcome, Ok(RegionOutcome::Opened | RegionOutcome::NotYet)),
                         "{api:?}: {outcome:?}"
                     );
+                    openings += 1;
                 }
                 drop(_raise);
-                assert!(retiring.join().must() > 0, "{api:?}: no retirement ran");
+                retiring.join().must();
             });
             drop(live);
         }

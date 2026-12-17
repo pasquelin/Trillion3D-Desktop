@@ -6,10 +6,13 @@
 
 #[path = "common/holders.rs"]
 mod holders;
+#[path = "common/kinds.rs"]
+mod kinds;
 #[path = "common/rounds.rs"]
 mod rounds;
 
 use holders::holders_of;
+use kinds::{Count, Follows, Mark, Note, Spot, Tally};
 use rounds::{MEASURED, WARM};
 use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::query::QueryState;
@@ -18,46 +21,12 @@ use t3dd_ecs::{
     BatchOrigin, Component, CreationBatch, EcsError, EntityHandle, ExtractMode, ExtractSelection,
     ReflectedValues, TypeRegistry, World, component_set,
 };
-use t3dd_reflect::Reflect;
 
 use t3dd_base::test_support::Outcome;
 
-/// A count: every entity of the tests has one.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "reused.count")]
-struct Count(u32);
-
-/// A mark: the companion of a spot.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "reused.mark")]
-struct Mark(u16);
-
-/// A tally.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "reused.tally")]
-struct Tally(u64);
-
-/// A spot: given with its companion, `Mark`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "reused.spot")]
-#[component(companion = Mark)]
-struct Spot(u32);
-
-/// A note kept by entity.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "reused.note")]
-#[component(storage = "keyed")]
-struct Note(u8);
-
-/// What an entity follows: a link, one target, removed with it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "reused.follows")]
-#[component(relation(targets = "one", on_target_destroyed = "remove"))]
-struct Follows;
-
 /// The types of the tests.
 static REUSED: t3dd_ecs::ComponentSet =
-    component_set!(reused: Count, Mark, Tally, Spot, Note, Follows);
+    component_set!(kinds: Count, Mark, Tally, Spot, Note, Follows);
 
 /// Fixed (test): the rows of each section of the batch of a round: a few shots of a step.
 const SHOTS: u32 = 8;

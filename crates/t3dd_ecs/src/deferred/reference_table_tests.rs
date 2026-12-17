@@ -4,7 +4,9 @@
 use t3dd_base::test_support::allocations_of;
 use t3dd_reflect::{ReflectError, Reflected};
 
+use super::SectionId;
 use super::reference_table::{DESCRIPTIONS_WALKED, STACK_LOWEST, TABLE_WALKED, TABLES_MADE};
+use super::test_chains::nested_chain;
 use super::values::{deepest_frames, map_entity_references};
 use crate::entity::EntityHandle;
 use crate::registry::error::EcsError;
@@ -99,53 +101,17 @@ struct Back {
     rings: Vec<Ring>,
 }
 
-/// A chain of distinct structures, each holding the next, the last a reference, one byte of a
-/// path a structure.
-macro_rules! chain {
-    ($last:ident $last_name:tt) => {
-        #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
-        #[reflect(name = $last_name)]
-        struct $last {
-            target: EntityHandle,
-        }
-    };
-    ($first:ident $first_name:tt, $next:ident $next_name:tt $(, $rest:ident $rest_name:tt)*) => {
-        #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
-        #[reflect(name = $first_name)]
-        struct $first {
-            next: $next,
-        }
-        chain!($next $next_name $(, $rest $rest_name)*);
-    };
-}
-
-// 30 structures, deeper than the walk of a judgment of any build: the reference 30 bytes down.
-chain!(L00 "table.l00", L01 "table.l01", L02 "table.l02", L03 "table.l03", L04 "table.l04", L05 "table.l05", L06 "table.l06", L07 "table.l07", L08 "table.l08", L09 "table.l09", L10 "table.l10", L11 "table.l11", L12 "table.l12", L13 "table.l13", L14 "table.l14", L15 "table.l15", L16 "table.l16", L17 "table.l17", L18 "table.l18", L19 "table.l19", L20 "table.l20", L21 "table.l21", L22 "table.l22", L23 "table.l23", L24 "table.l24", L25 "table.l25", L26 "table.l26", L27 "table.l27", L28 "table.l28", L29 "table.l29");
+// Chains of distinct structures, each holding the next, the last a reference, one byte of a
+// path a structure. 30 structures, deeper than the walk of a judgment of any build: the reference
+// 30 bytes down.
+nested_chain!(#[derive(Clone, Debug, PartialEq)] [next] { target: EntityHandle } L00 "table.l00", L01 "table.l01", L02 "table.l02", L03 "table.l03", L04 "table.l04", L05 "table.l05", L06 "table.l06", L07 "table.l07", L08 "table.l08", L09 "table.l09", L10 "table.l10", L11 "table.l11", L12 "table.l12", L13 "table.l13", L14 "table.l14", L15 "table.l15", L16 "table.l16", L17 "table.l17", L18 "table.l18", L19 "table.l19", L20 "table.l20", L21 "table.l21", L22 "table.l22", L23 "table.l23", L24 "table.l24", L25 "table.l25", L26 "table.l26", L27 "table.l27", L28 "table.l28", L29 "table.l29");
 
 // 32 structures: the reference 32 bytes down, farther than a path can name.
-chain!(F00 "far.f00", F01 "far.f01", F02 "far.f02", F03 "far.f03", F04 "far.f04", F05 "far.f05", F06 "far.f06", F07 "far.f07", F08 "far.f08", F09 "far.f09", F10 "far.f10", F11 "far.f11", F12 "far.f12", F13 "far.f13", F14 "far.f14", F15 "far.f15", F16 "far.f16", F17 "far.f17", F18 "far.f18", F19 "far.f19", F20 "far.f20", F21 "far.f21", F22 "far.f22", F23 "far.f23", F24 "far.f24", F25 "far.f25", F26 "far.f26", F27 "far.f27", F28 "far.f28", F29 "far.f29", F30 "far.f30", F31 "far.f31");
+nested_chain!(#[derive(Clone, Debug, PartialEq)] [next] { target: EntityHandle } F00 "far.f00", F01 "far.f01", F02 "far.f02", F03 "far.f03", F04 "far.f04", F05 "far.f05", F06 "far.f06", F07 "far.f07", F08 "far.f08", F09 "far.f09", F10 "far.f10", F11 "far.f11", F12 "far.f12", F13 "far.f13", F14 "far.f14", F15 "far.f15", F16 "far.f16", F17 "far.f17", F18 "far.f18", F19 "far.f19", F20 "far.f20", F21 "far.f21", F22 "far.f22", F23 "far.f23", F24 "far.f24", F25 "far.f25", F26 "far.f26", F27 "far.f27", F28 "far.f28", F29 "far.f29", F30 "far.f30", F31 "far.f31");
 
-/// A chain of distinct structures, each holding the next, the last a number: more composites
-/// than a judgment of any build enters, so that it judges the chain « may hold one ».
-macro_rules! numbers_chain {
-    ($last:ident $last_name:tt) => {
-        #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-        #[reflect(name = $last_name)]
-        struct $last {
-            value: u32,
-        }
-    };
-    ($first:ident $first_name:tt, $next:ident $next_name:tt $(, $rest:ident $rest_name:tt)*) => {
-        #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-        #[reflect(name = $first_name)]
-        struct $first {
-            next: $next,
-        }
-        numbers_chain!($next $next_name $(, $rest $rest_name)*);
-    };
-}
-
-numbers_chain!(N00 "table.n00", N01 "table.n01", N02 "table.n02", N03 "table.n03", N04 "table.n04", N05 "table.n05", N06 "table.n06", N07 "table.n07", N08 "table.n08", N09 "table.n09", N10 "table.n10", N11 "table.n11", N12 "table.n12", N13 "table.n13", N14 "table.n14", N15 "table.n15", N16 "table.n16", N17 "table.n17", N18 "table.n18", N19 "table.n19", N20 "table.n20", N21 "table.n21", N22 "table.n22", N23 "table.n23", N24 "table.n24", N25 "table.n25", N26 "table.n26", N27 "table.n27", N28 "table.n28", N29 "table.n29", N30 "table.n30", N31 "table.n31", N32 "table.n32", N33 "table.n33");
+// A chain of distinct structures, each holding the next, the last a number: more composites
+// than a judgment of any build enters, so that it judges the chain « may hold one ».
+nested_chain!(#[derive(Clone, Debug, Default, PartialEq)] [next] { value: u32 } N00 "table.n00", N01 "table.n01", N02 "table.n02", N03 "table.n03", N04 "table.n04", N05 "table.n05", N06 "table.n06", N07 "table.n07", N08 "table.n08", N09 "table.n09", N10 "table.n10", N11 "table.n11", N12 "table.n12", N13 "table.n13", N14 "table.n14", N15 "table.n15", N16 "table.n16", N17 "table.n17", N18 "table.n18", N19 "table.n19", N20 "table.n20", N21 "table.n21", N22 "table.n22", N23 "table.n23", N24 "table.n24", N25 "table.n25", N26 "table.n26", N27 "table.n27", N28 "table.n28", N29 "table.n29", N30 "table.n30", N31 "table.n31", N32 "table.n32", N33 "table.n33");
 
 /// A deep chain of lists beside the chain of numbers, without a reference: a judgment says it
 /// « may hold one », the table knows it holds none.
@@ -934,15 +900,22 @@ fn the_check_of_the_records_comes_before_the_refusal_for_the_depth() -> Result<(
     Ok(())
 }
 
-/// The same refusal in a creation batch: the row whose local reference lies deeper than a
-/// path can name is refused, counted, its handle given back; the batch goes on.
-#[test]
-fn a_row_of_a_batch_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
-    let (mut world, _) = table_world()?;
+/// A world of the module `table`, and a creation batch of its types with one section of
+/// `Knot`; the section and the key of `Knot`.
+fn knot_batch() -> Result<(World, CreationBatch, SectionId, ComponentKey), EcsError> {
+    let (world, _) = table_world()?;
     let types = world.types().clone();
     let knot_key = key::<Knot>(&types)?;
     let mut batch = CreationBatch::new(&types);
     let section = batch.section(&[knot_key])?;
+    Ok((world, batch, section, knot_key))
+}
+
+/// The same refusal in a creation batch: the row whose local reference lies deeper than a
+/// path can name is refused, counted, its handle given back; the batch goes on.
+#[test]
+fn a_row_of_a_batch_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
+    let (mut world, mut batch, section, knot_key) = knot_batch()?;
     let to_second = batch.local_reference(section, 1)?;
     let to_first = batch.local_reference(section, 0)?;
     batch
@@ -966,11 +939,7 @@ fn a_row_of_a_batch_deeper_than_a_path_is_refused() -> Result<(), EcsError> {
 /// one, given back with the refusal: a stale handle (docs/design/ecs.md amendment 42 point (d)).
 #[test]
 fn a_reference_to_a_row_refused_after_it_is_stale() -> Result<(), EcsError> {
-    let (mut world, _) = table_world()?;
-    let types = world.types().clone();
-    let knot_key = key::<Knot>(&types)?;
-    let mut batch = CreationBatch::new(&types);
-    let section = batch.section(&[knot_key])?;
+    let (mut world, mut batch, section, knot_key) = knot_batch()?;
     let to_second = batch.local_reference(section, 1)?;
     batch
         .column(section, knot_key)?

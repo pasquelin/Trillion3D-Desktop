@@ -89,6 +89,7 @@ use crate::tape::format::{
 };
 use crate::tape::recorder::CommandTape;
 use crate::timing::TimestampMark;
+use crate::verify::state::{PassDeclaration, Wanted};
 use crate::watch::ReserveCount;
 
 /// Fixed (format): why the reference skips a command it does not execute.
@@ -262,6 +263,8 @@ struct BatchCase {
     /// Its stack of free cases, as an index in the stacks of the device (`CaseLayout::stack`):
     /// fixed at the opening, read under its lock with no arithmetic.
     stack: usize,
+    /// The declaration of the pass it encodes.
+    declared: PassDeclaration,
 }
 
 /// The free cases of one stack of a native queue, `first..first + count`: its background cases,
@@ -620,6 +623,8 @@ struct KeptCase {
     queue: NativeQueue,
     words: CaseWords,
     last: u64,
+    /// The declaration of the pass it encodes.
+    declared: PassDeclaration,
 }
 
 /// The rows of a buffer a copy of texels reads or writes.
@@ -806,6 +811,9 @@ pub(super) struct ReferenceExecution {
     indirect_draws: AtomicU64,
     /// Per native queue, the waits of its last submission: a reading for the tests.
     last_waits: Box<[LastWaits]>,
+    /// Whether the encoding tests the resources a command names against the declaration of its
+    /// pass (`gpu.validate.declared_accesses`).
+    checks_declared: bool,
 }
 
 /// The waits of the last submission of a native queue, in a fixed place reserved at the
@@ -859,7 +867,8 @@ impl ReferenceExecution {
     /// cases per queue and, per queue, of `images_in_flight` cases for each of the
     /// `image_parts` parts of an image (the bound of the cases of image), of a background
     /// reservoir of `background_reserves` on its main queue, and of `kept_tapes` cases of kept
-    /// forms: every shape, content and case reserved now, off the frame, no content allocated.
+    /// forms, its encoding testing the declarations of the passes (`Self::checking_declared`):
+    /// every shape, content and case reserved now, off the frame, no content allocated.
     ///
     /// # Errors
     ///
@@ -909,6 +918,7 @@ impl ReferenceExecution {
                             readback: CHAIN_END,
                             present: None,
                             stack,
+                            declared: PassDeclaration::default(),
                         })
                     })
                 })
@@ -950,6 +960,7 @@ impl ReferenceExecution {
                             named: Some(Vec::new()),
                         },
                         last: 0,
+                        declared: PassDeclaration::default(),
                     })
                 })
                 .collect(),
@@ -958,7 +969,15 @@ impl ReferenceExecution {
             skipped_at_submit: AtomicU64::new(0),
             indirect_draws: AtomicU64::new(0),
             last_waits: (0..queues).map(|_| LastWaits::default()).collect(),
+            checks_declared: true,
         })
+    }
+
+    /// The execution, its encoding testing the declarations of the passes or not
+    /// (`gpu.validate.declared_accesses`).
+    pub(super) const fn checking_declared(mut self, on: bool) -> Self {
+        self.checks_declared = on;
+        self
     }
 
     /// Notes the shape of `slot`, which `request` made: a buffer or a texture.
@@ -1736,7 +1755,7 @@ impl ReferenceDevice {
         handles: &HandleTable<'_>,
         opcode: Opcode,
         mut words: CommandWords<'_>,
-        out: &mut CaseWords,
+        (out, declared): (&mut CaseWords, &PassDeclaration),
         head: &mut u64,
     ) -> Result<(), SkippedCommand> {
         let length = t3dd_base::saturated_u32(words.len());
@@ -1753,6 +1772,8 @@ impl ReferenceDevice {
                 copy_usages(Some(&from_shape), Some(&to_shape))?;
                 // Both ranges are inside the buffer: their ends do not overflow.
                 check_apart(source == target && ranges_overlap(from.1, to_offset, from.2))?;
+                declared.check(from.0, source.index, Wanted::Read)?;
+                declared.check(to, target.index, Wanted::Write)?;
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
                 sink.handle(source);
@@ -1767,6 +1788,7 @@ impl ReferenceDevice {
                 let value = words.word();
                 let (target, shape) = self.native_range(handles, range)?;
                 check_fill(range.1, range.2, shape.copies_into())?;
+                declared.check(range.0, target.index, Wanted::Write)?;
                 #[cfg(test)]
                 if self.execution.fills_by_bytes.load(Ordering::SeqCst)
                     && value.rotate_left(u8::BITS) != value
@@ -1807,6 +1829,8 @@ impl ReferenceDevice {
                             TexelWay::ToTexture,
                         )?;
                         copy_usages(Some(&rows_shape), Some(&shape))?;
+                        declared.check(from.buffer, source.index, Wanted::Read)?;
+                        declared.check(to.texture, target.index, Wanted::Write)?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::BufferToTexture.word());
                         rows(&mut sink, source, from);
@@ -1822,6 +1846,8 @@ impl ReferenceDevice {
                             TexelWay::FromTexture,
                         )?;
                         copy_usages(Some(&shape), Some(&rows_shape))?;
+                        declared.check(from.texture, source.index, Wanted::Read)?;
+                        declared.check(to.buffer, target.index, Wanted::Write)?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToBuffer.word());
                         sink.place(source, from.place);
@@ -1837,6 +1863,8 @@ impl ReferenceDevice {
                         check_apart(
                             source == target && places_overlap(from.place, to.place, extent),
                         )?;
+                        declared.check(from.texture, source.index, Wanted::Read)?;
+                        declared.check(to.texture, target.index, Wanted::Write)?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToTexture.word());
                         sink.place(source, from.place);
@@ -1848,7 +1876,7 @@ impl ReferenceDevice {
                 }
                 Ok(())
             }
-            Opcode::BeginRender => self.encode_pass(handles, words, length, out),
+            Opcode::BeginRender => self.encode_pass(handles, words, length, (out, declared)),
             Opcode::DrawIndirect | Opcode::DrawMeshIndirect => {
                 let args = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let count = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
@@ -1879,6 +1907,8 @@ impl ReferenceDevice {
                 if args.2 < needed || count.2 < INDIRECT_ALIGN {
                     return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
+                declared.check(args.0, args_native.index, Wanted::Read)?;
+                declared.check(count.0, count_native.index, Wanted::Read)?;
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
                 sink.span(args_native, args.1, args.2);
@@ -1887,7 +1917,9 @@ impl ReferenceDevice {
                 sink.word(stride);
                 Ok(())
             }
-            Opcode::ReadBack => self.encode_read_back(handles, words, length, out, head),
+            Opcode::ReadBack => {
+                self.encode_read_back(handles, words, length, (out, declared), head)
+            }
             // A range of timing: its label copied, the clock read at its execution.
             Opcode::BeginTiming | Opcode::EndTiming => {
                 let mut sink = Recorded(out);
@@ -1917,21 +1949,23 @@ impl ReferenceDevice {
 
     /// Encodes the commands of `tape` into `out`, each counted in `report`: a command that
     /// cannot be encoded is skipped by its reason, and a render pass refused skips the rest of
-    /// its tape.
+    /// its tape. Each resource a command names directly is tested against the declaration of
+    /// the pass, `declared`, made first from the head of the tape.
     fn encode_tape(
         &self,
         tape: &CommandTape,
         handles: &HandleTable<'_>,
-        out: &mut CaseWords,
+        (out, declared): (&mut CaseWords, &mut PassDeclaration),
         head: &mut u64,
         report: &mut EncodeReport,
     ) {
+        self.declare_pass(tape, handles, declared);
         let mut skipping = false;
         for (opcode, words) in tape.read() {
             let encoded = if skipping {
                 Err(faulty_command(PASS_COMMAND_REFUSED))
             } else {
-                self.encode_command(handles, opcode, words, out, head)
+                self.encode_command(handles, opcode, words, (out, declared), head)
             };
             match encoded {
                 Ok(()) => report.commands += 1,
@@ -1951,6 +1985,36 @@ impl ReferenceDevice {
         }
     }
 
+    /// Makes `declared` the declaration of the pass of `tape`, from the head of its tape: each
+    /// buffer or texture it declares, by its native rank, when it is live; a pass that declares
+    /// nothing, or every pass while `gpu.validate.declared_accesses` is off, is not tested.
+    fn declare_pass(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        declared: &mut PassDeclaration,
+    ) {
+        declared.clear();
+        if !self.execution.checks_declared {
+            return;
+        }
+        let mut any = false;
+        for access in tape.accesses() {
+            any = true;
+            // Neither a buffer nor a texture: no command names it directly.
+            let Some(word) = crate::verify::entry::handle_word_of(access.resource) else {
+                continue;
+            };
+            // A resource gone: a command that names it is skipped by its handle first.
+            if let Resolved::Live(slot) = handles.resolve(word) {
+                declared.declare(slot.rank(), &access);
+            }
+        }
+        if any {
+            declared.declared();
+        }
+    }
+
     /// Encodes the start of a render pass: its attachments resolved, a transient one never
     /// loaded nor stored.
     fn encode_pass(
@@ -1958,7 +2022,7 @@ impl ReferenceDevice {
         handles: &HandleTable<'_>,
         mut words: CommandWords<'_>,
         length: u32,
-        out: &mut CaseWords,
+        (out, declared): (&mut CaseWords, &PassDeclaration),
     ) -> Result<(), SkippedCommand> {
         let counts = words.word();
         let flags = words.word();
@@ -1996,6 +2060,13 @@ impl ReferenceDevice {
                         if !shape.holds(place.1, [1, 1]) {
                             return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                         }
+                        // A target is written, but a depth loaded and stored may be declared
+                        // read alone (§3.9, "accès compatible").
+                        let kept_depth =
+                            shape.format.is_depth() && load == LoadAction::Load && stored;
+                        if !(kept_depth && declared.reads_alone(native.index)) {
+                            declared.check(place.0, native.index, Wanted::Write)?;
+                        }
                         Ok((native, place.1, load, stored))
                     });
             let (native, place, load, stored) = match resolved {
@@ -2018,7 +2089,7 @@ impl ReferenceDevice {
         handles: &HandleTable<'_>,
         mut words: CommandWords<'_>,
         length: u32,
-        out: &mut CaseWords,
+        (out, declared): (&mut CaseWords, &PassDeclaration),
         head: &mut u64,
     ) -> Result<(), SkippedCommand> {
         let ring = ReadRingId::new(words.word(), words.word());
@@ -2030,6 +2101,7 @@ impl ReferenceDevice {
                 let (native, shape) = self.native_range(handles, range)?;
                 // Its target, a case made for this use alone, is not checked.
                 copy_usages(Some(&shape), None)?;
+                declared.check(range.0, native.index, Wanted::Read)?;
                 (
                     (native, [0; PLACE_FIELDS], range.1, [0; EXTENT_AXES], 0, 0),
                     range.2,
@@ -2038,11 +2110,11 @@ impl ReferenceDevice {
             ReadKind::Texture => {
                 let place = read_place(&mut words).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let extent = [words.word(), words.word()];
-                let declared = TextureFormat::from_word(words.word());
+                let format = TextureFormat::from_word(words.word());
                 let row_bytes = words.wide();
                 let (native, shape) = self.native_place(handles, place, extent)?;
                 copy_usages(Some(&shape), None)?;
-                if declared != Some(shape.format) {
+                if format != Some(shape.format) {
                     return Err(faulty_command(READ_OF_ANOTHER_FORMAT));
                 }
                 let row = u64::from(extent[0]) * shape.texel();
@@ -2061,6 +2133,8 @@ impl ReferenceDevice {
                 {
                     return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
+                // The declaration last, after the checks of the command.
+                declared.check(place.texture, native.index, Wanted::Read)?;
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
                 let format = shape.format.word();
                 ((native, place.place, 0, extent, format, row_bytes), bytes)
@@ -2486,10 +2560,11 @@ impl SubmitBackend for ReferenceDevice {
         let BatchCase {
             words: out,
             readback,
+            declared,
             ..
         } = &mut *held;
         for tape in block {
-            self.encode_tape(tape, handles, out, readback, &mut report);
+            self.encode_tape(tape, handles, (out, declared), readback, &mut report);
         }
         report
     }
@@ -2523,7 +2598,10 @@ impl SubmitBackend for ReferenceDevice {
         held.words.clear();
         let mut head = CHAIN_END;
         let mut report = EncodeReport::default();
-        self.encode_tape(tape, handles, &mut held.words, &mut head, &mut report);
+        let KeptCase {
+            words, declared, ..
+        } = &mut *held;
+        self.encode_tape(tape, handles, (words, declared), &mut head, &mut report);
         // A form is faithful to its tape or does not exist: a command skipped refuses it, by
         // the refusal of the first, its case given back.
         if report.skipped.iter().any(|count| *count > 0) {

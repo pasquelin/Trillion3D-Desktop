@@ -10,15 +10,15 @@ use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    ApplyPoint, EcsError, GraphSlot, GraphSystems, SystemSetup, WakeAt, World, WorldId,
+    ApplyPoint, EcsError, GraphSlot, GraphSystems, SystemSetup, TestWorld, WakeAt, World, WorldId,
     apply_nodes, system,
 };
-use t3dd_tasks::{GraphSpec, NodeRank};
+use t3dd_tasks::{BoundGraph, GraphSpec, NodeRank};
 
 use crate::runner::{Machine, Runner, bound_to, compile, refused_by};
 use crate::support::{
     ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Position, SPAWN, STEER, Speed, WRAP, Wrapped, flock,
-    open_step, page_rules, readers, wrapped,
+    open_step, page_rules, readers, without_readers, wrapped,
 };
 
 /// The shares of the storage held by nodes of `world`.
@@ -38,14 +38,21 @@ fn store_nodes(world: &World) -> usize {
     .len()
 }
 
-#[test]
-fn one_share_per_bound_node() -> Outcome {
-    let runner = Runner::start(0)?;
+/// A flock of eight movers prepared for the graph 0 of `ADVANCE` and `WRAP`, compiled by the
+/// scheduler of `runner`, then bound to it.
+fn bound_flock(runner: &Runner) -> Outcome<(TestWorld, BoundGraph)> {
     let mut world = flock(8)?;
     let types = world.types().clone();
     let compiled = compile(world.id(), &types, &[&ADVANCE, &WRAP])?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
     let bound = bound_to(&world, runner.scheduler.compile_graph(compiled.spec)?)?;
+    Ok((world, bound))
+}
+
+#[test]
+fn one_share_per_bound_node() -> Outcome {
+    let runner = Runner::start(0)?;
+    let (world, bound) = bound_flock(&runner)?;
     // Two systems, the nodes of store and the node of plan take one share each; the other
     // exclusive nodes (open, entities and log, close) none.
     assert_eq!(
@@ -59,11 +66,7 @@ fn one_share_per_bound_node() -> Outcome {
 #[test]
 fn storage_shares_released_with_graph() -> Outcome {
     let mut runner = Runner::start(0)?;
-    let mut world = flock(8)?;
-    let types = world.types().clone();
-    let compiled = compile(world.id(), &types, &[&ADVANCE, &WRAP])?;
-    world.prepare_systems(GraphSlot(0), &compiled.systems)?;
-    let bound = bound_to(&world, runner.scheduler.compile_graph(compiled.spec)?)?;
+    let (world, bound) = bound_flock(&runner)?;
     assert!(shares(&world)? > 0);
     // Installed, then the slot given back: every share with it, once the task of service
     // frees the body given back.
@@ -406,10 +409,7 @@ fn losses_of_events_never_go_down() -> Outcome {
     let lost = world.status()?.events_lost;
     assert_eq!(lost, 1);
     // Its reader retired, the world out of the test world: what it lost stays counted.
-    let mut world = world.into_world();
-    let types = world.types().clone();
-    let none = GraphSystems::new(world.id(), &types);
-    world.prepare_systems(GraphSlot::TESTS, &none)?;
+    let world = without_readers(world)?;
     assert_eq!(readers(&world)?, 0);
     assert_eq!(world.status()?.events_lost, lost);
     Ok(())

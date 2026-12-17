@@ -154,7 +154,7 @@ const PAGES: [PageDecl; 15] = [
     PageDecl { id: PageId::Account, name: "keys", title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[] },
     PageDecl { id: PageId::Project, name: "project", title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"] },
     PageDecl { id: PageId::Quality, name: "quality", title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"] },
-    PageDecl { id: PageId::Rendering, name: "rendering", title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &["gpu", "present", "render_graph"] },
+    PageDecl { id: PageId::Rendering, name: "rendering", title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &["gpu", "present", "render_graph", "shader"] },
     PageDecl { id: PageId::World, name: "world", title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"] },
     PageDecl { id: PageId::Physics, name: "physics", title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[] },
     PageDecl { id: PageId::Audio, name: "audio", title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[] },
@@ -6102,6 +6102,7 @@ mod tests {
             ("journal.level.", PageId::Debug),
             ("profiling.", PageId::Debug),
             ("gpu.", PageId::Rendering),
+            ("shader.", PageId::Rendering),
             (
                 t3dd_tasks::TaskSettings::TIMEKEEPER_CLASS_NAME,
                 PageId::Quality,

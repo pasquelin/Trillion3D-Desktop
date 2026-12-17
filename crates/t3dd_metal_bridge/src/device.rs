@@ -792,6 +792,12 @@ impl BridgeDevice {
         (self.table.capacity(), self.table.exhausted())
     }
 
+    /// The slot of this device a word of [`NativeSlot::packed`] names, if its rank is inside the
+    /// table: its generation is checked where it is read.
+    pub fn slot_of_packed(&self, packed: u64) -> Option<NativeSlot> {
+        self.table.slot_of_packed(packed)
+    }
+
     /// `K`: every object retired at this epoch or before is given back at the next release.
     pub fn reached_epoch(&self) -> u64 {
         self.epochs.reached()

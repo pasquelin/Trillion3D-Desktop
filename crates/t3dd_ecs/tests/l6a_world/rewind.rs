@@ -8,14 +8,14 @@
 use core::sync::atomic::Ordering;
 use t3dd_base::test_support::Outcome;
 use t3dd_base::test_support::allocations_of;
-use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, SystemDecl, codes};
+use t3dd_ecs::{EcsError, SystemDecl, codes};
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
     ADVANCE, BLOOM, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
     HEAR_RETIRED_FAILS, HERALD, Health, LISTEN, SNAG, SNAG_FAILS, SPROUT, STALL, STALL_AFTER_QUIET,
     STALL_AFTER_QUIET_FAILS, STALL_FAILS, Wrapped, flock, heard, lose_one_then_fail, page_rules,
-    readers, rows_of, wrapped,
+    readers, rows_of, without_readers, wrapped,
 };
 
 #[test]
@@ -177,10 +177,7 @@ fn losses_are_never_given_back() -> Outcome {
     lose_one_then_fail(&mut world, &HEAR_RETIRED, &HEAR_RETIRED_FAILS)?;
     assert_eq!(world.status()?.events_lost, 1);
     // Its reader retired before its run is played again: the total never goes down.
-    let mut world = world.into_world();
-    let types = world.types().clone();
-    let none = GraphSystems::new(world.id(), &types);
-    world.prepare_systems(GraphSlot::TESTS, &none)?;
+    let world = without_readers(world)?;
     assert_eq!(readers(&world)?, 0);
     assert_eq!(world.status()?.events_lost, 1);
     Ok(())

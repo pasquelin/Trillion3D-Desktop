@@ -139,6 +139,16 @@ pub(crate) struct GpuStatus {
     pub(crate) native_table: NativeTableStatus,
     /// The gate of the image of the device, read on it at the call.
     pub(crate) image_gate: ImageGateStatus,
+    /// The validation of the API (`gpu.validate.api`): `off` when not asked, `on` when in force,
+    /// `needs_relaunch` when asked and not in force (the process is to be launched again with
+    /// it); empty without a device. `gpu.validate.status` says the verifier.
+    #[reflect(trusted)]
+    pub(crate) api_validation: String,
+    /// The check of the declared accesses at each submission
+    /// (`gpu.validate.declared_accesses`): `on`, or `off`, an exception the project chose, said
+    /// at the opening too; empty without a device.
+    #[reflect(trusted)]
+    pub(crate) declared_access_check: String,
     /// The history of the ranges of timing of the card, read on it at the call.
     pub(crate) timing: TimingHistoryStatus,
     /// The devices of this process kept until its end, their watcher having stopped waiting for
@@ -263,7 +273,7 @@ pub(crate) fn pools_status_of(device: &GpuDevice) -> PoolsStatus {
 
 /// `status`, the copy written at the last change, with what `gpu.status` reads on `device` at the
 /// call. Off the frame: it allocates its lists.
-fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
+pub(crate) fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
     status.retire.waiting_on_views = device.waiting_on_views();
     status.retire.exhausted_slots = device.exhausted_slots();
     let [held_ms, open_batches, open_background, stalls] = device.epoch_reading();
@@ -284,6 +294,14 @@ fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
         reached_epoch: table.reached_epoch,
     };
     status.image_gate = device.gate.reading();
+    device
+        .verify
+        .api_validation_text()
+        .clone_into(&mut status.api_validation);
+    device
+        .verify
+        .declared_access_text()
+        .clone_into(&mut status.declared_access_check);
     let timing = device.timing_counts();
     status.timing = TimingHistoryStatus {
         places: timing.history_places,
@@ -677,6 +695,8 @@ impl GpuState {
                 pools: PoolsStatus::default(),
                 native_table: NativeTableStatus::default(),
                 image_gate: ImageGateStatus::default(),
+                api_validation: String::new(),
+                declared_access_check: String::new(),
                 timing: TimingHistoryStatus::default(),
                 devices_kept: 0,
             },

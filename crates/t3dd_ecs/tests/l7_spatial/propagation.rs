@@ -4,10 +4,11 @@
 
 use t3dd_base::test_support::Outcome;
 use t3dd_ecs::spatial::{
-    ChildPlace, GlobalPlacement, PROPAGATE, Placement, PropagationCosts, PropagationForm,
+    ChildPlace, GlobalPlacement, HierarchyStatus, PROPAGATE, Placement, PropagationCosts,
+    PropagationForm,
 };
 use t3dd_ecs::test_support::placement_from_root;
-use t3dd_ecs::{AuthorityCheck, EcsError, SameBits, SystemSetup, World};
+use t3dd_ecs::{AuthorityCheck, EcsError, EntityHandle, SameBits, SystemSetup, TestWorld, World};
 use t3dd_math::{Mat3, Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
 
@@ -409,6 +410,21 @@ fn nested_dirty_subtrees_computed_once() -> Outcome {
     Ok(())
 }
 
+/// A chain of twenty propagated, then every node of it moved and propagated again: the chain,
+/// and the status of the hierarchy before and after the second propagation.
+fn chain_all_moved(
+    world: &mut TestWorld,
+) -> Outcome<(Vec<EntityHandle>, HierarchyStatus, HierarchyStatus)> {
+    let chain = chain(world, 20)?;
+    world.run(&PROPAGATE)?;
+    let before = world.hierarchy_status()?;
+    move_leaves(world, &chain, 19, 4.0)?;
+    place(world, chain[0], placement([2.0; 3], 0.6, [1.0; 3]))?;
+    world.run(&PROPAGATE)?;
+    let after = world.hierarchy_status()?;
+    Ok((chain, before, after))
+}
+
 /// A chain of twenty whose every node moves, as the bones of a skeleton: the subtrees of the
 /// nodes are nested, and their union, the chain, is counted once (docs/design/ecs.md amendment
 /// 29 point 5). With a node by depths costing the margin times a node in series, the rule
@@ -424,13 +440,7 @@ fn nested_dirty_subtrees_counted_once() -> Outcome {
         workers: 1,
         wake_ns: 0.0,
     })?;
-    let chain = chain(&mut world, 20)?;
-    world.run(&PROPAGATE)?;
-    let before = world.hierarchy_status()?;
-    move_leaves(&mut world, &chain, 19, 4.0)?;
-    place(&mut world, chain[0], placement([2.0; 3], 0.6, [1.0; 3]))?;
-    world.run(&PROPAGATE)?;
-    let after = world.hierarchy_status()?;
+    let (chain, before, after) = chain_all_moved(&mut world)?;
     assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 1);
     assert_eq!(after.level_runs, before.level_runs);
     assert_eq!(after.rows_marked - before.rows_marked, 20);
@@ -446,13 +456,7 @@ fn nested_dirty_subtrees_counted_once() -> Outcome {
 fn the_plan_stops_on_distinct_marked_nodes() -> Outcome {
     let mut world = world()?;
     world.set_propagation_costs(CHEAPER_BY_LEVELS)?;
-    let chain = chain(&mut world, 20)?;
-    world.run(&PROPAGATE)?;
-    let before = world.hierarchy_status()?;
-    move_leaves(&mut world, &chain, 19, 4.0)?;
-    place(&mut world, chain[0], placement([2.0; 3], 0.6, [1.0; 3]))?;
-    world.run(&PROPAGATE)?;
-    let after = world.hierarchy_status()?;
+    let (chain, before, after) = chain_all_moved(&mut world)?;
     assert_eq!(after.rows_marked - before.rows_marked, 6);
     assert_eq!(after.level_runs - before.level_runs, 1);
     assert_eq!(after.nodes_computed - before.nodes_computed, 20);
