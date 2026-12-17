@@ -154,9 +154,10 @@ impl LentSettings {
 type Launched = (Scheduler, ModuleHost, World, LentSettings, usize);
 
 /// The host of `Launched`, the modules `present` in it, none asked on. Unlike `launch_in_force`
-/// and `launched` of the common aids, whose launch reads no setting of passes and is never compiled, the target of the
-/// launch reads the counts of passes of the registry, as the facade reads them, and the launch is
-/// compiled — the nodes of its propagation counted — and its graphs said in force.
+/// and `launched` of the common aids, whose launch reads no setting of passes and is never
+/// compiled, the target of the launch reads the counts of passes of the registry, as the facade
+/// reads them, and the launch is compiled — the nodes of its propagation counted — and its graphs
+/// said in force.
 fn passes_host(present: &[&'static PresentModule]) -> Outcome<Launched> {
     let scheduler = scheduler()?;
     let commands = commands()?;
