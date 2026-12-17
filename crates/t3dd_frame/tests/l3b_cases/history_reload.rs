@@ -16,7 +16,7 @@ use t3dd_base::test_support::{
 };
 use t3dd_base::{NanoDuration, TrackId};
 use t3dd_command::Registry;
-use t3dd_frame::commands::{FRAME_SET, FrameHistoryReadCommand, HistoryPage, StatusBoard};
+use t3dd_frame::commands::{FrameHistoryReadCommand, HistoryPage};
 use t3dd_frame::service::{ServiceGraph, ServicePlace, ServiceTemplate};
 use t3dd_frame::settings::{FrameHistorySettings, FrameServiceSettings};
 use t3dd_frame::step::StepSystem;
@@ -26,7 +26,7 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 
 use super::clock::running_at;
 use super::commands::project_write;
-use super::service::{served, two_tracks_served, two_tracks_with};
+use super::service::{served, status_registry, two_tracks_of, two_tracks_served};
 use super::trial::{SECOND, service_graph};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::{ImageProbe, Rig, STEP_120, TestStage, image_graph, within};
@@ -64,22 +64,7 @@ fn write_spans(service: &mut t3dd_settings::commands::SettingsService) {
 /// `prepare`, their steps playing `SECOND`, the other served by the graph of a track: the rig,
 /// the main track and the other.
 fn history_rig(prepare: impl FnOnce(&mut SettingsService)) -> (Rig, TrackId, TrackId) {
-    two_tracks_with(
-        &[("frame", FrameHistorySettings::DECL)],
-        prepare,
-        None,
-        &[StepSystem::core(&SECOND)],
-        |rig| service_graph(rig, ServiceTemplate::track()),
-    )
-}
-
-/// The registry of the commands `frame.*` reading the status board `rig` publishes to.
-fn status_registry(rig: &mut Rig) -> Registry {
-    let (board, reader) = StatusBoard::new();
-    let status = t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
-        .unwrap_or_else(|said| panic!("{said}"));
-    rig.conductor.set_status_board(Some(Box::new(board)));
-    status
+    two_tracks_of(&[("frame", FrameHistorySettings::DECL)], prepare, None)
 }
 
 /// The running value of the common setting `name`, as the settings service of the main track

@@ -14,7 +14,7 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
-use t3dd_ecs::spatial::PropagationCosts;
+use t3dd_frame::commands::{FRAME_SET, StatusBoard};
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, WaitChange, WaitMethod,
 };
@@ -31,6 +31,7 @@ use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 
 use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
+use super::home_settings::{FACADE_MEASURE, wait_calibrated};
 use super::trial::{
     SECOND, add_served_track, add_track, install_born, main_settings, play, service_graph,
 };
@@ -72,6 +73,15 @@ pub(crate) fn two_tracks_of(
     two_tracks_with(sets, prepare, fanout, &[StepSystem::core(&SECOND)], |rig| {
         service_graph(rig, ServiceTemplate::track())
     })
+}
+
+/// The registry of the commands `frame.*` reading the status board `rig` publishes to.
+pub(crate) fn status_registry(rig: &mut Rig) -> Registry {
+    let (board, reader) = StatusBoard::new();
+    let status = t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
+        .unwrap_or_else(|said| panic!("{said}"));
+    rig.conductor.set_status_board(Some(Box::new(board)));
+    status
 }
 
 /// `two_tracks_of`, the systems of the steps of the second track `systems`, its graph of
@@ -575,20 +585,9 @@ fn calibrated_two_tracks() -> (Rig, TrackId, TrackId, Nanos) {
     let (mut rig, main, other) = two_tracks(|_| {}, None);
     let start = rig.conductor.time();
     rig.settle(start);
-    wait_for("the calibrated wake", || {
-        rig.scheduler.wake_cost().is_some()
-    });
+    wait_calibrated(&rig);
     (rig, main, other, start)
 }
-
-/// A measure of the costs of the propagation as the facade gives it, before the conductor
-/// completes it with its frame workers and the wake.
-const FACADE_MEASURE: PropagationCosts = PropagationCosts {
-    dirty_trees_ns: 1.0,
-    levels_ns: 1.0,
-    workers: 0,
-    wake_ns: 0.0,
-};
 
 #[test]
 fn propagation_costs_reach_each_world_once() {
