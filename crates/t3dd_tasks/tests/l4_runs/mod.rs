@@ -52,7 +52,7 @@ pub fn held_run<'a>(
             NodeKind::Exclusive(Box::new(HeldOpen(Arc::clone(release)))),
         )],
     );
-    let slot = crate::graph_slot::reserved_slot(scheduler);
+    let slot = t3dd_tasks::test_support::reserved_slot(scheduler);
     t3dd_tasks::test_support::installed(scheduler, slot, spec);
     match me.run_graph(slot, Band::Frame, VersionBase(0)) {
         Ok(ticket) => Ok((me, released, ticket)),
