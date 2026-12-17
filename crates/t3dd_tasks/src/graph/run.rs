@@ -2585,6 +2585,7 @@ mod tests {
                 ),
             ],
         );
+        // A run of an owned input needs a port to give it back to; what comes back is not read.
         let (_back, port) = counting_port(&scheduler);
         let Ok(ticket) =
             me.run_graph_owned(slot, Band::Frame, VersionBase(0), Box::new(Brittle), port)
@@ -2665,6 +2666,7 @@ mod tests {
                 ),
             ],
         );
+        // A run of an owned input needs a port to give it back to; what comes back is not read.
         let (_back, port) = counting_port(&scheduler);
         let Ok(ticket) = me.run_graph_owned(
             slot,

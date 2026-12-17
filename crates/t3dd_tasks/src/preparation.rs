@@ -1863,7 +1863,8 @@ mod tests {
 
     /// A scheduler whose helpers of preparation are one class below its workers of service — not
     /// the lowest: the helpers must come to their sleep first —, with the window of a screen of
-    /// loading it opened, its three helpers asleep.
+    /// loading it opened, its three helpers asleep: `P − s`, the four cores of `started_as` less
+    /// its one worker of service.
     fn helpers_below_the_service() -> (crate::Scheduler, PreparationWindow) {
         let mut config = crate::SchedulerConfig::for_tests(1, 1);
         config.service_class = Some(ThreadClass::Standard);
