@@ -134,6 +134,17 @@ fn component_fingerprints_stable() -> Outcome {
     let shifted = types_with_extra_first()?;
     let first = scripted(&plain, &rules())?;
     let second = scripted(&shifted, &rules_with_chunk(1024, 64))?;
+    // The types the fingerprints read: every one but those declared out of them.
+    let fingerprinted = first
+        .types()
+        .keys()
+        .filter(|key| {
+            first
+                .types()
+                .decl(*key)
+                .is_ok_and(|decl| decl.fingerprinted)
+        })
+        .count();
     for keys in [IdentityKeys::Layout, IdentityKeys::Identity] {
         let ours = by_component(&first, keys)?;
         let theirs: Vec<_> = by_component(&second, keys)?
@@ -143,16 +154,6 @@ fn component_fingerprints_stable() -> Outcome {
         assert_eq!(ours, theirs);
         // One fingerprint per type of the world, the socle's and the module's, but those
         // declared out of the fingerprints (docs/design/ecs.md amendment 75 point 21 (b)).
-        let fingerprinted = first
-            .types()
-            .keys()
-            .filter(|key| {
-                first
-                    .types()
-                    .decl(*key)
-                    .is_ok_and(|decl| decl.fingerprinted)
-            })
-            .count();
         assert!(fingerprinted < first.types().len());
         assert_eq!(ours.len(), fingerprinted);
         let mut names: Vec<&str> = ours.iter().map(|(name, _)| *name).collect();
@@ -180,16 +181,7 @@ fn component_fingerprints_stable() -> Outcome {
         first.fingerprint_components(&ComponentFilter::All, IdentityKeys::Layout, &mut short)?,
         FingerprintsWritten {
             written: 2,
-            total: first
-                .types()
-                .keys()
-                .filter(|key| {
-                    first
-                        .types()
-                        .decl(*key)
-                        .is_ok_and(|decl| decl.fingerprinted)
-                })
-                .count()
+            total: fingerprinted
         }
     );
     Ok(())

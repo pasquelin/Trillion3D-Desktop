@@ -7,19 +7,29 @@
 use std::num::NonZeroU32;
 
 use t3dd_base::test_support::Outcome;
-use t3dd_base::{HostKind, Nanos, TickIndex, TrackId};
+use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::test_support::{KeptAnswers, local_person, result_of};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallTicket, NoDocuments, PlayLimits,
-    SourceId, apply_surface_writes, boundary_read_count, play_boundary_reads,
+    Registry, SourceId, apply_surface_writes, boundary_read_count, play_boundary_reads,
 };
 use t3dd_ecs::rollback::commands::{ROLLED_BACK, RollbackStatusResult, WorldRollbackStatusCommand};
 use t3dd_ecs::rollback::{EcsRollbackSettings, RollbackScope};
 use t3dd_ecs::{Component, ReflectedValues, World};
-use t3dd_settings::test_support::registry_of_sets;
-use t3dd_settings::{FactSet, SettingValue};
+use t3dd_settings::SettingValue;
 
-use crate::support::{Speed, open_window, rewind_world, step};
+use crate::support::{Speed, open_window, open_window_with, rewind_world, step};
+
+/// A registry of the sets of commands a host inscribes: the core's, then the world's.
+fn world_registry() -> Outcome<Registry> {
+    let sets: Vec<&'static t3dd_command::CommandSet> = core::iter::once(&t3dd_command::CORE_SET)
+        .chain(t3dd_ecs::commands::inscribed_sets())
+        .collect();
+    Ok(t3dd_command::test_support::test_registry(
+        &sets,
+        Vec::new(),
+    )?)
+}
 
 /// The answer of `name` called with `args` on `world`, through the registry of the sets of the
 /// world, as every door calls it — the terminal, MCP and UTCP —: the gate, the writes of node 1
@@ -29,10 +39,7 @@ pub fn call_by_the_registry(
     name: &str,
     args: &str,
 ) -> Outcome<Box<t3dd_command::Envelope>> {
-    let sets: Vec<&'static t3dd_command::CommandSet> = core::iter::once(&t3dd_command::CORE_SET)
-        .chain(t3dd_ecs::commands::inscribed_sets())
-        .collect();
-    let registry = t3dd_command::test_support::test_registry(&sets, Vec::new())?;
+    let registry = world_registry()?;
     let rate = NonZeroU32::new(registry.host().steps_per_second).ok_or("a rate of steps")?;
     let limits = PlayLimits::with_rules(rate);
     let mut track = registry
@@ -102,10 +109,7 @@ fn the_set_of_the_going_back_reaches_a_host() -> Outcome {
         t3dd_ecs::commands::inscribed_sets()
             .any(|set| core::ptr::eq(set, &t3dd_ecs::rollback::commands::SET))
     );
-    let sets: Vec<&'static t3dd_command::CommandSet> = core::iter::once(&t3dd_command::CORE_SET)
-        .chain(t3dd_ecs::commands::inscribed_sets())
-        .collect();
-    let registry = t3dd_command::test_support::test_registry(&sets, Vec::new())?;
+    let registry = world_registry()?;
     assert!(registry.topic(ROLLED_BACK.name).is_some());
     t3dd_command::test_support::assert_names_pinned(
         &t3dd_ecs::rollback::commands::SET,
@@ -116,10 +120,7 @@ fn the_set_of_the_going_back_reaches_a_host() -> Outcome {
 
 #[test]
 fn a_going_back_is_said() -> Outcome {
-    let sets: Vec<&'static t3dd_command::CommandSet> = core::iter::once(&t3dd_command::CORE_SET)
-        .chain(t3dd_ecs::commands::inscribed_sets())
-        .collect();
-    let registry = t3dd_command::test_support::test_registry(&sets, Vec::new())?;
+    let registry = world_registry()?;
     let topic = registry.topic(ROLLED_BACK.name).ok_or("the topic")?;
     registry
         .subscribe(SourceId::live(9), &[topic])
@@ -177,11 +178,9 @@ fn rollback_settings_shown_in_editor() -> Outcome {
         world.rollback_rules()?.max_bytes
     );
     let mut small = rewind_world()?;
-    let mut registry = registry_of_sets(
-        HostKind::Game,
-        &[("ecs", EcsRollbackSettings::DECL)],
-        FactSet::new(),
-        Some(&[
+    open_window_with(
+        &mut small,
+        &[
             (
                 EcsRollbackSettings::WINDOW_TICKS_NAME,
                 SettingValue::Unsigned(16),
@@ -190,11 +189,9 @@ fn rollback_settings_shown_in_editor() -> Outcome {
                 EcsRollbackSettings::MAX_BYTES_NAME,
                 SettingValue::Unsigned(t3dd_ecs::rollback::ROLLBACK_BYTES_LEAST),
             ),
-        ]),
+        ],
+        RollbackScope::All,
     )?;
-    let copies = registry.track_born(TrackId::MAIN, None, None);
-    small.install_settings(copies, registry.decl_index())?;
-    small.set_rollback_scope(RollbackScope::All)?;
     assert_eq!(
         small.rollback_status().share_bytes,
         t3dd_ecs::rollback::ROLLBACK_BYTES_LEAST

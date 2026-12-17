@@ -94,15 +94,7 @@ pub fn step_by_system(
     tick: u64,
     system: &'static t3dd_ecs::SystemDecl,
 ) -> Outcome {
-    let range = VersionRange::after(world.version(), NODES);
-    world.open_step(
-        range,
-        StepTime {
-            tick: TickIndex(tick),
-            anchor: RateAnchor::at_birth(RATE),
-            variable_step: false,
-        },
-    )?;
+    let range = open_step(world, tick)?;
     world.written_in(range, &NodeSet::with_capacity(1));
     world.run_system_alone(system)?;
     world.write_queued_now()?;
@@ -115,6 +107,20 @@ const RATE: Rate = Rate::whole(120);
 
 /// Fixed (test): the versions of a step: its nodes.
 const NODES: u64 = 4;
+
+/// Opens the step `tick` of the track in `world`, at the rate of the tests: its versions.
+fn open_step(world: &mut World, tick: u64) -> Result<VersionRange, EcsError> {
+    let range = VersionRange::after(world.version(), NODES);
+    world.open_step(
+        range,
+        StepTime {
+            tick: TickIndex(tick),
+            anchor: RateAnchor::at_birth(RATE),
+            variable_step: false,
+        },
+    )?;
+    Ok(range)
+}
 
 /// A world of the types of the tests, and of the module `spatial`.
 pub fn rewind_world() -> Result<World, EcsError> {
@@ -129,19 +135,34 @@ pub fn rewind_world() -> Result<World, EcsError> {
 /// Opens the window of `world` at `window` steps in `scope`: the setting written as a track
 /// that turns predicting writes it, then the scope set.
 pub fn open_window(world: &mut World, window: u64, scope: RollbackScope) -> Outcome {
+    open_window_with(
+        world,
+        &[(
+            EcsRollbackSettings::WINDOW_TICKS_NAME,
+            SettingValue::Unsigned(window),
+        )],
+        scope,
+    )?;
+    assert_eq!(u64::from(world.rollback_window()), window);
+    Ok(())
+}
+
+/// Opens the window of `world` in `scope` with the settings `values` of the set
+/// `ecs.rollback` written, as a track that turns predicting writes them.
+pub fn open_window_with(
+    world: &mut World,
+    values: &[(&'static str, SettingValue)],
+    scope: RollbackScope,
+) -> Outcome {
     let mut registry = registry_of_sets(
         HostKind::Game,
         &[("ecs", EcsRollbackSettings::DECL)],
         FactSet::new(),
-        Some(&[(
-            EcsRollbackSettings::WINDOW_TICKS_NAME,
-            SettingValue::Unsigned(window),
-        )]),
+        Some(values),
     )?;
     let copies = registry.track_born(TrackId::MAIN, None, None);
     world.install_settings(copies, registry.decl_index())?;
     world.set_rollback_scope(scope)?;
-    assert_eq!(u64::from(world.rollback_window()), window);
     Ok(())
 }
 
@@ -162,15 +183,7 @@ pub fn step(
     tick: u64,
     play: impl FnOnce(&mut World) -> Result<(), EcsError>,
 ) -> Outcome {
-    let range = VersionRange::after(world.version(), NODES);
-    world.open_step(
-        range,
-        StepTime {
-            tick: TickIndex(tick),
-            anchor: RateAnchor::at_birth(RATE),
-            variable_step: false,
-        },
-    )?;
+    let range = open_step(world, tick)?;
     world.enter_node(range.start.next())?;
     play(world)?;
     world.write_queued_now()?;

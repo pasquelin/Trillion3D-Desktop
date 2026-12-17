@@ -126,11 +126,9 @@ fn rollback_allocates_nothing() -> Outcome {
             })?;
             photo_allocations += support::last_photo_allocations();
         }
-        let mut restored = Ok(t3dd_ecs::rollback::RollbackStatus::default());
+        let mut restored = Ok(());
         let restore_allocations = allocations_of!(|| {
-            restored = world
-                .rollback_to(TickIndex(1))
-                .map(|_| world.rollback_status());
+            restored = world.rollback_to(TickIndex(1)).map(|_| ());
         });
         restored?;
         if round == 2 {
