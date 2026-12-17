@@ -215,14 +215,13 @@ fn rollback_same_world_placement_whatever_sibling_order() -> Outcome {
         }
         // In the window, the parents change: children detached and attached again in another
         // order, one under another parent, a subtree destroyed.
-        let parent = *all.first().ok_or("the parent")?;
         let kids = all.get(1..9).ok_or("the children")?.to_vec();
         tick(&mut world, 6, |world| {
             for kid in kids.iter().rev() {
                 world.set_parent_now(*kid, None, ChildPlace::Last)?;
             }
             for kid in kids.iter().rev() {
-                world.set_parent_now(*kid, Some(parent), ChildPlace::Last)?;
+                world.set_parent_now(*kid, Some(first_parent), ChildPlace::Last)?;
             }
             world.set_parent_now(kids[1], Some(kids[0]), ChildPlace::First)
         })?;

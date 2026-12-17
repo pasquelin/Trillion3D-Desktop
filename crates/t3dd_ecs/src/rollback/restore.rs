@@ -157,16 +157,11 @@ impl World {
                     need(key);
                 }
             }
-            for (at, &count) in needed.iter().enumerate() {
+            for (key, grave) in state.graves.iter() {
+                let count = needed.get(key.index()).copied().unwrap_or(0);
                 if count == 0 {
                     continue;
                 }
-                let Some(grave) = u16::try_from(at)
-                    .ok()
-                    .and_then(|raw| state.graves.of(crate::registry::ComponentKey(raw)))
-                else {
-                    continue;
-                };
                 let kept = grave
                     .try_borrow()
                     .map_or(0, |grave| grave.count_label(label));
@@ -340,10 +335,8 @@ impl World {
     ) -> Result<(), EcsError> {
         let location = self.cells.entities()?.locate(entity)?;
         let mut on_predicted = false;
+        // Each switch was kept for a type that has one (`RemovedRowSink::take_switch`).
         for &(key, on) in switches {
-            if !self.cells.types.decl(key)?.toggle {
-                continue;
-            }
             self.cells.stores.set_switch(
                 key,
                 location.archetype,
@@ -385,13 +378,14 @@ impl World {
             let Some(grave) = graves.of(key) else {
                 return Ok(None);
             };
-            let Some(at) = grave.shared()?.find(entity, label) else {
+            let mut grave = grave.exclusive()?;
+            let Some(at) = grave.find(entity, label) else {
                 return Ok(None);
             };
             // The switch the row had when it left, read before its value goes back.
-            let switch = grave.shared()?.switch_at(at);
+            let switch = grave.switch_at(at);
             let mut outcome = Ok(());
-            grave.exclusive()?.give_value(at, &mut |value| {
+            grave.give_value(at, &mut |value| {
                 outcome = self.restore_component(entity, key, value, records);
                 Ok(())
             })?;
@@ -401,9 +395,8 @@ impl World {
         let Some(switch) = given? else {
             return Ok(false);
         };
-        if decl.toggle
-            && let Some(on) = switch
-        {
+        // Kept only for a type with a switch (`RemovedRowSink::take_switch`).
+        if let Some(on) = switch {
             self.give_back_switches(entity, &[(key, on)])?;
         }
         Ok(true)

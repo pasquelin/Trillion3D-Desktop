@@ -171,7 +171,8 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
             .kept
             .iter()
             .rev()
-            .skip_while(|kept| kept.label != label && (kept.label == OPEN || kept.label > label))
+            // `OPEN` is above every label: the open values are skipped too.
+            .skip_while(|kept| kept.label > label)
             .take_while(|kept| kept.label == label)
             .filter(|kept| kept.value.is_some())
             .count();

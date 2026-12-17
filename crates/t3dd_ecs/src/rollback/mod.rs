@@ -409,7 +409,6 @@ pub(crate) struct RollbackState {
     pub(crate) dead_open: BitSet,
     /// The entities one application follows, by index, its room kept.
     pub(crate) followed_here: BitSet,
-
     /// The records a going back gives the observers, their room kept.
     pub(crate) records: Vec<StructureRecord>,
     /// The goings back made, and what the last did.
@@ -519,13 +518,11 @@ impl ReviveSource for GraveValues<'_> {
         archetype: ArchetypeId,
         row: Row,
     ) -> Result<(), EcsError> {
-        let graves: &Graves = self.graves;
-        let cell = graves.of(key).ok_or(EcsError::NoComponent)?;
-        let at = cell
-            .shared()?
+        let cell = self.graves.of(key).ok_or(EcsError::NoComponent)?;
+        let mut grave = cell.exclusive()?;
+        let at = grave
             .find(self.entity, self.label)
             .ok_or(EcsError::NoComponent)?;
-        let mut grave = cell.exclusive()?;
         if let Some(on) = grave.switch_at(at) {
             self.switches.push((key, on));
         }

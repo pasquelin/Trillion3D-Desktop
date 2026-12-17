@@ -6,6 +6,9 @@
 //! starting value, the rules of the scope `all` on the systems, the sink of a host, and a photo
 //! declared for another type.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use t3dd_base::TickIndex;
 use t3dd_base::test_support::Outcome;
 use t3dd_ecs::rollback::{RollbackScope, RollbackScopeRefusal, check_rollback_all_scope};
@@ -244,7 +247,7 @@ fn the_scope_all_refuses_bare_births_and_resources_written_unpredicted() -> Outc
 }
 
 /// A sink of a host that counts the rows it receives and frees every index.
-struct HostSink(std::sync::Arc<std::sync::atomic::AtomicU32>);
+struct HostSink(Arc<AtomicU32>);
 
 impl t3dd_ecs::RemovedRowSink for HostSink {
     fn take_row(
@@ -253,7 +256,7 @@ impl t3dd_ecs::RemovedRowSink for HostSink {
         _row: &mut dyn t3dd_ecs::DetachedColumn,
         _at: u32,
     ) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.fetch_add(1, Ordering::Relaxed);
     }
 
     fn on_destroy(&mut self, _entity: t3dd_ecs::EntityHandle) -> t3dd_ecs::deferred::IndexFate {
@@ -265,7 +268,7 @@ impl t3dd_ecs::RemovedRowSink for HostSink {
 fn the_window_never_opens_over_a_sink_of_a_host() -> Outcome {
     let mut world = rewind_world()?;
     let speed = key_of::<Speed>(&world)?;
-    let taken = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let taken = Arc::new(AtomicU32::new(0));
     world.set_removed_row_sink(speed, Some(Box::new(HostSink(taken.clone()))))?;
     let refused = open_window(&mut world, 8, RollbackScope::All)
         .err()
@@ -279,7 +282,7 @@ fn the_window_never_opens_over_a_sink_of_a_host() -> Outcome {
     let entity = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(1))]))?;
     let index = entity.raw().index();
     world.destroy_now(entity)?;
-    assert_eq!(taken.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(taken.load(Ordering::Relaxed), 1);
     let next = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(2))]))?;
     assert_eq!(next.raw().index(), index);
     Ok(())
@@ -290,7 +293,7 @@ fn no_sink_is_plugged_over_an_open_window() -> Outcome {
     let mut world = rewind_world()?;
     let speed = key_of::<Speed>(&world)?;
     open_window(&mut world, 8, RollbackScope::All)?;
-    let taken = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let taken = Arc::new(AtomicU32::new(0));
     assert_eq!(
         world
             .set_removed_row_sink(speed, Some(Box::new(HostSink(taken))))
