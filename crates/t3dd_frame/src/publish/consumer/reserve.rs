@@ -128,10 +128,10 @@ impl Package {
     /// family a slot gets in the exchange holds the lanes it keeps, at their room, and room for
     /// every lane the slot may hold, so that no step takes a spare for it nor grows it. Off the
     /// image.
-    fn reserve_steps(&mut self, steps: usize, shape: Option<FamilyShape>) {
+    fn reserve_steps(&mut self, steps: usize, shape: Option<FamilyShape>, account: MemoryAccount) {
         self.steps.reserve(steps.saturating_sub(self.steps.len()));
         if let Some(shape) = shape {
-            shape.give_to(&mut self.transforms);
+            shape.give_to(&mut self.transforms, account);
         }
         for lane in self.lanes.iter_mut().flatten() {
             lane.reserve_steps(steps);
@@ -216,8 +216,11 @@ pub struct ConsumerReserve {
     slots_per_image: usize,
     /// The index of the steps each package holds.
     steps: usize,
+    /// The account the lanes of the transforms its packages are given are made under
+    /// (`frame.consumer_lanes`).
+    account: MemoryAccount,
     /// The shape of the family of the transforms each package holds: one covering every shape
-    /// a slot asked (`frame.md` amendment 71); none before a slot asked one.
+    /// a slot asked since its packages last took one (`frame.md` amendment 71); none before a slot asked one.
     shape: Option<FamilyShape>,
     /// The images a package of it was lent at, its reserve short.
     short: u64,
@@ -265,6 +268,13 @@ impl ConsumerReserve {
             .checked_mul(slots_per_image)
             .and_then(|packages| usize::try_from(packages.get()).ok())
             .ok_or_else(|| reserve_too_large(images, slots_per_image))?;
+        let account = t3dd_alloc::declare_account(CONSUMER_LANES_ACCOUNT).map_err(|full| {
+            EngineError::new(
+                t3dd_base::HasErrorCode::code(&full),
+                message!("the account of the lanes of the consumers cannot be declared: every memory account is declared already";
+                         hint = "declare fewer memory accounts"),
+            )
+        })?;
         let makers = vec![None; wants.channels.as_slice().len()];
         let mut empty = Vec::with_capacity(packages);
         empty.extend((0..packages).map(|_| Package::new(&makers, 0)));
@@ -276,6 +286,7 @@ impl ConsumerReserve {
             said: packages,
             slots_per_image: usize::try_from(slots_per_image.get()).unwrap_or(usize::MAX),
             steps: 0,
+            account,
             shape: None,
             short: 0,
             short_now: false,
@@ -379,7 +390,9 @@ impl ConsumerReserve {
     }
 
     /// The cold path of `take_empty`: `shape`, larger than the family of the package taken,
-    /// joins the shape every package is given at the next point of service of its stage.
+    /// joins the shape every empty package is given at the next point of service of its stage;
+    /// the shape asked is forgotten once every package holds it, so that after a trim the slots
+    /// ask a smaller one, never raised again to a peak gone.
     #[cold]
     #[inline(never)]
     fn want_shape(&mut self, shape: Option<FamilyShape>) {
@@ -454,25 +467,35 @@ impl ConsumerReserve {
             let mut package = Package::new(&self.makers, self.steps);
             package.transforms = shape
                 .iter()
-                .map(|&(account, room)| FrameBuffer::new(account, room))
+                .map(|&room| FrameBuffer::new(self.account, room))
                 .collect();
             self.empty.push(package);
         }
-        let (steps, shape) = (self.steps, self.shape);
-        for package in self.empty.iter_mut().chain(self.held.iter_mut()) {
+        // Only the empty packages are given the index and the shape: a package held is in flight,
+        // its lanes read by its consumer. The shape stays asked while one held lacks it, for the
+        // next point of service, once its image gave it back.
+        let (steps, shape, account) = (self.steps, self.shape, self.account);
+        for package in &mut self.empty {
             if !package.holds_steps(steps) || !package.holds_shape(shape) {
-                package.reserve_steps(steps, shape);
+                package.reserve_steps(steps, shape, account);
             }
         }
+        let lacking = self
+            .held
+            .iter()
+            .any(|package| !package.holds_steps(steps) || !package.holds_shape(shape));
         self.short_now = false;
-        self.reshape = false;
+        self.reshape = lacking;
+        if !lacking {
+            self.shape = None;
+        }
         self.steps_wanted = false;
         self.at_bound = total >= bound;
     }
 
     /// The account and the room of each lane of the largest family of lanes of the transforms the
     /// reserve holds: what a package made now is warmed to. Off the image.
-    fn widest_family(&self) -> Vec<(MemoryAccount, usize)> {
+    fn widest_family(&self) -> Vec<usize> {
         self.empty
             .iter()
             .chain(&self.held)
@@ -487,7 +510,7 @@ impl ConsumerReserve {
                 package
                     .transforms
                     .iter()
-                    .map(|lane| (lane.account(), lane.capacity()))
+                    .map(FrameBuffer::capacity)
                     .collect()
             })
             .unwrap_or_default()
@@ -540,6 +563,10 @@ fn reserve_too_large(images: NonZeroU32, slots: NonZeroU32) -> FrameError {
     )
 }
 
+/// Fixed (format): the account the lanes of the transforms a consumer's packages are given are
+/// made under (`frame.md` amendment 71).
+const CONSUMER_LANES_ACCOUNT: &str = "frame.consumer_lanes";
+
 /// A channel the consumer does not want.
 fn not_wanted(rank: u16) -> FrameError {
     EngineError::new(
@@ -577,6 +604,61 @@ mod tests {
             refused.is_err_and(|error| error.code == crate::publish::codes::CONSUMERS_FULL),
             "a count past a u32"
         );
+    }
+
+    /// A package smaller than the shape its slot keeps takes the slot all the same; at the point
+    /// of service only the empty packages are given the shape, a package held (in flight) keeps
+    /// its lanes, and the shape stays asked until it came back and took it (`frame.md`
+    /// amendment 71).
+    #[test]
+    fn a_package_in_flight_is_never_reshaped() {
+        let wants = ConsumerWants {
+            key: ConsumerKey(name_key("scene")),
+            module: ModuleName("reserve_unit"),
+            tracks: ConsumerTracks::All,
+            placements: true,
+            channels: ChannelRanks::new(),
+        };
+        let (Some(one), Some(two)) = (NonZeroU32::new(1), NonZeroU32::new(2)) else {
+            panic!("counts");
+        };
+        let steps = 4;
+        let mut reserve =
+            ConsumerReserve::new(&wants, two, one).unwrap_or_else(|error| panic!("{error}"));
+        reserve.grow(0, steps, 1);
+        let shape = Some(FamilyShape {
+            lanes: steps,
+            kept: 1,
+            room: 64,
+        });
+        let taken = reserve.take_empty(steps, shape);
+        assert!(taken.is_some(), "taken all the same");
+        assert!(reserve.reshape_now());
+        reserve.hold(taken.into_iter());
+        reserve.grow(0, steps, 1);
+        assert!(
+            reserve
+                .empty
+                .iter()
+                .all(|package| package.holds_shape(shape))
+        );
+        assert!(
+            reserve
+                .held
+                .iter()
+                .all(|package| package.transforms.is_empty()),
+            "the package in flight keeps its lanes"
+        );
+        assert!(reserve.reshape_now(), "asked while one held lacks it");
+        assert_eq!(reserve.release_through(FrameIndex(0)), 1);
+        reserve.grow(0, steps, 1);
+        assert!(
+            reserve
+                .empty
+                .iter()
+                .all(|package| package.holds_shape(shape))
+        );
+        assert!(!reserve.reshape_now(), "every package holds it");
     }
 
     /// A reserve below its bound asks to grow at each image found short; at its bound, a slot

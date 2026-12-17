@@ -236,19 +236,25 @@ impl PartCase {
         self.restart();
     }
 
-    /// Raises each buffer of the case, emptied, below the room of its family in `reserves`:
-    /// when a mark of the reserves rose, so that a part which writes again after empty steps
-    /// never grows its case in the walk.
+    /// Brings each buffer of the case, emptied, to the room of its family in `reserves`: raised
+    /// when below it, so that a part which writes again after empty steps never grows its case in
+    /// the walk; given back down to twice the room when past it, after a trim brought the room
+    /// down. When a mark of the reserves moved only.
     #[cold]
     #[inline(never)]
     fn raise_to(&mut self, reserves: &PublishReserves) {
-        if self.transforms.capacity() < reserves.transforms.room() {
-            self.transforms =
-                FrameBuffer::new(self.transforms.account(), reserves.transforms.room());
-        }
-        if self.sets.capacity() < reserves.sets.room() {
-            self.sets = FrameBuffer::new(self.sets.account(), reserves.sets.room());
-        }
+        bring_to(&mut self.transforms, reserves.transforms.room());
+        bring_to(&mut self.sets, reserves.sets.room());
+    }
+}
+
+/// Brings `buffer`, empty, to `room`: made again at it when below, given back down to twice it
+/// when past, as a growing vector's slack.
+fn bring_to(buffer: &mut FrameBuffer<TransformRecord>, room: usize) {
+    if buffer.capacity() < room {
+        *buffer = FrameBuffer::new(buffer.account(), room);
+    } else if buffer.capacity() / super::lanes::ROOM_SLACK > room {
+        super::lanes::lower(buffer, room);
     }
 }
 
@@ -261,11 +267,11 @@ pub(crate) struct PublishReserves {
     sets: LaneReserve<TransformRecord>,
 }
 
-/// What one family of a step wrote: the cases that held a record, and the largest room of them.
+/// What one family of a step wrote: the cases that held a record, and the most records one held.
 #[derive(Clone, Copy, Default)]
 struct FamilyWrote {
     lanes: usize,
-    room: usize,
+    need: usize,
 }
 
 impl FamilyWrote {
@@ -273,7 +279,7 @@ impl FamilyWrote {
     #[inline]
     fn note(&mut self, case: &FrameBuffer<TransformRecord>) {
         self.lanes += 1;
-        self.room = self.room.max(case.capacity());
+        self.need = self.need.max(case.len());
     }
 }
 
@@ -595,14 +601,18 @@ impl PublishFeed {
         }
         reserves
             .transforms
-            .note_step(wrote.transforms.lanes, wrote.transforms.room);
-        reserves.sets.note_step(wrote.sets.lanes, wrote.sets.room);
-        // A mark rose: the spares made again, and the cases of the round raised to the room.
+            .note_step(wrote.transforms.lanes, wrote.transforms.need);
+        reserves.sets.note_step(wrote.sets.lanes, wrote.sets.need);
+        // A mark moved: the spares made again, and the cases of the round brought to the room
+        // once the round is closed.
         let made = reserves.transforms.fill(spare_steps) | reserves.sets.fill(spare_steps);
-        if made {
-            self.raise_cases(&reserves, parts)?;
-        }
-        drop(reserves);
+        // Before the round closes, its cases still open; a refusal is given once the round is
+        // closed and the cursor moved, never in their place.
+        let raised = if made {
+            self.raise_cases(&reserves, parts)
+        } else {
+            Ok(())
+        };
         // The jumps carried are in the slot: the next round carries none.
         if let Some(carried) = carried.as_mut() {
             carried.recycle();
@@ -615,6 +625,7 @@ impl PublishFeed {
         }
         let through = PublishCursor::at(planned);
         self.move_cursor(through);
+        raised?;
         Ok((sheared, Some((through, round & ROUND_COMPLETE != 0))))
     }
 
@@ -629,8 +640,8 @@ impl PublishFeed {
         }
     }
 
-    /// Raises the first `parts` cases, emptied, to the room of `reserves` (`PartCase::raise_to`).
-    /// When a mark of the reserves rose only.
+    /// Brings the first `parts` cases, emptied, to the room of `reserves` (`PartCase::raise_to`).
+    /// When a mark of the reserves moved only.
     ///
     /// # Errors
     ///

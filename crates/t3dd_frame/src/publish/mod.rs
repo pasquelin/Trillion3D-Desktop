@@ -41,6 +41,8 @@ pub use consumer::{
     SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
 };
 pub(crate) use consumer::{FeedEntry, Package, Taking};
+#[cfg(test)]
+pub(crate) use lanes::LaneReserve;
 pub(crate) use lanes::TrimShare;
 pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
 pub(crate) use node::{Publication, PublishCursor, PublishFeed, say_cases_short};
