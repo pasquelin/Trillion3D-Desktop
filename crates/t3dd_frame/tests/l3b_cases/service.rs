@@ -569,24 +569,35 @@ fn service_does_not_stop_other_tracks() {
     });
 }
 
+/// Two tracks of `two_tracks`, settled at the instant they start, once the scheduler has
+/// calibrated its wake: the rig, the main track, the other and that instant.
+fn calibrated_two_tracks() -> (Rig, TrackId, TrackId, Nanos) {
+    let (mut rig, main, other) = two_tracks(|_| {}, None);
+    let start = rig.conductor.time();
+    rig.settle(start);
+    wait_for("the calibrated wake", || {
+        rig.scheduler.wake_cost().is_some()
+    });
+    (rig, main, other, start)
+}
+
+/// A measure of the costs of the propagation as the facade gives it, before the conductor
+/// completes it with its frame workers and the wake.
+const FACADE_MEASURE: PropagationCosts = PropagationCosts {
+    dirty_trees_ns: 1.0,
+    levels_ns: 1.0,
+    workers: 0,
+    wake_ns: 0.0,
+};
+
 #[test]
 fn propagation_costs_reach_each_world_once() {
     within(|| {
-        let (mut rig, main, other) = two_tracks(|_| {}, None);
-        let start = rig.conductor.time();
-        rig.settle(start);
-        wait_for("the calibrated wake", || {
-            rig.scheduler.wake_cost().is_some()
-        });
+        let (mut rig, main, other, start) = calibrated_two_tracks();
         let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));
         let before = lots(&rig);
         // A measure of the facade, completed by the conductor with its workers and the wake.
-        rig.conductor.set_propagation_costs(PropagationCosts {
-            dirty_trees_ns: 1.0,
-            levels_ns: 1.0,
-            workers: 0,
-            wake_ns: 0.0,
-        });
+        rig.conductor.set_propagation_costs(FACADE_MEASURE);
         play(&mut rig, start, 1..8);
         let frame = rig.scheduler.worker_counts().frame;
         assert!(
@@ -610,18 +621,8 @@ const MORE_FRAME_WORKERS: u32 = 3;
 #[test]
 fn propagation_costs_follow_the_frame_workers() {
     within(|| {
-        let (mut rig, _main, _other) = two_tracks(|_| {}, None);
-        let start = rig.conductor.time();
-        rig.settle(start);
-        wait_for("the calibrated wake", || {
-            rig.scheduler.wake_cost().is_some()
-        });
-        rig.conductor.set_propagation_costs(PropagationCosts {
-            dirty_trees_ns: 1.0,
-            levels_ns: 1.0,
-            workers: 0,
-            wake_ns: 0.0,
-        });
+        let (mut rig, _main, _other, start) = calibrated_two_tracks();
+        rig.conductor.set_propagation_costs(FACADE_MEASURE);
         play(&mut rig, start, 1..4);
         assert_eq!(
             rig.conductor.propagation_costs().map(|costs| costs.workers),
@@ -652,20 +653,10 @@ fn propagation_costs_follow_the_frame_workers() {
 #[test]
 fn propagation_costs_are_taken_back_under_two_frame_workers() {
     within_alone(|| {
-        let (mut rig, main, other) = two_tracks(|_| {}, None);
-        let start = rig.conductor.time();
-        rig.settle(start);
-        wait_for("the calibrated wake", || {
-            rig.scheduler.wake_cost().is_some()
-        });
+        let (mut rig, main, other, start) = calibrated_two_tracks();
         let refused = "the costs of the propagation were refused by a world";
         let refused_before = journal_lines_after(0, t3dd_frame::CHANNEL, refused);
-        rig.conductor.set_propagation_costs(PropagationCosts {
-            dirty_trees_ns: 1.0,
-            levels_ns: 1.0,
-            workers: 0,
-            wake_ns: 0.0,
-        });
+        rig.conductor.set_propagation_costs(FACADE_MEASURE);
         play(&mut rig, start, 1..4);
         assert!(rig.conductor.propagation_costs().is_some(), "given at two");
         let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));
