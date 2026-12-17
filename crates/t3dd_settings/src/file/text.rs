@@ -316,16 +316,7 @@ pub(crate) fn json_value(value: &Plain, out: &mut String) {
         }
         Plain::Float(value, bits) => float_text(*value, *bits, out),
         Plain::Text(text) => json_string(text, out),
-        Plain::List(items) => {
-            out.push('[');
-            for (at, item) in items.iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                json_value(item, out);
-            }
-            out.push(']');
-        }
+        Plain::List(items) => write_list(items.iter(), json_value, out),
         Plain::Table(fields) => {
             out.push('{');
             for (at, (key, item)) in fields.iter().enumerate() {
@@ -339,6 +330,23 @@ pub(crate) fn json_value(value: &Plain, out: &mut String) {
             out.push('}');
         }
     }
+}
+
+/// Writes `items` on one line, `[a, b]`, each by `write`: the one writing of a list of the
+/// files, in JSON as in TOML.
+pub(crate) fn write_list<'a, V: 'a>(
+    items: impl Iterator<Item = &'a V>,
+    write: impl Fn(&V, &mut String),
+    out: &mut String,
+) {
+    out.push('[');
+    for (at, item) in items.enumerate() {
+        if at > 0 {
+            out.push_str(", ");
+        }
+        write(item, out);
+    }
+    out.push(']');
 }
 
 /// A table holding a text and a list, under a bare key and a dotted one: the value the tests

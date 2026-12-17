@@ -4,7 +4,7 @@
 
 use core::fmt::Write as _;
 
-use crate::file::text::{Plain, float_text};
+use crate::file::text::{Plain, float_text, write_list};
 
 /// Writes `text` as a basic string of TOML 1.0: the escapes it shares with JSON only.
 pub(crate) use crate::file::text::json_string as toml_string;
@@ -57,16 +57,7 @@ pub(crate) fn toml_value(value: &Plain, out: &mut String) {
         },
         Plain::Float(value, bits) => toml_float(*value, *bits, out),
         Plain::Text(text) => toml_string(text, out),
-        Plain::List(items) => {
-            out.push('[');
-            for (at, item) in items.iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                toml_value(item, out);
-            }
-            out.push(']');
-        }
+        Plain::List(items) => write_list(items.iter(), toml_value, out),
         Plain::Table(fields) if fields.is_empty() => out.push_str("{}"),
         Plain::Table(fields) => {
             out.push_str("{ ");

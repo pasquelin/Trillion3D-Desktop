@@ -21,7 +21,7 @@ use crate::file::author::{
     CONFLICT_BASE, CONFLICT_NAME, CONFLICT_OURS, CONFLICT_SECTION, CONFLICT_THEIRS, FORMAT_KEY,
     MERGE_CONFLICT, PROFILES, editable, put_value,
 };
-use crate::file::text::FLOAT_64_BITS;
+use crate::file::text::{FLOAT_64_BITS, write_list};
 use crate::file::toml_text::{toml_float, toml_string};
 
 /// A conflict: one entry changed on both sides, to two values.
@@ -237,23 +237,6 @@ fn write_sorted_fields<'a, V: 'a>(
         write(value, out);
     }
     out.push('}');
-}
-
-/// Writes the items of an array or of an array of tables on one line, each by `write`: the
-/// one writing of a canonical list, for both kinds.
-fn write_list<'a, V: 'a>(
-    items: impl Iterator<Item = &'a V>,
-    write: impl Fn(&V, &mut String),
-    out: &mut String,
-) {
-    out.push('[');
-    for (at, item) in items.enumerate() {
-        if at > 0 {
-            out.push_str(", ");
-        }
-        write(item, out);
-    }
-    out.push(']');
 }
 
 /// Writes the canonical text of `value`: strings escaped one way, numbers in their shortest
