@@ -346,11 +346,12 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   (`opt-level = 3`, `debug = false`) — le profil que C-1 mesure —, et `[profile.release]` ;
   leurs clés redites par `--config` à chaque build (`dev` pour F5, `release`, `strip`
   compris, pour F6). Le niveau effectif de F5 et F6 est donc `apple-m1`, pas l'`apple-m2` de
-  F1 à F4 : le résultat l'écrit (`f5_build_times.cpu`, `f6_sizes.cpu`). Sur un hôte que ce
-  fichier ne nomme pas (un Mac Intel, un Linux, un Windows), il n'y a pas de plancher : le
-  programme minimal se construit au niveau par défaut de sa cible, et ces deux champs valent
-  `null`. Le banc tourne ainsi sur tout Mac ; sous Linux et Windows, F6 s'arrête faute de
-  `size -m` (voir plus bas : ces systèmes ne sont pas mesurés). Les
+  F1 à F4 : le résultat l'écrit (`f5_build_times.cpu`, `f6_sizes.cpu`). Le plancher est
+  celui de l'hôte lu par le compilateur : pour un hôte que ce fichier ne nomme pas, il n'y en
+  a pas, le programme minimal se construit au niveau par défaut de sa cible, et ces deux
+  champs valent `null`. Le banc, lui, ne tourne aujourd'hui que sur un Mac qui a les
+  extensions du niveau `apple-m2` : il le demande avant tout build, et s'arrête là ailleurs
+  (voir « Réglages », options de la commande). Les
   trois surcharges de la racine pour `cc`, `find-msvc-tools` et `shlex` ne sont pas reprises :
   aucun de ces paquets n'est dans le graphe, et Cargo avertit d'une surcharge qui ne trouve
   rien. Un test compare les profils redits à ceux du `Cargo.toml` de la racine et aux
@@ -453,8 +454,11 @@ donnés en second. Les valeurs effectives sont dans le résultat (`settings`, `b
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md` ; sans
 `--output`, il écrit `trial.json` dans le dossier brut de son lancement) et `--output
 <fichier>`. La commande ne tourne que sous macOS (ses relevés, `pmset`, `notifyutil`,
-`sysctl`, et `size -m` pour les sections de F6, n'existent pas ailleurs, et le niveau
-`apple-m2` est celui de la machine de mesure).
+`sysctl`, et `size -m` pour les sections de F6, n'existent pas ailleurs), et seulement sur un
+Mac qui a les extensions du niveau `apple-m2`, celui de la machine de mesure : la commande
+demande ce niveau avant tout build (`CpuLevel::named`), et s'arrête sur un Mac Intel (le
+compilateur ne connaît pas ce niveau pour son hôte) comme sur un Mac M1 (il lui manque des
+extensions de ce niveau).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 
