@@ -62,7 +62,9 @@ pub mod codes {
     ];
 }
 
-/// What an edit refuses: nothing of the document changed. Small and `Copy`.
+/// What an edit refuses. Small and `Copy`. Every refusal leaves the document as it was, but
+/// `HalfDone`: a change refused midway whose giving back was refused too leaves the document as
+/// far as it went, said so to the caller.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum EditError {
     /// `scene.object_not_found`.

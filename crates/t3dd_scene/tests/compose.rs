@@ -2623,6 +2623,49 @@ fn a_warm_resolution_allocates_nothing() -> Outcome {
             OverrideState::Orphaned(OrphanReason::TargetMissing)
         ]
     );
+    // The `parent` overrides (amendment 21): a move under an object already placed, one that
+    // waits for its new parent, a cycle, a new parent of an inclusion, one in another
+    // instance, and one missing.
+    let extras = "format = \"t3dd.scene.v1\"\nid = \"5d5d000000000000-0000000000000001\"\n\n[[object]]\nid = \"5d5d000000000000-0000000000000010\"\nname = \"Hook\"\norder = \"a0\"\n";
+    let furniture = FURNITURE.replacen(
+        "id = \"5a5a000000000000-0000000000000001\"\n",
+        "id = \"5a5a000000000000-0000000000000001\"\n\n[[include]]\ndocument = \"5d5d000000000000-0000000000000001\"\n",
+        1,
+    );
+    let moves = [
+        (moved(0x12, &furniture_chain(0x10)), OverrideState::Applied),
+        (moved(0x11, &furniture_chain(0x12)), OverrideState::Applied),
+        (moved(0x10, &furniture_chain(0x11)), OverrideState::Cycle),
+        (
+            moved(0x11, "5d5d000000000000-0000000000000010"),
+            OverrideState::Applied,
+        ),
+        (
+            moved(0x11, "5c5c000000000000-0000000000000031"),
+            OverrideState::Orphaned(OrphanReason::ParentOutside),
+        ),
+        (
+            moved(0x11, &furniture_chain(0x99)),
+            OverrideState::Orphaned(OrphanReason::ParentMissing),
+        ),
+    ];
+    for (overrides, state) in moves {
+        let mut open = Open::new()?;
+        open.open(extras)?;
+        open.open(&furniture)?;
+        open.open(RACK)?;
+        open.open(&format!("{}{RACK_IN_ROOM}", furnished(&overrides)))?;
+        assert_eq!(
+            warm_allocations(&open, FURNISHED_KEY, &mut resolver, &mut out)?,
+            0,
+            "{overrides}"
+        );
+        let states: Vec<OverrideState> = parent_states(&out)
+            .into_iter()
+            .map(|(_, state)| state)
+            .collect();
+        assert_eq!(states, vec![state], "{overrides}");
+    }
     Ok(())
 }
 
@@ -5311,6 +5354,73 @@ fn override_parent_to_host_added_object_refused() -> Outcome {
         )]
     );
     assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x10)));
+    Ok(())
+}
+
+/// A second source: a rack with a hook on it.
+const RACK: &str = r#"format = "t3dd.scene.v1"
+id = "5c5c000000000000-0000000000000001"
+
+[[object]]
+id = "5c5c000000000000-0000000000000030"
+name = "Rack"
+order = "a0"
+
+[[object]]
+id = "5c5c000000000000-0000000000000031"
+name = "Hook"
+parent = "5c5c000000000000-0000000000000030"
+order = "a0"
+"#;
+
+/// An instance of the rack, to write after the room.
+const RACK_IN_ROOM: &str = "\n[[object]]\nid = \"5b5b000000000000-0000000000000040\"\nname = \"Rack\"\norder = \"a1\"\ninstance_of = { document = \"5c5c000000000000-0000000000000001\" }\n";
+
+/// The furniture, the rack, and a room with an instance of each, `overrides` under the
+/// furniture's, resolved.
+fn furnished_room_with_rack(overrides: &str) -> Outcome<(Open, Resolution)> {
+    let mut open = Open::new()?;
+    open.open(FURNITURE)?;
+    open.open(RACK)?;
+    open.open(&format!("{}{RACK_IN_ROOM}", furnished(overrides)))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    Ok((open, resolution))
+}
+
+#[test]
+fn override_parent_in_another_instance_is_outside() -> Outcome {
+    let hook = derived_id(
+        &[id(0x5b5b_0000_0000_0000, 0x40)],
+        id(0x5c5c_0000_0000_0000, 0x31),
+    );
+    // The hook of the rack, its chain written from the rack, then from the room through the
+    // rack: an object of another instance, never a missing one.
+    for parent in [
+        "5c5c000000000000-0000000000000031",
+        "5b5b000000000000-0000000000000040/5c5c000000000000-0000000000000031",
+    ] {
+        let (_, resolution) = furnished_room_with_rack(&moved(0x11, parent))?;
+        assert!(resolution.find(hook).is_some(), "the hook is resolved");
+        assert_eq!(
+            parent_states(&resolution),
+            vec![(
+                in_room(0x11),
+                OverrideState::Orphaned(OrphanReason::ParentOutside)
+            )],
+            "{parent}"
+        );
+        assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x10)));
+    }
+    // A chain that names nothing anywhere is a missing parent.
+    let (_, resolution) =
+        furnished_room_with_rack(&moved(0x11, "5c5c000000000000-0000000000000099"))?;
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(
+            in_room(0x11),
+            OverrideState::Orphaned(OrphanReason::ParentMissing)
+        )]
+    );
     Ok(())
 }
 

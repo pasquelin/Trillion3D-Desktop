@@ -9,6 +9,7 @@ use t3dd_reflect::Reflect;
 use core::cell::RefCell;
 
 use crate::document::{Document, DocumentKey, InstanceLink, OverrideAddress, OverrideEdit};
+use crate::format::KeptReason;
 
 /// One edit of a document (docs/design/scene.md §3.14, §4). The objects are named by their
 /// identity: the command resolves the reference it receives (an identity, a path, a handle)
@@ -266,12 +267,35 @@ pub struct Change {
     pub objects: u32,
 }
 
-/// The changes of one edit, in order, with their counts per kind (docs/design/scene.md §3.14).
-/// Its buffer keeps its capacity from one edit to the next.
+/// A block kept read only that a removal takes away with its object (amendment 21 point 12):
+/// the edit is permitted, explicit and undone like any other, and its plan names them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LeavingBlock<'s> {
+    /// The object that holds it.
+    pub object: StableId,
+    /// Why it is read only: newer than the code, or older without a step of migration.
+    pub reason: KeptReason,
+    /// The stable name of its type.
+    pub type_name: &'s str,
+}
+
+/// A block kept read only of a removal, as the set holds it: its type name a range of `texts`.
+#[derive(Clone, Copy, Debug)]
+struct Leaving {
+    object: StableId,
+    reason: KeptReason,
+    type_name: (u32, u32),
+}
+
+/// The changes of one edit, in order, with their counts per kind (docs/design/scene.md §3.14),
+/// and the blocks kept read only a removal takes away. Its buffers keep their capacity from
+/// one edit to the next.
 #[derive(Clone, Debug, Default)]
 pub struct ChangeSet {
     changes: Vec<Change>,
     counts: [u32; KINDS],
+    leaving: Vec<Leaving>,
+    texts: String,
 }
 
 impl ChangeSet {
@@ -284,6 +308,33 @@ impl ChangeSet {
     pub fn clear(&mut self) {
         self.changes.clear();
         self.counts = [0; KINDS];
+        self.leaving.clear();
+        self.texts.clear();
+    }
+
+    /// The blocks kept read only that a removal of the edit takes away with their objects, in
+    /// the order of the objects (parents first).
+    pub fn leaving_blocks(&self) -> impl Iterator<Item = LeavingBlock<'_>> + '_ {
+        self.leaving.iter().map(|leaving| LeavingBlock {
+            object: leaving.object,
+            reason: leaving.reason,
+            type_name: self
+                .texts
+                .get(leaving.type_name.0 as usize..leaving.type_name.1 as usize)
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Notes that the removal takes away the block kept read only `type_name` of `object`.
+    pub(crate) fn push_leaving(&mut self, object: StableId, reason: KeptReason, type_name: &str) {
+        let start = t3dd_base::saturated_u32(self.texts.len());
+        self.texts.push_str(type_name);
+        let end = t3dd_base::saturated_u32(self.texts.len());
+        self.leaving.push(Leaving {
+            object,
+            reason,
+            type_name: (start, end),
+        });
     }
 
     /// The changes, in order.

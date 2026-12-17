@@ -9,8 +9,10 @@
 //! §3.14, « Regrouper un glisser »).
 
 use core::any::Any;
+use std::sync::Arc;
 
 use t3dd_base::{FieldPath, StableId};
+use t3dd_collections::BoundedQueue;
 use t3dd_command::{ChangeKey, CommandError, DocumentAccess, UndoCtx, UndoEntry, UndoProgress};
 use t3dd_ecs::ComponentKey;
 
@@ -60,8 +62,10 @@ pub(crate) enum Before {
         place: Place,
         renewed: Renewed,
     },
-    /// A subtree removed, all it held, and the sibling it came after.
-    Removed { removed: Box<Removed> },
+    /// A subtree removed, all it held, and the sibling it came after: shared, so that a
+    /// gesture's step takes it without a copy (`SceneStep::absorb`), and its buffers go back
+    /// to the reserve of the document when the history drops the step.
+    Removed { removed: Arc<Removed> },
     /// Objects added at `place`, copies or new ones, the top of each, in order, with the order
     /// keys of the siblings their keys renewed.
     Added {
@@ -134,7 +138,7 @@ pub(crate) fn set_instance(
 
 /// The order keys of the siblings an edit renewed, by identity: an object an undo gave back has
 /// another slot, never another identity. What the undo of the edit gives back.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Renewed {
     /// Each object, and its key in `text`.
     keys: Vec<(StableId, u32, u32)>,
@@ -194,8 +198,11 @@ pub(crate) struct Place {
 }
 
 impl Before {
-    /// A copy, for a gesture that goes on over a new field; `None` for a change that a gesture
-    /// does not join (a structural change, or one that took something away).
+    /// A copy, for the step of a gesture that a change joins (`SceneStep::absorb`): a field, a
+    /// name, a component added, replaced or removed, a move, objects added or a subtree removed
+    /// (amendment 29 point 10 (e)); the subtree is shared, never copied. `None` for a change no
+    /// gesture joins (the keys of an instance, the header, the identities, a coming back to the
+    /// file), or a value that cannot be copied: it stays a step of its own, of the same group.
     fn duplicate(&self) -> Option<Self> {
         match self {
             Self::Field {
@@ -204,18 +211,68 @@ impl Before {
                 field,
                 old,
                 replaced,
-            } if replaced.is_empty() => Some(Self::Field {
+            } => Some(Self::Field {
                 object: *object,
                 component: *component,
                 field: *field,
                 old: old.duplicate().ok()?,
-                replaced: Replaced::default(),
+                replaced: replaced.clone(),
+            }),
+            Self::Component {
+                object,
+                component,
+                old,
+                replaced,
+            } => Some(Self::Component {
+                object: *object,
+                component: *component,
+                old: old.as_ref().map(KeptValue::duplicate).transpose().ok()?,
+                replaced: replaced.clone(),
             }),
             Self::Name { object, old } => Some(Self::Name {
                 object: *object,
                 old: old.clone(),
             }),
-            _ => None,
+            Self::Place {
+                object,
+                old,
+                old_order,
+                new,
+                renewed,
+            } => Some(Self::Place {
+                object: *object,
+                old: *old,
+                old_order: old_order.clone(),
+                new: *new,
+                renewed: renewed.clone(),
+            }),
+            Self::Created {
+                object,
+                place,
+                renewed,
+            } => Some(Self::Created {
+                object: *object,
+                place: *place,
+                renewed: renewed.clone(),
+            }),
+            Self::Added {
+                tops,
+                place,
+                renewed,
+            } => Some(Self::Added {
+                tops: tops.clone(),
+                place: *place,
+                renewed: renewed.clone(),
+            }),
+            Self::Removed { removed } => Some(Self::Removed {
+                removed: Arc::clone(removed),
+            }),
+            Self::Keys { .. }
+            | Self::Head(_)
+            | Self::Loose(_)
+            | Self::Identities { .. }
+            | Self::Occurrence { .. }
+            | Self::Brought { .. } => None,
         }
     }
 
@@ -236,8 +293,26 @@ impl Before {
         )
     }
 
-    /// Whether a gesture can join this change.
+    /// Whether the step of an open gesture takes this change (amendment 29 point 10 (e)): a
+    /// field, a name, and the structural changes: a component added, replaced or removed, a
+    /// move, objects added, a subtree removed.
     pub(crate) fn joins_gesture(&self) -> bool {
+        matches!(
+            self,
+            Self::Field { .. }
+                | Self::Component { .. }
+                | Self::Name { .. }
+                | Self::Place { .. }
+                | Self::Created { .. }
+                | Self::Added { .. }
+                | Self::Removed { .. }
+        )
+    }
+
+    /// Whether a gesture that writes its key again keeps nothing more (`GestureGoesOn`): a
+    /// field that took nothing away, a name. A structural change keeps its key out: a move
+    /// then a rename of the same object share a key, and the rename keeps its old name.
+    pub(crate) fn goes_on_over_its_key(&self) -> bool {
         match self {
             Self::Field { replaced, .. } => replaced.is_empty(),
             Self::Name { .. } => true,
@@ -323,10 +398,36 @@ pub struct SceneStep {
     /// The number of the step in its document (not the number of the history: the document's
     /// own count, which its redo stack carries).
     pub(crate) number: u64,
-    /// A step of a gesture that goes on over new fields: the step it joins.
+    /// A step of a gesture that goes on over new changes: the step it joins.
     pub(crate) joins: Option<u64>,
     pub(crate) keys: OneOrMore<ChangeKey>,
     pub(crate) changes: OneOrMore<Before>,
+    /// The reserve of the document, for a step that keeps a subtree removed: its buffers go
+    /// back there when the history drops the step (amendment 29 point 10 (f)).
+    pub(crate) reserve: Option<Arc<BoundedQueue<Removed>>>,
+}
+
+impl Drop for SceneStep {
+    fn drop(&mut self) {
+        let Some(reserve) = self.reserve.take() else {
+            return;
+        };
+        let changes = core::mem::replace(&mut self.changes, OneOrMore::More(Vec::new()));
+        let give_back = |before: Before| {
+            if let Before::Removed { removed } = before
+                && !reserve.is_full()
+                && let Ok(mut removed) = Arc::try_unwrap(removed)
+            {
+                removed.clear();
+                // Full meanwhile: the buffers are dropped, as they would be without a reserve.
+                drop(reserve.push(removed));
+            }
+        };
+        match changes {
+            OneOrMore::One(one) => one.into_iter().for_each(give_back),
+            OneOrMore::More(more) => more.into_iter().for_each(give_back),
+        }
+    }
 }
 
 impl SceneStep {
@@ -399,8 +500,8 @@ impl UndoEntry for SceneStep {
         if next.joins != Some(self.number) {
             return false;
         }
-        // New fields of the same gesture: their old values join the step, all or none. The
-        // document made `next` only from changes a gesture joins, so each copies.
+        // New changes of the same gesture: their states of before join the step, all or none;
+        // a subtree removed is shared, never copied.
         let kept = self.changes.len();
         for change in next.changes() {
             let Some(copy) = change.duplicate() else {
@@ -408,6 +509,9 @@ impl UndoEntry for SceneStep {
                 return false;
             };
             self.changes.push(copy);
+        }
+        if self.reserve.is_none() {
+            self.reserve.clone_from(&next.reserve);
         }
         for key in next.keys() {
             if !self.keys().contains(key) {

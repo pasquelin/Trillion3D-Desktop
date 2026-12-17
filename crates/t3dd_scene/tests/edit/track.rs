@@ -4,6 +4,7 @@
 //! that is not edited in the track is refused.
 
 use core::any::{Any, TypeId};
+use core::cell::Cell;
 use core::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 
@@ -33,18 +34,27 @@ use t3dd_scene::settings::{SceneEditSettings, SceneLoadSettingSets};
 
 use super::documents::open_document;
 use super::prepared::prepared;
-use super::{CRATE, CRATE_2, Crate, EDIT_TYPES, ROOM};
+use super::{CRATE, CRATE_2, Crate, EDIT_TYPES, Placement, ROOM};
+
+thread_local! {
+    /// The allocations of the last `edit_in_track` the command of the tests made on this
+    /// thread, the one of the boundary the test runs.
+    static EDIT_ALLOCATIONS: Cell<Option<u64>> = const { Cell::new(None) };
+}
 
 /// The arguments of the edit of the tests: a crate, the document it lies in, its mass.
 #[t3dd_command::command_args]
 #[reflect(name = "test.weigh_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WeighArgs {
-    /// The rank of the document's handle.
-    #[reflect(range(1..=8))]
-    pub document: u32,
+    /// The handle of the document, as text (`1v1`): what an explicit gesture on a document
+    /// reads.
+    pub document: String,
     /// The second crate rather than the first.
     pub second: bool,
+    /// The position of the crate along its first axis rather than its mass: a field of a
+    /// component without a text or a list, what a drag in the viewport writes.
+    pub along: bool,
     /// The mass.
     #[reflect(range(0.0..=1000.0))]
     pub mass: f32,
@@ -58,14 +68,15 @@ fn document_id(rank: u32) -> DocumentId {
 /// The command of the tests: weighs a crate of the room, through its edit track.
 #[t3dd_command::command_set(module = "test")]
 mod weighing {
-    use t3dd_command::{CommandError, EditCtx, NoResult, ObserveCtx, Plan};
+    use t3dd_base::test_support::allocations_of;
+    use t3dd_command::{CommandError, DocumentId, EditCtx, NoResult, ObserveCtx, Plan};
     use t3dd_scene::edit::{Edit, EditError, edit_in_track};
 
-    use super::{CRATE, CRATE_2, Crate, WeighArgs, document_id};
+    use super::{CRATE, CRATE_2, Crate, EDIT_ALLOCATIONS, Placement, WeighArgs};
 
     /// Set the mass of a crate.
     #[command(name = "test.crate.mass.set", effect = edit, undo = step,
-              example(args = r#"{"document": 1, "second": false, "mass": 3.0}"#))]
+              example(args = r#"{"document": "1v1", "second": false, "along": false, "mass": 3.0}"#))]
     fn weigh(args: &WeighArgs, ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
         let object = if args.second { CRATE_2 } else { CRATE };
         let missing = || EditError::ComponentNotFound(object).to_command();
@@ -73,22 +84,36 @@ mod weighing {
             .world()
             .as_any_mut()
             .downcast_mut::<t3dd_ecs::World>()
-            .and_then(|world| world.types().key_of::<Crate>())
+            .and_then(|world| {
+                if args.along {
+                    world.types().key_of::<Placement>()
+                } else {
+                    world.types().key_of::<Crate>()
+                }
+            })
             .ok_or_else(missing)?;
         let mut field = t3dd_base::FieldPath::EMPTY;
-        field.push(super::super::MASS).map_err(|_| missing())?;
+        let rank = if args.along {
+            super::super::POSITION
+        } else {
+            super::super::MASS
+        };
+        field.push(rank).map_err(|_| missing())?;
+        let position = [f64::from(args.mass), 0.0, 0.0];
         let edit = Edit::SetField {
             object,
             component,
             field,
-            value: &args.mass,
+            value: if args.along { &position } else { &args.mass },
         };
-        edit_in_track(
-            ctx,
-            document_id(args.document),
-            &edit,
-            "test.crate.mass.set",
-        )?;
+        let document =
+            DocumentId::parse(&args.document).map_err(|_| EditError::WrongTrack.to_command())?;
+        let mut done = Ok(());
+        let counted = allocations_of!(|| {
+            done = edit_in_track(ctx, document, &edit, "test.crate.mass.set").map(|_| ());
+        });
+        EDIT_ALLOCATIONS.with(|cell| cell.set(Some(counted)));
+        done?;
         Ok(NoResult::default())
     }
 
@@ -335,6 +360,17 @@ impl Bench {
         Err(format!("{name} answered").into())
     }
 
+    /// The position of `object` in the world.
+    fn world_position(&self, object: StableId) -> Outcome<[f64; 3]> {
+        let world = &self.track.world;
+        let entity = world.find_stable(object).ok_or("the entity of the crate")?;
+        let key = world.types().key_of::<Placement>().ok_or("a placement")?;
+        let value = world.read_reflected(entity, key)?;
+        Ok(value_as::<Placement>(&*value)
+            .ok_or("a placement")?
+            .position)
+    }
+
     /// The mass of `object` in the world.
     fn world_mass(&self, object: StableId) -> Outcome<f32> {
         let world = &self.track.world;
@@ -351,7 +387,7 @@ fn an_edit_through_its_track_reaches_the_world() -> Outcome {
     assert_eq!(bench.world_mass(CRATE)?, 2.0);
     let weighed = bench.call(
         "test.crate.mass.set",
-        r#"{"document": 1, "second": false, "mass": 7.5}"#,
+        r#"{"document": "1v1", "second": false, "along": false, "mass": 7.5}"#,
     )?;
     assert_eq!(weighed.status, Status::Done, "{:?}", weighed.error);
     assert!(weighed.undo.is_some(), "the envelope names its step");
@@ -361,7 +397,7 @@ fn an_edit_through_its_track_reaches_the_world() -> Outcome {
     assert_eq!(undone.status, Status::Done, "{:?}", undone.error);
     let other = bench.call(
         "test.crate.mass.set",
-        r#"{"document": 1, "second": true, "mass": 1.25}"#,
+        r#"{"document": "1v1", "second": true, "along": false, "mass": 1.25}"#,
     )?;
     assert_eq!(other.status, Status::Done, "{:?}", other.error);
     assert_eq!(bench.world_mass(CRATE)?, 2.0);
@@ -374,7 +410,7 @@ fn an_edit_of_a_document_edited_elsewhere_is_refused() -> Outcome {
     let mut bench = Bench::open()?;
     let refused = bench.call(
         "test.crate.mass.set",
-        r#"{"document": 2, "second": false, "mass": 7.5}"#,
+        r#"{"document": "2v1", "second": false, "along": false, "mass": 7.5}"#,
     )?;
     let error = refused.error.ok_or("a refusal")?;
     assert_eq!(error.0.code.as_str(), "scene.wrong_track");
@@ -385,7 +421,7 @@ fn an_edit_of_a_document_edited_elsewhere_is_refused() -> Outcome {
 #[test]
 fn the_same_value_again_walks_no_projection() -> Outcome {
     let mut bench = Bench::open()?;
-    let weigh = r#"{"document": 1, "second": false, "mass": 7.5}"#;
+    let weigh = r#"{"document": "1v1", "second": false, "along": false, "mass": 7.5}"#;
     let weighed = bench.call("test.crate.mass.set", weigh)?;
     assert_eq!(weighed.status, Status::Done, "{:?}", weighed.error);
     // The same mass again, out of a gesture, nothing left to follow: the plan and the write
@@ -396,5 +432,33 @@ fn the_same_value_again_walks_no_projection() -> Outcome {
     assert!(again.undo.is_none(), "no step");
     assert_eq!(bench.track.documents_reached, 2);
     assert_eq!(bench.world_mass(CRATE)?, 7.5);
+    Ok(())
+}
+
+#[test]
+fn a_gesture_going_on_through_its_track_allocates_nothing() -> Outcome {
+    let mut bench = Bench::open()?;
+    let opened = bench.call("gesture.open", r#"{"label":"drag","document":"1v1"}"#)?;
+    assert_eq!(opened.status, Status::Done, "{:?}", opened.error);
+    // A drag of the crate: the first value makes the step of the gesture; the next ones warm
+    // the buffers of the document, of its projection and of the world.
+    let drag =
+        |x: f32| format!(r#"{{"document": "1v1", "second": false, "along": true, "mass": {x}}}"#);
+    for x in [1.0, 2.0, 3.0, 4.0] {
+        let dragged = bench.call("test.crate.mass.set", &drag(x))?;
+        assert_eq!(dragged.status, Status::Done, "{:?}", dragged.error);
+    }
+    EDIT_ALLOCATIONS.with(|cell| cell.set(None));
+    let dragged = bench.call("test.crate.mass.set", &drag(5.0))?;
+    assert_eq!(dragged.status, Status::Done, "{:?}", dragged.error);
+    let counted = EDIT_ALLOCATIONS
+        .with(Cell::take)
+        .ok_or("the edit ran on the thread of the test")?;
+    assert_eq!(
+        counted, 0,
+        "a gesture that goes on allocates nothing, its plan, its change, its step joined and the \
+         world following it included"
+    );
+    assert_eq!(bench.world_position(CRATE)?, [5.0, 0.0, 0.0]);
     Ok(())
 }

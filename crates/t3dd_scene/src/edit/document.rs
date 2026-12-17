@@ -8,6 +8,7 @@ use core::cell::RefCell;
 use std::sync::Arc;
 
 use t3dd_base::{FieldPath, IdSource, StableId};
+use t3dd_collections::BoundedQueue;
 use t3dd_command::{
     ChangeKey, CommandError, DocumentAccess, EditExpectations, GestureId, Revision, UndoEntry,
 };
@@ -96,14 +97,13 @@ impl Applied {
 /// The buffers of the edits, kept from one edit to the next.
 #[derive(Default)]
 struct Work {
-    /// One column per type written by a field: the copy of a component being written.
+    /// One column per type written by a field: in its first row, the copy of a component
+    /// being written, kept from one write to the next.
     scratch: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
     /// What a change of a component took away.
     replaced: Replaced,
     /// The text of an order key.
     order: String,
-    /// Subtrees removed, their buffers kept for the next.
-    removed: Vec<Removed>,
     /// The slots of the sources of a copy.
     slots: Vec<ObjectSlot>,
     /// The keys an override redone takes away: the step keeps those of the edit.
@@ -134,7 +134,15 @@ pub struct EditedDocument {
     marks: Vec<Mark>,
     /// The buffer of the projection, taken out while the world takes it.
     projection: Projection,
+    /// The buffers of a subtree removed, kept for the next removal: given back by the edits,
+    /// by the redo stack when it is dropped, and by a step the history drops (amendment 29
+    /// point 10 (f)). Lock-free, since a step is dropped where the history lies.
+    reserve: Arc<BoundedQueue<Removed>>,
 }
+
+/// Fixed (structure): the buffers of a subtree removed the reserve keeps: one is enough, since
+/// each one drawn is given back or kept by a step before the next is drawn.
+const RESERVED_REMOVALS: core::num::NonZeroUsize = core::num::NonZeroUsize::MIN;
 
 impl EditedDocument {
     /// `document`, open for edition with the component types `types` of its world, under the
@@ -152,6 +160,7 @@ impl EditedDocument {
             gesture_keys: Vec::new(),
             marks: Vec::new(),
             projection: Projection::default(),
+            reserve: Arc::new(BoundedQueue::new(RESERVED_REMOVALS)),
         }
     }
 
@@ -254,7 +263,7 @@ impl EditedDocument {
                 .all(|change| self.gesture_keys.contains(&change.key))
         {
             self.document.advance_revision();
-            self.redo.clear();
+            self.drop_redo();
             self.change(edit, false, ids)?;
             self.mark_edit(edit);
             debug_assert!(self.gesture.as_ref().is_some_and(|open| open.step == step));
@@ -276,7 +285,7 @@ impl EditedDocument {
                 self.mark_half_done(edit);
                 // The document is as far as it got: what could be redone no longer applies,
                 // and the world follows what was marked.
-                self.redo.clear();
+                self.drop_redo();
                 return Err(EditError::HalfDone);
             }
             Err(error) => return Err(error),
@@ -288,7 +297,7 @@ impl EditedDocument {
             self.mark_before(before, false);
         }
         // A new step drops what could be redone: the history drops those steps too.
-        self.redo.clear();
+        self.drop_redo();
         let joins = match parts.as_slice() {
             [before] => open.filter(|_| before.joins_gesture()),
             _ => None,
@@ -307,7 +316,7 @@ impl EditedDocument {
         };
         // Only the keys of a change a gesture joins go on without a step: a move then a rename
         // of the same object share a key, and the rename keeps its old name.
-        let joinable = matches!(parts.as_slice(), [before] if before.joins_gesture());
+        let joinable = matches!(parts.as_slice(), [before] if before.goes_on_over_its_key());
         match (gesture, joins) {
             (Some(gesture), None) => {
                 self.gesture = Some(OpenGesture {
@@ -319,21 +328,28 @@ impl EditedDocument {
                     self.gesture_keys.extend_from_slice(keys.as_slice());
                 }
             }
-            (Some(_), Some(_)) => {
+            (Some(_), Some(_)) if joinable => {
                 for key in keys.as_slice() {
                     if !self.gesture_keys.contains(key) {
                         self.gesture_keys.push(*key);
                     }
                 }
             }
+            (Some(_), Some(_)) => {}
             (None, _) => self.gesture = None,
         }
+        let reserve = parts
+            .as_slice()
+            .iter()
+            .any(|before| matches!(before, Before::Removed { .. }))
+            .then(|| Arc::clone(&self.reserve));
         Ok(Applied::Step(Box::new(SceneStep {
             label,
             number,
             joins,
             keys,
             changes: parts,
+            reserve,
         })))
     }
 
@@ -632,7 +648,7 @@ impl EditedDocument {
             Edit::DestroyObject { object } => {
                 let slot = writable(&self.document, object)?;
                 Ok(Some(Before::Removed {
-                    removed: Box::new(self.remove_kept(slot)?),
+                    removed: Arc::new(self.remove_kept(slot)?),
                 }))
             }
         }
@@ -699,7 +715,7 @@ impl EditedDocument {
             }
         }
         for &object in diff.changed() {
-            let mut removed = self.work.removed.pop().unwrap_or_default();
+            let mut removed = self.reserve.pop().unwrap_or_default();
             let brought = self
                 .document
                 .take_subtree_of(file, object, &self.types, &mut removed);
@@ -748,23 +764,29 @@ impl EditedDocument {
             ..
         } = self;
         let (_, column) = column_for(&mut work.scratch, types, component)?;
-        column.clear();
         let current = document
             .component(slot, component)
             .ok_or(EditError::ComponentNotFound(object))?;
-        let row = column.push_reflected(current)?;
+        // The copy goes in the first row, kept from one write to the next: assigned over the
+        // last copy, its texts and lists keep their room (a gesture on a component that holds
+        // one allocates nothing for its copy); made once, the first time.
+        let row = match column.row_mut(0) {
+            Some(copy) => {
+                copy.set_from(current)?;
+                0
+            }
+            None => column.push_reflected(current)?,
+        };
         let written = column
             .row_mut(row)
             .ok_or(EditError::ComponentNotFound(object))
             .and_then(|copy| Ok(put(resolve_mut(copy, field)?)?));
-        let done = written.and_then(|()| {
+        written.and_then(|()| {
             let copy = column
                 .row(row)
                 .ok_or(EditError::ComponentNotFound(object))?;
             Ok(document.set_component(slot, types, copy, &mut work.replaced)?)
-        });
-        column.clear();
-        done
+        })
     }
 
     /// Moves `slot` to `place`, with an order key made for it: the keys of the siblings it
@@ -883,7 +905,7 @@ impl EditedDocument {
     /// Removes `slot` and what lies under it into a buffer drawn from the pool, given back to
     /// the pool on a refusal.
     fn remove_kept(&mut self, slot: ObjectSlot) -> Result<Removed, EditError> {
-        let mut removed = self.work.removed.pop().unwrap_or_default();
+        let mut removed = self.reserve.pop().unwrap_or_default();
         match self
             .document
             .remove_subtree(slot, &self.types, &mut removed)
@@ -896,12 +918,13 @@ impl EditedDocument {
         }
     }
 
-    /// Gives `removed` back to the pool, emptied, its capacity kept; one buffer is enough, since
-    /// each one drawn is given back or kept by a step before the next is drawn.
+    /// Gives `removed` back to the reserve, emptied, its capacity kept; one buffer is enough,
+    /// since each one drawn is given back or kept by a step before the next is drawn.
     fn recycle(&mut self, mut removed: Removed) {
-        if self.work.removed.is_empty() {
+        if !self.reserve.is_full() {
             removed.clear();
-            self.work.removed.push(removed);
+            // Full meanwhile (a step dropped by the history gave one): this one is dropped.
+            drop(self.reserve.push(removed));
         }
     }
 
@@ -1534,6 +1557,16 @@ impl EditedDocument {
         Ok(())
     }
 
+    /// Empties the redo stack, a new change dropping what could be redone: the buffers of a
+    /// subtree its entries held go back to the reserve, the room of the stack is kept.
+    fn drop_redo(&mut self) {
+        let mut redo = core::mem::take(&mut self.redo);
+        for entry in redo.drain(..) {
+            self.spend(entry.after);
+        }
+        self.redo = redo;
+    }
+
     /// Gives the buffers of `after`, spent, back to the pool.
     fn spend(&mut self, after: After) {
         match after {
@@ -1683,6 +1716,32 @@ mod tests {
         Ok(())
     }
 
+    /// The buffers of a subtree a step keeps go back to the reserve of the document when the
+    /// history drops the step, for the next removal (amendment 29 point 10 (f)).
+    #[test]
+    fn a_step_dropped_gives_its_subtree_back_to_the_reserve() -> Outcome {
+        let types = Arc::new(t3dd_ecs::TypeRegistry::new().freeze()?);
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let mut ids = IdSource::new(SessionSeed(46), 1)?;
+        let object = ids.next();
+        let mut key = String::new();
+        document.order_key_for(None, None, &mut key)?;
+        document.insert_object(object, None, None, None, &key)?;
+        let mut edited = EditedDocument::new(document, types, &SceneEditSettings::default());
+        let step = edited.apply(
+            &Edit::DestroyObject { object },
+            "scene.test",
+            None,
+            &mut ids,
+            &mut ChangeSet::new(),
+        )?;
+        assert!(matches!(step, Applied::Step(_)));
+        assert!(edited.reserve.is_empty(), "the step keeps the subtree");
+        drop(step);
+        assert_eq!(edited.reserve.len(), 1, "given back with the step");
+        Ok(())
+    }
+
     #[test]
     fn a_rollback_half_done_marks_what_it_touched() -> Outcome {
         let types = Arc::new(t3dd_ecs::TypeRegistry::new().freeze()?);
@@ -1721,7 +1780,7 @@ mod tests {
         let mut edited = EditedDocument::new(document, types, &SceneEditSettings::default());
         // The object removed by a first part; a second part, refused when given back.
         let removed = Before::Removed {
-            removed: Box::new(edited.remove_kept(slot)?),
+            removed: Arc::new(edited.remove_kept(slot)?),
         };
         let refused = Before::Place {
             object: StableId::from_parts(1, 9),

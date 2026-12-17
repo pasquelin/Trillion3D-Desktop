@@ -38,8 +38,10 @@ use t3dd_scene::document::{
     Document, DocumentKey, InstanceLink, OverrideAddress, OverrideEdit, codes as document_codes,
 };
 use t3dd_scene::edit::{
-    Applied, ChangeKind, ChangeSet, Edit, EditedDocument, NewObject, WorldValue, codes,
+    Applied, ChangeKind, ChangeSet, Edit, EditedDocument, LeavingBlock, NewObject, WorldValue,
+    codes,
 };
+use t3dd_scene::format::KeptReason;
 use t3dd_scene::settings::SceneEditSettings;
 
 use t3dd_scene::migrate::MigrationRegistry;
@@ -726,6 +728,135 @@ fn edit_refused_on_newer_block() -> Outcome {
         Some(codes::COMPONENT_READ_ONLY)
     );
     assert_eq!(bench.text()?, before, "nothing changed");
+    Ok(())
+}
+
+/// A block of a version older than the code with no step of migration is kept read only: an
+/// edit of that component of that object is refused, nothing changed (amendment 21 point 12).
+#[test]
+fn edit_refused_on_block_without_migration() -> Outcome {
+    // The lamp at version 1, the code at version 3, no step between them.
+    let text = ROOM.replace("[object.\"test.lamp@99\"]", "[object.\"test.lamp@1\"]");
+    let types = Arc::new(types()?);
+    let (document, _) = open_document(&text, &types, &MigrationRegistry::new())?;
+    let mut bench = Bench::of(document, types, BOUNDS)?;
+    let before = bench.text()?;
+    let mut changes = ChangeSet::new();
+    bench
+        .edited()?
+        .plan(&Edit::DestroyObject { object: LAMP }, &mut changes)?;
+    assert_eq!(
+        changes
+            .leaving_blocks()
+            .map(|block| block.reason)
+            .collect::<Vec<_>>(),
+        vec![KeptReason::MigrationMissing]
+    );
+    let lamp_key = bench.types.key_of::<Lamp>().ok_or("a type of the tests")?;
+    let lamp = Lamp::default();
+    for edit in [
+        Edit::SetComponent {
+            object: LAMP,
+            value: &lamp,
+        },
+        Edit::RemoveComponent {
+            object: LAMP,
+            component: lamp_key,
+        },
+    ] {
+        let refused =
+            bench
+                .edited()?
+                .apply(&edit, "scene.test", None, &mut test_ids()?, &mut changes);
+        assert_eq!(
+            refused.err().map(|error| error.code()),
+            Some(codes::COMPONENT_READ_ONLY)
+        );
+    }
+    assert_eq!(bench.text()?, before, "nothing changed");
+    Ok(())
+}
+
+/// A removal takes away the blocks kept read only of its objects, at any depth: permitted,
+/// explicit (its plan names them) and undone like any other (amendment 21 point 12).
+#[test]
+fn destroy_lists_read_only_blocks() -> Outcome {
+    // The lamp, whose block is newer than the code, under the floor.
+    let text = ROOM.replace(
+        "name = \"Lamp\"\norder = \"a1\"\n",
+        "name = \"Lamp\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000007\"\norder = \"a2\"\n",
+    );
+    let types = Arc::new(types()?);
+    let (document, _) = open_document(&text, &types, &MigrationRegistry::new())?;
+    let mut bench = Bench::of(document, types, BOUNDS)?;
+    let before = bench.text()?;
+    let mut changes = ChangeSet::new();
+    bench
+        .edited()?
+        .plan(&Edit::DestroyObject { object: FLOOR }, &mut changes)?;
+    assert_eq!(
+        changes.leaving_blocks().collect::<Vec<_>>(),
+        vec![LeavingBlock {
+            object: LAMP,
+            reason: KeptReason::TooNew,
+            type_name: "test.lamp",
+        }]
+    );
+    // A removal without such a block names none.
+    bench
+        .edited()?
+        .plan(&Edit::DestroyObject { object: CRATE }, &mut changes)?;
+    assert_eq!(changes.leaving_blocks().count(), 0);
+    // Permitted, and undone with the block.
+    assert!(bench.call(&Edit::DestroyObject { object: FLOOR }, StepGroup::Call)?);
+    assert!(!bench.text()?.contains("test.lamp"));
+    bench.undo()?;
+    assert_eq!(bench.text()?, before);
+    Ok(())
+}
+
+/// A structural change made inside a gesture joins the step of the gesture (amendment 29 point
+/// 10 (e)): a component taken off, a move, copies, a subtree removed, then new values; one undo
+/// gives back the whole gesture, one redo all of it.
+#[test]
+fn a_structural_change_in_a_gesture_joins_its_step() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let key = bench.placement_key()?;
+    let crate_key = bench.types.key_of::<Crate>().ok_or("a type of the tests")?;
+    let before = bench.text()?;
+    let gesture = StepGroup::Gesture(GestureId(1));
+    bench.call(&move_to(CRATE, &[1.0, 0.0, 0.0], key)?, gesture)?;
+    bench.call(
+        &Edit::RemoveComponent {
+            object: CRATE,
+            component: crate_key,
+        },
+        gesture,
+    )?;
+    bench.call(
+        &Edit::Move {
+            object: CRATE,
+            parent: None,
+            after: Some(FLOOR),
+        },
+        gesture,
+    )?;
+    bench.call(
+        &Edit::CopyObjects {
+            sources: &[CRATE_2],
+            parent: Some(FLOOR),
+            after: None,
+        },
+        gesture,
+    )?;
+    bench.call(&Edit::DestroyObject { object: CRATE_2 }, gesture)?;
+    bench.call(&move_to(CRATE, &[2.0, 0.0, 0.0], key)?, gesture)?;
+    let after = bench.text()?;
+    assert_ne!(after, before);
+    bench.undo()?;
+    assert_eq!(bench.text()?, before, "the whole gesture is one step");
+    bench.redo()?;
+    assert_eq!(bench.text()?, after, "its redo gives all of it again");
     Ok(())
 }
 

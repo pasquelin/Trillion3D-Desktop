@@ -239,6 +239,7 @@ pub fn plan(
                 object,
                 under.saturating_add(1),
             ));
+            name_leaving_blocks(document, slot, changes);
         }
         Edit::SetInclude {
             document: included, ..
@@ -444,6 +445,35 @@ fn not_kept_read_only(
         }
     }
     Ok(())
+}
+
+/// Notes in `changes` the blocks kept read only that a removal of `top` takes away, of `top` and
+/// of every object under it (amendment 21 point 12): a walk of the subtree in its order, without
+/// a stack (down to the first child, else to the next sibling of the nearest ancestor that has
+/// one), the same length as the removal itself.
+fn name_leaving_blocks(document: &Document, top: ObjectSlot, changes: &mut ChangeSet) {
+    let mut at = Some(top);
+    while let Some(slot) = at {
+        if let Some(id) = document.id(slot) {
+            for (reason, type_name, _) in document.kept_blocks(slot) {
+                if matches!(reason, KeptReason::TooNew | KeptReason::MigrationMissing) {
+                    changes.push_leaving(id, reason, type_name);
+                }
+            }
+        }
+        at = document.children(Some(slot)).next().or_else(|| {
+            let mut climbing = slot;
+            loop {
+                if climbing == top {
+                    return None;
+                }
+                if let Some(next) = document.sibling_after(climbing) {
+                    return Some(next);
+                }
+                climbing = document.parent(climbing)?;
+            }
+        });
+    }
 }
 
 /// Whether `slot` is `ancestor` or lies under it: a walk up from `slot`, its depth long.

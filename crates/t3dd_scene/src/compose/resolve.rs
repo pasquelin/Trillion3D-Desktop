@@ -2344,14 +2344,15 @@ impl<'a> Walk<'_, 'a> {
             let Some(to) = entry.parent else {
                 continue;
             };
-            // Parsed only when the other causes are not the one.
-            let outside = || {
-                self.out
-                    .text(entry.value)
-                    .rsplit('/')
-                    .next()
-                    .and_then(|last| StableId::parse(last).ok())
-                    .is_some_and(|own| own != to && self.out.by_id.contains_key(&own))
+            // Looked for only when the other causes are not the one.
+            let mut outside = || {
+                names_outside(
+                    &*self.out,
+                    &self.resolver.scopes,
+                    &mut self.resolver.ids,
+                    entry,
+                    to,
+                )
             };
             let state = match failure {
                 MoveFailure::Removed => OverrideState::Orphaned(OrphanReason::ParentRemoved),
@@ -2713,6 +2714,70 @@ fn waits(document: &Document, slot: ObjectSlot) -> bool {
         && document
             .written_parent(slot)
             .is_some_and(|parent| document.find(parent).is_none())
+}
+
+/// Whether the chain of the new parent of the `parent` override `entry`, whose final identity
+/// `to` is no object of the composition of its instance, names an object of `out` outside that
+/// composition (amendment 21 point 2 (f)): an object of the host document by its own identity
+/// (one it added under the instance among them), an object seen from an instance above (the
+/// chain goes on through another instance), or an object of the composition of another
+/// instance, the chain written from it. A chain that names nothing anywhere is a missing
+/// parent. Only on a failed move: one derivation per instance above and per other scope,
+/// into the buffer `ids`, which keeps its room.
+fn names_outside(
+    out: &Resolution,
+    scopes: &[Scope],
+    ids: &mut Vec<StableId>,
+    entry: OverrideEntry,
+    to: StableId,
+) -> bool {
+    let Some(owner) = out.objects.get(entry.owner as usize) else {
+        return false;
+    };
+    let above = out.chain(owner.chain);
+    // The composition of the instance: its chain, then the instance itself.
+    let inside = |object: &ObjectEntry| {
+        let chain = out.chain(object.chain);
+        chain.starts_with(above) && chain.get(above.len()) == Some(&owner.origin_id)
+    };
+    let outside = |id: StableId| {
+        id != to
+            && out
+                .by_id
+                .get(&id)
+                .and_then(|&index| out.objects.get(index as usize))
+                .is_some_and(|object| !inside(object))
+    };
+    let text = out.text(entry.value);
+    // By its own identity: an object of the host document.
+    if text
+        .rsplit('/')
+        .next()
+        .and_then(|last| StableId::parse(last).ok())
+        .is_some_and(outside)
+    {
+        return true;
+    }
+    // Seen from an instance above: the chain names the other instance, then its object.
+    let from_above = (1..=above.len()).rev().any(|depth| {
+        above
+            .get(..depth)
+            .and_then(|chain| target_id(chain, text, ids))
+            .is_some_and(outside)
+    }) || (text.contains('/') && target_id(&[], text, ids).is_some_and(outside));
+    if from_above {
+        return true;
+    }
+    // Written from another instance: its composition, each chain once in a row.
+    let mut last = None;
+    scopes.iter().any(|scope| {
+        let chain = out.chain(scope.chain);
+        if chain.is_empty() || last == Some(scope.chain) {
+            return false;
+        }
+        last = Some(scope.chain);
+        target_id(chain, text, ids).is_some_and(outside)
+    })
 }
 
 /// The rank of the document `key` in `out`, added when new.

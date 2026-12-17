@@ -50,8 +50,8 @@ fn order_key_checked(order: &str) -> Result<(), DocumentError> {
 /// inside the old value and, when the component itself goes (`remove_component`), every
 /// unknown field and comment of its block. Filled into a buffer the caller gives, emptied
 /// first, its capacity kept: once warm, a change writes into it without allocating. The step
-/// of an undo owns it.
-#[derive(Debug, Default)]
+/// of an undo owns it; the step of a gesture that a change joins copies it.
+#[derive(Clone, Debug, Default)]
 pub struct Replaced {
     /// Every text, end to end.
     texts: String,

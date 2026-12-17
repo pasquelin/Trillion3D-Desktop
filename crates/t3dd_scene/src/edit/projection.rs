@@ -90,8 +90,11 @@ pub(crate) struct Projection {
     /// The document the changes belong to.
     document: Option<DocumentKey>,
     ops: Vec<Op>,
-    /// One column per type of the values copied.
+    /// One column per type of the values copied, and by column the rows in use: the rows
+    /// past them are kept from one projection to the next, a copy assigned over one, its texts
+    /// and lists keeping their room.
     columns: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
+    used: Vec<u32>,
     /// The identities the values copied refer to.
     ids: Vec<StableId>,
     /// The rank in `ids` of each identity there.
@@ -200,7 +203,18 @@ impl Projection {
             return Ok(What::Absent(component));
         };
         let (column, held) = column_for(&mut self.columns, types, component)?;
-        let row = held.push_reflected(value)?;
+        if self.used.len() <= column {
+            self.used.resize(column + 1, 0);
+        }
+        let used = self.used.get_mut(column).ok_or(EditError::StepLost)?;
+        let row = match held.row_mut(*used) {
+            Some(kept) => {
+                kept.set_from(value)?;
+                *used
+            }
+            None => held.push_reflected(value)?,
+        };
+        *used = row.saturating_add(1);
         if types.may_hold_references(component)
             && let Some(copy) = held.row_mut(row)
         {
@@ -343,9 +357,7 @@ impl Projection {
     /// Empties the buffer, its room kept.
     fn clear(&mut self) {
         self.ops.clear();
-        for (_, column) in &mut self.columns {
-            column.clear();
-        }
+        self.used.fill(0);
         self.ids.clear();
         self.id_ranks.clear();
         self.handles.clear();

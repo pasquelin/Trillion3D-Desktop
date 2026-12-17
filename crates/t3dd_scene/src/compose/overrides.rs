@@ -54,8 +54,11 @@ pub enum OrphanReason {
     ParentMissing,
     /// The new parent is removed by a stronger override (amendment 21 point 2 (b)).
     ParentRemoved,
-    /// The new parent is no object of the composition of the instance: an object the host
-    /// document added, or one of another instance (amendment 21 point 2 (f), point 8 (a)).
+    /// The new parent is no object of the composition of the instance, but an object of the
+    /// resolution all the same (amendment 21 point 2 (f), point 8 (a)): an object of the host
+    /// document named by its identity, one it added under the instance among them; or an
+    /// object of another instance, its chain written from that instance or from an instance
+    /// above it. A chain that names no object of the resolution is `ParentMissing`.
     ParentOutside,
 }
 
