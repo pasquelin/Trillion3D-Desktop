@@ -55,6 +55,7 @@ with the paths of the code it describes, for the developers of the engine.
 | [Queries and changes](world/queries.md) | read and write the world by queries, write without marking what did not change, the rows changed since a version, the structure log |
 | [Deferred changes, batches, resources and events](world/deferred-changes.md) | change the structure of the world from a system, load entities in bulk under a budget, move entities between worlds, resources, random draws, events, commands sent by systems |
 | [Loading a scene into a world](world/scene-loading.md) | what an object becomes, how a scene arrives without stopping a frame, what you see meanwhile, errors, memory, objects loaded on demand, unloading, a server without a window, the settings `scene.load.*` and `scene.play.*` |
+| [Saving a scene](world/scene-saving.md) | how a save goes without stopping a frame, what it refuses, a file changed by another tool, saving under another path, documents in shards, migrating old blocks (`touched` or `all`), reading a document again, the settings `scene.save.*`, `scene.inline_array.*` and `scene.file.*` |
 
 ### Commands and automation (terminal, MCP, UTCP)
 
