@@ -15,8 +15,8 @@ use t3dd_shader_package::format::{CullRecord, DrawSlot, InventoryEntry, Recipe};
 
 use super::TestShaders;
 use super::load::{
-    gpu_host, package_of, package_value, package_with, same_triangle, serve, shipped, test_recipes,
-    written,
+    gpu_host_with, package_of, package_value, package_with, same_triangle, serve, shipped,
+    test_recipes, written,
 };
 use crate::error::ShaderError;
 use crate::order::PrepareOrder;
@@ -75,6 +75,14 @@ pub(super) fn load(
 /// Runs `test` on the device the module `gpu` opens on the reference backend, with a point of
 /// service of the host to call; skipped, said, without the sealed test shaders.
 pub(super) fn on_device(test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut())) {
+    on_device_with(Vec::new(), test);
+}
+
+/// `on_device`, the module `gpu` reading `extra` too.
+pub(super) fn on_device_with(
+    extra: Vec<Box<dyn t3dd_settings::SettingSetValue>>,
+    test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut()),
+) {
     let Some(shaders) = TestShaders::read() else {
         return;
     };
@@ -86,7 +94,7 @@ pub(super) fn on_device(test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnM
     let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
         panic!("the scheduler of the test");
     };
-    let mut host = gpu_host(&scheduler);
+    let mut host = gpu_host_with(&scheduler, extra);
     let Ok(mut world) = t3dd_ecs::test_support::test_world(types_of(&host)) else {
         panic!("the world of the test");
     };
@@ -1114,7 +1122,7 @@ fn a_late_neutral_matter_never_made_hides_nothing() {
         let Some(drawn) = system.recipe_named("test.drawn") else {
             panic!("the drawn recipe is declared");
         };
-        let (builder, fallback, capture) = system.table_builder();
+        let (builder, fallback, capture, _) = system.table_builder();
         let table = builder.build(fallback, capture, system.unforeseen_queue());
         let Some(resolved) = table.get(drawn, AxisValues(0)) else {
             panic!("the drawn recipe falls back to the neutral matter made");
@@ -1217,7 +1225,7 @@ fn a_failed_neutral_matter_hides_nothing() {
         else {
             panic!("the first neutral matter is made");
         };
-        let (builder, fallback, capture) = system.table_builder();
+        let (builder, fallback, capture, _) = system.table_builder();
         let table = builder.build(fallback, capture, system.unforeseen_queue());
         let Some(resolved) = table.get(drawn, AxisValues(0)) else {
             panic!("the drawn recipe falls back to the neutral matter ready");

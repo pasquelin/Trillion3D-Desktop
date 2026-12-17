@@ -481,12 +481,17 @@ pub struct ShaderSystem {
     /// The device served, by its number in the module `gpu`: its state is the one this system
     /// holds (tables, gate, cases known, owners).
     served: Option<DeviceId>,
-    /// The pipelines the module forgot (their package unloaded) that the layer has not taken back
-    /// yet: one still pending, or one a held pipeline falls back on (`gpu.pipeline_in_use`), is
-    /// given back at a later point of service.
-    forgotten: Vec<PipelineId>,
-    /// A giving back is owed at the next point of service: pipelines forgotten since, or the
-    /// queue of the retirements of the layer was full.
+    /// The pipelines the module forgot (their package unloaded, or trimmed) that the layer has not
+    /// taken back yet, each with the number of the first building of the table that no longer
+    /// names it: given back only once a table of that number or later is published, so that no
+    /// table a pass reads names a pipeline given back; one still pending, or one a held pipeline
+    /// falls back on (`gpu.pipeline_in_use`), at a later point of service.
+    forgotten: Vec<(PipelineId, u64)>,
+    /// The number of the last building of the table published (`table_published`).
+    published: u64,
+    /// A giving back is owed at the next point of service: a table published that no longer
+    /// names pipelines forgotten, or some left by the last giving back (still pending, a
+    /// fallback held, or the queue of the retirements of the layer full).
     give_back_due: bool,
     /// The neutral matters of each slot (family, pass), in the order of their loadings, kept with
     /// the declarations and the unloadings: a creation finds the last one loaded without walking
@@ -675,6 +680,7 @@ impl ShaderSystem {
             in_flight: Vec::new(),
             served: None,
             forgotten: Vec::new(),
+            published: 0,
             give_back_due: false,
             neutrals: FastMap::default(),
             loads: 0,
@@ -1095,6 +1101,8 @@ impl ShaderSystem {
         let gate = &self.gate;
         let per_need = &mut self.counts.per_need;
         let forgotten = &mut self.forgotten;
+        // The next building of the table is the first that no longer names them.
+        let excluded_from = self.counts.tables_built + 1;
         self.made.retain_mut(|made| {
             made.aliases.retain(|(recipe, _)| !gone(*recipe));
             if !gone(made.recipe) {
@@ -1114,22 +1122,50 @@ impl ShaderSystem {
                     gate.leave(false);
                 }
             }
-            forgotten.push(made.pipeline);
+            forgotten.push((made.pipeline, excluded_from));
             false
         });
-        self.give_back_due |= !self.forgotten.is_empty();
+        self.changed = true;
         self.reindex();
     }
 
-    /// Gives back to the layer the pipelines forgotten, in passes until one gives nothing back,
-    /// so that a pipeline that falls back on another goes first; one still pending, or one a held
-    /// pipeline falls back on, stays for a later point of service. Off the image.
+    /// Whether the pipeline forgotten under `excluded_from` may be given back: a table that no
+    /// longer names it is published.
+    const fn unnamed(excluded_from: u64, published: u64) -> bool {
+        excluded_from <= published
+    }
+
+    /// The table of the building `build` (`table_builder`) is published, the one the passes read
+    /// now: the pipelines forgotten before it are owed to the layer.
+    pub(crate) fn table_published(&mut self, build: u64) {
+        self.published = self.published.max(build);
+        let published = self.published;
+        self.give_back_due |= self
+            .forgotten
+            .iter()
+            .any(|(_, excluded_from)| Self::unnamed(*excluded_from, published));
+    }
+
+    /// Whether a giving back is owed: what the module retries after `shader.prepare.retry_ms`
+    /// when nothing else asks its service.
+    pub(crate) fn give_back_due(&self) -> bool {
+        self.give_back_due
+    }
+
+    /// Gives back to the layer the pipelines forgotten that no published table names, in passes
+    /// until one gives nothing back, so that a pipeline that falls back on another goes first;
+    /// one still pending, one a held pipeline falls back on, or one the queue of the retirements
+    /// of the layer has no place for, stays, and the giving back stays owed. Off the image.
     fn give_back_forgotten(&mut self, device: &GpuDevice) {
+        let published = self.published;
         let mut full = false;
         loop {
             let before = self.forgotten.len();
-            self.forgotten
-                .retain(|pipeline| match device.release_pipeline(*pipeline) {
+            self.forgotten.retain(|(pipeline, excluded_from)| {
+                if full || !Self::unnamed(*excluded_from, published) {
+                    return true;
+                }
+                match device.release_pipeline(*pipeline) {
                     Err(GpuError::PipelineInUse { .. }) => true,
                     Err(GpuError::RetireFull { .. }) => {
                         full = true;
@@ -1137,32 +1173,48 @@ impl ShaderSystem {
                     }
                     // Given back, gone already, or refused for good by the realization.
                     _ => false,
-                });
+                }
+            });
             if self.forgotten.is_empty() || self.forgotten.len() == before || full {
                 break;
             }
         }
-        // The queue of the retirements full: tried again at the next point of service.
-        self.give_back_due = full;
+        self.give_back_due = self
+            .forgotten
+            .iter()
+            .any(|(_, excluded_from)| Self::unnamed(*excluded_from, published));
     }
 
-    /// Gives back to the layer the pipelines no content asks any more (`shader.trim`): each made
-    /// specialized one without an owner, its creation ended, that the layer takes back. One pass
-    /// is enough: a fallback is always a variant with branches or a neutral matter, never a
-    /// specialized pipeline, so giving one back never frees another; the fallbacks of a recipe
-    /// stay while it is loaded. The pipelines given back are forgotten, and the table built
-    /// again. How many were given back. Off the image.
-    pub(crate) fn trim(&mut self, device: &GpuDevice) -> u32 {
+    /// Forgets the pipelines no content asks any more (`shader.trim`), to give them back to the
+    /// layer once a table that no longer names them is published: each made specialized one
+    /// without an owner, its creation ended, that no entry of the inventory of a loaded package
+    /// names (a pipeline prepared for a loaded recipe is asked by its content, owned or not). The
+    /// fallbacks of a recipe (its variant with branches, its neutral matter) stay while it is
+    /// loaded; a fallback is never a specialized pipeline, so none is held by another. How many
+    /// were forgotten. Off the image.
+    pub(crate) fn trim(&mut self) -> u32 {
+        let prepared: FastSet<(RecipeId, usize)> = self
+            .packages
+            .iter()
+            .flatten()
+            .flat_map(|loaded| loaded.inventory.iter())
+            .map(|line| (line.recipe, line.variant))
+            .collect();
+        let excluded_from = self.counts.tables_built + 1;
+        let forgotten = &mut self.forgotten;
         let before = self.made.len();
         self.made.retain(|made| {
+            let asked = core::iter::once(&(made.recipe, made.variant))
+                .chain(made.aliases.iter())
+                .any(|key| prepared.contains(key));
             let unowned = made.owners == 0
                 && made.state != MadeState::Pending
-                && made.quality == PipelineQuality::Specialized;
-            !(unowned
-                && matches!(
-                    device.release_pipeline(made.pipeline),
-                    Ok(()) | Err(GpuError::StaleHandle { .. })
-                ))
+                && made.quality == PipelineQuality::Specialized
+                && !asked;
+            if unowned {
+                forgotten.push((made.pipeline, excluded_from));
+            }
+            !unowned
         });
         let given = before - self.made.len();
         if given > 0 {
@@ -1611,6 +1663,30 @@ impl ShaderSystem {
         }
         self.queue.extend(items, self.config.order);
         added
+    }
+
+    /// For the tests: the pipeline of `variant` of `recipe` asked of the layer apart from the
+    /// system, without fallbacks, known to nothing of the module: what fills the table of the
+    /// layer.
+    #[cfg(test)]
+    pub(crate) fn create_apart(
+        &self,
+        device: &GpuDevice,
+        recipe: RecipeId,
+        variant: usize,
+    ) -> Result<PipelineId, ShaderError> {
+        self.describe(recipe, variant, PipelineFallbacks::default(), |desc| {
+            device.create_pipeline(desc)
+        })
+    }
+
+    /// Takes the end of the loading of the layer (`gpu.md` amendment 78 line 3), said by the host
+    /// (`GpuDevice::mark_loading_done`): the module holds none of its own, so that the two never
+    /// differ. At the point of service.
+    pub(crate) fn follow_loading(&mut self, device: &GpuDevice) {
+        if device.loading_done() && !self.loading_done {
+            self.mark_loading_done();
+        }
     }
 
     /// Says the loading done: from now on a request creates nothing but what its policy allows.
@@ -2101,7 +2177,8 @@ impl ShaderSystem {
         let rank = self.made.len();
         let serial = self.next_serial;
         self.next_serial += 1;
-        self.made.push(Made {
+        let now = self.clock.now().0;
+        let mut made = Made {
             serial,
             pipeline,
             key,
@@ -2117,13 +2194,28 @@ impl ShaderSystem {
             owners: 0,
             in_gate,
             state: MadeState::Pending,
-            asked_ns: self.clock.now().0,
+            asked_ns: now,
             took_us: None,
-        });
+        };
+        // A creation the layer refused at once (its table full, said by no end in the ring of the
+        // watcher; or a description refused before any call) ends here: counted, out of the gate,
+        // never waited for.
+        let ended = Ends {
+            device,
+            counts: &mut self.counts,
+            durations: &mut self.durations,
+            gate: &self.gate,
+            changed: &mut self.changed,
+            now,
+        }
+        .read(&mut made);
+        self.made.push(made);
         self.by_key.insert((recipe, variant), rank);
         self.by_pipeline.insert(pipeline, rank);
         self.by_folded.insert(key, rank);
-        self.in_flight.push(rank);
+        if !ended {
+            self.in_flight.push(rank);
+        }
         self.counts.created += 1;
         // Per need, the pipelines asked of the layer: those it ends count ready or failed under
         // the same need, so that the three agree once nothing is pending.
@@ -2498,9 +2590,9 @@ impl ShaderSystem {
     }
 
     /// What the table of the variants is built from now: each recipe with its fallbacks, each
-    /// variant made with whether it is ready. Built by a work of the background, published at the
-    /// next point of service.
-    pub(crate) fn table_builder(&mut self) -> (VariantTableBuilder, UnforeseenFallback, bool) {
+    /// variant made with whether it is ready, and the number of this building (`table_published`).
+    /// Built by a work of the background, published at the end of that work.
+    pub(crate) fn table_builder(&mut self) -> (VariantTableBuilder, UnforeseenFallback, bool, u64) {
         self.counts.tables_built += 1;
         let candidate = |made: &Made| Candidate {
             pipeline: made.pipeline,
@@ -2530,7 +2622,12 @@ impl ShaderSystem {
                 builder.variant(recipe, values, candidate(&self.made[rank]));
             }
         }
-        (builder, self.config.fallback, self.config.capture)
+        (
+            builder,
+            self.config.fallback,
+            self.config.capture,
+            self.counts.tables_built,
+        )
     }
 
     /// The durations of the creations ended, in microseconds: the median, the 99th centile and

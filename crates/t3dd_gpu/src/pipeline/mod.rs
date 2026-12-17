@@ -1070,6 +1070,8 @@ impl GpuDevice {
             fallback_users: 0,
         };
         let Some(id) = shared.table.take(entry) else {
+            // Never told in the ring of a watcher: the handle names no creation of its own, shared
+            // by every refusal of a full table; the caller reads its state `Failed` at once.
             shared.table.counts.failed.fetch_add(1, Ordering::Relaxed);
             return PipelineTable::full_table_id();
         };
@@ -1090,7 +1092,9 @@ impl GpuDevice {
             fallbacks: desc.fallbacks,
             account: desc.account,
         });
-        // One place per slot, and a slot is taken once: never full.
+        // The queue holds one place per slot of the table, and a slot holds at most one creation
+        // waiting: a pipeline pending is never given back (`gpu.pipeline_in_use`), so its slot is
+        // taken again only once its creation left the queue. Never full.
         if let Err(refused) = shared.queue.push(creation) {
             drop(refused);
             shared.artifact_bytes.forget_unheld();

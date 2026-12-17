@@ -239,27 +239,34 @@ const NOW: u64 = 7_000_000_000;
 #[test]
 fn the_due_follows_the_clock() {
     let mut pacing = pacing();
-    let _ = pacing.end_of_service(NOW, None);
+    let _ = pacing.end_of_service(NOW, None, false);
     assert_eq!(pacing.due, None);
-    let _ = pacing.end_of_service(NOW, Some(1));
+    let _ = pacing.end_of_service(NOW, Some(1), false);
     assert_eq!(
         pacing.due,
         Some(NOW + u64::from(ShaderSettings::default().prepare.warn_after_ms) * NS_PER_MS)
     );
-    let _ = pacing.end_of_service(NOW, None);
+    let _ = pacing.end_of_service(NOW, None, false);
     assert_eq!(pacing.due, None);
 }
 
-/// A building of the table that could not be posted, or that was lost, is owed and posted again
-/// at the next post: no due of service for it. Fault seen failing: the change taken at the failed
-/// post and never built.
+/// `shader.prepare.retry_ms` after `now`, for the settings of the tests.
+fn retry_at(now: u64) -> u64 {
+    now + u64::from(ShaderSettings::default().prepare.retry_ms) * NS_PER_MS
+}
+
+/// A building of the table that could not be posted, or that was lost, is owed and posted again:
+/// with no building in flight whose end would post it, the module wants a point of service
+/// `shader.prepare.retry_ms` later, and none once it is posted. Fault seen failing: a building
+/// refused by the scheduler (`task.job_table_full`) with no work of the module in flight, never
+/// built again.
 #[test]
 fn a_lost_table_is_built_again() {
     let mut pacing = pacing();
     assert!(pacing.table_wanted(true));
     pacing.table_posted(None);
-    let _ = pacing.end_of_service(NOW, None);
-    assert_eq!(pacing.due, None);
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, Some(retry_at(NOW)));
     assert!(pacing.table_wanted(false));
     pacing.table_posted(Some(4));
     assert!(!pacing.table_wanted(true));
@@ -268,6 +275,45 @@ fn a_lost_table_is_built_again() {
     pacing.table_posted(Some(5));
     assert_eq!(pacing.ended(5, true), Ended::Table);
     assert!(!pacing.table_wanted(false));
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, None);
+}
+
+/// Pipelines the layer did not take back yet (still drawn as a fallback, its queue of
+/// retirements full) make the module want a point of service `shader.prepare.retry_ms` later,
+/// before the warning of a gate closed when it comes sooner; none once they are taken back.
+/// Fault seen failing: a pipeline forgotten and never given back once the game is loaded, its
+/// native object and its bytes kept.
+#[test]
+fn a_giving_back_owed_is_tried_again() {
+    let mut pacing = pacing();
+    let _ = pacing.end_of_service(NOW, None, true);
+    assert_eq!(pacing.due, Some(retry_at(NOW)));
+    let _ = pacing.end_of_service(NOW, Some(1), true);
+    assert_eq!(pacing.due, Some(retry_at(NOW)));
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, None);
+}
+
+/// `the_loading_ends_without_a_package`, by the layer (`gpu.md` amendment 78 line 3): with no
+/// package, the module stays in its loading until the host says the loading done on the device
+/// (`mark_loading_done`), and follows it at its next point of service, once. Fault seen failing:
+/// a module that holds a loading of its own, or never ends it.
+#[test]
+fn the_loading_ends_without_a_package() {
+    let Ok(device) = open_reference() else {
+        panic!("the reference device");
+    };
+    let mut system = system();
+    system.follow_loading(&device);
+    assert!(!system.loading_done());
+    let _ = system.serve(&device, &[], false);
+    assert!(!system.loading_done());
+    device.mark_loading_done();
+    system.follow_loading(&device);
+    assert!(system.loading_done());
+    system.follow_loading(&device);
+    assert!(system.loading_done());
 }
 
 /// A reading cancelled or interrupted is said lost, for the module to count it refused and say
@@ -287,13 +333,19 @@ fn a_lost_reading_is_said() {
 fn a_gate_closed_too_long_is_said() {
     let mut pacing = pacing();
     let warn = 10_000 * NS_PER_MS;
-    assert_eq!(pacing.end_of_service(NOW, Some(1)), None);
+    assert_eq!(pacing.end_of_service(NOW, Some(1), false), None);
     assert_eq!(pacing.due, Some(NOW + warn));
-    assert_eq!(pacing.end_of_service(NOW + warn, Some(1)), Some(10_000));
-    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(1)), None);
-    let _ = pacing.end_of_service(NOW + 2 * warn, None);
-    let _ = pacing.end_of_service(NOW + 3 * warn, Some(2));
-    assert_eq!(pacing.end_of_service(NOW + 4 * warn, Some(2)), Some(10_000));
+    assert_eq!(
+        pacing.end_of_service(NOW + warn, Some(1), false),
+        Some(10_000)
+    );
+    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(1), false), None);
+    let _ = pacing.end_of_service(NOW + 2 * warn, None, false);
+    let _ = pacing.end_of_service(NOW + 3 * warn, Some(2), false);
+    assert_eq!(
+        pacing.end_of_service(NOW + 4 * warn, Some(2), false),
+        Some(10_000)
+    );
 }
 
 /// A gate that opened and closed again between two points of service is a new closing, said again
@@ -303,11 +355,17 @@ fn a_gate_closed_too_long_is_said() {
 fn a_gate_closed_again_unseen_is_said_again() {
     let mut pacing = pacing();
     let warn = 10_000 * NS_PER_MS;
-    let _ = pacing.end_of_service(NOW, Some(1));
-    assert_eq!(pacing.end_of_service(NOW + warn, Some(1)), Some(10_000));
-    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(2)), None);
+    let _ = pacing.end_of_service(NOW, Some(1), false);
+    assert_eq!(
+        pacing.end_of_service(NOW + warn, Some(1), false),
+        Some(10_000)
+    );
+    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(2), false), None);
     assert_eq!(pacing.due, Some(NOW + 3 * warn));
-    assert_eq!(pacing.end_of_service(NOW + 3 * warn, Some(2)), Some(10_000));
+    assert_eq!(
+        pacing.end_of_service(NOW + 3 * warn, Some(2), false),
+        Some(10_000)
+    );
 }
 
 /// A case seen with no room left is said too. Fault seen failing: `shader.unforeseen` said only
@@ -349,6 +407,7 @@ fn variant_table_rebuilt_off_the_service_point() {
         fallback: UnforeseenFallback::Branching,
         capture: true,
         queue: Arc::clone(&queue),
+        build: 1,
         built: None,
     };
     work.run();

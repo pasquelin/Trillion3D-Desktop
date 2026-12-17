@@ -42,19 +42,32 @@ fn refusal(error: ShaderError) -> CommandError {
     )
 }
 
-/// Whether `device`, as a command names it, is the device the module serves: any when it names
-/// none.
+/// Whether `device`, as a command names it, is the device the module serves, or, before its
+/// first point of service, the device of the module `gpu` it will serve: any when it names none.
 ///
 /// # Errors
 ///
 /// `shader.no_device` for a device the module does not serve.
 fn on_device(state: &ShaderState, device: Option<u32>) -> Result<(), CommandError> {
-    match device {
-        Some(number) if !state.system.serves(t3dd_gpu::DeviceId(number)) => {
-            Err(refusal(ShaderError::NoDevice))
-        }
-        _ => Ok(()),
+    let module_device = state.device().map(|device| device.id());
+    if names_served(&state.system, module_device, device) {
+        Ok(())
+    } else {
+        Err(refusal(ShaderError::NoDevice))
     }
+}
+
+/// Whether the device `device` a command names (none: any) is the one `system` serves, or, before
+/// its first point of service, `module_device`, the device of the module `gpu` it will serve.
+fn names_served(
+    system: &crate::system::ShaderSystem,
+    module_device: Option<t3dd_gpu::DeviceId>,
+    device: Option<u32>,
+) -> bool {
+    device.is_none_or(|number| {
+        let named = t3dd_gpu::DeviceId(number);
+        system.serves(named) || module_device == Some(named)
+    })
 }
 
 /// The refusal of a package held (`shader.package_in_use`), naming who holds it: the owners of
@@ -1557,9 +1570,10 @@ mod set {
 
     /// Gives back the pipelines no content asks any more.
     ///
-    /// Each made pipeline without an owner, its creation ended, is given back to the layer, which
-    /// gives its native object back after the last submission that may bind it; one a held
-    /// pipeline falls back on stays, and so do the fallbacks of a loaded recipe. Done again by
+    /// Each made specialized pipeline without an owner, its creation ended, that no entry of the
+    /// inventory of a loaded package names, is given back to the layer once a table that no
+    /// longer names it is published; the layer gives its native object back after the last
+    /// submission that may bind it. The fallbacks of a loaded recipe stay. Done again by
     /// `shader.prepare.run`.
     #[command(name = "shader.trim", effect = control, scope = global, errors(NO_DEVICE), example(args = "{}"))]
     fn shader_trim(
@@ -1570,9 +1584,7 @@ mod set {
         ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         *result = ctx.with_module_state::<ShaderState, _>(|state| {
             let unowned = state.system.unowned();
-            let given_back = state
-                .device()
-                .map_or(0, |device| state.system.trim(&device));
+            let given_back = state.system.trim();
             if given_back > 0 {
                 state.ask_service();
             }
@@ -1589,7 +1601,7 @@ mod set {
     fn shader_trim_plan(args: &DeviceArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         Ok(Plan {
-            summary: "the pipelines no content asks would be given back to the layer, their native objects after the last submission that may bind them".to_owned(),
+            summary: "the specialized pipelines no owner and no loaded inventory asks would be given back to the layer once a table without them is published, their native objects after the last submission that may bind them".to_owned(),
             ..Plan::default()
         })
     }
@@ -1668,8 +1680,27 @@ mod set {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_gpu::DeviceId;
+
     use super::set::{CAPTURE_FORMAT, capture_text};
-    use super::{ShaderError, refusal};
+    use super::{ShaderError, names_served, refusal};
+    use crate::system::tests::system;
+
+    /// The argument `device` of a command names the device the module serves, or, before its first
+    /// point of service, the device of the module `gpu`: `{"device":0}` is taken whenever `{}` is.
+    /// Fault seen failing: the number of the device of the module refused before the first point of
+    /// service, while no number was taken.
+    #[test]
+    fn a_command_names_the_device_before_the_first_service() {
+        let mut served = system();
+        assert!(names_served(&served, None, None));
+        assert!(names_served(&served, Some(DeviceId(0)), Some(0)));
+        assert!(!names_served(&served, Some(DeviceId(0)), Some(1)));
+        assert!(!names_served(&served, None, Some(0)));
+        served.serve_device(DeviceId(0));
+        assert!(names_served(&served, None, Some(0)));
+        assert!(!names_served(&served, None, Some(1)));
+    }
 
     /// A refusal of the module carries its code and what the refusal says. Fault seen failing: a
     /// fixed sentence that hid which part of a package was refused.

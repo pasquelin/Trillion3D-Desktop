@@ -1027,6 +1027,7 @@ setting shader.pieces.mode
 setting shader.prepare.in_flight
 setting shader.prepare.in_flight_per_core
 setting shader.prepare.order
+setting shader.prepare.retry_ms
 setting shader.prepare.warn_after_ms
 setting shader.reload.enabled
 setting shader.reload.vulkan_shader_objects

@@ -1203,6 +1203,14 @@ fn device_id_names_the_group_of_its_images() -> Outcome {
     let (other, other_access) = watched_device(&images)?;
     assert_eq!(other.id(), DeviceId(other_access.group()));
     assert_ne!(other.id(), id);
+    // From its opening, before any watcher: its own number, never a number of a module, never
+    // another's (fault seen failing: every device opened outside a module read 0 until watched).
+    let unwatched = crate::retire::tests::device(&DeviceOptions::default());
+    let again = crate::retire::tests::device(&DeviceOptions::default());
+    assert_ne!(unwatched.id(), DeviceId(0));
+    assert_ne!(unwatched.id(), again.id());
+    assert_ne!(unwatched.id(), other.id());
+    drop((unwatched, again));
     drop((other, other_access));
     drop((first, device));
     hosted.stop();

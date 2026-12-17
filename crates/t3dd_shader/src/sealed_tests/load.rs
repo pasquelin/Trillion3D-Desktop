@@ -240,6 +240,15 @@ pub(super) fn package_value(
 
 /// A host of the module `gpu` on the reference backend, prepared on `scheduler`.
 pub(super) fn gpu_host(scheduler: &t3dd_tasks::Scheduler) -> ModuleHost {
+    gpu_host_with(scheduler, Vec::new())
+}
+
+/// A host of the module `gpu` on the reference backend, prepared on `scheduler`, reading `extra`
+/// beside the choice of its backend.
+pub(super) fn gpu_host_with(
+    scheduler: &t3dd_tasks::Scheduler,
+    extra: Vec<Box<dyn SettingSetValue>>,
+) -> ModuleHost {
     let clock = MonotonicClock::start();
     let Ok(mut host) = ModuleHost::declare(
         &[&GPU],
@@ -266,10 +275,11 @@ pub(super) fn gpu_host(scheduler: &t3dd_tasks::Scheduler) -> ModuleHost {
     let Ok(registry) = builder.freeze() else {
         panic!("the registry of the test");
     };
-    let settings: [Box<dyn SettingSetValue>; 1] = [Box::new(GpuSettings {
+    let mut settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(GpuSettings {
         backend: BackendChoice::Reference,
         ..GpuSettings::default()
     })];
+    settings.extend(extra);
     let given = PrepareGiven {
         facts: &FactSet::new(),
         settings: &settings,
@@ -404,7 +414,7 @@ fn whole_inventory_prepared_before_load_done() {
     assert_eq!(drained.new_cases, 1);
 
     // The table built from what was made gives the specialized triangle, ready.
-    let (builder, fallback_rule, capture) = system.table_builder();
+    let (builder, fallback_rule, capture, _) = system.table_builder();
     let table = builder.build(fallback_rule, capture, system.unforeseen_queue());
     assert_eq!(table.get(triangle, AxisValues(1)), Some(resolved));
     drop(host);
@@ -415,7 +425,7 @@ fn whole_inventory_prepared_before_load_done() {
 
 /// The table of the variants built from what `system` made now, as the module publishes it.
 fn table_of(system: &mut ShaderSystem) -> crate::variants::VariantTable {
-    let (builder, fallback, capture) = system.table_builder();
+    let (builder, fallback, capture, _) = system.table_builder();
     builder.build(fallback, capture, system.unforeseen_queue())
 }
 

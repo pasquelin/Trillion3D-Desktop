@@ -1,17 +1,19 @@
 //! The sealed tests of what the module takes of the layer by `gpu.md` amendment 78 (lot
 //! `gpu-pipelines-vie`): the gate opened by the ends of the creations the layer gives, never by a
-//! reading of every creation in flight; the pipelines no content asks given back by
-//! `shader.trim`, and those of a package unloaded given back at the next point of service.
+//! reading of every creation in flight, a creation refused by a full table included; the
+//! pipelines no content asks given back by `shader.trim`, and those of a package unloaded, once a
+//! table that no longer names them is published.
 
 use core::time::Duration;
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use t3dd_frame::conductor::WakeHandle;
-use t3dd_gpu::{GpuError, PipelineId, PipelineState};
+use t3dd_gpu::{GpuError, GpuHandleSettings, PipelineId, PipelineState};
 
-use super::load::package_of;
-use super::system::{config, load, on_device, system_of, until_open};
+use super::load::{package_of, package_with, shipped, test_recipes};
+use super::system::{config, load, on_device, on_device_with, system_of, until_open};
 use crate::recipe::{AxisValues, Need, OwnerKey, PipelineQuality};
+use crate::system::ShaderSystem;
 
 /// `shader_gate_opens_without_polling` (amendment 78 line 1, `shaders-et-pipelines.md` amendment
 /// 3 point 15): the gate opens on the ends the layer gives, one at a time as `in_flight` allows;
@@ -42,63 +44,136 @@ fn shader_gate_opens_without_polling() {
         assert_eq!(gate.pending(), pending);
         assert_eq!(system.waiting(), (2, 1));
         // Told by the ends alone, the gate opens.
-        let mut ended: Vec<PipelineId> = Vec::new();
-        let opened = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-            host();
-            let reread = ends.take(&mut ended);
-            let _ = system.serve(device, &ended, reread);
-            ended.clear();
-            gate.is_open()
-        });
-        assert!(opened, "the gate opens: {} still pending", gate.pending());
+        until_open_by_the_ends(&mut system, device, &ends, host);
         assert_eq!(gate.failed(), 0);
         assert_eq!(system.waiting(), (0, 0));
     });
 }
 
-/// `trim_gives_back_unowned_pipelines` (amendment 78 line 2): `shader.trim` gives back to the
-/// layer the specialized pipelines no content asks, which the layer then says stale and counts
-/// released; an owned one and the fallbacks of a loaded recipe stay. The pipelines of a package
-/// unloaded are given back at the next point of service. Fault seen failing: the pipelines counted
-/// and kept, or forgotten by the module while the layer kept them.
+/// Serves `system` on the ends `ends` gives alone, never a reading of every creation in flight,
+/// with the host, until the gate is open.
+fn until_open_by_the_ends(
+    system: &mut ShaderSystem,
+    device: &t3dd_gpu::GpuDevice,
+    ends: &t3dd_gpu::PipelineEnds,
+    host: &mut dyn FnMut(),
+) {
+    let gate = system.gate();
+    let mut ended: Vec<PipelineId> = Vec::new();
+    let opened = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        host();
+        let reread = ends.take(&mut ended);
+        let _ = system.serve(device, &ended, reread);
+        ended.clear();
+        gate.is_open()
+    });
+    assert!(opened, "the gate opens: {} still pending", gate.pending());
+}
+
+/// A table of pipelines of the layer full (`gpu.objects.max_pipelines` at its lowest, filled
+/// apart): every creation of the gate is refused at once, by a handle no end is ever told of; the
+/// module counts each failed at once and lets it out of the gate, which opens on the ends alone.
+/// Fault seen failing: a creation refused by a full table kept pending, the gate never open.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_full_table_of_the_layer_fails_the_gate_without_an_end() {
+    let lowest = GpuHandleSettings {
+        max_pipelines: GpuHandleSettings::MAX_PIPELINES_RANGE.start().to_owned(),
+        ..GpuHandleSettings::default()
+    };
+    on_device_with(vec![Box::new(lowest)], |shaders, device, host| {
+        let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
+        let mut system = system_of(config());
+        let _ = load(&mut system, device, package_of(shaders));
+        let Some(kernel) = system.recipe_named("test.kernel") else {
+            panic!("the kernel is declared");
+        };
+        // The table filled apart, until the layer refuses.
+        let full = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            let made = system.create_apart(device, kernel, 0);
+            let Ok(made) = made else {
+                panic!("the kernel is described: {made:?}");
+            };
+            matches!(
+                device.pipeline_state(made),
+                PipelineState::Failed {
+                    error: GpuError::TableFull { .. }
+                }
+            )
+        });
+        assert!(full, "the table of the layer is full");
+        assert_eq!(system.prepare_inventory(), 3);
+        let failed_before = device.pipeline_counts().failed;
+        until_open_by_the_ends(&mut system, device, &ends, host);
+        let gate = system.gate();
+        assert!(gate.failed() > 0);
+        assert!(device.pipeline_counts().failed > failed_before);
+        assert_eq!(system.waiting(), (0, 0));
+    });
+}
+
+/// `trim_gives_back_unowned_pipelines` (amendment 78 line 2, `shaders-et-pipelines.md` amendment
+/// 4): `shader.trim` forgets the specialized pipelines no owner asks and no entry of a loaded
+/// inventory names; an owned one, one the inventory prepared, and the fallbacks of a loaded recipe
+/// stay. A pipeline forgotten stays with the layer, drawn, until a table that no longer names it
+/// is published; then it is given back, stale for every caller and counted released. The
+/// pipelines of a package unloaded go the same way. Fault seen failing: a pipeline given back while
+/// the table the passes read still names it, or one forgotten by the module and kept by the layer.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn trim_gives_back_unowned_pipelines() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let package = load(&mut system, device, package_of(shaders));
-        assert_eq!(system.prepare_inventory(), 3);
-        until_open(&mut system, device, host);
-        system.mark_loading_done();
-        let specialized: Vec<PipelineId> = system
-            .pipelines()
-            .filter(|line| line.quality == PipelineQuality::Specialized)
-            .map(|line| line.pipeline)
-            .collect();
-        assert_eq!(specialized.len(), 1, "the variant 1 of the triangle");
-        let made = system.pipelines().count();
-        let released = device.pipeline_counts().released;
-        // Owned, it stays.
+        // The inventory prepares the variant with branches of the triangle and the kernel only.
+        let bytes = package_with(
+            shaders,
+            test_recipes(shaders),
+            vec![shipped(0, 0, 10), shipped(1, 0, 900)],
+        );
+        let package = load(&mut system, device, bytes);
+        assert_eq!(system.prepare_inventory(), 2);
         let Some(triangle) = system.recipe_named("test.triangle") else {
             panic!("the triangle is declared");
         };
-        let owned = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(1));
-        assert_eq!(owned.map(|resolved| resolved.pipeline), Ok(specialized[0]));
-        assert_eq!(system.trim(device), 0);
+        // The variant 1, asked during the loading, by a content that lets it go later.
+        let asked = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1));
+        let Ok(asked) = asked else {
+            panic!("the variant 1 is asked: {asked:?}");
+        };
+        until_open(&mut system, device, host);
+        system.mark_loading_done();
+        assert_eq!(asked.quality, PipelineQuality::Specialized);
+        let made = system.pipelines().count();
+        let released = device.pipeline_counts().released;
+        // Owned, it stays.
+        assert_eq!(system.trim(), 0);
         assert_eq!(system.release(device.id(), OwnerKey(1)), 1);
-        // No content asks it: given back, stale for every caller, forgotten by the module.
-        assert_eq!(system.trim(device), 1);
+        // No content asks it: forgotten by the module, still drawn until a table without it.
+        assert_eq!(system.trim(), 1);
+        assert_eq!(system.pipelines().count(), made - 1);
+        assert_eq!(system.trim(), 0);
+        let _ = system.serve(device, &[], false);
+        assert_eq!(device.pipeline_state(asked.pipeline), PipelineState::Ready);
+        assert_eq!(device.pipeline_counts().released, released);
+        // The table that no longer names it published: given back, stale for every caller.
+        let (_, _, _, build) = system.table_builder();
+        system.table_published(build);
+        assert!(system.give_back_due());
+        let _ = system.serve(device, &[], false);
+        assert!(!system.give_back_due());
         assert_eq!(device.pipeline_counts().released, released + 1);
         assert_eq!(
-            device.pipeline_state(specialized[0]),
+            device.pipeline_state(asked.pipeline),
             PipelineState::Failed {
                 error: GpuError::StaleHandle { object: "pipeline" }
             }
         );
-        assert_eq!(system.pipelines().count(), made - 1);
-        assert_eq!(system.trim(device), 0);
-        // The package unloaded: its pipelines given back at the next point of service.
+        // The package unloaded: its pipelines given back once a table without them is published.
         assert_eq!(system.unload_package(package), Ok(()));
+        let _ = system.serve(device, &[], false);
+        assert_eq!(device.pipeline_counts().released, released + 1);
+        let (_, _, _, build) = system.table_builder();
+        system.table_published(build);
         let _ = system.serve(device, &[], false);
         host();
         assert_eq!(

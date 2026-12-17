@@ -49,8 +49,8 @@ const CLOSED: u32 = 1 << 31;
 
 /// A device, by its number in its module (`docs/design/gpu.md` amendment 78 line 4): what the
 /// commands and the modules above the layer name a device by, the same number as the group of its
-/// images (`ImageAccess::device`). Two devices of two identical cards have two numbers. A device
-/// opened outside a module has a number of its own, which no device of a module shares. Said by a
+/// images (`ImageAccess::group`). Two devices of two identical cards have two numbers. A device
+/// opened outside a module has a number of its own, drawn at its opening, which no device of a module shares. Said by a
 /// command as the number itself.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct DeviceId(pub u32);
@@ -105,7 +105,9 @@ impl ImageGate {
             word: AtomicU32::new(0),
             device: OnceLock::new(),
             watcher: OnceLock::new(),
-            device_number: AtomicU32::new(0),
+            // A number of its own, outside every module, until a module notes its number in it
+            // (`note_group`) before its watcher starts.
+            device_number: AtomicU32::new(outside_number()),
             exit_warn_ms: AtomicU32::new(watch.image_exit_warn_ms()?),
             kept_max: AtomicU32::new(watch.kept_max()?),
             close_wait_ms: watch.close_wait_ms()?,
@@ -433,8 +435,8 @@ impl GpuDevice {
     ///
     /// `gpu.device_unwatched` when the scheduler refused the thread of the watcher.
     pub fn start_watch_on(self: &Arc<Self>, scheduler: &Scheduler) -> Result<(), GpuError> {
-        let group =
-            OUTSIDE_GROUP | (NEXT_OUTSIDE_GROUP.fetch_add(1, Ordering::Relaxed) & !OUTSIDE_GROUP);
+        // Its own number, drawn at its opening: the group of its images.
+        let group = self.gate.device().0;
         self.start_watch(group, |spec, _index, body| {
             scheduler.spawn_dedicated(spec, body)
         })
@@ -448,6 +450,12 @@ impl GpuDevice {
 /// Fixed (structure): the bit of the group of the images of a device opened outside a module;
 /// a module numbers its devices from 0, under it, so that no group is shared.
 const OUTSIDE_GROUP: u32 = 1 << 31;
+
+/// A number of a device opened outside a module, drawn once per opening: never one a module
+/// gives, nor one of another device opened outside a module before it wraps.
+fn outside_number() -> u32 {
+    OUTSIDE_GROUP | (NEXT_OUTSIDE_GROUP.fetch_add(1, Ordering::Relaxed) & !OUTSIDE_GROUP)
+}
 
 /// The next number of a device opened outside a module, under `OUTSIDE_GROUP`.
 static NEXT_OUTSIDE_GROUP: AtomicU32 = AtomicU32::new(0);

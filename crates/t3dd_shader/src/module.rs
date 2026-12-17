@@ -399,13 +399,16 @@ enum GateWatch {
 }
 
 /// The pace of the module, apart from its host so that it is tested alone: its works in flight,
-/// the gate closed too long, and when it wants to be served again (only to say a gate closed too
-/// long: the ends of the creations and of the works ask the service themselves). `T` is the
-/// ticket of a work.
+/// the gate closed too long, and when it wants to be served again: to say a gate closed too long,
+/// and to try again what was refused with nothing of its own left to ask its service (a building
+/// of the table not posted, pipelines the layer did not take back yet). The ends of the creations
+/// and of the works ask the service themselves: never a period. `T` is the ticket of a work.
 #[derive(Debug)]
 struct Pacing<T> {
     /// How long the gate may stay closed before it is said (`shader.prepare.warn_after_ms`).
     warn_after_ns: u64,
+    /// How long before a refused step is tried again (`shader.prepare.retry_ms`).
+    retry_ns: u64,
     /// The reading in flight: one at a time, so that a reading holds one package.
     reading: Option<T>,
     /// The hashings in flight of the parts of the package read, between its reading and its
@@ -428,6 +431,7 @@ impl<T: Copy + PartialEq> Pacing<T> {
     fn new(settings: &ShaderSettings) -> Self {
         let mut pacing = Self {
             warn_after_ns: 0,
+            retry_ns: 0,
             reading: None,
             hashes: Vec::new(),
             table: None,
@@ -442,6 +446,19 @@ impl<T: Copy + PartialEq> Pacing<T> {
     /// Takes the settings as last applied.
     fn configure(&mut self, settings: &ShaderSettings) {
         self.warn_after_ns = u64::from(settings.prepare.warn_after_ms).saturating_mul(NS_PER_MS);
+        self.retry_ns = u64::from(settings.prepare.retry_ms).saturating_mul(NS_PER_MS);
+    }
+
+    /// Wants a point of service `shader.prepare.retry_ms` after `now` at the latest: a step was
+    /// refused and nothing of the module's own may ask its service again.
+    fn retry_from(&mut self, now: u64) {
+        let at = now.saturating_add(self.retry_ns);
+        self.due = Some(self.due.map_or(at, |due| due.min(at)));
+    }
+
+    /// Whether a building of the table is owed and none is in flight, whose end would post it.
+    fn table_owed(&self) -> bool {
+        self.table_again && self.table.is_none()
     }
 
     /// The work of `ticket` ended, `finished` or not.
@@ -485,13 +502,18 @@ impl<T: Copy + PartialEq> Pacing<T> {
     }
 
     /// The end of a point of service at `now`: the gate closed past its warning said once per
-    /// closing; the next due set at the moment of the warning while the gate stays closed, none
-    /// otherwise (the ends of the creations ask the service themselves). `closed` is the number
-    /// of the closing of the gate (`LoadGate::closings`), `None` when it is open: a gate that
-    /// opened and closed again between two points of service is a new closing. How long the gate
-    /// stayed closed, in milliseconds, when it passed `shader.prepare.warn_after_ms` now.
-    fn end_of_service(&mut self, now: u64, closed: Option<u32>) -> Option<u64> {
+    /// closing; the next due set at the moment of the warning while the gate stays closed, and
+    /// `shader.prepare.retry_ms` later when a building of the table is owed with none in flight or
+    /// `give_back` (pipelines the layer did not take back), none otherwise (the ends of the
+    /// creations ask the service themselves). `closed` is the number of the closing of the gate
+    /// (`LoadGate::closings`), `None` when it is open: a gate that opened and closed again between
+    /// two points of service is a new closing. How long the gate stayed closed, in milliseconds,
+    /// when it passed `shader.prepare.warn_after_ms` now.
+    fn end_of_service(&mut self, now: u64, closed: Option<u32>, give_back: bool) -> Option<u64> {
         self.due = None;
+        if give_back || self.table_owed() {
+            self.retry_from(now);
+        }
         let Some(closing) = closed else {
             self.gate = GateWatch::Open;
             return None;
@@ -511,7 +533,7 @@ impl<T: Copy + PartialEq> Pacing<T> {
             return Some((now - since) / NS_PER_MS);
         }
         self.gate = GateWatch::Closed { since, closing };
-        self.due = Some(warn_at);
+        self.due = Some(self.due.map_or(warn_at, |due| due.min(warn_at)));
         None
     }
 }
@@ -631,12 +653,13 @@ impl Running {
         if !self.pacing.table_wanted(changed) {
             return;
         }
-        let (builder, fallback, capture) = state.system.table_builder();
+        let (builder, fallback, capture, build) = state.system.table_builder();
         let work = TableWork {
             builder: Some(builder),
             fallback,
             capture,
             queue: Arc::clone(state.system.unforeseen_queue()),
+            build,
             built: None,
         };
         let ticket = self
@@ -644,6 +667,10 @@ impl Running {
             .spawn_background(Box::new(work), traits(false))
             .ok();
         self.pacing.table_posted(ticket);
+        if self.pacing.table_owed() {
+            // Refused with no building in flight, whose end would post it again.
+            self.pacing.retry_from(self.clock.now().0);
+        }
     }
 
     /// Posts the next reading asked, if none is in flight: a reading that cannot be posted is a
@@ -962,6 +989,11 @@ impl RunningModule for Running {
                     && let Some(table) = built.built
                 {
                     state.table = table;
+                    // Published: the pipelines forgotten before it are named by no table now.
+                    state.system.table_published(built.build);
+                    if state.system.give_back_due() {
+                        state.ask_service();
+                    }
                 }
                 self.build_table(&mut state, false);
             }
@@ -1030,9 +1062,7 @@ impl RunningModule for Running {
         let mut changed = false;
         if let Some(device) = device {
             // The end of the loading is the layer's (amendment 78 line 3): read, never held apart.
-            if device.loading_done() && !state.system.loading_done() {
-                state.system.mark_loading_done();
-            }
+            state.system.follow_loading(&device);
             state.system.serve_device(device.id());
             let reread = self.take_ends(&device);
             let ready_before = state.system.counts().ready;
@@ -1051,7 +1081,9 @@ impl RunningModule for Running {
         let gate = state.system.gate();
         let (waiting, _) = state.system.waiting();
         let closed = (!gate.is_open()).then(|| gate.closings());
-        let late = self.pacing.end_of_service(now, closed);
+        let late = self
+            .pacing
+            .end_of_service(now, closed, state.system.give_back_due());
         self.say_preparation(&state);
         if let Some(late_ms) = late {
             let _ = self.emitters.late.emit([
@@ -1229,6 +1261,8 @@ pub(crate) struct TableWork {
     fallback: UnforeseenFallback,
     capture: bool,
     queue: Arc<UnforeseenQueue>,
+    /// The number of its building (`ShaderSystem::table_builder`), said at its publication.
+    build: u64,
     pub(crate) built: Option<VariantTable>,
 }
 

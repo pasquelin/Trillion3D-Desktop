@@ -195,6 +195,16 @@ pub(crate) struct ShaderPrepareSettings {
               origin = "reasoning: (§9): 2,000 pipelines at 50 ms take about 6 s on sixteen workers; 10 s says an abnormal gate on an ordinary machine",
               sources = "project, user", writer = author)]
     pub warn_after_ms: u32,
+
+    /// How long before the module tries again a step refused with nothing of its own left to ask
+    /// its service: a building of the table the scheduler did not take, pipelines the layer did
+    /// not take back yet (still drawn as a fallback, or its queue of retirements full). Never a
+    /// period: no due while nothing is refused.
+    #[reflect(range(1..=60_000), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: (gpu amendment 80): a refusal of the scheduler or a full queue of retirements clears within a few images; 100 ms tries again at most ten times a second, never at each image",
+              sources = "project, user", writer = author)]
+    pub retry_ms: u32,
 }
 
 /// The settings `shader.inventory.*`.

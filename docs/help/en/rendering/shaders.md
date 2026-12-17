@@ -70,7 +70,7 @@ module `gpu`.
 | `shader.package.load` | reads a package, or every package of a folder (its regular files only), in the background |
 | `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot; the refusal names those owners and recipes |
 | `shader.stats.read` | the counters of the module: per need, pipelines asked of the layer, ready, failed (a variant that shares a pipeline by its key counts as deduplicated, not asked); created after the loading (read from the layer); unforeseen cases and uses in fallback; passes skipped; deposits lost; durations of creation (median, 99th centile, longest); progress of the gate |
-| `shader.trim` | gives back to the layer the specialized pipelines no content asks (the fallbacks of a loaded recipe and a pipeline another one falls back on stay); the layer gives their native objects back after the last submission that may bind them |
+| `shader.trim` | gives back to the layer the specialized pipelines no content asks: without an owner, and named by no entry of the inventory of a loaded package (the fallbacks of a loaded recipe stay); each once a table of the variants that no longer names it is published, and the layer gives its native object back after the last submission that may bind it |
 
 Events: `shader.package_loaded`, `shader.package_refused` (the number of its code, which never
 changes: a new code takes the next free number), `shader.package_unloaded`,
@@ -94,6 +94,7 @@ closing; the loading goes on). Each is said at a point of service of the module.
 | `shader.prepare.in_flight` | empty: `shader.prepare.in_flight_per_core` times the allowed cores | the creations handed to the layer at once; an entry waits until its fallbacks still to create fit with it |
 | `shader.prepare.in_flight_per_core` | 2 (not measured yet) | the creations in flight per allowed core when `shader.prepare.in_flight` is empty: one running and one waiting (1 to 16) |
 | `shader.prepare.warn_after_ms` | 10,000 | how long the gate may stay closed before it is said (`shader.gate_late`) |
+| `shader.prepare.retry_ms` | 100 | how long before a step refused with nothing else to ask the service is tried again: a building of the table the scheduler did not take, pipelines the layer did not take back yet; never a period |
 | `shader.inventory.capture` | empty: on in development, off in a shipped game | whether the unforeseen cases are captured |
 | `shader.package.dir` | empty: the output of the preparation of the project, once a module is given the folder of its project; until then empty reads nothing at the opening | the folder the packages are read from at the opening |
 | `shader.package.keep_bytes` | empty: given back only when nothing can create after the gate (a shipped game, the policy in force `never`, no reloading) | whether the bytes of the artifacts stay after the gate; a creation that finds them given back reads its package again in the background, once at a time |
