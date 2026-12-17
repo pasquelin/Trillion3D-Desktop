@@ -734,8 +734,8 @@ fn pump(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
 impl Pump {
     /// The frame workers of each level told again in `cpu.levels` (docs/design/core.md amendment
     /// 49 point 3), once the scheduler took a plan: when it placed them otherwise than the fact
-    /// says — the facts of a topology read again say none —, or when `retold`: the scheduler runs
-    /// on another topology, whose domains are other ones. The fact goes with the next pass of the
+    /// says — the facts of a topology read again say none, `take_reread` forgets them —, or when
+    /// `retold`: the scheduler runs on another machine, whose domains are other ones. The fact goes with the next pass of the
     /// pump; its pass in the registry recomputes the settings that read it. Off the frame: it
     /// allocates.
     fn tell_frame_workers(&mut self, domains: Vec<u16>, retold: bool) {
@@ -856,8 +856,7 @@ pub(crate) fn apply_task_values(
     let Some(pump) = cell.as_mut() else {
         return changed.then_some(after);
     };
-    // What the application tells, and whether the scheduler runs on another topology since.
-    let (told, retold) = match applied {
+    let told = match applied {
         Ok(report) => {
             pump.in_force = config;
             if with_read {
@@ -878,10 +877,7 @@ pub(crate) fn apply_task_values(
             if changed {
                 pump.upkeep.topology = after.clone();
             }
-            (
-                (changed || report.topology_changed).then_some(after),
-                with_read || changed,
-            )
+            (changed || report.topology_changed).then_some(after)
         }
         Err(refused) => {
             t3dd_journal::journal!(
@@ -908,9 +904,11 @@ pub(crate) fn apply_task_values(
             if changed {
                 pump.upkeep.topology = after.clone();
             }
-            (changed.then_some(after), read_taken || changed)
+            changed.then_some(after)
         }
     };
-    pump.tell_frame_workers(domains, retold);
+    // Another machine: its domains are other ones, whatever their indices (a topology read again
+    // and taken is one, or the same machine, whose levels the forgotten domains tell again).
+    pump.tell_frame_workers(domains, changed);
     told
 }

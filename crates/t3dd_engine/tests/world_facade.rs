@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 
 use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
 use t3dd_command::test_support::{KeptAnswers, envelope_json, interface_person};
 use t3dd_command::{CallRequest, CallTicket, Registry};
@@ -25,7 +24,7 @@ use t3dd_module::{
     RunningModule, ServiceContext, StartOutput,
 };
 
-use self::common::{Project, alone};
+use self::common::{Project, alone, wait_for_value};
 
 /// A component the module of the tests declares: a type of the world that is not of the socle.
 #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
@@ -145,24 +144,15 @@ fn during_run<T: Send + 'static>(
 }
 
 /// The final answer of `registry` to `name` with `args`, as JSON, within the bound of a wait of
-/// the tests.
+/// the tests (`common::wait_for_value`).
 fn answered(registry: &Registry, name: &str, args: &str) -> serde_json::Value {
     let invocation = match registry.call(&mut interface_person(), CallRequest::json(name, args)) {
         CallTicket::Ready(envelope) => return envelope_json(registry, &envelope),
         CallTicket::Queued(invocation) => invocation,
     };
     let mut answers = KeptAnswers::default();
-    let deadline = std::time::Instant::now() + TEST_WAIT_LIMIT;
-    loop {
-        if let Some(envelope) = answers.take_final(registry, invocation) {
-            return envelope_json(registry, &envelope);
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{name} answered within {TEST_WAIT_LIMIT:?}"
-        );
-        std::thread::yield_now();
-    }
+    let envelope = wait_for_value(name, || answers.take_final(registry, invocation));
+    envelope_json(registry, &envelope)
 }
 
 /// The names of the commands of the world (`t3dd_ecs::commands::SET`).
