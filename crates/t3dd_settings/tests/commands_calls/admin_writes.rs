@@ -1196,9 +1196,7 @@ fn a_refused_line_ends_a_paused_replay() -> Outcome {
         SetCommand::NAME,
         &json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
     )?;
-    let run = reading_in_the_middle(title_file(&host)?);
-    let (invocation, job) = paused_run(&mut host, &mut caller, &run)?;
-    request_of(&mut host, &job)?;
+    let (invocation, _, _) = paused_on_the_reading(&mut host, &mut caller)?;
     host.apply_command_settings(|settings| {
         settings.confirmation_max_pending =
             t3dd_command::settings::bounds::CONFIRMATION_MAX_PENDING_LEAST;
