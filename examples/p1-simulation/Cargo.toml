@@ -51,7 +51,8 @@ t3dd_engine = { path = "../../crates/t3dd_engine", features = ["test-support"] }
 serde_json = { workspace = true }
 t3dd_alloc = { path = "../../crates/t3dd_alloc", features = ["counting"] }
 # For the tests of the demonstration of the world (`src/world_demo`): the registry and the sink
-# its game action runs through, the copies of its settings a world reads.
+# its game action runs through, the copies of its settings a world reads, the machine of the tests.
+t3dd_ecs = { path = "../../crates/t3dd_ecs", features = ["test-support"] }
 t3dd_command = { path = "../../crates/t3dd_command", features = ["test-support"] }
 t3dd_settings = { path = "../../crates/t3dd_settings", features = ["test-support"] }
 t3dd_journal = { path = "../../crates/t3dd_journal" }

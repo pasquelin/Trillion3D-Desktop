@@ -999,10 +999,10 @@ fn presence_predicate(
         .collect();
     // One variant is its own predicate: `any` of one term is a condition the compiler's
     // linter asks to write without it (`clippy::non_minimal_cfg`).
-    match predicates.as_slice() {
-        [alone] => Some((*alone).to_owned()),
-        _ => Some(format!("any({})", predicates.join(", "))),
-    }
+    Some(match predicates.as_slice() {
+        [alone] => (*alone).to_owned(),
+        _ => format!("any({})", predicates.join(", ")),
+    })
 }
 
 /// The name of the static of a module's entry.

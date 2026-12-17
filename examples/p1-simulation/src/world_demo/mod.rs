@@ -411,7 +411,8 @@ mod tests {
     use t3dd_command::run_sent;
     use t3dd_command::test_support::{CountingSink, test_registry};
     use t3dd_ecs::query::QueryState;
-    use t3dd_ecs::{EcsFacts, EcsRules, EntityHandle, TestWorld};
+    use t3dd_ecs::test_support::test_rules;
+    use t3dd_ecs::{EntityHandle, TestWorld};
     use t3dd_frame::clock::{RateAnchor, SimClock};
     use t3dd_frame::step::STEP_RESOURCES;
     use t3dd_settings::test_support::registry_of_sets;
@@ -424,19 +425,10 @@ mod tests {
 
     /// A world of the module's types, and of the clock of a track.
     fn world() -> Outcome<TestWorld> {
-        let facts = EcsFacts {
-            l1d_bytes: Some(32 * 1024),
-            page_bytes: 4096,
-            allowed_bytes: 1 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 1 << 29,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        };
         Ok(TestWorld::new(
             &[&DEMO_COMPONENTS],
             &[&DEMO_RESOURCES, &STEP_RESOURCES],
-            &EcsRules::with_rules(facts),
+            &test_rules(),
         )?)
     }
 

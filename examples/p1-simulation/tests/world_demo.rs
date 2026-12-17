@@ -95,7 +95,7 @@ fn the_systems_of_the_game_allocate_nothing() {
     assert_eq!(described["status"], "done", "{described}");
     let result = &status["result"];
     assert_eq!(result["counting"], true, "{status}");
-    let tasks = result["tasks"].as_array().cloned().unwrap_or_default();
+    let tasks = result["tasks"].as_array().map_or(&[][..], Vec::as_slice);
     let of_the_game: Vec<&serde_json::Value> = tasks
         .iter()
         .filter(|task| {
