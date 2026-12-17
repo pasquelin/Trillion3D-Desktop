@@ -823,6 +823,13 @@ fn taken(host: &ModuleHost, track: Option<TrackId>) -> Outcome<GraphRecipe> {
     Ok(recipe)
 }
 
+/// The recipe given back to the board, untouched, its identity kept for what the test says of it.
+fn given_back(host: &ModuleHost, recipe: GraphRecipe) -> RecipeId {
+    let id = recipe.id();
+    host.board().give_recipe_back(recipe);
+    id
+}
+
 /// Its graphs in force, the recipe given back, as the facade does.
 fn in_force(host: &mut ModuleHost, recipe: GraphRecipe) {
     host.recipe_in_force(recipe.generation(), recipe.id());
@@ -863,6 +870,7 @@ fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
     );
     // Compiled, not in force yet: the value still waits, a lot after as well.
     let report = lot_served(&mut host, &mut ctx, &mut settings, 2, None);
+    assert!(!report.recipe_built, "{report:?}");
     assert_eq!(report.world_recipes_built, 0, "{report:?}");
     assert_eq!(
         running_and_effective_in(&settings.service, setting, OTHER)?,
@@ -976,9 +984,7 @@ fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
     let mut ctx = ServiceContext::main(&mut world);
     let remote = mode_written(OTHER, AuthorityCheck::Remote);
     let _report = lot_served(&mut host, &mut ctx, &mut settings, 1, Some(remote));
-    let first = taken(&host, Some(OTHER))?;
-    let first_id = first.id();
-    host.board().give_recipe_back(first);
+    let first_id = given_back(&host, taken(&host, Some(OTHER))?);
     // A count written: the main world, then the other world again.
     let mut lot = 2;
     let mut count_built = |host: &mut ModuleHost, count: u32| -> Outcome<GraphRecipe> {
@@ -990,8 +996,7 @@ fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
     };
     let second = count_built(&mut host, other_passes())?;
     assert_eq!(second.authority(), Some(AuthorityCheck::Remote));
-    let second_id = second.id();
-    host.board().give_recipe_back(second);
+    let second_id = given_back(&host, second);
     host.recipe_in_force(0, first_id);
     host.recipe_refused(0, second_id, codes::GRAPHS_REFUSED);
     let third = count_built(&mut host, other_passes() + 1)?;
@@ -1053,8 +1058,7 @@ fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
     host.release_world_graph(OTHER);
     assert!(!host.holds_world_graph(OTHER));
     // Its recipe comes back, its fate reaches nothing.
-    let other_id = other.id();
-    host.board().give_recipe_back(other);
+    let other_id = given_back(&host, other);
     host.recipe_dropped(other_id);
     in_force(&mut host, main);
     reloaded_once(&mut host, &mut ctx, &mut settings, 3);
@@ -1220,10 +1224,8 @@ fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
     let mut ctx = ServiceContext::main(&mut world);
     let write = mode_written(OTHER, AuthorityCheck::Remote);
     let _report = lot_served(&mut host, &mut ctx, &mut settings, 1, Some(write));
-    let out = taken(&host, Some(OTHER))?;
-    let out_id = out.id();
     // Compiled, its graphs to be carried.
-    host.board().give_recipe_back(out);
+    let out_id = given_back(&host, taken(&host, Some(OTHER))?);
     let modes = [
         AuthorityCheck::Off,
         AuthorityCheck::Remote,
