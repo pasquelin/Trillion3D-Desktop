@@ -10,7 +10,9 @@ use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, FingerprintForm, World};
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Bundle, Position, STRIDE, Velocity, changed, executed, nodes, world};
+use crate::support::{
+    Bundle, Position, STRIDE, Velocity, changed, executed, nodes, place_and_speed, world,
+};
 
 /// What one game gives: the fingerprint of each step, and the rows the reacting system saw
 /// at each step (none when it slept).
@@ -43,8 +45,7 @@ impl Observer {
 /// commands.
 fn play(observers: bool) -> Outcome<Played> {
     let mut world = world(4096)?;
-    let position = world.types().key_of::<Position>().ok_or("position")?;
-    let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    let (position, velocity) = place_and_speed(&world)?;
     let keys = [position, velocity];
     let mut bodies: Vec<EntityHandle> = Vec::new();
     for rank in 0..300_u16 {

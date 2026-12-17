@@ -10,11 +10,12 @@ pub use crate::rows_rules::rules;
 pub use changed_rows::changed;
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::{give, types_of};
 use t3dd_ecs::{
-    BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError, FrozenTypes,
-    OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits, Storage, StorageShare,
-    Tracking, World,
+    BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentKey, ComponentSet, EcsError,
+    FrozenTypes, OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits, Storage,
+    StorageShare, Tracking, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -251,6 +252,30 @@ pub const NODES: u32 = 4;
 pub const STRIDE: u64 = NODES as u64 + 1;
 
 pub use t3dd_ecs::test_support::step_versions;
+
+/// The keys of `Position` and of `Velocity` in `world`.
+pub fn place_and_speed(world: &World) -> Result<(ComponentKey, ComponentKey), EcsError> {
+    let types = world.types();
+    let position = types.key_of::<Position>().ok_or(EcsError::UnknownType)?;
+    let velocity = types.key_of::<Velocity>().ok_or(EcsError::UnknownType)?;
+    Ok((position, velocity))
+}
+
+/// Moves each place of `world` by its speed, read by `integrate` since `since`: only the rows
+/// whose place changes are marked.
+pub fn move_by_velocity(
+    world: &mut World,
+    integrate: &mut QueryState<(&mut Position, &Velocity)>,
+    since: WorldVersion,
+) -> Result<(), EcsError> {
+    world.query(integrate, since)?.for_each_chunk(|view| {
+        let (mut positions, velocities) = view.split();
+        positions.write_tracked_with(velocities, |position, velocity| Position {
+            x: position.x + velocity.x,
+            ..*position
+        });
+    })
+}
 
 /// The versions of the step of base `base` and `NODES` nodes: every step of these tests but
 /// those that need another count.

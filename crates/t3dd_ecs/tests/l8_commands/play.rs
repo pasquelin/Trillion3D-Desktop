@@ -88,12 +88,17 @@ fn health(world: &World, entity: EntityHandle) -> Outcome<u32> {
     Ok(reflected::<Health>(world, entity)?.0)
 }
 
-#[test]
-fn remote_world_refuses_foreign_value_writes() -> Outcome {
-    let registry = t3dd_command::test_support::test_registry(
+/// A registry of the core commands and of those of the game.
+fn game_registry() -> Outcome<t3dd_command::Registry> {
+    Ok(t3dd_command::test_support::test_registry(
         &[&t3dd_command::CORE_SET, &game::SET],
         Vec::new(),
-    )?;
+    )?)
+}
+
+#[test]
+fn remote_world_refuses_foreign_value_writes() -> Outcome {
+    let registry = game_registry()?;
     let mut sink = CountingSink::new(&registry, IdSource::new(SessionSeed(0x18), 0)?);
     let mut bench = Bench::new()?;
     let world = &mut bench.world;
@@ -123,10 +128,7 @@ fn remote_world_refuses_foreign_value_writes() -> Outcome {
 
 #[test]
 fn a_game_action_writes_without_allocating() -> Outcome {
-    let registry = t3dd_command::test_support::test_registry(
-        &[&t3dd_command::CORE_SET, &game::SET],
-        Vec::new(),
-    )?;
+    let registry = game_registry()?;
     let mut sink = CountingSink::new(&registry, IdSource::new(SessionSeed(0x19), 0)?);
     let mut bench = Bench::new()?;
     let world = &mut bench.world;
