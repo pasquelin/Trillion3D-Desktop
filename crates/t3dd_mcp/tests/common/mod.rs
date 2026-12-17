@@ -174,22 +174,35 @@ pub const PIPE: usize = 1 << 20;
 
 /// A client of the server on `rmcp`, over two pipes of the tests.
 #[cfg(feature = "rmcp")]
-struct RmcpClient {
-    to_server: DuplexStream,
-    from_server: Lines<BufReader<DuplexStream>>,
-    serving: JoinHandle<std::io::Result<()>>,
+pub struct RmcpClient {
+    /// The pipe the server reads.
+    pub to_server: DuplexStream,
+    /// The lines the server writes.
+    pub from_server: Lines<BufReader<DuplexStream>>,
+    /// The service of the connection, and what it returns.
+    pub serving: JoinHandle<std::io::Result<()>>,
 }
 
 #[cfg(feature = "rmcp")]
 impl RmcpClient {
     /// Serves `server` on `rmcp`; called within the runtime of [`on_rmcp`].
     fn open(server: McpServer) -> Self {
+        Self::writing_to(server, |pipe| Box::new(pipe))
+    }
+
+    /// Serves `server` on `rmcp`, its output what `output` makes of the pipe the client reads
+    /// (an output that fails, for a client that goes away); called within the runtime of
+    /// [`on_rmcp`].
+    pub fn writing_to(
+        server: McpServer,
+        output: impl FnOnce(DuplexStream) -> Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
+    ) -> Self {
         let (to_server, server_in) = tokio::io::duplex(PIPE);
         let (server_out, from_server) = tokio::io::duplex(PIPE);
         let serving = tokio::spawn(t3dd_mcp::serve_rmcp(
             server,
             Box::new(server_in),
-            Box::new(server_out),
+            output(server_out),
         ));
         Self {
             to_server,
@@ -206,13 +219,13 @@ impl RmcpClient {
     }
 
     /// Writes `message`, one line, to the server.
-    async fn send_one(&mut self, message: &Value) -> Outcome {
+    pub async fn send_one(&mut self, message: &Value) -> Outcome {
         self.send(&line_of(message)).await
     }
 
     /// The next line the server writes, as it wrote it; when the server stopped instead, its
     /// own error.
-    async fn next_line(&mut self) -> Outcome<String> {
+    pub async fn next_line(&mut self) -> Outcome<String> {
         let line = tokio::time::timeout(FACT_WAIT, self.from_server.next_line())
             .await
             .map_err(|_| "no message in time")??;
@@ -266,16 +279,24 @@ impl RmcpClient {
         } = self;
         to_server.shutdown().await?;
         drop(to_server);
-        let mut got = Vec::new();
-        while let Some(line) = tokio::time::timeout(FACT_WAIT, from_server.next_line())
-            .await
-            .map_err(|_| "no end of the output in time")??
-        {
-            got.push(serde_json::from_str(&line)?);
-        }
+        let got = read_to_end(&mut from_server).await?;
         serving.await??;
         Ok(got)
     }
+}
+
+/// Every message of `lines` until their end, each waited for at most [`FACT_WAIT`]: what a
+/// server on `rmcp` writes until its output ends.
+#[cfg(feature = "rmcp")]
+pub async fn read_to_end(lines: &mut Lines<BufReader<DuplexStream>>) -> Outcome<Vec<Value>> {
+    let mut got = Vec::new();
+    while let Some(line) = tokio::time::timeout(FACT_WAIT, lines.next_line())
+        .await
+        .map_err(|_| "no end of the output in time")??
+    {
+        got.push(serde_json::from_str(&line)?);
+    }
+    Ok(got)
 }
 
 /// Runs `client` on a runtime of its own, built as the tool builds it (docs/design/
@@ -647,23 +668,9 @@ pub fn bytes_then_closed(served: Served, server: McpServer, input: Vec<u8>) -> O
         }
         #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
-            let RmcpClient {
-                mut to_server,
-                mut from_server,
-                serving,
-            } = RmcpClient::open(server);
-            to_server.write_all(&input).await?;
-            to_server.shutdown().await?;
-            drop(to_server);
-            let mut got = Vec::new();
-            while let Some(line) = tokio::time::timeout(FACT_WAIT, from_server.next_line())
-                .await
-                .map_err(|_| "no end of the output in time")??
-            {
-                got.push(serde_json::from_str(&line)?);
-            }
-            serving.await??;
-            Ok(got)
+            let mut client = RmcpClient::open(server);
+            client.send(&input).await?;
+            client.close_reading().await
         }),
     }
 }
