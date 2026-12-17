@@ -438,11 +438,7 @@ mod tests {
     /// to the background of service.
     #[test]
     fn background_of_the_frame_family_follows_frame_helps_background() {
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
+        let frame_family = crate::test_support::frame_family();
         assert_eq!(
             shelf_of(Band::Deferred, frame_family, true),
             Shelf::DeferredForFrame
