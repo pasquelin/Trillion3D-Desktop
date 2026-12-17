@@ -882,7 +882,7 @@ fn a_field_set_aside_brought_up_onto_a_name_of_the_block_fails_the_migration() -
         &records,
         &report,
         MigrationError::NameSetAside.reason(),
-        "info removed",
+        "the information removed",
     );
     Ok(())
 }
