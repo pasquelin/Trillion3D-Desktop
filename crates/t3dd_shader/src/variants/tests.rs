@@ -207,6 +207,7 @@ fn variant_lookup_allocates_nothing() {
     let unforeseen = queue(64);
     let table = table(UnforeseenFallback::Branching, &unforeseen);
     let slots = [(recipe(0), AxisValues(0)), (recipe(0), AxisValues(9))];
+    let skipped = [(recipe(0), AxisValues(1)), (recipe(1), AxisValues(0))];
     let mut out = [pipeline(99); 2];
     let counted = allocations_of!(|| {
         for value in 0..32_u64 {
@@ -214,6 +215,34 @@ fn variant_lookup_allocates_nothing() {
             let _ = table.get(recipe(1), AxisValues(value));
         }
         let _ = table.fill_list(&slots, &mut out);
+        let _ = table.fill_list(&skipped, &mut out);
     });
     assert_eq!(counted, 0);
+}
+
+/// A list counts its misses as its lookups one by one would: each slot answered by a fallback,
+/// and the slot that stops it skipped; the slots after it not looked up. Fault seen failing: the
+/// misses of a list lost, or counted for the slots it never reached.
+#[test]
+fn a_list_counts_its_misses_once() {
+    let unforeseen = queue(8);
+    let table = table(UnforeseenFallback::Branching, &unforeseen);
+    let slots = [
+        (recipe(0), AxisValues(0)),
+        (recipe(0), AxisValues(1)),
+        (recipe(0), AxisValues(9)),
+        (recipe(1), AxisValues(0)),
+        (recipe(0), AxisValues(1)),
+    ];
+    let mut out = [pipeline(99); 5];
+    assert_eq!(
+        table.fill_list(&slots, &mut out),
+        ListFill::NotReady { slot: 3 }
+    );
+    assert_eq!((unforeseen.fallbacks(), unforeseen.skipped()), (2, 1));
+    // The same lookups one by one count alike.
+    for (recipe, values) in slots.iter().take(4) {
+        let _ = table.get(*recipe, *values);
+    }
+    assert_eq!((unforeseen.fallbacks(), unforeseen.skipped()), (4, 2));
 }

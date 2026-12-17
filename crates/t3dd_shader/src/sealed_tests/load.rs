@@ -185,7 +185,7 @@ pub(super) fn package_with(
 }
 
 /// `package`, written by the one writer of the format.
-fn written(package: &Package) -> t3dd_shader_package::PackageBytes {
+pub(super) fn written(package: &Package) -> t3dd_shader_package::PackageBytes {
     let Ok(bytes) = write_package(package) else {
         panic!("the package of the test is written");
     };
@@ -194,7 +194,7 @@ fn written(package: &Package) -> t3dd_shader_package::PackageBytes {
 
 /// The package of the test shaders that declares `recipes` and the entries `inventory`, before
 /// its writing.
-fn package_value(
+pub(super) fn package_value(
     shaders: &TestShaders,
     recipes: Vec<Recipe>,
     inventory: Vec<InventoryEntry>,
@@ -926,6 +926,74 @@ fn a_declared_recipe_binds_to_its_package() {
         assert_eq!(
             system.declare(&unknown),
             Err(crate::ShaderError::UnknownRecipe)
+        );
+    });
+}
+
+/// A structure the code declares with another layout than the package's is named by the ranks the
+/// package gives it: its interface, and its place there, not its place in the declaration; one
+/// the package does not read is refused by its part. Fault seen failing: the rank in the list of
+/// the declaration, and the interface always 0.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_declared_structure_is_named_by_the_package() {
+    on_device(|shaders, device, _host| {
+        let mut system = system_of(config());
+        let mut package = package_value(shaders, test_recipes(shaders), Vec::new());
+        // The kernel reads the interface 1, whose second structure is `test.second`.
+        package.interfaces[1].structures = ["test.first", "test.second"]
+            .into_iter()
+            .map(|name| SharedStructure {
+                name: name.to_owned(),
+                layout_hash: [7; 32],
+            })
+            .collect();
+        let _ = load(&mut system, device, written(&package));
+        let Some(kernel) = system.recipe_named("test.kernel") else {
+            panic!("the recipe of the kernel is declared");
+        };
+        let Ok(made) = system.request(device, kernel, AxisValues(0), Need::OnDemand, OwnerKey(1))
+        else {
+            panic!("the kernel is given");
+        };
+        let (Some(filled), Ok(targets)) = (
+            system.pipeline_description(made.pipeline),
+            device.pipeline_targets(made.pipeline),
+        ) else {
+            panic!("the module made it, the layer keeps its targets");
+        };
+        let declared = crate::RecipeDecl {
+            name: "test.kernel",
+            entries: &[(Stage::Compute, "write_args")],
+            axes: &[],
+            fixed: filled.fixed,
+            targets,
+            structures: &[
+                ("test.second", t3dd_collections::ContentHash([7; 32])),
+                ("test.first", t3dd_collections::ContentHash([7; 32])),
+            ],
+        };
+        assert_eq!(system.declare(&declared), Ok(kernel));
+        let other = crate::RecipeDecl {
+            structures: &[("test.second", t3dd_collections::ContentHash([8; 32]))],
+            ..declared
+        };
+        assert_eq!(
+            system.declare(&other),
+            Err(crate::ShaderError::LayoutMismatch {
+                interface: 1,
+                structure: 1
+            })
+        );
+        let absent = crate::RecipeDecl {
+            structures: &[("test.absent", t3dd_collections::ContentHash([7; 32]))],
+            ..declared
+        };
+        assert_eq!(
+            system.declare(&absent),
+            Err(crate::ShaderError::PackageRefused {
+                part: "shared structure the package does not read"
+            })
         );
     });
 }

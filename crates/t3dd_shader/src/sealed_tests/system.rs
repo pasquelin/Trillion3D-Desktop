@@ -11,10 +11,13 @@ use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, until_within};
 use t3dd_gpu::GpuDevice;
 use t3dd_module::ServiceContext;
 use t3dd_module::test_support::types_of;
-use t3dd_shader_package::format::{DrawSlot, Recipe};
+use t3dd_shader_package::format::{CullRecord, DrawSlot, Recipe};
 
 use super::TestShaders;
-use super::load::{gpu_host, package_of, package_with, serve, shipped, test_recipes};
+use super::load::{
+    gpu_host, package_of, package_value, package_with, same_triangle, serve, shipped, test_recipes,
+    written,
+};
 use crate::error::ShaderError;
 use crate::order::PrepareOrder;
 use crate::recipe::{AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId};
@@ -627,5 +630,181 @@ fn a_recipe_name_loads_once() {
             })
         );
         assert_eq!(system.packages().len(), 1);
+    });
+}
+
+/// A page of `shader.pipeline.list` resumes at the number of creation its cursor names: the
+/// pipelines of a package unloaded between two pages shift none of those after them. Fault seen
+/// failing: a cursor that was a rank among the pipelines made, so that the pipelines of the other
+/// package, moved down by the unloading, were never listed.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_page_of_the_list_survives_an_unloading() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let first = load(&mut system, device, package_of(shaders));
+        // The triangle again, under another name and another fixed state: its own pipelines.
+        let mut other = test_recipes(shaders);
+        other.truncate(1);
+        other[0].name.push_str(".culled");
+        other[0].fixed.cull = CullRecord::Back;
+        let _ = load(
+            &mut system,
+            device,
+            package_with(shaders, other, vec![shipped(0, 0, 10), shipped(0, 1, 10)]),
+        );
+        assert_eq!(system.prepare_inventory(), 5);
+        until_open(&mut system, device, host);
+        let numbers: Vec<u64> = system.pipelines_from(0).map(|(serial, _)| serial).collect();
+        assert_eq!(numbers, vec![1, 2, 3, 4, 5]);
+        // A first page of two: its cursor, the number of the third.
+        let Some((cursor, _)) = system.pipelines_from(0).nth(2) else {
+            panic!("a third pipeline");
+        };
+        let of_first: Vec<_> = system
+            .recipes()
+            .iter()
+            .filter(|line| line.package == first)
+            .map(|line| line.id)
+            .collect();
+        let kept: Vec<u64> = system
+            .pipelines_from(0)
+            .filter(|(_, line)| !of_first.contains(&line.recipe))
+            .map(|(serial, _)| serial)
+            .collect();
+        assert_eq!(system.unload_package(first), Ok(()));
+        let after: Vec<u64> = system
+            .pipelines_from(cursor)
+            .map(|(serial, _)| serial)
+            .collect();
+        let expected: Vec<u64> = kept
+            .into_iter()
+            .filter(|serial| *serial >= cursor)
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(after, expected);
+    });
+}
+
+/// A creation that counts in the gate and finds its pipeline made already and failed outside the
+/// gate counts that failure: by a variant whose key folds to it, and by a request of the same
+/// variant. Fault seen failing: the gate opened with no failure, the pipeline it waited for
+/// failed.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn the_gate_sees_a_failure_made_before_it() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let mut twins = test_recipes(shaders);
+        twins[0].variants = vec![same_triangle(shaders, 0), same_triangle(shaders, 1)];
+        let mut package = package_value(shaders, twins, Vec::new());
+        // More pushed bytes than any device carries: the layer refuses each creation.
+        package.interfaces[0].push_bytes = u32::MAX;
+        let _ = load(&mut system, device, written(&package));
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the recipe of the triangle is declared");
+        };
+        let gate = system.load_gate();
+        let asked = system.request(device, triangle, AxisValues(0), Need::OnDemand, OwnerKey(1));
+        assert!(asked.is_ok(), "{asked:?}");
+        let failed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            let _ = system.serve(device);
+            system.counts().failed == 1
+        });
+        assert!(failed, "the creation fails");
+        assert_eq!((gate.pending(), gate.failed()), (0, 0));
+        // The other value folds to the failed pipeline: the gate counts its failure once.
+        let shared = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(2));
+        assert!(shared.is_ok(), "{shared:?}");
+        assert_eq!(system.counts().deduplicated, 1);
+        assert_eq!((gate.pending(), gate.failed()), (0, 1));
+        // Asked again for the loading, the same failure is not counted twice.
+        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, OwnerKey(3));
+        assert!(again.is_ok(), "{again:?}");
+        assert_eq!((gate.pending(), gate.failed()), (0, 1));
+        assert_eq!(gate.closings(), 1);
+    });
+}
+
+/// A request of the same variant made already outside the gate and failed, asked for the loading,
+/// counts its failure in the gate. Fault seen failing: the gate open with no failure.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_request_for_the_loading_sees_a_failure_made_before() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let mut package = package_value(shaders, test_recipes(shaders), Vec::new());
+        package.interfaces[0].push_bytes = u32::MAX;
+        let _ = load(&mut system, device, written(&package));
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the recipe of the triangle is declared");
+        };
+        let gate = system.load_gate();
+        let asked = system.request(device, triangle, AxisValues(0), Need::OnDemand, OwnerKey(1));
+        assert!(asked.is_ok(), "{asked:?}");
+        let failed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            let _ = system.serve(device);
+            system.counts().failed == 1
+        });
+        assert!(failed, "the creation fails");
+        assert_eq!(gate.failed(), 0);
+        let again = system.request(device, triangle, AxisValues(0), Need::ForLoad, OwnerKey(2));
+        assert!(again.is_ok(), "{again:?}");
+        assert_eq!((gate.pending(), gate.failed()), (0, 1));
+    });
+}
+
+/// Per need, the pipelines asked are those asked of the layer: once nothing is pending, each is
+/// ready or failed, a variant that shares a pipeline by its folded key and a request answered by a
+/// pipeline made counting none. Fault seen failing: two asked for one ready, each entry of the
+/// queue and each request counted.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn the_needs_count_the_pipelines_asked_of_the_layer() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let mut twins = test_recipes(shaders);
+        twins[0].variants = vec![same_triangle(shaders, 0), same_triangle(shaders, 1)];
+        let inventory = vec![shipped(0, 0, 10), shipped(0, 1, 10), shipped(1, 0, 10)];
+        let _ = load(&mut system, device, package_with(shaders, twins, inventory));
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the recipe of the triangle is declared");
+        };
+        assert_eq!(system.prepare_inventory(), 3);
+        until_open(&mut system, device, host);
+        let asked = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(1));
+        assert!(asked.is_ok(), "{asked:?}");
+        let counts = system.counts();
+        assert_eq!((counts.created, counts.deduplicated), (2, 1));
+        let for_load = counts.per_need[Need::ForLoad.rank()];
+        assert_eq!(
+            (for_load.requested, for_load.ready, for_load.failed),
+            (2, 2, 0)
+        );
+        assert_eq!(counts.per_need[Need::OnDemand.rank()].requested, 0);
+    });
+}
+
+/// The recipes by their names, built once for a list of the cases captured, give each live recipe
+/// under its name, and none of a package unloaded. Fault seen failing: a name kept for a recipe
+/// gone.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn the_recipes_are_found_by_their_names() {
+    on_device(|shaders, device, _host| {
+        let mut system = system_of(config());
+        let package = load(&mut system, device, package_of(shaders));
+        let by_name = system.recipes_by_name();
+        assert_eq!(by_name.len(), 2);
+        for name in ["test.triangle", "test.kernel"] {
+            let Ok(id) = t3dd_collections::intern(name) else {
+                panic!("a name interned");
+            };
+            assert_eq!(by_name.get(&id).copied(), system.recipe_named(name));
+        }
+        assert_eq!(system.unload_package(package), Ok(()));
+        assert!(system.recipes_by_name().is_empty());
     });
 }

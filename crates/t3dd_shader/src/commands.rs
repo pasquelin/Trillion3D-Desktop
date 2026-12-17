@@ -403,17 +403,19 @@ mod set {
             PipelineQuality::as_str,
         )?;
         let need = known_word("need", args.need.as_deref(), &Need::ALL, Need::as_str)?;
-        let from = usize::try_from(args.cursor).unwrap_or(usize::MAX);
         ctx.with_module_state::<ShaderState, _>(|state| {
             let limit = match args.limit {
                 0 => state.settings.commands.list_limit,
                 asked => asked,
             };
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            let mut kept = state.system.pipelines_from(from).filter(|(_, line)| {
-                quality.is_none_or(|quality| quality == line.quality)
-                    && need.is_none_or(|need| need == line.need)
-            });
+            let mut kept = state
+                .system
+                .pipelines_from(args.cursor)
+                .filter(|(_, line)| {
+                    quality.is_none_or(|quality| quality == line.quality)
+                        && need.is_none_or(|need| need == line.need)
+                });
             let pipelines = kept
                 .by_ref()
                 .take(limit)
@@ -421,9 +423,7 @@ mod set {
                 .collect();
             PipelineList {
                 pipelines,
-                next_cursor: kept
-                    .next()
-                    .map_or(0, |(rank, _)| u64::try_from(rank).unwrap_or(u64::MAX)),
+                next_cursor: kept.next().map_or(0, |(serial, _)| serial),
             }
         })
     }
@@ -1200,27 +1200,29 @@ mod set {
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<FallbackList, CommandError> {
-        ctx.with_module_state::<ShaderState, _>(|state| FallbackList {
-            cases: state
-                .system
-                .known_cases()
-                .cases()
-                .map(|(name, values, uses)| FallbackEntry {
-                    recipe: t3dd_collections::name_text(name).to_owned(),
-                    values: values.0,
-                    level: state
-                        .system
-                        .recipe_of_name(name)
-                        .map_or("gone", |recipe| {
-                            state
-                                .table
-                                .resolve(recipe, values)
-                                .map_or("skipped", |resolved| resolved.quality.as_str())
-                        })
-                        .to_owned(),
-                    uses,
-                })
-                .collect(),
+        ctx.with_module_state::<ShaderState, _>(|state| {
+            let by_name = state.system.recipes_by_name();
+            FallbackList {
+                cases: state
+                    .system
+                    .known_cases()
+                    .cases()
+                    .map(|(name, values, uses)| FallbackEntry {
+                        recipe: t3dd_collections::name_text(name).to_owned(),
+                        values: values.0,
+                        level: by_name
+                            .get(&name)
+                            .map_or("gone", |&recipe| {
+                                state
+                                    .table
+                                    .resolve(recipe, values)
+                                    .map_or("skipped", |resolved| resolved.quality.as_str())
+                            })
+                            .to_owned(),
+                        uses,
+                    })
+                    .collect(),
+            }
         })
     }
 
@@ -1513,7 +1515,9 @@ mod set {
 
     /// A package was refused: by its reading, its format, its layouts or its seal.
     ///
-    /// Its words: the rank of the code among the codes of `shader`, then of the format, plus one.
+    /// Its words: the number of its code, fixed for good (`codes::rank_of`): 1 to 11 for the codes
+    /// of the module first published, 12 to 14 for those of the format, then each new code the
+    /// next free number.
     #[event_topic(name = "shader.package_refused")]
     pub(crate) type PackageRefused;
 

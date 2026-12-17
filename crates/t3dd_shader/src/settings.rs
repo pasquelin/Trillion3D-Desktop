@@ -382,9 +382,9 @@ setting_sets! {
     commands: ShaderCommandsSettings,
 }
 
-/// Fixed (rule, §9): the creations in flight per allowed core under the rule `auto` of
-/// `shader.prepare.in_flight` (Metal): one that runs and one that waits, so that a thread of the
-/// compiler of the system that ends finds the next at once.
+/// Fixed (structure): the creations in flight per allowed core under the rule `auto` of
+/// `shader.prepare.in_flight` (Metal, §9): one that runs and one that waits, so that a thread of
+/// the compiler of the system that ends finds the next at once.
 const IN_FLIGHT_PER_UNIT: u32 = 2;
 
 /// What the rules of the settings read of the host and of the machine.

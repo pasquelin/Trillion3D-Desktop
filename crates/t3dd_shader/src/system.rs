@@ -20,7 +20,9 @@ use t3dd_gpu::{
     PipelineKey, PipelineKind, PipelineReads, PipelineSort, PipelineState, SealedArtifact,
     StageEntry, TargetShape, VerifiedPackage,
 };
-use t3dd_shader_package::format::{ArchivedPipelineSortRecord, ArchivedReach, PackageApi, Stage};
+use t3dd_shader_package::format::{
+    ArchivedPipelineSortRecord, ArchivedReach, GROUP_AXES, PackageApi, STAGES_PER_PIPELINE, Stage,
+};
 use t3dd_shader_package::{PackageBytes, read_package};
 
 use crate::durations::Durations;
@@ -110,7 +112,7 @@ struct StageRef {
 enum Sort {
     Render,
     Mesh,
-    Compute([u32; 3]),
+    Compute([u32; GROUP_AXES]),
     Tile,
 }
 
@@ -171,8 +173,12 @@ struct DeclaredRecipe {
     push_bytes: u32,
     reads: PipelineReads,
     variants: Vec<VariantDecl>,
-    /// The shared structures of its interface: their names and the hashes of their layouts.
+    /// The shared structures of its interface: their names and the hashes of their layouts, at
+    /// their ranks in that interface.
     structures: Vec<(NameId, ContentHash)>,
+    /// The rank of its interface among those of its package; 0 when it has none, and then no
+    /// structure either.
+    interface: u32,
     branching: usize,
     /// Its slot: the family and the pass it draws for, by their interned names.
     slot: Option<Slot>,
@@ -247,6 +253,9 @@ impl MadeState {
 /// A pipeline the system made.
 #[derive(Clone, Debug)]
 struct Made {
+    /// Its number of creation: only grows, never reused, so that a page of
+    /// `shader.pipeline.list` resumes where it stopped whatever was unloaded meanwhile.
+    serial: u64,
     pipeline: PipelineId,
     /// Its key on the device, folded by the states the device sets at each draw: two variants of
     /// one key share this pipeline.
@@ -290,7 +299,7 @@ pub(crate) struct FilledLine {
     /// `render`, `mesh`, `compute` or `tile`.
     pub(crate) sort: &'static str,
     /// The size of a group of a computation; zeros otherwise.
-    pub(crate) group: [u32; 3],
+    pub(crate) group: [u32; GROUP_AXES],
     /// Its stages: each stage's word and the name of its entry point.
     pub(crate) stages: Vec<(&'static str, NameId)>,
     /// The constants its shaders are specialized with.
@@ -433,7 +442,11 @@ pub struct ShaderSystem {
     package_generations: Vec<u32>,
     recipes: Vec<Option<DeclaredRecipe>>,
     recipe_generations: Vec<u32>,
+    /// The pipelines made, in the order of their numbers of creation (`Made::serial`).
     made: Vec<Made>,
+    /// The number of creation of the next pipeline made; the first is 1, 0 being the end of a
+    /// list.
+    next_serial: u64,
     by_key: FastMap<(RecipeId, usize), usize>,
     by_pipeline: FastMap<PipelineId, usize>,
     /// The pipelines made by their key folded on the device (`GpuDevice::pipeline_key`): a
@@ -503,7 +516,7 @@ enum BytesFor {
     /// Held: it is created now.
     Held,
     /// Given back: these packages are read again, and it waits.
-    ReadAgain([Option<PackageId>; 2]),
+    ReadAgain([Option<PackageId>; READ_AGAIN_AT_MOST]),
     /// Given back, and their reading again was refused: it is not created.
     Refused,
 }
@@ -567,6 +580,26 @@ fn package_in(packages: &[Option<LoadedPackage>], package: PackageId) -> Option<
         .filter(|loaded| loaded.id == package)
 }
 
+/// Fixed (structure): the packages a creation may wait to be read again: its own, and the one of
+/// the neutral matter of its slot.
+const READ_AGAIN_AT_MOST: usize = 2;
+
+/// Fixed (structure): the place of the first stage of a sort (tasks or vertices, a kernel, a tile)
+/// among `STAGES_PER_PIPELINE`.
+const FIRST_STAGE: usize = 0;
+
+/// Fixed (structure): the place of the stage of meshes.
+const MESH_STAGE: usize = 1;
+
+/// Fixed (structure): the place of the stage of fragments, the last.
+const FRAGMENT_STAGE: usize = 2;
+
+/// Fixed (math): the median, as a fraction of the creations ended.
+const MEDIAN: (u64, u64) = (1, 2);
+
+/// Fixed (math): the 99th centile, as a fraction of the creations ended.
+const CENTILE_99: (u64, u64) = (99, 100);
+
 /// The key of a creation waiting in the queue of the gate.
 fn queue_key(recipe: RecipeId, variant: usize) -> u64 {
     t3dd_base::word_of_halves(
@@ -600,6 +633,7 @@ impl ShaderSystem {
             recipes: Vec::new(),
             recipe_generations: Vec::new(),
             made: Vec::new(),
+            next_serial: 1,
             by_key: FastMap::default(),
             by_pipeline: FastMap::default(),
             by_folded: FastMap::default(),
@@ -1061,8 +1095,9 @@ impl ShaderSystem {
     ///
     /// `shader.unknown_recipe` when no loaded package declares its name; `shader.unknown_entry`
     /// for an entry point the package does not hold at that stage; `shader.layout_mismatch` for a
-    /// structure of another layout; `shader.package_refused` for axes, a fixed state or targets
-    /// that differ.
+    /// structure of another layout, named by the rank of the interface of the recipe in the
+    /// package and its rank there; `shader.package_refused` for a structure the package does not
+    /// read, or axes, a fixed state or targets that differ.
     pub fn declare(&mut self, recipe: &RecipeDecl) -> Result<RecipeId, ShaderError> {
         let refused = |part: &'static str| ShaderError::PackageRefused { part };
         let found = self
@@ -1084,16 +1119,20 @@ impl ShaderSystem {
                 });
             }
         }
-        for (rank, (name, hash)) in recipe.structures.iter().enumerate() {
-            let same = t3dd_collections::find_name(name).is_some_and(|name| {
-                found
-                    .structures
-                    .iter()
-                    .any(|(held, layout)| *held == name && layout == hash)
-            });
-            if !same {
+        for (name, hash) in recipe.structures {
+            // Named by its ranks in the package: its interface, and its place there.
+            let held = t3dd_collections::find_name(name)
+                .and_then(|name| found.structures.iter().position(|(held, _)| *held == name));
+            let Some(rank) = held else {
+                return Err(refused("shared structure the package does not read"));
+            };
+            if found
+                .structures
+                .get(rank)
+                .is_some_and(|(_, layout)| layout != hash)
+            {
                 return Err(ShaderError::LayoutMismatch {
-                    interface: 0,
+                    interface: found.interface,
                     structure: t3dd_base::saturated_u32(rank),
                 });
             }
@@ -1178,18 +1217,20 @@ impl ShaderSystem {
         self.made.iter().map(|made| self.line_of_made(made))
     }
 
-    /// The pipelines made from the rank `from` on, each with its rank: the ones before it are not
-    /// read (a page of `shader.pipeline.list`).
+    /// The pipelines made whose number of creation is `from` or more, in that order, each with its
+    /// number: found by a binary search, the ones before not read (a page of
+    /// `shader.pipeline.list`, its cursor the number of the first entry not given).
     pub(crate) fn pipelines_from(
         &self,
-        from: usize,
-    ) -> impl Iterator<Item = (usize, PipelineLine)> + '_ {
+        from: u64,
+    ) -> impl Iterator<Item = (u64, PipelineLine)> + '_ {
+        // Kept in the order of their numbers: an unloading removes, it never reorders.
+        let first = self.made.partition_point(|made| made.serial < from);
         self.made
-            .get(from..)
+            .get(first..)
             .unwrap_or_default()
             .iter()
-            .enumerate()
-            .map(move |(rank, made)| (from + rank, self.line_of_made(made)))
+            .map(move |made| (made.serial, self.line_of_made(made)))
     }
 
     /// The line of `pipeline`, read by its index.
@@ -1229,7 +1270,7 @@ impl ShaderSystem {
             .as_str(),
             group: match decl.sort {
                 Sort::Compute(group) => group,
-                _ => [0; 3],
+                _ => [0; GROUP_AXES],
             },
             stages: variant
                 .stages
@@ -1321,13 +1362,14 @@ impl ShaderSystem {
         per_api
     }
 
-    /// The live recipe whose interned name is `name`, if a loaded package declares it.
-    pub(crate) fn recipe_of_name(&self, name: NameId) -> Option<RecipeId> {
+    /// The live recipes by their interned names, built in one walk: what a list of the cases
+    /// captured looks each name up in, rather than walking the recipes once per case.
+    pub(crate) fn recipes_by_name(&self) -> FastMap<NameId, RecipeId> {
         self.recipes
             .iter()
             .flatten()
-            .find(|decl| decl.name_id == name)
-            .map(|decl| decl.id)
+            .map(|decl| (decl.name_id, decl.id))
+            .collect()
     }
 
     /// Puts the whole reachable part of the inventory of every loaded package into the gate
@@ -1426,7 +1468,7 @@ impl ShaderSystem {
     /// The packages whose bytes were given back that the creation of `recipe` needs: its own (its
     /// variant with branches is in it too), and the one of the neutral matter of its slot when that
     /// fallback is not made yet.
-    fn bytes_given_back(&self, recipe: RecipeId) -> [Option<PackageId>; 2] {
+    fn bytes_given_back(&self, recipe: RecipeId) -> [Option<PackageId>; READ_AGAIN_AT_MOST] {
         let neutral = self
             .recipe(recipe)
             .filter(|decl| !decl.neutral)
@@ -1454,7 +1496,12 @@ impl ShaderSystem {
 
     /// Parks `parked`, of `need`, until the bytes of `packages` are read again, each asked once;
     /// parked once.
-    fn park(&mut self, parked: Parked, need: Need, packages: [Option<PackageId>; 2]) {
+    fn park(
+        &mut self,
+        parked: Parked,
+        need: Need,
+        packages: [Option<PackageId>; READ_AGAIN_AT_MOST],
+    ) {
         self.ask_rereads(packages);
         // One lookup: a creation parked already keeps its need.
         if self.parked_needs.try_insert(parked, need).is_ok() {
@@ -1529,7 +1576,7 @@ impl ShaderSystem {
     }
 
     /// Asks each of `packages` read again, once ([`Self::ask_reread`]).
-    fn ask_rereads(&mut self, packages: [Option<PackageId>; 2]) {
+    fn ask_rereads(&mut self, packages: [Option<PackageId>; READ_AGAIN_AT_MOST]) {
         for package in packages.into_iter().flatten() {
             self.ask_reread(package);
         }
@@ -1678,9 +1725,11 @@ impl ShaderSystem {
                 (branching, PipelineQuality::Branching)
             }
         };
-        self.counts.per_need[need.rank()].requested += 1;
         if let Some(rank) = self.by_key.get(&(recipe, variant)).copied() {
             self.counts.reused += 1;
+            // Asked for the loading, it counts in the gate as a creation would.
+            let gate = GateEntry::of(self.take_queued(recipe, variant), need == Need::ForLoad);
+            self.join_gate(rank, gate);
             return Ok(self.own(rank, owner, quality));
         }
         let creates = !self.loading_done
@@ -1833,7 +1882,10 @@ impl ShaderSystem {
             self.gate.enter();
         }
         let rank = self.made.len();
+        let serial = self.next_serial;
+        self.next_serial += 1;
         self.made.push(Made {
+            serial,
             pipeline,
             key,
             recipe,
@@ -1856,6 +1908,9 @@ impl ShaderSystem {
         self.by_folded.insert(key, rank);
         self.in_flight.push(rank);
         self.counts.created += 1;
+        // Per need, the pipelines asked of the layer: those it ends count ready or failed under
+        // the same need, so that the three agree once nothing is pending.
+        self.counts.per_need[need.rank()].requested += 1;
         self.changed = true;
         Ok(rank)
     }
@@ -1870,10 +1925,12 @@ impl ShaderSystem {
         need: Need,
         in_gate: bool,
     ) -> Result<PipelineId, ShaderError> {
+        let queued = self.take_queued(recipe, variant);
         if let Some(rank) = self.by_key.get(&(recipe, variant)).copied() {
+            // Made already: it counts in the gate as its owner does, its failure seen.
+            self.join_gate(rank, GateEntry::of(queued, in_gate));
             return Ok(self.made[rank].pipeline);
         }
-        let queued = self.take_queued(recipe, variant);
         let rank = self.create(
             device,
             recipe,
@@ -1889,9 +1946,18 @@ impl ShaderSystem {
     /// pending (`gate`), given back otherwise.
     fn share(&mut self, rank: usize, recipe: RecipeId, variant: usize, gate: GateEntry) -> usize {
         self.counts.deduplicated += 1;
-        let made = &mut self.made[rank];
-        made.aliases.push((recipe, variant));
+        self.made[rank].aliases.push((recipe, variant));
         self.by_key.insert((recipe, variant), rank);
+        self.join_gate(rank, gate);
+        self.changed = true;
+        rank
+    }
+
+    /// A creation that counts in the gate (`gate`) finds the pipeline of `rank` made already: the
+    /// gate waits for it once while it is pending; ended, it says its end as that creation would
+    /// have, a failure counted, so that the gate never opens on a failure it did not see.
+    fn join_gate(&mut self, rank: usize, gate: GateEntry) {
+        let made = &mut self.made[rank];
         match (made.state, gate) {
             // Pending and not in the gate yet: the gate now waits for it, once.
             (MadeState::Pending, GateEntry::Enter | GateEntry::Counted) if !made.in_gate => {
@@ -1902,10 +1968,15 @@ impl ShaderSystem {
             }
             // Counted already: given back, as its pipeline ended or is waited for once.
             (state, GateEntry::Counted) => self.gate.leave(state == MadeState::Failed),
+            // Failed outside the gate: it enters and leaves at once, its failure seen once.
+            (MadeState::Failed, GateEntry::Enter) if !made.in_gate => {
+                made.in_gate = true;
+                self.gate.enter();
+                self.gate.leave(true);
+            }
+            // Outside the gate; ready; or in the gate already, waited for or its end seen.
             _ => {}
         }
-        self.changed = true;
-        rank
     }
 
     /// Fills the description of the layer for `variant` of `recipe`, with `fallbacks`, and gives
@@ -1948,20 +2019,20 @@ impl ShaderSystem {
         let entry = |slot: Option<StageRef>| slot.and_then(stage);
         let kind = match decl.sort {
             Sort::Render => PipelineKind::Render {
-                vertex: entry(stages[0]).ok_or(refused("stage of vertices"))?,
-                fragment: entry(stages[2]),
+                vertex: entry(stages[FIRST_STAGE]).ok_or(refused("stage of vertices"))?,
+                fragment: entry(stages[FRAGMENT_STAGE]),
             },
             Sort::Mesh => PipelineKind::Mesh {
-                task: entry(stages[0]),
-                mesh: entry(stages[1]).ok_or(refused("stage of meshes"))?,
-                fragment: entry(stages[2]),
+                task: entry(stages[FIRST_STAGE]),
+                mesh: entry(stages[MESH_STAGE]).ok_or(refused("stage of meshes"))?,
+                fragment: entry(stages[FRAGMENT_STAGE]),
             },
             Sort::Compute(group) => PipelineKind::Compute {
-                kernel: entry(stages[0]).ok_or(refused("kernel"))?,
+                kernel: entry(stages[FIRST_STAGE]).ok_or(refused("kernel"))?,
                 group,
             },
             Sort::Tile => PipelineKind::Tile {
-                tile: entry(stages[0]).ok_or(refused("stage of a tile"))?,
+                tile: entry(stages[FIRST_STAGE]).ok_or(refused("stage of a tile"))?,
             },
         };
         let desc = PipelineDesc {
@@ -2082,13 +2153,14 @@ impl ShaderSystem {
             // Its recipe gone (a slot used again by another recipe is not it), or its pipeline made
             // meanwhile by a request: its place in the gate is given back; a creation that cannot
             // be asked gives it back as failed (`create`).
-            if self.recipe(item.recipe).is_none()
-                || self.by_key.contains_key(&(item.recipe, variant))
-            {
+            if self.recipe(item.recipe).is_none() {
                 self.gate.leave(false);
                 continue;
             }
-            self.counts.per_need[Need::ForLoad.rank()].requested += 1;
+            if let Some(rank) = self.by_key.get(&(item.recipe, variant)).copied() {
+                self.join_gate(rank, GateEntry::Counted);
+                continue;
+            }
             match self.bytes_for(item.recipe) {
                 BytesFor::Held => {
                     let _ = self.create(
@@ -2162,8 +2234,8 @@ impl ShaderSystem {
     /// the longest.
     pub(crate) fn creation_micros(&self) -> (u64, u64, u64) {
         (
-            self.durations.quantile(1, 2),
-            self.durations.quantile(99, 100),
+            self.durations.quantile(MEDIAN.0, MEDIAN.1),
+            self.durations.quantile(CENTILE_99.0, CENTILE_99.1),
             self.durations.longest(),
         )
     }
@@ -2307,7 +2379,7 @@ pub(crate) fn prepare_package(
         .collect();
     let mut decls = Vec::with_capacity(view.recipes().len());
     for record in view.recipes() {
-        let interface = record
+        let interface_rank = record
             .variants
             .first()
             .and_then(|variant| variant.stages.first())
@@ -2315,10 +2387,9 @@ pub(crate) fn prepare_package(
                 view.artifacts()
                     .get(usize::try_from(stage.artifact.to_native()).ok()?)
             })
-            .and_then(|artifact| {
-                view.interfaces()
-                    .get(usize::try_from(artifact.interface.to_native()).ok()?)
-            });
+            .map(|artifact| artifact.interface.to_native());
+        let interface =
+            interface_rank.and_then(|rank| view.interfaces().get(usize::try_from(rank).ok()?));
         let sort = match record.sort {
             ArchivedPipelineSortRecord::Render => Sort::Render,
             ArchivedPipelineSortRecord::Mesh => Sort::Mesh,
@@ -2392,6 +2463,7 @@ pub(crate) fn prepare_package(
                 })
                 .transpose()?
                 .unwrap_or_default(),
+            interface: interface.and(interface_rank).unwrap_or(0),
             variants,
             branching: usize::try_from(record.branching.to_native()).unwrap_or(usize::MAX),
             slot: record
@@ -2449,16 +2521,16 @@ pub(crate) fn prepare_package(
 /// The stages of a variant in the order of its sort (tasks or vertices, meshes, fragments);
 /// `None` for a stage the sort does not take, or taken twice. Every artifact is inside its list:
 /// the reading of the package checked it.
-fn stages_of(sort: Sort, stages: &[StageRef]) -> Option<[Option<StageRef>; 3]> {
-    let mut placed = [None; 3];
+fn stages_of(sort: Sort, stages: &[StageRef]) -> Option<[Option<StageRef>; STAGES_PER_PIPELINE]> {
+    let mut placed = [None; STAGES_PER_PIPELINE];
     for stage in stages {
         let place = match (sort, stage.stage) {
             (Sort::Render, Stage::Vertex)
             | (Sort::Mesh, Stage::Task)
             | (Sort::Compute(_), Stage::Compute)
-            | (Sort::Tile, Stage::Tile) => 0,
-            (Sort::Mesh, Stage::Mesh) => 1,
-            (Sort::Render | Sort::Mesh, Stage::Fragment) => 2,
+            | (Sort::Tile, Stage::Tile) => FIRST_STAGE,
+            (Sort::Mesh, Stage::Mesh) => MESH_STAGE,
+            (Sort::Render | Sort::Mesh, Stage::Fragment) => FRAGMENT_STAGE,
             _ => return None,
         };
         if placed[place].replace(*stage).is_some() {

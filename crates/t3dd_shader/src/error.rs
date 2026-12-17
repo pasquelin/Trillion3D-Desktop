@@ -51,16 +51,66 @@ pub mod codes {
         pub FILE_EXISTS = "shader.file_exists";
     }
 
-    /// The rank of `code` among the codes of the module, then those of the format, plus one: the
-    /// word an event of refusal carries; 0 for a code of neither.
+    use t3dd_shader_package::codes as format;
+
+    /// Fixed (format): the number of each code, of the module and of the format of a package, the
+    /// word an event of refusal carries. A number is never moved nor reused: a new code, of either
+    /// list, takes the next free one, so that adding a code shifts none published.
+    static NUMBERS: [(&t3dd_base::ErrorCode, u64); 15] = [
+        (&UNKNOWN_RECIPE, 1),
+        (&UNKNOWN_PACKAGE, 2),
+        (&UNKNOWN_PIPELINE, 3),
+        (&LAYOUT_MISMATCH, 4),
+        (&PACKAGE_IN_USE, 5),
+        (&PACKAGE_REFUSED, 6),
+        (&WAIT_OFFLINE_REFUSED, 7),
+        (&NO_DEVICE, 8),
+        (&NOT_PREPARED, 9),
+        (&SCOPE_BLOCKED, 10),
+        (&FILE_EXISTS, 11),
+        (&format::PACKAGE_UNREADABLE, 12),
+        (&format::PACKAGE_MALFORMED, 13),
+        (&format::PACKAGE_VERSION, 14),
+        (&UNKNOWN_ENTRY, 15),
+    ];
+
+    /// The number of `code` (`NUMBERS`): the word an event of refusal carries; 0 for a code of
+    /// neither list.
     pub fn rank_of(code: t3dd_base::ErrorCode) -> u64 {
-        LIST.codes
+        NUMBERS
             .iter()
-            .chain(t3dd_shader_package::codes::LIST.codes.iter())
-            .position(|known| **known == code)
-            .map_or(0, |rank| {
-                u64::try_from(rank).map_or(u64::MAX, |rank| rank + 1)
-            })
+            .find(|(known, _)| **known == code)
+            .map_or(0, |(_, number)| *number)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Every code of the module and of the format has its own number, and each number is the
+        /// one published. Fault seen failing: a number that was the rank of the code in its list,
+        /// moved by a code inserted before it.
+        #[test]
+        fn every_code_keeps_its_number() {
+            let listed: Vec<&t3dd_base::ErrorCode> = LIST
+                .codes
+                .iter()
+                .chain(format::LIST.codes.iter())
+                .copied()
+                .collect();
+            assert_eq!(listed.len(), NUMBERS.len());
+            for code in &listed {
+                assert_ne!(rank_of(**code), 0, "{code:?} has no number");
+            }
+            let mut numbers: Vec<u64> = NUMBERS.iter().map(|(_, number)| *number).collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            assert_eq!(numbers, (1..=15).collect::<Vec<u64>>());
+            assert_eq!(rank_of(FILE_EXISTS), 11);
+            assert_eq!(rank_of(format::PACKAGE_UNREADABLE), 12);
+            assert_eq!(rank_of(UNKNOWN_ENTRY), 15);
+            assert_eq!(rank_of(t3dd_base::codes::TEXT_INVALID), 0);
+        }
     }
 }
 

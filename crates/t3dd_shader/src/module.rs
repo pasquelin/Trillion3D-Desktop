@@ -343,7 +343,7 @@ struct Said {
 
 /// The words of `shader.unforeseen` for what one emptying of the deposits found: said when a case
 /// is new, captured or not.
-fn unforeseen_words(drained: Drained) -> Option<[u64; 6]> {
+fn unforeseen_words(drained: Drained) -> Option<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
     (drained.new_cases > 0 || drained.not_captured > 0).then_some([
         u64::from(drained.new_cases),
         u64::from(drained.not_captured),

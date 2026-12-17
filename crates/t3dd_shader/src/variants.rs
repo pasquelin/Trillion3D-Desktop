@@ -50,6 +50,15 @@ impl UnforeseenFallback {
     }
 }
 
+/// What a lookup missed: nothing, its specialized variant (answered by a fallback), or everything
+/// (its pass skipped).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Miss {
+    None,
+    Fallback,
+    Skipped,
+}
+
 /// A pipeline the table may give, and whether it is ready.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Candidate {
@@ -117,6 +126,16 @@ impl UnforeseenQueue {
     /// The deposits lost to a full queue since the module opened (`shader.unforeseen.dropped`).
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Adds the misses of one lookup or one list: each counter written only when it moves.
+    fn add_misses(&self, fallbacks: u64, skipped: u64) {
+        if fallbacks > 0 {
+            self.fallbacks.fetch_add(fallbacks, Ordering::Relaxed);
+        }
+        if skipped > 0 {
+            self.skipped.fetch_add(skipped, Ordering::Relaxed);
+        }
     }
 
     /// The lookups answered by a fallback since the module opened (`shader.fallback_used`).
@@ -212,21 +231,32 @@ impl VariantTable {
     /// combination the table does not hold is deposited as unforeseen while the capture is on.
     /// No allocation, no lock.
     pub fn get(&self, recipe: RecipeId, values: AxisValues) -> Option<Resolved> {
+        let (answer, miss) = self.lookup(recipe, values)?;
+        // Counted on a miss only, one relaxed add: no lock, no allocation.
+        match miss {
+            Miss::None => {}
+            Miss::Fallback => self.unforeseen.add_misses(1, 0),
+            Miss::Skipped => self.unforeseen.add_misses(0, 1),
+        }
+        answer
+    }
+
+    /// The chain of [`Self::get`], its unforeseen case deposited, its miss said rather than
+    /// counted: a list counts its misses once (`fill_list`).
+    fn lookup(&self, recipe: RecipeId, values: AxisValues) -> Option<(Option<Resolved>, Miss)> {
         let (answer, held) = self.chain(recipe, values)?;
         if answer.is_some_and(|resolved| resolved.quality == PipelineQuality::Specialized) {
-            return answer;
+            return Some((answer, Miss::None));
         }
         if !held && self.snapshot.capture {
             self.unforeseen.deposit(Unforeseen { recipe, values });
         }
-        // Counted on a miss only, one relaxed add: no lock, no allocation.
-        let counter = if answer.is_some() {
-            &*self.unforeseen.fallbacks
+        let miss = if answer.is_some() {
+            Miss::Fallback
         } else {
-            &*self.unforeseen.skipped
+            Miss::Skipped
         };
-        counter.fetch_add(1, Ordering::Relaxed);
-        answer
+        Some((answer, miss))
     }
 
     /// What [`Self::get`] answers for `values` of `recipe`, read only: nothing deposited, nothing
@@ -270,18 +300,31 @@ impl VariantTable {
     /// pipeline of its recipe and values, at the same index, by the chain of [`Self::get`]. A slot
     /// with none, or an `out` shorter than `slots`, makes the list not ready. No allocation.
     pub fn fill_list(&self, slots: &[(RecipeId, AxisValues)], out: &mut [PipelineId]) -> ListFill {
+        // The misses of the list counted here, then added once: one add per list on the counters
+        // every drawing thread writes, not one per slot.
+        let mut fallbacks = 0;
+        let mut skipped = 0;
+        let mut fill = ListFill::Ready;
         for (index, (recipe, values)) in slots.iter().enumerate() {
             let place = out.get_mut(index);
-            match (place, self.get(*recipe, *values)) {
+            let (answer, miss) = self.lookup(*recipe, *values).unwrap_or((None, Miss::None));
+            match miss {
+                Miss::None => {}
+                Miss::Fallback => fallbacks += 1,
+                Miss::Skipped => skipped += 1,
+            }
+            match (place, answer) {
                 (Some(place), Some(resolved)) => *place = resolved.pipeline,
                 _ => {
-                    return ListFill::NotReady {
+                    fill = ListFill::NotReady {
                         slot: t3dd_base::saturated_u32(index),
                     };
+                    break;
                 }
             }
         }
-        ListFill::Ready
+        self.unforeseen.add_misses(fallbacks, skipped);
+        fill
     }
 
     /// The specialized variants it holds: what the tests count.

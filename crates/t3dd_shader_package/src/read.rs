@@ -40,9 +40,12 @@ const PACKAGE_ALIGNMENT: usize = AlignedVec::<16>::ALIGNMENT;
 /// Fixed (format): the mark a file of a package starts with.
 const PACKAGE_MARK: [u8; 12] = *b"T3DD.SHADERS";
 
+/// Fixed (format): the bytes of the version in the fixed header, a word of 32 bits.
+const VERSION_BYTES: usize = 4;
+
 /// Fixed (format): where the version ends in the fixed header (a word of 32 bits, little endian,
 /// after the mark).
-const VERSION_END: usize = PACKAGE_MARK.len() + 4;
+const VERSION_END: usize = PACKAGE_MARK.len() + VERSION_BYTES;
 
 /// Fixed (format): the bytes of the fixed header: the mark, the version, then the BLAKE3 hash of
 /// the archived form that follows it.
@@ -124,7 +127,7 @@ fn open_file(path: &Path, follow: bool) -> Result<File, PackageError> {
         .map_err(PackageError::from)
 }
 
-/// Fixed (format of the system): the flag of Windows that opens a link itself, not what it names
+/// Fixed (format): the flag of Windows that opens a link itself, not what it names
 /// (`FILE_FLAG_OPEN_REPARSE_POINT`).
 #[cfg(windows)]
 const OPEN_THE_LINK: u32 = 0x0020_0000;
@@ -429,8 +432,8 @@ pub fn read_package(bytes: &PackageBytes) -> Result<PackageView<'_>, PackageErro
     if head[..PACKAGE_MARK.len()] != PACKAGE_MARK {
         return Err(malformed("fixed header", 0, None));
     }
-    let version =
-        <[u8; 4]>::try_from(&head[PACKAGE_MARK.len()..VERSION_END]).map_or(0, u32::from_le_bytes);
+    let version = <[u8; VERSION_BYTES]>::try_from(&head[PACKAGE_MARK.len()..VERSION_END])
+        .map_or(0, u32::from_le_bytes);
     if version != PACKAGE_FORMAT_VERSION {
         return Err(PackageError::Version {
             found: version,
@@ -518,10 +521,13 @@ fn check_ranks(package: &ArchivedPackage) -> Result<(), PackageError> {
     // A recipe is known by its name: one name twice in a package is refused, the later rank said.
     let mut by_name: Vec<usize> = (0..package.recipes.len()).collect();
     by_name.sort_unstable_by_key(|rank| (package.recipes[*rank].name.as_str(), *rank));
-    if let Some(pair) = by_name.windows(2).find(|pair| {
-        package.recipes[pair[0]].name.as_str() == package.recipes[pair[1]].name.as_str()
-    }) {
-        return Err(malformed("recipe name", pair[1], None));
+    // Each rank beside the next: two of one name are neighbours once sorted.
+    if let Some((_, later)) = by_name
+        .iter()
+        .zip(by_name.iter().skip(1))
+        .find(|(first, later)| package.recipes[**first].name == package.recipes[**later].name)
+    {
+        return Err(malformed("recipe name", *later, None));
     }
     for (rank, entry) in package.inventory.entries.iter().enumerate() {
         let values = entry.values.to_native();

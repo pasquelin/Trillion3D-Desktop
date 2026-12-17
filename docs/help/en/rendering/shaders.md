@@ -30,7 +30,11 @@ module `gpu`.
 - **Declared once, in the code.** A recipe the code declares (generated from its manifest) is
   bound to the recipe of the same name a loaded package declares by `ShaderSystem::declare`,
   which checks its entry points, its shared structures, its axes, its fixed state and its
-  targets once.
+  targets once. A structure of another layout is named by its ranks in the package (its
+  interface and its place there); one the package does not read refuses the declaration
+  (`shader.package_refused`).
+- **A failure is never missed by the gate.** A creation of the loading that finds its pipeline
+  made already, and failed, counts that failure in the gate once.
 
 ## The words
 
@@ -49,7 +53,7 @@ module `gpu`.
 | Command | What it does |
 |---------|--------------|
 | `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, the policies, the paths blocked |
-| `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners), a page at a time (`cursor`, `limit`; `next_cursor` 0 at the end); its native state is at `gpu.pipeline.list` |
+| `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners), in the order they were made, a page at a time (`cursor`, `limit`; `next_cursor` 0 at the end); the cursor is the number of a creation, so a package unloaded between two pages makes no entry skipped or repeated; its native state is at `gpu.pipeline.list` |
 | `shader.pipeline.get` | one pipeline: the description the module filled (sort, stages and entry points, constants, pushed bytes, fixed state), and its state, targets, reflection (the fields of the indices it reads, the layouts it reads by index) and fallbacks, read from the layer at the answer |
 | `shader.recipe.list`, `shader.recipe.get` | the recipes, their axes; one recipe with its pipelines and each variant's statistics (its entry of the inventory and what was measured there, its pipeline, its state, how long its creation took here) |
 | `shader.inventory.get` | the inventory per API (shipped, development, measured, their sum and the longest), and the capture of the session |
@@ -62,11 +66,12 @@ module `gpu`.
 | `shader.package.list` | the packages loaded, their API, the signature of their table and the bytes they hold |
 | `shader.package.load` | reads a package, or every package of a folder (its regular files only), in the background |
 | `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot; the refusal names those owners and recipes |
-| `shader.stats.read` | the counters of the module: per need, pipelines asked, ready, failed; created after the loading (read from the layer); unforeseen cases and uses in fallback; passes skipped; deposits lost; durations of creation (median, 99th centile, longest); progress of the gate |
+| `shader.stats.read` | the counters of the module: per need, pipelines asked of the layer, ready, failed (a variant that shares a pipeline by its key counts as deduplicated, not asked); created after the loading (read from the layer); unforeseen cases and uses in fallback; passes skipped; deposits lost; durations of creation (median, 99th centile, longest); progress of the gate |
 | `shader.trim` | counts the pipelines no content asks |
 
-Events: `shader.package_loaded`, `shader.package_refused`, `shader.package_unloaded`,
-`shader.layout_mismatch` (the ranks of the interface and the structure), `shader.unforeseen`
+Events: `shader.package_loaded`, `shader.package_refused` (the number of its code, which never
+changes: a new code takes the next free number), `shader.package_unloaded`,
+`shader.layout_mismatch` (the ranks of the interface and the structure in the package), `shader.unforeseen`
 (new cases, captured or not), `shader.pipeline_ready`, `shader.prepare.progress` (creations of
 the gate entered, ended, pending, failed, when it moved), `shader.prepare.done` (once per opening
 of the gate), `shader.fallback_used` (lookups answered by a fallback and passes skipped since it

@@ -26,6 +26,9 @@ pub const AXIS_VALUE_BITS: u32 = u64::BITS;
 /// Fixed (format): the stages of a pipeline, the most a sort has (tasks, meshes, fragments).
 pub const STAGES_PER_PIPELINE: usize = 3;
 
+/// Fixed (format): the axes of a group of threads of a computation (x, y, z).
+pub const GROUP_AXES: usize = 3;
+
 /// Fixed (format): the bits of `IndexField::stages`, one per stage: vertex, fragment, task, mesh,
 /// compute, tile.
 pub(crate) const INDEX_FIELD_STAGES: u8 = 0b11_1111;
@@ -496,7 +499,7 @@ pub struct Recipe {
     /// The sort of its pipelines.
     pub sort: PipelineSortRecord,
     /// The threads of one group per axis, for a computation; zeros otherwise.
-    pub group: [u32; 3],
+    pub group: [u32; GROUP_AXES],
     /// Its axes of variation.
     pub axes: Vec<Axis>,
     /// The state its pipelines fix.
