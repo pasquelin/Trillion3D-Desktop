@@ -1190,6 +1190,7 @@ mod tests {
 
     /// The value a build given `given` for the variable of `setting` must have, by the one
     /// reading of a build setting: worked out apart from what the setting resolved.
+    #[track_caller]
     fn build_value(setting: &BuildSetting, given: Option<&str>) -> u64 {
         match BuildSetting::declare(
             setting.key(),

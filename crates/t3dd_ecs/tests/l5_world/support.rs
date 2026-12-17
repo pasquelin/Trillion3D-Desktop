@@ -416,6 +416,7 @@ impl<T> Recorder<T> {
 
 /// The whole of a batch of parts: the one entity of `census` without `aims`, after checking
 /// that `count` sources link to it by `part_of` and each aims at it.
+#[track_caller]
 pub fn whole_aimed_by_its_parts(
     world: &World,
     census: &Census,

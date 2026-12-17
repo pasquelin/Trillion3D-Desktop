@@ -1231,6 +1231,7 @@ fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
 }
 
 /// `refused` is a refusal of passes that says `said`.
+#[track_caller]
 fn assert_passes_refused(refused: &EcsError, said: &str) {
     assert_eq!(
         t3dd_base::HasErrorCode::code(refused),

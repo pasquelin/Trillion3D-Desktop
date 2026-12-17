@@ -292,9 +292,8 @@ fn add_present<V: PairwiseSum>(a: Option<V>, b: Option<V>) -> Option<V> {
     }
 }
 
-/// The sum of `values` by pairs aligned on their rank, level by level, in place: at each
-/// level the neighbours 2i and 2i + 1 are added, the last one passing alone when the count is
-/// odd. `None` for no value.
+/// The sum of `values` by pairs aligned on their rank, in place, the tree that `pairwise_by` describes.
+/// `None` for no value.
 pub fn pairwise<V: PairwiseSum>(values: &mut [V]) -> Option<V> {
     pairwise_by(values, |left, right| left + right)
 }
