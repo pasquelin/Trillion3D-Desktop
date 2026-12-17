@@ -13,9 +13,12 @@ pub use t3dd_gpu_words::BatchKind;
 
 use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::handle_table::HandleTable;
+use crate::memory::kinds::DeviceObject;
 use crate::model::error::{GpuError, codes};
-use crate::queue::QueueRole;
+use crate::queue::{QueueMap, QueueRole};
+use crate::retire::widen;
 use crate::tape::cut::PassKinds;
+use crate::tape::cut::{AccessMask, StageMask, SyncCut};
 use crate::tape::format::{EXTENT_AXES, FILL_ALIGN};
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
@@ -131,6 +134,293 @@ pub struct KeptEntry {
 pub struct BatchList {
     batches: Vec<NativeBatch>,
     kept: Vec<KeptEntry>,
+    /// What its passes declare (`docs/design/gpu.md` §3.9, amendment 77 lines 1 and 2): it
+    /// follows the list through every exchange.
+    declared: DeclaredEntry,
+}
+
+/// A pass of a declared entry: its name, its true logical queue, and how many accesses and cuts
+/// it takes, after those of the passes before it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DeclaredPass {
+    /// The name of the pass, as its header gives it.
+    pub pass: u32,
+    /// Its logical queue.
+    pub queue: QueueRole,
+    /// Its accesses, taken in order from `DeclaredView::uses`.
+    pub accesses: u32,
+    /// Its cuts, taken in order from `DeclaredView::cuts`.
+    pub cuts: u32,
+}
+
+/// An access a pass declares, resolved: the handle, to name it and for the verifier; the word of
+/// its native object, for the boundary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DeclaredUse {
+    /// The buffer or the texture.
+    pub object: DeviceObject,
+    /// The word the boundary of the realization names it by, resolved once at the filling
+    /// (`ObjectBackend::boundary_word`); 0 where the boundary judges nothing.
+    pub boundary: u64,
+    /// The stages that touch it.
+    pub stages: StageMask,
+    /// The accesses they make.
+    pub accesses: AccessMask,
+    /// Whether the pass writes it.
+    pub writes: bool,
+}
+
+/// A wait of a list, by logical queues: `on` waits for `of` at `value`, in the values the
+/// boundary signals; [`DeclaredWait::SAME_QUEUE`] when `of` is folded on the native queue of
+/// `on`, its wait become the cut at the head.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DeclaredWait {
+    /// The logical queue that waits.
+    pub on: QueueRole,
+    /// The logical queue waited for.
+    pub of: QueueRole,
+    /// The value.
+    pub value: u64,
+}
+
+impl DeclaredWait {
+    /// Fixed (format): the value of a wait folded on its own native queue.
+    pub const SAME_QUEUE: u64 = u64::MAX;
+
+    /// The wait of `on` for `of` at `value`: `SAME_QUEUE` when both are folded on one native
+    /// queue (`docs/design/gpu.md` amendment 77 line 4).
+    pub(crate) fn between(queues: &QueueMap, on: QueueRole, of: QueueRole, value: u64) -> Self {
+        let value = if queues.native(on) == queues.native(of) {
+            Self::SAME_QUEUE
+        } else {
+            value
+        };
+        Self { on, of, value }
+    }
+}
+
+/// Fixed (structure): the waits of one list at most, each logical queue waiting for each other.
+pub const DECLARED_WAITS: usize = QueueRole::COUNT * (QueueRole::COUNT - 1);
+
+/// What the passes of a list declare: four arrays reserved at the opening, never grown, emptied
+/// with the list. Each pass takes its accesses and its cuts after those of the passes before it.
+#[derive(Debug, Default)]
+pub(crate) struct DeclaredEntry {
+    passes: Vec<DeclaredPass>,
+    uses: Vec<DeclaredUse>,
+    cuts: Vec<SyncCut>,
+    waits: Vec<DeclaredWait>,
+}
+
+/// The places of a declared entry, reserved once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct EntryPlaces {
+    /// Its passes.
+    pub passes: usize,
+    /// Its accesses.
+    pub uses: usize,
+    /// Its cuts.
+    pub cuts: usize,
+}
+
+/// A declared entry, read: its passes in their order, their accesses and cuts, its waits.
+#[derive(Clone, Copy, Debug)]
+pub struct DeclaredView<'a> {
+    /// Its passes.
+    pub passes: &'a [DeclaredPass],
+    /// Their accesses, pass after pass.
+    pub uses: &'a [DeclaredUse],
+    /// Their cuts at their borders, pass after pass.
+    pub cuts: &'a [SyncCut],
+    /// Its waits.
+    pub waits: &'a [DeclaredWait],
+}
+
+impl<'a> DeclaredView<'a> {
+    /// Each pass, with its accesses and its cuts.
+    pub fn each_pass(
+        &self,
+    ) -> impl Iterator<Item = (DeclaredPass, &'a [DeclaredUse], &'a [SyncCut])> + 'a {
+        let (mut uses, mut cuts) = (self.uses, self.cuts);
+        self.passes.iter().map(move |pass| {
+            let (own_uses, rest) = uses.split_at(widen(pass.accesses).min(uses.len()));
+            uses = rest;
+            let (own_cuts, rest) = cuts.split_at(widen(pass.cuts).min(cuts.len()));
+            cuts = rest;
+            (*pass, own_uses, own_cuts)
+        })
+    }
+
+    /// Whether nothing is declared.
+    pub fn is_empty(&self) -> bool {
+        self.passes.is_empty()
+    }
+}
+
+/// The part of a declared entry found full: what its filling refuses its image or its submission
+/// by (`gpu.table_full`), the setting that sizes that part named.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EntryFull {
+    /// Its passes.
+    Passes,
+    /// Its accesses.
+    Uses,
+    /// Its cuts.
+    Cuts,
+}
+
+impl DeclaredEntry {
+    /// An entry of `places`, reserved now: off the frame.
+    pub(crate) fn with_places(places: EntryPlaces) -> Self {
+        Self {
+            passes: Vec::with_capacity(places.passes),
+            uses: Vec::with_capacity(places.uses),
+            cuts: Vec::with_capacity(places.cuts),
+            waits: Vec::with_capacity(DECLARED_WAITS),
+        }
+    }
+
+    /// Empties it, its places kept.
+    pub(crate) fn clear(&mut self) {
+        self.passes.clear();
+        self.uses.clear();
+        self.cuts.clear();
+        self.waits.clear();
+    }
+
+    /// Whether it has places at all: an entry nobody reads is never reserved, nor filled.
+    pub(crate) fn reserved(&self) -> bool {
+        self.passes.capacity() != 0
+    }
+
+    /// Opens a pass of `pass` on `queue`.
+    ///
+    /// # Errors
+    ///
+    /// `EntryFull` when its passes are full: nothing added.
+    pub(crate) fn open_pass(&mut self, pass: u32, queue: QueueRole) -> Result<(), EntryFull> {
+        if self.passes.len() >= self.passes.capacity() {
+            return Err(EntryFull::Passes);
+        }
+        self.passes.push(DeclaredPass {
+            pass,
+            queue,
+            accesses: 0,
+            cuts: 0,
+        });
+        Ok(())
+    }
+
+    /// Adds `used` to the pass opened last.
+    ///
+    /// # Errors
+    ///
+    /// `EntryFull` when its accesses are full, or no pass is open.
+    pub(crate) fn add_use(&mut self, used: DeclaredUse) -> Result<(), EntryFull> {
+        let Some(pass) = self.passes.last_mut() else {
+            return Err(EntryFull::Passes);
+        };
+        if self.uses.len() >= self.uses.capacity() {
+            return Err(EntryFull::Uses);
+        }
+        self.uses.push(used);
+        pass.accesses += 1;
+        Ok(())
+    }
+
+    /// Adds `cut` to the border of the pass opened last.
+    ///
+    /// # Errors
+    ///
+    /// `EntryFull` when its cuts are full, or no pass is open.
+    pub(crate) fn add_cut(&mut self, cut: SyncCut) -> Result<(), EntryFull> {
+        let Some(pass) = self.passes.last_mut() else {
+            return Err(EntryFull::Passes);
+        };
+        if self.cuts.len() >= self.cuts.capacity() {
+            return Err(EntryFull::Cuts);
+        }
+        self.cuts.push(cut);
+        pass.cuts += 1;
+        Ok(())
+    }
+
+    /// Adds `wait`, once: a second wait of the same two queues keeps the higher value.
+    pub(crate) fn add_wait(&mut self, wait: DeclaredWait) {
+        if let Some(known) = self
+            .waits
+            .iter_mut()
+            .find(|known| known.on == wait.on && known.of == wait.of)
+        {
+            known.value = known.value.max(wait.value);
+        } else if self.waits.len() < self.waits.capacity() {
+            self.waits.push(wait);
+        }
+    }
+
+    /// Adds the passes of `other`, their accesses and their cuts, after its own.
+    ///
+    /// # Errors
+    ///
+    /// `EntryFull` when they do not hold whole: nothing added.
+    pub(crate) fn append(&mut self, other: &Self) -> Result<(), EntryFull> {
+        if self.passes.len() + other.passes.len() > self.passes.capacity() {
+            return Err(EntryFull::Passes);
+        }
+        if self.uses.len() + other.uses.len() > self.uses.capacity() {
+            return Err(EntryFull::Uses);
+        }
+        if self.cuts.len() + other.cuts.len() > self.cuts.capacity() {
+            return Err(EntryFull::Cuts);
+        }
+        self.passes.extend_from_slice(&other.passes);
+        self.uses.extend_from_slice(&other.uses);
+        self.cuts.extend_from_slice(&other.cuts);
+        Ok(())
+    }
+
+    /// Its places: what a refusal of it full names.
+    pub(crate) fn places(&self) -> EntryPlaces {
+        EntryPlaces {
+            passes: self.passes.capacity(),
+            uses: self.uses.capacity(),
+            cuts: self.cuts.capacity(),
+        }
+    }
+
+    /// Gives each wait left at zero the value `value_of` reads for its queue waited for: the
+    /// waits of a deposit, read as it leaves. A wait whose queue has no value is taken out.
+    pub(crate) fn finish_waits(&mut self, value_of: impl Fn(QueueRole) -> Option<u64>) {
+        self.waits.retain_mut(|wait| {
+            if wait.value != 0 {
+                return true;
+            }
+            match value_of(wait.of) {
+                Some(value) => {
+                    wait.value = value;
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+
+    /// The logical queues its passes run on, one bit per rank.
+    pub(crate) fn queues(&self) -> u8 {
+        self.passes
+            .iter()
+            .fold(0, |bits, pass| bits | (1 << pass.queue.rank()))
+    }
+
+    /// It, read.
+    pub(crate) fn view(&self) -> DeclaredView<'_> {
+        DeclaredView {
+            passes: &self.passes,
+            uses: &self.uses,
+            cuts: &self.cuts,
+            waits: &self.waits,
+        }
+    }
 }
 
 impl BatchList {
@@ -139,7 +429,26 @@ impl BatchList {
         Self {
             batches: Vec::with_capacity(places),
             kept: Vec::with_capacity(kept_places),
+            declared: DeclaredEntry::default(),
         }
+    }
+
+    /// The list, with a declared entry of `places` reserved now: off the frame.
+    pub(crate) fn declaring(mut self, places: EntryPlaces) -> Self {
+        self.declared = DeclaredEntry::with_places(places);
+        self
+    }
+
+    /// What its passes declare, in the order of its batches and kept forms: empty when nothing
+    /// is declared, or when nothing reads it (`gpu.validate.declared_accesses` and
+    /// `gpu.validate.tracking` off).
+    pub fn declared(&self) -> DeclaredView<'_> {
+        self.declared.view()
+    }
+
+    /// Its declared entry, to fill.
+    pub(crate) fn declared_mut(&mut self) -> &mut DeclaredEntry {
+        &mut self.declared
     }
 
     /// For the tests: a list of `places` batches, without kept entries.
@@ -229,6 +538,7 @@ impl BatchList {
     /// ```
     pub fn drain(&mut self) -> std::vec::Drain<'_, NativeBatch> {
         self.kept.clear();
+        self.declared.clear();
         self.batches.drain(..)
     }
 }

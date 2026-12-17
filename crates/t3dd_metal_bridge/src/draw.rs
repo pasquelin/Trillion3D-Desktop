@@ -1154,7 +1154,8 @@ impl NativeBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::{AccessEntry, AccessMask, CutEntry, PassEntry, QueueRole, StageMask};
+    use crate::access::flat::{Flat, Nested};
+    use crate::access::{AccessEntry, AccessMask, CutEntry, QueueRole, StageMask};
     use crate::common::{allocations, paths};
     use crate::cut::Cut;
     use crate::sealed_tests::{DrawStage, ONE_TRIANGLE, SIDE};
@@ -1271,21 +1272,19 @@ mod tests {
             after_access: AccessMask(0),
         }];
         let passes = [
-            PassEntry {
+            Nested {
                 queue: QueueRole::Main,
                 accesses: &accesses[..1],
                 cuts: &read_to_write,
             },
-            PassEntry {
+            Nested {
                 queue: QueueRole::Main,
                 accesses: &accesses[1..],
                 cuts: &cut,
             },
         ];
-        let declared = crate::access::SubmitEntry {
-            passes: &passes,
-            waits: &[],
-        };
+        let flat = Flat::of(&passes, &[]);
+        let declared = flat.entry();
         let queue = batch.queue();
         let mut batches = Vec::with_capacity(1);
         batches.push(batch);

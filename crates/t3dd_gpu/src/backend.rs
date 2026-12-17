@@ -25,6 +25,7 @@ use crate::settings::memory::{GpuFlightSettings, ObjectOptions, within};
 use crate::settings::pipeline::{GpuPipelineCacheSettings, PipelineOptions};
 use crate::settings::surface::SurfaceOptions;
 use crate::settings::tape::TapeOptions;
+use crate::settings::validate::GpuValidateSettings;
 use crate::settings::watch::WatchOptions;
 use crate::timing::{ClockSample, GpuTimestamp};
 
@@ -34,7 +35,8 @@ pub use objects::{
 };
 pub use submit::{
     ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COPY_ACROSS_FORMATS, COPY_OVERLAPPING,
-    COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, EncodeReport, HeadCuts, KeptBatch,
+    COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, DECLARED_WAITS, DeclaredPass,
+    DeclaredUse, DeclaredView, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts, KeptBatch,
     KeptEntry, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE, PASS_COMMAND_REFUSED,
     READ_OF_ANOTHER_FORMAT, ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
     SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination, check_copy_source,
@@ -86,6 +88,8 @@ pub struct DeviceOptions {
     pub surfaces: SurfaceOptions,
     /// How its pipelines are made, and the folder of the cache of its driver.
     pub pipelines: PipelineOptions,
+    /// The check of the declared accesses its boundary reserves at the opening.
+    pub validate: GpuValidateSettings,
 }
 
 impl DeviceOptions {
@@ -179,6 +183,26 @@ pub trait DeviceBackend:
     /// listing gave. Off the image: when a surface is made.
     fn drives_display(&self, _display: DisplayKey) -> Option<bool> {
         None
+    }
+
+    /// Whether the validation of its API is in force (`gpu.validate.api`, `docs/design/gpu.md`
+    /// amendment 77 line 12): read once at its opening; under Metal, the process launched with
+    /// its layer of validation. `false` for a realization without one.
+    fn api_validation(&self) -> bool {
+        false
+    }
+
+    /// Whether it judges the declared accesses of each submission itself, its check on
+    /// (`gpu.validate.declared_accesses`, `docs/design/gpu.md` §3.9): the strict verifier then
+    /// does not judge a missing cut again. `false` for a realization without that check.
+    fn judges_declared_accesses(&self) -> bool {
+        false
+    }
+
+    /// Whether its API has layouts of images: `false` where a layout mismatch is invisible to
+    /// the API (Metal, the reference), which the strict verifier then refuses (§3.9).
+    fn has_layouts(&self) -> bool {
+        true
     }
 
     /// Verifies the signed table of a package of shaders by the boundary (§3.14, F8): the

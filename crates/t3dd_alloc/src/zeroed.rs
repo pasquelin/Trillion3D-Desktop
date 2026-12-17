@@ -64,6 +64,17 @@ pub fn zeroed_u64(len: usize) -> Result<Box<[u64]>, ZeroedRefused> {
     zeroed_slice(len)
 }
 
+/// `len` words of 32 bits, each at zero, as [`zeroed_u64`] makes its words: for an array its owner
+/// alone writes, half the room where 32 bits hold a case.
+///
+/// # Errors
+///
+/// [`ZeroedRefused`] when the allocator refuses the memory, or when its size does not fit a layout
+/// (beyond `isize::MAX` bytes); never a panic.
+pub fn zeroed_u32(len: usize) -> Result<Box<[u32]>, ZeroedRefused> {
+    zeroed_slice(len)
+}
+
 /// The one making of the arrays at zero: `len` cases of `T`, the memory asked zeroed of the
 /// allocator (`alloc_zeroed`), never written here.
 fn zeroed_slice<T: bytemuck::Zeroable>(len: usize) -> Result<Box<[T]>, ZeroedRefused> {
@@ -74,7 +85,7 @@ fn zeroed_slice<T: bytemuck::Zeroable>(len: usize) -> Result<Box<[T]>, ZeroedRef
 mod tests {
     use core::sync::atomic::Ordering;
 
-    use super::{ZeroedRefused, zeroed_atomics_u32, zeroed_atomics_u64, zeroed_u64};
+    use super::{ZeroedRefused, zeroed_atomics_u32, zeroed_atomics_u64, zeroed_u32, zeroed_u64};
 
     /// Fixed (test): the cases of each array read.
     const CASES: usize = 1_048_576;
@@ -90,8 +101,12 @@ mod tests {
         let plain = zeroed_u64(CASES).unwrap_or_else(|refused| panic!("{refused:?}"));
         assert_eq!(plain.len(), CASES);
         assert!(plain.iter().all(|case| *case == 0));
+        let plain_narrow = zeroed_u32(CASES).unwrap_or_else(|refused| panic!("{refused:?}"));
+        assert_eq!(plain_narrow.len(), CASES);
+        assert!(plain_narrow.iter().all(|case| *case == 0));
         assert_eq!(zeroed_atomics_u64(0).map(|empty| empty.len()), Ok(0));
         assert_eq!(zeroed_u64(0).map(|empty| empty.len()), Ok(0));
+        assert_eq!(zeroed_u32(0).map(|empty| empty.len()), Ok(0));
         assert_eq!(zeroed_atomics_u32(0).map(|empty| empty.len()), Ok(0));
         // Beyond `isize::MAX` bytes: no layout, a refusal, never a panic.
         let beyond = usize::MAX / 4;
@@ -103,10 +118,17 @@ mod tests {
             zeroed_u64(beyond).err(),
             Some(ZeroedRefused { bytes: u64::MAX })
         );
+        let narrow_bytes = u64::try_from(beyond).unwrap_or(u64::MAX).saturating_mul(4);
         assert_eq!(
             zeroed_atomics_u32(beyond).err(),
             Some(ZeroedRefused {
-                bytes: u64::try_from(beyond).unwrap_or(u64::MAX).saturating_mul(4)
+                bytes: narrow_bytes
+            })
+        );
+        assert_eq!(
+            zeroed_u32(beyond).err(),
+            Some(ZeroedRefused {
+                bytes: narrow_bytes
             })
         );
     }
