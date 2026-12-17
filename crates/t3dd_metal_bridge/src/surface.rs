@@ -1406,22 +1406,34 @@ fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) -> Result<(), BridgeError>
 }
 
 /// Sets the color space of `layer` (§3.20, P191). Under macOS, sRGB, Display P3 and sRGB extended
-/// come from `NSColorSpace` of `objc2-app-kit`, without `unsafe`; the three spaces it does not have
-/// come from their names, read from Core Graphics. A space the system does not make is refused,
-/// the layer's as it was (`gpu.path_blocked`).
-#[cfg(target_os = "macos")]
+/// come from `NSColorSpace` of `objc2-app-kit`, without `unsafe`; under iOS, where `objc2-app-kit`
+/// does not exist, they come from their names, read from Core Graphics, as the three spaces
+/// `NSColorSpace` does not have do everywhere. A space the system does not make is refused, the
+/// layer's as it was (`gpu.path_blocked`).
 fn set_color_space(layer: &CAMetalLayer, space: SurfaceColorSpace) -> Result<(), BridgeError> {
-    let from_app_kit = |named: Retained<NSColorSpace>| {
-        let made = named.CGColorSpace().ok_or(BridgeError::PathBlocked)?;
-        layer.setColorspace(Some(&made));
-        Ok(())
-    };
     let name = match space {
-        SurfaceColorSpace::Srgb => return from_app_kit(NSColorSpace::sRGBColorSpace()),
-        SurfaceColorSpace::DisplayP3 => return from_app_kit(NSColorSpace::displayP3ColorSpace()),
-        SurfaceColorSpace::ExtendedSrgb => {
-            return from_app_kit(NSColorSpace::extendedSRGBColorSpace());
+        #[cfg(target_os = "macos")]
+        SurfaceColorSpace::Srgb => return set_app_kit_space(layer, NSColorSpace::sRGBColorSpace()),
+        #[cfg(target_os = "macos")]
+        SurfaceColorSpace::DisplayP3 => {
+            return set_app_kit_space(layer, NSColorSpace::displayP3ColorSpace());
         }
+        #[cfg(target_os = "macos")]
+        SurfaceColorSpace::ExtendedSrgb => {
+            return set_app_kit_space(layer, NSColorSpace::extendedSRGBColorSpace());
+        }
+        // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
+        // `objc2-core-graphics` links; read once per `configure`, off the image.
+        #[cfg(not(target_os = "macos"))]
+        SurfaceColorSpace::Srgb => unsafe { objc2_core_graphics::kCGColorSpaceSRGB },
+        // SAFETY: P191 — as above.
+        #[cfg(not(target_os = "macos"))]
+        SurfaceColorSpace::DisplayP3 => unsafe { objc2_core_graphics::kCGColorSpaceDisplayP3 },
+        // SAFETY: P191 — as above.
+        #[cfg(not(target_os = "macos"))]
+        SurfaceColorSpace::ExtendedSrgb => unsafe {
+            objc2_core_graphics::kCGColorSpaceExtendedSRGB
+        },
         // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
         // `objc2-core-graphics` links; read once per `configure`, off the image.
         SurfaceColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
@@ -1435,29 +1447,14 @@ fn set_color_space(layer: &CAMetalLayer, space: SurfaceColorSpace) -> Result<(),
     Ok(())
 }
 
-/// Sets the color space of `layer` (§3.20, P191): under iOS, where `objc2-app-kit` does not exist,
-/// the six spaces come from their names, read from Core Graphics. A space the system does not make
-/// is refused, the layer's as it was (`gpu.path_blocked`).
-#[cfg(not(target_os = "macos"))]
-fn set_color_space(layer: &CAMetalLayer, space: SurfaceColorSpace) -> Result<(), BridgeError> {
-    let name = match space {
-        // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
-        // `objc2-core-graphics` links; read once per `configure`, off the image.
-        SurfaceColorSpace::Srgb => unsafe { objc2_core_graphics::kCGColorSpaceSRGB },
-        // SAFETY: P191 — as above.
-        SurfaceColorSpace::DisplayP3 => unsafe { objc2_core_graphics::kCGColorSpaceDisplayP3 },
-        // SAFETY: P191 — as above.
-        SurfaceColorSpace::ExtendedSrgb => unsafe {
-            objc2_core_graphics::kCGColorSpaceExtendedSRGB
-        },
-        // SAFETY: P191 — as above.
-        SurfaceColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
-        // SAFETY: P191 — as above.
-        SurfaceColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
-        // SAFETY: P191 — as above.
-        SurfaceColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
-    };
-    let made = CGColorSpace::with_name(Some(name)).ok_or(BridgeError::PathBlocked)?;
+/// Sets on `layer` the space of Core Graphics that `named` of AppKit holds (§3.20, P191): refused
+/// when it holds none (`gpu.path_blocked`), the layer's as it was.
+#[cfg(target_os = "macos")]
+fn set_app_kit_space(
+    layer: &CAMetalLayer,
+    named: Retained<NSColorSpace>,
+) -> Result<(), BridgeError> {
+    let made = named.CGColorSpace().ok_or(BridgeError::PathBlocked)?;
     layer.setColorspace(Some(&made));
     Ok(())
 }
