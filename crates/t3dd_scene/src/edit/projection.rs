@@ -130,10 +130,11 @@ impl Projection {
                 Ok(())
             }
             Err((rank, error)) => {
-                // The mark refused is set aside: the same document would refuse it again, and
-                // every later edit with it; the others are followed at the next edit.
-                if rank < marks.len() {
-                    marks.remove(rank);
+                // The mark refused is set aside, with its repeats: the same document would
+                // refuse it again, and every later edit with it; the others are followed at
+                // the next edit.
+                if let Some(&refused) = marks.get(rank) {
+                    marks.retain(|mark| *mark != refused);
                 }
                 self.clear();
                 Err(error)
@@ -424,6 +425,10 @@ mod tests {
                 component: key,
             },
             Mark::Name(object),
+            Mark::Component {
+                object,
+                component: key,
+            },
         ];
         let mut projection = Projection::default();
         assert!(projection.fill(&document, &unknown, &mut marks).is_err());

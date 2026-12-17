@@ -261,13 +261,29 @@ impl EditedDocument {
             return Ok(Applied::GestureGoesOn);
         }
         self.document.advance_revision();
-        let parts = match *edit {
-            Edit::ImportFromWorld { values } => self.import(values, ids)?,
-            Edit::RevertTo { file } => self.revert_to(file, ids)?,
-            _ => match self.change(edit, true, ids)? {
-                Some(before) => OneOrMore::One([before]),
-                None => return Ok(Applied::Unchanged),
+        let made = match *edit {
+            Edit::ImportFromWorld { values } => self.import(values, ids),
+            Edit::RevertTo { file } => self.revert_to(file, ids),
+            _ => match self.change(edit, true, ids) {
+                Ok(Some(before)) => Ok(OneOrMore::One([before])),
+                Ok(None) => return Ok(Applied::Unchanged),
+                Err(error) => {
+                    if matches!(error, EditError::HalfDone) {
+                        self.mark_half_done(edit);
+                    }
+                    Err(error)
+                }
             },
+        };
+        let parts = match made {
+            Ok(parts) => parts,
+            Err(EditError::HalfDone) => {
+                // The document is as far as it got: what could be redone no longer applies,
+                // and the world follows what was marked.
+                self.redo.clear();
+                return Err(EditError::HalfDone);
+            }
+            Err(error) => return Err(error),
         };
         if parts.as_slice().is_empty() {
             return Ok(Applied::Unchanged);
@@ -773,7 +789,7 @@ impl EditedDocument {
     /// Gives back, the last first, what `parts` changed: the rollback of an edit refused
     /// midway, done to the end whatever one of them meets. `error`, the refusal, comes back.
     fn roll_back(&mut self, parts: &[Before], error: EditError) -> EditError {
-        let mut whole = true;
+        let mut whole = !matches!(error, EditError::HalfDone);
         for before in parts.iter().rev() {
             match self.undo_change(before) {
                 Ok(Some(after)) => self.spend(after),
@@ -781,7 +797,14 @@ impl EditedDocument {
                 Err(_) => whole = false,
             }
         }
-        if whole { error } else { EditError::HalfDone }
+        if whole {
+            return error;
+        }
+        // Half given back: each part is marked, for the world to follow what it holds now.
+        for before in parts {
+            self.mark_before(before, false);
+        }
+        EditError::HalfDone
     }
 
     /// Refuses, before anything changes, what moving `slot` back under `parent` (`None`: a root),
@@ -799,27 +822,6 @@ impl EditedDocument {
                 return Err(DocumentError::Cycle.into());
             }
             above = document.parent(at);
-        }
-        Ok(())
-    }
-
-    /// Refuses, before anything changes, what taking the subtree of `slot` away would refuse:
-    /// its parent, or an object of the subtree, read only. Walked only on the undo of a
-    /// creation, never in a frame.
-    fn removable(&self, slot: ObjectSlot) -> Result<(), EditError> {
-        let document = &self.document;
-        if document
-            .parent(slot)
-            .is_some_and(|parent| document.is_read_only(parent))
-        {
-            return Err(DocumentError::ReadOnly.into());
-        }
-        let mut stack = vec![slot];
-        while let Some(at) = stack.pop() {
-            if document.is_read_only(at) {
-                return Err(DocumentError::ReadOnly.into());
-            }
-            stack.extend(document.children(Some(at)));
         }
         Ok(())
     }
@@ -921,8 +923,14 @@ impl EditedDocument {
         self.give_back_keys(None, renewed)?;
         let mut subtrees = Vec::with_capacity(tops.len());
         for &top in tops.iter().rev() {
-            let slot = writable(&self.document, top)?;
-            subtrees.push(self.remove_kept(slot)?);
+            match writable(&self.document, top).and_then(|slot| self.remove_kept(slot)) {
+                Ok(removed) => subtrees.push(removed),
+                // Keys given back, or a subtree gone already: half done.
+                Err(_) if !renewed.is_empty() || !subtrees.is_empty() => {
+                    return Err(EditError::HalfDone);
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(subtrees)
     }
@@ -1005,6 +1013,29 @@ impl EditedDocument {
     // ---- what the world follows ----
 
     /// Marks what `edit`, applied inside a gesture that goes on, changed: a field or a name.
+    /// Marks what an edit refused midway, then half given back, may have left changed: its
+    /// object when the edit names one place of the world, the document otherwise (the scene
+    /// node then takes it whole).
+    fn mark_half_done(&mut self, edit: &Edit<'_>) {
+        match *edit {
+            Edit::Move { object, .. } => self.mark(Mark::Parent(object)),
+            Edit::CreateObjects { objects, .. } => {
+                for object in objects {
+                    if self.document.find(object.id).is_some() {
+                        self.mark(Mark::Created(object.id));
+                    }
+                }
+            }
+            Edit::CreateInstance { ref object, .. } => {
+                if self.document.find(object.id).is_some() {
+                    self.mark(Mark::Created(object.id));
+                }
+            }
+            Edit::SetField { .. } | Edit::Rename { .. } => self.mark_edit(edit),
+            _ => self.mark(Mark::Document),
+        }
+    }
+
     fn mark_edit(&mut self, edit: &Edit<'_>) {
         match *edit {
             Edit::SetField {
@@ -1119,9 +1150,13 @@ impl EditedDocument {
                     }
                 }
                 Err(error) => {
-                    // The ones undone, from the first after it, are done again; one refused
-                    // leaves the document half undone, its revision moved: said apart.
-                    let mut whole = true;
+                    // The ones undone, from the first after it, are done again; one refused,
+                    // or the change itself half undone, leaves the document half undone, its
+                    // revision moved: said apart, the change marked.
+                    let mut whole = !matches!(error, EditError::HalfDone);
+                    if !whole {
+                        self.mark_before(before, true);
+                    }
                     for again in changes.iter().skip(rank + 1) {
                         match self.redo_change(step.number, again) {
                             Ok(()) => self.mark_before(again, false),
@@ -1154,7 +1189,10 @@ impl EditedDocument {
         let changes = step.changes();
         for (rank, before) in changes.iter().enumerate() {
             if let Err(error) = self.redo_change(step.number, before) {
-                let mut whole = true;
+                let mut whole = !matches!(error, EditError::HalfDone);
+                if !whole {
+                    self.mark_before(before, false);
+                }
                 for again in changes.iter().take(rank).rev() {
                     match self.undo_change(again) {
                         Ok(after) => {
@@ -1254,13 +1292,16 @@ impl EditedDocument {
                 object, renewed, ..
             } => {
                 let slot = writable(&self.document, *object)?;
-                // What the removal refuses, checked before the keys change: its parent and its
-                // whole subtree writable.
-                self.removable(slot)?;
-                self.give_back_keys(None, renewed)?;
-                let Ok(removed) = self.remove_kept(slot) else {
-                    return Err(EditError::HalfDone);
-                };
+                // The object first: its removal checks all it refuses (its parent, its subtree
+                // read only) in its one walk of the subtree, before anything changes. Then the
+                // keys of its siblings; refused, the object comes back, or the change is half
+                // undone.
+                let removed = self.remove_kept(slot)?;
+                if let Err(error) = self.give_back_keys(None, renewed) {
+                    let back = self.restore_removed(&removed);
+                    self.recycle(removed);
+                    return Err(rolled_back(error, back));
+                }
                 Ok(Some(After::Subtree(Box::new(removed))))
             }
             Before::Added { tops, renewed, .. } => {
@@ -1591,6 +1632,32 @@ mod tests {
             Err(EditError::Document(DocumentError::Cycle))
         ));
         assert_eq!(edited.document().order(slot).map(String::from), before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_rollback_half_done_marks_what_it_touched() -> Outcome {
+        let types = Arc::new(t3dd_ecs::TypeRegistry::new().freeze()?);
+        let document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let mut edited = EditedDocument::new(document, types, &SceneEditSettings::default());
+        // A part whose object is gone: its undo is refused, the rollback is half done.
+        let gone = StableId::from_parts(1, 9);
+        let part = Before::Place {
+            object: gone,
+            old: Place {
+                parent: None,
+                after: None,
+            },
+            old_order: "a0".into(),
+            new: Place {
+                parent: None,
+                after: None,
+            },
+            renewed: Renewed::default(),
+        };
+        let said = edited.roll_back(&[part], EditError::StepLost);
+        assert!(matches!(said, EditError::HalfDone));
+        assert!(!edited.followed(), "the world has the part to follow");
         Ok(())
     }
 }

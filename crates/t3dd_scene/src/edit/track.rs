@@ -38,7 +38,9 @@ pub struct EditDone {
 /// # Errors
 ///
 /// `scene.wrong_track` when the document is not edited in the world of this track; what the
-/// edit refuses (`EditedDocument::apply`), nothing changed; what the history refuses.
+/// edit refuses (`EditedDocument::apply`), nothing changed; `scene.edit_half_done` when an
+/// edit refused midway could not be given back, the world following the document as it is,
+/// no step recorded; what the history refuses.
 pub fn edit_in_track(
     ctx: &mut EditCtx<'_>,
     document: DocumentId,
@@ -70,9 +72,19 @@ pub fn edit_in_track(
             let applied = edited.apply_planned(edit, label, gesture, &mut ids, &mut changes);
             projection.changes = changes;
             edited.put_projection(projection);
-            Ok((applied?, edited.document().revision(), edited.followed()))
+            Ok((applied, edited.document().revision(), edited.followed()))
         })?
         .map_err(EditError::to_command)?;
+    let applied = match applied {
+        Ok(applied) => applied,
+        Err(EditError::HalfDone) => {
+            // The document is as far as it got: the world follows it, then the refusal is
+            // said (a refusal of the projection is said first).
+            follow(ctx, document)?;
+            return Err(EditError::HalfDone.to_command());
+        }
+        Err(error) => return Err(error.to_command()),
+    };
     // The same value written again, out of a gesture, nothing left to follow: the world is
     // not walked (a value sent at each frame costs no projection).
     let quiet = matches!(applied, Applied::Unchanged) && gesture.is_none() && followed;

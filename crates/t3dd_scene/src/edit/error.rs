@@ -45,7 +45,8 @@ pub mod codes {
 
     t3dd_base::error_code!(
         /// An edit, an undo or a redo refused midway whose giving back was refused too: the
-        /// document is as far as it got, its revision moved; the history drops the step.
+        /// document is as far as it got, its revision moved. Said apart so that the history
+        /// can drop the step (its reading of this code comes with its own lot).
         pub HALF_DONE = "scene.edit_half_done"
     );
 
