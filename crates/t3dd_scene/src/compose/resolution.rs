@@ -1109,14 +1109,7 @@ impl Resolution {
             let document = match open {
                 Some((rank, document)) if rank == entry.document => document,
                 _ => {
-                    let key = self
-                        .documents
-                        .get(entry.document as usize)
-                        .copied()
-                        .ok_or(ComposeError::Stale(entry.id))?;
-                    let document = sources
-                        .document(key)
-                        .ok_or(ComposeError::DocumentNotFound(key))?;
+                    let document = self.document_of(entry, sources)?;
                     open = Some((entry.document, document));
                     document
                 }
@@ -1185,15 +1178,24 @@ impl Resolution {
             .objects
             .get(index as usize)
             .ok_or(ComposeError::NoSuchObject(index))?;
+        Ok((entry, self.document_of(entry, sources)?))
+    }
+
+    /// The document `entry` comes from: stale when the resolution no longer knows it, not
+    /// found when `sources` no longer hold it.
+    fn document_of<'s>(
+        &self,
+        entry: &ObjectEntry,
+        sources: &'s dyn CompositionSources,
+    ) -> Result<&'s Document, ComposeError> {
         let key = self
             .documents
             .get(entry.document as usize)
             .copied()
             .ok_or(ComposeError::Stale(entry.id))?;
-        let document = sources
+        sources
             .document(key)
-            .ok_or(ComposeError::DocumentNotFound(key))?;
-        Ok((entry, document))
+            .ok_or(ComposeError::DocumentNotFound(key))
     }
 
     pub(crate) fn chain(&self, (start, end): (u32, u32)) -> &[StableId] {
@@ -1467,5 +1469,79 @@ impl EntityIds for NumberedIds<'_> {
         (handle.generation() == VALUE_REFERENCE)
             .then(|| self.ids.get(handle.index() as usize).copied())
             .flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::Outcome;
+    use t3dd_ecs::TypeRegistry;
+
+    use super::*;
+    use crate::compose::{ResolveContext, ResolveLimits, Resolver, ValueScratch};
+    use crate::document::DocumentRead;
+    use crate::format::{ReadReport, RecordReader};
+    use crate::migrate::MigrationRegistry;
+    use crate::test_support::Shelf;
+
+    fn open(text: &str, types: &FrozenTypes, migrations: &MigrationRegistry) -> Outcome<Document> {
+        let context = DocumentRead {
+            types,
+            migrations,
+            limits: crate::document::DocumentLimits::default(),
+        };
+        let mut document = Document::new();
+        document.read(
+            text,
+            &context,
+            &mut RecordReader::new(),
+            &mut ReadReport::new(),
+        )?;
+        Ok(document)
+    }
+
+    /// A source closed after the resolution is said not found, by the reading of the types
+    /// of the whole resolution and by the one of a single object alike.
+    #[test]
+    fn a_source_closed_after_the_resolution_is_not_found() -> Outcome {
+        let types = TypeRegistry::new().freeze()?;
+        let migrations = MigrationRegistry::new();
+        let source = "format = \"t3dd.scene.v1\"\nid = \"00000000000000aa-0000000000000001\"\n\n[[object]]\nid = \"00000000000000aa-0000000000000010\"\norder = \"a0\"\n";
+        let level = "format = \"t3dd.scene.v1\"\nid = \"00000000000000bb-0000000000000001\"\n\n[[object]]\nid = \"00000000000000bb-0000000000000010\"\norder = \"a0\"\ninstance_of = { document = \"00000000000000aa-0000000000000001\" }\n";
+        let source_key = DocumentKey(StableId::from_parts(0xaa, 1));
+        let level_key = DocumentKey(StableId::from_parts(0xbb, 1));
+        let both = Shelf(vec![
+            open(source, &types, &migrations)?,
+            open(level, &types, &migrations)?,
+        ]);
+        let context = ResolveContext {
+            sources: &both,
+            types: &types,
+            migrations: &migrations,
+            limits: ResolveLimits::default(),
+            expanded: &[],
+        };
+        let mut resolution = Resolution::new();
+        Resolver::new().resolve(level_key, &context, &mut resolution)?;
+        let mut scratch = ValueScratch::new();
+        let mut used = Vec::new();
+        resolution.types_used(&both, &mut scratch, &mut used)?;
+        let from_source = resolution
+            .objects()
+            .position(|object| object.document() == source_key)
+            .and_then(|at| u32::try_from(at).ok())
+            .ok_or("an object of the source")?;
+        resolution.each_component(from_source, &both, &mut scratch, &mut |_| {})?;
+        // The source closed: only the level is left.
+        let level_only = Shelf(vec![open(level, &types, &migrations)?]);
+        assert_eq!(
+            resolution.types_used(&level_only, &mut scratch, &mut used),
+            Err(ComposeError::DocumentNotFound(source_key))
+        );
+        assert_eq!(
+            resolution.each_component(from_source, &level_only, &mut scratch, &mut |_| {}),
+            Err(ComposeError::DocumentNotFound(source_key))
+        );
+        Ok(())
     }
 }
