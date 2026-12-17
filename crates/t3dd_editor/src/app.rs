@@ -1516,6 +1516,30 @@ struct Running {
     host_end: Option<crate::engine_host::HostEnd>,
 }
 
+/// Lends to [`PanelSources`] what the panels of the running editor `$running` read and keep, beside
+/// the `folds` kept, the words of the `items` and the size of the `view`: the one writing of the
+/// loan, in a zone of the main window or in a window of its own. A macro, not a method: the loan
+/// is field by field, while a [`Paint`] holds other fields of the same editor.
+macro_rules! panel_sources {
+    ($running:ident, $folds:expr, $items:expr, $view:expr) => {
+        PanelSources {
+            session: &mut $running.session,
+            project: (&$running.project, &mut $running.file_rows),
+            folds: $folds,
+            log: &$running.log,
+            tree_rows: &mut $running.tree_rows,
+            properties: &mut $running.properties,
+            scrolls: (
+                &mut $running.quality,
+                &mut $running.game_scroll,
+                &mut $running.generation_scroll,
+            ),
+            items: $items,
+            view: $view,
+        }
+    };
+}
+
 impl Running {
     /// Trades the places drawn, the pointer and the density (the look, the screen and the text)
     /// of the main window with those of the window of its own at `index`; twice, each has its own
@@ -6194,21 +6218,8 @@ impl Running {
         };
         // A copy of the folds kept (a few words), lent beside the session.
         let folds = self.session.editor.kept().folds;
-        let mut sources = PanelSources {
-            session: &mut self.session,
-            project: (&self.project, &mut self.file_rows),
-            folds: &folds,
-            log: &self.log,
-            tree_rows: &mut self.tree_rows,
-            properties: &mut self.properties,
-            scrolls: (
-                &mut self.quality,
-                &mut self.game_scroll,
-                &mut self.generation_scroll,
-            ),
-            items,
-            view: (self.zones.view.w, self.zones.view.h),
-        };
+        let mut sources =
+            panel_sources!(self, &folds, items, (self.zones.view.w, self.zones.view.h));
         let result = paint_panel(&mut paint, rect, panel, &mut sources);
         pane.present(&mut self.gpu)?;
         // The log painted in its own window is painted: the loop does not ask it again.
@@ -8648,21 +8659,7 @@ impl Running {
         let mut result = Ok(());
         // A copy of the folds kept (a few words), lent beside the session.
         let folds = self.session.editor.kept().folds;
-        let mut sources = PanelSources {
-            session: &mut self.session,
-            project: (&self.project, &mut self.file_rows),
-            folds: &folds,
-            log: &self.log,
-            tree_rows: &mut self.tree_rows,
-            properties: &mut self.properties,
-            scrolls: (
-                &mut self.quality,
-                &mut self.game_scroll,
-                &mut self.generation_scroll,
-            ),
-            items: &mut items,
-            view: (zones.view.w, zones.view.h),
-        };
+        let mut sources = panel_sources!(self, &folds, &mut items, (zones.view.w, zones.view.h));
         for (zone, rect, panel) in shown.into_iter().flatten() {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.panel");
             let drawn = paint.within_rooms(&rooms(Part::Zone(zone)), |paint| {
@@ -14384,9 +14381,7 @@ mod tests {
     /// The view of the opening, at 1440 by 900 at 2 pixels a point, the world still: what an
     /// image shows of it, the camera `camera`.
     fn view_key(camera: space::Camera) -> ViewKey {
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let zones =
-            crate::editor::arrange((2880, 1800), 2.0, &editor, crate::editor::Sizes::opening());
+        let (_, _, zones) = crate::test_kit::opening_layout(2.0);
         ViewKey {
             camera,
             grid_step: crate::theme::chart().grid_step,
@@ -14580,19 +14575,17 @@ mod tests {
         assert!(tip_of(Hit::Scene).is_none(), "its words are its file's");
     }
 
+    /// The box of the scene of the opening, in `session`.
+    #[track_caller]
+    fn scene_cube(session: &mut Session) -> EntityHandle {
+        let pick = |seen: &crate::swarm::Seen| seen.kind == EntityKind::Cube;
+        crate::test_kit::first_entity(session, "the box of the scene", pick).0
+    }
+
     #[test]
     fn the_tool_that_chooses_arms_no_handle_and_the_tool_that_moves_arms_the_entity_chosen() {
         let (_host, mut session) = crate::test_kit::opened(0);
-        let mut cube = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.kind == EntityKind::Cube {
-                cube = Some(entity);
-            }
-        });
-        assert!(walked.is_ok());
-        let Some(cube) = cube else {
-            panic!("the box of the scene");
-        };
+        let cube = scene_cube(&mut session);
         let editor = &mut session.editor;
         editor.kept_mut(command::Writ::for_tests()).chosen = Some(cube);
         editor.kept_mut(command::Writ::for_tests()).moving = false;
@@ -14619,26 +14612,14 @@ mod tests {
     #[test]
     fn what_edits_the_world_under_way_is_given_up_and_put_back_as_a_world_starts_to_be_made() {
         let (mut host, mut session) = crate::test_kit::opened(0);
-        let mut cube = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.kind == EntityKind::Cube {
-                cube = Some(entity);
-            }
-        });
-        assert!(walked.is_ok());
-        let Some(cube) = cube else {
-            panic!("the box of the scene");
-        };
+        let cube = scene_cube(&mut session);
         let read = |session: &mut Session| match session.swarm.read(cube) {
             Some(values) => (values.position.at, values.tint),
             None => panic!("the box is there"),
         };
         let (from, tint) = read(&mut session);
         let mut play = |session: &mut Session, action: Action| {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name} taken");
-            host.boundary(session);
-            while host.answer().is_some() {}
+            crate::test_kit::played(&mut host, session, action);
         };
         // The box dragged by the field of its position, shown in red by its field of colour.
         let to = from + Vec3::X;
@@ -14879,9 +14860,7 @@ mod tests {
     #[test]
     fn a_press_in_a_panel_gives_its_part_the_focus_one_in_the_document_takes_it_and_a_rail_keeps_it()
      {
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let zones =
-            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
+        let (_, _, zones) = crate::test_kit::opening_layout(1.0);
         let Some(tree) = zones.right_top else {
             panic!("the tree at the opening");
         };
@@ -14899,9 +14878,7 @@ mod tests {
     /// the letters of the tools wait for a press in the view.
     #[test]
     fn delete_plays_after_a_press_in_the_properties_and_not_after_one_in_the_file_browser() {
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let zones =
-            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
+        let (editor, _, zones) = crate::test_kit::opening_layout(1.0);
         let in_zone = |panel: PanelId| {
             let zone = editor.kept().layout.zone(panel);
             let Some(rect) = zones.of(zone) else {
@@ -14951,9 +14928,7 @@ mod tests {
     #[test]
     fn the_bubble_of_the_settings_sits_at_their_left_a_rail_s_at_its_side_another_under_it() {
         // `01-en-tete.md`: the bubble of the wheel at the left of the button.
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let zones =
-            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
+        let (_, _, zones) = crate::test_kit::opening_layout(1.0);
         let header = Rect::new(1406, 6, 28, 28);
         let settings = Hit::Act(Action::Settings(true));
         assert_eq!(
@@ -15032,9 +15007,7 @@ mod tests {
     #[test]
     fn a_hover_painted_again_by_parts_allocates_nothing() {
         let scale = 2.0;
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-        let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
+        let (editor, size, zones) = crate::test_kit::opening_layout(scale);
         let Some(zone) = zones.left else {
             panic!("the palette has its zone at the opening");
         };
