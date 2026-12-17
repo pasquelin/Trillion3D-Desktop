@@ -36,6 +36,10 @@ const SOCLE_SETTINGS: &[(&SettingSetDecl, SocleRules)] = &[
     }),
 ];
 
+/// Fixed (structure): the sets of the socle `World::install_settings` writes one by one, the
+/// placement and the links: `SOCLE_SETTINGS` holds as many, or the compilation stops.
+const SOCLE_SETS_INSTALLED: usize = 2;
+
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
 /// fields the last version applied changed (`PublishedCopies`, written once in
 /// `t3dd_settings`) and the version of each copy: changing one set wakes only the systems that
@@ -194,7 +198,7 @@ impl World {
     ) -> Result<(), EcsError> {
         // Every set of the socle is written below: one added to `SOCLE_SETTINGS` stops the
         // compilation until it is.
-        const _: () = assert!(SOCLE_SETTINGS.len() == 2);
+        const _: () = assert!(SOCLE_SETTINGS.len() == SOCLE_SETS_INSTALLED);
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
