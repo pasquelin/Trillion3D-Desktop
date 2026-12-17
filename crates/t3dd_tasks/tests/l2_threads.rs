@@ -22,6 +22,7 @@ use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, allocations_of, held_
 use attach_answer::AttachAnswer;
 use l2_common::{one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
+use t3dd_tasks::test_support::frame_family;
 use t3dd_tasks::test_support::{
     DOES_NOTHING, WithoutTimekeeper, WorkerRole, start_without_workers, worker_role_of,
 };
@@ -808,11 +809,7 @@ fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() 
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let task = post_held(&scheduler, Band::Service, &release)?;
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
+        let frame_family = frame_family();
         std::thread::scope(|scope| {
             let scheduler = &scheduler;
             let waiter = scope.spawn(move || {
@@ -883,11 +880,7 @@ fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
         // Both workers busy before any attached thread comes: none of these is theirs.
         assert!(until(|| running.load(Ordering::Acquire) == 2));
         let second = held(&release, Band::Service)?;
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
+        let frame_family = frame_family();
         let outcome = std::thread::scope(|scope| {
             let scheduler = &scheduler;
             let waiters: Vec<_> = [("first", first), ("second", second)]
@@ -1001,12 +994,7 @@ fn post_held(
     band: Band,
     release: &Arc<AtomicBool>,
 ) -> Result<TaskHandle, TaskError> {
-    let held = Arc::clone(release);
-    scheduler.spawn_boxed(
-        band,
-        TaskTraits::default(),
-        Box::new(move |_| held_until(&held)),
-    )
+    held::post_held(scheduler, band, TaskTraits::default(), release).map(|(handle, _)| handle)
 }
 
 /// `hold`, for a task of `traits`.
@@ -1135,11 +1123,7 @@ fn a_frame_family_gone_never_leaves_a_step_waiting() {
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
+        let frame_family = frame_family();
         let step = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?;
         std::thread::sleep(Duration::from_millis(50));
         let waited = !scheduler.is_finished(step);

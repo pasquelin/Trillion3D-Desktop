@@ -32,8 +32,8 @@ use l3_common::{
 };
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::test_support::{
-    AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, bound, current_worker_role, installed,
-    pumped_until,
+    AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, bound, compiled, current_worker_role,
+    installed, pumped_until,
 };
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
@@ -595,21 +595,21 @@ fn refused_bind_keeps_absent_nodes_idle() {
         assert_eq!(runs.load(Ordering::Acquire), 2 * 4);
         // The module stops (S3 sets it absent), then the graph without it does not bind.
         presence.set_absent();
-        let compiled = match harness.scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![
-                excl("frontier", |_, _| ExclusiveOutcome::Continue),
-                NodeSpec::new(
-                    "refuses",
-                    TEST_MODULE,
-                    NodeKind::Parallel(Box::new(Refuses)),
-                ),
-                step_end("end"),
-            ],
-        )) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
+        let compiled = compiled(
+            &harness.scheduler,
+            GraphSpec::new(
+                "test",
+                vec![
+                    excl("frontier", |_, _| ExclusiveOutcome::Continue),
+                    NodeSpec::new(
+                        "refuses",
+                        TEST_MODULE,
+                        NodeKind::Parallel(Box::new(Refuses)),
+                    ),
+                    step_end("end"),
+                ],
+            ),
+        );
         assert!(compiled.bind(&mut ()).is_err());
         // The old graph serves on: a thousand steps, and none plays a node of the module.
         let plans_before = plans.load(Ordering::Acquire);
@@ -667,23 +667,23 @@ fn bind_refused_returns_graph() {
     within(|| {
         let mut harness = Harness::new(&config(1), &one_level(2));
         let seen = counter();
-        let compiled = match harness.scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![
-                NodeSpec::new(
-                    "needs_share",
-                    TEST_MODULE,
-                    NodeKind::Parallel(Box::new(NeedsShare {
-                        share: None,
-                        seen: Arc::clone(&seen),
-                    })),
-                ),
-                step_end("end"),
-            ],
-        )) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
+        let compiled = compiled(
+            &harness.scheduler,
+            GraphSpec::new(
+                "test",
+                vec![
+                    NodeSpec::new(
+                        "needs_share",
+                        TEST_MODULE,
+                        NodeKind::Parallel(Box::new(NeedsShare {
+                            share: None,
+                            seen: Arc::clone(&seen),
+                        })),
+                    ),
+                    step_end("end"),
+                ],
+            ),
+        );
         // Another value than the one awaited: refused, the node named, the graph given back.
         let refused = match compiled.bind(&mut 5_u64) {
             Ok(_) => panic!("bound to the wrong value"),
@@ -2219,17 +2219,17 @@ fn a_panicking_step_mark_gives_the_input_back() {
 fn a_panicking_binding_gives_the_graph_back() {
     within(|| {
         let harness = Harness::new(&config(1), &one_level(2));
-        let compiled = match harness.scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "binds",
-                TEST_MODULE,
-                NodeKind::Parallel(Box::new(BindPanics)),
-            )],
-        )) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
+        let compiled = compiled(
+            &harness.scheduler,
+            GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "binds",
+                    TEST_MODULE,
+                    NodeKind::Parallel(Box::new(BindPanics)),
+                )],
+            ),
+        );
         match compiled.bind(&mut ()) {
             Err(refused) => {
                 assert_eq!(refused.node, "binds");
@@ -2686,10 +2686,7 @@ fn service_graph_replaced_between_lots() {
             let compiler = scope.spawn(move || {
                 while let Ok(with_module) = asked.recv() {
                     std::thread::sleep(Duration::from_micros(200));
-                    let graph = match scheduler.compile_graph(version(with_module)) {
-                        Ok(graph) => graph,
-                        Err(error) => panic!("{error}"),
-                    };
+                    let graph = t3dd_tasks::test_support::compiled(scheduler, version(with_module));
                     if give.send((with_module, graph)).is_err() {
                         return;
                     }

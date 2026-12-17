@@ -20,6 +20,7 @@ use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_with
 
 use l2_common::{one_level, progressed, quiet_config, until, within};
 use t3dd_base::NanoDuration;
+use t3dd_tasks::test_support::frame_family;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Family, FrameHelpsBackground, PinState, Scheduler,
     SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskSettings, TaskTraits,
@@ -363,15 +364,6 @@ fn pinning_refused_is_kept_and_the_start_goes_on() {
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
-}
-
-/// The traits of a task of the background of the frame family.
-fn frame_family() -> TaskTraits {
-    TaskTraits {
-        blocking: false,
-        family: Some(Family::Frame),
-        ..TaskTraits::default()
-    }
 }
 
 /// Posts `count` tasks of the background of the frame family, each noting the name of the thread
