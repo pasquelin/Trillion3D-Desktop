@@ -157,6 +157,7 @@ object of the file that differs or is missing comes whole. It is refused with
 |---------|---------|-----------------|
 | `scene.edit.step_arena_block_bytes` | 65 536 bytes (4 096 to 67 108 864) | the grain at which the redo stack of a document reserves its room: it reserves this many bytes of entries when it first grows, then grows by as many; a step of a field weighs a few tens of bytes, so a document edited little reserves once |
 | `scene.edit.projection_kept_rows` | 64 (1 to 1 048 576) | the copies of values, per type of component, the buffer between the document and its world keeps at the least after each update of the world: past twice what the last update used, or this, the copies go, so that a large edit (a coming back to the file, an import) gives its memory back at the next small one |
+| `scene.edit.copy_kept_bytes` | 65 536 bytes (0 to 67 108 864) | the bytes of texts and lists the copy of a component kept for a write that cannot be made in place may keep from one write to the next: past them, the copy goes after the write, so that a large value written once gives its room back |
 
 The reference of every setting, with its bounds and where it may be set, is generated from
 the engine's registry: see [Settings](../settings/settings.md). The editor shows it with the
