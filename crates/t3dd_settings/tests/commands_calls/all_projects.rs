@@ -778,7 +778,7 @@ mod with_files {
         written
     }
 
-    /// Writes in the file for all the projects bytes that are no text.
+    /// Writes bytes that are not text into the file for all the projects.
     fn spoil_all_projects(host: &mut Host) -> Outcome {
         host.storage
             .write(&all_projects_path(), &[0xff, 0xfe, 0x80])
