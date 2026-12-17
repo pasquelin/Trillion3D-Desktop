@@ -1806,7 +1806,6 @@ mod tests {
                     _ => freed |= service_step(&values, &epochs, &table, slot),
                 }
                 if freed && resolved {
-                    // The batch that named the object is closed and the GPU finished it.
                     assert_freed_after_gpu(guard.is_none(), &values, submitted_value, schedule);
                 }
             }
