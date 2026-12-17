@@ -8,9 +8,17 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::Value;
-use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, TestFolder, until_within};
+#[cfg(unix)]
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Outcome, TestFolder};
 use t3dd_cli::{cli_tree, leak_catalog};
 use t3dd_engine::test_support::launch_arguments;
+
+mod support;
+
+use support::seen;
+#[cfg(unix)]
+use support::{alive, pid_written};
 
 /// The program built for the tests.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
@@ -44,6 +52,16 @@ fn launched(folder: &Path, words: &[&str]) -> std::io::Result<std::process::Chil
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
+}
+
+/// How `child` ended, once it did within the wait of a test; `None` when it still runs.
+fn ended(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let mut ended = None;
+    let _seen = seen(&mut || {
+        ended = child.try_wait().ok().flatten();
+        ended.is_some()
+    });
+    ended
 }
 
 /// One request of HTTP/1.1 to `address`, its status line and its body.
@@ -106,7 +124,7 @@ fn server(folder: &Path, more: &[&str]) -> Result<Server, Box<dyn std::error::Er
         .join(t3dd_user_folders::ENGINE_USER_FOLDER);
     let announcement = dir.join(t3dd_cli::tool_announcement_file_name(child.id()));
     let mut read = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+    let _seen = seen(&mut || {
         read = std::fs::read(&announcement).ok();
         read.is_some()
     });
@@ -216,20 +234,13 @@ fn http_disable_through_the_server_itself_ends() -> Outcome {
         ),
         "{}",
     );
-    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        !server.announcement.exists()
-    });
+    let gone = seen(&mut || !server.announcement.exists());
     assert!(gone, "the announcement of the server stays");
     let pid = server.child.id().to_string();
     let signalled = Command::new("kill").args(["-TERM", &pid]).status()?;
     assert!(signalled.success());
-    let mut ended = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        ended = server.child.try_wait().ok().flatten();
-        ended.is_some()
-    });
     assert_eq!(
-        ended.and_then(|status| status.code()),
+        ended(&mut server.child).and_then(|status| status.code()),
         Some(0),
         "the tool did not end"
     );
@@ -394,13 +405,8 @@ fn engine_stop_ends_the_server() -> Outcome {
         "{}",
     )?;
     assert!(status.contains("200"), "{status} {body}");
-    let mut ended = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        ended = server.child.try_wait().ok().flatten();
-        ended.is_some()
-    });
     assert_eq!(
-        ended.and_then(|status| status.code()),
+        ended(&mut server.child).and_then(|status| status.code()),
         Some(0),
         "the tool did not end: {body}"
     );
@@ -423,16 +429,6 @@ case "$2" in
 esac
 "#;
 
-/// Whether the process `pid` still lives (a signal 0 reaches it).
-#[cfg(unix)]
-fn alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid])
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
 /// The signal of `kill` that stops the tool as Ctrl-C does: `-INT`, unless the launcher of the
 /// tests ignores `SIGINT` (a command started in the background by a shell without a terminal,
 /// `nohup`) — every program it launches then keeps it ignored, the tool too by design, and no
@@ -448,21 +444,20 @@ fn ctrl_c_signal() -> std::io::Result<&'static str> {
     Ok(if probe.success() { "-TERM" } else { "-INT" })
 }
 
-/// A process a test made, stopped when the test ends, whatever it gives: a test that fails leaves
-/// nothing running behind it.
+/// `tool` sent Ctrl-C ([`ctrl_c_signal`]), then waited for: ended within the wait of a test, or
+/// killed and refused.
 #[cfg(unix)]
-struct StoppedAtTheEnd(String);
-
-#[cfg(unix)]
-impl Drop for StoppedAtTheEnd {
-    fn drop(&mut self) {
-        if !self.0.is_empty() && alive(&self.0) {
-            let _stopped = Command::new("kill")
-                .args(["-KILL", &self.0])
-                .stderr(Stdio::null())
-                .status();
-        }
+fn interrupt_and_wait(tool: &mut std::process::Child) -> Outcome {
+    let interrupted = Command::new("kill")
+        .args([ctrl_c_signal()?, &tool.id().to_string()])
+        .status()?;
+    assert!(interrupted.success());
+    if ended(tool).is_none() {
+        let _killed = tool.kill();
+        let _reaped = tool.wait();
+        return Err("the tool did not end after Ctrl-C".into());
     }
+    Ok(())
 }
 
 /// Ctrl-C while `--launch` waits for the host to announce itself: the launch is given up, the
@@ -489,34 +484,11 @@ fn ctrl_c_gives_up_a_launch_and_stops_its_host() -> Outcome {
             &pid_path,
         ],
     )?;
-    let mut host = String::new();
-    let started = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        host = std::fs::read_to_string(&pid_file)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        !host.is_empty()
-    });
-    assert!(started, "the program launched never started");
-    let host = StoppedAtTheEnd(host);
-    let interrupted = Command::new("kill")
-        .args([ctrl_c_signal()?, &tool.id().to_string()])
-        .status()?;
-    assert!(interrupted.success());
-    let mut ended = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        ended = tool.try_wait().ok().flatten();
-        ended.is_some()
-    });
-    if ended.is_none() {
-        let _killed = tool.kill();
-        let _reaped = tool.wait();
-        return Err("the tool did not end after Ctrl-C".into());
-    }
-    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        !alive(&host.0)
-    });
-    assert!(gone, "the program launched outlives the tool");
+    let Some(mut host) = pid_written(&pid_file) else {
+        panic!("the program launched never started");
+    };
+    interrupt_and_wait(&mut tool)?;
+    assert!(host.gone(), "the program launched outlives the tool");
     Ok(())
 }
 
@@ -637,37 +609,14 @@ fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
     let running: Value = serde_json::from_str(&body)?;
     assert_eq!(running["status"], "pending", "{running}");
     let pid_file = folder.path().join("grandchild.pid");
-    let mut grandchild = String::new();
-    let launched = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        grandchild = std::fs::read_to_string(&pid_file)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        !grandchild.is_empty()
-    });
-    assert!(launched, "the provider never launched its grandchild");
-    let grandchild = StoppedAtTheEnd(grandchild);
+    let Some(mut grandchild) = pid_written(&pid_file) else {
+        panic!("the provider never launched its grandchild");
+    };
     assert!(alive(&grandchild.0));
-    let interrupted = Command::new("kill")
-        .args([ctrl_c_signal()?, &tool.id().to_string()])
-        .status()?;
-    assert!(interrupted.success());
-    let mut ended = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        ended = tool.try_wait().ok().flatten();
-        ended.is_some()
-    });
-    if ended.is_none() {
-        let _killed = tool.kill();
-        let _reaped = tool.wait();
-        return Err("the tool did not end after Ctrl-C".into());
-    }
-    // Ended once the tree ended: the grandchild is gone, or only waits for the system to reap it.
-    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        !alive(&grandchild.0)
-    });
+    interrupt_and_wait(&mut tool)?;
+    // Ended once the tree ended: the grandchild is gone.
     assert!(
-        gone,
+        grandchild.gone(),
         "the grandchild of the federated call outlives the tool"
     );
     Ok(())
