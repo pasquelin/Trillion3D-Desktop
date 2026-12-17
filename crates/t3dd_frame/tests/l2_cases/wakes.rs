@@ -13,7 +13,7 @@ use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorStatus, ConductorWaiter, FrameSettings, HelperSleepWaiter, LotChoice,
-    MAIN_OUTPUT, ParkWaiter, TrackClockSettings, TrackHook,
+    MAIN_OUTPUT, ParkWaiter, TrackHook,
 };
 use t3dd_frame::ring::FrameRing;
 use t3dd_tasks::{GraphSlot, Scheduler};
@@ -491,24 +491,7 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
 #[test]
 #[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn a_stage_of_every_step_skips_nothing() {
-    within_alone(|| {
-        let defaults = FrameSettings::default();
-        // With the defaults, `max_pending_ticks` (16 steps at 120 Hz) never fills: the
-        // recording takes its steps sooner.
-        let status = every_step_try(&defaults);
-        assert_eq!(status.holds.pending_blocked, 0, "{status:?}");
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                max_pending_ticks: Some(4),
-                ..defaults.track_clock
-            },
-            pipeline_slots: 16,
-            ..defaults
-        };
-        let status = every_step_try(&settings);
-        assert_eq!(status.holds.slot_blocked, 0, "{status:?}");
-        assert!(status.holds.pending_blocked > 0, "{status:?}");
-    });
+    within_alone(|| super::assert_every_step_kept(every_step_try));
 }
 
 /// A try of `recorded` with `settings`, its recording's images 30 ms long: the track goes on,
