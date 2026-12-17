@@ -1438,6 +1438,7 @@ mod tests {
 
     /// Makes a pool of `queue`, sends a batch of it that the GPU holds, and lets the pool go with
     /// its parts home: they die while the GPU runs, so they go to the guard of the device.
+    #[track_caller]
     fn let_one_go(device: &BridgeDevice, queue: NativeQueue) -> OneLetGo {
         let mut pool = device.create_pool(queue).must();
         let (held, value, watched) = submit_held(device, &mut pool);
@@ -1451,6 +1452,7 @@ mod tests {
 
     /// Opens a device on `api` with `close_wait` and lets one set of parts go in flight
     /// ([`let_one_go`]): into the guard, counted once.
+    #[track_caller]
     fn let_go_in_flight(adapter: u64, api: ApiPath, close_wait: Duration) -> LetGoInFlight {
         let opened = open(
             adapter,
