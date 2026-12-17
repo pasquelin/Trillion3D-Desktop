@@ -55,6 +55,17 @@ const STOP_WAIT: u32 = 120;
 /// The movers of the world at the last service of the watch.
 static MOVERS: AtomicUsize = AtomicUsize::new(0);
 
+/// The first refusal the watch met in its count of the movers, if any: the test fails on it,
+/// rather than read a count that was never made.
+static WATCH_REFUSED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Notes the first refusal of the watch.
+fn watch_refused(refused: &t3dd_ecs::EcsError) {
+    WATCH_REFUSED
+        .locked()
+        .get_or_insert_with(|| refused.to_string());
+}
+
 /// The movers the watch counted when the module of the game was switched off, then once it
 /// stopped (or `STOP_WAIT` services after).
 static MOVERS_AT_SWITCH: Mutex<Option<(usize, usize)>> = Mutex::new(None);
@@ -89,16 +100,23 @@ impl RunningModule for Watching {
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         if self.0.is_none() {
-            self.0 = QueryState::new(ctx.world.types()).ok();
+            match QueryState::new(ctx.world.types()) {
+                Ok(state) => self.0 = Some(state),
+                Err(refused) => return watch_refused(&refused),
+            }
         }
         let Some(state) = self.0.as_mut() else {
             return;
         };
         let mut movers = 0;
-        if let Ok(mut query) = ctx.world.query(state, WorldVersion(0)) {
-            let _walked = query.for_each_chunk(|view| movers += view.len());
+        let counted = ctx
+            .world
+            .query(state, WorldVersion(0))
+            .and_then(|mut query| query.for_each_chunk(|view| movers += view.len()));
+        match counted {
+            Ok(()) => MOVERS.store(movers, Ordering::Relaxed),
+            Err(refused) => watch_refused(&refused),
         }
-        MOVERS.store(movers, Ordering::Relaxed);
     }
 
     fn service_due(&self) -> Option<Nanos> {
@@ -189,6 +207,9 @@ fn the_systems_of_the_game_allocate_nothing() {
         panic!("task.probe.status or command.describe was queued, or never called")
     });
     assert_eq!(described["status"], "done", "{described}");
+    if let Some(refused) = WATCH_REFUSED.locked().take() {
+        panic!("the watch could not count the movers: {refused}");
+    }
     let per_step =
         usize::try_from(world_demo::DemoSettings::default().spawn_per_step).unwrap_or(usize::MAX);
     let (at_switch, after_stop) = MOVERS_AT_SWITCH

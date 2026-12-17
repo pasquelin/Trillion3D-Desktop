@@ -58,7 +58,7 @@ impl<'w> PlayWorld<'w> {
     /// of one is lent: the world of its track, or the part of its storage a plan reads. The one
     /// check a game action and its plan share, its refusals said as those of `insert`: a handle
     /// that names nothing any more is a stale reference, a part in use is worth a retry; a type
-    /// the world does not declare is held by no entity.
+    /// the world does not declare is held by no live entity.
     ///
     /// # Errors
     ///
@@ -69,13 +69,14 @@ impl<'w> PlayWorld<'w> {
         entity: EntityHandle,
     ) -> Result<bool, CommandError> {
         let cells = read_cells(world)?;
-        let Some(key) = cells.types.key_of::<T>() else {
-            return Ok(false);
-        };
+        // The entity first: a handle that names nothing any more is refused, whatever the type.
         let location = cells
             .entities()
             .and_then(|entities| entities.locate(entity))
             .map_err(refused)?;
+        let Some(key) = cells.types.key_of::<T>() else {
+            return Ok(false);
+        };
         let archetypes = cells.archetypes().map_err(refused)?;
         let archetype = archetypes.get(location.archetype).map_err(refused)?;
         has_type(cells, entity, archetype, key).map_err(refused)

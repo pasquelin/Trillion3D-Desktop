@@ -138,15 +138,19 @@ pub struct DemoRules {
 }
 
 /// Where `demo.take_rules` last looked: the version of every copy of the settings of the world
-/// (`World::settings_changed_at`) then, `None` before any look; while it stands, no copy is
-/// read. Not predicted: a move of any set of settings changes it, never the rules the predicted
-/// state holds.
+/// (`World::settings_changed_at`) then, and the version of the copy the rules held then; `None`
+/// before any look. While both stand, no copy is read. Not predicted: a move of any set of
+/// settings changes it, never the rules the predicted state holds; and the rules brought back by
+/// a return to an earlier step, their `taken_at` no longer the one seen, are read again.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
 #[reflect(name = "demo.rules_look", version = 1, default)]
 pub struct RulesLook {
     /// The version of every copy at the last look.
     #[reflect(read_only)]
     pub looked_at: Option<u64>,
+    /// `DemoRules::taken_at` at the last look.
+    #[reflect(read_only)]
+    pub rules_taken_at: Option<u64>,
 }
 
 impl DemoRules {
@@ -202,18 +206,24 @@ const LOOK_RESOURCE: &str = <RulesLook as Resource>::DECL.desc.stable_name;
 #[system(module = "demo", exclusive, predicted)]
 pub fn take_rules(world: &mut World) -> Result<(), EcsError> {
     let looked_at = Some(world.settings_changed_at().0);
-    if world.resource::<RulesLook>()?.looked_at == looked_at {
+    let mut taken_at = world.resource::<DemoRules>()?.taken_at;
+    let look = *world.resource::<RulesLook>()?;
+    if look.looked_at == looked_at && look.rules_taken_at == taken_at {
         return Ok(());
     }
-    world.resource_mut::<RulesLook>()?.looked_at = looked_at;
-    let taken_at = world.resource::<DemoRules>()?.taken_at;
     // Another set moved, or the world holds no copy: only the look is noted, the rules untouched.
     if let Some(version) = world.settings_version(DemoSettings::DECL)?
         && taken_at != Some(version.0)
         && let Some(rules) = DemoRules::of_world(world)?
     {
+        taken_at = rules.taken_at;
         *world.resource_mut::<DemoRules>()? = rules;
     }
+    // Noted once the copy is read: a read refused looks again at the next step.
+    *world.resource_mut::<RulesLook>()? = RulesLook {
+        looked_at,
+        rules_taken_at: taken_at,
+    };
     Ok(())
 }
 
@@ -518,6 +528,7 @@ impl PreparedModule for Prepared {
         ctx.world
             .insert_resource(RulesLook {
                 looked_at: Some(ctx.world.settings_changed_at().0),
+                rules_taken_at: rules.taken_at,
             })
             .map_err(|error| refused("place its look at the settings", &error))?;
         output.resource(HeldResource::of::<RulesLook>(LOOK_RESOURCE));
@@ -869,6 +880,38 @@ mod tests {
             .key_of::<GlobalPlacement>()
             .ok_or("a global placement type")?;
         assert!(world.has(mover, global)?);
+        Ok(())
+    }
+
+    #[test]
+    fn rules_brought_back_by_a_return_are_read_again() -> Outcome {
+        let mut registry = registry_of_sets(
+            HostKind::Game,
+            &[(MODULE_NAME.0, DemoSettings::DECL)],
+            FactSet::new(),
+            Some(&[(DemoSettings::SPAWN_PER_STEP_NAME, SettingValue::Unsigned(3))]),
+        )?;
+        let mut world = swarm(0, 1, 0.0)?;
+        world.install_settings(
+            registry.track_born(TrackId::MAIN, None, None),
+            registry.decl_index(),
+        )?;
+        let _report = world.run(&TAKE_RULES)?;
+        assert_eq!(world.resource::<DemoRules>()?.spawn_per_step, 3);
+        // What a return to a step before the first look brings back: the old rules, the look kept.
+        *world.resource_mut::<DemoRules>()? = DemoRules {
+            spawn_per_step: 0,
+            lifespan_steps: 1,
+            speed_m_per_s: 0.0,
+            taken_at: None,
+        };
+        let _report = world.run(&TAKE_RULES)?;
+        let rules = *world.resource::<DemoRules>()?;
+        assert_eq!(rules.spawn_per_step, 3, "the copy is read again");
+        assert_eq!(
+            world.resource::<RulesLook>()?.rules_taken_at,
+            rules.taken_at
+        );
         Ok(())
     }
 
