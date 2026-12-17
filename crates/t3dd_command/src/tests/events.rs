@@ -910,14 +910,13 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
     values.event_max_source_subscriptions = 2;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let finished = topic(&registry, "job.finished")?;
-    let topics = FINISHED_TOPICS;
     let (mut greedy, mut other) = (observer(2), observer(3));
     let mut numbers = Vec::new();
     for _ in 0..2 {
-        let subscribed = called_at_once(&registry, &mut greedy, EVENT_SUBSCRIBE, topics)?;
+        let subscribed = called_at_once(&registry, &mut greedy, EVENT_SUBSCRIBE, FINISHED_TOPICS)?;
         numbers.push(subscription_of(&subscribed)?);
     }
-    let refused = called_at_once(&registry, &mut greedy, EVENT_SUBSCRIBE, topics)?;
+    let refused = called_at_once(&registry, &mut greedy, EVENT_SUBSCRIBE, FINISHED_TOPICS)?;
     let said = refused.error.as_ref().ok_or("an error")?.0.to_string();
     assert_eq!(refused.error_code(), Some(codes::LIMIT_EXCEEDED), "{said}");
     assert!(
@@ -926,8 +925,7 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
         "{said}"
     );
     assert_eq!(registry.subscribers(finished), 2);
-    let beside = called_at_once(&registry, &mut other, EVENT_SUBSCRIBE, topics)?;
-    assert_eq!(beside.status, Status::Done, "{beside:?}");
+    subscribe_by_call(&registry, &mut other, FINISHED_TOPICS)?;
     let ended = called_at_once(
         &registry,
         &mut greedy,
@@ -935,8 +933,7 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
         &format!("{{\"subscription\":{}}}", numbers[0]),
     )?;
     assert_eq!(ended.status, Status::Done, "{ended:?}");
-    let again = called_at_once(&registry, &mut greedy, EVENT_SUBSCRIBE, topics)?;
-    assert_eq!(again.status, Status::Done, "{again:?}");
+    subscribe_by_call(&registry, &mut greedy, FINISHED_TOPICS)?;
     Ok(())
 }
 
@@ -1017,8 +1014,7 @@ fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
             .ok_or("a place")?;
     }
     let mut agent = observer(2);
-    let topics = FINISHED_TOPICS;
-    let refused = called_at_once(&registry, &mut agent, EVENT_SUBSCRIBE, topics)?;
+    let refused = called_at_once(&registry, &mut agent, EVENT_SUBSCRIBE, FINISHED_TOPICS)?;
     assert_eq!(
         refused.error_code(),
         Some(codes::LIMIT_EXCEEDED),
@@ -1034,9 +1030,8 @@ fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
     values.event_max_source_subscriptions = 1;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let mut agent = observer(2);
-    let subscribed = called_at_once(&registry, &mut agent, EVENT_SUBSCRIBE, topics)?;
-    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
-    let refused = called_at_once(&registry, &mut agent, EVENT_SUBSCRIBE, topics)?;
+    subscribe_by_call(&registry, &mut agent, FINISHED_TOPICS)?;
+    let refused = called_at_once(&registry, &mut agent, EVENT_SUBSCRIBE, FINISHED_TOPICS)?;
     let said = details(&registry, &refused)?;
     assert_eq!(
         said["setting"],

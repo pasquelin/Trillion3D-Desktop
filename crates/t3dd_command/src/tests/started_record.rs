@@ -362,14 +362,7 @@ impl Session {
 
     /// The script `source` exports with `args`, the calls lost and the global calls left aside.
     fn export_with(&self, source: &mut CallSource, args: &str) -> Outcome<(Script, u64, u64)> {
-        let envelope = self
-            .registry
-            .call(source, CallRequest::json("session.export_script", args))
-            .ready()
-            .ok_or("answered later")?;
-        let result = envelope
-            .result_as::<crate::scripts::ExportResult>()
-            .ok_or_else(|| format!("no script: {envelope:?}"))?;
+        let result = super::lot::exported_with(&self.registry, source, args)?;
         Ok((
             Script::parse(&result.script)?,
             result.lost_calls,

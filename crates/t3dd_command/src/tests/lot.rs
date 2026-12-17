@@ -75,17 +75,22 @@ pub(super) fn run_until_answered(
     (None, turns)
 }
 
+/// What `session.export_script` gives back to `source` for `args`.
+pub(super) fn exported_with(
+    registry: &Registry,
+    source: &mut CallSource,
+    args: &str,
+) -> Outcome<crate::scripts::ExportResult> {
+    let envelope = called_at_once(registry, source, "session.export_script", args)?;
+    Ok(envelope
+        .result_as::<crate::scripts::ExportResult>()
+        .cloned()
+        .ok_or_else(|| format!("no script: {envelope:?}"))?)
+}
+
 /// The script `session.export_script` gives back to `source`, with no argument.
 pub(super) fn exported_script(registry: &Registry, source: &mut CallSource) -> Outcome<String> {
-    Ok(registry
-        .call(source, CallRequest::json("session.export_script", "{}"))
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| result.script.clone())
-        })
-        .ok_or("a script")?)
+    Ok(exported_with(registry, source, "{}")?.script)
 }
 
 /// Runs `script` by `script.run` as soon as it can (`asap`), checked pending, then jobs and
@@ -99,10 +104,7 @@ pub(super) fn run_script_asap(
     rounds: usize,
 ) -> Outcome<Box<Envelope>> {
     let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
-    let pending = registry
-        .call(source, CallRequest::json("script.run", &args))
-        .ready()
-        .ok_or("now")?;
+    let pending = called_at_once(registry, source, "script.run", &args)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     let (report, _) = run_until_answered(registry, runner, track, pending.invocation, rounds);
     Ok(report.ok_or("a report")?)
@@ -2545,28 +2547,17 @@ fn no_record_of_a_track_at_a_capacity_of_zero() -> Outcome {
         })
         .ok_or("a list")?;
     assert_eq!(listed, 0);
-    let exported = registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", "{}"),
-        )
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| (result.script.clone(), result.lost_calls))
-        })
-        .ok_or("a script")?;
-    let script = crate::record::Script::parse(&exported.0)?;
+    let exported = exported_with(&registry, &mut source, "{}")?;
+    let script = crate::record::Script::parse(&exported.script)?;
     assert!(
         script
             .lines
             .iter()
             .all(|line| !matches!(line, crate::record::ScriptLine::Call(_))),
         "{}",
-        exported.0
+        exported.script
     );
-    assert_eq!(exported.1, 0);
+    assert_eq!(exported.lost_calls, 0);
     Ok(())
 }
 
@@ -2591,32 +2582,10 @@ fn export_starts_at_its_first_call_and_says_what_the_ring_lost() -> Outcome {
         .last()
         .map(|call| call.tick)
         .ok_or("a call")?;
-    let exported = registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", &format!("{{\"from\":{from}}}")),
-        )
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .cloned()
-        })
-        .ok_or("a script")?;
+    let exported = exported_with(&registry, &mut source, &format!("{{\"from\":{from}}}"))?;
     // The ring of two calls lost the first two, older than the step asked: none in range.
     assert_eq!(exported.lost_calls, 0);
-    let whole = registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", "{}"),
-        )
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .cloned()
-        })
-        .ok_or("a script")?;
+    let whole = exported_with(&registry, &mut source, "{}")?;
     // From the start, they are in range: said, never silent.
     assert_eq!(whole.lost_calls, 2);
     let script = crate::record::Script::parse(&exported.script)?;
