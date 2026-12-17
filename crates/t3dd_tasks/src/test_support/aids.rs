@@ -429,7 +429,12 @@ pub fn one_node_graph(
 
 /// `spec` [`bound`], then installed in `slot`; a failure of the test, said, when it is refused.
 pub fn installed(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
-    if let Err(refused) = scheduler.install_graph(slot, bound(scheduler, spec)) {
+    install_bound(scheduler, slot, bound(scheduler, spec));
+}
+
+/// `graph`, already bound, installed in `slot`; a failure of the test, said, when it is refused.
+fn install_bound(scheduler: &Scheduler, slot: GraphSlot, graph: BoundGraph) {
+    if let Err(refused) = scheduler.install_graph(slot, graph) {
         panic!("the graph of the test is installed: {}", refused.error);
     }
 }
@@ -441,9 +446,7 @@ pub fn installed_names(scheduler: &Scheduler, graph: BoundGraph) -> Vec<&'static
     let slot = scheduler
         .reserve_graph_slot()
         .unwrap_or_else(|error| panic!("a slot of graph is reserved: {error}"));
-    if let Err(refused) = scheduler.install_graph(slot, graph) {
-        panic!("the graph of the test is installed: {}", refused.error);
-    }
+    install_bound(scheduler, slot, graph);
     let names = scheduler
         .graph_nodes(slot)
         .unwrap_or_else(|error| panic!("the nodes of the graph read: {error}"))
