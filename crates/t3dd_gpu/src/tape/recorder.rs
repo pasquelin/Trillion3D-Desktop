@@ -2385,6 +2385,7 @@ mod tests {
         use crate::tape::format::TextureRegion;
 
         let device = device_of(CHUNKS_LOWEST);
+        // `texture_of` makes rgba8 textures.
         let format = TextureFormat::Rgba8Unorm;
         let [width, height] = [3, 2];
         let texture = texture_of(

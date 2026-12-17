@@ -140,8 +140,8 @@ impl Images {
         Ok(Self { me, scheduler })
     }
 
-    /// The graph of `nodes`, in their order, installed; a graph refused makes the test fail
-    /// (it panics).
+    /// The graph of `nodes`, in their order, installed: a slot refused comes back as `Err`, a
+    /// graph refused makes the test fail (it panics).
     fn graph(&self, nodes: Vec<NodeSpec>) -> Outcome<GraphSlot> {
         let slot = self.scheduler.reserve_graph_slot()?;
         installed(&self.scheduler, slot, GraphSpec::new("image", nodes));

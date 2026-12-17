@@ -14,7 +14,7 @@ use crate::submit::tests::service_point;
 
 /// A texture of `extent` texels of `rgba8_unorm` made with `usage`, holding `texels`,
 /// sent through a background region of `device` and copied off the image.
-fn texture_holding(
+pub(crate) fn texture_holding(
     device: &GpuDevice,
     extent: [u32; 2],
     usage: TextureUsage,
