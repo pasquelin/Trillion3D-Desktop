@@ -64,7 +64,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [14-01-p4-suite-metal-pont-l1-frontiere-metal.md](gpu/14-01-p4-suite-metal-pont-l1-frontiere-metal.md) | 19 | suite : metal-pont-L1 frontière Metal, premier jeu / appareil, files Metal 4 et Metal 3, événements partagés et leurs … |
 | [14-01-p5-suite-gpu-l8-diagnostic-anneau-de-ma.md](gpu/14-01-p5-suite-gpu-l8-diagnostic-anneau-de-ma.md) | 28 | suite : gpu-L8 diagnostic / anneau de marqueurs, rapport de panne, détection de blocage, politique d'appareil perdu et … |
 | [14-01-p6-suite-t3dd-gpu-kernels-n-a-pas-de-sc.md](gpu/14-01-p6-suite-t3dd-gpu-kernels-n-a-pas-de-sc.md) | 74 | suite : t3dd_gpu_kernels n'a pas de script de build (DEC-094) : ses noyaux sont compilés par |
-| [amendements/README.md](gpu/amendements/README.md) | 1885 | amendements 1-9, 10-15, 16-39, 41-75 : un fichier par amendement, une ligne chacun dans cet index (120 fichiers) |
+| [amendements/README.md](gpu/amendements/README.md) | 1903 | amendements 1-9, 10-15, 16-39, 41-75, 78 : un fichier par amendement, une ligne chacun dans cet index (121 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -724,7 +724,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](gpu/amendements/README.md) | 1-9, 10-15, 16-39, 41-75 | 1885 |
+| [amendements/README.md](gpu/amendements/README.md) | 1-9, 10-15, 16-39, 41-75, 78 | 1903 |
 
 ## 16. Validation
 

@@ -7,3 +7,4 @@ Un amendement nouveau est un fichier neuf `NNN.md` et une ligne ici. L'amendemen
 | Fichier | Lignes | Contenu |
 |---|---|---|
 | [002.md](002.md) | 16 | Amendement 2, « La forme et l'écrivain de la table signée dans `t3dd_gpu_words`, derrière l'option `write` » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
+| [003.md](003.md) | 60 | Amendement 3, « Le départ de `shader-L1` : le format du paquet, la table des variantes, la porte et l'ordre » — validé par l'agent qui conduit le 2026-12-17 (DEC-233), après la relecture complète, la conformité et `tools/check.sh`. … |
