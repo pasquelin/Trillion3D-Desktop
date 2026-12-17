@@ -9985,107 +9985,78 @@ impl App {
                 running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
             }
             (None, Some(at)) => {
+                // The piece under the pointer and the move told to those that follow it, found
+                // once for every piece below (none of them changes what lies where).
+                let under = running.ui.at(at);
+                let event =
+                    widgets::Event::Move((at.0 as f32, at.1 as f32), mods_of(running.modifiers));
                 // The panel of things to place lights the line under the pointer, and lets it
                 // go when the pointer leaves.
-                let over = running.ui.at(at) == Some(Hit::Shelves);
-                if over || running.over_shelves {
-                    running.over_shelves = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_shelves(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::Shelves), &mut running.over_shelves) {
+                    running.give_shelves(event);
                 }
                 // The tree of the scene, the same: the eye under the pointer is lit.
-                let over = running.ui.at(at) == Some(Hit::Tree);
-                if over || running.over_tree {
-                    running.over_tree = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_tree(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::Tree), &mut running.over_tree) {
+                    running.give_tree(event);
                 }
                 // The tree of the folders of the browser, the same: the « + » under the pointer
                 // is lit.
-                let over = running.ui.at(at) == Some(Hit::Folders);
-                if over || running.over_folders {
-                    running.over_folders = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_folders(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::Folders), &mut running.over_folders) {
+                    running.give_folders(event);
                 }
                 // The trail of folders of the browser, the same: the crumb under the pointer is
                 // underlined.
-                let over = running.ui.at(at) == Some(Hit::Crumbs);
-                if over || running.over_crumbs {
-                    running.over_crumbs = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_crumbs(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::Crumbs), &mut running.over_crumbs) {
+                    running.give_crumbs(event);
                 }
                 // The bars of the collections, the same: the one left and the one under the
                 // pointer (drawn again only when what they show changed).
-                let over = match running.ui.at(at) {
+                let bar = match under {
                     Some(Hit::Bar(place)) => Some(place),
                     _ => None,
                 };
-                let left = running.over_bar.filter(|place| Some(*place) != over);
-                running.over_bar = over;
-                for place in [left, over].into_iter().flatten() {
-                    let mods = mods_of(running.modifiers);
-                    let event = widgets::Event::Move((at.0 as f32, at.1 as f32), mods);
+                for place in hovered_place(bar, &mut running.over_bar) {
                     running.give_bar(place, event);
                 }
                 // The bar of the log, the same.
-                let over = running.ui.at(at) == Some(Hit::LogBar);
-                if over || running.over_log_bar {
-                    running.over_log_bar = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_log_bar(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::LogBar), &mut running.over_log_bar) {
+                    running.give_log_bar(event);
                 }
                 // The chooser of the project, the same: its menu opens as the pointer comes over
                 // it.
-                let over = running.ui.at(at) == Some(Hit::Project);
+                let over = under == Some(Hit::Project);
                 if (over || running.over_project)
                     && let Some(rect) = running.ui.rect_of(Hit::Project)
                 {
                     running.over_project = over;
-                    let mods = mods_of(running.modifiers);
-                    let event = widgets::Event::Move((at.0 as f32, at.1 as f32), mods);
                     running.give_project(event, rect);
                 }
                 // The band of the tabs (the close of the tab under the pointer) and the tiles of a
                 // library (the tile under it), the same.
-                let under = match running.ui.at(at) {
+                let tabs_or_tiles = match under {
                     Some(hit @ (Hit::Tabs | Hit::LibraryTiles(_) | Hit::CalibratorLayouts)) => {
                         Some(hit)
                     }
                     _ => None,
                 };
-                let left = running.over_tabs_or_tiles.filter(|hit| Some(*hit) != under);
-                for hit in [left, under].into_iter().flatten() {
-                    let event = widgets::Event::Move(
-                        (at.0 as f32, at.1 as f32),
-                        mods_of(running.modifiers),
-                    );
+                for hit in hovered_place(tabs_or_tiles, &mut running.over_tabs_or_tiles) {
                     running.give_tabs_or_tiles(hit, event);
                 }
-                running.over_tabs_or_tiles = under;
                 // A line of a vector lights its button under the pointer, and lets it go when the
                 // pointer leaves (a move away, which ends no edit).
-                let vector = match running.ui.at(at) {
+                let vector = match under {
                     Some(Hit::Vector(place)) => Some(place),
                     _ => None,
                 };
-                let left = running.over_vector.filter(|place| Some(*place) != vector);
-                for place in [left, vector].into_iter().flatten() {
-                    let mods = mods_of(running.modifiers);
-                    running.give_vector(
-                        place,
-                        widgets::Event::Move((at.0 as f32, at.1 as f32), mods),
-                    );
+                for place in hovered_place(vector, &mut running.over_vector) {
+                    running.give_vector(place, event);
                 }
-                running.over_vector = vector;
                 // A bar of tools lights its item under the pointer, and lets it go when the
                 // pointer leaves.
-                let tools = match running.ui.at(at) {
+                let tools = match under {
                     Some(Hit::Tools(bar)) => Some(bar),
                     _ => None,
                 };
-                let point = (at.0 as f32, at.1 as f32);
                 // What the bars show of the pointer before the move: drawn again only if it
                 // changes; read only when the move is told to a bar, none changing else.
                 let lit_before =
@@ -10094,16 +10065,12 @@ impl App {
                     .into_iter()
                     .filter(|bar| [running.over_tools, tools].contains(&Some(*bar)));
                 for bar in heard {
-                    let mods = mods_of(running.modifiers);
                     let state = (
                         view_tools::Held::of(&running.session.editor),
                         running.language,
                     );
                     let setup = (&running.text, &running.inputs.look);
-                    let _ =
-                        running
-                            .tools
-                            .event(bar, widgets::Event::Move(point, mods), setup, state);
+                    let _ = running.tools.event(bar, event, setup, state);
                 }
                 running.over_tools = tools;
                 // The handle of the entity chosen under the pointer is lit.
@@ -13229,6 +13196,26 @@ fn left_event(open: bool, mods: widgets::Mods) -> widgets::Event<'static> {
     } else {
         widgets::Event::FocusLost
     }
+}
+
+/// Whether a piece of the window that follows the pointer hears a move, `over` whether the pointer
+/// is now over it, `was` whether it was (kept up to date): the piece under the pointer, and the
+/// one it just left, which puts out what it lit.
+fn hovered(over: bool, was: &mut bool) -> bool {
+    let heard = over || *was;
+    *was = over;
+    heard
+}
+
+/// The places of a piece of the window, one of several alike, that hear a move, `over` the place
+/// the pointer is now over, `was` the one it was over (kept up to date): the place it just left,
+/// first, then the one under it; one place only when it did not leave it.
+fn hovered_place<T: Copy + PartialEq>(
+    over: Option<T>,
+    was: &mut Option<T>,
+) -> impl Iterator<Item = T> + use<T> {
+    let left = std::mem::replace(was, over).filter(|place| Some(*place) != over);
+    [left, over].into_iter().flatten()
 }
 
 /// The main window `attributes`, asked hidden: it is shown once the device, the text, the

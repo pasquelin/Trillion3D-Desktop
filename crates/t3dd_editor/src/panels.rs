@@ -2371,6 +2371,28 @@ fn note_end(paint: &mut Paint<'_>, place: usize, pixels: i64) {
     }
 }
 
+/// Draws the tiles `specs`, `side` large, of the library shown at `place` in `rect`: scrolled as
+/// far as its view asks, kept within their end (the offset kept in the view).
+fn library_tiles(
+    paint: &mut Paint<'_>,
+    place: LibraryPlace,
+    (rect, side): (Rect, i64),
+    specs: &[TileSpec<'_>],
+) {
+    let look = paint.inputs.look;
+    let wanted = paint.inputs.library_at(place).offset;
+    let scroll = (specs.len(), library_scroll(place));
+    let offset = tiles_within(paint, (rect, side), scroll, wanted);
+    paint.inputs.library_at_mut(place).offset = offset;
+    paint.inputs.library_at(place).tiles.draw(
+        paint.canvas,
+        (paint.text, &look),
+        (rect, offset),
+        (TileLay::Grid(side), specs),
+        None,
+    );
+}
+
 /// The place among the places that scroll of the library shown at `place`.
 fn library_scroll(place: LibraryPlace) -> usize {
     match place {
@@ -2952,17 +2974,7 @@ pub(crate) fn library_browser(
             view.tiles.chosen = view
                 .picked
                 .and_then(|document| recent.iter().position(|one| *one == document));
-            let wanted = paint.inputs.library_at(place).offset;
-            let at = library_scroll(place);
-            let offset = tiles_within(paint, (tiles, side), (shown, at), wanted);
-            paint.inputs.library_at_mut(place).offset = offset;
-            paint.inputs.library_at(place).tiles.draw(
-                paint.canvas,
-                (paint.text, &look),
-                (tiles, offset),
-                (TileLay::Grid(side), &specs[..shown]),
-                None,
-            );
+            library_tiles(paint, place, (tiles, side), &specs[..shown]);
         }
     } else if count == 0 {
         empty(paint, tiles, Icon::Search, Label::LibraryNoMatch);
@@ -2970,17 +2982,7 @@ pub(crate) fn library_browser(
         paint.note(tiles, Hit::LibraryTiles(place));
         let view = paint.inputs.library_at_mut(place);
         view.tiles.chosen = library_tile(view, searched, language);
-        let wanted = paint.inputs.library_at(place).offset;
-        let at = library_scroll(place);
-        let offset = tiles_within(paint, (tiles, side), (count, at), wanted);
-        paint.inputs.library_at_mut(place).offset = offset;
-        paint.inputs.library_at(place).tiles.draw(
-            paint.canvas,
-            (paint.text, &look),
-            (tiles, offset),
-            (TileLay::Grid(side), &specs[..count]),
-            None,
-        );
+        library_tiles(paint, place, (tiles, side), &specs[..count]);
     }
     if !shows_chosen {
         return;
