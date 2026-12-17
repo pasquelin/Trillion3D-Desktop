@@ -826,6 +826,24 @@ fn clear_name(request: &ClearRequest) -> &str {
     }
 }
 
+/// Clears the entry of the setting named `name` from `source`, in one call: what was removed
+/// and refused, or `None` when the registry refused the clear itself.
+pub(crate) fn clear_one(
+    service: &mut SettingsService,
+    call: InvocationId,
+    name: Box<str>,
+    source: Source,
+) -> Option<ClearOutcome> {
+    let request = ClearRequest {
+        what: ClearWhat::One(SettingTarget::Name(name)),
+        source,
+    };
+    match service.apply_call(call, SettingsEntry::Clear(request)) {
+        ReplyOutcome::Cleared(Ok(cleared)) => Some(cleared),
+        _ => None,
+    }
+}
+
 /// The clears of `args` in `source`, in the pass, and the values that show again: all or
 /// nothing, every clear checked by the registry before one is posed (`docs/design/reglages.md`,
 /// amendment 18, point 5).

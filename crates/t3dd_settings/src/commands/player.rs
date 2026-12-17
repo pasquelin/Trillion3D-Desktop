@@ -28,7 +28,7 @@ use crate::commands::forms::{
 use crate::commands::observe::{Aim, Said, states_of, written_said};
 use crate::commands::service::{SettingsService, replayed};
 use crate::commands::session::{
-    clear, internal, session_keys, try_write, warnings_of, write, written,
+    clear, clear_one, internal, session_keys, try_write, warnings_of, write, written,
 };
 use crate::decl::Source;
 use crate::file::{
@@ -37,7 +37,7 @@ use crate::file::{
 };
 use crate::own::RegistrySettings;
 use crate::registry::types::{
-    ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry, WriteRequest, WriteStatus,
+    ReplyOutcome, SettingTarget, SettingsEntry, WriteRequest, WriteStatus,
 };
 use crate::source::{FileLayer, FileOrigin, SourceEntry, SourceSnapshot};
 
@@ -167,13 +167,9 @@ pub(crate) fn user_create(
             if args.from_platform == Some(false) {
                 for (key, _) in &posed {
                     let target = format!("{}{}", service.registry().name(*key), Address::User(id));
-                    let request = ClearRequest {
-                        what: ClearWhat::One(SettingTarget::Name(target.into_boxed_str())),
-                        source: Source::User,
-                    };
                     // Its answer keeps no place for a refusal: a note of the lot.
-                    if let ReplyOutcome::Cleared(Ok(cleared)) =
-                        service.apply_call(call, SettingsEntry::Clear(request))
+                    if let Some(cleared) =
+                        clear_one(service, call, target.into_boxed_str(), Source::User)
                     {
                         service.note_refused(&cleared.refused);
                     }
@@ -264,18 +260,12 @@ pub(crate) fn save_to_user(
                     }
                     _ => return Err(internal()),
                 }
-                if !args.keep_in_session {
-                    let request = ClearRequest {
-                        what: ClearWhat::One(SettingTarget::Name(name)),
-                        source: Source::Session,
-                    };
-                    if let ReplyOutcome::Cleared(Ok(cleared)) =
-                        service.apply_call(call, SettingsEntry::Clear(request))
-                    {
-                        refused_keys
-                            .extend(cleared.refused.iter().filter_map(|(_, _, error)| error.key));
-                        service.note_refused(&cleared.refused);
-                    }
+                if !args.keep_in_session
+                    && let Some(cleared) = clear_one(service, call, name, Source::Session)
+                {
+                    refused_keys
+                        .extend(cleared.refused.iter().filter_map(|(_, _, error)| error.key));
+                    service.note_refused(&cleared.refused);
                 }
             }
             // What the values saved say once the session gave them up, as any write
