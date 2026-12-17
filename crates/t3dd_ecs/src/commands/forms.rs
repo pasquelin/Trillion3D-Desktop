@@ -639,4 +639,171 @@ pub struct TypesReloadResult {
     pub archetypes: u32,
     /// The records of the structure log written again at the new keys.
     pub log_records: u64,
+    /// Whether the reload was left to the service of a running host, which gives the new keys
+    /// out of the frame: `world.status` says it waiting, then its outcome, and the event
+    /// `world.types_reloaded` says it. Always false until the service of the reload
+    /// (`frame-regel`) is written: a running host refuses the reload (`ecs.binding_open`).
+    pub scheduled: bool,
+}
+
+// ----- state of the world --------------------------------------------------------------------
+
+/// The outcome of the last reload of the types done by the service, refusal included.
+#[t3dd_command::command_result]
+#[reflect(name = "world.types_reload_outcome", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TypesReloadOutcomeRow {
+    /// The number of the call that asked it; 0 for a reload no call asked.
+    pub invocation: u64,
+    /// Whether the types took new keys.
+    pub rekeyed: bool,
+    /// The types kept at their new keys.
+    pub types: u32,
+    /// The archetypes kept.
+    pub archetypes: u32,
+    /// The records of the structure log written again at the new keys.
+    pub log_records: u64,
+    /// The code of the refusal; empty when the reload was done.
+    #[reflect(trusted)]
+    pub refused: String,
+}
+
+/// What `world.status` reads of the world: its sizes, its memory, its version, its counters
+/// since it was made, and what waits.
+#[t3dd_command::command_result]
+#[reflect(name = "world.status_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorldStatusResult {
+    /// The identity of the world in its process.
+    pub world: u64,
+    /// The live entities.
+    pub entities: u32,
+    /// The handles reserved, their entity not created yet.
+    pub reserved: u32,
+    /// The archetypes.
+    pub archetypes: u32,
+    /// The chunks, used or kept in reserve.
+    pub chunks: u64,
+    /// The bytes the world holds.
+    pub resident_bytes: u64,
+    /// The size of a chunk (`ecs.chunk.target_bytes`).
+    pub chunk_target_bytes: u32,
+    /// Whether the size of a chunk was drawn from the first-level cache read on the machine.
+    pub chunk_rule_read_the_cache: bool,
+    /// The stable identities indexed.
+    pub identities: u64,
+    /// The identities refused.
+    pub identities_refused: u64,
+    /// The changes refused for a reference to an entity too deep in a value.
+    pub values_refused: u64,
+    /// The shares of the storage held by nodes.
+    pub storage_shares: u32,
+    /// Whether a binding of the storage is open.
+    pub storage_binding_open: bool,
+    /// The bytes kept after the last trim where memory never returns to the system.
+    pub trim_kept_bytes: u64,
+    /// The values of the keyed stores.
+    pub keyed_values: u64,
+    /// The pairs of the links between entities.
+    pub links: u64,
+    /// The current version of the world.
+    pub version: u64,
+    /// The gaps of the structure log met by its readers.
+    pub log_gaps: u64,
+    /// The steps whose segment of the log alone passed `ecs.log.max_bytes`.
+    pub log_oversized_steps: u64,
+    /// The deferred changes refused.
+    pub deferred_refused: u64,
+    /// The changes of an entity of another machine refused.
+    pub authority_refused: u64,
+    /// The records refused because their system said no row.
+    pub rows_unsaid: u64,
+    /// The first system whose records were refused so; empty while none was.
+    #[reflect(trusted)]
+    pub rows_unsaid_first: String,
+    /// The groups of creation batches bigger than their bound, applied alone.
+    pub oversized_groups: u64,
+    /// The batches of the world that went past their part of the step.
+    pub world_batch_over_budget: u64,
+    /// The events lost by their readers, summed (`world.event.list` gives each).
+    pub events_lost: u64,
+    /// The bytes of the rows left empty in the last chunks.
+    pub tail_empty_bytes: u64,
+    /// The bytes of the columns of the chunks that hold rows.
+    pub chunk_used_bytes: u64,
+    /// The times the rows left empty passed their warning, each said in the journal.
+    pub tail_fragmented_warnings: u64,
+    /// The settings of the world given and not yet taken, by name (`facts` for the facts of
+    /// the machine).
+    #[reflect(trusted)]
+    pub rules_waiting: Vec<String>,
+    /// The mode of authority that waits for the graph bound to be let go; empty when none.
+    #[reflect(trusted)]
+    pub authority_check_waiting: String,
+    /// Whether a reload of the types was asked and waits for the service.
+    pub types_waiting: bool,
+    /// The outcome of the last reload of the types; absent before the first.
+    pub last_types_reload: Option<TypesReloadOutcomeRow>,
+}
+
+/// The arguments of `world.event.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.event_list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventListArgs {
+    /// Only the types of events of this module; every one when absent.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub module: Option<String>,
+    /// Where the page starts: the `next` of the page before; the first type when absent.
+    pub cursor: Option<u32>,
+    /// The types at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(items)")]
+    pub limit: u32,
+}
+
+/// One reader of a type of event.
+#[t3dd_command::command_result]
+#[reflect(name = "world.event_reader_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventReaderRow {
+    /// Its name: the system that reads.
+    #[reflect(trusted)]
+    pub name: String,
+    /// The events it lost.
+    pub lost: u64,
+}
+
+/// One declared type of event.
+#[t3dd_command::command_result]
+#[reflect(name = "world.event_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventRow {
+    /// Its stable name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its module.
+    #[reflect(trusted)]
+    pub module: String,
+    /// The bytes of one event.
+    pub bytes: u64,
+    /// Whether it is an event of presentation.
+    pub presentation: bool,
+    /// The steps its queues keep.
+    pub steps_kept: u32,
+    /// The events of each queue kept, from the oldest.
+    pub queued: Vec<u64>,
+    /// Its readers, with their losses.
+    pub readers: Vec<EventReaderRow>,
+}
+
+/// The declared types of events: a page.
+#[t3dd_command::command_result]
+#[reflect(name = "world.event_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventListResult {
+    /// The types, in the order of their declarations.
+    pub events: Vec<EventRow>,
+    /// Where the next page starts: the cursor of the next call; none on the last.
+    pub next: Option<u32>,
 }

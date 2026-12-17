@@ -107,7 +107,7 @@ fn encode_only(
 
 /// Submits the image `encode_only` encoded, then takes its tapes back.
 fn submit_encoded(device: &GpuDevice) {
-    device.submit_image();
+    device.submit_image(None);
     assert!(device.take_back_image_tapes().is_some());
 }
 

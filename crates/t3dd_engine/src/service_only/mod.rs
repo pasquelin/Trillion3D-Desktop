@@ -405,6 +405,7 @@ pub(crate) fn play_main_boundary(
             play_limits: step.limits,
             commands,
             hook: None,
+            owner_state: None,
         },
     );
     let waiting = boundary_read_count(&*world);

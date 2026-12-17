@@ -210,8 +210,13 @@ fn scene_under(
     let mut world = l2_common::world_of(&types, rules);
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
         PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-    let copies = TrialSettings::of(&sets).track_born(TrackId::MAIN, "consumers_world");
-    assert!(world.install_settings(copies).is_ok());
+    let mut registry = TrialSettings::of(&sets);
+    let copies = registry.track_born(TrackId::MAIN, "consumers_world");
+    assert!(
+        world
+            .install_settings(copies, registry.decl_index())
+            .is_ok()
+    );
     let mut truth = BTreeMap::new();
     let mut entities = Vec::new();
     for rank in 0..still + hops {

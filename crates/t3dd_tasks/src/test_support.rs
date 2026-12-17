@@ -4,7 +4,8 @@
 //! amendment 39 point 1): the configuration and the scheduler of the tests, the scheduler without
 //! workers, the port of end that keeps what comes back, the exclusive node of a closure and the
 //! one that finishes, the parallel nodes that do nothing, always panic or panic as they bind, a
-//! graph compiled, bound and installed, and the threads without the timekeeper, each written once.
+//! graph compiled, bound and installed, the traits of a task of the background of the frame
+//! family, and the threads without the timekeeper, each written once.
 //!
 //! Exception (1) of the rule, named by ordonnanceur.md amendment 40 point 1: the module is
 //! declared under `cfg(any(test, feature = "test-support"))` alone, and

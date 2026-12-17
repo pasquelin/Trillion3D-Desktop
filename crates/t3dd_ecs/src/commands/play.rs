@@ -41,12 +41,7 @@ impl<'w> PlayWorld<'w> {
         value: T,
     ) -> Result<bool, CommandError> {
         if self.foreign(entity)? {
-            self.world.apply.counters.authority_refused = self
-                .world
-                .apply
-                .counters
-                .authority_refused
-                .saturating_add(1);
+            crate::entity::world::WorldTally::add(&self.world.cells.tally.authority_refused, 1);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,

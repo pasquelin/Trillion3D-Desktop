@@ -45,7 +45,7 @@ pub use hash::{
 pub use inline_vec::InlineVec;
 pub use names::{
     InternedNames, NameError, NameId, NameStatus, apply_name_settings, find_name, intern,
-    name_status, name_text,
+    name_max_bytes, name_status, name_text,
 };
 pub use order::{OnCycle, reversed, stable_order};
 pub use queue::BoundedQueue;

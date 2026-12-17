@@ -56,7 +56,7 @@ use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     TapeOptions, carry_tape_setting, check_reservoir,
 };
-use crate::settings::timing::GpuTimingSettings;
+use crate::settings::timing::{GpuTimingSettings, carry_timing_setting};
 use crate::settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
     GpuWatchSettings, WatchOptions, carry_watch_setting,
@@ -802,6 +802,7 @@ impl ModuleDefinition for GpuModule {
         declared.commands(&commands::read::SET);
         declared.commands(&commands::surface::SET);
         declared.commands(&commands::pipeline::SET);
+        declared.commands(&commands::timing::SET);
         declared.resources(&GPU_RESOURCES);
         declared.stop_wait(GpuDeviceSettings::CLOSE_WAIT_MS_NAME);
         Ok(declared)
@@ -1008,6 +1009,7 @@ impl RunningModule for Running {
             carry_watch_setting(device, values);
             carry_surface_setting(device, values);
             carry_pipeline_setting(device, values);
+            carry_timing_setting(device, values);
         }
     }
 
@@ -1037,6 +1039,8 @@ impl RunningModule for Running {
         // Before the objects, whose service ends the service point and wakes the tools that
         // wait for it: they find the reservoir grown.
         device.serve_tapes();
+        // Before the objects too: a tool that waits for the service point reads the times.
+        device.serve_timing();
         live.objects.serve(device, state.as_mut());
         live.pipelines.serve(device);
         if let Some(state) = &mut state

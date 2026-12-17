@@ -66,6 +66,10 @@ fn each_attribute_of_a_component_is_written_in_its_declaration() {
             ". with_ordered_relation :: < Zone > (:: t3dd_ecs :: RelationTargets :: One , :: t3dd_ecs :: OnTargetDestroyed :: DestroySource)",
         ),
         (
+            quote!(#[component(relation(targets = "many", on_target_destroyed = "remove", setting_key = "zone_links"))]),
+            ". with_relation (:: t3dd_ecs :: RelationDecl :: unordered (:: t3dd_ecs :: RelationTargets :: Many , :: t3dd_ecs :: OnTargetDestroyed :: Remove)) . with_relation_setting_key (\"zone_links\")",
+        ),
+        (
             quote!(#[component(replace_recorded)]),
             ". replace_recorded :: < Zone > ()",
         ),
@@ -203,11 +207,15 @@ fn the_attributes_of_a_component_refuse_what_cannot_hold() {
         ),
         (
             quote!(#[component(relation(targets = "one", on_target_destroyed = "remove", order = "x"))]),
-            "a link takes `targets`, `on_target_destroyed` and `ordered`",
+            "a link takes `targets`, `on_target_destroyed`, `ordered` and `setting_key`",
         ),
         (
             quote!(#[component(relation(targets = "one", targets = "many", on_target_destroyed = "remove"))]),
             "this key is given twice",
+        ),
+        (
+            quote!(#[component(relation(targets = "one", on_target_destroyed = "remove", setting_key = "bond.ties"))]),
+            "is a name key (`base.name_key_invalid`)",
         ),
         (
             quote!(#[component(predicted, predicted)]),

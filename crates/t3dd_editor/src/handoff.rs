@@ -1305,9 +1305,10 @@ mod tests {
         }
     }
 
-    /// A thread turned by the test, its ways, and its screen, taken from its way.
-    fn turned(woken: &Arc<AtomicUsize>) -> (ThreadEnds<TestScreen>, Ways, TestScreen, Turns<u8>) {
-        let (ends, ways) = ways(SMALL, false, woken);
+    /// A thread turned by the test, its ways, and its screen, taken from its way; the wakes of
+    /// its loop are counted aside, read by no test of a turn.
+    fn turned() -> (ThreadEnds<TestScreen>, Ways, TestScreen, Turns<u8>) {
+        let (ends, ways) = ways(SMALL, false, &Arc::new(AtomicUsize::new(0)));
         let Ok(screen) = ends.start.try_recv() else {
             panic!("no screen");
         };
@@ -1320,8 +1321,7 @@ mod tests {
     /// into the image of the update, whose time is not past.
     #[test]
     fn an_image_handed_over_after_an_update_with_nothing_is_presented_without_waiting() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let (ends, ways, mut screen, mut turns) = turned();
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         std::thread::sleep(Duration::from_millis(2));
@@ -1338,8 +1338,7 @@ mod tests {
     /// for the next update, never presented into an image that would show late.
     #[test]
     fn an_image_handed_over_after_the_time_of_an_update_waits_for_the_next_update() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let (ends, ways, mut screen, mut turns) = turned();
         screen.display_in = Duration::ZERO;
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
@@ -1360,8 +1359,7 @@ mod tests {
     /// window froze. An image waiting when the update is read is always presented into it.
     #[test]
     fn a_late_wake_loses_no_image_waiting() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let (ends, ways, mut screen, mut turns) = turned();
         screen.display_in = Duration::ZERO;
         ways.hand(7, SMALL);
         ways.update();
@@ -1379,8 +1377,7 @@ mod tests {
     /// presented into it.
     #[test]
     fn an_image_let_go_for_its_size_keeps_the_image_of_the_update() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let (ends, ways, mut screen, mut turns) = turned();
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         ways.hand(5, LARGE);
@@ -1401,8 +1398,7 @@ mod tests {
     /// gave no image, counted. The image waits for the next update.
     #[test]
     fn a_surface_made_at_a_new_size_asks_no_image_it_let_go() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let (ends, ways, mut screen, mut turns) = turned();
         ways.update();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         ends.shared.lend.store(true, Ordering::Release);
@@ -1441,8 +1437,7 @@ mod tests {
     /// again counted.
     #[test]
     fn a_busy_queue_is_tried_again_until_the_deadline() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let (ends, ways, mut screen, mut turns) = turned();
         screen.busy = 3;
         ways.hand(7, SMALL);
         ways.update();
@@ -1467,8 +1462,7 @@ mod tests {
     /// counts those of both updates.
     #[test]
     fn a_queue_busy_past_the_deadline_waits_for_the_next_update() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let (ends, ways, mut screen, mut turns) = turned();
         screen.busy = u32::MAX;
         screen.display_in = Duration::from_millis(5);
         ways.hand(7, SMALL);
@@ -1501,8 +1495,7 @@ mod tests {
     /// image into its own image.
     #[test]
     fn an_image_put_off_is_presented_into_the_image_of_the_next_update() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let (ends, ways, mut screen, mut turns) = turned();
         screen.busy = u32::MAX;
         screen.display_in = Duration::from_millis(5);
         screen.update_when_refused = true;
@@ -1530,20 +1523,9 @@ mod tests {
     /// its time not past, and the surface lent at the next turn.
     #[test]
     fn a_busy_queue_gives_way_to_a_lend_of_the_surface() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
-        screen.busy = u32::MAX;
-        screen.lend_when_refused = Some(Arc::clone(&ends.shared));
-        ways.hand(7, SMALL);
-        ways.update();
-        let began = Instant::now();
-        assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no fault");
-        assert!(
-            began.elapsed() < TEST_WAIT_LIMIT,
-            "held until the time of the image"
-        );
-        assert!(ways.seen.try_recv().is_err());
-        assert_eq!(ends.shared.busy_put_off.load(Ordering::Relaxed), 1);
+        let (ends, ways, mut screen, mut turns) = busy_gives_way(|ends, screen| {
+            screen.lend_when_refused = Some(Arc::clone(&ends.shared));
+        });
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()));
         assert_eq!(ways.home.try_recv(), Ok(SMALL), "lent");
     }
@@ -1553,8 +1535,7 @@ mod tests {
     /// its next update at worst. It still gets a few sendings again.
     #[test]
     fn a_fresh_update_read_late_still_sends_again() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let (ends, ways, mut screen, mut turns) = turned();
         screen.busy = 1;
         screen.display_in = Duration::ZERO;
         ways.hand(7, SMALL);
@@ -1569,12 +1550,22 @@ mod tests {
     /// past.
     #[test]
     fn a_busy_queue_gives_way_to_the_end_of_the_thread() {
-        let woken = Arc::new(AtomicUsize::new(0));
-        let (ends, ways, mut screen, mut turns) = turned(&woken);
+        let _ = busy_gives_way(|ends, _| {
+            ends.shared.stop.store(true, Ordering::Release);
+        });
+    }
+
+    /// A thread turned by the test whose queue stays busy, an image handed over and an update
+    /// given, after `give_way` asked it to give way: its turn puts the image off at once, never a
+    /// fault, its time not past. The thread, its ways, its screen and its turns.
+    fn busy_gives_way(
+        give_way: fn(&ThreadEnds<TestScreen>, &mut TestScreen),
+    ) -> (ThreadEnds<TestScreen>, Ways, TestScreen, Turns<u8>) {
+        let (ends, ways, mut screen, mut turns) = turned();
         screen.busy = u32::MAX;
+        give_way(&ends, &mut screen);
         ways.hand(7, SMALL);
         ways.update();
-        ends.shared.stop.store(true, Ordering::Release);
         let began = Instant::now();
         assert_eq!(turns.turn(&mut screen, &ends), Ok(()), "no fault");
         assert!(
@@ -1583,6 +1574,7 @@ mod tests {
         );
         assert!(ways.seen.try_recv().is_err());
         assert_eq!(ends.shared.busy_put_off.load(Ordering::Relaxed), 1);
+        (ends, ways, screen, turns)
     }
 
     /// Two windows presenting through one queue at the same update, as when the screen wakes: the
@@ -1594,26 +1586,9 @@ mod tests {
         const ROUNDS: u8 = 10;
         let queue = Arc::new(TestQueue::default());
         let wait = Arc::new(TokenWait::new(WAIT_MOST));
-        let mut first = Bench::sharing(SMALL, (Arc::clone(&queue), true), &wait);
-        let mut second = Bench::sharing(SMALL, (Arc::clone(&queue), false), &wait);
-        for round in 0..ROUNDS {
-            for window in [&mut first, &mut second] {
-                assert_eq!(window.handoff.post(round, SMALL), Ok(()));
-            }
-            first.update();
-            assert!(
-                until(|| queue.held.load(Ordering::Acquire)),
-                "the first holds the queue"
-            );
-            second.update();
-            for window in [&mut first, &mut second] {
-                assert_eq!(window.presented().0, round, "presented in its round");
-                assert!(until(|| !window.handoff.waiting()), "taken");
-                assert_eq!(window.handoff.follow(|_| Ok(())), Ok(()), "a thread ended");
-                while window.handoff.given_back().is_some() {}
-            }
-        }
-        let (first, second) = (first.handoff.times(), second.handoff.times());
+        let (mut first, mut others) = sharing_windows(&queue, &wait, 1);
+        run_rounds((&mut first, &mut others), &queue, ROUNDS, true);
+        let (first, second) = (first.handoff.times(), others[0].handoff.times());
         assert_eq!((first.presented, second.presented), (10, 10));
         assert_eq!(first.busy.retries, 0, "{first:?}");
         assert!(second.busy.retries >= u64::from(ROUNDS), "{second:?}");
@@ -1637,25 +1612,9 @@ mod tests {
         });
         // No bound but the deadline: only a token given back ends a wait.
         let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
-        let mut first = Bench::sharing(SMALL, (Arc::clone(&queue), true), &wait);
-        let mut second = Bench::sharing(SMALL, (Arc::clone(&queue), false), &wait);
-        for round in 0..ROUNDS {
-            for window in [&mut first, &mut second] {
-                assert_eq!(window.handoff.post(round, SMALL), Ok(()));
-            }
-            first.update();
-            assert!(
-                until(|| queue.held.load(Ordering::Acquire)),
-                "the first holds the queue"
-            );
-            second.update();
-            for window in [&mut first, &mut second] {
-                assert_eq!(window.presented().0, round, "presented in its round");
-                assert!(until(|| !window.handoff.waiting()), "taken");
-                while window.handoff.given_back().is_some() {}
-            }
-        }
-        let second = second.handoff.times();
+        let (mut first, mut others) = sharing_windows(&queue, &wait, 1);
+        run_rounds((&mut first, &mut others), &queue, ROUNDS, false);
+        let second = others[0].handoff.times();
         assert_eq!(second.presented, u64::from(ROUNDS));
         assert_eq!(second.busy.put_off, 0, "{second:?}");
         assert!(
@@ -1682,29 +1641,8 @@ mod tests {
             ..TestQueue::default()
         });
         let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
-        let mut first = Bench::sharing(SMALL, (Arc::clone(&queue), true), &wait);
-        let mut others: Vec<Bench> = (0..WAITING)
-            .map(|_| Bench::sharing(SMALL, (Arc::clone(&queue), false), &wait))
-            .collect();
-        for round in 0..ROUNDS {
-            assert_eq!(first.handoff.post(round, SMALL), Ok(()));
-            for window in &mut others {
-                assert_eq!(window.handoff.post(round, SMALL), Ok(()));
-            }
-            first.update();
-            assert!(
-                until(|| queue.held.load(Ordering::Acquire)),
-                "the first holds the queue"
-            );
-            for window in &others {
-                window.update();
-            }
-            for window in std::iter::once(&mut first).chain(others.iter_mut()) {
-                assert_eq!(window.presented().0, round, "presented in its round");
-                assert!(until(|| !window.handoff.waiting()), "taken");
-                while window.handoff.given_back().is_some() {}
-            }
-        }
+        let (mut first, mut others) = sharing_windows(&queue, &wait, WAITING);
+        run_rounds((&mut first, &mut others), &queue, ROUNDS, false);
         let retries: u64 = others
             .iter()
             .map(|window| window.handoff.times().busy.retries)
@@ -1714,6 +1652,54 @@ mod tests {
             retries <= once_each + u64::from(ROUNDS),
             "sent again {retries} times, {once_each} needed"
         );
+    }
+
+    /// Windows presenting through `queue`, waiting for its token through `wait`: the first, which
+    /// holds the queue once it is sent to, and `others` more, refused while it does.
+    fn sharing_windows(
+        queue: &Arc<TestQueue>,
+        wait: &Arc<TokenWait>,
+        others: u8,
+    ) -> (Bench, Vec<Bench>) {
+        let first = Bench::sharing(SMALL, (Arc::clone(queue), true), wait);
+        let others = (0..others)
+            .map(|_| Bench::sharing(SMALL, (Arc::clone(queue), false), wait))
+            .collect();
+        (first, others)
+    }
+
+    /// `rounds` rounds of the windows of [`sharing_windows`] presenting at the same update: each
+    /// hands an image over, the first is updated and holds `queue`, then the others are; each
+    /// presents its image in its round and takes back what it gave. With `follow`, the thread of
+    /// each is read in each round: none ended.
+    fn run_rounds(
+        (first, others): (&mut Bench, &mut [Bench]),
+        queue: &TestQueue,
+        rounds: u8,
+        follow: bool,
+    ) {
+        for round in 0..rounds {
+            assert_eq!(first.handoff.post(round, SMALL), Ok(()));
+            for window in others.iter_mut() {
+                assert_eq!(window.handoff.post(round, SMALL), Ok(()));
+            }
+            first.update();
+            assert!(
+                until(|| queue.held.load(Ordering::Acquire)),
+                "the first holds the queue"
+            );
+            for window in others.iter() {
+                window.update();
+            }
+            for window in std::iter::once(&mut *first).chain(others.iter_mut()) {
+                assert_eq!(window.presented().0, round, "presented in its round");
+                assert!(until(|| !window.handoff.waiting()), "taken");
+                if follow {
+                    assert_eq!(window.handoff.follow(|_| Ok(())), Ok(()), "a thread ended");
+                }
+                while window.handoff.given_back().is_some() {}
+            }
+        }
     }
 
     /// The fault: a thread of presentation that ended on a panic left its place among the
