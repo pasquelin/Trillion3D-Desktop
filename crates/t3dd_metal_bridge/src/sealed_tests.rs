@@ -486,13 +486,30 @@ fn draw_triangle(stage: &mut DrawStage, pipeline: NativeSlot, color: [f32; 4]) -
         .set_render_pipeline(stage.device(), pipeline, None)
         .must();
     let push = stage.color(color);
-    batch
-        .bind(stage.device(), &BindAddresses { push: Some(push) })
-        .must();
+    bind_push(&mut batch, stage.device(), push).must();
     batch.draw(&ONE_TRIANGLE).must();
     batch.end_render();
     stage.run(batch);
     stage.texels(target)
+}
+
+/// Binds `push` as the block of push data of the open pass of `batch`.
+fn bind_push(
+    batch: &mut NativeBatch,
+    device: &BridgeDevice,
+    push: PushData,
+) -> Result<(), BridgeError> {
+    batch.bind(device, &BindAddresses { push: Some(push) })
+}
+
+/// Writes in `batch` the cut that orders the passes of `before` before those of `after`.
+fn cut_between(
+    batch: &mut NativeBatch,
+    device: &BridgeDevice,
+    before: PassKinds,
+    after: PassKinds,
+) -> Result<(), BridgeError> {
+    batch.cut(device, &Cut { before, after })
 }
 
 /// One triangle, one instance.
@@ -727,27 +744,21 @@ fn indirect_draw_reads_what_the_gpu_wrote() {
         batch.begin_compute(stage.device()).must();
         batch.set_compute_pipeline(stage.device(), kernel).must();
         let words = stage.words([3, 1, 0, 0], 0);
-        batch
-            .bind(stage.device(), &BindAddresses { push: Some(words) })
-            .must();
+        bind_push(&mut batch, stage.device(), words).must();
         batch.dispatch([1, 1, 1]).must();
-        batch
-            .cut(
-                stage.device(),
-                &Cut {
-                    before: PassKinds::COMPUTE,
-                    after: PassKinds::RENDER,
-                },
-            )
-            .must();
+        cut_between(
+            &mut batch,
+            stage.device(),
+            PassKinds::COMPUTE,
+            PassKinds::RENDER,
+        )
+        .must();
         stage.begin(&mut batch, target, None);
         batch
             .set_render_pipeline(stage.device(), triangle, None)
             .must();
         let color = stage.color(TRIANGLE_COLOR);
-        batch
-            .bind(stage.device(), &BindAddresses { push: Some(color) })
-            .must();
+        bind_push(&mut batch, stage.device(), color).must();
         batch.draw_indirect_one(stage.device(), args, 0).must();
         batch.end_render();
         let accesses = [
@@ -906,28 +917,16 @@ fn indirect_dispatch_runs_the_groups_it_reads() {
                 },
             )
             .must();
-        let copy_to_compute = Cut {
-            before: PassKinds::COPY,
-            after: PassKinds::COMPUTE,
-        };
-        batch.cut(device, &copy_to_compute).must();
+        cut_between(&mut batch, device, PassKinds::COPY, PassKinds::COMPUTE).must();
         batch.begin_compute(device).must();
         batch.set_compute_pipeline(device, writer).must();
         let counts = stage.words([3, 2, 1, 0], 0);
-        batch
-            .bind(device, &BindAddresses { push: Some(counts) })
-            .must();
+        bind_push(&mut batch, device, counts).must();
         batch.dispatch([1, 1, 1]).must();
-        let compute_to_compute = Cut {
-            before: PassKinds::COMPUTE,
-            after: PassKinds::COMPUTE,
-        };
-        batch.cut(device, &compute_to_compute).must();
+        cut_between(&mut batch, device, PassKinds::COMPUTE, PassKinds::COMPUTE).must();
         batch.set_compute_pipeline(device, marker).must();
         let rows = stage.words([3, 0, 0, 0], 1);
-        batch
-            .bind(device, &BindAddresses { push: Some(rows) })
-            .must();
+        bind_push(&mut batch, device, rows).must();
         batch.dispatch_indirect(device, args, 0).must();
         batch.end_compute();
         stage.run(batch);
@@ -971,27 +970,15 @@ fn compute_cut_orders_every_pass_before_it() {
                 },
             )
             .must();
-        let copy_to_compute = Cut {
-            before: PassKinds::COPY,
-            after: PassKinds::COMPUTE,
-        };
-        batch.cut(device, &copy_to_compute).must();
+        cut_between(&mut batch, device, PassKinds::COPY, PassKinds::COMPUTE).must();
         batch.begin_compute(device).must();
         batch.set_compute_pipeline(device, writer).must();
         let first = stage.words([1, 2, 3, 4], 0);
-        batch
-            .bind(device, &BindAddresses { push: Some(first) })
-            .must();
+        bind_push(&mut batch, device, first).must();
         batch.dispatch([1, 1, 1]).must();
-        let compute_to_compute = Cut {
-            before: PassKinds::COMPUTE,
-            after: PassKinds::COMPUTE,
-        };
-        batch.cut(device, &compute_to_compute).must();
+        cut_between(&mut batch, device, PassKinds::COMPUTE, PassKinds::COMPUTE).must();
         let second = stage.words([5, 6, 7, 8], 0);
-        batch
-            .bind(device, &BindAddresses { push: Some(second) })
-            .must();
+        bind_push(&mut batch, device, second).must();
         let before = batch.cut_messages();
         batch.dispatch([1, 1, 1]).must();
         assert_eq!(
@@ -1051,9 +1038,7 @@ fn push_data_past_its_block_is_refused() {
         let device = stage.device();
         batch.set_render_pipeline(device, pipeline, None).must();
         let short = stage.push(&[0; 8], TRIANGLE_PUSH / 2);
-        batch
-            .bind(device, &BindAddresses { push: Some(short) })
-            .must();
+        bind_push(&mut batch, device, short).must();
         assert_eq!(
             batch.draw(&ONE_TRIANGLE),
             Err(BridgeError::OutOfBounds),
@@ -1061,9 +1046,7 @@ fn push_data_past_its_block_is_refused() {
             stage.api
         );
         let long = stage.push(&[0; 32], 2 * TRIANGLE_PUSH);
-        batch
-            .bind(device, &BindAddresses { push: Some(long) })
-            .must();
+        bind_push(&mut batch, device, long).must();
         batch.draw(&ONE_TRIANGLE).must();
         // No block bound in a new pass: the block of zeros holds the long block.
         batch.end_render();
@@ -1099,15 +1082,13 @@ fn push_data_past_its_block_is_refused() {
             ),
         ] {
             assert_eq!(
-                batch.bind(device, &BindAddresses { push: Some(push) }),
+                bind_push(&mut batch, device, push),
                 Err(refusal),
                 "{:?}: {push:?}",
                 stage.api
             );
         }
-        batch
-            .bind(device, &BindAddresses { push: Some(fits) })
-            .must();
+        bind_push(&mut batch, device, fits).must();
         batch.draw(&ONE_TRIANGLE).must();
         batch.end_render();
         stage.run(batch);
@@ -1554,18 +1535,16 @@ fn draw_outside_a_render_pass_is_refused() {
         let refused = Err(BridgeError::InvalidDescription);
         assert_eq!(batch.draw(&ONE_TRIANGLE), refused, "{:?}", stage.api);
         assert_eq!(batch.set_render_pipeline(device, triangle, None), refused);
-        assert_eq!(
-            batch.bind(device, &BindAddresses { push: Some(color) }),
-            refused
-        );
+        assert_eq!(bind_push(&mut batch, device, color), refused);
         stage.begin(&mut batch, target, None);
         batch.set_render_pipeline(device, triangle, None).must();
         assert_eq!(batch.dispatch([1, 1, 1]), refused, "{:?}", stage.api);
-        let cut = Cut {
-            before: PassKinds::RENDER,
-            after: PassKinds::RENDER,
-        };
-        assert_eq!(batch.cut(device, &cut), refused, "{:?}", stage.api);
+        assert_eq!(
+            cut_between(&mut batch, device, PassKinds::RENDER, PassKinds::RENDER),
+            refused,
+            "{:?}",
+            stage.api
+        );
         batch.end_render();
         assert_eq!(batch.draw(&ONE_TRIANGLE), refused, "{:?}", stage.api);
         batch.begin_compute(device).must();
