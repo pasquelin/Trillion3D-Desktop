@@ -643,10 +643,7 @@ impl NumberField {
         rect: Rect,
     ) {
         let disabled = self.disabled;
-        let rect = self.draw_letter(canvas, (text, look), spec, rect);
-        self.field.set_style(look.value_style);
-        let edge = self.is_editing().then_some(look.text);
-        paint::field_frame(canvas, look, rect, disabled, edge);
+        let rect = self.draw_frame(canvas, (text, look), spec, rect);
         if let Some(axis) = spec.axis {
             draw_axis_band(canvas, look, rect, (axis, disabled));
         }
@@ -681,6 +678,23 @@ impl NumberField {
         spec.framed(look, rect)
     }
 
+    /// Draws what every way of showing the field starts with: the letter of its axis, if it has
+    /// one, then the frame of the field (edged while it is typed in), its value in the style of a
+    /// value. Gives the frame.
+    fn draw_frame(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        spec: &NumberSpec,
+        rect: Rect,
+    ) -> Rect {
+        let rect = self.draw_letter(canvas, (text, look), spec, rect);
+        self.field.set_style(look.value_style);
+        let edge = self.is_editing().then_some(look.text);
+        paint::field_frame(canvas, look, rect, self.disabled, edge);
+        rect
+    }
+
     /// Draws the field at `rect` as the box of a slider: the one frame of a field and, behind its
     /// value written at its start, a lighter fill from its start edge to the share of its value
     /// between its bounds; no rail, no thumb. Typed, it is the field of a number.
@@ -692,10 +706,7 @@ impl NumberField {
         rect: Rect,
     ) {
         let disabled = self.disabled;
-        let rect = self.draw_letter(canvas, (text, look), spec, rect);
-        self.field.set_style(look.value_style);
-        let edge = self.is_editing().then_some(look.text);
-        paint::field_frame(canvas, look, rect, disabled, edge);
+        let rect = self.draw_frame(canvas, (text, look), spec, rect);
         if !self.is_editing() {
             let span = spec.max - spec.min;
             let share = if span > 0.0 {

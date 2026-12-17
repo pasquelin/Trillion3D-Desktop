@@ -243,9 +243,38 @@ impl Canvas {
         ))
     }
 
-    /// Lays the pixels of `other` with its top left at `x`, `y`, their part inside the clip. No
+    /// Lays the pixels of `other` with its top left at `at`, their part inside the clip. No
     /// allocation.
-    pub fn paste(&mut self, other: &Self, (x, y): (i64, i64)) {
+    pub fn paste(&mut self, other: &Self, at: (i64, i64)) {
+        self.each_clipped_row(other, at, |line, source| line.copy_from_slice(source));
+    }
+
+    /// Lays the pixels of `other`, premultiplied by their alpha, over those of this canvas with its
+    /// top left at `at`, their part inside the clip: an opaque pixel replaces the one under
+    /// it, a clear one leaves it, one between is laid over it. No allocation.
+    pub fn lay_over(&mut self, other: &Self, at: (i64, i64)) {
+        self.each_clipped_row(other, at, |line, source| {
+            for (under, over) in line.iter_mut().zip(source) {
+                *under = match over[3] {
+                    OPAQUE => *over,
+                    0 => *under,
+                    alpha => over_premultiplied(*under, *over, alpha),
+                };
+            }
+        });
+    }
+
+    /// Walks the rows of `other` laid with its top left at `x`, `y`: for each, gives `op` the
+    /// pixels of this canvas inside the clip and the pixels of `other` over them, of one length.
+    /// The operation is a type of its own for each caller, laid in line: no call through a
+    /// pointer, no allocation.
+    #[inline]
+    fn each_clipped_row(
+        &mut self,
+        other: &Self,
+        (x, y): (i64, i64),
+        mut op: impl FnMut(&mut [Pixel], &[Pixel]),
+    ) {
         let width = other.width as usize;
         if width == 0 {
             return;
@@ -254,32 +283,7 @@ impl Canvas {
             if let Some((left, line)) = self.span_mut(y + row, x, i64::from(other.width)) {
                 let first = usize::try_from(left - x).unwrap_or(0);
                 if let Some(source) = pixels.get(first..first + line.len()) {
-                    line.copy_from_slice(source);
-                }
-            }
-        }
-    }
-
-    /// Lays the pixels of `other`, premultiplied by their alpha, over those of this canvas with its
-    /// top left at `x`, `y`, their part inside the clip: an opaque pixel replaces the one under
-    /// it, a clear one leaves it, one between is laid over it. No allocation.
-    pub fn lay_over(&mut self, other: &Self, (x, y): (i64, i64)) {
-        let width = other.width as usize;
-        if width == 0 {
-            return;
-        }
-        for (row, pixels) in (0..).zip(other.pixels().chunks_exact(width)) {
-            if let Some((left, line)) = self.span_mut(y + row, x, i64::from(other.width)) {
-                let first = usize::try_from(left - x).unwrap_or(0);
-                let Some(source) = pixels.get(first..first + line.len()) else {
-                    continue;
-                };
-                for (under, over) in line.iter_mut().zip(source) {
-                    *under = match over[3] {
-                        OPAQUE => *over,
-                        0 => *under,
-                        alpha => over_premultiplied(*under, *over, alpha),
-                    };
+                    op(line, source);
                 }
             }
         }
