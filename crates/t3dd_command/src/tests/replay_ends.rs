@@ -29,6 +29,14 @@ fn script_of(lines: &[&str]) -> String {
     text
 }
 
+/// A registry of the tests, its runner, its main track open, and the script of one `MOVE`.
+fn one_move() -> Outcome<(Registry, std::sync::Arc<HeldJobs>, Track, String)> {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let track = Track::open(&registry, TrackId::MAIN)?;
+    Ok((registry, runner, track, script_of(&[MOVE])))
+}
+
 /// The places of a player in the windows of duplicates of the main track.
 fn places(track: &Track) -> u64 {
     u64::from(track.limits.seq_sources_per_player)
@@ -102,10 +110,7 @@ fn replay_with(
 
 #[test]
 fn a_finished_replay_gives_back_its_places() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let script = script_of(&[MOVE]);
+    let (registry, runner, mut track, script) = one_move()?;
     // One replay more than a player has places: each one finished before the next.
     for round in 1..=places(&track) + 1 {
         let report = replay(&registry, &runner, &mut track, &script)?;
@@ -121,10 +126,7 @@ fn a_finished_replay_gives_back_its_places() -> Outcome {
 
 #[test]
 fn a_cancelled_replay_gives_back_its_places() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let script = script_of(&[MOVE]);
+    let (registry, runner, mut track, script) = one_move()?;
     for round in 1..=places(&track) + 1 {
         // Its move given, still in the queue of the track when the stop comes.
         let pending = start(&registry, &script, serde_json::json!({}))?;
@@ -184,10 +186,7 @@ fn every_source_of_a_replay_ends_with_it() -> Outcome {
 
 #[test]
 fn an_action_applied_after_the_end_holds_no_place_for_ever() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let script = script_of(&[MOVE]);
+    let (registry, runner, mut track, script) = one_move()?;
     for round in 1..=places(&track) + 1 {
         let pending = start(&registry, &script, serde_json::json!({}))?;
         runner.run_once(&registry);
@@ -209,10 +208,7 @@ fn an_action_applied_after_the_end_holds_no_place_for_ever() -> Outcome {
 
 #[test]
 fn a_mark_refused_by_a_full_queue_is_deposited_again() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let script = script_of(&[MOVE]);
+    let (registry, runner, mut track, script) = one_move()?;
     let pending = start(&registry, &script, serde_json::json!({"timing": "asap"}))?;
     // The move given and applied; its answer wakes the replay, whose next turn ends it.
     runner.run_once(&registry);
