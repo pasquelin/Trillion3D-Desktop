@@ -410,7 +410,6 @@ pub fn measure_summary(options: &Options) -> String {
     text
 }
 
-/// Says an event of a measure: emitted to `registry` for the call `invocation`.
 /// Runs `run` with the progress of a measure: its lines on the standard error, its events
 /// announced to the callers of `invocation`.
 fn with_progress<R>(
@@ -426,6 +425,7 @@ fn with_progress<R>(
     })
 }
 
+/// Says an event of a measure: emitted to `registry` for the call `invocation`.
 fn announce(registry: &Registry, invocation: InvocationId, event: ProgressEvent) {
     match event {
         ProgressEvent::TrialDone {
