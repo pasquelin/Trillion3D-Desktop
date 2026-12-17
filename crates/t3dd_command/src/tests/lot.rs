@@ -896,13 +896,6 @@ fn sliced_undo_finishes_alone() -> Outcome {
 
 // --- Events ----------------------------------------------------------------------------------
 
-fn topics(registry: &Registry, names: &[&str]) -> Outcome<Vec<TopicId>> {
-    names
-        .iter()
-        .map(|name| registry.topic(name).ok_or_else(|| (*name).into()))
-        .collect()
-}
-
 #[test]
 fn history_and_job_events_are_emitted() -> Outcome {
     let mut small = settings();
@@ -911,7 +904,7 @@ fn history_and_job_events_are_emitted() -> Outcome {
     let runner = held_jobs(&registry);
     let (wanted, mut sorter, mut track) = subscribed_rig(
         &registry,
-        &[
+        [
             "history.changed",
             "history.trimmed",
             "job.progress",
@@ -1370,15 +1363,11 @@ fn catalog_cache_by_fingerprint() -> Outcome {
 
 /// The topics `names` read by a subscription, a sorter of the events, and the main track with
 /// its document at 0.
-fn subscribed_rig(
+fn subscribed_rig<const N: usize>(
     registry: &Registry,
-    names: &[&str],
-) -> Outcome<(Vec<TopicId>, crate::events::EventSorter, Track)> {
-    let wanted = topics(registry, names)?;
-    registry
-        .subscribe(SourceId::live(1), &wanted)
-        .ok_or("subscribed")?;
-    let sorter = registry.event_sorter().ok_or("a sorter")?;
+    names: [&str; N],
+) -> Outcome<([TopicId; N], crate::events::EventSorter, Track)> {
+    let (wanted, _, sorter) = subscribed(registry, SourceId::live(1), names)?;
     let mut track = Track::open(registry, TrackId::MAIN)?;
     open_doc(&mut track, 0)?;
     Ok((wanted, sorter, track))
@@ -1389,7 +1378,7 @@ fn gesture_expires() -> Outcome {
     let mut short = settings();
     short.gesture_max_duration_ms = 1;
     let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
-    let (closed, mut sorter, mut track) = subscribed_rig(&registry, &["gesture.closed"])?;
+    let (closed, mut sorter, mut track) = subscribed_rig(&registry, ["gesture.closed"])?;
     let mut source = interface();
     call_on_track(
         &registry,
@@ -2241,12 +2230,9 @@ fn write_resumed_emitted() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
     let runner = held_jobs(&registry);
+    let (resumed, _, mut sorter) =
+        subscribed(&registry, SourceId::live(1), ["persist.write_resumed"])?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let resumed = topics(&registry, &["persist.write_resumed"])?;
-    registry
-        .subscribe(SourceId::live(1), &resumed)
-        .ok_or("subscribed")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let file = StoragePath::parse("project:a.toml").ok_or("a path")?;
     for (bytes, cut) in [
         (&b"a1"[..], None),
@@ -2771,7 +2757,7 @@ fn script_switching_a_module_on_then_calling_it_runs() -> Outcome {
 #[test]
 fn end_of_a_gesture_command_closes_it_beside_an_explicit_gesture() -> Outcome {
     let registry = registry()?;
-    let (closed, mut sorter, mut track) = subscribed_rig(&registry, &["gesture.closed"])?;
+    let (closed, mut sorter, mut track) = subscribed_rig(&registry, ["gesture.closed"])?;
     let mut source = interface();
     // A drag begins (its own gesture), then the caller opens an explicit one.
     call_on_track(

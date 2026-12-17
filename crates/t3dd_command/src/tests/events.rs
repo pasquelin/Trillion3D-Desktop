@@ -24,16 +24,13 @@ fn finished_and_sorter(registry: &Registry) -> Outcome<(TopicId, crate::events::
     Ok((finished, sorter))
 }
 
-/// `finished_and_sorter`, then `source` subscribed directly to `job.finished`: its
+/// `source` subscribed directly to `job.finished`: the topic, a sorter of the events, and the
 /// subscription.
 fn subscribed_to_finished(
     registry: &Registry,
     source: SourceId,
 ) -> Outcome<(TopicId, crate::events::EventSorter, SubscriptionId)> {
-    let (finished, sorter) = finished_and_sorter(registry)?;
-    let id = registry
-        .subscribe(source, &[finished])
-        .ok_or("subscribed")?;
+    let ([finished], id, sorter) = subscribed(registry, source, ["job.finished"])?;
     Ok((finished, sorter, id))
 }
 
@@ -225,11 +222,7 @@ fn reader_on_another_thread_loses_nothing_unsaid() -> Outcome {
 #[test]
 fn command_applied_emitted() -> Outcome {
     let registry = registry()?;
-    let applied = topic(&registry, "command.applied")?;
-    registry
-        .subscribe(SourceId::live(1), &[applied])
-        .ok_or("subscribed")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let ([applied], _, mut sorter) = subscribed(&registry, SourceId::live(1), ["command.applied"])?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     call_on_track(
@@ -253,10 +246,8 @@ fn command_applied_emitted() -> Outcome {
 #[test]
 fn catalog_changed_emitted() -> Outcome {
     let old = registry()?;
-    let changed = topic(&old, "command.catalog_changed")?;
-    old.subscribe(SourceId::live(1), &[changed])
-        .ok_or("subscribed")?;
-    let mut sorter = old.event_sorter().ok_or("a sorter")?;
+    let ([changed], _, mut sorter) =
+        subscribed(&old, SourceId::live(1), ["command.catalog_changed"])?;
     let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
     builder.after(&old);
     builder.add_set(&crate::commands::CORE_SET)?;
@@ -273,12 +264,11 @@ fn catalog_changed_emitted() -> Outcome {
 #[test]
 fn confirmation_requested_and_resolved_emitted() -> Outcome {
     let registry = registry()?;
-    let requested = topic(&registry, "confirmation.requested")?;
-    let resolved = topic(&registry, "confirmation.resolved")?;
-    registry
-        .subscribe(SourceId::live(1), &[requested, resolved])
-        .ok_or("subscribed")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let ([requested, resolved], _, mut sorter) = subscribed(
+        &registry,
+        SourceId::live(1),
+        ["confirmation.requested", "confirmation.resolved"],
+    )?;
     let _track = Track::open(&registry, TrackId::MAIN)?;
     let mut agent = CallSource::new(
         2,
@@ -319,11 +309,7 @@ fn confirmation_requested_and_resolved_emitted() -> Outcome {
 #[test]
 fn gesture_closed_emitted() -> Outcome {
     let registry = registry()?;
-    let closed = topic(&registry, "gesture.closed")?;
-    registry
-        .subscribe(SourceId::live(1), &[closed])
-        .ok_or("subscribed")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let ([closed], _, mut sorter) = subscribed(&registry, SourceId::live(1), ["gesture.closed"])?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     let opened = call_on_track(
@@ -356,12 +342,11 @@ fn gesture_closed_emitted() -> Outcome {
 #[test]
 fn players_added_and_removed_emitted() -> Outcome {
     let registry = registry()?;
-    let added = topic(&registry, "play.player.added")?;
-    let removed = topic(&registry, "play.player.removed")?;
-    registry
-        .subscribe(SourceId::live(1), &[added, removed])
-        .ok_or("subscribed")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let ([added, removed], _, mut sorter) = subscribed(
+        &registry,
+        SourceId::live(1),
+        ["play.player.added", "play.player.removed"],
+    )?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     let player = call_on_track(
@@ -398,12 +383,8 @@ fn event_gap_emitted() -> Outcome {
     let mut values = settings();
     values.event_ring_capacity = 64;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
-    let finished = topic(&registry, "job.finished")?;
-    let gap = topic(&registry, "event.gap")?;
-    registry
-        .subscribe(SourceId::live(1), &[finished, gap])
-        .ok_or("subscribed")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let ([finished, gap], _, mut sorter) =
+        subscribed(&registry, SourceId::live(1), ["job.finished", "event.gap"])?;
     // More than the queue holds, sorted once: the rest is lost, and said.
     for word in 0..200 {
         registry.emit(

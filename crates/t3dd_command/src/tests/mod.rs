@@ -972,6 +972,26 @@ fn token_of(registry: &Registry, envelope: &Envelope) -> Outcome<u64> {
     Ok(u64::from_str_radix(token, 16)?)
 }
 
+/// `source` subscribed directly to the topics `names`: their numbers, in the order of
+/// `names`, the subscription, and the sorter of the events.
+pub(crate) fn subscribed<const N: usize>(
+    registry: &Registry,
+    source: crate::ids::SourceId,
+    names: [&str; N],
+) -> Outcome<(
+    [crate::events::TopicId; N],
+    crate::events::SubscriptionId,
+    crate::events::EventSorter,
+)> {
+    let mut topics = [crate::events::TopicId(0); N];
+    for (topic, name) in topics.iter_mut().zip(names) {
+        *topic = registry.topic(name).ok_or(name)?;
+    }
+    let subscription = registry.subscribe(source, &topics).ok_or("subscribed")?;
+    let sorter = registry.event_sorter().ok_or("a sorter")?;
+    Ok((topics, subscription, sorter))
+}
+
 /// The interface of the editor.
 pub(crate) fn interface() -> CallSource {
     CallSource::interface(1)
