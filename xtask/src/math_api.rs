@@ -744,6 +744,15 @@ mod tests {
             .collect())
     }
 
+    /// What the check finds in the source of `directory`: each item exposed and its line.
+    fn exposed_lines(directory: &TemporaryDirectory) -> Result<Vec<(String, u32)>> {
+        Ok(check(directory.path())?
+            .exposed
+            .into_iter()
+            .map(|exposed| (exposed.item, exposed.line))
+            .collect())
+    }
+
     /// Each signature refused says the line its item starts on, a method the line of the
     /// method, not of its implementation.
     #[test]
@@ -757,11 +766,7 @@ mod tests {
              \x20   pub fn two(&self) -> wide::f32x4 { wide::f32x4::ZERO }\n\
              }\n",
         );
-        let lines: Vec<(String, u32)> = check(directory.path())?
-            .exposed
-            .into_iter()
-            .map(|exposed| (exposed.item, exposed.line))
-            .collect();
+        let lines = exposed_lines(&directory)?;
         assert_eq!(lines, [("fn one".to_owned(), 3), ("fn two".to_owned(), 5)]);
         Ok(())
     }
@@ -809,11 +814,7 @@ mod tests {
              /// Five.\n\
              pub struct Five(pub glam::Vec4);\n",
         );
-        let lines: Vec<(String, u32)> = check(directory.path())?
-            .exposed
-            .into_iter()
-            .map(|exposed| (exposed.item, exposed.line))
-            .collect();
+        let lines = exposed_lines(&directory)?;
         assert_eq!(
             lines,
             [
