@@ -2066,18 +2066,29 @@ mod objects_served {
         Ok(test_settings_service(registry, TEST_SAVES_SOURCE))
     }
 
+    /// Gives lots of service while one is asked, at most `most`: the lots given.
+    fn lots_asked(running: &mut ServingHost, most: u32) -> u32 {
+        let mut given = 0;
+        while running.asked() && given < most {
+            let _ = running.lot();
+            given += 1;
+        }
+        given
+    }
+
     /// A display of another rate read while the module runs, through the registry of the
-    /// settings: `gpu.timing.history_images` follows its rule and waits for the reload of the
-    /// surfaces; the module is told it waits, and the history of the ranges, which needs no
-    /// reload, takes it at its next service point, reaching `gpu.timing.history_ms` back at the
-    /// new rate (amendment 75 line 3). Fault seen failing: the value held waiting, the module
-    /// not told, the history kept at its size of the opening.
+    /// settings: `gpu.timing.history_images` follows its rule and runs at once (amendment 75
+    /// line 3); the module carries it and asks its own service point, which resizes the history
+    /// of the ranges to `gpu.timing.history_ms` back at the new rate, with nothing else to do.
+    /// Faults seen failing: the value held waiting for a reload of the surfaces no one says, and,
+    /// the value carried, no service point asked, the history kept at its size of the opening.
     #[test]
     fn a_display_of_another_rate_resizes_the_history_of_the_times() -> Outcome {
         use t3dd_settings::SettingsEntry;
         use t3dd_settings::fact_names::DISPLAY_MAX_REFRESH_HZ;
         let mut running = ServingHost::start(&P_OPENS)?;
         let device = Arc::clone(&running.device);
+        let _ = lots_asked(&mut running, 8);
         // Opened without a display read: 2 000 images of 32 ranges.
         assert_eq!(device.timing.history_images(), 2_000);
         assert_eq!(device.timing.history_places(), 64_000);
@@ -2087,11 +2098,45 @@ mod objects_served {
         running.settings.close_pass(&running.registry);
         let mut ctx = ServiceContext::main(&mut running.world);
         let report = serve_point_lending(&mut running.host, &mut ctx, Some(&mut running.settings));
-        assert_eq!(report.waits_told, 1, "{report:?}");
+        assert_eq!(
+            (report.settings_told, report.waits_told),
+            (1, 0),
+            "{report:?}"
+        );
         assert_eq!(device.timing.history_images(), 480);
-        device.serve_timing();
+        // The engine at rest: only the service point the change asked resizes the history.
+        assert!(lots_asked(&mut running, 8) >= 1, "a service point asked");
         assert_eq!(device.timing.history_places(), 480 * 32);
         assert_eq!(device.timing.images_held(), 480);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// `gpu.timing.range_history_bytes` lowered while the module runs, the engine at rest: the
+    /// service point the change asks cuts the history, and `gpu.status` says it at once. Fault
+    /// seen failing: the cut set only at a service point something else asks.
+    #[test]
+    fn a_lower_ceiling_of_the_history_is_said_at_once() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let _ = lots_asked(&mut running, 8);
+        let told = running.change(
+            GpuTimingSettings::RANGE_HISTORY_BYTES_NAME,
+            SettingValue::Unsigned(65_536),
+        )?;
+        assert_eq!(told, 1);
+        assert!(lots_asked(&mut running, 8) >= 1, "a service point asked");
+        let counts = device.timing_counts();
+        assert_eq!(counts.history_places, 65_536 / 56);
+        assert_eq!((counts.history_capped, counts.history_cuts), (true, 1));
+        // The same value again asks nothing.
+        let _ = running.change(
+            GpuTimingSettings::RANGE_HISTORY_BYTES_NAME,
+            SettingValue::Unsigned(65_536),
+        )?;
+        assert!(!running.asked());
         drop(device);
         running.stop();
         Ok(())

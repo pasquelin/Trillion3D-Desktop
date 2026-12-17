@@ -3,18 +3,17 @@
 //! times; the size of the history of the ranges, in bytes, and how many ranges an image counts
 //! in it; the outputs whose last image is kept; how often the clock of the card is calibrated
 //! on the monotonic clock of the engine, the widest sample taken, how many samples a calibration
-//! tries and the drift past which the stated period is taken back. The history of the times of presentation of a surface takes its
-//! size here, at its creation; the history of the ranges, at the opening of the device. Each
-//! default and each bound is written once, here.
+//! tries and the drift past which the stated period is taken back. The history of the times of
+//! presentation of a surface takes its size here, at its creation; the history of the ranges, at
+//! the opening of the device, then at a service point whenever its size changes. Each default and
+//! each bound is written once, here.
 
 use core::num::NonZeroU32;
 
 use t3dd_base::{MS_PER_SECOND, noise::real};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::fact_names::DISPLAY_MAX_REFRESH_HZ;
-use t3dd_settings::{
-    FactView, FieldIndex, SettingChoice, SettingSetDecl, SettingSetValue, SettingValue, Settings,
-};
+use t3dd_settings::{FactView, SettingChoice, SettingSetValue, SettingValue, Settings};
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
@@ -93,20 +92,20 @@ const IMAGE_RATE_CEILING: &str = "frame.history.image_rate_ceiling_hz";
 pub struct GpuTimingSettings {
     /// How far back the histories of the times reach, whatever the rate of the images: the
     /// times of presentation of each surface, and the ranges of timing of the card, through
-    /// `gpu.timing.history_images`.
+    /// `gpu.timing.history_images`. Runs at once: what `history_images` takes.
     #[reflect(range(HISTORY_MS_LOWEST..=HISTORY_MS_HIGHEST), unit = "ms")]
     #[setting(default = 2_000, machine = none,
               origin = "reasoning: two seconds of history, what a profiler shows at a glance",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(resource("surface"), reason = "a surface takes the size of its history at its creation and keeps it"))]
+              sources = "project, platform, user, session", writer = author)]
     pub history_ms: u32,
 
     /// The images of the history: `gpu.timing.history_ms` × the highest rate of the displays
     /// read, else the ceiling of the rate of the images (`frame.history.image_rate_ceiling_hz`),
-    /// ÷ 1 000; also the size of the history of the times of presentation of each surface,
-    /// taken at its creation; full, the oldest time is replaced and counted. Times
+    /// ÷ 1 000. Runs at once: the size of the history of the times of presentation of each
+    /// surface made from then on, which a surface takes at its creation and keeps to its end
+    /// (one made before keeps its own); full, the oldest time is replaced and counted. Times
     /// `gpu.timing.ranges_per_image`, the places of the history of the ranges of timing of the
-    /// device, resized at its next service point when it changes (the rate of the displays
+    /// device, resized at the service point it asks when it changes (the rate of the displays
     /// moved), at most `gpu.timing.range_history_bytes`; the bound of `images` in
     /// `gpu.timing.get`.
     #[reflect(range(HISTORY_IMAGES_LOWEST..=HISTORY_IMAGES_HIGHEST), unit = "count(images)")]
@@ -114,8 +113,7 @@ pub struct GpuTimingSettings {
                                 reads = [DISPLAY_MAX_REFRESH_HZ, IMAGE_RATE_CEILING,
                                          GpuTimingSettings::HISTORY_MS_NAME]),
               origin = "reasoning: the history in milliseconds at the highest rate the images may take, never a rate assumed",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(resource("surface"), reason = "a surface takes the size of its history at its creation and keeps it"))]
+              sources = "project, platform, user, session", writer = author)]
     pub history_images: u32,
 
     /// Which ranges of timing the card times: none (`off`), the outer range of each pass
@@ -327,36 +325,17 @@ impl GpuTimingSettings {
     }
 }
 
-/// Carries a change of `gpu.timing.scopes` or of `gpu.timing.calibration_ms` to the times of the
-/// open `device`: at the service point of the module, once per change; the next service point
-/// reads it.
+/// Carries a change of the settings `gpu.timing.*` to the times of the open `device`: at the
+/// service point of the module, once per change; the next service point reads it. A size of the
+/// history of the ranges asked anew (`history_images`, `range_history_bytes`) asks that service
+/// point of the module, so that an engine at rest resizes the history, and says its cut, without
+/// waiting for other work.
 pub(crate) fn carry_timing_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
-    if let Some(timing) = value_as::<GpuTimingSettings>(values) {
-        device.timing.carry(timing);
-    }
-}
-
-/// Tells `device` the value of `gpu.timing.history_images` that waits for the reload of the
-/// surfaces (`waiting`, `None` once none waits), when `set` and `field` name it: the history of
-/// the ranges takes it at its next service point, needing no reload. A value the set refuses,
-/// or outside the range, waits as if none did.
-pub(crate) fn carry_waiting_timing_setting(
-    device: &GpuDevice,
-    set: &'static SettingSetDecl,
-    field: FieldIndex,
-    waiting: Option<&SettingValue>,
-) {
-    if !core::ptr::eq(set, GpuTimingSettings::DECL)
-        || field != GpuTimingSettings::HISTORY_IMAGES.field
+    if let Some(timing) = value_as::<GpuTimingSettings>(values)
+        && device.timing.carry(timing)
     {
-        return;
+        device.objects.ask_service();
     }
-    let images = waiting.and_then(|value| {
-        let mut next = GpuTimingSettings::default();
-        next.write(field, value).ok()?;
-        next.history_images().ok().map(NonZeroU32::get)
-    });
-    device.timing.carry_waiting_history_images(images);
 }
 
 /// `gpu.timing.history_images` on `history_ms` milliseconds at `rate_hz` images a second,

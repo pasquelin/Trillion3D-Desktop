@@ -47,10 +47,12 @@ a lost end never closes an outer range.
 
 The history reaches `gpu.timing.history_ms` back (two seconds) whatever the rate of the images:
 it holds `gpu.timing.history_images` images of `gpu.timing.ranges_per_image` ranges, 56 bytes a
-range. With no display read, the rate counted is the ceiling of the rate of the images
-(`frame.history.image_rate_ceiling_hz`), else 1 000 images a second. When the rate of the
-displays changes, `history_images` follows it and the history is
-resized at the next service point of the module, off the frame, its newest ranges kept.
+range. With no display read, the rate counted is the ceiling of the rate of the images,
+`frame.history.image_rate_ceiling_hz`: no set declares that setting yet, so the rate counted is
+1 000 images a second until the crate `frame` declares it. When the rate of the displays
+changes, `history_images` follows it at once, and the change asks a service point of the
+module, which resizes the history off the frame, its newest ranges kept, even when the engine
+has nothing else to do.
 `gpu.timing.range_history_bytes` is only a ceiling of safety: when it cuts the history, the
 history reaches less far back, and both `gpu.timing.get` and `gpu.status` (`timing`: its places,
 the images it holds, `capped`, `cuts`) say so.
@@ -69,7 +71,7 @@ profiler, never in a shipped game.
 | `gpu.timing.calibration_tries` | 2 | the samples a calibration takes at most to find one narrow enough (1 to 8) |
 | `gpu.timing.drift_tolerance_ppm` | 1 000 | the drift, in parts per million, past which the measured period is not believed and the period the API states is taken back (10 to 100 000) |
 | `gpu.timing.history_ms` | 2 000 | how far back the histories of times reach, whatever the rate of the images: the times of presentation, and the ranges of the card through `history_images` |
-| `gpu.timing.history_images` | derived | `history_ms` times the highest rate of the displays read, divided by 1 000; with no display read, the ceiling of the rate of the images, `frame.history.image_rate_ceiling_hz`, else 1 000 images a second: the images the history of ranges holds, and the most `images` of `gpu.timing.get`. A new rate waits for the surfaces to be made again, but the history of ranges takes it at the next service point |
+| `gpu.timing.history_images` | derived | `history_ms` times the highest rate of the displays read, divided by 1 000; with no display read, 1 000 images a second (the ceiling of the rate of the images, `frame.history.image_rate_ceiling_hz`, once the crate `frame` declares it): the images the history of ranges holds, and the most `images` of `gpu.timing.get`. A new value runs at once: the history of ranges is resized at the service point it asks, and each surface made from then on takes it as the size of its history of presentation times and keeps it to its end; a surface made before keeps its own |
 | `gpu.timing.ranges_per_image` | 32 | how many ranges an image counts in the history (1 to 1 024), read when the device opens: the history holds `history_images` times this many ranges. An image with more ranges pushes older ones out sooner |
 | `gpu.timing.range_history_bytes` | 8 MiB | the ceiling of safety of the history of ranges (64 KiB to 64 MiB), 56 bytes a range; never its size. A size it cuts is counted and said |
 | `gpu.timing.outputs` | 8 | how many outputs keep the time of their own last image apart (1 to 64); past it, the output timed least recently gives its place |

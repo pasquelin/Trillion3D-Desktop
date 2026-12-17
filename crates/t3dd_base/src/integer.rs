@@ -43,8 +43,10 @@ greatest_common_divisor!(
 /// the greatest value of the narrower width past what it holds). Never a conversion that cuts in
 /// silence. A constant function, which `TryFrom` is not yet (its constant form is unstable in the
 /// standard library), so that a constant takes it: `<narrow>::try_from` stays the conversion of a
-/// value read at run time whose refusal the caller handles. `$from` is at least as wide as `$to`
-/// on every target: the bound is compared in it.
+/// value read at run time whose refusal the caller handles. The bound is compared in `$from`:
+/// where `$from` is at least as wide as `$to`, exactly; where it is narrower (a count of the
+/// machine, `usize`, on a target of 32 bits, widened to 64), the bound cast to it is its own
+/// greatest value, which no value passes, and every value is kept whole.
 macro_rules! narrowing {
     (exact $(#[$doc:meta])* $name:ident, $from:ty => $to:ty) => {
         narrowing!(
@@ -188,14 +190,14 @@ narrowing!(
     u64 => u8
 );
 
-/// A count of the machine (a length, a capacity) as a `u64`, `u64::MAX` past what a `u64`
-/// holds: exact wherever a count of the machine is at most 64 bits wide, saturated on a wider
-/// one, never cut.
-#[must_use]
-#[inline]
-pub fn saturated_u64(count: usize) -> u64 {
-    u64::try_from(count).unwrap_or(u64::MAX)
-}
+narrowing!(
+    saturated
+    /// A count of the machine (a length, a capacity) as a `u64`, `u64::MAX` past what a `u64`
+    /// holds: exact wherever a count of the machine is at most 64 bits wide, saturated on a
+    /// wider one, never cut.
+    saturated_u64,
+    usize => u64
+);
 
 /// Fixed (structure): the halves of a word, and the values of a pair a word holds.
 const HALVES: usize = 2;
@@ -257,10 +259,22 @@ mod tests {
     fn a_count_of_the_machine_is_kept_whole_in_64_bits() {
         assert_eq!(saturated_u64(0), 0);
         assert_eq!(saturated_u64(7), 7);
-        assert_eq!(
-            saturated_u64(usize::MAX),
-            u64::try_from(usize::MAX).unwrap_or(u64::MAX)
-        );
+    }
+
+    /// On a machine of 64 bits, the greatest count is the greatest `u64`, the one before it the
+    /// one before.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn the_greatest_count_of_a_machine_of_64_bits_is_the_greatest_u64() {
+        assert_eq!(saturated_u64(usize::MAX - 1), u64::MAX - 1);
+        assert_eq!(saturated_u64(usize::MAX), u64::MAX);
+    }
+
+    /// In a constant too, as the other narrowings.
+    #[test]
+    fn a_count_of_the_machine_is_widened_in_a_constant() {
+        const WIDENED: u64 = saturated_u64(42);
+        assert_eq!(WIDENED, 42);
     }
 
     #[test]

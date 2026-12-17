@@ -56,9 +56,7 @@ use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     TapeOptions, carry_tape_setting, check_reservoir,
 };
-use crate::settings::timing::{
-    GpuTimingSettings, carry_timing_setting, carry_waiting_timing_setting,
-};
+use crate::settings::timing::{GpuTimingSettings, carry_timing_setting};
 use crate::settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
     GpuWatchSettings, WatchOptions, carry_watch_setting,
@@ -1012,20 +1010,6 @@ impl RunningModule for Running {
             carry_surface_setting(device, values);
             carry_pipeline_setting(device, values);
             carry_timing_setting(device, values);
-        }
-    }
-
-    fn settings_waiting(
-        &mut self,
-        set: &'static SettingSetDecl,
-        field: t3dd_settings::FieldIndex,
-        waiting: Option<&t3dd_settings::SettingValue>,
-        _ctx: &mut ServiceContext<'_>,
-    ) {
-        // `gpu.timing.history_images` waits for the reload of the surfaces when the rate of the
-        // displays moves: the history of the ranges, which needs none, takes it at once.
-        if let Some(device) = self.live.as_ref().and_then(|live| live.device.as_ref()) {
-            carry_waiting_timing_setting(device, set, field, waiting);
         }
     }
 

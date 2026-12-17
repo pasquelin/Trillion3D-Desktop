@@ -911,10 +911,11 @@ mod tests {
                 cuts: 0,
             }
         );
-        device.timing.carry(&GpuTimingSettings {
+        let resized = device.timing.carry(&GpuTimingSettings {
             range_history_bytes: 65_536,
             ..GpuTimingSettings::default()
         });
+        assert!(resized, "a size asked anew");
         device.serve_timing();
         let status = live_status(GpuStatus::default(), &device);
         assert_eq!(

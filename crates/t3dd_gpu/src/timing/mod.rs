@@ -689,12 +689,8 @@ pub(crate) struct DeviceTiming {
     images_held: AtomicU32,
     /// `gpu.timing.ranges_per_image` at the opening.
     ranges_per_image: NonZeroU32,
-    /// `gpu.timing.history_images` as it runs, carried at each change.
+    /// `gpu.timing.history_images`, carried at each change.
     history_images: AtomicU32,
-    /// The value of `gpu.timing.history_images` that waits for the reload of the surfaces
-    /// (a display of another rate, `gpu.timing.history_ms` changed), told by the registry; 0
-    /// for none. The history takes it at once: it needs no reload.
-    history_images_waiting: AtomicU32,
     /// `gpu.timing.range_history_bytes` ÷ 56, carried at each change: the most places.
     history_ceiling: AtomicUsize,
     /// Whether `gpu.timing.range_history_bytes` cut the size of the history now.
@@ -803,7 +799,6 @@ impl DeviceTiming {
             images_held: AtomicU32::new(images_in(size.places.get(), per_image)),
             ranges_per_image: per_image,
             history_images: AtomicU32::new(history_images.get()),
-            history_images_waiting: AtomicU32::new(0),
             history_ceiling: AtomicUsize::new(ceiling),
             history_capped: AtomicBool::new(size.capped()),
             history_cuts: AtomicU64::new(u64::from(size.capped())),
@@ -832,21 +827,19 @@ impl DeviceTiming {
     /// Takes the new values of `gpu.timing.scopes`, `gpu.timing.calibration_ms`,
     /// `gpu.timing.calibration_max_deviation_ns`, `gpu.timing.calibration_tries`,
     /// `gpu.timing.drift_tolerance_ppm`, and the size of the history of the ranges
-    /// (`gpu.timing.history_images` as it runs, `gpu.timing.range_history_bytes`): read from the
-    /// next service point, which resizes the history. A value outside its range keeps the one
-    /// before. A value of `history_images` that waited and now runs waits no more.
-    pub(crate) fn carry(&self, settings: &GpuTimingSettings) {
+    /// (`gpu.timing.history_images`, `gpu.timing.range_history_bytes`): read from the next
+    /// service point, which resizes the history. A value outside its range keeps the one before.
+    /// Whether the size asked of the history changed: the caller then asks a service point, so
+    /// that the history, its images held and its cut follow the new size without waiting for
+    /// other work.
+    #[must_use = "a size asked anew needs a service point to be taken"]
+    pub(crate) fn carry(&self, settings: &GpuTimingSettings) -> bool {
+        let mut resized = false;
         if let Ok(images) = settings.history_images() {
-            self.history_images.store(images.get(), Ordering::Relaxed);
-            let _ = self.history_images_waiting.compare_exchange(
-                images.get(),
-                0,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
+            resized |= self.history_images.swap(images.get(), Ordering::Relaxed) != images.get();
         }
         if let Ok(ceiling) = settings.range_history_ceiling() {
-            self.history_ceiling.store(ceiling, Ordering::Relaxed);
+            resized |= self.history_ceiling.swap(ceiling, Ordering::Relaxed) != ceiling;
         }
         self.scopes
             .store(scopes_word(settings.scopes), Ordering::Relaxed);
@@ -862,6 +855,7 @@ impl DeviceTiming {
         if let Ok(ppm) = settings.drift_tolerance_ppm() {
             self.drift_tolerance_ppm.store(ppm, Ordering::Relaxed);
         }
+        resized
     }
 
     /// Notes that the submission of `value` on `queue` carries `image`: by the node that
@@ -940,22 +934,10 @@ impl DeviceTiming {
         self.images_held.load(Ordering::Relaxed)
     }
 
-    /// Takes the value of `gpu.timing.history_images` that waits for the reload of the
-    /// surfaces, `None` when none waits any more: the history of the ranges, which needs no
-    /// reload, takes it from the next service point, so that it reaches `gpu.timing.history_ms`
-    /// back at the rate of the displays as soon as that rate changes.
-    pub(crate) fn carry_waiting_history_images(&self, waiting: Option<u32>) {
-        self.history_images_waiting
-            .store(waiting.unwrap_or(0), Ordering::Relaxed);
-    }
-
-    /// `gpu.timing.history_images` the history follows: the value that waits for the surfaces,
-    /// else the one that runs. The most images `gpu.timing.get` is asked.
+    /// `gpu.timing.history_images` as carried: the images the history follows, and the most
+    /// images `gpu.timing.get` is asked.
     pub(crate) fn history_images(&self) -> u32 {
-        match self.history_images_waiting.load(Ordering::Relaxed) {
-            0 => self.history_images.load(Ordering::Relaxed),
-            waiting => waiting,
-        }
+        self.history_images.load(Ordering::Relaxed)
     }
 
     /// The ranges an image counts in the history, `gpu.timing.ranges_per_image` at the opening.
@@ -1022,8 +1004,8 @@ impl DeviceTiming {
         };
         *reader = ring.reader();
         drop(reader);
-        let old = core::mem::replace(&mut part.history, ring);
-        drop(old);
+        // The lock of the reader given back first, then the old ring let go as it is replaced.
+        part.history = ring;
         self.images_held.store(
             images_in(size.places.get(), self.ranges_per_image),
             Ordering::Relaxed,

@@ -30,10 +30,11 @@ const IMAGE: NumberedImage = NumberedImage {
 
 /// The commands of a tape with a range around another, recorded under `scopes`.
 fn commands_under(device: &GpuDevice, scopes: TimingScopes) -> u32 {
-    device.timing.carry(&GpuTimingSettings {
+    let resized = device.timing.carry(&GpuTimingSettings {
         scopes,
         ..GpuTimingSettings::default()
     });
+    assert!(!resized, "the size of the history unchanged");
     nested_tape(device, label("gpu.test.outer"), label("gpu.test.inner"))
         .shape()
         .commands
@@ -150,10 +151,11 @@ fn the_image_takes_the_time_of_the_card_of_its_own_last_image() {
     };
     assert_eq!(device.image_gpu_ns(again.output_key()), None);
     // Off: no time of the card.
-    device.timing.carry(&GpuTimingSettings {
+    let resized = device.timing.carry(&GpuTimingSettings {
         scopes: TimingScopes::Off,
         ..GpuTimingSettings::default()
     });
+    assert!(!resized, "the size of the history unchanged");
     assert_eq!(device.image_gpu_ns(IMAGE.output_key()), None);
 }
 
@@ -255,7 +257,7 @@ fn the_history_is_resized_at_the_service_point_when_its_images_change() {
         ranges_per_image: 2,
         ..GpuTimingSettings::default()
     };
-    device.timing.carry(&fewer);
+    assert!(device.timing.carry(&fewer), "a size asked anew");
     assert_eq!(device.timing.history_images(), 10);
     assert_eq!(device.timing.history_places(), 64_000);
     device.serve_timing();
@@ -272,7 +274,7 @@ fn the_history_is_resized_at_the_service_point_when_its_images_change() {
         range_history_bytes: 65_536,
         ..GpuTimingSettings::default()
     };
-    device.timing.carry(&capped);
+    assert!(device.timing.carry(&capped), "a size asked anew");
     assert_eq!(device.timing_counts().history_cuts, 0, "counted when taken");
     device.serve_timing();
     device.serve_timing();
@@ -281,10 +283,13 @@ fn the_history_is_resized_at_the_service_point_when_its_images_change() {
     assert_eq!((counts.history_capped, counts.history_cuts), (true, 1));
     assert_eq!(ranges(&device), before);
     // The size already at the ceiling, more images asked: the same size, cut once more.
-    device.timing.carry(&GpuTimingSettings {
-        history_images: 5_000,
-        ..capped
-    });
+    assert!(
+        device.timing.carry(&GpuTimingSettings {
+            history_images: 5_000,
+            ..capped
+        }),
+        "a size asked anew"
+    );
     device.serve_timing();
     let counts = device.timing_counts();
     assert_eq!(counts.history_places, 65_536 / 56);
@@ -292,7 +297,7 @@ fn the_history_is_resized_at_the_service_point_when_its_images_change() {
     // A command reading the history at the service point puts the swap off, never waits: the
     // ring made stays ready, takes the ranges that came since, and is swapped at a next service
     // point without being made again.
-    device.timing.carry(&fewer);
+    assert!(device.timing.carry(&fewer), "a size asked anew");
     {
         let _reading = device.timing.history.try_borrow();
         device.serve_timing();
@@ -430,16 +435,18 @@ fn a_sample_too_wide_is_refused_and_the_calibration_before_kept() {
     assert_eq!(reference(&device).clock_samples(), tries);
     // `gpu.timing.calibration_tries` at one: one sample only at the next try, forced by
     // turning the times off and on.
-    device.timing.carry(&GpuTimingSettings {
+    let resized = device.timing.carry(&GpuTimingSettings {
         calibration_tries: 1,
         scopes: TimingScopes::Off,
         ..GpuTimingSettings::default()
     });
+    assert!(!resized, "the size of the history unchanged");
     device.serve_timing();
-    device.timing.carry(&GpuTimingSettings {
+    let resized = device.timing.carry(&GpuTimingSettings {
         calibration_tries: 1,
         ..GpuTimingSettings::default()
     });
+    assert!(!resized, "the size of the history unchanged");
     device.serve_timing();
     assert_eq!(reference(&device).clock_samples(), tries + 1);
     assert_eq!(device.timing_counts().calibrations_refused, 2);
@@ -598,10 +605,11 @@ fn a_timeline_given_back_is_kept_and_taken_again_only_for_its_interface_and_peri
 
 /// Carries `scopes` to `device`.
 fn turn(device: &GpuDevice, scopes: TimingScopes) {
-    device.timing.carry(&GpuTimingSettings {
+    let resized = device.timing.carry(&GpuTimingSettings {
         scopes,
         ..GpuTimingSettings::default()
     });
+    assert!(!resized, "the size of the history unchanged");
 }
 
 #[test]
@@ -629,10 +637,11 @@ fn no_calibration_is_made_while_the_times_are_off() {
 fn labels_keep_the_nested_ranges_and_off_keeps_none() {
     let device = device(&DeviceOptions::default());
     let (outer, inner) = (label("gpu.test.outer"), label("gpu.test.inner"));
-    device.timing.carry(&GpuTimingSettings {
+    let resized = device.timing.carry(&GpuTimingSettings {
         scopes: TimingScopes::Labels,
         ..GpuTimingSettings::default()
     });
+    assert!(!resized, "the size of the history unchanged");
     let point = submit_nested(&device, outer, inner);
     device.serve_timing();
     let found = ranges(&device);
@@ -644,10 +653,11 @@ fn labels_keep_the_nested_ranges_and_off_keeps_none() {
     assert_eq!(seen, [(inner, 1, point.value), (outer, 0, point.value)]);
     assert!(found[0].begin >= found[1].begin && found[0].end <= found[1].end);
     // Off: nothing recorded, nothing read, nothing dropped; the history keeps what it held.
-    device.timing.carry(&GpuTimingSettings {
+    let resized = device.timing.carry(&GpuTimingSettings {
         scopes: TimingScopes::Off,
         ..GpuTimingSettings::default()
     });
+    assert!(!resized, "the size of the history unchanged");
     submit_nested(&device, outer, inner);
     device.serve_timing();
     assert_eq!(ranges(&device).len(), 2);

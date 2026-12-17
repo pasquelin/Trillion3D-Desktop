@@ -532,11 +532,12 @@ mod tests {
         assert!(images_asked(&device, Some(2_001)).is_err());
         assert_eq!(images_asked(&device, None).ok(), Some(None));
         // Carried: the bound follows it, even while the ceiling cuts the history.
-        device.timing.carry(&GpuTimingSettings {
+        let resized = device.timing.carry(&GpuTimingSettings {
             history_images: 120,
             range_history_bytes: 65_536,
             ..GpuTimingSettings::default()
         });
+        assert!(resized, "a size asked anew");
         assert_eq!(images_asked(&device, Some(120)).ok(), Some(Some(120)));
         assert!(images_asked(&device, Some(121)).is_err());
     }
