@@ -1498,11 +1498,11 @@ impl Registry {
     /// The job a `pending` carries (`Envelope::launch`) is spawned once that `pending` is in the
     /// queue of its source, or let go with its generation; given back, the `pending` keeps it.
     pub(crate) fn send_local(&self, mut envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
-        if envelope.invocation.source.local_place().is_none() {
+        let Some(place) = envelope.invocation.source.local_place() else {
             return Err(envelope);
-        }
+        };
         let launch = envelope.launch.take();
-        match self.send_to_its_source(envelope) {
+        match self.send_to_its_source(envelope, place) {
             Ok(()) => {
                 if let Some(job) = launch {
                     self.launch_continued(*job);
@@ -1516,11 +1516,12 @@ impl Registry {
         }
     }
 
-    /// `send_local`, for an answer of a local source, its job aside.
-    fn send_to_its_source(&self, mut envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
-        let Some(place) = envelope.invocation.source.local_place() else {
-            return Err(envelope);
-        };
+    /// `send_local`, for an answer of the local source at `place`, its job aside.
+    fn send_to_its_source(
+        &self,
+        mut envelope: Box<Envelope>,
+        place: usize,
+    ) -> Result<(), Box<Envelope>> {
         let promised = core::mem::take(&mut envelope.local_promised);
         let generation = envelope.local_generation;
         let Some(slot) = self.local_places.get(place) else {

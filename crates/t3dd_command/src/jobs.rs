@@ -1541,9 +1541,41 @@ struct ReadyJob {
 /// The job of a call gone on as a job at a boundary, at node 1, node 2 or node S2, visible
 /// (`running` for `job.status` and `job.wait`) and not spawned: carried by its `pending`
 /// (`Envelope::launch`), it is spawned once that `pending` enters a queue out
-/// (`Registry::launch_continued`).
+/// (`Registry::launch_continued`). Let go before, with the table its `pending` waited in (a
+/// track dropped, a host that stops), it is closed all the same: it goes to the table of
+/// refusals of its registry, and raises the mark of the global work, so that the next pass of
+/// node S2 ends it (`close_refused`), never left `running`.
 #[must_use = "a job readied is spawned after its pending is out"]
-pub(crate) struct ContinuedJob(JobTask);
+pub(crate) struct ContinuedJob {
+    /// The job; taken by its spawn.
+    task: Option<JobTask>,
+    /// The table of refusals of its registry.
+    refused: std::sync::Arc<BoundedQueue<Box<SpawnRefused>>>,
+    /// The mark of the global work of its registry.
+    global_wake_asked: std::sync::Arc<core::sync::atomic::AtomicBool>,
+}
+
+impl Drop for ContinuedJob {
+    fn drop(&mut self) {
+        let Some(task) = self.task.take() else {
+            return;
+        };
+        let refused = Box::new(SpawnRefused {
+            task,
+            error: CommandError::new(
+                codes::CANCELLED,
+                t3dd_base::message!(
+                    "the answer of the call was let go before it went out: its job never ran"
+                ),
+            ),
+        });
+        // A place per job: never full. The mark raised, the conductor runs the pass that ends
+        // it; a loop asleep finds it at its next lot (`global_work` sees the table).
+        if self.refused.push(refused).is_ok() {
+            crate::registry::raise_mark(&*self.global_wake_asked);
+        }
+    }
+}
 
 /// The job of a prepared command readied at node S2, visible and not spawned: it is spawned
 /// once its `pending`, when one goes, is in the outbound queue (`Registry::launch_prepared`);
@@ -2705,7 +2737,11 @@ impl Registry {
             envelope.fail(crate::gate::internal());
             return None;
         }
-        Some(ContinuedJob(task))
+        Some(ContinuedJob {
+            task: Some(task),
+            refused: std::sync::Arc::clone(&self.refused),
+            global_wake_asked: std::sync::Arc::clone(&self.global_wake_asked),
+        })
     }
 
     /// Spawns the job of a call gone on as a job at a boundary, once its `pending` entered a
@@ -2717,7 +2753,10 @@ impl Registry {
     pub(crate) fn launch_continued(&self, job: ContinuedJob) {
         #[cfg(test)]
         crate::boundary::test_pause(&crate::boundary::AFTER_PENDING_SENT);
-        let ContinuedJob(task) = job;
+        let mut job = job;
+        let Some(task) = job.task.take() else {
+            return;
+        };
         let Some(slot) = self.jobs.slot(task.control.id) else {
             // Its place was taken and started (`ready_continued`): never missing.
             let mut end = task.envelope;
@@ -4075,8 +4114,7 @@ impl Registry {
     /// Gives a job known as running to the runner. Refused, the job goes to the table of
     /// refusals, which the pass of node S2 ends off the frame (`close_refused`), asked for by the
     /// mark of the global work (`wake_service`; `global_work` sees the table): whether it went
-    /// there. Closed on the spot instead (no runner; that table full, which never is, counted in
-    /// `lost_jobs`): `false`.
+    /// there. Closed on the spot instead (no runner; that table full, which never is): `false`.
     fn spawn_or_refuse(&self, slot: &JobSlot, task: JobTask) -> bool {
         // A job exists only once a runner is set (`start_job`), and a runner is never taken
         // back: the type alone asks for this branch, which never loses a job.
@@ -4090,8 +4128,7 @@ impl Registry {
             return false;
         };
         if let Err(refused) = self.refused.push(refused) {
-            // The table holds a place per job: never full; ended at once if it were, counted.
-            self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
+            // The table holds a place per job: never full; ended at once if it were.
             let SpawnRefused { task, error } = *refused;
             self.close_refused(slot, task, error);
             return false;

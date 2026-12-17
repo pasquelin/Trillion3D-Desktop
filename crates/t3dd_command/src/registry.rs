@@ -932,8 +932,9 @@ pub struct Registry {
     /// guards no data; never taken by a boundary nor on the path of a frame.
     pub(crate) track_births: std::sync::Mutex<()>,
     /// The jobs the runner refused to take again, waiting for the service to end them:
-    /// a place per job.
-    pub(crate) refused: BoundedQueue<Box<crate::jobs::SpawnRefused>>,
+    /// a place per job. Shared with the job of a call gone on as a job at a boundary, which
+    /// comes here when its `pending` is let go before it goes out (`ContinuedJob`).
+    pub(crate) refused: std::sync::Arc<BoundedQueue<Box<crate::jobs::SpawnRefused>>>,
     pub(crate) waker: OnceLock<Box<dyn OutboundWaker>>,
     pub(crate) runner: OnceLock<Box<dyn BackgroundRunner>>,
     pub(crate) storage: Box<dyn StorageBackend>,
@@ -1559,7 +1560,7 @@ impl RegistryBuilder {
             poses: BoundedQueue::new(slot_places),
             ends_from_workers: BoundedQueue::new(slot_places),
             track_births: std::sync::Mutex::new(()),
-            refused: BoundedQueue::new(running_places),
+            refused: std::sync::Arc::new(BoundedQueue::new(running_places)),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
             overflowed: AtomicUsize::new(0),
             waker: OnceLock::new(),

@@ -2307,3 +2307,48 @@ fn a_job_refused_after_its_pending_stays_known() -> Outcome {
     }
     Ok(())
 }
+
+/// A call gone on as a job whose `pending` waits for room when the table of its track is let go,
+/// as a host that stops lets it go: its job, never spawned, asks for a pass of node S2, which
+/// closes it, never left `running`; its end names it.
+#[test]
+fn a_job_whose_pending_is_let_go_is_closed() -> Outcome {
+    let mut values = settings();
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    let registry = Session::registry_of(&values, &[&GI_JOBS])?;
+    let jobs = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut source = interface();
+    for filler in 0..values.outbound_capacity {
+        super::global_service::queued(registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &value(i64::from(filler))),
+        ))?;
+    }
+    let invocation = super::global_service::queued(
+        registry.call(&mut source, CallRequest::json("gi.import", "{}")),
+    )?;
+    main.step(&registry);
+    assert_eq!(main.commands.waiting(), 1, "its pending waits for room");
+    drop(main);
+    assert!(
+        registry.global_wake_taken(),
+        "the job let go asks for a pass of node S2"
+    );
+    registry.service_storage();
+    assert_eq!(jobs.run_once(&registry), 0, "its job never runs");
+    let end = KeptAnswers::default()
+        .take_all(&registry)
+        .into_iter()
+        .find(|envelope| envelope.invocation == invocation)
+        .ok_or("the end of its job")?;
+    assert_eq!(end.status, Status::Failed, "{end:?}");
+    let job = end.job.ok_or("its end names its job")?;
+    assert!(
+        registry
+            .job_info(job)
+            .is_some_and(|info| info.state.is_over()),
+        "its job is closed"
+    );
+    Ok(())
+}

@@ -978,3 +978,29 @@ fn answers_sent_past_a_full_queue_keep_their_order() -> Outcome {
     assert_eq!(order, (1..=room + 1).collect::<Vec<_>>());
     Ok(())
 }
+
+/// A burst of dry runs is judged under the budget of the boundary as calls are: the first
+/// passes, the next ones wait in `deferred` for the next boundaries, however long their plans.
+#[test]
+fn dry_runs_keep_the_budget_of_the_boundary() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    // A budget the first call spends: each further one waits.
+    track.budget = crate::settings::BoundaryBudget {
+        budget_permille: 1,
+        ..crate::settings::BoundaryBudget::with_defaults(1)
+    };
+    let mut source = interface();
+    let burst = 4_u32;
+    for value in 0..burst {
+        let args = format!("{{\"value\":{value}}}");
+        let request = CallRequest::json("demo.set", &args).dry_run();
+        let CallTicket::Queued(_) = registry.call(&mut source, request) else {
+            return Err("a dry run is queued for the boundary".into());
+        };
+    }
+    let report = track.step(&registry);
+    assert_eq!(report.applied, 1, "{report:?}");
+    assert_eq!(report.deferred_by_budget, burst - 1, "{report:?}");
+    Ok(())
+}

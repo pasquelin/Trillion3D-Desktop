@@ -2045,6 +2045,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 Some(&*world),
                 owner_state.as_deref_mut(),
             );
+            // Counted under the budget as a call: the first passes, the next ones wait in
+            // `deferred` once it is spent.
+            report.applied += 1;
+            timed = budget_ns.is_some();
             commands.out(registry, envelope, &mut woke);
             continue;
         }
