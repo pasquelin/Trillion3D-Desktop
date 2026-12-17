@@ -259,8 +259,9 @@ impl Document {
     }
 
     /// Gives `slot` the override of `target`, `component` and `field` that `change` says, in
-    /// place of the one of the same three it had. Its keys of before go, whole, into
-    /// `replaced`. Texts are written as given: `change` holds canonical TOML.
+    /// place of the one of the same three and the same kind it had: a new parent and a removal
+    /// of one target live side by side, as a value and an addition do. Its keys of before go,
+    /// whole, into `replaced`. Texts are written as given: `change` holds canonical TOML.
     pub fn set_override(
         &mut self,
         slot: ObjectSlot,
@@ -277,7 +278,18 @@ impl Document {
             component: Some(component.unwrap_or_default()),
             field: Some(field.unwrap_or_default()),
         };
-        copy_tables(&replaced.syntax, held.as_ref(), Some(selector), to);
+        let kind = match change {
+            OverrideEdit::Value(_) => VALUE,
+            OverrideEdit::Add(_) => ADD,
+            OverrideEdit::Remove => REMOVE,
+            OverrideEdit::Parent(_) => PARENT,
+        };
+        let old = &replaced.syntax;
+        for table in held.iter().flat_map(|held| old.tables(held).iter().skip(1)) {
+            if !(selects(old, table, selector) && old.entry(table, kind).is_some()) {
+                copy_table(old, table, to);
+            }
+        }
         to.begin_table(TableKind::ObjectOverride, "", 0);
         to.push_text(TARGET, target);
         if let Some(component) = component {
@@ -345,6 +357,20 @@ impl Document {
         };
         self.put_keys(at, held);
         Ok(())
+    }
+
+    /// Gives `slot` back the keys `back` holds, its keys of now going, whole, into
+    /// `previous`: the undo of a writing of its keys, whose redo gives `previous` back.
+    pub(crate) fn swap_keys(
+        &mut self,
+        slot: ObjectSlot,
+        back: &KeysReplaced,
+        previous: &mut KeysReplaced,
+    ) -> Result<(), DocumentError> {
+        self.writable(slot)?;
+        let id = self.id(slot).ok_or(DocumentError::Stale)?;
+        self.take_keys(slot, id, previous);
+        self.restore_keys(slot, back)
     }
 
     /// Takes the keys of `slot` into `replaced` and begins, from them, its new keys: all but

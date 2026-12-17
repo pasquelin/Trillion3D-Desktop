@@ -9,7 +9,7 @@
 //! targets of tracks, the index of who refers to whom, the header.
 
 use t3dd_base::{IdSource, StableId};
-use t3dd_collections::FastMap;
+use t3dd_collections::{FastHash, FastMap, FastSet};
 
 use crate::document::composition::KeysReplaced;
 use crate::document::error::DocumentError;
@@ -22,7 +22,10 @@ impl Document {
     /// document the identity `document` when given; every reference inside the document
     /// follows, those to objects outside stay. The pairs swapped give everything back.
     /// Refused before any change when an identity given is already an object's that keeps
-    /// it. The keys of composition and the header written go through `keys` and `head`.
+    /// it, or is given twice, and when an object held twice (read only) has a track whose
+    /// target changes: its keys cannot be written. The targets of tracks, the only step that
+    /// writes keys, go first. The keys of composition and the header written go through
+    /// `keys` and `head`.
     pub fn reidentify(
         &mut self,
         pairs: &[(StableId, StableId)],
@@ -31,11 +34,42 @@ impl Document {
         head: &mut HeadReplaced,
     ) -> Result<(), DocumentError> {
         let map: FastMap<StableId, StableId> = pairs.iter().copied().collect();
-        if let Some(&(_, taken)) = pairs
-            .iter()
-            .find(|(_, to)| self.index.contains_key(to) && !map.contains_key(to))
-        {
+        let mut given = FastSet::with_capacity_and_hasher(pairs.len(), FastHash::default());
+        if let Some(&(_, taken)) = pairs.iter().find(|(_, to)| {
+            !given.insert(*to) || (self.index.contains_key(to) && !map.contains_key(to))
+        }) {
             return Err(DocumentError::IdTaken(taken));
+        }
+        let retarget = &mut |target: &str| {
+            StableId::parse(target)
+                .ok()
+                .and_then(|id| map.get(&id).copied())
+        };
+        // The objects held twice keep their keys: a target of theirs that changes refuses.
+        for at in 0..to_u32(self.records.len()) {
+            let held_twice = self.records.get(at as usize).is_some_and(|record| {
+                record.has(flag::DUPLICATE)
+                    && self.aux_of(record).is_some_and(|aux| aux.syntax != NONE)
+            });
+            if let (true, Some(slot)) = (held_twice, self.slot_at(at)) {
+                let mut changes = false;
+                self.track_targets(slot, &mut |target| {
+                    changes |= target.and_then(&mut *retarget).is_some();
+                });
+                if changes {
+                    return Err(DocumentError::ReadOnly);
+                }
+            }
+        }
+        // The targets of the tracks of the objects that can change, first.
+        for at in 0..to_u32(self.records.len()) {
+            let tracked = self.records.get(at as usize).is_some_and(|record| {
+                !record.has(flag::DUPLICATE)
+                    && self.aux_of(record).is_some_and(|aux| aux.syntax != NONE)
+            });
+            if let (true, Some(slot)) = (tracked, self.slot_at(at)) {
+                self.retarget_tracks(slot, retarget, keys)?;
+            }
         }
         let renamed = |id: StableId| map.get(&id).copied().unwrap_or(id);
         for at in 0..self.records.len() {
@@ -69,24 +103,6 @@ impl Document {
             node.parent = node.parent.map(renamed);
         }
         rekey(&mut self.syntax.index, &map, &mut staged);
-        // The targets of the tracks of the objects that can change.
-        for at in 0..to_u32(self.records.len()) {
-            let tracked = self.records.get(at as usize).is_some_and(|record| {
-                !record.has(flag::DUPLICATE)
-                    && self.aux_of(record).is_some_and(|aux| aux.syntax != NONE)
-            });
-            if let (true, Some(slot)) = (tracked, self.slot_at(at)) {
-                self.retarget_tracks(
-                    slot,
-                    &mut |target| {
-                        StableId::parse(target)
-                            .ok()
-                            .and_then(|id| map.get(&id).copied())
-                    },
-                    keys,
-                )?;
-            }
-        }
         if let Some(document) = document {
             self.set_document_id(document, head);
         }
@@ -151,6 +167,7 @@ impl Document {
             && let Some(record) = self.records.get_mut(first as usize)
         {
             record.flags &= !flag::DUPLICATE;
+            self.touch(first);
         }
         Ok(())
     }
@@ -166,9 +183,11 @@ impl Document {
             self.syntax.index.remove(&new);
         }
         // Every object of `id` read only again; the first is the one the index names.
+        let revision = self.revision;
         for record in &mut self.records {
-            if record.has(flag::LIVE) && record.id == id {
+            if record.has(flag::LIVE) && record.id == id && !record.has(flag::DUPLICATE) {
                 record.flags |= flag::DUPLICATE;
+                record.revision = revision;
             }
         }
         self.index_first(id);

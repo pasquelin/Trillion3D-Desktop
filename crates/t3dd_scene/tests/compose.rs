@@ -1701,6 +1701,29 @@ fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
         &mut replaced,
     )?;
     assert!(written(&room)?.contains("remove = true"));
+    // A new parent of the same target lives beside its removal, neither taking the other's
+    // place; given again, each replaces its own kind only.
+    let mut parent = KeysReplaced::default();
+    for _ in 0..2 {
+        room.set_override(
+            shelf,
+            "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
+            None,
+            None,
+            OverrideEdit::Parent("bbbb000000000000-0000000000000020"),
+            &mut parent,
+        )?;
+    }
+    let both = written(&room)?;
+    assert!(
+        both.contains("remove = true") && both.contains("parent = "),
+        "{both}"
+    );
+    assert_eq!(
+        both.matches("[[object.override]]").count(),
+        before.matches("[[object.override]]").count() + 2,
+        "{both}"
+    );
     room.restore_keys(shelf, &replaced)?;
     assert_eq!(written(&room)?, before);
     // A removal of nothing changes nothing, and giving it back neither.

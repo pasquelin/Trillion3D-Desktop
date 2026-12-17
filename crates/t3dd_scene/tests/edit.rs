@@ -14,6 +14,8 @@ mod placement;
 #[path = "common/written.rs"]
 mod written;
 
+#[path = "edit/faithful.rs"]
+mod faithful;
 #[path = "edit/track.rs"]
 mod track;
 #[path = "edit/whole.rs"]

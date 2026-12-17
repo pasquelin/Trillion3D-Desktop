@@ -212,11 +212,7 @@ impl KeptValue {
         match self {
             Self::Plain(_) => 0,
             // The copy, and what its texts and lists hold.
-            Self::Copied(copy) => {
-                let mut held = HeldBytes::default();
-                copy.visit(&mut held);
-                size_of_val(&**copy) + held.bytes
-            }
+            Self::Copied(copy) => size_of_val(&**copy) + held_bytes(&**copy),
         }
     }
 
@@ -227,6 +223,13 @@ impl KeptValue {
             Self::Copied(copy) => Self::copied(&**copy),
         }
     }
+}
+
+/// The bytes `value` holds beyond its own size: its texts, and the items of its lists.
+pub(crate) fn held_bytes(value: &dyn Reflect) -> usize {
+    let mut held = HeldBytes::default();
+    value.visit(&mut held);
+    held.bytes
 }
 
 /// What a value holds beyond its own size: its texts, and the items of its lists.

@@ -5,7 +5,6 @@
 
 use core::any::Any;
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{FieldPath, IdSource, StableId};
@@ -25,7 +24,7 @@ use crate::edit::kept::KeptValue;
 use crate::edit::plan::{found, plan, revert_changes, writable};
 use crate::edit::projection::{Mark, Projection, column_for};
 use crate::edit::step::{
-    Before, GestureGoesOn, KeysRedo, OneOrMore, Place, Renewed, SceneStep, set_instance,
+    Before, GestureGoesOn, OneOrMore, Place, Renewed, SceneStep, set_instance,
 };
 use crate::settings::SceneEditSettings;
 
@@ -49,29 +48,12 @@ enum After {
     Subtree(Box<Removed>),
     /// Copies added, taken away by the undo: the last first.
     Subtrees(Vec<Removed>),
+    /// The keys of composition of an instance.
+    Keys(Box<KeysReplaced>),
     /// The header.
     Head(Box<HeadReplaced>),
     /// The blocks outside any object and the comments that end the file.
     Loose(Box<LooseReplaced>),
-}
-
-impl After {
-    /// The bytes it holds: what the history counts for a step undone.
-    fn bytes(&self) -> usize {
-        size_of::<Redo>()
-            + match self {
-                Self::Value(value) => value.bytes(),
-                Self::Component(value) => value.as_ref().map_or(0, KeptValue::bytes),
-                Self::Name(name) => name.as_ref().map_or(0, |name| name.len()),
-                Self::Subtree(removed) => size_of::<Removed>() + removed.bytes(),
-                Self::Subtrees(subtrees) => subtrees
-                    .iter()
-                    .map(|removed| size_of::<Removed>() + removed.bytes())
-                    .sum(),
-                Self::Head(head) => head.bytes(),
-                Self::Loose(loose) => loose.bytes(),
-            }
-    }
 }
 
 /// One entry of the redo stack: the step it belongs to, and what it holds.
@@ -333,7 +315,6 @@ impl EditedDocument {
             joins,
             keys,
             changes: parts,
-            redo_bytes: AtomicUsize::new(0),
         })))
     }
 
@@ -553,7 +534,7 @@ impl EditedDocument {
                 let slot = writable(&self.document, object)?;
                 let mut keys = Box::<KeysReplaced>::default();
                 set_instance(&mut self.document, slot, source, variant, &mut keys)?;
-                Ok(keys_before(edit, object, keys))
+                Ok(Some(Before::Keys { object, keys }))
             }
             Edit::SetOverride {
                 object,
@@ -566,7 +547,7 @@ impl EditedDocument {
                 let mut keys = Box::<KeysReplaced>::default();
                 self.document
                     .set_override(slot, target, component, field, change, &mut keys)?;
-                Ok(keys_before(edit, object, keys))
+                Ok(Some(Before::Keys { object, keys }))
             }
             Edit::RemoveOverride { object, selector } => {
                 let slot = writable(&self.document, object)?;
@@ -576,7 +557,7 @@ impl EditedDocument {
                     // Nothing named: nothing changed, no step.
                     return Ok(None);
                 }
-                Ok(keys_before(edit, object, keys))
+                Ok(Some(Before::Keys { object, keys }))
             }
             // Several changes: made by `import` and `revert_to`, never one.
             Edit::ImportFromWorld { .. } | Edit::RevertTo { .. } => Ok(None),
@@ -1072,13 +1053,11 @@ impl EditedDocument {
         let revision = self.document.revision;
         self.document.advance_revision();
         let changes = step.changes();
-        let mut bytes = 0;
         for (rank, before) in changes.iter().enumerate().rev() {
             match self.undo_change(before) {
                 Ok(after) => {
                     self.mark_before(before, true);
                     if let Some(after) = after {
-                        bytes += after.bytes();
                         if self.redo.capacity() == self.redo.len() {
                             self.redo.reserve(self.redo_block);
                         }
@@ -1100,7 +1079,6 @@ impl EditedDocument {
                 }
             }
         }
-        step.redo_bytes.store(bytes, Ordering::Relaxed);
         if self
             .gesture
             .as_ref()
@@ -1135,7 +1113,6 @@ impl EditedDocument {
             }
             self.mark_before(before, false);
         }
-        step.redo_bytes.store(0, Ordering::Relaxed);
         Ok(())
     }
 
@@ -1219,10 +1196,12 @@ impl EditedDocument {
                 self.restore_removed(removed)?;
                 Ok(None)
             }
-            Before::Keys { object, keys, .. } => {
+            Before::Keys { object, keys } => {
+                // The keys of after go to the redo stack as they are: the redo puts them back.
                 let slot = writable(&self.document, *object)?;
-                self.document.restore_keys(slot, keys)?;
-                Ok(None)
+                let mut after = Box::<KeysReplaced>::default();
+                self.document.swap_keys(slot, keys, &mut after)?;
+                Ok(Some(After::Keys(after)))
             }
             Before::Head(head) => {
                 let mut after = Box::<HeadReplaced>::default();
@@ -1282,10 +1261,6 @@ impl EditedDocument {
             Before::Place { object, new, .. } => {
                 let slot = writable(&self.document, *object)?;
                 self.move_to(slot, *new)?;
-            }
-            Before::Keys { object, redo, .. } => {
-                let slot = writable(&self.document, *object)?;
-                redo.apply(&mut self.document, slot, &mut self.work.keys)?;
             }
             Before::Identities {
                 pairs, document, ..
@@ -1378,6 +1353,10 @@ impl EditedDocument {
                     }
                 }
             }
+            (Before::Keys { object, .. }, After::Keys(keys)) => {
+                let slot = writable(&self.document, *object)?;
+                self.document.restore_keys(slot, keys)?;
+            }
             (Before::Head(_), After::Head(head)) => {
                 self.document.restore_head(head, &mut self.work.head);
             }
@@ -1435,16 +1414,6 @@ impl EditedDocument {
         }
         Ok(())
     }
-}
-
-/// The change of keys of `object`, `keys` of before, with what redoes `edit`; `None` when the
-/// edit holds nothing to redo.
-fn keys_before(edit: &Edit<'_>, object: StableId, keys: Box<KeysReplaced>) -> Option<Before> {
-    KeysRedo::of(edit).map(|redo| Before::Keys {
-        object,
-        keys,
-        redo: Box::new(redo),
-    })
 }
 
 /// The pairs of identities `pairs` (from, to) the other way: what gives them back.

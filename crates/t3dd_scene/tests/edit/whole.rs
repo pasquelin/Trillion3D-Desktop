@@ -8,11 +8,14 @@ use core::cell::RefCell;
 use t3dd_base::test_support::Outcome;
 use t3dd_base::{HasErrorCode, StableId};
 use t3dd_command::StepGroup;
-use t3dd_scene::document::{DocumentKey, codes as document_codes};
+use t3dd_scene::document::{
+    DocumentError, DocumentKey, HeadReplaced, KeysReplaced, codes as document_codes,
+};
 use t3dd_scene::edit::{ChangeKind, Edit, IdentityScope, codes};
 use t3dd_scene::migrate::MigrationRegistry;
 
 use super::documents::open_document;
+use super::written::written;
 use super::{Bench, CRATE, CRATE_2, FLOOR, LAMP, Placement, ROOM, move_to, types};
 
 /// Applies `edit`, then checks that its undo gives `before` back and its redo the bytes it
@@ -139,6 +142,27 @@ fn new_identities_for_the_whole_document_undo_and_redo() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn an_identity_given_twice_is_refused() -> Outcome {
+    let types = types()?;
+    let (mut document, _) = open_document(ROOM, &types, &MigrationRegistry::new())?;
+    let before = super::written::written(&document)?;
+    let twice = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x99);
+    let refused = document.reidentify(
+        &[(FLOOR, twice), (CRATE, twice)],
+        None,
+        &mut KeysReplaced::default(),
+        &mut HeadReplaced::default(),
+    );
+    assert!(matches!(refused, Err(DocumentError::IdTaken(id)) if id == twice));
+    assert_eq!(
+        super::written::written(&document)?,
+        before,
+        "nothing changed"
+    );
+    Ok(())
+}
+
 /// A document holding an identity twice, as a text copied by hand leaves it.
 const TWINS: &str = r#"format = "t3dd.scene.v1"
 id = "1f2e000000000000-0000000000000001"
@@ -233,7 +257,6 @@ fn an_occurrence_of_an_identity_held_twice_undoes_and_redoes() -> Outcome {
 #[test]
 fn coming_back_to_the_file_undoes_and_redoes() -> Outcome {
     let mut bench = Bench::standard()?;
-    let saved = bench.text()?;
     let key = bench
         .types
         .key_of::<Placement>()
@@ -271,11 +294,20 @@ fn coming_back_to_the_file_undoes_and_redoes() -> Outcome {
         assert!(bench.call(edit, StepGroup::Call)?);
     }
     let edited = bench.text()?;
-    let file = RefCell::new(open_document(ROOM, &bench.types, &MigrationRegistry::new())?.0);
+    // The file holds a block outside any object and a comment that ends it, the document none.
+    let file_text =
+        format!("{ROOM}\n[[object]]\nid = \"not an identity\"\nname = \"Lost\"\n\n# The end.\n");
+    let saved = written(&open_document(&file_text, &bench.types, &MigrationRegistry::new())?.0)?;
+    assert!(saved.contains("not an identity") && saved.contains("# The end."));
+    let file = RefCell::new(open_document(&file_text, &bench.types, &MigrationRegistry::new())?.0);
     let revert = Edit::RevertTo { file: &file };
     let (document, _, changes) = bench.edited_with_ids()?;
     document.plan(&revert, changes)?;
-    assert_eq!(changes.count(ChangeKind::HeadSet), 1, "the setting");
+    assert_eq!(
+        changes.count(ChangeKind::HeadSet),
+        2,
+        "the setting, and the blocks outside any object"
+    );
     assert!(
         changes.count(ChangeKind::ObjectRemoved) >= 1,
         "what was made goes"
@@ -290,12 +322,14 @@ fn coming_back_to_the_file_undoes_and_redoes() -> Outcome {
         saved,
         "the document writes what its file holds"
     );
-    bench.undo()?;
-    assert_eq!(bench.text()?, edited, "undo gives the edits back");
-    bench.redo()?;
-    assert_eq!(bench.text()?, saved, "redo comes back to the file again");
+    for _ in 0..4 {
+        bench.undo()?;
+        assert_eq!(bench.text()?, edited, "undo gives the edits back");
+        bench.redo()?;
+        assert_eq!(bench.text()?, saved, "redo comes back to the file again");
+    }
     // Nothing differs any more: no step.
-    let again = RefCell::new(open_document(ROOM, &bench.types, &MigrationRegistry::new())?.0);
+    let again = RefCell::new(open_document(&file_text, &bench.types, &MigrationRegistry::new())?.0);
     assert!(!bench.call(&Edit::RevertTo { file: &again }, StepGroup::Call)?);
     Ok(())
 }

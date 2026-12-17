@@ -10,6 +10,7 @@ use core::fmt;
 
 use t3dd_base::StableId;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJudgments};
+use t3dd_reflect::Reflect;
 
 use crate::document::change::Replaced;
 use crate::document::compact::{WithTexts, copied_entries, moved};
@@ -131,6 +132,14 @@ impl Removed {
     /// The identities of the objects removed, parents first.
     pub fn ids(&self) -> impl Iterator<Item = StableId> + '_ {
         self.objects.iter().map(|object| object.id)
+    }
+
+    /// Each value of a component it keeps, of every object: what a count of the bytes it
+    /// holds walks.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &dyn Reflect> + '_ {
+        self.values
+            .iter()
+            .flat_map(|(_, column)| (0..column.len()).filter_map(move |row| column.row(row)))
     }
 
     /// The parent of the top object, by identity; `None` for a root.

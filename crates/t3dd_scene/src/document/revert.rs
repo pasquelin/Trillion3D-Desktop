@@ -169,20 +169,22 @@ impl Document {
     }
 
     /// Moves the object `id` of `file`, with everything under it, into the document: under
-    /// its parent of the file, among its siblings by its order key, as the file holds it.
-    /// `removed` is the buffer it passes through. The sibling it went after comes back.
+    /// its parent of the file, right after the last sibling whose order key (then identity)
+    /// sorts before its own. `removed` is the buffer it passes through.
     ///
     /// # Errors
     ///
-    /// The object is not in the file, its parent not in the document, or a refusal of the
-    /// removal from the file or of the giving back (nothing changed then).
+    /// The object is not in the file, or its parent not in the document: nothing changed. A
+    /// refusal of the removal from the file changes neither; a refusal of the giving back
+    /// leaves the document as it was and the subtree, taken out of the file, in `removed`:
+    /// the file is spent.
     pub fn take_subtree_of(
         &mut self,
         file: &mut Document,
         id: StableId,
         types: &FrozenTypes,
         removed: &mut Removed,
-    ) -> Result<Option<StableId>, DocumentError> {
+    ) -> Result<(), DocumentError> {
         let slot = file.find(id).ok_or(DocumentError::Stale)?;
         let parent = file.parent(slot).and_then(|parent| file.id(parent));
         let parent = parent
@@ -199,7 +201,7 @@ impl Document {
         let after = after.last();
         file.remove_subtree(slot, types, removed)?;
         self.restore_subtree(removed, after, types)?;
-        Ok(after.and_then(|after| self.id(after)))
+        Ok(())
     }
 
     /// Whether the blocks outside any object and the comments that end the file are those of
@@ -256,6 +258,9 @@ impl Document {
         our_loose.clear();
         our_tail.clear();
         copy_loose((texts, loose, tail), (ours, our_loose, our_tail));
+        // Their old texts, copied out whole, are dead room of the document.
+        self.waste.texts += previous.texts.len();
+        self.compact_if_wasteful();
     }
 }
 

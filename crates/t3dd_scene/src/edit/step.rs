@@ -9,7 +9,6 @@
 //! §3.14, « Regrouper un glisser »).
 
 use core::any::Any;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use t3dd_base::{FieldPath, StableId};
 use t3dd_command::{ChangeKey, CommandError, DocumentAccess, UndoCtx, UndoEntry, UndoProgress};
@@ -17,12 +16,11 @@ use t3dd_ecs::ComponentKey;
 
 use crate::document::{
     Document, DocumentError, DocumentKey, HeadReplaced, InstanceLink, KeysReplaced, LooseReplaced,
-    ObjectSlot, OverrideAddress, OverrideEdit, Removed, Replaced,
+    ObjectSlot, Removed, Replaced,
 };
-use crate::edit::changes::Edit;
 use crate::edit::document::EditedDocument;
 use crate::edit::error::EditError;
-use crate::edit::kept::KeptValue;
+use crate::edit::kept::{KeptValue, held_bytes};
 
 /// What one change was before the edit: what its undo gives back.
 pub(crate) enum Before {
@@ -76,7 +74,6 @@ pub(crate) enum Before {
     Keys {
         object: StableId,
         keys: Box<KeysReplaced>,
-        redo: Box<KeysRedo>,
     },
     /// The header of the document as it was, whole.
     Head(Box<HeadReplaced>),
@@ -97,29 +94,6 @@ pub(crate) enum Before {
     },
     /// An object brought from the file of the document, with what lies under it.
     Brought { object: StableId },
-}
-
-/// A change of the keys of composition of an instance, kept for its redo: the texts of the
-/// edit, owned.
-pub(crate) enum KeysRedo {
-    /// An override set.
-    Set {
-        target: Box<str>,
-        component: Option<Box<str>>,
-        field: Option<Box<str>>,
-        change: OwnedOverride,
-    },
-    /// Overrides taken away; a target `None`: every override of the instance.
-    Remove {
-        target: Option<Box<str>>,
-        component: Option<Box<str>>,
-        field: Option<Box<str>>,
-    },
-    /// The source and the variant of an instance; `None`: kept.
-    Instance {
-        source: Option<(DocumentKey, Option<Box<str>>)>,
-        variant: Option<Option<Box<str>>>,
-    },
 }
 
 /// Makes `slot` of `document` an instance of `source`, choosing `variant`; `None` keeps
@@ -156,147 +130,6 @@ pub(crate) fn set_instance(
         }),
     };
     document.set_instance(slot, Some(link), variant, keys)
-}
-
-/// What an override set changes, owned.
-pub(crate) enum OwnedOverride {
-    Value(Box<str>),
-    Add(Box<str>),
-    Remove,
-    Parent(Box<str>),
-}
-
-impl KeysRedo {
-    /// Keeps `edit`, an edit of the keys of an instance, for its redo; `None` for any other.
-    pub(crate) fn of(edit: &Edit<'_>) -> Option<Self> {
-        let text = |text: Option<&str>| text.map(Box::from);
-        match *edit {
-            Edit::SetOverride {
-                target,
-                component,
-                field,
-                change,
-                ..
-            } => Some(Self::Set {
-                target: Box::from(target),
-                component: text(component),
-                field: text(field),
-                change: match change {
-                    OverrideEdit::Value(value) => OwnedOverride::Value(Box::from(value)),
-                    OverrideEdit::Add(table) => OwnedOverride::Add(Box::from(table)),
-                    OverrideEdit::Remove => OwnedOverride::Remove,
-                    OverrideEdit::Parent(chain) => OwnedOverride::Parent(Box::from(chain)),
-                },
-            }),
-            Edit::SetInstance {
-                source, variant, ..
-            } => Some(Self::Instance {
-                source: source.map(|source| (source.document, text(source.hint))),
-                variant: variant.map(text),
-            }),
-            Edit::RemoveOverride { selector, .. } => Some(match selector {
-                OverrideAddress::All => Self::Remove {
-                    target: None,
-                    component: None,
-                    field: None,
-                },
-                OverrideAddress::Matching {
-                    target,
-                    component,
-                    field,
-                } => Self::Remove {
-                    target: Some(Box::from(target)),
-                    component: text(component),
-                    field: text(field),
-                },
-            }),
-            _ => None,
-        }
-    }
-
-    /// Makes the change again on `slot` of `document`, its keys of before into `keys`.
-    pub(crate) fn apply(
-        &self,
-        document: &mut Document,
-        slot: ObjectSlot,
-        keys: &mut KeysReplaced,
-    ) -> Result<(), DocumentError> {
-        match self {
-            Self::Set {
-                target,
-                component,
-                field,
-                change,
-            } => {
-                let change = match change {
-                    OwnedOverride::Value(value) => OverrideEdit::Value(value),
-                    OwnedOverride::Add(table) => OverrideEdit::Add(table),
-                    OwnedOverride::Remove => OverrideEdit::Remove,
-                    OwnedOverride::Parent(chain) => OverrideEdit::Parent(chain),
-                };
-                document.set_override(
-                    slot,
-                    target,
-                    component.as_deref(),
-                    field.as_deref(),
-                    change,
-                    keys,
-                )
-            }
-            Self::Remove {
-                target,
-                component,
-                field,
-            } => {
-                let selector = match target {
-                    None => OverrideAddress::All,
-                    Some(target) => OverrideAddress::Matching {
-                        target,
-                        component: component.as_deref(),
-                        field: field.as_deref(),
-                    },
-                };
-                document.remove_override(slot, selector, keys)
-            }
-            Self::Instance { source, variant } => {
-                let source = source.as_ref().map(|(document, hint)| InstanceLink {
-                    document: *document,
-                    hint: hint.as_deref(),
-                });
-                let variant = variant.as_ref().map(|variant| variant.as_deref());
-                set_instance(document, slot, source, variant, keys)
-            }
-        }
-    }
-
-    /// The texts it holds.
-    fn bytes(&self) -> usize {
-        let text = |text: &Option<Box<str>>| text.as_ref().map_or(0, |text| text.len());
-        match self {
-            Self::Set {
-                target,
-                component,
-                field,
-                change,
-            } => {
-                let change = match change {
-                    OwnedOverride::Value(text)
-                    | OwnedOverride::Add(text)
-                    | OwnedOverride::Parent(text) => text.len(),
-                    OwnedOverride::Remove => 0,
-                };
-                target.len() + text(component) + text(field) + change
-            }
-            Self::Remove {
-                target,
-                component,
-                field,
-            } => text(target) + text(component) + text(field),
-            Self::Instance { source, variant } => {
-                source.as_ref().map_or(0, |(_, hint)| text(hint)) + variant.as_ref().map_or(0, text)
-            }
-        }
-    }
 }
 
 /// The order keys of the siblings an edit renewed, by identity: an object an undo gave back has
@@ -338,6 +171,11 @@ impl Renewed {
     fn bytes(&self) -> usize {
         self.keys.capacity() * size_of::<(StableId, u32, u32)>() + self.text.capacity()
     }
+}
+
+/// The bytes `removed` holds, the values it keeps walked.
+pub(crate) fn removed_bytes(removed: &Removed) -> usize {
+    size_of::<Removed>() + removed.bytes() + removed.values().map(held_bytes).sum::<usize>()
 }
 
 /// The bytes what a change of a component took away holds: its texts and its entries.
@@ -391,6 +229,7 @@ impl Before {
                 | Self::Name { .. }
                 | Self::Created { .. }
                 | Self::Added { .. }
+                | Self::Keys { .. }
                 | Self::Head(_)
                 | Self::Loose(_)
                 | Self::Brought { .. }
@@ -421,10 +260,8 @@ impl Before {
             Self::Added { tops, renewed, .. } => {
                 tops.capacity() * size_of::<StableId>() + renewed.bytes()
             }
-            Self::Removed { removed } => size_of::<Removed>() + removed.bytes(),
-            Self::Keys { keys, redo, .. } => {
-                size_of::<KeysReplaced>() + keys.bytes() + size_of::<KeysRedo>() + redo.bytes()
-            }
+            Self::Removed { removed } => removed_bytes(removed),
+            Self::Keys { keys, .. } => size_of::<KeysReplaced>() + keys.bytes(),
             Self::Head(head) => size_of::<HeadReplaced>() + head.bytes(),
             Self::Loose(loose) => size_of::<LooseReplaced>() + loose.bytes(),
             Self::Identities { pairs, head, .. } => {
@@ -479,9 +316,6 @@ pub struct SceneStep {
     pub(crate) joins: Option<u64>,
     pub(crate) keys: OneOrMore<ChangeKey>,
     pub(crate) changes: OneOrMore<Before>,
-    /// While the step is undone: the bytes its entries of the redo stack of the document hold,
-    /// which the history counts with it.
-    pub(crate) redo_bytes: AtomicUsize,
 }
 
 impl SceneStep {
@@ -514,7 +348,7 @@ impl UndoEntry for SceneStep {
             OneOrMore::One(_) => 0,
             OneOrMore::More(changes) => changes.len() * size_of::<Before>(),
         };
-        size_of::<Self>() + keys + changes + list + self.redo_bytes.load(Ordering::Relaxed)
+        size_of::<Self>() + keys + changes + list
     }
 
     fn keys(&self) -> &[ChangeKey] {
