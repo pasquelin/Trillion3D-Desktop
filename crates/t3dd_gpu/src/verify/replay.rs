@@ -223,6 +223,11 @@ fn memory_refused(bytes: u64) -> GpuError {
     }
 }
 
+/// The refusal of room for `len` values of `T`.
+fn room_refused<T>(len: usize) -> GpuError {
+    memory_refused(u64::try_from(len.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX))
+}
+
 /// Room for `len` values, reserved of the allocator, none written.
 ///
 /// # Errors
@@ -230,9 +235,8 @@ fn memory_refused(bytes: u64) -> GpuError {
 /// `gpu.processor_memory_refused` when the allocator refuses it.
 fn room<T>(len: usize) -> Result<Vec<T>, GpuError> {
     let mut room = Vec::new();
-    room.try_reserve_exact(len).map_err(|_| {
-        memory_refused(u64::try_from(len.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX))
-    })?;
+    room.try_reserve_exact(len)
+        .map_err(|_| room_refused::<T>(len))?;
     Ok(room)
 }
 
@@ -376,12 +380,9 @@ impl FaultRing {
     fn with_places(places: usize, counts: (u64, u64)) -> Result<Self, GpuError> {
         let rooms = places.saturating_mul(ROOM_PER_PLACE);
         let mut index = FastMap::with_hasher(FastHash::default());
-        index.try_reserve(rooms).map_err(|_| {
-            memory_refused(
-                u64::try_from(rooms.saturating_mul(size_of::<(Fingerprint, usize)>()))
-                    .unwrap_or(u64::MAX),
-            )
-        })?;
+        index
+            .try_reserve(rooms)
+            .map_err(|_| room_refused::<(Fingerprint, usize)>(rooms))?;
         Ok(Self {
             faults: room(places)?,
             places,
@@ -686,7 +687,7 @@ impl Verifier {
         }
         // Refused for this ask: tried again once the setting is carried again, never at each
         // service point.
-        if self.refused_ask.load(Ordering::Relaxed) == ask.wrapping_add(1) || !self.turn_on(ask) {
+        if self.refused_for(ask) || !self.turn_on(ask) {
             return false;
         }
         journal!(
@@ -695,6 +696,12 @@ impl Verifier {
             "the strict verifier judges from now: an object it did not see made is unknown to it"
         );
         false
+    }
+
+    /// Whether the memory of the verifier was refused for the ask `ask` of
+    /// `gpu.validate.tracking`.
+    fn refused_for(&self, ask: u64) -> bool {
+        self.refused_ask.load(Ordering::Relaxed) == ask.wrapping_add(1)
     }
 
     /// Turns the verifier on for the ask `ask` of `gpu.validate.tracking`: its state, the facts of
@@ -985,8 +992,7 @@ impl Verifier {
             api_active: self.api_active,
             found: self.found.load(Ordering::Relaxed),
             since_mark: ring.found.saturating_sub(ring.mark),
-            refused: self.refused_ask.load(Ordering::Relaxed)
-                == self.asks.load(Ordering::Relaxed).wrapping_add(1),
+            refused: self.refused_for(self.asks.load(Ordering::Relaxed)),
             ..VerifyStatus::default()
         };
         drop(ring);
@@ -1316,8 +1322,8 @@ impl Judged<'_> {
 
     /// Where the verifier holds `object`: read again from the facts its creation wrote when its
     /// slot holds another generation, its cases taken then. Its generation compared in place;
-    /// only its run and its heap copied, when it changes. `None` for neither a buffer nor a texture, a slot out of the table, or
-    /// an object gone.
+    /// only its run and its heap copied, when it changes. `None` for neither a buffer nor a
+    /// texture, a slot out of the table, or an object gone.
     fn seat(&mut self, object: DeviceObject) -> Option<Seat> {
         let (texture, raw) = buffer_or_texture(object)?;
         let seat = Seat {
@@ -1326,19 +1332,22 @@ impl Judged<'_> {
         };
         let generation = raw.generation().get();
         let node = self.state.node(seat)?;
-        let place = self.state.place(node);
-        let known = match place.and_then(|place| self.state.seen.get(place)) {
-            Some(Seen { tracked, .. }) if tracked.generation == generation => return Some(seat),
-            Some(Seen { tracked, .. }) => {
-                Some((tracked.first, tracked.class, tracked.facts.placed))
+        let known = match self
+            .state
+            .place(node)
+            .and_then(|place| Some((place, &self.state.seen.get(place)?.tracked)))
+        {
+            Some((_, tracked)) if tracked.generation == generation => return Some(seat),
+            Some((place, tracked)) => {
+                Some((place, tracked.first, tracked.class, tracked.facts.placed))
             }
             None => None,
         };
         // Read once per generation of its slot, from the facts its creation wrote, without a
         // lock (amendment 79 line 3); an object gone is not tracked.
         let facts = self.verifier.births.read(object)?;
-        let place = match place.zip(known) {
-            Some((place, (first, class, placed))) => {
+        let place = match known {
+            Some((place, first, class, placed)) => {
                 self.free_run(first, class);
                 if let Some((heap, ..)) = placed {
                     self.unlink(heap, node);
