@@ -130,10 +130,7 @@ const TIERED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.quality
 /// masked by the source of its selector; the direct value of the session over it said nothing.
 #[test]
 fn a_profile_write_is_judged_at_its_place() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(TIERED),
-        ..Start::default()
-    });
+    let mut host = crate::profile_tables::project_host(TIERED);
     let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"5"}]}"#;
@@ -157,14 +154,6 @@ fn a_profile_write_is_judged_at_its_place() -> Outcome {
 /// Profiles of the tier: `ultra` extends `high`; `low` stands alone.
 const LINEAGE: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 6\n\n[profiles.\"calls.tier\".ultra]\nextends = \"high\"\n\"calls.detail\" = 5\n\n[profiles.\"calls.tier\".low]\n\"calls.quality\" = 1\n";
 
-/// A host whose project file is `LINEAGE`.
-fn lineage_host() -> Host {
-    Host::new(Start {
-        project: Some(LINEAGE),
-        ..Start::default()
-    })
-}
-
 /// A profile is placed where a source chooses it, or a profile that extends it
 /// (`docs/design/reglages.md`, amendment 45, point 16, review round 3): (a) the session
 /// chooses `ultra`, which extends `high`, and holds a direct value over it: a write of `high`
@@ -174,7 +163,7 @@ fn lineage_host() -> Host {
 #[test]
 fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
     let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
-    let mut host = lineage_host();
+    let mut host = crate::profile_tables::project_host(LINEAGE);
     warned(
         &mut host,
         SetCommand::NAME,
@@ -189,7 +178,7 @@ fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
         warned(&mut host, ProfileSetCommand::NAME, profile),
         (true, false)
     );
-    let mut host = lineage_host();
+    let mut host = crate::profile_tables::project_host(LINEAGE);
     warned(
         &mut host,
         ProjectSetCommand::NAME,
@@ -505,12 +494,9 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
 fn a_line_refused_then_admitted_is_taken_back() -> Outcome {
     let long = "a title of the project longer than sixteen bytes";
     // The project caps the texts.
-    let mut host = Host::new(Start {
-        project: Some(
-            "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n",
-        ),
-        ..Start::default()
-    });
+    let mut host = crate::profile_tables::project_host(
+        "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n",
+    );
     // The project file changed outside the commands: it gives a title above the cap. Read
     // again, the title is refused.
     host.put(
@@ -1307,7 +1293,7 @@ fn a_text_that_cannot_be_read_is_found_at_its_place_its_message_alone() -> Outco
 /// failing: the chain followed without its values, the write said acting.
 #[test]
 fn a_profile_under_a_closer_one_that_gives_the_value_is_masked() -> Outcome {
-    let mut host = lineage_host();
+    let mut host = crate::profile_tables::project_host(LINEAGE);
     warned(
         &mut host,
         SetCommand::NAME,

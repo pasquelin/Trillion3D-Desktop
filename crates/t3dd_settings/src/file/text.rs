@@ -319,14 +319,15 @@ pub(crate) fn json_value(value: &Plain, out: &mut String) {
         Plain::List(items) => write_list(items.iter(), json_value, out),
         Plain::Table(fields) => {
             out.push('{');
-            for (at, (key, item)) in fields.iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                json_string(key, out);
-                out.push_str(": ");
-                json_value(item, out);
-            }
+            write_separated(
+                fields,
+                |(key, item), out| {
+                    json_string(key, out);
+                    out.push_str(": ");
+                    json_value(item, out);
+                },
+                out,
+            );
             out.push('}');
         }
     }
@@ -334,19 +335,29 @@ pub(crate) fn json_value(value: &Plain, out: &mut String) {
 
 /// Writes `items` on one line, `[a, b]`, each by `write`: the one writing of a list of the
 /// files, in JSON as in TOML.
-pub(crate) fn write_list<'a, V: 'a>(
-    items: impl Iterator<Item = &'a V>,
-    write: impl Fn(&V, &mut String),
+pub(crate) fn write_list<T>(
+    items: impl IntoIterator<Item = T>,
+    write: impl FnMut(T, &mut String),
     out: &mut String,
 ) {
     out.push('[');
-    for (at, item) in items.enumerate() {
+    write_separated(items, write, out);
+    out.push(']');
+}
+
+/// Writes `items` one after the other, separated by `, `, each by `write`: the one writing of
+/// the entries of a list or of a table of the files, in JSON as in TOML.
+pub(crate) fn write_separated<T>(
+    items: impl IntoIterator<Item = T>,
+    mut write: impl FnMut(T, &mut String),
+    out: &mut String,
+) {
+    for (at, item) in items.into_iter().enumerate() {
         if at > 0 {
             out.push_str(", ");
         }
         write(item, out);
     }
-    out.push(']');
 }
 
 /// A table holding a text and a list, under a bare key and a dotted one: the value the tests

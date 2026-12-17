@@ -94,9 +94,7 @@ fn edit_keeps_comments_and_order() {
             key: setting_key(&index, name),
             value: EntryValue::Value(value),
         }];
-        let Ok(edited) = edit_settings_file(AUTHOR, &edits, &index) else {
-            panic!("{name} is written");
-        };
+        let edited = edited_file(AUTHOR, &edits, &index);
         // One line added, in `[values]` after its last entry; every line of the author there,
         // in its order, comments included.
         let lines: Vec<&str> = edited.lines().collect();
@@ -667,10 +665,7 @@ fn every_edit_settles_its_conflicts() {
             conflict(section, name),
             conflict("values", "shadow.label")
         );
-        let edited = edit_settings_file(&text, &[edit], &index);
-        let Ok(edited) = edited else {
-            panic!("{section}: the file is edited: {edited:?}");
-        };
+        let edited = edited_file(&text, &[edit], &index);
         let Ok(kept) = merge_conflicts(&edited) else {
             panic!("{section}: the conflicts are listed: {edited}");
         };

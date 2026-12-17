@@ -39,7 +39,7 @@ fn chosen_high(text: &'static str) -> Host {
 }
 
 /// A host whose project file is `text`.
-fn project_host(text: &'static str) -> Host {
+pub(crate) fn project_host(text: &'static str) -> Host {
     Host::new(Start {
         project: Some(text),
         ..Start::default()

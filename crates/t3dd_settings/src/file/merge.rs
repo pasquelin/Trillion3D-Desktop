@@ -21,7 +21,7 @@ use crate::file::author::{
     CONFLICT_BASE, CONFLICT_NAME, CONFLICT_OURS, CONFLICT_SECTION, CONFLICT_THEIRS, FORMAT_KEY,
     MERGE_CONFLICT, PROFILES, editable, put_value,
 };
-use crate::file::text::{FLOAT_64_BITS, write_list};
+use crate::file::text::{FLOAT_64_BITS, write_list, write_separated};
 use crate::file::toml_text::{toml_float, toml_string};
 
 /// A conflict: one entry changed on both sides, to two values.
@@ -226,16 +226,17 @@ fn write_sorted_fields<'a, V: 'a>(
     out: &mut String,
 ) {
     let mut fields: Vec<(&str, &V)> = fields.collect();
-    fields.sort_by(|a, b| a.0.cmp(b.0));
+    fields.sort_unstable_by(|a, b| a.0.cmp(b.0));
     out.push('{');
-    for (at, (key, value)) in fields.into_iter().enumerate() {
-        if at > 0 {
-            out.push_str(", ");
-        }
-        toml_string(key, out);
-        out.push_str(" = ");
-        write(value, out);
-    }
+    write_separated(
+        fields,
+        |(key, value), out| {
+            toml_string(key, out);
+            out.push_str(" = ");
+            write(value, out);
+        },
+        out,
+    );
     out.push('}');
 }
 
