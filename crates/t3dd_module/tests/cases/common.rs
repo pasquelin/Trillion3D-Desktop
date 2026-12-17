@@ -1559,22 +1559,16 @@ impl Bench {
         all_on: bool,
         service: &mut SettingsService,
     ) -> Outcome<Self> {
-        let scheduler = scheduler()?;
-        let commands = commands()?;
-        let mut world = world()?;
-        world.install_settings(
+        let mut bench = Self::prepared(present, all_on)?;
+        bench.world.install_settings(
             service.registry_mut().track_born(TrackId::MAIN, None, None),
             service.registry().decl_index(),
         )?;
-        let mut host = prepared_host(present, all_on, &scheduler, &commands)?;
         let set_count = service.registry().set_count();
-        host.launch_recipe(launch_target(&world)?, set_count)?;
-        Ok(Self {
-            scheduler,
-            host,
-            world,
-            commands,
-        })
+        bench
+            .host
+            .launch_recipe(launch_target(&bench.world)?, set_count)?;
+        Ok(bench)
     }
 
     /// The bench of `launched`, every module asked on and installed with `service` lent.

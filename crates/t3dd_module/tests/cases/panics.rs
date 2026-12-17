@@ -246,9 +246,8 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
     assert!(bench.host.trim(TrimScope::All, &mut trimmed, None));
     assert_eq!(SERVE_LOG.of(Step::Trim), ["steady"]);
     assert_eq!(serve(&mut bench.host, &mut ctx).failed, 0);
-    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     drop(opener);
-    assert!(bench.close_idle(), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -577,9 +576,8 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
         "{said:?}"
     );
     assert_eq!(said.len(), 3, "{said:?}");
-    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     drop((TRIM_HELD.opener.take()?, TRIM_CHILD_HELD.opener.take()?));
-    assert!(bench.close_idle(), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 

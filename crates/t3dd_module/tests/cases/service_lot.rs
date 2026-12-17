@@ -9,11 +9,11 @@ use std::time::Instant;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Bench, KeptOpener, Log, SPENT_LOT, Step, Witness, ask, closed, commands, install_launch,
-    prepared_host_on, present, result, scheduler, serve, serve_in, until, witness, world,
+    Bench, KeptOpener, Log, SPENT_LOT, Step, Witness, ask, install_launch, present, result, serve,
+    serve_in, until, witness,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{EngineError, NanoDuration, Nanos};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::commands::ModuleStatusCommand;
@@ -89,32 +89,23 @@ const OWN: [&str; 3] = ["own_a", "own_b", "own_c"];
 /// is already past.
 #[test]
 fn module_deadline_counts_from_its_own_start() -> Outcome {
-    let clock = MonotonicClock::start();
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host_on(
-        &[&P_OWN_A, &P_OWN_B, &P_OWN_C],
-        true,
-        &scheduler,
-        &commands,
-        clock,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_OWN_A, &P_OWN_B, &P_OWN_C], true)?;
+    // The clock of the host: that of its registry.
+    let clock = bench.commands.clock();
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let age = NanoDuration::from_duration(LOT_AGE);
     assert!(until(|| clock.now().0 >= age.0));
-    ask_off(&host, &OWN, 18)?;
+    ask_off(&bench.host, &OWN, 18)?;
     let lot = LotBudget {
         started: Nanos(0),
         duration: NanoDuration(clock.now().0.saturating_mul(2)),
     };
-    let report = serve_in(&mut host, &mut ctx, lot);
+    let report = serve_in(&mut bench.host, &mut ctx, lot);
     assert_eq!(report.stopped, 3, "{report:?}");
     assert!(!report.unfinished, "{report:?}");
     assert_eq!(OWN_LOG.of(Step::Stop), ["own_c", "own_b", "own_a"]);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 

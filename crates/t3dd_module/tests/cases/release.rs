@@ -18,15 +18,8 @@ static P_KEPT: PresentModule = present("kept_recipe", &[], &KEPT);
 fn a_host_dropped_after_a_recipe_given_back_gives_its_board_back() -> Outcome {
     let mut bench = Bench::prepared(&[&P_KEPT], false)?;
     let launch = bench.host.launch_recipe(launch_target(&bench.world)?, 0)?;
-    // The drop of the host is what the test looks at: done by hand, the scheduler stopped after.
-    let Bench {
-        host, scheduler, ..
-    } = bench;
-    host.board().give_recipe_back(launch);
-    let board = Arc::downgrade(&host.board());
-    drop(host);
-    scheduler.stop();
-    assert!(board.upgrade().is_none());
+    bench.host.board().give_recipe_back(launch);
+    assert!(bench.close(), "the host kept its board");
     Ok(())
 }
 

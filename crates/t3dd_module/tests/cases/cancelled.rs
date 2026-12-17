@@ -60,7 +60,6 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
             head_of(codes::GRAPHS_REFUSED.as_str())
         ]]
     );
-    drop(heard);
     assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

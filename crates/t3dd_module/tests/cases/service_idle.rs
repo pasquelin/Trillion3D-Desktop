@@ -232,7 +232,6 @@ fn a_switch_on_waiting_for_an_earlier_thread_costs_no_spin() -> Outcome {
     let looks = ran.as_nanos() / u128::from(STEP.0);
     let most = usize::try_from(looks).unwrap_or(usize::MAX) + 2 + 2;
     assert!(passes <= most, "{passes} passes, at most {most}");
-    drop(service);
     assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
@@ -293,7 +292,6 @@ fn a_held_offer_past_its_wait_is_refused_on_time() -> Outcome {
         "refused {took:?} after the wait began, before its time {wait:?}"
     );
     HELD_SEEN.release();
-    drop(service);
     assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

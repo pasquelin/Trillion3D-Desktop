@@ -170,13 +170,7 @@ fn enable_while_a_failed_start_ends_is_played_at_its_outcome() -> Outcome {
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let again_latch = AGAIN_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
-    let place = u32::try_from(
-        bench
-            .host
-            .board()
-            .place_of("fallen_again")
-            .ok_or("the module")?,
-    )?;
+    let place = u32::try_from(place(&bench.host, "fallen_again")?)?;
     ask(&bench.host, "fallen_again", true, 31)?;
     // A lot with no graphs said in force: the switch-on waits for those the test refuses.
     serve_only(&mut bench.host, &mut ctx);
@@ -261,7 +255,7 @@ fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
     let rebound_first = REBOUND_FIRST.held();
     let rebound_second = REBOUND_SECOND.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
-    let place = u32::try_from(bench.host.board().place_of("rebound").ok_or("the module")?)?;
+    let place = u32::try_from(place(&bench.host, "rebound")?)?;
     ask(&bench.host, "rebound", true, 33)?;
     serve_only(&mut bench.host, &mut ctx);
     assert!(until(|| REBOUND_PREPARED.load(Ordering::Acquire) == 1));
@@ -332,13 +326,7 @@ fn disable_while_a_failed_start_ends_says_its_stop() -> Outcome {
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let off_latch = OFF_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
-    let place = u32::try_from(
-        bench
-            .host
-            .board()
-            .place_of("fallen_off")
-            .ok_or("the module")?,
-    )?;
+    let place = u32::try_from(place(&bench.host, "fallen_off")?)?;
     ask(&bench.host, "fallen_off", true, 41)?;
     serve_only(&mut bench.host, &mut ctx);
     assert!(until(|| OFF_LATCH.prepared() == 1));
@@ -437,13 +425,7 @@ fn enable_then_disable_while_a_failed_start_ends_says_the_start_cancelled() -> O
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let latch = AGAIN_OFF_LATCH.held();
     let mut ctx = ServiceContext::main(&mut bench.world);
-    let place = u32::try_from(
-        bench
-            .host
-            .board()
-            .place_of("fallen_on_then_off")
-            .ok_or("the module")?,
-    )?;
+    let place = u32::try_from(place(&bench.host, "fallen_on_then_off")?)?;
     let mut heard = Heard::of(&bench.commands, &["module.start_failed", "module.stopped"])?;
     ask(&bench.host, "fallen_on_then_off", true, 31)?;
     serve_only(&mut bench.host, &mut ctx);

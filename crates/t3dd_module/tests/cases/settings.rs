@@ -215,7 +215,7 @@ impl RunningModule for Counted {
 
 /// The bench of the counted module, installed with the recipe of the launch, its world reading
 /// the set of the settings service it was lent, and that service.
-fn counted_host(present: &'static PresentModule) -> Outcome<(Bench, SettingsService)> {
+fn counted_bench(present: &'static PresentModule) -> Outcome<(Bench, SettingsService)> {
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
     let bench = Bench::installed(&[present], &mut service)?;
@@ -238,7 +238,7 @@ pub(super) const WRITTEN_WIDTH: u64 = 12;
 /// nothing: the room of the ranks was reserved at the recipe of the launch.
 #[test]
 fn a_first_set_change_allocates_nothing() -> Outcome {
-    let (mut bench, mut service) = counted_host(&P_FIRST_COUNTED)?;
+    let (mut bench, mut service) = counted_bench(&P_FIRST_COUNTED)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     let at_install = FIRST_COUNTS.told();
     write_setting(
@@ -308,7 +308,7 @@ const STEADY_CHANGES: u64 = 64;
 /// lot that tells it allocates.
 #[test]
 fn set_change_reaches_its_module_without_allocation() -> Outcome {
-    let (mut bench, mut service) = counted_host(&P_MANY_COUNTED)?;
+    let (mut bench, mut service) = counted_bench(&P_MANY_COUNTED)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     let mut allocations = 0;
     for width in 1..=STEADY_CHANGES {
