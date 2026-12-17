@@ -716,10 +716,11 @@ fn a_source_let_go_has_its_leftovers_ended_at_the_next_sorting() -> Outcome {
     registry
         .subscribe(local.id(), &[topic])
         .ok_or("a subscription")?;
-    let CallTicket::Ready(asked) = local.call(&registry, CallRequest::json("demo.remove", "{}"))
-    else {
-        return Err("a person is asked".into());
-    };
+    let asked = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("demo.remove", "{}"),
+    )?;
     assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
     drop(local);
     // No opening of the place: the next sorting of events ends what it left.
@@ -1631,10 +1632,11 @@ fn a_source_let_go_leaves_nothing_to_the_next() -> Outcome {
         .ok_or("a subscription")?;
     queued_set(&registry, &mut local, 1)?;
     queued_set(&registry, &mut local, 2)?;
-    let CallTicket::Ready(asked) = local.call(&registry, CallRequest::json("demo.remove", "{}"))
-    else {
-        return Err("a person is asked".into());
-    };
+    let asked = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("demo.remove", "{}"),
+    )?;
     assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
     track.step(&registry);
     drop(local);

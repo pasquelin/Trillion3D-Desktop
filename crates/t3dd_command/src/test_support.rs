@@ -228,7 +228,7 @@ pub fn answered_now(
 }
 
 /// The envelope of `ticket`, the ticket of a call of `name`: a call that waits is refused, named.
-pub fn ready_now(ticket: CallTicket, name: &str) -> Result<Box<Envelope>, String> {
+pub(crate) fn ready_now(ticket: CallTicket, name: &str) -> Result<Box<Envelope>, String> {
     ticket
         .ready()
         .ok_or_else(|| format!("{name} waits for a boundary: it should answer at once"))
