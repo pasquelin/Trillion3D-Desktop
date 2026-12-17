@@ -4,6 +4,7 @@
 //! test ends within a bound of time, or fails; none depends on a delay: each waits for a fact,
 //! and a task that holds a worker holds it until the test lets go.
 
+mod applied;
 mod l5_common;
 mod l5_events;
 mod poll;
@@ -24,6 +25,7 @@ use t3dd_tasks::{
     TaskContext, TaskError, TaskEvents, TaskKind, TaskPayload, TaskTraits, WorkerList, codes,
 };
 
+use applied::applied;
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_events::payloads;
@@ -184,13 +186,6 @@ static CHECK: TaskKind = TaskKind {
 
 /// The tasks a burst posts in each band.
 const BURST: u64 = 200;
-
-/// `config` applied to `scheduler` on `topology`; a refusal fails the test, said.
-fn applied(scheduler: &Scheduler, config: &SchedulerConfig, topology: &t3dd_topology::CpuTopology) {
-    if let Err(error) = scheduler.apply(config, topology) {
-        panic!("{error}");
-    }
-}
 
 /// The workers of frame of `scheduler`, one of service beside, grown to three: once the four
 /// live, a burst of checks of a tag of its own posted in the band of a frame ran, and every

@@ -3,6 +3,7 @@
 //! read, what the two of class `control` change, their plans, their refusals, and the topics
 //! the lot emits. Every test ends within a bound of time, or fails.
 
+mod applied;
 mod graph_slot;
 mod l5_common;
 mod l5_events;
@@ -35,6 +36,7 @@ use t3dd_topology::{
     TopologyDescription, TopologyFact,
 };
 
+use applied::applied;
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_events::payloads;
@@ -346,9 +348,7 @@ fn a_clock_too_coarse_stays_the_reason() {
         // A threshold of return posed empty, then given back: the clock stays the reason.
         for release in [ProbeValue::Empty, ProbeValue::Rule] {
             config.throttle.release_factor = release;
-            if let Err(error) = scheduler.apply(&config, &one_level(2)) {
-                panic!("{error}");
-            }
+            applied(&scheduler, &config, &one_level(2));
             assert_eq!(blocked(), "clock_too_coarse", "{release:?}");
         }
     });
@@ -375,9 +375,7 @@ fn a_value_of_the_probe_posed_empty_blocks_it_and_says_so() {
         config.throttle.release_factor = ProbeValue::Set(1.2);
         config.throttle.slowdown_factor = ProbeValue::Set(1.5);
         config.throttle.level_ratio = ProbeValue::Empty;
-        if let Err(error) = scheduler.apply(&config, &one_level(2)) {
-            panic!("{error}");
-        }
+        applied(&scheduler, &config, &one_level(2));
         assert_ne!(
             scheduler.throttle_reading().blocked,
             Some(ProbeBlocked::ValuePosedEmpty)
@@ -775,18 +773,14 @@ fn editor_lowers_its_class_while_child_plays() {
         // A child game starts: the editor host poses the class while it plays.
         config.frame_class = sets.frame_class_of(HostKind::Editor, true);
         assert_eq!(config.frame_class, ThreadClass::Standard);
-        if let Err(error) = scheduler.apply(&config, &one_level(4)) {
-            panic!("{error}");
-        }
+        applied(&scheduler, &config, &one_level(4));
         assert!(until(|| nudge(&scheduler)
             && frame_classes(&registry)
                 .iter()
                 .all(|class| class == "standard")));
         // It ends: the class comes back.
         config.frame_class = sets.frame_class_of(HostKind::Editor, false);
-        if let Err(error) = scheduler.apply(&config, &one_level(4)) {
-            panic!("{error}");
-        }
+        applied(&scheduler, &config, &one_level(4));
         assert!(until(|| nudge(&scheduler)
             && frame_classes(&registry)
                 .iter()
@@ -999,9 +993,7 @@ fn state_topics_follow_the_scheduler() {
         assert_eq!(events.observe(&registry, &scheduler), 0, "nothing changed");
         // One worker less: `task.workers.changed`, with the numbers applied.
         config.frame_workers = Count::Set(1);
-        if let Err(error) = scheduler.apply(&config, &one_level(4)) {
-            panic!("{error}");
-        }
+        applied(&scheduler, &config, &one_level(4));
         assert_eq!(events.observe(&registry, &scheduler), 1);
         let workers = payloads(&registry, &mut sorter, topics[0]);
         assert_eq!(workers.len(), 1);
@@ -1180,9 +1172,7 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
         let total_before = whole.activity.total_ns;
         // Off: no time, the plan still said.
         config.graph.node_timing = false;
-        if let Err(error) = scheduler.apply(&config, &one_level(4)) {
-            panic!("{error}");
-        }
+        applied(&scheduler, &config, &one_level(4));
         run_once(&mut me, slot);
         let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         assert!(!graph.node_timing);
@@ -1341,9 +1331,7 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         // held: the time of every node, as the start read it.
         let mut toggled = |on: bool, timing: bool| -> GraphReport {
             config.graph.node_timing = on;
-            if let Err(error) = scheduler.apply(&config, &one_level(4)) {
-                panic!("{error}");
-            }
+            applied(&scheduler, &config, &one_level(4));
             hold.armed.store(true, Ordering::Release);
             hold.held.store(false, Ordering::Release);
             hold.released.store(false, Ordering::Release);
@@ -1357,9 +1345,7 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
                 "the node is held"
             );
             config.graph.node_timing = timing;
-            if let Err(error) = scheduler.apply(&config, &one_level(4)) {
-                panic!("{error}");
-            }
+            applied(&scheduler, &config, &one_level(4));
             drop(released);
             assert!(matches!(
                 me.wait(ticket),

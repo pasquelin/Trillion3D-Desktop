@@ -5,6 +5,7 @@
 //! never one left by an earlier panic of the thread (amendment 25 points 13 and 15).
 //! In a program of its own: it reads the journal of the process.
 
+mod applied;
 mod graph_slot;
 mod l5_common;
 mod l5_graphs;
@@ -17,6 +18,7 @@ use t3dd_tasks::{
     TaskFault, WorkPlan,
 };
 
+use applied::applied;
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_graphs::{install, participant, run_once, slot};
@@ -140,9 +142,7 @@ fn the_stack_of_a_panic_is_written_at_the_service_point() {
         // system that panics after.
         assert!(std::panic::catch_unwind(panic_nobody_reports).is_err());
         config.graph.capture_backtrace = false;
-        if let Err(error) = scheduler.apply(&config, &one_level(2)) {
-            panic!("{error}");
-        }
+        applied(&scheduler, &config, &one_level(2));
         for system in scheduler.suspended_systems() {
             if let Err(error) = scheduler.resume_system(system.slot, system.node) {
                 panic!("{error}");
