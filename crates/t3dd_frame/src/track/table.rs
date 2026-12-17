@@ -419,6 +419,11 @@ impl TrackTable {
         self.groups.get(usize::from(id.0))?.as_ref()
     }
 
+    /// The group `id`, to take its check for a lot of service and give it back.
+    pub(crate) fn group_mut(&mut self, id: GroupId) -> Option<&mut TrackGroup> {
+        self.groups.get_mut(usize::from(id.0))?.as_mut()
+    }
+
     /// The group of the track `id`, if it has one.
     pub fn group_of(&self, id: TrackId) -> Option<(GroupId, &TrackGroup)> {
         let group = self.get(id)?.group?;

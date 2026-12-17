@@ -4,21 +4,25 @@
 //! within a bound of time, never for a delay.
 
 mod attach_answer;
+mod graph_slot;
 mod journal_lines;
 mod l2_common;
 mod poll;
+mod stop_by_a_task;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until, until_within};
 
 use attach_answer::AttachAnswer;
+use graph_slot::reserved_slot;
 use journal_lines::journal_lines;
 use l2_common::{one_level, quiet_config, until, within};
+use stop_by_a_task::stop_by_a_task;
 use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::{JobPriority, JobStep};
-use t3dd_tasks::test_support::DOES_NOTHING;
+use t3dd_tasks::test_support::{DOES_NOTHING, installed};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, Family, FrameTask,
     GraphError, GraphSpec, JobTraits, NativeThreads, NoThreads, NodeKind, NodeOrigin, NodeSpec,
@@ -741,16 +745,8 @@ fn a_child_run_now_that_panics_gives_its_slot_back() {
             NodeKind::Parallel(Box::new(FillsThenPanics)),
         );
         node.origin = NodeOrigin::Template;
-        let compiled = scheduler
-            .compile_graph(GraphSpec::new("test", vec![node]))
-            .unwrap_or_else(|error| panic!("{error}"));
-        let Ok(graph) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        let slot = scheduler
-            .reserve_graph_slot()
-            .unwrap_or_else(|error| panic!("{error}"));
-        assert!(scheduler.install_graph(slot, graph).is_ok());
+        let slot = reserved_slot(&scheduler);
+        installed(&scheduler, slot, GraphSpec::new("test", vec![node]));
         let ticket = me
             .run_graph(slot, Band::Frame, VersionBase(0))
             .unwrap_or_else(|error| panic!("{error}"));
@@ -1373,29 +1369,7 @@ fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
             },
         )?;
         assert!(until(|| began.load(Ordering::Acquire)));
-        let mut me = scheduler.attach_current_thread(
-            AttachedRole::Participant("stopper"),
-            CoreOccupancy::Sleeping,
-        )?;
-        let stopper = Arc::clone(&scheduler);
-        let stopped = Arc::new(AtomicBool::new(false));
-        let noted = Arc::clone(&stopped);
-        scheduler.spawn_boxed(
-            Band::Frame,
-            TaskTraits::default(),
-            Box::new(move |_| {
-                let _ = stopper.stop_here();
-                noted.store(true, Ordering::Release);
-            }),
-        )?;
-        assert!(until(|| {
-            assert!(
-                me.pump(NanoDuration(u64::MAX)).is_ok(),
-                "the pump was refused"
-            );
-            stopped.load(Ordering::Acquire)
-        }));
-        drop(me);
+        stop_by_a_task(&scheduler, |done| until(done))?;
         drop(released);
         assert!(
             until(|| dropped.load(Ordering::Acquire)),

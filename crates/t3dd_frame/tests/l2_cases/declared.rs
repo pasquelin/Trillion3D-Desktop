@@ -157,8 +157,8 @@ type Outside = fn(&mut FrameSettings, bool);
 /// Every line of bounds of `FrameSettings::check`: the setting, how its field is set just
 /// outside its bounds (the lower one with `false`, the upper one with `true`), and whether
 /// both sides can be written: a divisor of a variable step under its lower bound cannot, its
-/// type refuses zero.
-fn every_line() -> [(SettingRef, Outside, bool); 19] {
+/// type refuses zero; a timer slack under its lower bound, 0, cannot either.
+fn every_line() -> [(SettingRef, Outside, bool); 20] {
     [
         (
             FrameTracksSettings::INITIAL,
@@ -315,6 +315,13 @@ fn every_line() -> [(SettingRef, Outside, bool); 19] {
                 s.wait_play_slice_us = outside_u32(&FrameWaitSettings::PLAY_SLICE_US_RANGE, above)
             },
             true,
+        ),
+        (
+            FrameWaitSettings::TIMER_SLACK_NS,
+            |s, above| {
+                s.wait_timer_slack_ns = outside_u32(&FrameWaitSettings::TIMER_SLACK_NS_RANGE, above)
+            },
+            false,
         ),
     ]
 }

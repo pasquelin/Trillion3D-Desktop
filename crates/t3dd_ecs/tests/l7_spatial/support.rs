@@ -19,6 +19,11 @@ pub use crate::shared::{
 
 use crate::runner::Shape;
 
+/// A placement at the origin, unturned, of scale one.
+pub fn at_origin() -> Placement {
+    placement([0.0; 3], 0.0, [1.0; 3])
+}
+
 /// A test world of the types of `components`, which keeps its hierarchy as every world does;
 /// small chunks put a tree across many.
 pub fn world_of(components: &[&'static ComponentSet]) -> Result<TestWorld, EcsError> {

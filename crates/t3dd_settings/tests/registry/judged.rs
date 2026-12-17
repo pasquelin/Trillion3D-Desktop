@@ -1203,14 +1203,8 @@ fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
         vec![set("render.level", SettingValue::Name(interned("high")))],
         0,
     );
-    let [ReplyOutcome::Written(Err(t3dd_settings::Refusal::Judged { refused }))] = &replies[..]
-    else {
-        panic!("the choice is refused: {replies:?}");
-    };
-    let [(path, _, error)] = &refused[..] else {
-        panic!("one line refused: {refused:?}");
-    };
-    assert_eq!(&**path, "");
+    let (path, error) = crate::the_one_line_judged(&replies);
+    assert_eq!(path, "");
     assert_eq!(
         &*error.message,
         "render.level: the profile high it chooses breaks the check of pair.settings: the low \
@@ -1605,13 +1599,5 @@ fn a_dry_run_of_a_common_value_is_judged_in_each_world() {
         vec![set("lane.low", SettingValue::Float(1.8))],
         0,
     );
-    assert!(
-        matches!(
-            &replies[..],
-            [ReplyOutcome::Written(Err(
-                t3dd_settings::Refusal::Judged { .. }
-            ))]
-        ),
-        "the write is refused as its dry run: {replies:?}"
-    );
+    crate::assert_judged(&replies);
 }

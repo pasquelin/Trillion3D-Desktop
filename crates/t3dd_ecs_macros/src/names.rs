@@ -30,6 +30,46 @@ pub(crate) fn engine_check(
     quote::quote_spanned! {span=> const _: () = { #check }; }
 }
 
+/// A name key an attribute gives the engine (`base.name_key_invalid` otherwise): the name of a
+/// family of systems, the key of a link in its setting. One rule, said the same way where the text
+/// is read and in the constant that checks it again.
+pub(crate) struct NameKeyRule {
+    /// What the key names, the start of the message.
+    pub(crate) what: &'static str,
+    /// A key that follows the rule and one that does not, the end of the message.
+    pub(crate) example: &'static str,
+}
+
+impl NameKeyRule {
+    /// The message of a key that breaks the rule.
+    fn message(&self) -> String {
+        format!(
+            "{} is a name key (`base.name_key_invalid`): one segment `[a-z][a-z0-9_]*`, without a \
+             dot, of `NAME_KEY_MAX_BYTES` bytes at most ({})",
+            self.what, self.example
+        )
+    }
+
+    /// Refuses `key` where it is written when it is not one segment.
+    pub(crate) fn check(&self, key: &syn::LitStr) -> syn::Result<()> {
+        if is_segment(&key.value()) {
+            Ok(())
+        } else {
+            Err(syn::Error::new(key.span(), self.message()))
+        }
+    }
+
+    /// The constant that checks `key` again with the engine's grammar, its length as its
+    /// segment (`engine_check`).
+    pub(crate) fn engine_check(&self, key: &syn::LitStr) -> proc_macro2::TokenStream {
+        engine_check(
+            key.span(),
+            &quote::quote!(::t3dd_ecs::__support::is_name_key(#key)),
+            &self.message(),
+        )
+    }
+}
+
 /// Refuses a name of module that is not one segment, at `span`.
 pub(crate) fn check_module(text: &str, span: Span) -> syn::Result<()> {
     if is_segment(text) {

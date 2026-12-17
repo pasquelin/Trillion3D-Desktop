@@ -342,8 +342,7 @@ fn a_job_end_has_its_place() -> Outcome {
 fn a_local_job_end_is_kept_for_job_status() -> Outcome {
     let registry = local_registry(&settings())?;
     let runner = held_jobs(&registry);
-    let endpoint = Arc::new(AtomicUsize::new(0));
-    assert!(registry.set_waker(Box::new(CountingWaker(Arc::clone(&endpoint)))));
+    let endpoint = super::endpoint_waits::count_endpoint_wakes(&registry);
     let (mut local, _) = open_local(&registry)?;
     let pending = local
         .call(&registry, CallRequest::json("demo.run", "{}"))
@@ -647,33 +646,16 @@ fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
         track.step(&registry);
         assert!(local.next_answer(&registry).is_some());
     }
-    let script = local
-        .call(&registry, CallRequest::json("session.export_script", "{}"))
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| result.script.clone())
-        })
-        .ok_or("a script")?;
+    let script = super::local::exported_script(
+        local.call(&registry, CallRequest::json("session.export_script", "{}")),
+    )?;
     track.world.value = 0;
     // A replay by `script.run`: its calls come from the source of its run (`REPLAYED_SOURCE`),
     // never the number of the local source; their answers go to the box of the script, never to
     // the local place.
-    let replay = serde_json::json!({"script": script, "timing": "asap"}).to_string();
-    let pending = registry
-        .call(&mut interface(), CallRequest::json("script.run", &replay))
-        .ready()
-        .ok_or("now")?;
-    assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    let (report, _) =
-        super::lot::run_until_answered(&registry, &runner, &mut track, pending.invocation, 400);
-    let report = report.ok_or("a report")?;
-    let lines = report
-        .result_as::<crate::scripts::ScriptReport>()
-        .ok_or("the report")?;
-    assert_eq!(lines.status, "done", "{report:?}");
-    assert_eq!(lines.lines.len(), 3);
+    let (lines, run) =
+        super::local::replayed_asap(&registry, &runner, &mut track, &mut interface(), &script)?;
+    assert_eq!(lines, 3);
     assert_eq!(track.world.value, 3, "the replay ran");
     assert!(
         local.next_answer(&registry).is_none(),
@@ -689,7 +671,7 @@ fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
     // source it recorded in its stamp. An answer of a run that bore the number of the local
     // source would still go to the outbound queue, which hands it to its script: `run` is read
     // before the range of the number.
-    let replayed = SourceId::replay(pending.invocation.source.run.max(1), local.id());
+    let replayed = SourceId::replay(run.source.run.max(1), local.id());
     registry.send_out(unplaced(replayed, 9));
     assert!(local.next_answer(&registry).is_none());
     let shared = drain(&registry);
@@ -788,8 +770,7 @@ fn send_out_finds_a_local_place_without_a_walk() -> Outcome {
 #[test]
 fn an_event_of_a_local_subscription_wakes_its_source() -> Outcome {
     let registry = local_registry(&settings())?;
-    let endpoint = Arc::new(AtomicUsize::new(0));
-    assert!(registry.set_waker(Box::new(CountingWaker(Arc::clone(&endpoint)))));
+    let endpoint = super::endpoint_waits::count_endpoint_wakes(&registry);
     let mut sorter = registry.event_sorter().ok_or("the sorter")?;
     let topic = registry.topic("job.finished").ok_or("the topic")?;
     let (local, wakes) = open_local(&registry)?;
@@ -1738,8 +1719,7 @@ fn the_overflow_follows_a_smaller_capacity() -> Outcome {
 #[test]
 fn the_endpoint_is_woken_for_the_subscriptions_of_the_other_sources_only() -> Outcome {
     let registry = local_registry(&settings())?;
-    let endpoint = Arc::new(AtomicUsize::new(0));
-    assert!(registry.set_waker(Box::new(CountingWaker(Arc::clone(&endpoint)))));
+    let endpoint = super::endpoint_waits::count_endpoint_wakes(&registry);
     let mut sorter = registry.event_sorter().ok_or("the sorter")?;
     let topic = registry.topic("job.finished").ok_or("the topic")?;
     let mut sort = |registry: &Registry| {

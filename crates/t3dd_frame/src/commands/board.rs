@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
 
-use t3dd_base::{Nanos, Rate, TrackId};
+use t3dd_base::{NameKey, Nanos, Rate, TrackId};
 use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
 
 use words::{Words, WordsIn, WordsOut, fixed_records, in_words};
@@ -26,10 +26,14 @@ use words::{Words, WordsIn, WordsOut, fixed_records, in_words};
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::{ClockSourceKind, ClockSourceState};
 use crate::conductor::{
-    ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, ViewRunState,
-    WaitMethod, WaitPrecision,
+    ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, PublishRequest,
+    ViewRunState, WaitMethod, WaitPrecision,
 };
+use crate::history::{HistoryLimits, HistoryPost, ImageRecord, QuotaRecord};
+use crate::idle::{AWAKE_NAMES_SAID, AwakeBy};
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
+use t3dd_base::TickIndex;
+use t3dd_command::{InvocationId, Registry, TopicId};
 
 /// Fixed (structure): the records a ring of the board keeps, the one a reader may be reading
 /// and the ones written meanwhile; only the newest is ever read.
@@ -101,6 +105,52 @@ impl StateWord {
             Self::Awake => "awake",
             Self::Asleep => "asleep",
             Self::Paused => "paused",
+        }
+    }
+}
+
+/// The control that holds a track, as the board keeps it (`frame.md` amendment 14 point 137
+/// (e)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HoldWord {
+    /// No control holds it.
+    Free,
+    /// A track alone plays the steps of a `frame.step`.
+    Stepping,
+    /// A track alone plays the steps of a `frame.idle.check`.
+    IdleChecking,
+    /// Its group stops at a common step.
+    GroupStopping,
+    /// Its group plays the steps of a `frame.step`.
+    GroupStepping,
+    /// Its group is checked before it plays again.
+    GroupChecking,
+    /// A lot of its group failed: each track stops, and the calls fail.
+    GroupFailing,
+}
+
+// Every variant at its rank, the word the board keeps it as.
+t3dd_base::define_choice_table!(pub(crate) HoldWord {
+    Free,
+    Stepping,
+    IdleChecking,
+    GroupStopping,
+    GroupStepping,
+    GroupChecking,
+    GroupFailing
+} read wide);
+
+impl HoldWord {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "none",
+            Self::Stepping => "stepping",
+            Self::IdleChecking => "idle_checking",
+            Self::GroupStopping => "group_stopping",
+            Self::GroupStepping => "group_stepping",
+            Self::GroupChecking => "group_checking",
+            Self::GroupFailing => "group_failing",
         }
     }
 }
@@ -240,7 +290,145 @@ in_words! {
         pub due: DueWord,
         /// The real instant its next step is due, when it is due at one.
         pub due_at: Option<u64>,
+        /// The control that holds it.
+        pub hold: TrackHold,
+        /// The values of the settings of its clock that may be `auto`, as asked.
+        pub asked: TrackAsked,
+        /// The systems present that kept it awake at its last decision.
+        pub awake: TrackAwake,
+        /// Its lots that failed, by kind (steps, service): what `frame.stage_failed` says.
+        pub failed: [u64; LotKind::TRACK_KINDS],
+        /// Its lots of service that failed in a row, the next one held back by a wait.
+        pub service_failures: u32,
     }
+}
+
+in_words! {
+    /// The values of the settings of the clock of a track that may be `auto`, as asked, beside
+    /// the values in effect (`frame.md` amendment 14 point 137 (b)): none is the rule `auto`.
+    /// Kept in its record, and flattened into the tracks of `frame.status` and
+    /// `frame.track.describe`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.track_asked", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct TrackAsked {
+        /// `frame.sim.max_ticks_per_job` as asked; none: the rule `auto`.
+        pub max_ticks_per_job_asked: Option<u32>,
+        /// `frame.sim.max_backlog_ticks` as asked; none: the rule `auto`.
+        pub max_backlog_ticks_asked: Option<u32>,
+        /// `frame.pipeline.max_pending_ticks` as asked; none: the rule `auto`.
+        pub max_pending_ticks_asked: Option<u32>,
+        /// `frame.sim.variable.max_step_ticks` as asked; none: the rule `auto`.
+        pub max_step_ticks_asked: Option<u32>,
+        /// `frame.lockstep.substeps` as asked; none: the rule `auto`.
+        pub lockstep_substeps_asked: Option<u32>,
+    }
+}
+
+impl TrackAsked {
+    /// The values `clock` asks.
+    pub(crate) fn of(clock: &crate::conductor::TrackClockSettings) -> Self {
+        Self {
+            max_ticks_per_job_asked: clock.max_ticks_per_job,
+            max_backlog_ticks_asked: clock.max_backlog_ticks,
+            max_pending_ticks_asked: clock.max_pending_ticks,
+            max_step_ticks_asked: clock.max_step_ticks,
+            lockstep_substeps_asked: clock.lockstep_substeps,
+        }
+    }
+}
+
+/// Fixed (format): the names a word of `TrackAwake` holds, one in each half of 32 bits.
+const NAMES_PER_WORD: usize = 2;
+
+/// Fixed (format): the words of the names of the systems that keep a track awake, two names to
+/// a word.
+const AWAKE_WORDS: usize = AWAKE_NAMES_SAID.div_ceil(NAMES_PER_WORD);
+
+/// Fixed (format): the words an event of the board carries, the first ones of its payload, the
+/// others zero.
+const BOARD_EVENT_WORDS: usize = 4;
+
+/// Fixed (format): the half of a word of names where no name is.
+const NO_NAME: u64 = u32::MAX as u64;
+
+in_words! {
+    /// The systems present that kept a track awake at the last decision of its node 10
+    /// (`frame.md` amendment 14 point 137 (a)): how many, and the numbers of the names of the
+    /// first `AWAKE_NAMES_SAID`, two to a word.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) struct TrackAwake {
+        /// How many systems present kept it awake.
+        pub(crate) count: u32,
+        /// The numbers of their names, two to a word, the low half first.
+        pub(crate) names: [u64; AWAKE_WORDS],
+    }
+}
+
+impl TrackAwake {
+    /// What `by` says.
+    pub(crate) fn of(by: &AwakeBy) -> Self {
+        let mut names = [NO_NAME | (NO_NAME << 32); AWAKE_WORDS];
+        for (word, pair) in names.iter_mut().zip(by.names.chunks(NAMES_PER_WORD)) {
+            let half =
+                |name: Option<&Option<u32>>| name.copied().flatten().map_or(NO_NAME, u64::from);
+            *word = half(pair.first()) | (half(pair.get(1)) << 32);
+        }
+        Self {
+            count: by.count,
+            names,
+        }
+    }
+
+    /// The numbers of the names it holds, in their order.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = u32> + '_ {
+        self.names
+            .iter()
+            .flat_map(|word| [*word & NO_NAME, *word >> 32])
+            .filter(|half| *half != NO_NAME)
+            .filter_map(|half| u32::try_from(half).ok())
+    }
+}
+
+impl Default for TrackAwake {
+    fn default() -> Self {
+        Self::of(&AwakeBy::default())
+    }
+}
+
+in_words! {
+    /// The control that holds a track, and the answers it holds for the calls the track
+    /// received: kept in its record (`frame.md` amendment 14 point 137 (e)).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct TrackHold {
+        /// What holds it.
+        pub kind: HoldWord,
+        /// The step it pauses at, or stops at, under the control; none when free.
+        pub until: Option<u64>,
+        /// The step the steps of the control began at, for steps played under it (a
+        /// `frame.step` of a track alone or of a group, a `frame.idle.check` of a track alone);
+        /// none otherwise, the check of a group included: what `frame.stepped` says they began
+        /// at.
+        pub since: Option<u64>,
+        /// Where the last steps played under a control (a `frame.step` or a
+        /// `frame.idle.check`) ended: the next step of the track when the control ended them,
+        /// by their last step, a pause, a resume or a fault; none until then. What
+        /// `frame.stepped` says they ended at.
+        pub ended: Option<u64>,
+        /// The answers the control holds for the calls the track received.
+        pub receipts: u32,
+    }
+}
+
+impl TrackHold {
+    /// No control.
+    pub const FREE: Self = Self {
+        kind: HoldWord::Free,
+        until: None,
+        since: None,
+        ended: None,
+        receipts: 0,
+    };
 }
 
 in_words! {
@@ -320,6 +508,9 @@ in_words! {
         pub live: bool,
         /// Its number.
         pub output: u16,
+        /// The number of its interned name, kept when it was added; none when the table of
+        /// names had no room for it.
+        pub name: Option<u32>,
         /// Its place, its group and whether it sets the phase.
         pub place: OutputPlace,
         /// Its images and their times.
@@ -335,6 +526,15 @@ in_words! {
         /// A stage that may skip and does not rest: the instant after which it counts as hidden
         /// if no image shows it before, on the clock of the engine.
         pub hidden_after_ns: Option<u64>,
+        /// Its images that failed: what `frame.stage_failed` says.
+        pub failed: u64,
+        /// The changes of the case of its cadences its last image said: what
+        /// `frame.cadence_changed` follows.
+        pub case_changes: u64,
+        /// That case, by its rank, when an image said it.
+        pub case: Option<u64>,
+        /// The period of its images, in nanoseconds, when it has a cadence of its own.
+        pub period_ns: Option<u64>,
     }
 }
 
@@ -422,6 +622,8 @@ in_words! {
         pub phase_master: Option<u16>,
         /// Whether the name of the phase master named no stage and the loop fell back.
         pub master_fell_back: bool,
+        /// The name `frame.output.phase_master` asks, the value in effect being `phase_master`.
+        pub master_asked: NameKey,
         /// How it waits.
         pub wait_method: WaitMethod,
         /// The period of an image it aims at, in nanoseconds, if any.
@@ -624,6 +826,9 @@ in_words! {
         pub tally: CycleTally,
         /// The lots in flight.
         pub in_flight: u64,
+        /// The time its last cycle took, from its instant to its end, in nanoseconds; none
+        /// while `frame.history.step_times` is off.
+        pub cycle_ns: Option<u64>,
     }
 }
 
@@ -666,47 +871,61 @@ impl CycleWords {
     }
 }
 
-/// Readers set once per number, found without a lock: chunks of `CHUNK` numbers, each made the
-/// first time one of its numbers is seen.
-struct ReaderTable<R: FixedRecord> {
-    chunks: Box<[OnceLock<Chunk<R>>]>,
+/// Values set once per number, found without a lock: chunks of `CHUNK` numbers, each made the
+/// first time one of its numbers is set. The readers of the rings of the board, and the boxes
+/// of the history of the tracks (`crate::history::HistoryPost`).
+pub(crate) struct OnceTable<T> {
+    chunks: Box<[OnceLock<OnceChunk<T>>]>,
 }
 
-/// The readers of `CHUNK` numbers, each set once.
-type Chunk<R> = Box<[OnceLock<RingReader<R>>]>;
+/// The values of `CHUNK` numbers, each set once.
+type OnceChunk<T> = Box<[OnceLock<T>]>;
 
-impl<R: FixedRecord> ReaderTable<R> {
-    fn new() -> Self {
+/// The readers of the rings of the board, by number.
+type ReaderTable<R> = OnceTable<RingReader<R>>;
+
+impl<T> OnceTable<T> {
+    pub(crate) fn new() -> Self {
         Self {
             chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(),
         }
     }
 
-    /// The place of the number `at`.
-    fn place(&self, at: usize) -> Option<&OnceLock<RingReader<R>>> {
-        self.chunks.get(at / CHUNK)?.get()?.get(at % CHUNK)
+    /// The value of the number `at`, once set.
+    pub(crate) fn get(&self, at: usize) -> Option<&T> {
+        self.chunks.get(at / CHUNK)?.get()?.get(at % CHUNK)?.get()
     }
 
-    /// Sets the reader of the number `at`, making its chunk if needed: off the steady state.
-    fn set(&self, at: usize, reader: RingReader<R>) {
-        let Some(chunk) = self.chunks.get(at / CHUNK) else {
-            return;
-        };
+    /// The value of the number `at`, set by `make` the first time, making its chunk if needed:
+    /// off the steady state. None for a number past the table.
+    pub(crate) fn get_or_set(&self, at: usize, make: impl FnOnce() -> T) -> Option<&T> {
+        let chunk = self.chunks.get(at / CHUNK)?;
         let places = chunk.get_or_init(|| (0..CHUNK).map(|_| OnceLock::new()).collect());
-        if let Some(place) = places.get(at % CHUNK) {
-            // Set once: a number seen again keeps its ring.
-            let _ = place.set(reader);
-        }
+        places.get(at % CHUNK).map(|place| place.get_or_init(make))
+    }
+
+    /// Every value set, in the order of the numbers.
+    fn values(&self) -> impl Iterator<Item = &T> {
+        self.chunks
+            .iter()
+            .filter_map(OnceLock::get)
+            .flat_map(|chunk| chunk.iter().filter_map(OnceLock::get))
+    }
+}
+
+impl<R: FixedRecord> ReaderTable<R> {
+    /// Sets the reader of the number `at`: off the steady state. Set once: a number seen again
+    /// keeps its ring.
+    fn set(&self, at: usize, reader: RingReader<R>) {
+        let _ = self.get_or_set(at, || reader);
     }
 
     /// The newest record of every number set, in the order of the numbers, until `visit`
     /// breaks: the records after it are not read.
     fn newest<B>(&self, mut visit: impl FnMut(R) -> ControlFlow<B>) -> ControlFlow<B> {
-        for chunk in self.chunks.iter().filter_map(OnceLock::get) {
-            for reader in chunk.iter().filter_map(OnceLock::get) {
-                if let Some(record) = newest(reader) {
-                    visit(record)?;
-                }
+        for reader in self.values() {
+            if let Some(record) = newest(reader) {
+                visit(record)?;
             }
         }
         ControlFlow::Continue(())
@@ -789,10 +1008,21 @@ struct BoardShared {
     cycle: CycleWords,
     /// The lateness of the wakes of the conductor, given once its board is set.
     lateness: OnceLock<LatenessReader>,
+    /// The request that the loop publish its state, given once its board is set: what a wait
+    /// whose condition is not true asks by.
+    publish: OnceLock<PublishRequest>,
     tracks: ReaderTable<TrackRecord>,
     outputs: ReaderTable<OutputRecord>,
     /// The runs of the views, by track, then by stage.
     views: ViewTable,
+    /// The boxes of the history of the tracks, given once the board is set on a conductor.
+    history: OnceLock<Arc<OnceTable<Arc<HistoryPost>>>>,
+    /// The boxes of the history of the images of the stages, given with those of the tracks.
+    image_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<ImageRecord>>>>>,
+    /// The boxes of the history of the quotas of the tracks, given with those of the tracks.
+    quota_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>>,
+    /// The limits of every read of the history, given with the boxes.
+    history_limits: OnceLock<Arc<HistoryLimits>>,
     /// The records of tracks the board built: what proves a track not touched costs no record.
     #[cfg(test)]
     built: AtomicU64,
@@ -822,6 +1052,16 @@ impl StatusReader {
         self.shared.lateness.get().map(LatenessReader::precision)
     }
 
+    /// Asks the loop to publish its state at its next cycle (`frame.state_published`), waking
+    /// it if it sleeps: what a wait whose condition is not true does once it counted itself
+    /// (`docs/design/frame.md` amendment 19 point 176). Nothing before the board is set on a
+    /// conductor.
+    pub(crate) fn ask_publication(&self) {
+        if let Some(request) = self.shared.publish.get() {
+            request.ask();
+        }
+    }
+
     /// The newest record of every track that exists, in the order of their numbers, until
     /// `visit` breaks: the tracks after it are not read.
     pub(crate) fn tracks<B>(
@@ -841,8 +1081,7 @@ impl StatusReader {
     pub(crate) fn track(&self, track: TrackId) -> Option<TrackRecord> {
         self.shared
             .tracks
-            .place(usize::from(track.to_raw()))
-            .and_then(OnceLock::get)
+            .get(usize::from(track.to_raw()))
             .and_then(newest)
             .filter(|record| record.live)
     }
@@ -850,6 +1089,44 @@ impl StatusReader {
     /// The newest record of the run of every view on every track it was seen on.
     pub(crate) fn views(&self, visit: impl FnMut(ViewRecord)) {
         self.shared.views.newest(visit);
+    }
+
+    /// The box of the history of the track numbered `track`, once a track was born there.
+    pub(crate) fn history(&self, track: TrackId) -> Option<&HistoryPost> {
+        self.shared
+            .history
+            .get()?
+            .get(usize::from(track.to_raw()))
+            .map(|post| &**post)
+    }
+
+    /// The records a read of the history takes when it names no limit, and the most it takes:
+    /// the declared values before the board is set on a conductor.
+    pub(crate) fn history_limits(&self) -> (u32, u32) {
+        match self.shared.history_limits.get() {
+            Some(limits) => limits.limits(),
+            None => HistoryLimits::new().limits(),
+        }
+    }
+
+    /// The box of the history of the quotas of the track numbered `track`, once a track was
+    /// born there.
+    pub(crate) fn quota_history(&self, track: TrackId) -> Option<&HistoryPost<QuotaRecord>> {
+        self.shared
+            .quota_history
+            .get()?
+            .get(usize::from(track.to_raw()))
+            .map(|post| &**post)
+    }
+
+    /// The box of the history of the images of the stage at place `output`, once a stage was
+    /// added there.
+    pub(crate) fn image_history(&self, output: u16) -> Option<&HistoryPost<ImageRecord>> {
+        self.shared
+            .image_history
+            .get()?
+            .get(usize::from(output))
+            .map(|post| &**post)
     }
 
     /// The newest record of every output stage, in the order of their numbers.
@@ -891,6 +1168,274 @@ pub struct StatusBoard {
     /// The rings of the runs of the views, by track, then by the rank of the stage among those
     /// that may skip: as many as there are such stages.
     views: Vec<Vec<Written<ViewRecord>>>,
+    /// The topics it says what it sees change on, once the host gave their registry.
+    topics: Option<BoardTopics>,
+}
+
+/// The topics of the loop the board says (`docs/design/frame.md` amendment 14 point 133,
+/// amendment 17 point 161), found once in the registry the host gives: a topic the registry
+/// does not declare is never said.
+struct BoardTopics {
+    registry: Arc<Registry>,
+    ticked: Option<TopicId>,
+    paused: Option<TopicId>,
+    resumed: Option<TopicId>,
+    slept: Option<TopicId>,
+    woke: Option<TopicId>,
+    rate_changed: Option<TopicId>,
+    stepped: Option<TopicId>,
+    time_dropped: Option<TopicId>,
+    stage_failed: Option<TopicId>,
+    reload_overran: Option<TopicId>,
+    source_lost: Option<TopicId>,
+    source_restored: Option<TopicId>,
+    master_fallback: Option<TopicId>,
+    cadence_changed: Option<TopicId>,
+    state_published: Option<TopicId>,
+}
+
+/// Fixed (format): the word of a value an event does not hold (no group, no end to a sleep).
+const NO_WORD: u64 = u64::MAX;
+
+/// The word an event gives the kind of a lot by: its rank (0 steps, 1 service, 2 image).
+fn lot_word(rank: usize) -> u64 {
+    u64::try_from(rank).unwrap_or(NO_WORD)
+}
+
+impl BoardTopics {
+    /// The topics of `registry`.
+    fn of(registry: Arc<Registry>) -> Self {
+        let topic = |name: &str| registry.topic(name);
+        Self {
+            ticked: topic(super::TRACK_TICKED.name),
+            paused: topic(super::TRACK_PAUSED.name),
+            resumed: topic(super::TRACK_RESUMED.name),
+            slept: topic(super::TRACK_SLEPT.name),
+            woke: topic(super::TRACK_WOKE.name),
+            rate_changed: topic(super::TRACK_RATE_CHANGED.name),
+            stepped: topic(super::TRACK_STEPPED.name),
+            time_dropped: topic(super::TRACK_TIME_DROPPED.name),
+            stage_failed: topic(super::STAGE_FAILED.name),
+            reload_overran: topic(super::RELOAD_OVERRAN.name),
+            source_lost: topic(super::CLOCK_SOURCE_LOST.name),
+            source_restored: topic(super::CLOCK_SOURCE_RESTORED.name),
+            master_fallback: topic(super::PHASE_MASTER_FALLBACK.name),
+            cadence_changed: topic(super::CADENCE_CHANGED.name),
+            state_published: topic(super::STATE_PUBLISHED.name),
+            registry,
+        }
+    }
+
+    /// Emits `words` on `topic`, if the registry declares it, for the track `track` at its step
+    /// `tick`, carrying `invocation`. No barrier: a wait that is not true at once asks the loop
+    /// to publish its state (`frame.state_published`, `docs/design/frame.md` amendment 19 point
+    /// 176), which is what makes a transition it missed seen.
+    fn emit(
+        &self,
+        topic: Option<TopicId>,
+        (track, tick): (TrackId, u64),
+        invocation: InvocationId,
+        words: [u64; BOARD_EVENT_WORDS],
+    ) {
+        let Some(topic) = topic else {
+            return;
+        };
+        let [first, second, third, fourth] = words;
+        let _ = self.registry.emit(
+            topic,
+            track,
+            TickIndex(tick),
+            invocation,
+            [first, second, third, fourth, 0, 0],
+        );
+    }
+
+    /// Emits `words` on `topic` for the whole loop: on the main track, at no step, for no call.
+    fn emit_loop(&self, topic: Option<TopicId>, words: [u64; BOARD_EVENT_WORDS]) {
+        self.emit(topic, (TrackId::MAIN, 0), InvocationId::NONE, words);
+    }
+
+    /// Says what changed of the stage `now` from the record `before`, written last: an image
+    /// that failed, the case of its cadences. Two comparisons when nothing did.
+    fn say_output(&self, before: &OutputRecord, now: &OutputRecord) {
+        if now.case_changes != before.case_changes {
+            self.emit_loop(
+                self.cadence_changed,
+                [
+                    u64::from(now.output),
+                    now.period_ns.unwrap_or(NO_WORD),
+                    now.case.unwrap_or(NO_WORD),
+                    now.case_changes,
+                ],
+            );
+        }
+        if now.failed > before.failed {
+            self.emit_loop(
+                self.stage_failed,
+                [
+                    lot_word(LotKind::Image.rank()),
+                    u64::from(now.output),
+                    now.failed,
+                    0,
+                ],
+            );
+        }
+    }
+
+    /// Says what changed of the conductor from the record `before`, written last, to `now`: a
+    /// swap past its cap, the external source lost or back, the phase master fallen back. A few
+    /// comparisons when nothing did.
+    fn say_conductor(&self, before: &ConductorRecord, now: &ConductorRecord) {
+        let overran = now.tallies.main_service.swaps_overran;
+        if overran > before.tallies.main_service.swaps_overran {
+            self.emit_loop(self.reload_overran, [overran, 0, 0, 0]);
+        }
+        let kind = now
+            .source
+            .or(before.source)
+            .map_or(NO_WORD, |source| source.kind.wide_word());
+        if now.source_tally.losses > before.source_tally.losses {
+            self.emit_loop(self.source_lost, [kind, 0, 0, 0]);
+        }
+        if now.source_tally.restorations > before.source_tally.restorations {
+            self.emit_loop(self.source_restored, [kind, 0, 0, 0]);
+        }
+        // Fallen back, or fallen back on another stage (the one taken removed).
+        if now.master_fell_back
+            && (!before.master_fell_back || now.phase_master != before.phase_master)
+        {
+            self.emit_loop(
+                self.master_fallback,
+                [now.phase_master.map_or(NO_WORD, u64::from), 0, 0, 0],
+            );
+        }
+    }
+
+    /// Says what changed on the track `id` of `conductor` from the record `before`, written
+    /// last, to `now`, written just before: a step played, a state left or entered, a rate.
+    /// No allocation; one atomic read for a topic nobody reads.
+    fn say(
+        &self,
+        conductor: &FrameConductor,
+        (id, sim): (TrackId, &SimTrack),
+        before: &TrackRecord,
+        now: &TrackRecord,
+    ) {
+        let track = u64::from(now.track);
+        let next = now.progress.next_tick;
+        let emit = |topic: Option<TopicId>, invocation, words: [u64; BOARD_EVENT_WORDS]| {
+            self.emit(topic, (id, next), invocation, words);
+        };
+        if next > before.progress.next_tick {
+            emit(
+                self.ticked,
+                InvocationId::NONE,
+                [track, before.progress.next_tick, next - 1, 0],
+            );
+        }
+        if matches!(
+            before.hold.kind,
+            HoldWord::Stepping | HoldWord::GroupStepping
+        ) && now.hold.kind != before.hold.kind
+        {
+            // The steps of a `frame.step` ended: said before the pause they end in, where the
+            // control ended them; a track resumed may have played on since.
+            let to = now.hold.ended.or(now.progress.state_tick).unwrap_or(next);
+            let cut_short = before.hold.until.is_some_and(|until| to < until);
+            emit(
+                self.stepped,
+                InvocationId::NONE,
+                [
+                    track,
+                    before.hold.since.unwrap_or(NO_WORD),
+                    to,
+                    u64::from(cut_short),
+                ],
+            );
+        }
+        if now.state != before.state {
+            match before.state {
+                StateWord::Paused => emit(self.resumed, InvocationId::NONE, [track, next, 0, 0]),
+                StateWord::Asleep => emit(self.woke, InvocationId::NONE, [track, next, 0, 0]),
+                StateWord::Awake => {}
+            }
+            match now.state {
+                StateWord::Paused => {
+                    let at = now.progress.state_tick.unwrap_or(next);
+                    let group = sim.group();
+                    // The tracks of its group paused: a walk of the tracks, on a pause only.
+                    let members = group.map_or(0, |group| {
+                        conductor
+                            .tracks()
+                            .iter()
+                            .filter(|(_, other)| {
+                                other.group() == Some(group)
+                                    && matches!(other.state, TrackState::Paused { .. })
+                            })
+                            .count()
+                    });
+                    emit(
+                        self.paused,
+                        conductor.paused_by(id),
+                        [
+                            track,
+                            at,
+                            now.group.map_or(NO_WORD, u64::from),
+                            u64::try_from(members).unwrap_or(u64::MAX),
+                        ],
+                    );
+                }
+                StateWord::Asleep => emit(
+                    self.slept,
+                    InvocationId::NONE,
+                    [
+                        track,
+                        now.progress.state_tick.unwrap_or(next),
+                        now.progress.wakes_at.unwrap_or(NO_WORD),
+                        0,
+                    ],
+                ),
+                StateWord::Awake => {}
+            }
+        }
+        if now.counts.drops > before.counts.drops {
+            emit(
+                self.time_dropped,
+                InvocationId::NONE,
+                [
+                    track,
+                    now.counts
+                        .dropped_ticks
+                        .saturating_sub(before.counts.dropped_ticks),
+                    now.counts
+                        .dropped_ns
+                        .saturating_sub(before.counts.dropped_ns),
+                    0,
+                ],
+            );
+        }
+        for (rank, (&failed, &was)) in now.failed.iter().zip(&before.failed).enumerate() {
+            if failed > was {
+                emit(
+                    self.stage_failed,
+                    InvocationId::NONE,
+                    [lot_word(rank), track, failed, 0],
+                );
+            }
+        }
+        if now.rate != before.rate {
+            emit(
+                self.rate_changed,
+                InvocationId::NONE,
+                [
+                    track,
+                    u64::from(now.rate.num()),
+                    u64::from(now.rate.den()),
+                    next,
+                ],
+            );
+        }
+    }
 }
 
 impl StatusBoard {
@@ -901,9 +1446,14 @@ impl StatusBoard {
             conductor: conductor.reader(),
             cycle: CycleWords::default(),
             lateness: OnceLock::new(),
+            publish: OnceLock::new(),
             tracks: ReaderTable::new(),
             outputs: ReaderTable::new(),
             views: ViewTable::new(),
+            history: OnceLock::new(),
+            image_history: OnceLock::new(),
+            quota_history: OnceLock::new(),
+            history_limits: OnceLock::new(),
             #[cfg(test)]
             built: AtomicU64::new(0),
         });
@@ -919,9 +1469,16 @@ impl StatusBoard {
                 tracks: Vec::new(),
                 outputs: Vec::new(),
                 views: Vec::new(),
+                topics: None,
             },
             reader,
         )
+    }
+
+    /// Gives the board the registry the topics of the loop are said in: the host, once, before
+    /// the board is set on the conductor. The topics are found here, never in a cycle.
+    pub fn with_topics(&mut self, registry: Arc<Registry>) {
+        self.topics = Some(BoardTopics::of(registry));
     }
 
     /// Writes the state `conductor` holds at the cycle at `now`, which sleeps until
@@ -955,7 +1512,18 @@ impl StatusBoard {
                     #[cfg(test)]
                     self.shared.built.fetch_add(1, Ordering::Relaxed);
                     let record = track_record(conductor, id, track);
+                    // A number a removed track held is a new track: compared with nothing.
+                    let before = self
+                        .tracks
+                        .get(at)
+                        .and_then(Option::as_ref)
+                        .map(|written| written.last)
+                        .filter(|last| last.live);
                     write_at(&mut self.tracks, &self.shared.tracks, at, record);
+                    // Said once the record is written: a wait that hears it reads the state.
+                    if let (Some(topics), Some(before)) = (&self.topics, before) {
+                        topics.say(conductor, (id, track), &before, &record);
+                    }
                     self.write_views(conductor, id, at);
                 }
                 // Removed: said once.
@@ -964,7 +1532,21 @@ impl StatusBoard {
         }
         for rank in marks.stages.iter() {
             match output_record(conductor, rank) {
-                Some(record) => write_at(&mut self.outputs, &self.shared.outputs, rank, record),
+                Some(record) => {
+                    // A place a removed stage held is a new stage: compared with nothing.
+                    let before = self
+                        .outputs
+                        .get(rank)
+                        .and_then(Option::as_ref)
+                        .map(|written| written.last)
+                        .filter(|last| {
+                            last.live && last.place.generation == record.place.generation
+                        });
+                    write_at(&mut self.outputs, &self.shared.outputs, rank, record);
+                    if let (Some(topics), Some(before)) = (&self.topics, before) {
+                        topics.say_output(&before, &record);
+                    }
+                }
                 // Its stage removed: said once.
                 None => self.retire_output(rank),
             }
@@ -974,8 +1556,42 @@ impl StatusBoard {
         let record = conductor_record(conductor, &status, source, service, self.wait_method);
         if self.conductor_last != Some(record) {
             self.conductor.push(record);
-            self.conductor_last = Some(record);
+            let before = self.conductor_last.replace(record);
+            if let (Some(topics), Some(before)) = (&self.topics, before) {
+                topics.say_conductor(&before, &record);
+            }
         }
+        // Asked by a wait, after every record of the cycle: the event that makes it judge the
+        // state again. Never said otherwise.
+        if conductor.publication_asked()
+            && let Some(topics) = &self.topics
+        {
+            topics.emit_loop(topics.state_published, [status.tally.cycles, 0, 0, 0]);
+        }
+    }
+
+    /// Gives the board the request that the loop publish its state, when the board is set on
+    /// the conductor, off the frame.
+    pub(crate) fn read_requests(&mut self, request: PublishRequest) {
+        // Set once: the board is set on one conductor, once, and never given back.
+        let _ = self.shared.publish.set(request);
+    }
+
+    /// Reads the history of the tracks of the conductor through `history`, that of the images
+    /// of its stages through `images` and that of the quotas of its tracks through `quotas`,
+    /// each read taking `limits`, when the board is set on it, off the frame.
+    pub(crate) fn read_history(
+        &mut self,
+        history: Arc<OnceTable<Arc<HistoryPost>>>,
+        images: Arc<OnceTable<Arc<HistoryPost<ImageRecord>>>>,
+        quotas: Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>,
+        limits: Arc<HistoryLimits>,
+    ) {
+        // Set once: the board is set on one conductor, once, and never given back.
+        let _ = self.shared.history.set(history);
+        let _ = self.shared.image_history.set(images);
+        let _ = self.shared.quota_history.set(quotas);
+        let _ = self.shared.history_limits.set(limits);
     }
 
     /// Reads the lateness of the wakes of the conductor through `lateness`, from its waiter:
@@ -1186,6 +1802,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         Due::NextBeat => (DueWord::NextBeat, None),
     };
     let next = clock.next_tick();
+    let (asked, awake_by) = conductor.track_asked(id);
     TrackRecord {
         live: true,
         track: id.to_raw(),
@@ -1207,6 +1824,11 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         counts: conductor.track_counts(id, track),
         due,
         due_at,
+        hold: conductor.track_hold(id),
+        asked,
+        awake: TrackAwake::of(&awake_by),
+        failed: conductor.track_failed(id),
+        service_failures: conductor.service_failures(id),
     }
 }
 
@@ -1218,9 +1840,11 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     let (images, images_refused) = conductor.output_images(output)?;
     let drawing = conductor.output_drawing(output)?;
     let (generation, leaving, group) = conductor.output_life(output)?;
+    let (case_changes, case, period_ns) = conductor.output_cadence(output)?;
     Some(OutputRecord {
         live: true,
         output: raw,
+        name: conductor.output_name(output),
         place: OutputPlace {
             generation,
             leaving,
@@ -1240,6 +1864,10 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
         last_image_ns: drawing.last_image.map(|at| at.0),
         rested_at_ns: drawing.rested_at.map(|at| at.0),
         hidden_after_ns: drawing.hidden_after.map(|at| at.0),
+        failed: conductor.output_failed(output).unwrap_or_default(),
+        case_changes,
+        case: case.map(u64::from),
+        period_ns,
     })
 }
 
@@ -1272,6 +1900,7 @@ fn cycle_counts(
             deadline_ns: deadline.map(|at| at.0),
             tally: status.tally,
             in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
+            cycle_ns: conductor.cycle_ns(),
         },
         source_beats: source.map_or(0, |state| state.beats),
     }
@@ -1295,6 +1924,7 @@ fn conductor_record(
         main_track: conductor.main_track().map(TrackId::to_raw),
         phase_master: master.map(|(output, _)| output.0),
         master_fell_back: master.is_some_and(|(_, fell_back)| fell_back),
+        master_asked: conductor.phase_master_asked(),
         wait_method,
         frame_period_ns: conductor.target_frame_period().map(|period| period.0),
         source: source.map(|state| state.standing),

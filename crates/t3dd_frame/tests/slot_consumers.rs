@@ -49,11 +49,11 @@ use t3dd_frame::publish::{
     ConsumerWants, DISPLAY_SET_TYPES, PublishChannel, PublishSince, SlotConsumer, SlotFeed,
     StepLanes, TransformRecord, flags,
 };
-use t3dd_frame::settings::PUBLISH_SETS;
+use t3dd_frame::settings::{FrameConsumerSettings, OutputBoardSettings, PUBLISH_SETS};
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
-use t3dd_settings::SettingSetDecl;
+use t3dd_settings::{ReplyOutcome, SettingSetDecl, SettingValue, SettingsBatch, VersionOut};
 use t3dd_tasks::ExclusiveOutcome;
 
 use l2_common::settings::TrialSettings;
@@ -210,8 +210,13 @@ fn scene_under(
     let mut world = l2_common::world_of(&types, rules);
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
         PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-    let copies = TrialSettings::of(&sets).track_born(TrackId::MAIN, "consumers_world");
-    assert!(world.install_settings(copies).is_ok());
+    let mut registry = TrialSettings::of(&sets);
+    let copies = registry.track_born(TrackId::MAIN, "consumers_world");
+    assert!(
+        world
+            .install_settings(copies, registry.decl_index())
+            .is_ok()
+    );
     let mut truth = BTreeMap::new();
     let mut entities = Vec::new();
     for rank in 0..still + hops {
@@ -1888,6 +1893,266 @@ fn a_reserve_past_the_tracks_limit_is_refused() {
                 ..Shape::of("scene")
             },
             start,
+        );
+    });
+}
+
+/// Fixed (test): the values the tests write for every stage in the file of the project, each
+/// other than its default: the places of activity of a stage, its consumers, the channels a
+/// consumer takes, the margin and the growth of a reserve, the records presented late its
+/// channel holds.
+const HOLDERS: u64 = 1;
+/// See `HOLDERS`.
+const CONSUMERS: u64 = 1;
+/// See `HOLDERS`.
+const CHANNELS: u64 = 1;
+/// See `HOLDERS`.
+const MARGIN: u64 = 2;
+/// See `HOLDERS`.
+const GROWTH: u64 = 2;
+/// See `HOLDERS`.
+const LATE_RESERVE: u64 = 2;
+
+/// Gives the main track of `rig` a settings service in which `name` holds `value` in the file of
+/// the project, for every stage: the copies a stage added after it is born with
+/// (`frame.consumers.*`, `frame.output.activity_holders_max`, of the scope of an output).
+fn written_for_the_stages(rig: &mut Rig, name: &str, value: u64) {
+    let sets = [
+        ("frame", FrameConsumerSettings::DECL),
+        ("frame", OutputBoardSettings::DECL),
+    ];
+    let mut registry = l2_common::facts::registry_of(&sets);
+    let mut batch = SettingsBatch::new();
+    batch.push(
+        1,
+        t3dd_settings::test_support::project_swap(
+            registry.decl_index(),
+            &[(name, SettingValue::Unsigned(value))],
+            1,
+        ),
+    );
+    // No stage born yet: no version, the value changed all the same.
+    let mut out = VersionOut::new();
+    let _ = registry.apply_batch(&mut batch, &mut out);
+    assert!(
+        out.replies.iter().all(|reply| matches!(
+            &reply.outcome,
+            ReplyOutcome::Swapped(swap) if swap.changed == 1 && swap.errors.is_empty()
+        )),
+        "{name} written: {:?}",
+        out.replies
+    );
+    let calls = commands::test_commands(Some(rig.scheduler.clock()));
+    let service = Box::new(commands::test_settings_service(registry));
+    rig.conductor
+        .set_settings_service(trial::main_settings(&calls, service));
+}
+
+/// A rig whose stages are born with `name` at `value`, and its one stage: the rig, the stage, the
+/// generation of its place, its probe, and the instant the play starts at.
+fn stage_written(
+    name: &str,
+    value: u64,
+    paused: bool,
+    rule: OutputRedraw,
+) -> (Rig, OutputId, u32, Arc<StageProbe>, Nanos) {
+    let (world, _, _) = scene(STILL);
+    let (mut rig, _, start) = rig_of(world, paused);
+    written_for_the_stages(&mut rig, name, value);
+    let (output, generation, probe) = add_stage(&mut rig, "consumers_view", true, rule, start);
+    (rig, output, generation, probe, start)
+}
+
+/// The one consumer of the one stage, as `frame.consumer.list` says it.
+fn listed(rig: &Rig) -> t3dd_frame::commands::ConsumerListEntry {
+    let list: ConsumerList =
+        result_at_once(&registry_of(rig), FrameConsumerListCommand::NAME, "{}");
+    match list
+        .outputs
+        .first()
+        .and_then(|stage| stage.consumers.first())
+    {
+        Some(entry) => entry.clone(),
+        None => panic!("one consumer listed"),
+    }
+}
+
+/// `frame.output.activity_holders_max`, written for the stages, is taken by the stage born after
+/// it: its places of activity are that many, the next one refused.
+#[test]
+fn a_stage_takes_its_places_of_activity_from_its_copies() {
+    within(|| {
+        let name = OutputBoardSettings::ACTIVITY_HOLDERS_MAX_NAME;
+        let (rig, output, generation, _, _) =
+            stage_written(name, HOLDERS, false, OutputRedraw::WhileAwake);
+        let Ok(activity) = rig
+            .conductor
+            .output_board()
+            .output_activity(output, generation, MODULE)
+        else {
+            panic!("the activity of the stage");
+        };
+        let held: Vec<_> = (0..HOLDERS)
+            .map(|_| activity.register("consumers_test.held"))
+            .collect();
+        assert!(held.iter().all(Result::is_ok), "its places taken");
+        match activity.register("consumers_test.refused") {
+            Ok(_) => panic!("a place past {name}"),
+            Err(error) => assert_eq!(
+                error.code,
+                t3dd_frame::conductor::codes::ACTIVITY_HOLDERS_FULL
+            ),
+        }
+    });
+}
+
+/// `frame.consumers.max_per_stage`, written for the stages, is taken by the stage born after it:
+/// past that many consumers, the next one is refused.
+#[test]
+fn a_stage_takes_its_most_consumers_from_its_copies() {
+    within(|| {
+        let name = FrameConsumerSettings::MAX_PER_STAGE_NAME;
+        let (mut rig, output, generation, _, start) =
+            stage_written(name, CONSUMERS, false, OutputRedraw::WhileAwake);
+        let _scene = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        let mut sound = deposit(
+            &rig,
+            output,
+            generation,
+            Shape {
+                placements: false,
+                ..Shape::of("sound")
+            },
+        );
+        rig.settle(start);
+        assert_eq!(
+            sound.lease.state(),
+            ConsumerState::Refused(t3dd_frame::publish::codes::CONSUMERS_FULL)
+        );
+    });
+}
+
+/// `frame.consumers.max_channels`, written for the stages, is taken by the stage: a consumer that
+/// wants more channels is refused.
+#[test]
+fn a_stage_takes_the_channels_of_a_consumer_from_its_copies() {
+    within(|| {
+        let name = FrameConsumerSettings::MAX_CHANNELS_NAME;
+        let (mut rig, output, generation, _, start) =
+            stage_written(name, CHANNELS, false, OutputRedraw::WhileAwake);
+        let Ok(account) = t3dd_alloc::declare_account("test.frame.consumers_channels") else {
+            panic!("an account");
+        };
+        let board = rig.conductor.output_board();
+        let (Ok(lights), Ok(bones)) = (
+            board
+                .channels()
+                .declare::<u32>(name_key("lights"), MODULE, account),
+            board
+                .channels()
+                .declare::<u32>(name_key("bones"), MODULE, account),
+        ) else {
+            panic!("two channels");
+        };
+        let mut both = deposit(
+            &rig,
+            output,
+            generation,
+            Shape {
+                two_channels: Some((lights, bones)),
+                ..Shape::of("scene")
+            },
+        );
+        rig.settle(start);
+        assert_eq!(
+            both.lease.state(),
+            ConsumerState::Refused(t3dd_frame::publish::codes::CHANNELS_FULL)
+        );
+    });
+}
+
+/// `frame.consumers.reserve_margin_images`, written for the stages, is taken by the stage: the
+/// reserve of a consumer that gives its packages back holds the images it said and that margin,
+/// against the same consumer under the margin by default.
+#[test]
+fn a_stage_takes_the_margin_of_a_reserve_from_its_copies() {
+    within(|| {
+        let name = FrameConsumerSettings::RESERVE_MARGIN_IMAGES_NAME;
+        let (mut rig, output, generation, _, start) =
+            stage_written(name, MARGIN, false, OutputRedraw::WhileAwake);
+        let shape = Shape::of("scene");
+        let _consumer = inscribe(&mut rig, output, generation, shape, start);
+        trial::play(&mut rig, start, 0..20);
+        let written = listed(&rig).bytes;
+        // The same consumer under the margin by default.
+        let (world, _, _) = scene(STILL);
+        let (mut rig, _, start) = rig_of(world, false);
+        let (output, generation, _) = add_stage(
+            &mut rig,
+            "consumers_view",
+            true,
+            OutputRedraw::WhileAwake,
+            start,
+        );
+        let _consumer = inscribe(&mut rig, output, generation, shape, start);
+        trial::play(&mut rig, start, 0..20);
+        let by_default = listed(&rig).bytes;
+        // Never short, its reserve keeps the images it said and the margin, each of the same
+        // bytes: the bytes go as the images reserved.
+        let images = u64::from(shape.images);
+        let margin = u64::from(FrameConsumerSettings::default().reserve_margin_images);
+        assert_ne!(margin, MARGIN, "the default differs");
+        assert_eq!(
+            written * (images + margin),
+            by_default * (images + MARGIN),
+            "{written} bytes reserved, {by_default} by default"
+        );
+    });
+}
+
+/// `frame.consumers.reserve_growth_max_images`, written for the stages, is taken by the stage: a
+/// reserve that never gets its packages back grows that many images past what it said, no more.
+#[test]
+fn a_stage_takes_the_growth_of_a_reserve_from_its_copies() {
+    within(|| {
+        let name = FrameConsumerSettings::RESERVE_GROWTH_MAX_IMAGES_NAME;
+        let (mut rig, output, generation, _, start) =
+            stage_written(name, GROWTH, false, OutputRedraw::WhileAwake);
+        let shape = Shape {
+            lag: None,
+            images: 1,
+            slots: 1,
+            ..Shape::of("scene")
+        };
+        let _consumer = inscribe(&mut rig, output, generation, shape, start);
+        trial::play(&mut rig, start, 0..60);
+        let entry = listed(&rig);
+        assert_eq!(entry.packages, u64::from(shape.images) + GROWTH);
+        assert!(entry.lent > 0, "past it, slots are lent");
+    });
+}
+
+/// `frame.consumers.late_reserve`, written for the stages, is taken by the stage born after it:
+/// its channel presented late holds that many records at first, the others lost for that image.
+#[test]
+fn a_stage_takes_its_records_presented_late_from_its_copies() {
+    within(|| {
+        let name = FrameConsumerSettings::LATE_RESERVE_NAME;
+        let (mut rig, output, generation, probe, start) =
+            stage_written(name, LATE_RESERVE, true, OutputRedraw::Continuous);
+        let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
+        *probe.late.locked() = vec![3, 5, 7];
+        trial::play(&mut rig, start, 1..5);
+        let seen = consumer.seen();
+        let reserve = usize::try_from(LATE_RESERVE).unwrap_or(usize::MAX);
+        assert_eq!(
+            seen.late
+                .iter()
+                .find(|(len, _)| *len > 0)
+                .map(|(len, _)| *len),
+            Some(reserve),
+            "the first image holds the reserve: {:?}",
+            seen.late
         );
     });
 }

@@ -307,8 +307,16 @@ pub(crate) struct NodeRewind {
     registered: AtomicBool,
     /// The cell of the deadline, for a node that asks to be called back.
     deadline: Option<Arc<DeadlineCell>>,
-    /// The version of the last plan of a node with a deadline; `u64::MAX` before the first.
+    /// The version of the last plan of the node; `u64::MAX` before the first. Written at every
+    /// plan that runs the node: in `Release` with the deadline before it for a node with a
+    /// deadline, relaxed otherwise (`note_planned`); read by the view of the systems
+    /// (`SystemView::last_plan_version`, docs/design/ecs.md amendment 52 point 5). An abandoned
+    /// step keeps it, the node with a deadline as the node without: the version of the plan
+    /// undone, until the next plan.
     planned: AtomicU64,
+    /// Whether the deadline before the last plan is still to give back: set by a plan of a
+    /// node with a deadline, cleared once it is given back.
+    deadline_held: AtomicBool,
     /// The deadline before that plan: the one copy, given back by the world or by the node.
     deadline_before: DeadlineCell,
     /// What each inbox of the node keeps of its reader at a run.
@@ -329,6 +337,7 @@ impl NodeRewind {
             registered: AtomicBool::new(false),
             deadline,
             planned: AtomicU64::new(u64::MAX),
+            deadline_held: AtomicBool::new(false),
             deadline_before: DeadlineCell::new(),
             readers,
         }
@@ -353,7 +362,21 @@ impl NodeRewind {
     pub(crate) fn planned_with_deadline(&self, version: u64, before: DeadlineWords, reopen: bool) {
         self.deadline_before.store(before);
         self.deadline_before.set_reopen(reopen);
+        self.deadline_held.store(true, Ordering::Relaxed);
         self.planned.store(version, Ordering::Release);
+    }
+
+    /// A plan of a node without a deadline at `version`: one relaxed write on the line of the
+    /// rewind, which the node reads at each plan already; nothing is given back for it.
+    pub(crate) fn note_planned(&self, version: u64) {
+        self.planned.store(version, Ordering::Relaxed);
+    }
+
+    /// The version of the last plan of the node, `None` before the first. After an abandoned
+    /// step it may name the plan undone until the next plan of the node.
+    pub(crate) fn last_planned(&self) -> Option<u64> {
+        let planned = self.planned.load(Ordering::Relaxed);
+        (planned != u64::MAX).then_some(planned)
     }
 
     /// Gives back, out of a run, what a run of the node in `step` changed outside it: the
@@ -368,8 +391,8 @@ impl NodeRewind {
     ) {
         if let Some(cell) = &self.deadline
             && step.contains(WorldVersion(self.planned.load(Ordering::Acquire)))
+            && self.deadline_held.swap(false, Ordering::Relaxed)
         {
-            self.planned.store(u64::MAX, Ordering::Release);
             cell.store(self.deadline_before.load());
             cell.set_reopen(self.deadline_before.reopens());
             if let Some(mode) = mode {
@@ -899,7 +922,7 @@ impl World {
         let fragmented = empty >= least
             && t3dd_base::noise::real(empty) > fraction * t3dd_base::noise::real(tail.used);
         if fragmented && !self.tail_fragmented {
-            self.tail_fragmented_warnings = self.tail_fragmented_warnings.saturating_add(1);
+            crate::entity::world::WorldTally::add(&self.cells.tally.tail_fragmented_warnings, 1);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -1339,6 +1362,35 @@ mod tests {
         versions.set_time(test_time(1));
         versions.rewind_in(one_version(PLANNED), &events);
         assert_eq!(cell.earliest_tick(TickIndex(2)), Some(TickIndex(WAIT_STEP)));
+        Ok(())
+    }
+
+    /// An abandoned step keeps the version of the plan undone for a node with a deadline as
+    /// for one without, until its next plan; its deadline is given back once. Fault caught: the
+    /// node with a deadline reading « never planned » after an abandon.
+    #[test]
+    fn an_abandoned_step_keeps_the_plan_undone_with_or_without_a_deadline() -> Result<(), EcsError>
+    {
+        let versions = RunVersions::new();
+        let events = EventCells::new(&crate::event::FrozenEvents::new(Vec::new())?, 1);
+        let cell = Arc::new(DeadlineCell::new());
+        let with = Arc::new(NodeRewind::new(Some(Arc::clone(&cell)), Box::new([])));
+        let without = Arc::new(NodeRewind::new(None, Box::new([])));
+        versions.register(&with)?;
+        versions.register(&without)?;
+        versions.set_time(test_time(1));
+        let before = cell.load();
+        with.planned_with_deadline(PLANNED, before, false);
+        without.note_planned(PLANNED);
+        cell.clear();
+        versions.rewind_in(one_version(PLANNED), &events);
+        assert_eq!(with.last_planned(), Some(PLANNED));
+        assert_eq!(without.last_planned(), Some(PLANNED));
+        assert_eq!(cell.load(), before, "the deadline given back");
+        // Given back once: a deadline asked since stays.
+        cell.clear();
+        versions.rewind_in(one_version(PLANNED), &events);
+        assert_eq!(cell.load(), DeadlineWords::NONE);
         Ok(())
     }
 }

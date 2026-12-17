@@ -401,7 +401,15 @@ fn a_project_file_that_raises_the_list_cap_keeps_its_long_list() {
     assert_eq!(notes_held(&registry), 1_500);
     // Past the cap the project gives, the registry refuses the list, as it refuses any entry.
     let (toml, _) = long_notes(2_049, Some(2_048));
-    let (registry, report) = frozen_with_project(&toml);
+    notes_refused_for_the_cap(&toml);
+}
+
+/// Asserts that the project file `toml` is frozen with its list of notes refused, past the cap:
+/// no note held.
+#[cfg(feature = "author-files")]
+#[track_caller]
+fn notes_refused_for_the_cap(toml: &str) {
+    let (registry, report) = frozen_with_project(toml);
     assert_eq!(
         refused(&report),
         [(
@@ -418,16 +426,7 @@ fn a_project_file_that_raises_the_list_cap_keeps_its_long_list() {
 fn a_project_file_that_lowers_the_list_cap_refuses_its_longer_list() {
     // The project lowers the cap under its default, after a list longer than the cap it gives.
     let (toml, _) = long_notes(800, Some(512));
-    let (registry, report) = frozen_with_project(&toml);
-    assert_eq!(
-        refused(&report),
-        [(
-            String::from("setting.list_too_long"),
-            NOTES_LINE,
-            String::from("pick.notes")
-        )]
-    );
-    assert_eq!(notes_held(&registry), 0);
+    notes_refused_for_the_cap(&toml);
     // Within it, kept.
     let (toml, _) = long_notes(512, Some(512));
     let (registry, report) = frozen_with_project(&toml);

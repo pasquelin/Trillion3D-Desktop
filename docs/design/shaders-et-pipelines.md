@@ -25,7 +25,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [09-01-9-surface-de-commande.md](shaders-et-pipelines/09-01-9-surface-de-commande.md) | 136 | 9. Surface de commande … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](shaders-et-pipelines/12-01-12-plan-de-tests-et-de-mesures.md) | 84 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](shaders-et-pipelines/13-01-13-ecarts-risques-questions-ouvertes.md) | 134 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
-| [amendements/README.md](shaders-et-pipelines/amendements/README.md) | 16 | amendement 2 : un fichier par amendement, une ligne chacun dans cet index (l'amendement 1 reste au §15) |
+| [amendements/README.md](shaders-et-pipelines/amendements/README.md) | 10 | amendements 2 et 3 : un fichier par amendement, une ligne chacun dans cet index (l'amendement 1 reste au §15) |
 
 ## Résumé pour le mainteneur (une page)
 

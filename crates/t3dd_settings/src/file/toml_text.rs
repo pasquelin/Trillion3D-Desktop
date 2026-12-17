@@ -4,7 +4,7 @@
 
 use core::fmt::Write as _;
 
-use crate::file::text::{Plain, float_text};
+use crate::file::text::{Plain, float_text, write_list, write_separated};
 
 /// Writes `text` as a basic string of TOML 1.0: the escapes it shares with JSON only.
 pub(crate) use crate::file::text::json_string as toml_string;
@@ -57,27 +57,19 @@ pub(crate) fn toml_value(value: &Plain, out: &mut String) {
         },
         Plain::Float(value, bits) => toml_float(*value, *bits, out),
         Plain::Text(text) => toml_string(text, out),
-        Plain::List(items) => {
-            out.push('[');
-            for (at, item) in items.iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                toml_value(item, out);
-            }
-            out.push(']');
-        }
+        Plain::List(items) => write_list(items.iter(), toml_value, out),
         Plain::Table(fields) if fields.is_empty() => out.push_str("{}"),
         Plain::Table(fields) => {
             out.push_str("{ ");
-            for (at, (key, item)) in fields.iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                toml_key(key, out);
-                out.push_str(" = ");
-                toml_value(item, out);
-            }
+            write_separated(
+                fields,
+                |(key, item), out| {
+                    toml_key(key, out);
+                    out.push_str(" = ");
+                    toml_value(item, out);
+                },
+                out,
+            );
             out.push_str(" }");
         }
     }
@@ -109,13 +101,7 @@ mod tests {
 
     #[test]
     fn tables_and_lists_stay_on_one_line() {
-        let value = Plain::Table(vec![
-            (String::from("named"), Plain::Text(String::from("studio"))),
-            (
-                String::from("a.b"),
-                Plain::List(vec![Plain::Unsigned(1), Plain::Float(0.5, 64)]),
-            ),
-        ]);
+        let value = crate::file::text::nested_table();
         assert_eq!(toml(&value), "{ named = \"studio\", \"a.b\" = [1, 0.5] }");
         assert_eq!(toml(&Plain::Null), "{}");
         assert_eq!(toml(&Plain::Table(Vec::new())), "{}");

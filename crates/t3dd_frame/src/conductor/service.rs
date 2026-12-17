@@ -48,6 +48,10 @@ t3dd_base::define_flags! {
         /// Tracks to be born or removed wait for the lot of service of the main track
         /// (`ServiceBundle::births`, `ServiceBundle::removals`).
         TRACKS,
+        /// The group of the track, its first, checks its worlds before it resumes or plays
+        /// steps: node S0 runs the check in this lot (`frame.md` amendment 17 point 153); set by
+        /// the conductor only, never by the facade.
+        GROUP_CHECK,
     }
 }
 

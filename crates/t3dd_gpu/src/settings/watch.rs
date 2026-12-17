@@ -352,7 +352,15 @@ pub(crate) const MAX_RINGS_LOWEST: u32 = 1;
 /// mebibyte at most, reserved at the opening.
 pub(crate) const MAX_RINGS_HIGHEST: u32 = 65_536;
 
-/// The setting `gpu.readback.max_rings`.
+/// Setting bound (gpu.readback.slots): `reasoning:` four cases, the least a ring read over the
+/// images in flight holds.
+pub(crate) const SLOTS_LOWEST: u32 = 4;
+/// Setting bound (gpu.readback.slots): `reasoning:` four thousand cases, past which a ring is a
+/// recording, not a reading of an image.
+pub(crate) const SLOTS_HIGHEST: u32 = 4_096;
+
+/// The settings `gpu.readback.*`: the table of the rings, and the cases of a ring whose owner
+/// takes the default count (`docs/design/gpu.md` amendment 20 line 11).
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.readback_settings", version = 1, default)]
 #[settings(domain = "gpu.readback", group = none)]
@@ -365,6 +373,16 @@ pub struct GpuReadbackSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the table of the rings is reserved at the opening"))]
     pub max_rings: u32,
+
+    /// The cases of a ring of reading back whose owner takes the default count: the rings of
+    /// the timestamps of the card, one case per timestamp, per image in flight. An owner may
+    /// ask a larger ring at its creation, within the same bounds.
+    #[reflect(range(SLOTS_LOWEST..=SLOTS_HIGHEST), unit = "count(cases)")]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: several reads per image over gpu.images_in_flight_capacity images; the default of a ring, which an owner may ask larger at its creation, within the same bounds",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "a ring takes its cases at its creation; the rings of the timestamps are made at the opening of the device"))]
+    pub slots: u32,
 }
 
 /// What a realization reads at the opening of a device for the parts that watch the card: the
@@ -605,6 +623,22 @@ impl WatchOptions {
             highest: u64::from(MAX_RINGS_HIGHEST),
         })
     }
+
+    /// The cases of a ring of the default count, `gpu.readback.slots`, checked against its
+    /// range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    pub fn readback_slots(&self) -> Result<NonZeroU32, GpuError> {
+        let slots = within(
+            GpuReadbackSettings::SLOTS,
+            GpuReadbackSettings::SLOTS_RANGE,
+            self.readback.slots,
+        )?;
+        // The lowest bound is four: never zero once inside.
+        Ok(NonZeroU32::new(slots).unwrap_or(NonZeroU32::MIN))
+    }
 }
 
 #[cfg(test)]
@@ -616,12 +650,28 @@ mod tests {
         let options = WatchOptions::default();
         assert_eq!(options.max_rings().map(NonZeroU32::get), Ok(64));
         let outside = WatchOptions {
-            readback: GpuReadbackSettings { max_rings: 0 },
+            readback: GpuReadbackSettings {
+                max_rings: 0,
+                ..GpuReadbackSettings::default()
+            },
             ..WatchOptions::default()
         };
         assert!(matches!(
             outside.max_rings(),
             Err(GpuError::SettingOutOfRange { value: 0, .. })
+        ));
+        // The cases of a ring of the default count, within their own range.
+        assert_eq!(options.readback_slots().map(NonZeroU32::get), Ok(64));
+        let few = WatchOptions {
+            readback: GpuReadbackSettings {
+                slots: SLOTS_LOWEST - 1,
+                ..GpuReadbackSettings::default()
+            },
+            ..WatchOptions::default()
+        };
+        assert!(matches!(
+            few.readback_slots(),
+            Err(GpuError::SettingOutOfRange { value: 3, .. })
         ));
     }
 

@@ -31,8 +31,19 @@ the blend an output stage plays when the way it shows the steps changes:
 `frame.interpolation.blend_span_ms` (67 ms by default) is a duration, which
 `frame.interpolation.blend_ticks`, left empty, turns into steps of the track — 8 steps at 120
 steps per second, 4 at 60, 16 at 240. Write a number of steps in `blend_ticks` only to fix it
-whatever the rate. Both are read by each output stage once the stage reads its settings; until
-then each setting is shown and checked.
+whatever the rate. Both are registered, shown and checked by every host, the one that runs the
+loop included; an output stage reads them from the work that gives stages their cadence of
+images onward, and until then a value written changes nothing on screen.
+
+**Changing the rate while the game plays.** `frame.sim.rate_hz`, written for a track or for
+all, waits for the next service point of each track: there its clock is reloaded, and the first
+step not yet played is the first at the new rate; no time is lost or played twice. The value
+runs, and `setting.get` says it, once the clock is reloaded. `frame.sim.step_mode` (`fixed` or
+`variable`) takes effect at the next boundary of each track.
+
+```
+t3dd call setting.set --args '{"name": "frame.sim.rate_hz", "value": "60"}'
+```
 
 ## When the machine falls behind
 
@@ -85,16 +96,19 @@ slept.
 A track sleeps only when its last step wrote nothing and no system keeps it awake: a
 system that reads the clock, for instance, is called at every step and keeps its track
 awake. A system that asks to be called back at a step (`WakeAt`) does not: the track sleeps
-until the earliest step its systems asked for, or its next dated setting, and plays that step
-on time. If that system cannot run at that step because its family is off its cadence, the
+until the earliest step its systems asked for, its next dated setting, or the step of its
+nearest game action dated for a step, and plays that step on time; a game action dated by an
+instant of another time base (a sample, a time code) keeps it awake until it plays. If that system cannot run at that step because its family is off its cadence, the
 track sleeps until the step its family reopens at, the first step that ends at or after the
 next instant of the family's cadence, and the system is called there, as on a track that never
 sleeps; a change of the track's rate while it sleeps moves that step with it. If the system
 cannot run for another reason (a quota of zero, a module off), its family keeps the track
 awake, and the system is called at the first step it can run. A setting changed wakes it.
 A call waiting for the track keeps it awake; an answer that waits only for room in the
-outbound queue does not: while no program takes its answers, the track sleeps, and the
-first answer taken wakes it, its waiting answers going out at its next step. Calls that
+outbound queue does not: while no program takes its answers, the track sleeps. Room comes
+back only when the queue has a free place and its overflow is empty (the answers sent past a
+full queue outside a step, which a step never passes): the answer taken that makes it so
+wakes the track, its waiting answers going out at its next step. Calls that
 come while its table of calls is full of such answers wait in its queue without waking it,
 or giving a paused track its lot of service; they are read in their order as the answers are
 taken. `command.inbound_capacity` sets how many calls the table of a track holds (and its
@@ -110,6 +124,23 @@ journal names each cause it found instead: the structure changed (an entity made
 component added or taken away), an event was ranged, or a resource of an exclusive node was
 written.
 
+`frame.idle.check` does the same on demand, on a paused track, over `ticks` steps (at
+most `frame.command.idle_check_max_ticks`, 10 000 by default): it plays them as a `frame.step`
+does, decides the sleep at each one as if `frame.idle.sleep` were on, and keeps the track
+awake. Its answer, once the track is paused again, gives `ticks_played`, `would_sleep_from`
+(the first step the sleep would have skipped, none if the track never would have slept) and
+`writers`: each system that wrote in a step the sleep would have skipped, once, at its first
+such step (`cause: system`), or, when no system did, the cause (`structure`, `event`,
+`exclusive_resource`). An empty list means the activation declared is right. A
+`frame.pause` or a `frame.resume` stops it, its answer `cut_short`. It is refused on a track
+that plays (`frame.not_paused`). On a track of a group, the whole group plays the steps, as for a
+`frame.step` (realigned and checked first, each track watched), and the answer says the track the
+call named.
+
+```sh
+t3dd call frame.idle.check --args '{"ticks":600}'
+```
+
 ## Waiting for the next step
 
 The loop sleeps until its next deadline by the method of `frame.wait.method` (`park`,
@@ -121,6 +152,14 @@ force stays. Without a worker of a family (`task.frame_workers` or `task.service
 0), the loop plays that work itself, by slices of at most `frame.wait.play_slice_us`, looking for
 a finished image and for a stop between two; changed in play, the slice also takes effect at the
 next boundary, without making the wait again.
+
+Under Linux and Android, the system may add a small slack to each timed sleep of a thread, to
+group its wakes and save power: 50 µs for most programs. `frame.wait.timer_slack_ns` sets that
+slack for the thread of the loop alone; 0, the default, keeps the system's. It is posed when
+the loop starts and, changed while the game plays, at the next boundary, without making the wait
+again. Elsewhere the system has no such slack: a value other than 0 is not posed, the journal
+says so, and the slack in force stays the system's: a slack the system refused is never said in
+force. When the loop goes away, its thread gets back the slack of its process.
 
 ## Images the system asks for
 
@@ -628,6 +667,32 @@ two stops asked at nearly the same time, either may be the one served first. The
 once. The answer of the stop waits for room in the queue of answers; the engine does not wait
 for it to be read.
 
+## Stopping by itself
+
+For a bench, a test or a capture, the loop can stop by itself, as if it were told to stop: the
+lots out come back, the calls it holds are answered. `frame.run.stop_after_ticks` stops it once
+its main track has played that many steps in this run; `frame.run.stop_after_ms` stops it that
+many milliseconds after the run started, even when the value comes later. Each run counts from
+its own start: a loop started again plays as many steps again. Both are 0 by default: never, and
+then they cost the loop nothing. They are session settings, read in the copies of the main track
+at the step a new value reaches it. A host that drives the loop itself, one image at a time, is
+never stopped: the image at which the run ends says so (`run_ended`), once, and the next image
+starts a new run. A stop asked while the loop sleeps ends it before another cycle.
+
+```sh
+t3dd call setting.set --args '{"name": "frame.run.stop_after_ticks", "value": "1200"}'
+```
+
+## A point of service that fails
+
+A lot of service that fails pauses its track at its fault. Its next lot of service waits, so
+that a fault that comes back every time never costs a lot at each cycle: the first wait is
+`frame.service.fail_retry_ms` (0 by default: a step of the track or an image, whichever is
+shorter; for a track with neither, `frame.service.fail_retry_max_ms` from the first failure), doubled at each failure in a row up to `frame.service.fail_retry_max_ms` (1 s by
+default). The track is never given up: it is tried again at least that often, and a lot that
+serves it starts the count over. `frame.status` says the failures in a row of each track
+(`service_failures`); the journal says the first, each doubling, and the track served again.
+
 ## Following events
 
 A host that runs the frame loop numbers the events of its topics itself, as a host without a
@@ -646,6 +711,97 @@ runs is numbered as a run starts, what the last cycle of a run emitted as the ru
 the stop reads at its last look (`engine.stopped_on_panic`) before the host lets its registry go.
 A cycle that emitted nothing pays a read or two for all of this.
 
+The loop says what it sees change on its tracks at the end of a cycle, once each, after its state
+is written, so that whoever hears an event reads that state in `frame.status`:
+
+| Topic | Said when | Words |
+|-------|-----------|-------|
+| `frame.tick` | a track played steps in the cycle: once per cycle, never once per step | `{track, first, last}` |
+| `frame.paused` | a track paused; the event carries the call that paused it (none for a pause of the host or on a fault) | `{track, at, group, members}`: the step it is paused at, its group (2⁶⁴ − 1 for none), the tracks of its group paused |
+| `frame.resumed` | a paused track plays again | `{track, at}` |
+| `frame.slept` | a track fell asleep | `{track, since, until}` (until 2⁶⁴ − 1: until something wakes it) |
+| `frame.woke` | an asleep track woke | `{track, at}` |
+| `frame.rate_changed` | the rate of a track changed | `{track, num, den, from_tick}` |
+| `frame.stepped` | the steps of a `frame.step` ended, said before the pause they end in, for a track alone and for each track of a group | `{track, from, to, cut_short}`: the step they began at, the step after the last one they played (where the control ended them, as its answer says, even when the track played on since), 1 when a pause or a resume ended them early |
+| `frame.time_dropped` | a track fell behind past what it may catch up, and its steps due beyond its backlog were dropped | `{track, ticks, ns}`: the steps dropped and the real time they stood for, since it last dropped time |
+| `frame.stage_failed` | a lot failed: a node of a step, of a point of service or of an image | `{kind, place, failures}`: 0 steps, 1 service, 2 image; the track or the stage; its lots of that kind that failed so far |
+| `frame.reload_overran` | a swap of the game code passed its cap | `{swaps_overran}` |
+| `frame.clock_source_lost` | the external source that drives the loop is lost: its tracks run in real time | `{kind}`: 0 test, 1 genlock, 2 timecode, 3 ptp, 4 xr_runtime, 5 audio |
+| `frame.clock_source_restored` | the source came back | `{kind}` |
+| `frame.phase_master_fallback` | `frame.output.phase_master` names no living stage, and the loop took another; written while the game plays, the name takes effect at the next boundary of the main track, and every track follows the new master as when a stage is added | `{output}`: the stage taken (2⁶⁴ − 1 for none) |
+| `frame.cadence_changed` | the case of the cadences of a stage changed, as the head node of its image said it | `{output, period_ns, case, changes}`: the stage, the period of its images (2⁶⁴ − 1 without one of its own), the case (0 locked, 1 images_per_step, 2 steps_per_image, 3 measured, 4 follow_sim), its changes so far |
+| `frame.state_published` | a `frame.wait` whose condition did not hold when it began asked the loop to publish its state: said once, at the end of the next cycle, after everything that cycle wrote; never said otherwise | `{cycle}`: the count of the cycles of the loop |
+
+Nobody listening, a topic costs the loop one atomic read when something changed; a cycle where
+nothing changed costs nothing. A track or a stage seen for the first time says nothing: nothing
+has changed yet.
+
+`frame.wait` waits for a track (`track`, the main track by default) to reach a step
+(`until_tick`, or `ticks` steps from its next one at the call), to fall asleep (`until_asleep`)
+or to pause (`until_paused`): exactly one of them. With `wait_ms` 0, the default, it answers at
+once whether the condition holds; longer (at most `event.read_wait_max_ms`), it answers as soon
+as it holds, or at the end of the wait with what it reads then. The answer is `{reached, tick,
+state, lost}`: never false, `lost` says the events lost while it waited, through which a short
+pause may have passed unseen. A wait takes no subscription; it counts among the waits of its
+caller (`command.max_waiting_calls`). It follows two topics: its own (`frame.tick`,
+`frame.slept` or `frame.paused`) and `frame.state_published`. A wait whose condition does not
+hold when it begins asks the loop to publish its state, waking it if it sleeps: the next cycle
+says `frame.state_published`, and the wait judges the state again then, so that a change it
+might have missed while it began is seen at that cycle, never at its deadline. Nobody waiting,
+this costs the loop nothing: no barrier, no event.
+
+```sh
+t3dd call frame.wait --args '{"ticks":60,"wait_ms":2000}'
+```
+
+## Pausing, stepping, resuming
+
+Three commands stop a track, play it step by step and let it play again. Each acts at the
+boundary of the next step of the track it names (the main track when none is named), so a pause
+falls on the same step on every machine and in a replay.
+
+| Command | What it does |
+|---------|--------------|
+| `frame.pause` | stops the track at the boundary of its next step: that step is not opened, the track has played up to the one before. Answers at once with `paused_at`, the step it stops at; on a track already paused, `unchanged` with the step it is paused at. An asleep track is woken by the call and pauses where an awake one would. |
+| `frame.step` | plays `steps` steps of a paused track, then pauses it again. The steps follow the clock mode of the track: at their time in real time, one after another as fast as possible, with the images in lockstep, with the beats of an external source. The call answers once the track is paused again, with `steps_played`, `last_tick` and `cut_short`. At most `frame.command.step_max` steps (100 000 by default); a script that wants more chains its calls. |
+| `frame.resume` | lets a paused track play again from the step it stopped at, its next step due at once, with no burst of the steps the pause covered. On a track that plays, `unchanged`. |
+
+A `frame.pause` or a `frame.resume` sent while the steps of a `frame.step` play stops them: the
+`frame.step` answers first, `cut_short: true` with the steps it played, and the track is paused
+there, or plays on from where it is. A second `frame.step` while one plays is refused
+`frame.control_in_progress`, worth retrying.
+
+A track in a group (the two tracks of a pair) is controlled with its group: the call on either
+track acts on both, and its answer comes once the group is where the call asked.
+
+- `frame.pause` stops every track of the group at one common step, the first step not yet
+  begun by the track furthest ahead: each other track plays up to it at its own time. The answer
+  gives that step, the group, and the step of each track (`members`, `aligned`). Two pauses sent
+  at once share the same step and the same answer.
+- `frame.step` and `frame.resume` need the whole group paused. A group whose tracks were left at
+  different steps (after a failure) is first realigned: the tracks behind play up to the step of
+  the one ahead, and the answer says where each was (`realigned_from`).
+- A group with a check (the fingerprints of a pair) runs it on its worlds, off the loop, before
+  it plays again; refused, the group stays paused and the call answers with the error of the
+  check. A `frame.pause` that comes during the check wins: the group stays paused, the pause
+  answers `unchanged`, and the resume or the steps it was checked for answer
+  `frame.control_superseded`.
+- A track that leaves its group during a control stops at its next step, and the calls it
+  received answer `frame.control_group_changed`.
+- A step that fails during a control ends it: every track of the group stops at its next step,
+  and the calls answer `frame.control_lot_failed`.
+- A control whose tracks all wait for what will not come (an image no stage draws, the beat of
+  an external source that is not there), on a track alone or on a group, ends after `frame.command.hold_stall_ms` (5 000 ms by
+  default): the tracks are paused where they are, and the calls answer `frame.control_stalled`.
+  A slow control never stalls: waiting for the time of a step, at any time scale, is not a
+  stall.
+
+```sh
+t3dd call frame.pause
+t3dd call frame.step --args '{"steps":10}'
+t3dd call frame.resume
+```
+
 ## Looking at it
 
 Every reading is a command of the domain `frame`. They answer at once, on the caller's
@@ -655,9 +811,10 @@ the centiles of the precision of the wait — is computed by the reading, not by
 
 | Command | What it tells |
 |---------|---------------|
-| `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, how many entries wait in its dated queue, when its next step is due, and, in lockstep, whether it waits for an output stage (`waits_for_output`: none is held, it plays no step). Per output stage: the generation of its place, whether it leaves (its lease dropped, it goes once its image is home), its group of images, its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card; for a stage that may skip, whether it counts as hidden now (`hidden`), and, per track, its run of publications (`runs`: `open`, it holds every change; `owing`, it lost something every step of the track publishes again until it reads it; `awaiting`, a complete publication is on its way to it; `closed`, hidden, it holds nothing sure and asks the whole scene when it draws again) with the complete publications that run opened on (`complete_publications`: one when the display is added, one more each time it comes back from hidden). The conductor: its cycles and wakes, the sleeps it skipped, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, or to the first stage, the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, the swaps of the game code, the lots of service of the main track that overran their budget and what the last one took, the tracks born and the births refused, the graphs of steps refused, the reloads of the clocks of the tracks put in place and refused, the cycles that found an image asked for by the system, the requests of the system that woke it at rest, the lots of service of the main track that did nothing (`service_lots_idle`: a source of lots for nothing, the first of each series said in the journal with why the lot ran), the stages added and removed, the requests of stages refused, cancelled and in flight with their bound (`stage_requests_max`), and the cycles a stage waited for its group (`group_waits`). A stage removed is no longer listed. |
+| `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, how many entries wait in its dated queue, when its next step is due, and, in lockstep, whether it waits for an output stage (`waits_for_output`: none is held, it plays no step); the control that holds it (`hold`: `none`, `stepping` or `idle_checking` for a track alone, `group_stopping`, `group_stepping`, `group_checking` or `group_failing` for its group), the step it pauses or stops at under it (`hold_until`) and the answers it holds for the calls the track received (`held_answers`); for a track of a group wholly paused, whether its tracks are paused at the same step (`aligned`: not after a control that failed or stalled, or a fault; the next step or resume realigns them); the values asked of the settings of its clock that may be `auto` (`max_ticks_per_job_asked`, `max_backlog_ticks_asked`, `max_pending_ticks_asked`, `max_step_ticks_asked`, `lockstep_substeps_asked`: none is the rule `auto`), beside the values in effect; the systems that kept it awake at the end of its last lot of steps (`awake_systems`: those present that run at each step, in the order they were placed, at most 16 named) and how many there were (`awake_system_count`); its lots of service that failed in a row, its next one held back by a wait while not 0 (`service_failures`). Per output stage: its name, the generation of its place, whether it leaves (its lease dropped, it goes once its image is home), its group of images, its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card; for a stage that may skip, whether it counts as hidden now (`hidden`), and, per track, its run of publications (`runs`: `open`, it holds every change; `owing`, it lost something every step of the track publishes again until it reads it; `awaiting`, a complete publication is on its way to it; `closed`, hidden, it holds nothing sure and asks the whole scene when it draws again) with the complete publications that run opened on (`complete_publications`: one when the display is added, one more each time it comes back from hidden). The conductor: its cycles and wakes, the time its last cycle took (`cycle_ns`, when `frame.history.step_times` is on), the sleeps it skipped, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, or to the first stage, beside the name that setting asks (`phase_master_asked`, which may name no stage), the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, the swaps of the game code, the lots of service of the main track that overran their budget and what the last one took, the tracks born and the births refused, the graphs of steps refused, the reloads of the clocks of the tracks put in place and refused, the cycles that found an image asked for by the system, the requests of the system that woke it at rest, the lots of service of the main track that did nothing (`service_lots_idle`: a source of lots for nothing, the first of each series said in the journal with why the lot ran), the stages added and removed, the requests of stages refused, cancelled and in flight with their bound (`stage_requests_max`), and the cycles a stage waited for its group (`group_waits`). A stage removed is no longer listed. |
 | `frame.track.list` | one line per track: number, name, role, group, state, next step, rate |
 | `frame.track.describe` | one track, by its name or its number: what `frame.status` says of it. The track of that exact name comes first, then the track of that number, so a track named `7` is reached by its name even when track 7 exists; the same holds for the `track` of `frame.status` |
+| `frame.history.read` | the history of the steps of a track (`track`, the main track by default), after a number (`after`, by default the oldest still kept), at most `limit` records (`frame.history.read_limit`, 240 by default; at most `frame.history.read_limit_max`, 16 000 by default). Each record: its `number`, the step, the instant it was due at (in real time), the instants it began and ended (when `frame.history.step_times` is on: by default in a development build, off in a game shipped), whether it wrote the world, whether settings were applied at it, the calls applied at its boundary, its lot and its rank there, the steps slept just before it, and its duration; a step a pause cut before it was played says `cut`; on the main track, each pass of the global commands is a record of its own (`service`). The answer gives `last`, the number to read after next time, and `lost`, the records the history no longer held: read again from `last` to follow it, nothing is ever skipped in silence. The history keeps `frame.history.span_ms` of steps (16 s by default), reserved when the track is born. A new `frame.history.span_ms` or `frame.history.image_rate_ceiling_hz` waits until every ring is reserved again for it: each track at its next point of service, the rings of the images of the stages with the point of service of the main track, never on the thread of the loop; then the value is in force. A new `frame.sim.rate_hz` reserves again the ring of that track alone, at the point of service where its clock takes the rate. The limits of a read are the same for every read, of a track, of its quotas or of a stage, whether or not a main track is there; the copies of the main track say them. The numbers go on from one ring to the next: a read that spans the change reads on, and what the smaller ring no longer holds is said `lost`. With `kind: "image"`, the history of the images of a stage (`output`, by its name or its number; the stage that sets the phase by default): each image that came back, with its `number`, the number of the image, the instant it started at, the steps it took (`first_tick`, `last_tick`, `slots`; `starved` when it took none) and those the stage skipped at it, its load (`cpu_ns`, `gpu_ns`, `period_ns`), and, when the head node of the image said them (`ImageInput::note_shown`), the delay of display it was placed by, where its instant fell in its step (`fraction`) and the case of its cadences (`case`). The ring of a stage is reserved once when the stage is added, for `frame.history.span_ms` of images at `frame.history.image_rate_ceiling_hz` (1 000 by default), so that no change of the rate of a display grows it: at a lower rate it reaches back further. With `kind: "quota"`, the quotas of the families of a track (`track`): a record each time the quota of a family changes, at its first step and after (`tick`, the rank of the `family` in the graph of the steps, `quota`), so that the quota in force at a step is the last one written before it. Every family is written again once each `frame.history.span_ms`, so that a family whose quota never changes stays in the history; a track without a family keeps an empty history, which grows when a graph of steps with families is bound, at most 65 535 families (a record names its family in 16 bits; the journal says when more are left out). `track` with `kind: "image"`, or `output` without it, is refused. |
 
 From a terminal:
 
@@ -665,9 +822,10 @@ From a terminal:
 t3dd frame status
 t3dd frame track list
 t3dd call frame.track.describe --args '{"track":"0"}'
+t3dd call frame.history.read --args '{"track":"0","limit":120}'
 ```
 
-Every host that runs the frame loop serves the three; a host without a frame loop does not have
+Every host that runs the frame loop serves the four; a host without a frame loop does not have
 them, and answers `command.not_found`. Before the first cycle of the loop they answer
 `command.unavailable`; a track that no number nor name names gives `frame.unknown_track`.
 
@@ -677,6 +835,12 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 |------|---------------|
 | `engine.conductor_panicked` | the conductor's thread, made when the window loop took the main thread, ended on a panic: the loop was asked to leave and the engine stopped as the panic unwound; the panic's message is on the standard error |
 | `frame.unknown_track` | no track has this number or this name: `frame.track.list` lists them |
+| `frame.not_paused` | `frame.step` or `frame.idle.check` on a track that plays: pause it first with `frame.pause` |
+| `frame.control_in_progress` | the steps of a `frame.step` play on the track, or its boundary already applied a pause, a step or a resume: retry after `retry_after_ms`, or stop them with `frame.pause` or `frame.resume`. Its details: `track`, `retry_after_ms`, and `hold`, what holds the track (a hold word of `frame.status`, `order_at_boundary` when its boundary already applied an order, `answers_full` when it holds all the answers it can) |
+| `frame.control_lot_failed` | a step failed while a `frame.step` played, or while a group stopped: the track is paused at its fault. Its details: `track` and `tick`, the track and the step of the fault, `fault`, the code of the fault (absent for a lot that ended inside a step without one), for each track of the group at its rank `member_0_track`, `member_0_paused_at`, `member_1_track`, `member_1_paused_at`, and, for a `frame.step` or a `frame.idle.check`, `steps_played` |
+| `frame.control_superseded` | a `frame.pause` came while the check of a group ran: the group stays paused, and the resume or the steps it was checked for do not happen. Its details: `track`, and `superseded_by`, the call of the pause that won |
+| `frame.control_group_changed` | the track left its group, or the group was undone, during the control: the track is paused at its next step |
+| `frame.control_stalled` | no track of the control advanced for `frame.command.hold_stall_ms`, each waiting for an image, a beat or a place that does not come: the tracks are paused where they are; show a stage, give back the source, or raise the setting. Its details: `track`, `stall_after_ms`, for each track at its rank the step it is paused at and what it waited for (`member_0_waited`: `paused`, `place`, `beat` or `image`), and `steps_played` for a `frame.step` or a `frame.idle.check` |
 | `world.track_rate_out_of_bounds` | `world.track.open` asked steps per second outside the bounds of `frame.sim.rate_hz`: `setting.describe frame.sim.rate_hz` gives them |
 | `world.track_name_taken` | `world.track.open` asked a name a living track holds: said by `world.track.opened` |
 | `world.track_asks_full` | as many births wait as `frame.tracks.limit`: ask again once `world.track.opened` said the births before |

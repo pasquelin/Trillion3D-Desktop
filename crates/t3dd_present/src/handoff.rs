@@ -507,9 +507,9 @@ impl Handoff {
     /// otherwise, as a surface is made, off the image. Without a requester (a thread of the
     /// tests, without a module), nothing is asked.
     pub(crate) fn surface_made_with(&self, images: u32, service: Option<&ServiceRequester>) {
-        // Pairs with the fence of the module (`say_layer_if_made`): the images of the surface
-        // were written before, the wait of a value is read after; the module, the other way
-        // round. One of the two sees the other's write: never both the old one.
+        // Pairs with the fence of the module (`every_running_output_holds`): the images of the
+        // surface were written before, the wait of a value is read after; the module, the other
+        // way round. One of the two sees the other's write: never both the old one.
         fence(Ordering::SeqCst);
         if self.layer_awaited.load(Ordering::Acquire)
             && images == self.layer_images()
@@ -539,8 +539,9 @@ impl Handoff {
     /// A thread posed the class of rank `rank` on itself: when a value of `present.thread_class`
     /// waits for the threads and this is its class, the service of the module is asked through
     /// `service`, which looks whether every thread holds it; without a lock, off the image. As
-    /// `surface_made_with`, a fence pairs with the module's (`Life::say_class_if_posed`): the
-    /// thread wrote its class before, reads the wait after; the module the other way round.
+    /// `surface_made_with`, a fence pairs with the module's
+    /// (`Life::every_running_output_holds`): the thread wrote its class before, reads the wait
+    /// after; the module the other way round.
     pub(crate) fn class_posed_with(&self, rank: u16, service: Option<&ServiceRequester>) {
         fence(Ordering::SeqCst);
         if self.class_awaited.load(Ordering::Acquire)

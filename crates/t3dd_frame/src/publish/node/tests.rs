@@ -17,7 +17,7 @@ use t3dd_ecs::{
     Component, EcsError, EntityHandle, FrozenTypes, ReflectedValues, SameBits, TypeRegistry, World,
 };
 use t3dd_math::{Quat, Vec3, WorldPosition};
-use t3dd_settings::{PublishTarget, PublishedCopies, SettingValue, SettingsVersion};
+use t3dd_settings::{DeclIndex, PublishTarget, PublishedCopies, SettingValue, SettingsVersion};
 use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
 
 use super::{Publication, PublishCursor, PublishFeed, PublishNode};
@@ -207,16 +207,25 @@ struct Bench {
 
 impl Bench {
     /// The graph of `template` with `systems` in `world`, its copies of the settings `copies`
-    /// installed first, those of a track born with the defaults when none are given.
+    /// installed first (with the index of the names of their registry), those of a track born
+    /// with the defaults when none are given.
     fn new(
         world: World,
         template: StepTemplate,
         systems: &[StepSystem],
-        copies: Option<PublishedCopies>,
+        copies: Option<(PublishedCopies, &DeclIndex)>,
     ) -> Outcome<Self> {
-        let copies =
-            copies.unwrap_or_else(|| registry().track_born(TrackId::MAIN, "publish_world"));
-        Self::with_copies(world, template, systems, Some(copies))
+        if copies.is_some() {
+            return Self::with_copies(world, template, systems, copies);
+        }
+        let mut settings = registry();
+        let copies = settings.track_born(TrackId::MAIN, "publish_world");
+        Self::with_copies(
+            world,
+            template,
+            systems,
+            Some((copies, settings.decl_index())),
+        )
     }
 
     /// The graph of `template` with `systems` in `world`, `copies` installed first if any.
@@ -224,10 +233,10 @@ impl Bench {
         mut world: World,
         template: StepTemplate,
         systems: &[StepSystem],
-        copies: Option<PublishedCopies>,
+        copies: Option<(PublishedCopies, &DeclIndex)>,
     ) -> Outcome<Self> {
-        if let Some(copies) = copies {
-            world.install_settings(copies)?;
+        if let Some((copies, index)) = copies {
+            world.install_settings(copies, index)?;
         }
         let test = scheduler()?;
         let base = world.version().0;
@@ -359,12 +368,16 @@ fn write_tolerance(registry: &mut TrialSettings, tolerance: f64) -> Outcome<Sett
         .map_err(Into::into)
 }
 
-/// The copies of the track at its birth, the publication on `threads` threads.
-fn born_with_threads(threads: u64) -> Outcome<PublishedCopies> {
+/// The copies of the track at its birth, the publication on `threads` threads, and the registry
+/// that made them.
+fn born_with_threads(threads: u64) -> Outcome<(PublishedCopies, TrialSettings)> {
     let mut registry = registry();
     // No version when the value is already the default.
     let _ = registry.write(FramePublishSettings::THREADS_NAME, threads);
-    Ok(registry.track_born(TrackId::MAIN, "publish_world"))
+    Ok((
+        registry.track_born(TrackId::MAIN, "publish_world"),
+        registry,
+    ))
 }
 
 /// The ordinary template, its publication of `cases` cases: as many as the threads a test sets,
@@ -529,8 +542,13 @@ fn scene_on(threads: u64) -> Outcome<(Vec<Seen>, u32)> {
         world.insert_now(entity, Drift { metres: 0.25 })?;
     }
     let blocks = blocks_of(&world)?;
-    let copies = born_with_threads(threads)?;
-    let mut bench = Bench::new(world, cased(threads), &drifting(), Some(copies))?;
+    let (copies, settings) = born_with_threads(threads)?;
+    let mut bench = Bench::new(
+        world,
+        cased(threads),
+        &drifting(),
+        Some((copies, settings.decl_index())),
+    )?;
     let mut seen = vec![bench.step(|_| Ok(()))?];
     for round in 0..4_usize {
         let moved: BTreeSet<EntityHandle> =
@@ -634,8 +652,13 @@ fn publish_cases_follow_the_participant_places() -> Outcome {
     // The parts never pass the cases: five threads, one case, one lane.
     let blocks = blocks_of(&world)?;
     assert!(blocks >= 5);
-    let copies = born_with_threads(5)?;
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], Some(copies))?;
+    let (copies, settings) = born_with_threads(5)?;
+    let mut bench = Bench::new(
+        world,
+        StepTemplate::ordinary(),
+        &[],
+        Some((copies, settings.decl_index())),
+    )?;
     assert_eq!(bench.step(|_| Ok(()))?.lanes, 1);
     Ok(())
 }
@@ -1161,7 +1184,10 @@ fn publish_reads_its_settings_at_the_first_step() -> Outcome {
     let _ = write_threads(&mut registry, 2)?;
     let _ = write_tolerance(&mut registry, 0.005)?;
     let mut world = world(SMALL_L1D)?;
-    world.install_settings(registry.track_born(TrackId::MAIN, "publish_world"))?;
+    world.install_settings(
+        registry.track_born(TrackId::MAIN, "publish_world"),
+        registry.decl_index(),
+    )?;
     let _ = row_of(&mut world, ENTITIES)?;
     let child = sheared_pair(&mut world, 1.001)?;
     let blocks = blocks_of(&world)?;
@@ -1176,8 +1202,14 @@ fn publish_reads_its_settings_at_the_first_step() -> Outcome {
     let mut world = self::world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     let child = sheared_pair(&mut world, 1.001)?;
-    let copies = self::registry().track_born(TrackId::MAIN, "publish_world");
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], Some(copies))?;
+    let mut settings = self::registry();
+    let copies = settings.track_born(TrackId::MAIN, "publish_world");
+    let mut bench = Bench::new(
+        world,
+        StepTemplate::ordinary(),
+        &[],
+        Some((copies, settings.decl_index())),
+    )?;
     let first = bench.step(|_| Ok(()))?;
     assert!(first.of(child).ok_or("the child")?.has(flags::SHEARED));
     assert_eq!(bench.sheared()?, 1);
@@ -1189,9 +1221,14 @@ fn a_world_without_publish_settings_fails_its_first_step() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     // The copies of the tolerance of the shear alone: none of `frame.publish`.
-    let copies =
-        TrialSettings::of(&[("ecs", EcsSpatialSettings::DECL)]).track_born(TrackId::MAIN, "bare");
-    let mut bench = Bench::with_copies(world, StepTemplate::ordinary(), &[], Some(copies))?;
+    let mut settings = TrialSettings::of(&[("ecs", EcsSpatialSettings::DECL)]);
+    let copies = settings.track_born(TrackId::MAIN, "bare");
+    let mut bench = Bench::with_copies(
+        world,
+        StepTemplate::ordinary(),
+        &[],
+        Some((copies, settings.decl_index())),
+    )?;
     // A lot without a step, a pause, publishes nothing: it does not fail for the copy.
     let paused = bench.launch(0, |_| Ok(()))?;
     assert!(
@@ -1314,7 +1351,12 @@ fn publish_settings_read_once_per_change() -> Outcome {
     let entities = row_of(&mut world, ENTITIES)?;
     let mut registry = registry();
     let copies = registry.track_born(TrackId::MAIN, "publish_world");
-    let mut bench = Bench::new(world, cased(3), &drifting(), Some(copies))?;
+    let mut bench = Bench::new(
+        world,
+        cased(3),
+        &drifting(),
+        Some((copies, registry.decl_index())),
+    )?;
     let _ = bench.step(|_| Ok(()))?;
     assert_eq!(bench.feed.generation(), 1, "read at the first step");
     let some: BTreeSet<EntityHandle> = entities.iter().copied().step_by(4).collect();
@@ -1392,8 +1434,8 @@ fn publish_allocates_nothing_once_warm() -> Outcome {
         world.insert_now(entity, Drift { metres: 0.5 })?;
     }
     let _ = sheared_pair(&mut world, 2.0)?;
-    let copies = born_with_threads(3)?;
-    world.install_settings(copies)?;
+    let (copies, settings) = born_with_threads(3)?;
+    world.install_settings(copies, settings.decl_index())?;
     let mut test = scheduler()?;
     let bound = cased(3)
         .assemble(&StepTarget::of(&world), &drifting())?

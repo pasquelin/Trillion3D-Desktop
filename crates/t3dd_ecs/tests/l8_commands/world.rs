@@ -10,7 +10,7 @@ use t3dd_ecs::commands::{
     ResourceListResult, TypesReloadResult,
 };
 use t3dd_ecs::spatial::{HierarchyStatus, Placement};
-use t3dd_ecs::{Component, ReflectedValues};
+use t3dd_ecs::{Component, EntityHandle, ReflectedValues};
 
 use t3dd_ecs::commands::ChangeRow;
 use t3dd_ecs::component_set;
@@ -219,9 +219,9 @@ fn types_reload_refused_while_a_share_lives() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn a_pair_of_a_link_is_never_cut() -> Outcome {
-    let mut bench = Bench::new()?;
+/// A step tracked, then two entities of a `Health` made in it, the first linked to the second
+/// by `Follows`: the version just before the step, and the target of the link.
+fn a_linked_pair(bench: &mut Bench) -> Outcome<(u64, EntityHandle)> {
     let step = crate::track::next(&bench.world);
     crate::track::track_step(&mut bench.world, step)?;
     let after = bench.world.version().0 - 1;
@@ -239,6 +239,13 @@ fn a_pair_of_a_link_is_never_cut() -> Outcome {
     bench
         .world
         .relate_now(follows, source, target, &crate::support::Follows)?;
+    Ok((after, target))
+}
+
+#[test]
+fn a_pair_of_a_link_is_never_cut() -> Outcome {
+    let mut bench = Bench::new()?;
+    let (after, target) = a_linked_pair(&mut bench)?;
     let relate: ChangeListResult = bench.call(
         WorldChangeListCommand::NAME,
         &format!(r#"{{"after":"{after}","kinds":["relate"],"limit":1}}"#),
@@ -358,23 +365,7 @@ fn a_long_log_read_page_by_page_loses_nothing() -> Outcome {
 #[test]
 fn link_targets_asked_are_kept() -> Outcome {
     let mut bench = Bench::new()?;
-    let step = crate::track::next(&bench.world);
-    crate::track::track_step(&mut bench.world, step)?;
-    let after = bench.world.version().0 - 1;
-    let [source, target] = [1_u32, 2].map(|at| {
-        bench
-            .world
-            .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(at))]))
-    });
-    let (source, target) = (source?, target?);
-    let follows = bench
-        .world
-        .types()
-        .key_of::<crate::support::Follows>()
-        .ok_or("declared")?;
-    bench
-        .world
-        .relate_now(follows, source, target, &crate::support::Follows)?;
+    let (after, target) = a_linked_pair(&mut bench)?;
     let targets: ChangeListResult = bench.call(
         WorldChangeListCommand::NAME,
         &format!(r#"{{"after":"{after}","kinds":["link_target"],"limit":10}}"#),
