@@ -1387,9 +1387,27 @@ impl ShaderSystem {
         self.queue_inventory(None)
     }
 
-    /// `prepare_inventory` for the inventory of `package` alone: at its loading, the others
-    /// queued already.
+    /// `shader.prepare.run` of the scope `build`: [`Self::prepare_inventory`], refused after the
+    /// loading in a shipped game, where nothing is created after it (C-3).
+    ///
+    /// # Errors
+    ///
+    /// `shader.prepare_after_load` after the loading, outside a host of development.
+    pub(crate) fn prepare_run(&mut self) -> Result<u32, ShaderError> {
+        if self.loading_done && !self.config.development {
+            return Err(ShaderError::PrepareAfterLoad);
+        }
+        Ok(self.prepare_inventory())
+    }
+
+    /// `prepare_inventory` for the inventory of `package` alone, at its loading, the others
+    /// queued already: only while the loading lasts. A package loaded after it declares its
+    /// recipes and creates nothing (C-3); `shader.prepare.run`, or a policy that creates after the
+    /// loading, creates its pipelines.
     pub(crate) fn prepare_package_inventory(&mut self, package: PackageId) -> u32 {
+        if self.loading_done {
+            return 0;
+        }
         self.queue_inventory(Some(package))
     }
 
@@ -1814,8 +1832,9 @@ impl ShaderSystem {
     /// Takes the creation of `variant` of `recipe` out of the queue of the gate, if it waits there:
     /// escalated, it is created now, its place in the gate kept. Whether it waited.
     fn take_queued(&mut self, recipe: RecipeId, variant: usize) -> bool {
-        // Most often nothing waits (a request or a shape after the loading enters nothing; a
-        // package's inventory queued after it does): no hash taken then on the path of a request.
+        // Most often nothing waits (a request, a shape or a package loaded after the loading
+        // queues nothing; only `shader.prepare.run` does): no hash taken then on the path of a
+        // request.
         if self.queued.is_empty() {
             return false;
         }

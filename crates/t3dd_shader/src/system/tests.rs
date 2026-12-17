@@ -317,3 +317,34 @@ fn a_reading_again_is_asked_once() {
     assert_eq!(system.reread, vec![package]);
     assert_eq!(woken.load(core::sync::atomic::Ordering::Relaxed), 2);
 }
+
+/// After the loading, a shipped game refuses `shader.prepare.run` by its code, and queues nothing;
+/// a host of development prepares. Fault seen failing: the whole inventory created after the
+/// loading of a shipped game.
+#[test]
+fn prepare_run_refused_after_the_loading_of_a_shipped_game() {
+    let mut shipped = system();
+    assert_eq!(shipped.prepare_run(), Ok(0));
+    shipped.mark_loading_done();
+    let refused = shipped.prepare_run();
+    assert_eq!(refused, Err(ShaderError::PrepareAfterLoad));
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(crate::codes::PREPARE_AFTER_LOAD)
+    );
+    let Ok(account) = t3dd_alloc::declare_account("shader.test_development") else {
+        panic!("an account of the tests");
+    };
+    let mut development = ShaderSystem::new(
+        ShaderConfig {
+            development: true,
+            ..config()
+        },
+        &LAYOUTS,
+        account,
+        UnforeseenQueue::new(NonZeroUsize::MIN.saturating_add(15)),
+        t3dd_base::MonotonicClock::start(),
+    );
+    development.mark_loading_done();
+    assert_eq!(development.prepare_run(), Ok(0));
+}

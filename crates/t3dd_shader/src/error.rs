@@ -49,6 +49,10 @@ pub mod codes {
         /// A file the command would write exists, and `replace` is false: nothing is overwritten
         /// in silence. What to do: name another path, or pass `"replace": true`.
         pub FILE_EXISTS = "shader.file_exists";
+        /// `shader.prepare.run` asked after the loading in a shipped game: nothing is created
+        /// after the loading there (C-3). What to do: prepare before the loading ends, or in a
+        /// host of development.
+        pub PREPARE_AFTER_LOAD = "shader.prepare_after_load";
     }
 
     use t3dd_shader_package::codes as format;
@@ -56,7 +60,7 @@ pub mod codes {
     /// Fixed (format): the number of each code, of the module and of the format of a package, the
     /// word an event of refusal carries. A number is never moved nor reused: a new code, of either
     /// list, takes the next free one, so that adding a code shifts none published.
-    static NUMBERS: [(&t3dd_base::ErrorCode, u64); 15] = [
+    static NUMBERS: [(&t3dd_base::ErrorCode, u64); 16] = [
         (&UNKNOWN_RECIPE, 1),
         (&UNKNOWN_PACKAGE, 2),
         (&UNKNOWN_PIPELINE, 3),
@@ -72,6 +76,7 @@ pub mod codes {
         (&format::PACKAGE_MALFORMED, 13),
         (&format::PACKAGE_VERSION, 14),
         (&UNKNOWN_ENTRY, 15),
+        (&PREPARE_AFTER_LOAD, 16),
     ];
 
     /// The number of `code` (`NUMBERS`): the word an event of refusal carries; 0 for a code of
@@ -105,7 +110,7 @@ pub mod codes {
             let mut numbers: Vec<u64> = NUMBERS.iter().map(|(_, number)| *number).collect();
             numbers.sort_unstable();
             numbers.dedup();
-            assert_eq!(numbers, (1..=15).collect::<Vec<u64>>());
+            assert_eq!(numbers, (1..=16).collect::<Vec<u64>>());
             assert_eq!(rank_of(FILE_EXISTS), 11);
             assert_eq!(rank_of(format::PACKAGE_UNREADABLE), 12);
             assert_eq!(rank_of(UNKNOWN_ENTRY), 15);
@@ -153,6 +158,8 @@ pub enum ShaderError {
     NoDevice,
     /// `shader.not_prepared`.
     NotPrepared,
+    /// `shader.prepare_after_load`.
+    PrepareAfterLoad,
     /// `shader.unknown_entry`, naming the stage.
     UnknownEntry {
         /// The stage whose entry point is missing.
@@ -174,6 +181,7 @@ impl HasErrorCode for ShaderError {
             Self::NoDevice => codes::NO_DEVICE,
             Self::NotPrepared => codes::NOT_PREPARED,
             Self::UnknownEntry { .. } => codes::UNKNOWN_ENTRY,
+            Self::PrepareAfterLoad => codes::PREPARE_AFTER_LOAD,
         }
     }
 }
@@ -211,6 +219,9 @@ impl fmt::Display for ShaderError {
             }
             Self::NoDevice => f.write_str("the module gpu has no device"),
             Self::NotPrepared => f.write_str("that combination of values was not prepared"),
+            Self::PrepareAfterLoad => f.write_str(
+                "a shipped game creates no pipeline after its loading: shader.prepare.run is refused",
+            ),
             Self::UnknownEntry { stage } => write!(
                 f,
                 "the package holds no such entry point at the stage {stage}"

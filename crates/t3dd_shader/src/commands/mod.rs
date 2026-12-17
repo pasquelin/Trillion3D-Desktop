@@ -146,6 +146,8 @@ fn known_word<T: Copy>(
     }
 }
 
+mod words;
+
 #[t3dd_command::command_set(module = "shader")]
 mod set {
     use t3dd_command::{
@@ -158,8 +160,8 @@ mod set {
         recipe_of, refusal, unknown_package,
     };
     use crate::codes::{
-        FILE_EXISTS, PACKAGE_IN_USE, SCOPE_BLOCKED, UNKNOWN_PACKAGE, UNKNOWN_PIPELINE,
-        UNKNOWN_RECIPE,
+        FILE_EXISTS, PACKAGE_IN_USE, PREPARE_AFTER_LOAD, SCOPE_BLOCKED, UNKNOWN_PACKAGE,
+        UNKNOWN_PIPELINE, UNKNOWN_RECIPE,
     };
     use crate::error::ShaderError;
     use crate::module::ShaderState;
@@ -444,8 +446,11 @@ mod set {
     #[reflect(name = "shader.read_field", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct ReadFieldText {
-        /// Where it lies: its block of pushed data, or a structure read by index.
+        /// Where it lies: `push_data`, its block of pushed data, or `structure`, a structure read
+        /// by index.
         pub source: String,
+        /// The rank of that structure among the layouts it reads; 0 in the block of pushed data.
+        pub structure: u32,
         /// Its rank in its block or its structure.
         pub field: u32,
         /// Whether the pipeline reads it.
@@ -478,9 +483,9 @@ mod set {
         /// The bytes of its block of pushed data.
         pub push_bytes: u32,
         /// The state it fixes, as filled.
-        pub fixed: String,
+        pub fixed: super::words::FixedText,
         /// The targets it writes, read from the layer.
-        pub targets: String,
+        pub targets: super::words::TargetsText,
         /// The fields of the indices of resources it reads, read from the layer (its reflection).
         pub reads: Vec<ReadFieldText>,
         /// The hashes of the layouts of the structures it reads by index, from the layer.
@@ -534,7 +539,7 @@ mod set {
                     .collect(),
                 constants: t3dd_base::saturated_u32(filled.constants),
                 push_bytes: filled.push_bytes,
-                fixed: format!("{:?}", filled.fixed),
+                fixed: super::words::fixed_text(&filled.fixed),
                 creation_us: filled.took_us,
                 ..PipelineDetail::default()
             };
@@ -546,17 +551,21 @@ mod set {
                     error.code().as_str().clone_into(&mut detail.error);
                 }
                 if let Ok(targets) = device.pipeline_targets(pipeline) {
-                    detail.targets = format!("{targets:?}");
+                    detail.targets = super::words::targets_text(&targets);
                 }
                 if let Ok(reads) = device.pipeline_reads(pipeline) {
                     detail.reads = reads
                         .fields
                         .iter()
-                        .map(|field| ReadFieldText {
-                            source: format!("{:?}", field.source),
-                            field: u32::from(field.field),
-                            read: field.read,
-                            stages: u32::from(field.stages.0),
+                        .map(|field| {
+                            let (source, structure) = super::words::source_word(field.source);
+                            ReadFieldText {
+                                source: source.to_owned(),
+                                structure,
+                                field: u32::from(field.field),
+                                read: field.read,
+                                stages: u32::from(field.stages.0),
+                            }
                         })
                         .collect();
                     detail.layouts = reads.layouts.iter().map(ToString::to_string).collect();
@@ -846,6 +855,8 @@ mod set {
         pub failed: u64,
         /// Whether the creations outside the gate are suspended.
         pub paused: bool,
+        /// Per need: the pipelines asked of the layer, ready, failed.
+        pub per_need: Vec<NeedStats>,
     }
 
     /// What the preparation has left, what is ready and what failed.
@@ -863,6 +874,7 @@ mod set {
                 ready: counts.ready,
                 failed: counts.failed,
                 paused: state.system.paused(),
+                per_need: need_stats(&counts),
             }
         })
     }
@@ -880,7 +892,7 @@ mod set {
     ///
     /// The entries the host may draw are queued in the order of `shader.prepare.order` and
     /// created at the points of service.
-    #[command(name = "shader.prepare.run", effect = control, scope = global, errors(SCOPE_BLOCKED), example(args = "{\"scope\":\"build\"}"))]
+    #[command(name = "shader.prepare.run", effect = control, scope = global, errors(SCOPE_BLOCKED, PREPARE_AFTER_LOAD), example(args = "{\"scope\":\"build\"}"))]
     fn shader_prepare_run(
         args: &PrepareArgs,
         result: &mut PrepareRun,
@@ -888,10 +900,10 @@ mod set {
     ) -> HandlerResult {
         scope_checked(&args.scope)?;
         *result = ctx.with_module_state::<ShaderState, _>(|state| {
-            let queued = state.system.prepare_inventory();
+            let queued = state.system.prepare_run().map_err(refusal)?;
             state.ask_service();
-            PrepareRun { queued }
-        })?;
+            Ok::<_, CommandError>(PrepareRun { queued })
+        })??;
         Ok(Applied::Done)
     }
 
@@ -1407,6 +1419,21 @@ mod set {
         pub gate_failed: u32,
     }
 
+    /// The counters of each need, in the order of `Need::ALL`: what `shader.stats.read` and
+    /// `shader.prepare.status` say.
+    pub(crate) fn need_stats(counts: &crate::system::ShaderCounts) -> Vec<NeedStats> {
+        Need::ALL
+            .iter()
+            .zip(counts.per_need)
+            .map(|(need, counted)| NeedStats {
+                need: need.as_str().to_owned(),
+                requested: counted.requested,
+                ready: counted.ready,
+                failed: counted.failed,
+            })
+            .collect()
+    }
+
     /// The counters of one need.
     #[t3dd_command::command_result]
     #[reflect(name = "shader.need_stats", default)]
@@ -1444,16 +1471,7 @@ mod set {
                 tables_built: counts.tables_built,
                 deposits_lost: queue.dropped(),
                 deduplicated: counts.deduplicated,
-                per_need: Need::ALL
-                    .iter()
-                    .zip(counts.per_need)
-                    .map(|(need, counted)| NeedStats {
-                        need: need.as_str().to_owned(),
-                        requested: counted.requested,
-                        ready: counted.ready,
-                        failed: counted.failed,
-                    })
-                    .collect(),
+                per_need: need_stats(&counts),
                 created_after_load: state
                     .device()
                     .map(|device| device.pipeline_counts().after_load),

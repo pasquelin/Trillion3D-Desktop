@@ -997,3 +997,41 @@ fn a_declared_structure_is_named_by_the_package() {
         );
     });
 }
+
+/// A package loaded after the loading, under the policy `never`, declares its recipes and creates
+/// nothing: its inventory is not queued, and the layer creates nothing after the loading (C-3, §9:
+/// `shader.package.load` creates no pipeline). Fault seen failing: the inventory of a package
+/// loaded late queued and created at the next point of service.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_package_loaded_after_the_loading_creates_nothing() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(config());
+        let _ = load(
+            &mut system,
+            device,
+            package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)]),
+        );
+        assert_eq!(system.prepare_inventory(), 1);
+        until_open(&mut system, device, host);
+        system.mark_loading_done();
+        device.mark_loading_done();
+        let created = system.counts().created;
+        let mut renamed = test_recipes(shaders);
+        for recipe in &mut renamed {
+            recipe.name.push_str(".late");
+        }
+        let late = load(
+            &mut system,
+            device,
+            package_with(shaders, renamed, vec![shipped(0, 0, 10), shipped(1, 0, 10)]),
+        );
+        assert!(system.recipe_named("test.triangle.late").is_some());
+        assert_eq!(system.prepare_package_inventory(late), 0);
+        host();
+        let _ = system.serve(device);
+        assert_eq!(system.counts().created, created);
+        assert_eq!(device.pipeline_counts().after_load, 0);
+        assert!(system.load_gate().is_open());
+    });
+}
