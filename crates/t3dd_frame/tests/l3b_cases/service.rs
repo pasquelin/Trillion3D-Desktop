@@ -919,10 +919,16 @@ fn a_timer_slack_changed_in_play_takes_effect_at_the_next_boundary() {
         rig.settle_with(&mut facade, start);
         assert!(facade.change.is_none(), "the change was asked");
         assert_eq!(facade.refused, 0, "the wait was not made again");
+        // In force only where the system took it: a slack refused is never said in force.
+        let taken = if cfg!(any(target_os = "linux", target_os = "android")) {
+            NEW_SLACK_NS
+        } else {
+            0
+        };
         assert_eq!(
             rig.conductor.timer_slack_in_force(),
-            NEW_SLACK_NS,
-            "the new slack in force at the boundary"
+            taken,
+            "the new slack in force at the boundary where the system has one"
         );
         assert_eq!(rig.conductor.wait_precision().method, WaitMethod::Park);
     });

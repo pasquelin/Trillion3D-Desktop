@@ -473,6 +473,7 @@ fn records_read_back_as_written() {
             kind: HoldWord::GroupChecking,
             until: Some(130),
             since: Some(1_300),
+            ended: Some(1_301),
             receipts: 131,
         },
         asked: TrackAsked {
@@ -696,8 +697,8 @@ fn records_read_back_as_written() {
     }]);
     // Each record keeps as many words as when its words were written field by field; a track,
     // three more since, those of its hold, then five for the values asked of its clock, nine
-    // for the systems that keep it awake, one for the step its control began at and two for
-    // its lots that failed; a stage, one more since, its name, then one for its images that
+    // for the systems that keep it awake, one for the step its control began at, two for
+    // its lots that failed and one for the step the steps of its last control ended at; a stage, one more since, its name, then one for its images that
     // failed and three for its cadence; the conductor, four for the name of the phase master
     // asked.
     assert_eq!(
@@ -707,7 +708,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [57, 22, 4, 49]
+        [58, 22, 4, 49]
     );
 }
 

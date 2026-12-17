@@ -47,8 +47,8 @@ mod set {
         ControlAsk, ControlOrder, ControlState, ControlView, TrackControl,
     };
     use crate::history::{
-        CASE_NAMES, FLAG_CUT, FLAG_SERVICE, FLAG_SETTINGS, FLAG_WROTE, HistoryPost, ImageRecord,
-        QuotaRecord, StepRecord,
+        CASE_NAMES, FLAG_CUT, FLAG_SERVICE, FLAG_SETTINGS, FLAG_WROTE, ImageRecord, QuotaRecord,
+        StepRecord,
     };
     use crate::settings::{FrameCommandSettings, STEP_MAX_HIGHEST};
 
@@ -2019,11 +2019,10 @@ mod set {
     }
 
     /// The limit of a read: `limit`, by default the one the box says, within its most.
-    fn read_limit_of<R: t3dd_collections::FixedRecord>(
+    fn read_limit_of(
         limit: Option<u32>,
-        post: &HistoryPost<R>,
+        (default, most): (u32, u32),
     ) -> Result<usize, CommandError> {
-        let (default, most) = post.limits();
         let limit = limit.unwrap_or(default);
         if limit == 0 || limit > most {
             return Err(CommandError::new(
@@ -2148,14 +2147,7 @@ mod set {
                 // A stage with no history yet: nothing to read.
                 return Ok(page);
             };
-            // The limits of a read are those the main track's copies say: global settings.
-            let limit = match conductor
-                .main_track
-                .and_then(|raw| reader.history(TrackId::from_raw(raw)))
-            {
-                Some(steps) => read_limit_of(args.limit, steps)?,
-                None => read_limit_of(args.limit, post)?,
-            };
+            let limit = read_limit_of(args.limit, reader.history_limits())?;
             post.read(args.after, limit, |number, record| {
                 page.images.push(HistoryImageEntry::of(number, record));
             })
@@ -2178,9 +2170,9 @@ mod set {
                 // A track with no history yet: nothing to read.
                 return Ok(page);
             };
-            let limit = read_limit_of(args.limit, post)?;
+            let limit = read_limit_of(args.limit, reader.history_limits())?;
             if matches!(kind, Kind::Quota) {
-                // A track without a family keeps no quota: nothing to read.
+                // A track born before any history of quotas: nothing to read.
                 let Some(quotas) = reader.quota_history(id) else {
                     return Ok(page);
                 };

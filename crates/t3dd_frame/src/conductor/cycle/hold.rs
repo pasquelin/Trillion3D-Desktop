@@ -688,6 +688,7 @@ impl FrameConductor {
                 }
                 self.keep(place, receipt, refused);
                 for member in members.iter() {
+                    self.steps_end(*member, Some(at));
                     self.stop_member(*member, Some(at), now);
                 }
             }
@@ -695,6 +696,8 @@ impl FrameConductor {
             (HoldKind::Stepping { from, .. }, ControlAsk::Resume) => {
                 let hold = self.end_hold(place);
                 for member in hold.members.iter() {
+                    let ended = self.first_unplanned(*member, now);
+                    self.steps_end(*member, Some(ended));
                     if self.paused_at(*member).is_some() {
                         self.set_paused(*member, false, now);
                     }
@@ -835,6 +838,9 @@ impl FrameConductor {
             },
             HoldKind::Stepping { from, until } if all_at(self, Some(until)) => {
                 let hold = self.end_hold(place);
+                for member in hold.members.iter() {
+                    self.steps_end(*member, Some(until));
+                }
                 for receipt in hold.receipts.iter() {
                     let end = steps_end(receipt, from, until, false, hold.realigned_from.clone());
                     self.post_end(receipt, end);
@@ -897,6 +903,7 @@ impl FrameConductor {
                 }
                 for member in members.iter() {
                     self.set_paused(*member, false, now);
+                    self.steps_end(*member, None);
                     if let Some(held) = self.member(*member) {
                         held.stop = Some(until);
                         held.idle_check = idle_check;
@@ -934,9 +941,14 @@ impl FrameConductor {
         if matches!(hold.kind, HoldKind::Failing { .. }) {
             return;
         }
+        let stepping = matches!(hold.kind, HoldKind::Stepping { .. });
         hold.kind = HoldKind::Failing { track, tick, fault };
         let members = hold.members.clone();
         for member in members.iter() {
+            if stepping {
+                let ended = self.first_unplanned(*member, now);
+                self.steps_end(*member, Some(ended));
+            }
             self.stop_member(*member, None, now);
         }
     }
@@ -1133,7 +1145,11 @@ impl FrameConductor {
     /// step it pauses or stops at, and the answers held for the calls the track received. One
     /// test of a field and of the length of a list without a control.
     pub(crate) fn track_hold(&self, track: TrackId) -> TrackHold {
-        if let Some(stepping) = self.entry(track).and_then(|entry| entry.hold) {
+        let entry = self.entry(track);
+        let ended = entry
+            .and_then(|entry| entry.steps_ended_at)
+            .map(|tick| tick.0);
+        if let Some(stepping) = entry.and_then(|entry| entry.hold) {
             return TrackHold {
                 kind: if stepping.check {
                     HoldWord::IdleChecking
@@ -1142,14 +1158,19 @@ impl FrameConductor {
                 },
                 until: Some(stepping.until.0),
                 since: Some(stepping.began_at().0),
+                ended,
                 receipts: u32::from(stepping.holds_answer()),
             };
         }
+        let free = TrackHold {
+            ended,
+            ..TrackHold::FREE
+        };
         if self.holds.is_empty() {
-            return TrackHold::FREE;
+            return free;
         }
         let Some(hold) = self.hold_of(track).and_then(|place| self.holds.get(place)) else {
-            return TrackHold::FREE;
+            return free;
         };
         let kind = hold_word(hold.kind);
         let (until, since) = match hold.kind {
@@ -1166,6 +1187,7 @@ impl FrameConductor {
             kind,
             until: Some(until.0),
             since,
+            ended,
             receipts: t3dd_base::saturated_u32(receipts),
         }
     }
@@ -1232,6 +1254,14 @@ impl FrameConductor {
                 TrackState::Paused { at } => at,
                 _ => sim.clock.next_tick(),
             })
+    }
+
+    /// The steps of a control `track` played end at `at`, its next step then, kept for the
+    /// board (`TrackHold::ended`); none: other steps begin.
+    fn steps_end(&mut self, track: TrackId, at: Option<TickIndex>) {
+        if let Some(entry) = entry_in(&mut self.entries, track) {
+            entry.steps_ended_at = at;
+        }
     }
 
     /// What a hold asks of `track`.

@@ -300,8 +300,16 @@ pub struct ServiceLoad {
 pub(crate) struct HistoryReserve {
     /// The reserve of the conductor it is made for.
     pub(crate) generation: u64,
-    /// The steps its ring of steps holds: `frame.history.span_ms` at the rate of the track.
+    /// Whether the track owes that reserve (a new span): its rings are reserved anew even at
+    /// the size they hold. Otherwise it is asked for the rate of the track alone.
+    pub(crate) owed: bool,
+    /// The steps its ring of steps holds for `frame.history.span_ms` at the rate the track runs.
     pub(crate) steps: core::num::NonZeroUsize,
+    /// The steps at the rate of the reload of the clock the lot carries, when that rate is
+    /// another: taken when node S6 takes the reload, in the same lot.
+    pub(crate) steps_reloaded: Option<core::num::NonZeroUsize>,
+    /// The steps the ring holds: before node S6, those it held; after, those it holds.
+    pub(crate) held: Option<core::num::NonZeroUsize>,
     /// Whether node S6 made it.
     pub(crate) done: bool,
 }

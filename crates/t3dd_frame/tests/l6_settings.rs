@@ -286,10 +286,16 @@ fn names(code: &str, word: &str) -> bool {
 }
 
 /// Whether `path` holds only tests: a file or a folder `tests`, a file ending in `_tests`.
-fn test_file(path: &Path) -> bool {
-    path.components().any(|part| {
+fn test_file(path: &Path, root: &Path) -> bool {
+    // Within the folder read only: a folder above it named `tests` says nothing of the file.
+    let within = path.strip_prefix(root).unwrap_or(path);
+    within.components().any(|part| {
         let part = part.as_os_str().to_string_lossy();
-        part == "tests" || part == "tests.rs" || part.ends_with("_tests.rs")
+        part == "tests"
+            || part == "tests.rs"
+            || part.ends_with("_tests.rs")
+            || part == "test_support"
+            || part == "test_support.rs"
     })
 }
 
@@ -323,7 +329,7 @@ fn readers_code() -> Result<Vec<(PathBuf, String)>, std::io::Error> {
         crate_root.join("..").join("t3dd_engine").join("src"),
     ] {
         for path in rust_files(&folder)? {
-            if path.starts_with(&declared) || test_file(&path) {
+            if path.starts_with(&declared) || test_file(&path, &folder) {
                 continue;
             }
             let text = std::fs::read_to_string(&path)?;
@@ -382,4 +388,15 @@ fn sets_to_run_have_their_readers() -> Outcome {
     let shipped = shipped_code("let a = A; // B\n#[cfg(test)]\nmod tests {\n    C\n}\n");
     assert!(names(&shipped, "A") && !names(&shipped, "B") && !names(&shipped, "C"));
     Ok(())
+}
+
+/// A file is a file of tests by its place within the folder read, never by a folder above it;
+/// the aids of the tests are tests.
+#[test]
+fn a_file_of_tests_is_told_within_its_folder() {
+    let root = Path::new("/work/tests/engine/src");
+    assert!(!test_file(&root.join("conductor").join("cycle.rs"), root));
+    assert!(test_file(&root.join("conductor").join("tests.rs"), root));
+    assert!(test_file(&root.join("test_support").join("aids.rs"), root));
+    assert!(test_file(&root.join("test_support.rs"), root));
 }

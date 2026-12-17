@@ -12,7 +12,7 @@ use t3dd_command::{Envelope, Status};
 use t3dd_ecs::World;
 use t3dd_frame::commands::{
     FramePauseCommand, FrameResumeCommand, FrameStepCommand, MemberStep, PauseResult, ResumeResult,
-    StepResult, control_codes,
+    StepResult, TRACK_STEPPED, control_codes,
 };
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
@@ -437,6 +437,57 @@ fn misaligned_group_is_realigned_before_it_resumes() {
             assert!(bench.steps(track) > at);
             // A group that plays says no alignment.
             assert_eq!(bench.describe(track).aligned, None);
+        }
+    });
+}
+
+/// A `frame.resume` or a `frame.pause` that ends the steps of a `frame.step` of a group:
+/// `frame.stepped` says the steps of the track called ended where the answer says, the step after
+/// the last it played, though the board writes the track before its last lot of those steps
+/// came back (`docs/design/frame.md` amendment 69 point 17).
+#[test]
+fn the_steps_of_a_group_a_control_ends_are_said_where_the_answer_says() {
+    within(|| {
+        for (at, ends) in [
+            ("l6b.ended.resume", FrameResumeCommand::NAME),
+            ("l6b.ended.pause", FramePauseCommand::NAME),
+        ] {
+            let mut bench = Bench::new();
+            let (first, second) = pair(&mut bench, at, true);
+            let (topics, mut sorter) = t3dd_command::test_support::listen(
+                &bench.status,
+                &[TRACK_STEPPED.name],
+                t3dd_command::SourceId::live(10),
+            )
+            .unwrap_or_else(|said| panic!("{said}"));
+            let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+            assert_eq!(bench.first_answer(step).status, Status::Pending);
+            bench.steps_of_time(WARM);
+            // Far behind: the lots out when the control comes hold several steps each.
+            bench.leap(100);
+            let control = bench.call(second, ends, "{}");
+            let stepped = bench.final_answer(step);
+            let _ = bench.final_answer(control);
+            let ended = result_of::<StepResult>(&stepped);
+            assert!(ended.cut_short, "{ends}: {ended:?}");
+            let to = ended
+                .last_tick
+                .map(|last| last + 1)
+                .unwrap_or_else(|| panic!("steps were played: {ended:?}"));
+            bench.steps_of_time(WARM);
+            bench.status.sort_events(&mut sorter);
+            let events = bench.status.read_events(&topics, 0, usize::MAX).events;
+            let raw = u64::from(first.to_raw());
+            let said: Vec<u64> = events
+                .iter()
+                .filter(|event| event.payload[0] == raw)
+                .map(|event| event.payload[2])
+                .collect();
+            assert_eq!(
+                said,
+                [to],
+                "{ends}: said once, where the answer says: {events:?}"
+            );
         }
     });
 }

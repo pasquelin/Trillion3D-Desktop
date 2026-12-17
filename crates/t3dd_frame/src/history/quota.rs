@@ -53,50 +53,108 @@ impl FixedRecord for QuotaRecord {
     }
 }
 
+/// Fixed (format): the families a ring of quotas follows at most: a record names its family by
+/// a rank of 16 bits, `u16::MAX` never one. A family past them is not written, said in the
+/// journal when the ring is reserved.
+pub(crate) const FAMILIES_MOST: usize = u16::MAX as usize;
+
 /// The records a ring of quotas holds for `steps` steps of `families` families: every family
-/// may change at each step, and the value in force at the start of the window stays in it.
-fn quotas_for(steps: NonZeroUsize, families: NonZeroUsize) -> NonZeroUsize {
-    steps
-        .saturating_mul(families)
-        .saturating_add(families.get())
+/// may change at each step, and each is written again at least once every `steps` steps, so
+/// that the value in force at the start of the window stays in it. One record without a family:
+/// an empty ring, posted so that a track born at a number never shows the quotas of the track
+/// that left it.
+fn quotas_for(steps: NonZeroUsize, families: usize) -> NonZeroUsize {
+    match NonZeroUsize::new(families) {
+        Some(families) => steps
+            .saturating_mul(families)
+            .saturating_add(families.get()),
+        None => NonZeroUsize::MIN,
+    }
 }
 
 /// The writer of the history of the quotas of a track, with the last quota written of each
-/// family: one comparison per family and step, a record only on a change.
+/// family: one comparison per family and step, a record only on a change, and every family
+/// written again once every `steps` steps.
 pub(crate) struct QuotaHistory {
     ring: HistoryRing<QuotaRecord>,
-    /// The last quota written of each family, by its rank; none before its first.
+    /// The last quota written of each family, by its rank; none before its first, and none
+    /// again once every `steps` steps.
     written: Vec<Option<u32>>,
+    /// The steps of the window the ring holds.
+    steps: NonZeroUsize,
+    /// The families the ring is reserved for: `written` never holds more.
+    room: usize,
+    /// The step from which every family is written again: one window after the last time.
+    again_at: Option<u64>,
 }
 
 impl QuotaHistory {
     /// The writer of `families` families, for `steps` steps of the window, handed to the readers
-    /// through `post`. Off the steady state: the ring and the list are reserved here.
+    /// through `post`: an empty ring without a family, posted all the same. Off the steady
+    /// state: the ring and the list are reserved here.
     pub(crate) fn new(
         steps: NonZeroUsize,
-        families: NonZeroUsize,
+        families: usize,
         post: Arc<HistoryPost<QuotaRecord>>,
     ) -> Self {
+        let families = followed(families);
         Self {
             ring: HistoryRing::new(quotas_for(steps, families), post),
-            written: vec![None; families.get()],
+            written: vec![None; families],
+            steps,
+            room: families,
+            again_at: None,
         }
     }
 
-    /// Its ring reserved anew for `steps` steps of `families` families, at least those it
-    /// followed: each family is written again at its next step, so that the new ring holds the
-    /// value in force at the start of its window. Off the steps.
-    pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize, families: usize) {
-        let families = families.max(self.written.len());
-        let counted = NonZeroUsize::new(families).unwrap_or(NonZeroUsize::MIN);
-        self.ring.reserve_anew(quotas_for(steps, counted));
+    /// Its ring reserved anew for `steps` steps of the families it follows: each family is
+    /// written again at its next step, so that the new ring holds the value in force at the
+    /// start of its window. Off the steps.
+    pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize) {
+        self.steps = steps;
+        self.ring.reserve_anew(quotas_for(steps, self.room));
+        self.write_again();
+    }
+
+    /// The graph of the steps bound with `families` families, its ranks perhaps others than
+    /// before: each family is written again at its next step, and the ring grows when they are
+    /// more than it was reserved for. Node S6, off the steps.
+    pub(crate) fn follow_families(&mut self, families: usize) {
+        let families = followed(families);
+        if families > self.room {
+            self.room = families;
+            self.ring.reserve_anew(quotas_for(self.steps, families));
+        }
         self.written.clear();
         self.written.resize(families, None);
+        self.again_at = None;
+    }
+
+    /// Every family written again at its next step: what a window starts from.
+    fn write_again(&mut self) {
+        self.written.fill(None);
+        self.again_at = None;
     }
 
     /// The box of this track leaves this ring: the next one numbers after it.
     pub(crate) fn retire(&self) {
         self.ring.retire();
+    }
+
+    /// The step `tick` opens: once every `steps` steps, every family is written again, so that
+    /// a family whose quota never changes stays in the window. One comparison per step.
+    #[inline]
+    pub(crate) fn open(&mut self, tick: TickIndex) {
+        match self.again_at {
+            Some(at) if tick.0 < at => {}
+            _ => {
+                if self.again_at.is_some() {
+                    self.written.fill(None);
+                }
+                let steps = u64::try_from(self.steps.get()).unwrap_or(u64::MAX);
+                self.again_at = Some(tick.0.saturating_add(steps));
+            }
+        }
     }
 
     /// At step `tick`, the family of rank `family` takes `quota`: written only when it is not
@@ -116,6 +174,21 @@ impl QuotaHistory {
             quota,
         });
     }
+}
+
+/// The families of `families` a ring follows: at most `FAMILIES_MOST`, the rest said in the
+/// journal. Off the steady state.
+fn followed(families: usize) -> usize {
+    if families > FAMILIES_MOST {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the history of the quotas follows {} families of {}: a record names a family in 16 bits",
+            FAMILIES_MOST,
+            families
+        );
+    }
+    families.min(FAMILIES_MOST)
 }
 
 #[cfg(test)]
@@ -140,10 +213,11 @@ mod tests {
     fn a_quota_is_written_only_when_it_changes() {
         let post = Arc::new(HistoryPost::<QuotaRecord>::new());
         let two = NonZeroUsize::MIN.saturating_add(1);
-        let mut quotas = QuotaHistory::new(two, two, Arc::clone(&post));
+        let mut quotas = QuotaHistory::new(two, 2, Arc::clone(&post));
         for (tick, (first, second)) in [(83, 7), (83, 7), (84, 7), (84, 7)].into_iter().enumerate()
         {
             let tick = TickIndex(u64::try_from(tick).unwrap_or(u64::MAX));
+            quotas.open(tick);
             quotas.note(tick, 0, first);
             quotas.note(tick, 1, second);
             // A family the writer does not follow: nothing.
@@ -155,7 +229,66 @@ mod tests {
             .iter()
             .map(|record| (record.tick, record.family, record.quota))
             .collect();
-        assert_eq!(said, [(0, 0, 83), (0, 1, 7), (2, 0, 84)]);
-        assert_eq!(quotas_for(two, two).get(), 6);
+        // Written again at step 2, one window after the first: the family that kept 7 too.
+        assert_eq!(said, [(0, 0, 83), (0, 1, 7), (2, 0, 84), (2, 1, 7)]);
+        assert_eq!(quotas_for(two, 2).get(), 6);
+        assert_eq!(
+            quotas_for(two, 0).get(),
+            1,
+            "an empty ring without a family"
+        );
+    }
+
+    /// What `post` holds, read from the start: the family and the quota of each record.
+    fn held(post: &HistoryPost<QuotaRecord>) -> Vec<(u16, u32)> {
+        let mut seen = Vec::new();
+        let _ = post.read(None, usize::MAX, |_, record| {
+            seen.push((record.family, record.quota));
+        });
+        seen
+    }
+
+    /// A family whose quota never changes stays in the window, however many steps the others
+    /// change at: written again once every window.
+    #[test]
+    fn a_quiet_family_stays_in_the_window() {
+        let post = Arc::new(HistoryPost::<QuotaRecord>::new());
+        let steps = NonZeroUsize::MIN.saturating_add(3);
+        let mut quotas = QuotaHistory::new(steps, 2, Arc::clone(&post));
+        for tick in 0..100_u32 {
+            let at = TickIndex(u64::from(tick));
+            quotas.open(at);
+            quotas.note(at, 0, tick);
+            quotas.note(at, 1, 7);
+        }
+        assert!(
+            held(&post).contains(&(1, 7)),
+            "the quiet family is in the window: {:?}",
+            held(&post)
+        );
+    }
+
+    /// A graph bound with more families than the ring was reserved for grows it, and each
+    /// family, the first ones included, is written again.
+    #[test]
+    fn families_bound_later_are_followed() {
+        let post = Arc::new(HistoryPost::<QuotaRecord>::new());
+        let steps = NonZeroUsize::MIN.saturating_add(3);
+        let mut quotas = QuotaHistory::new(steps, 0, Arc::clone(&post));
+        quotas.open(TickIndex(0));
+        quotas.note(TickIndex(0), 0, 5);
+        assert!(held(&post).is_empty(), "no family followed yet");
+        quotas.follow_families(2);
+        quotas.open(TickIndex(1));
+        quotas.note(TickIndex(1), 0, 5);
+        quotas.note(TickIndex(1), 1, 6);
+        assert_eq!(held(&post), [(0, 5), (1, 6)]);
+    }
+
+    /// No more families are followed than a record can name.
+    #[test]
+    fn families_past_a_rank_of_16_bits_are_not_followed() {
+        assert_eq!(followed(FAMILIES_MOST + 1), FAMILIES_MOST);
+        assert_eq!(followed(3), 3);
     }
 }

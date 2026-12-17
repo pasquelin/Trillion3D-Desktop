@@ -282,15 +282,17 @@ pub const RUN_STOP_MOST: u64 = 1 << 63;
 #[reflect(name = "frame.run_settings", version = 1, default)]
 #[settings(domain = "frame.run", group = none)]
 pub struct FrameRunSettings {
-    /// The loop stops once its main track has played this many steps, as a stop asked: the
-    /// lots in flight taken back, the calls held answered. 0: never.
+    /// The loop stops once its main track has played this many steps in the run, counted from
+    /// its start, as a stop asked: the lots in flight taken back, the calls held answered. A
+    /// host that drives the conductor is told the end of the run instead. 0: never.
     #[reflect(range(0..=RUN_STOP_MOST), unit = "ticks")]
     #[setting(default = 0, machine = none,
               origin = "reasoning: a loop runs until it is told to stop; a count is asked by a bench or a capture, never by a game",
               sources = "session", writer = author,
               takes_effect = next_boundary)]
     pub stop_after_ticks: u64,
-    /// The loop stops this many milliseconds after it started, as a stop asked. 0: never.
+    /// The loop stops this many milliseconds after the run started, as a stop asked; a host
+    /// that drives the conductor is told the end of the run instead. 0: never.
     #[reflect(range(0..=RUN_STOP_MOST), unit = "ms")]
     #[setting(default = 0, machine = none,
               origin = "reasoning: a loop runs until it is told to stop; a duration is asked by a bench or a capture, never by a game",

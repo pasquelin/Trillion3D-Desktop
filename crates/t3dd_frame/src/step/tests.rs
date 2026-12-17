@@ -456,7 +456,7 @@ fn families_and_versions_applied_allocate_nothing() -> Outcome {
             );
             history.with_quotas(crate::history::QuotaHistory::new(
                 room,
-                core::num::NonZeroUsize::MIN.saturating_add(1),
+                2,
                 std::sync::Arc::clone(&quotas),
             ));
             lot.history = Some(history);

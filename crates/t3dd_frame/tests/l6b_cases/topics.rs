@@ -211,7 +211,13 @@ fn the_board_says_steps_ended_time_dropped_and_a_lot_failed() {
         let step = bench.call(track, FrameStepCommand::NAME, r#"{"steps":3}"#);
         let answer = bench.final_answer(step);
         let played: StepResult = result_of(&answer);
-        let to = played.last_tick.map_or(0, |last| last + 1);
+        let to = played
+            .last_tick
+            .map(|last| last + 1)
+            .unwrap_or_else(|| panic!("the three steps were played: {played:?}"));
+        let from = to
+            .checked_sub(3)
+            .unwrap_or_else(|| panic!("three steps end past the third: {to}"));
         // Resumed, then far behind: the steps past the backlog are dropped.
         let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
         let _ = bench.final_answer(resume);
@@ -235,7 +241,7 @@ fn the_board_says_steps_ended_time_dropped_and_a_lot_failed() {
         let raw = u64::from(track.to_raw());
         assert_eq!(
             of(0),
-            [[raw, to - 3, to, 0]],
+            [[raw, from, to, 0]],
             "the steps said once, from where they began to where they paused: {events:?}"
         );
         let dropped = of(1);
@@ -249,5 +255,50 @@ fn the_board_says_steps_ended_time_dropped_and_a_lot_failed() {
             [[0, raw, 1, 0]],
             "a lot of steps that failed, said once: {events:?}"
         );
+    });
+}
+
+/// A `frame.resume` that ends the steps of a `frame.step` before their last: `frame.stepped`
+/// says they ended where the resume ended them, the next step then, never a step the track
+/// played after it, resumed.
+#[test]
+fn the_steps_a_resume_ends_are_said_where_it_ended_them() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("l6b.topics.resumed", true);
+        let (topics, mut sorter) = listen(&bench.status, &[TRACK_STEPPED.name], SourceId::live(9))
+            .unwrap_or_else(|said| panic!("{said}"));
+        let step = bench.call(track, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+        let _ = bench.first_answer(step);
+        bench.steps_of_time(4);
+        let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
+        // Far behind: the lot that ends the steps is followed at once by others, in the same
+        // cycle, the track resumed.
+        bench.leap(100);
+        let answer = bench.final_answer(step);
+        let played: StepResult = result_of(&answer);
+        assert!(played.cut_short, "the resume ended the steps: {played:?}");
+        let ended = played
+            .last_tick
+            .map(|last| last + 1)
+            .unwrap_or_else(|| panic!("steps were played: {played:?}"));
+        let _ = bench.final_answer(resume);
+        // The track plays on, resumed.
+        bench.steps_of_time(4);
+        bench.status.sort_events(&mut sorter);
+        let events = bench.status.read_events(&topics, 0, usize::MAX).events;
+        let said: Vec<[u64; 4]> = events
+            .iter()
+            .map(|event| {
+                let [a, b, c, d, ..] = event.payload;
+                [a, b, c, d]
+            })
+            .collect();
+        assert_eq!(said.len(), 1, "the steps said once: {said:?}");
+        assert_eq!(
+            said[0][2], ended,
+            "said ended where the resume ended them: {said:?}, the answer {played:?}"
+        );
+        assert_eq!(said[0][3], 1, "cut short");
     });
 }

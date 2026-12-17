@@ -218,10 +218,44 @@ pub(crate) struct HistoryPost<R: FixedRecord = StepRecord> {
     /// The number the ring of the next track born at this number follows: written when a
     /// track leaves it, so that the numbers of the history never go back.
     next_base: AtomicU64,
-    /// `frame.history.read_limit` and `frame.history.read_limit_max`, as the copies of the
-    /// world of the track last said them: what its reads take.
+}
+
+/// `frame.history.read_limit` and `frame.history.read_limit_max`, global settings, as the
+/// copies of the worlds last said them: what every read of the history takes, of a track, of its
+/// quotas or of a stage. Kept once, shared by the conductor, the writers of the tracks and the
+/// board, so that a read never depends on a track being there.
+pub(crate) struct HistoryLimits {
     read_limit: AtomicU32,
     read_limit_max: AtomicU32,
+}
+
+impl HistoryLimits {
+    /// The declared values, until a copy says others.
+    pub(crate) fn new() -> Self {
+        let defaults = FrameHistorySettings::default();
+        Self {
+            read_limit: AtomicU32::new(defaults.read_limit),
+            read_limit_max: AtomicU32::new(defaults.read_limit_max),
+        }
+    }
+
+    /// The records a read takes when it names no limit, and the most it takes.
+    pub(crate) fn limits(&self) -> (u32, u32) {
+        (
+            self.read_limit.load(Ordering::Relaxed),
+            self.read_limit_max.load(Ordering::Relaxed),
+        )
+    }
+
+    /// `limit` and `most` as a copy says them; a value it does not hold stays.
+    pub(crate) fn follow(&self, limit: Option<u32>, most: Option<u32>) {
+        if let Some(limit) = limit {
+            self.read_limit.store(limit, Ordering::Relaxed);
+        }
+        if let Some(most) = most {
+            self.read_limit_max.store(most, Ordering::Relaxed);
+        }
+    }
 }
 
 /// What a read of the history did.
@@ -236,7 +270,6 @@ pub(crate) struct HistoryRead {
 impl<R: FixedRecord> HistoryPost<R> {
     /// An empty box: no ring yet.
     pub(crate) fn new() -> Self {
-        let defaults = FrameHistorySettings::default();
         Self {
             fresh: BoundedQueue::new(NonZeroUsize::MIN),
             readers: Mutex::new(PostReaders {
@@ -244,17 +277,7 @@ impl<R: FixedRecord> HistoryPost<R> {
                 previous: None,
             }),
             next_base: AtomicU64::new(0),
-            read_limit: AtomicU32::new(defaults.read_limit),
-            read_limit_max: AtomicU32::new(defaults.read_limit_max),
         }
-    }
-
-    /// The records a read takes when it names no limit, and the most it takes.
-    pub(crate) fn limits(&self) -> (u32, u32) {
-        (
-            self.read_limit.load(Ordering::Relaxed),
-            self.read_limit_max.load(Ordering::Relaxed),
-        )
     }
 
     /// Hands `ring`, whose first record follows `base`, to the readers. The writer is alone:
@@ -394,8 +417,10 @@ impl<R: FixedRecord> HistoryRing<R> {
 /// the step under way.
 pub(crate) struct StepHistory {
     ring: HistoryRing<StepRecord>,
-    /// The history of the quotas of its families, reserved with it; none without a family.
+    /// The history of the quotas of its families, reserved with it.
     quotas: Option<QuotaHistory>,
+    /// The limits of the reads, shared, which its copies say: none, not followed.
+    limits: Option<Arc<HistoryLimits>>,
     clock: MonotonicClock,
     /// `frame.history.step_times`, as the copies of the world last said it.
     step_times: bool,
@@ -428,6 +453,7 @@ impl StepHistory {
         Self {
             ring: HistoryRing::new(capacity, post),
             quotas: None,
+            limits: None,
             clock,
             step_times,
             lot: 0,
@@ -452,12 +478,26 @@ impl StepHistory {
 
     /// Its rings reserved anew for `steps` steps, the rings before dropped here: node S6, in a
     /// lot of service, off the steps (`docs/design/frame.md` amendment 67 point 8). The ring of
-    /// the quotas follows the families the world of the track holds now.
-    pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize, families: usize) {
+    /// the quotas keeps the families it follows (`follow_families`).
+    pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize) {
         self.ring.reserve_anew(steps);
         if let Some(quotas) = self.quotas.as_mut() {
-            quotas.reserve_anew(steps, families);
+            quotas.reserve_anew(steps);
         }
+    }
+
+    /// A graph of the steps bound with `families` families: the history of the quotas follows
+    /// them, its ring grown when they are more than it holds. Node S6, off the steps.
+    pub(crate) fn follow_families(&mut self, families: usize) {
+        if let Some(quotas) = self.quotas.as_mut() {
+            quotas.follow_families(families);
+        }
+    }
+
+    /// Writes the limits of the reads its copies say in `limits`, shared by every read. Off the
+    /// steady state.
+    pub(crate) fn with_limits(&mut self, limits: Arc<HistoryLimits>) {
+        self.limits = Some(limits);
     }
 
     /// Keeps the history of the quotas of the families of the track in `quotas`. Off the steady
@@ -494,11 +534,8 @@ impl StepHistory {
         if let Some(step_times) = step_times {
             self.step_times = step_times;
         }
-        if let Some(limit) = limit {
-            self.ring.post.read_limit.store(limit, Ordering::Relaxed);
-        }
-        if let Some(most) = most {
-            self.ring.post.read_limit_max.store(most, Ordering::Relaxed);
+        if let Some(limits) = &self.limits {
+            limits.follow(limit, most);
         }
     }
 

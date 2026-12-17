@@ -1395,6 +1395,67 @@ fn a_clock_setting_change_wakes_the_track_first() {
     });
 }
 
+/// A new `frame.sim.rate_hz` for the main track alone: the period of an image it gives the
+/// scheduler follows at the next cycle, and the ring of its history alone is reserved anew,
+/// for the steps its span covers at the new rate; no reserve of every ring is opened, the ring
+/// of the other track kept (`frame.md` amendment 69 point 17).
+#[test]
+fn a_new_rate_retargets_and_reserves_the_ring_of_its_track_alone() {
+    within(|| {
+        let sixty = SettingValue::Rate(Rate::whole(60));
+        let (mut rig, main, other) = two_tracks_of(
+            &SETS,
+            |service| {
+                let name = format!("{}@main", FrameSimSettings::RATE_HZ_NAME);
+                assert!(
+                    service
+                        .push(named_session_write(&name, sixty.clone()))
+                        .is_ok()
+                );
+            },
+            None,
+        );
+        let start = rig.conductor.time();
+        let reserves = rig.conductor.history_reserves();
+        let other_steps = rig.conductor.history_steps(other);
+        let main_steps = rig.conductor.history_steps(main);
+        served(&mut rig, &[main, other], start, 0..CATCH_STEPS);
+        let rate = |track| {
+            rig.conductor
+                .tracks()
+                .get(track)
+                .map(|sim| sim.clock.rate())
+        };
+        assert_eq!(rate(main), Some(Rate::whole(60)), "the main track at 60 Hz");
+        assert_eq!(rate(other), Some(Rate::whole(120)), "the other track kept");
+        let step = rig
+            .conductor
+            .tracks()
+            .get(main)
+            .map(|sim| NanoDuration(sim.clock.step().duration_ns));
+        assert!(
+            step.is_some_and(|step| step.0 > STEP_120),
+            "a step of 60 Hz"
+        );
+        assert_eq!(
+            rig.conductor.target_frame_period(),
+            step,
+            "the period of an image follows the step of the main track"
+        );
+        assert_eq!(
+            rig.conductor.history_reserves(),
+            reserves,
+            "no reserve of every ring for the rate of one track"
+        );
+        assert_eq!(rig.conductor.history_steps(other), other_steps);
+        assert_eq!(
+            rig.conductor.history_steps(main),
+            main_steps.map(|steps| steps.div_ceil(2)),
+            "the ring of the main track holds its span at 60 Hz"
+        );
+    });
+}
+
 /// `frame.sim.rate_hz` changed in play waits for the reload of the clock of each track: the
 /// first step not played is the first at the new rate, and the value runs once the clock is
 /// reloaded; `frame.sim.step_mode` takes effect at the next boundary (`frame.md` amendment 14

@@ -7,21 +7,28 @@
 //! one ring to the next. No ring is reserved nor given back on the thread of the conductor: a
 //! reload in a steady state allocates nothing there.
 
+use core::time::Duration;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::test_support::{allocations_of, name_key};
+use t3dd_base::NanoDuration;
+use t3dd_base::test_support::{
+    TEST_MODULE, TEST_WAIT_LIMIT, allocations_of, name_key, until_within,
+};
 use t3dd_command::Registry;
 use t3dd_frame::commands::{FRAME_SET, FrameHistoryReadCommand, HistoryPage, StatusBoard};
-use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::service::{ServiceGraph, ServicePlace, ServiceTemplate};
 use t3dd_frame::settings::FrameHistorySettings;
 use t3dd_frame::step::StepSystem;
+use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, SettingValue};
+use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use super::clock::running_at;
 use super::commands::project_write;
-use super::service::{served, two_tracks_with};
+use super::service::{served, two_tracks_served, two_tracks_with};
 use super::trial::{SECOND, service_graph};
-use crate::l2_common::{ImageProbe, Rig, TestStage, image_graph, within};
+use crate::l2_common::{ImageProbe, Rig, STEP_120, TestStage, image_graph, within};
 
 /// Fixed (test): the span written, the shortest the setting takes: 120 steps at 120 Hz.
 const SPAN_MS: u64 = 1_000;
@@ -161,6 +168,86 @@ fn a_reload_of_the_rings_allocates_nothing_on_the_conductor_thread() {
         assert_eq!(
             counted, 0,
             "a reload of the rings allocates nothing on the thread of the conductor"
+        );
+    });
+}
+
+/// A node that fails while its flag is raised.
+struct FailWhile(Arc<AtomicBool>);
+
+impl ExclusiveTask for FailWhile {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        if self.0.load(Ordering::Acquire) {
+            return Err(TaskFault {
+                code: t3dd_frame::track::codes::UNKNOWN_TRACK,
+            });
+        }
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// The main graph of service of `template`, with a node after the trim, just before node S6,
+/// that fails while `fail` is raised: a lot of service of the main track that never reaches
+/// node S6.
+fn main_service_failing(
+    rig: &Rig,
+    template: ServiceTemplate,
+    fail: &Arc<AtomicBool>,
+) -> ServiceGraph {
+    let template = template.with_node(
+        ServicePlace::AfterTrim,
+        "test.failing",
+        TEST_MODULE,
+        Box::new(FailWhile(Arc::clone(fail))),
+    );
+    service_graph(rig, template)
+}
+
+/// The lots of service of the main track fail before node S6 while the rings are reloaded: the
+/// stages keep the rings of images they have, counted done, as the main track does, never
+/// asked again for them (`docs/design/frame.md` amendment 69 point 17).
+#[test]
+fn rings_of_images_a_failed_lot_did_not_reserve_end_the_reload() {
+    within(|| {
+        let fail = Arc::new(AtomicBool::new(false));
+        let (mut rig, main, other) = two_tracks_served(
+            &[("frame", FrameHistorySettings::DECL)],
+            (|_: &mut SettingsService| {}, None),
+            &[StepSystem::core(&SECOND)],
+            |rig, template| main_service_failing(rig, template, &fail),
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        let images = Arc::new(ImageProbe::default());
+        let start = rig.conductor.time();
+        let graph = image_graph(&rig.scheduler, &images);
+        rig.add_stage(name_key("history_stage"), TestStage::new(graph, 60, start));
+        served(&mut rig, &[main, other], start, 0..WARM);
+        write_spans(super::home_settings::home_settings(&mut rig));
+        let reserves = rig.conductor.history_reserves();
+        fail.store(true, Ordering::Release);
+        // The lots of service of the main track fail again and again: each cycle looked at a
+        // bounded number of times, until a reserve opened and the tracks and the stage owe
+        // nothing.
+        let mut at = start.saturating_add(NanoDuration(WARM * STEP_120));
+        let settled = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            rig.ask_service(main);
+            rig.ask_service(other);
+            at = at.saturating_add(NanoDuration(STEP_120));
+            let _ = rig.cycle(at);
+            rig.conductor.history_reserves() > reserves && rig.conductor.history_owed() == (0, 0)
+        });
+        assert!(
+            settled,
+            "the stages kept their rings, counted done: {:?}",
+            rig.conductor.history_owed()
+        );
+        assert!(
+            rig.conductor.status().stage_failed[1] > 0,
+            "the lots of service of the main track failed"
         );
     });
 }

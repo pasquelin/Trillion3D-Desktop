@@ -560,27 +560,37 @@ impl ExclusiveTask for ServiceEnd {
             history,
             ..
         } = lot;
+        // The reload of the clock first: the rings of the history follow the rate it takes.
+        let mut reloaded = false;
+        if let Some(reload) = served.clock_reload.as_mut() {
+            let before = reload.done;
+            served.new_ring = take_reload(world, track, reload);
+            reloaded = reload.done && !before;
+            if reloaded {
+                served.progress = served.progress.saturating_add(1);
+            }
+        }
         // The rings of the history reserved anew, those before dropped here, off the steps
-        // (`docs/design/frame.md` amendment 67 point 8).
+        // (`docs/design/frame.md` amendment 67 point 8): for a new span, or for the rate of this
+        // track alone, at the rate the reload just gave it (amendment 69 point 17).
         if let Some(reserve) = served.history_reserve.as_mut() {
-            if let Some(history) = history.as_mut() {
-                let families = crate::family::FamilySteps::count_in(world);
-                history.reserve_anew(reserve.steps, families);
+            let steps = match reserve.steps_reloaded {
+                Some(steps) if reloaded => steps,
+                _ => reserve.steps,
+            };
+            if (reserve.owed || reserve.held != Some(steps))
+                && let Some(history) = history.as_mut()
+            {
+                history.reserve_anew(steps);
+                reserve.held = Some(steps);
+                served.progress = served.progress.saturating_add(1);
             }
             reserve.done = true;
-            served.progress = served.progress.saturating_add(1);
         }
         if let Some(load) = served.main.as_deref_mut()
             && load.image_rings.reserve()
         {
             served.progress = served.progress.saturating_add(1);
-        }
-        if let Some(reload) = served.clock_reload.as_mut() {
-            let before = reload.done;
-            served.new_ring = take_reload(world, track, reload);
-            if reload.done && !before {
-                served.progress = served.progress.saturating_add(1);
-            }
         }
         let ServiceLoad {
             bundle,
@@ -594,6 +604,12 @@ impl ExclusiveTask for ServiceEnd {
             .and_then(|bundle| bundle.graphs.as_deref_mut())
         {
             bind_graphs(world, graphs, (next_step_graph, next_service_graph));
+            // A graph of steps bound: the history of the quotas follows its families.
+            if next_step_graph.is_some()
+                && let Some(history) = history.as_mut()
+            {
+                history.follow_families(crate::family::FamilySteps::count_in(world));
+            }
             let bound =
                 u32::from(next_step_graph.is_some()) + u32::from(next_service_graph.is_some());
             *progress = progress.saturating_add(bound);

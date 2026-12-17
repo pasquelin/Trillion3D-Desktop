@@ -4,6 +4,7 @@
 //! `frame.control_stalled` past `frame.command.hold_stall_ms`; a slow one never stalls.
 
 use t3dd_base::TickIndex;
+use t3dd_base::test_support::allocations_of;
 use t3dd_command::Status;
 use t3dd_frame::clock::{ClockMode, SimSpeed};
 use t3dd_frame::commands::{FrameStepCommand, StepResult, control_codes};
@@ -103,8 +104,11 @@ fn a_failed_control_allocates_nothing_on_the_conductor() {
         assert_eq!(bench.first_answer(step).status, Status::Pending);
         bench.steps_of_time(WARM);
         Bench::break_next(world);
-        let counted = allocation_counter::measure(|| bench.steps_of_time(STEPS_TO_FAIL));
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        let counted = allocations_of!(|| bench.steps_of_time(STEPS_TO_FAIL));
+        assert_eq!(
+            counted, 0,
+            "the conductor allocated from the fault to the end posted"
+        );
         // The fault came, and the hold ended, within the steps counted.
         for track in [first, second] {
             assert!(

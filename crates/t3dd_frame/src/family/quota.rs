@@ -866,6 +866,7 @@ impl<'w> SystemNeed for StepQuota<'w> {
 /// quota is written there only when it changes.
 fn note_quotas(steps: &FamilySteps, tick: TickIndex, quotas: Option<&mut QuotaHistory>) {
     if let Some(quotas) = quotas {
+        quotas.open(tick);
         for (rank, state) in steps.families.iter().enumerate() {
             quotas.note(tick, rank, state.quota);
         }

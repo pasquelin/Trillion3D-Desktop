@@ -1,16 +1,25 @@
-//! The loop that stops by itself (`docs/design/frame.md` amendment 17 point 164):
-//! `frame.run.stop_after_ticks` stops it once its main track played that many steps, read by the
-//! conductor in the copies of the main track after a version; `frame.run.stop_after_ms` stops it
-//! that long after its first cycle; at 0, it runs until it is told.
+//! The loop that stops by itself (`docs/design/frame.md` amendment 17 point 164, amendment 69
+//! point 17): `frame.run.stop_after_ticks` stops it once its main track played that many steps
+//! in the run, read by the conductor in the copies of the main track after a version;
+//! `frame.run.stop_after_ms` stops it that long after the run started; at 0, it runs until it is
+//! told. Outside `run`, the end is said in the report of the cycle, and no stop is asked of a
+//! loop that is not there.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use t3dd_base::NanoDuration;
+use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::FrameRunSettings;
+use t3dd_frame::step::StepSystem;
 use t3dd_settings::SettingValue;
+use t3dd_settings::commands::SettingsService;
 
-use super::service::two_tracks_of;
+use super::service::{service_held, two_tracks_of, two_tracks_served};
+use super::trial::{SECOND, service_graph};
 use crate::l2_common::facts::named_session_write;
-use crate::l2_common::within;
+use crate::l2_common::{Rig, STEP_120, within};
 
 /// Fixed (test): the steps after which the loop stops.
 const STEPS: u64 = 30;
@@ -18,6 +27,23 @@ const STEPS: u64 = 30;
 const MS: u64 = 300;
 /// Fixed (test): how long the test lets the loop run before it asks the stop itself.
 const BOUND: Duration = Duration::from_secs(60);
+/// Fixed (test): how long the lot of service that carries `frame.run.stop_after_ms` is held
+/// out, the loop running meanwhile.
+const LATE: Duration = Duration::from_millis(1_000);
+/// Fixed (test): the milliseconds after which the loop whose value comes late stops: shorter
+/// than `LATE`, so that the run is already past them when the value comes.
+const LATE_MS: u64 = 500;
+
+/// Pushes `name` at `value` into `service`, written for the session.
+fn write(service: &mut SettingsService, name: &str, value: u64) {
+    let entry = named_session_write(name, SettingValue::Unsigned(value));
+    assert!(service.push(entry).is_ok());
+}
+
+/// The steps the main track `main` of `rig` played.
+fn played(rig: &Rig, main: t3dd_base::TrackId) -> u64 {
+    rig.conductor.track_steps(main).unwrap_or_default()
+}
 
 #[test]
 fn a_loop_stops_after_its_steps() {
@@ -75,5 +101,104 @@ fn a_loop_stops_after_its_time() {
             ran >= Duration::from_millis(MS),
             "it stopped no sooner than its time: {ran:?}"
         );
+    });
+}
+
+/// `frame.run.stop_after_ticks` counts the steps of the run: a second run plays as many again,
+/// never stopped at once by the steps of the first.
+#[test]
+fn a_second_run_counts_its_own_steps() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks_of(
+            &[("frame", FrameRunSettings::DECL)],
+            |service| write(service, FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS),
+            None,
+        );
+        rig.ask_service(main);
+        rig.run_until(BOUND, || false);
+        let first = played(&rig, main);
+        assert!(first >= STEPS, "the first run played its steps: {first}");
+        let began = Instant::now();
+        rig.run_until(BOUND, || false);
+        assert!(began.elapsed() < BOUND, "the second run stopped by itself");
+        let second = played(&rig, main) - first;
+        assert!(
+            second >= STEPS,
+            "the second run played its own steps: {second}"
+        );
+    });
+}
+
+/// `frame.run.stop_after_ms` counts from the start of the run, not from the cycle its value
+/// came at: a value that comes past it stops the loop at once.
+#[test]
+fn a_run_counts_its_time_from_its_start() {
+    within(|| {
+        let hold = Arc::new(AtomicBool::new(true));
+        let (mut rig, main, _) = two_tracks_served(
+            &[("frame", FrameRunSettings::DECL)],
+            (
+                |service: &mut SettingsService| {
+                    write(service, FrameRunSettings::STOP_AFTER_MS_NAME, LATE_MS);
+                },
+                None,
+            ),
+            &[StepSystem::core(&SECOND)],
+            |rig, template| service_held(rig, template, true, &hold),
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        // The lot of service that carries the value is held out for `LATE`, the loop running.
+        rig.ask_service(main);
+        let release = Arc::clone(&hold);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(LATE);
+            release.store(false, Ordering::SeqCst);
+        });
+        let began = Instant::now();
+        rig.run_until(BOUND, || false);
+        let ran = began.elapsed();
+        assert!(releaser.join().is_ok());
+        assert!(ran >= LATE, "the value came after `LATE`: {ran:?}");
+        assert!(
+            ran < LATE + Duration::from_millis(LATE_MS),
+            "the loop stopped once the value came, the run past it: {ran:?}"
+        );
+    });
+}
+
+/// Cycles called outside `run` say the end of the run in their report, once, and ask no stop:
+/// a run after them plays its own steps.
+#[test]
+fn cycles_outside_the_run_say_its_end_and_ask_no_stop() {
+    within(|| {
+        let (mut rig, main, _) = two_tracks_of(
+            &[("frame", FrameRunSettings::DECL)],
+            |service| write(service, FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS),
+            None,
+        );
+        let start = rig.conductor.time();
+        let mut ended = 0;
+        for step in 0..3 * STEPS {
+            rig.ask_service(main);
+            let at = start.saturating_add(NanoDuration(step * STEP_120));
+            let back = t3dd_base::test_support::until_within(
+                t3dd_base::test_support::TEST_WAIT_LIMIT,
+                Duration::ZERO,
+                &mut || {
+                    ended += u32::from(rig.cycle(at).run_ended);
+                    rig.conductor.in_flight() == 0
+                },
+            );
+            assert!(back, "the lots came back");
+        }
+        assert!(
+            played(&rig, main) >= 2 * STEPS,
+            "the cycles played on past the end of the run"
+        );
+        assert!(ended >= 1, "the end of the run was said");
+        let before = played(&rig, main);
+        rig.run_until(BOUND, || false);
+        let run = played(&rig, main) - before;
+        assert!(run >= STEPS, "no stop was left for the run: {run}");
     });
 }

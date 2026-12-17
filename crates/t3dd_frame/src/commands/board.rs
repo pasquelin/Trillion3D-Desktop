@@ -29,7 +29,7 @@ use crate::conductor::{
     ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, PublishRequest,
     ViewRunState, WaitMethod, WaitPrecision,
 };
-use crate::history::{HistoryPost, ImageRecord, QuotaRecord};
+use crate::history::{HistoryLimits, HistoryPost, ImageRecord, QuotaRecord};
 use crate::idle::{AWAKE_NAMES_SAID, AwakeBy};
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 use t3dd_base::TickIndex;
@@ -401,6 +401,11 @@ in_words! {
         /// none otherwise, the check of a group included: what `frame.stepped` says they began
         /// at.
         pub since: Option<u64>,
+        /// Where the last steps played under a control (a `frame.step` or a
+        /// `frame.idle.check`) ended: the next step of the track when the control ended them,
+        /// by their last step, a pause, a resume or a fault; none until then. What
+        /// `frame.stepped` says they ended at.
+        pub ended: Option<u64>,
         /// The answers the control holds for the calls the track received.
         pub receipts: u32,
     }
@@ -412,6 +417,7 @@ impl TrackHold {
         kind: HoldWord::Free,
         until: None,
         since: None,
+        ended: None,
         receipts: 0,
     };
 }
@@ -1006,6 +1012,8 @@ struct BoardShared {
     image_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<ImageRecord>>>>>,
     /// The boxes of the history of the quotas of the tracks, given with those of the tracks.
     quota_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>>,
+    /// The limits of every read of the history, given with the boxes.
+    history_limits: OnceLock<Arc<HistoryLimits>>,
     /// The records of tracks the board built: what proves a track not touched costs no record.
     #[cfg(test)]
     built: AtomicU64,
@@ -1083,8 +1091,17 @@ impl StatusReader {
             .map(|post| &**post)
     }
 
-    /// The box of the history of the quotas of the track numbered `track`, once a track with
-    /// families was born there.
+    /// The records a read of the history takes when it names no limit, and the most it takes:
+    /// the declared values before the board is set on a conductor.
+    pub(crate) fn history_limits(&self) -> (u32, u32) {
+        match self.shared.history_limits.get() {
+            Some(limits) => limits.limits(),
+            None => HistoryLimits::new().limits(),
+        }
+    }
+
+    /// The box of the history of the quotas of the track numbered `track`, once a track was
+    /// born there.
     pub(crate) fn quota_history(&self, track: TrackId) -> Option<&HistoryPost<QuotaRecord>> {
         self.shared
             .quota_history
@@ -1312,8 +1329,9 @@ impl BoardTopics {
             HoldWord::Stepping | HoldWord::GroupStepping
         ) && now.hold.kind != before.hold.kind
         {
-            // The steps of a `frame.step` ended: said before the pause they end in.
-            let to = now.progress.state_tick.unwrap_or(next);
+            // The steps of a `frame.step` ended: said before the pause they end in, where the
+            // control ended them; a track resumed may have played on since.
+            let to = now.hold.ended.or(now.progress.state_tick).unwrap_or(next);
             let cut_short = before.hold.until.is_some_and(|until| to < until);
             emit(
                 self.stepped,
@@ -1426,6 +1444,7 @@ impl StatusBoard {
             history: OnceLock::new(),
             image_history: OnceLock::new(),
             quota_history: OnceLock::new(),
+            history_limits: OnceLock::new(),
             #[cfg(test)]
             built: AtomicU64::new(0),
         });
@@ -1551,17 +1570,19 @@ impl StatusBoard {
 
     /// Reads the history of the tracks of the conductor through `history`, that of the images
     /// of its stages through `images` and that of the quotas of its tracks through `quotas`,
-    /// when the board is set on it, off the frame.
+    /// each read taking `limits`, when the board is set on it, off the frame.
     pub(crate) fn read_history(
         &mut self,
         history: Arc<OnceTable<Arc<HistoryPost>>>,
         images: Arc<OnceTable<Arc<HistoryPost<ImageRecord>>>>,
         quotas: Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>,
+        limits: Arc<HistoryLimits>,
     ) {
         // Set once: the board is set on one conductor, once, and never given back.
         let _ = self.shared.history.set(history);
         let _ = self.shared.image_history.set(images);
         let _ = self.shared.quota_history.set(quotas);
+        let _ = self.shared.history_limits.set(limits);
     }
 
     /// Reads the lateness of the wakes of the conductor through `lateness`, from its waiter:

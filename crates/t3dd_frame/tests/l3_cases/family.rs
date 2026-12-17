@@ -337,9 +337,20 @@ fn family_quota_is_written_when_it_changes() {
             vec![Box::new(reader)],
         )
         .unwrap_or_else(|said| panic!("{said}"));
+        let mut settings = TestSettings::new(&[("frame", FrameFamilySettings::DECL)]);
+        settings.born(&mut rig, track, "logged");
         let start = rig.conductor.time();
         let mut quotas = Vec::new();
         for step in 0..12 {
+            if step == 6 {
+                // A weight halved: the quota changes at the next boundary, whatever the time.
+                settings.write_project(
+                    &mut rig,
+                    track,
+                    FrameFamilySettings::QUOTA_WEIGHT_NAME,
+                    SettingValue::Float(FrameFamilySettings::default().quota_weight / 2.0),
+                );
+            }
             play(&mut rig, start, step..step + 1);
             quotas.push(steps_of(&mut rig, track, |steps| {
                 steps.quota("trial_logged")
@@ -361,6 +372,10 @@ fn family_quota_is_written_when_it_changes() {
             })
             .collect();
         assert_eq!(written.first().map(|first| first.0), Some(0), "{written:?}");
+        assert!(
+            written.len() >= 2 && quotas.first() != quotas.last(),
+            "the weight changed the quota, written: {written:?} {quotas:?}"
+        );
         // Each record is a change, and the last written before each step is its quota.
         assert!(
             written.windows(2).all(|pair| pair[0].1 != pair[1].1),

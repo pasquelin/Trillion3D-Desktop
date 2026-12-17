@@ -323,12 +323,20 @@ pub(super) fn detail(answer: &Envelope, name: &str) -> Option<String> {
             .iter()
             .find(|(named, _)| *named == name)
             .map(|(_, value)| value.to_string()),
-        ErrorMessage::Encoded { template, args } => template
-            .names
-            .iter()
-            .zip(args.view().values())
-            .find(|(named, _)| **named == name)
-            .map(|(_, value)| format!("{value:?}")),
+        ErrorMessage::Encoded { template, args } => {
+            // Written as the message writes it, never as its debug form.
+            template.names.iter().position(|named| *named == name)?;
+            let mut said = String::new();
+            t3dd_base::write_formatted(
+                &format!("{{{name}}}"),
+                template.names,
+                args.view(),
+                &t3dd_base::NoNames,
+                &mut said,
+            )
+            .ok()?;
+            Some(said)
+        }
     }
 }
 
