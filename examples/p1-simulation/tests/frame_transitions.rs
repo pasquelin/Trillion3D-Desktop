@@ -2,9 +2,10 @@
 //! the example allocates nothing of the global heap while its main track is paused and plays
 //! boundaries alone, resumes, and catches up after a hitch. The counting allocator of `t3dd_alloc`
 //! is the global allocator of this program. The hand of the test, a thread of its own, plays the
-//! transitions one after the other: each call is made out of every window (a call of a surface
-//! reads its JSON and writes its answer, the cost of the surface, not of the loop), then a window
-//! opens and spans what the loop does with it for `PHASE`. The whole sequence is played once to
+//! transitions one after the other, each in a window opened before its call and closed `PHASE`
+//! after it: a call that changes the loop allocates no more than the same call where it changes
+//! nothing (a pause of a paused track, a resume of a running one), which measures the cost of
+//! the surface — its arguments read, its answer written — beside it. The whole sequence is played once to
 //! warm up — each transition meets its first use there — then again, measured. The services of
 //! the background are turned off by setting, as the guards of C-2 turn them off.
 //!
@@ -40,19 +41,41 @@ const PHASE: Duration = Duration::from_millis(250);
 /// steps, less than the delay the loop catches up without dropping time (frame.md §3.6).
 const HITCH: Duration = Duration::from_millis(50);
 
-/// A transition the hand plays: its name, then the command it calls and its arguments, if any.
-type Transition = (&'static str, Option<(&'static str, &'static str)>);
+/// What a transition calls, if anything: the command and its arguments.
+type Call = Option<(&'static str, &'static str)>;
+
+/// A transition the hand plays: its name, what it calls, and, for a call that changes the loop,
+/// the name of the transition that calls the same command where it changes nothing (its
+/// measure of the surface).
+type Transition = (&'static str, Call, Option<&'static str>);
 
 /// Fixed (test): the transitions, in their order; `None` lets the loop run as the one before
-/// left it. The hitch is asked by `HITCH_NAME`.
-const TRANSITIONS: [Transition; 7] = [
-    ("steady", None),
-    ("pause", Some(("frame.pause", "{}"))),
-    ("boundaries alone", None),
-    ("resume", Some(("frame.resume", "{}"))),
-    (HITCH_NAME, None),
-    ("catching up", None),
-    ("steady again", None),
+/// left it. The hitch is asked by `HITCH_NAME`. Each window opens before the call of its
+/// transition, so that nothing the loop does with the call can come before it: the window of a
+/// call that changes the loop holds the cost of the surface (the arguments read, the answer
+/// written), which the same call that changes nothing measures beside it, and no more.
+const TRANSITIONS: [Transition; 9] = [
+    ("steady", None, None),
+    (
+        "pause",
+        Some(("frame.pause", "{}")),
+        Some("pause, paused already"),
+    ),
+    ("pause, paused already", Some(("frame.pause", "{}")), None),
+    ("boundaries alone", None, None),
+    (
+        "resume",
+        Some(("frame.resume", "{}")),
+        Some("resume, running already"),
+    ),
+    (
+        "resume, running already",
+        Some(("frame.resume", "{}")),
+        None,
+    ),
+    (HITCH_NAME, None, None),
+    ("catching up", None, None),
+    ("steady again", None, None),
 ];
 
 /// Fixed (test): the name of the transition that holds the service once, so that the steps fall
@@ -62,8 +85,10 @@ const HITCH_NAME: &str = "hitch";
 /// Whether the next lot of service of the main track holds for `HITCH`.
 static HITCH_ASKED: AtomicBool = AtomicBool::new(false);
 
-/// At each service: the hitch, once, when asked.
-fn serve(_commands: &Registry) {
+/// At each service: the answers of the calls of the hand taken out of the queue, then the
+/// hitch, once, when asked.
+fn serve(commands: &Registry) {
+    while commands.take_outbound().is_some() {}
     if HITCH_ASKED.swap(false, Ordering::AcqRel) {
         std::thread::sleep(HITCH);
     }
@@ -78,25 +103,35 @@ static ENTRY: PresentModule = present(&SERVED);
 /// The modules of the engine of the test.
 static PRESENT: [&PresentModule; 1] = [&ENTRY];
 
-/// Plays every transition once; with `measured`, each in a window: what each allocated, in
-/// bytes, in the order of `TRANSITIONS` (nothing counted without `measured`).
+/// Plays every transition once; with `measured`, each in a window opened before its call: what
+/// each allocated, in bytes, in the order of `TRANSITIONS` (nothing counted without
+/// `measured`).
 fn play(commands: &Registry, measured: bool) -> [usize; TRANSITIONS.len()] {
     let mut allocated = [0; TRANSITIONS.len()];
-    for ((name, call), place) in TRANSITIONS.iter().zip(&mut allocated) {
+    for ((name, call, _), place) in TRANSITIONS.iter().zip(&mut allocated) {
         if *name == HITCH_NAME {
             HITCH_ASKED.store(true, Ordering::Release);
         }
+        let window = measured.then(|| AllocationWindow::open(&COUNTING_ALLOCATOR));
         if let Some((command, args)) = call {
-            // Its answer, ready or queued, is the surface's: out of the window.
             let _answered = answer(commands, command, args);
         }
-        let window = measured.then(|| AllocationWindow::open(&COUNTING_ALLOCATOR));
         std::thread::sleep(PHASE);
         if let Some(window) = window {
             *place = window.allocated_bytes();
         }
     }
     allocated
+}
+
+/// Asks the stop of the engine when dropped: the hand that panics does not leave the run waiting
+/// for a stop nobody asks.
+struct StopAtEnd(Arc<Registry>);
+
+impl Drop for StopAtEnd {
+    fn drop(&mut self) {
+        ask_stop(&self.0);
+    }
 }
 
 #[test]
@@ -113,10 +148,9 @@ fn frame_transitions_allocate_nothing() {
     let hand = {
         let commands = Arc::clone(&commands);
         std::thread::spawn(move || {
-            let _warm_up = play(&commands, false);
-            let allocated = play(&commands, true);
-            ask_stop(&commands);
-            allocated
+            let stop = StopAtEnd(commands);
+            let _warm_up = play(&stop.0, false);
+            play(&stop.0, true)
         })
     };
     drop(commands);
@@ -124,14 +158,29 @@ fn frame_transitions_allocate_nothing() {
     let Ok(allocated) = hand.join() else {
         panic!("the hand of the test failed");
     };
+    // A window without a call allocates nothing; a window whose call changes the loop allocates
+    // no more than the same call that changes nothing, the cost of the surface.
+    let bytes_of = |name: &str| {
+        TRANSITIONS
+            .iter()
+            .zip(allocated)
+            .find(|((named, _, _), _)| *named == name)
+            .map_or(0, |(_, bytes)| bytes)
+    };
     let allocating: Vec<String> = TRANSITIONS
         .iter()
         .zip(allocated)
-        .filter(|(_, bytes)| *bytes > 0)
-        .map(|((name, _), bytes)| format!("{name}: {bytes} bytes"))
+        .filter_map(|((name, call, surface), bytes)| {
+            let allowed = match (call, surface) {
+                (None, _) => 0,
+                (Some(_), Some(surface)) => bytes_of(surface),
+                (Some(_), None) => return None,
+            };
+            (bytes > allowed).then(|| format!("{name}: {bytes} bytes, {allowed} for its surface"))
+        })
         .collect();
     assert!(
         allocating.is_empty(),
-        "transitions that allocated: {allocating:?}"
+        "transitions that allocated: {allocating:?}; every window: {allocated:?}"
     );
 }
