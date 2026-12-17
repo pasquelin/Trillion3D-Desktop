@@ -1420,6 +1420,22 @@ mod rule_tests {
         Ok(scheduler)
     }
 
+    /// Plays the end of a search by hand: `sleeper` asleep in `family`, the participant of place
+    /// `me`, the last searcher, stops for `why`. Whether `sleeper` was woken: its bit taken.
+    fn last_searcher_wakes(
+        shared: &Shared,
+        family: Family,
+        sleeper: usize,
+        me: usize,
+        why: StopSearch,
+    ) -> bool {
+        let sleepers = &shared.sleep.sleepers[family.rank()];
+        sleepers.insert(sleeper, Ordering::SeqCst);
+        shared.sleep.begin_search(family);
+        stop_searching(shared, family, me, why);
+        !sleepers.remove(sleeper, Ordering::SeqCst)
+    }
+
     /// Puts a task on `shelf`, nobody told.
     fn waiting_on(shared: &Shared, shelf: Shelf) -> Result<(), TaskError> {
         let posted = shared
@@ -1546,12 +1562,8 @@ mod rule_tests {
         let shared = &scheduler.shared;
         shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Relaxed);
         waiting_on(shared, Shelf::DeferredForFrame)?;
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(5, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 4, StopSearch::Leaving);
         assert!(
-            !sleepers.remove(5, Ordering::SeqCst),
+            last_searcher_wakes(shared, Family::Service, 5, 4, StopSearch::Leaving),
             "the attached participant woken"
         );
         Ok(())
@@ -1569,12 +1581,8 @@ mod rule_tests {
             .frame_helps_background
             .store(false, Ordering::Relaxed);
         waiting_on(shared, Shelf::DeferredForFrame)?;
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
         assert!(
-            !sleepers.remove(1, Ordering::SeqCst),
+            last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "the worker of service woken"
         );
         Ok(())
@@ -1585,11 +1593,10 @@ mod rule_tests {
     fn found_by_the_last_searcher_wakes_a_sleeper() -> Result<(), TaskError> {
         let scheduler = by_hand()?;
         let shared = &scheduler.shared;
-        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Frame);
-        stop_searching(shared, Family::Frame, 0, StopSearch::Found);
-        assert!(!sleepers.remove(1, Ordering::SeqCst), "the sleeper woken");
+        assert!(
+            last_searcher_wakes(shared, Family::Frame, 1, 0, StopSearch::Found),
+            "the sleeper woken"
+        );
         assert_eq!(
             shared.sleep.searching(Family::Frame),
             1,
@@ -1609,12 +1616,8 @@ mod rule_tests {
             &crate::test_support::DOES_NOTHING,
             TaskPayload::default(),
         )));
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
         assert!(
-            !sleepers.remove(1, Ordering::SeqCst),
+            last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "a worker of service woken"
         );
         Ok(())
@@ -1632,11 +1635,10 @@ mod rule_tests {
             TaskPayload::default(),
         )));
         assert!(shared.sleep.become_keeper(2).is_some());
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
-        assert!(sleepers.remove(1, Ordering::SeqCst), "nobody woken");
+        assert!(
+            !last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
+            "nobody woken"
+        );
         Ok(())
     }
 
@@ -1688,12 +1690,8 @@ mod rule_tests {
             .store(true, Ordering::Relaxed);
         waiting_on(shared, Shelf::Band(Band::Frame))?;
         waiting_on(shared, Shelf::Band(Band::Frame))?;
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
         assert!(
-            !sleepers.remove(1, Ordering::SeqCst),
+            last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "the worker of service woken"
         );
         Ok(())
