@@ -299,16 +299,28 @@ impl TrackBoundary {
             || self.work_left(world)
     }
 
-    /// Whether the table of the track holds work a later boundary plays: a game action dated
-    /// for a step to come, or a read the deadline of the reads left, whose table is looked at by
-    /// its key, only when a deadline was written since it was last seen empty. An answer that
-    /// waits only for its place in the outbound queue is no work: the take of an envelope that
-    /// frees a place wakes the track (`frame.md` amendment 43).
+    /// Whether the table of the track holds work a later boundary plays and whose step it cannot
+    /// sleep until: a game action dated by an instant, whose step only its time base says, or a
+    /// read the deadline of the reads left, whose table is looked at by its key, only when a
+    /// deadline was written since it was last seen empty. Actions all dated by a step keep it
+    /// awake no more: it sleeps until the nearest (`next_dated_step`, `frame.md` amendment 63
+    /// point 5). An answer that waits only for its place in the outbound queue is no work: the
+    /// take of an envelope that frees a place wakes the track (`frame.md` amendment 43).
     fn work_left(&self, world: &World) -> bool {
         let Some(open) = self.open.as_ref() else {
             return false;
         };
-        open.commands.dated() > 0 || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
+        (open.commands.dated() > 0 && open.commands.next_dated_step().is_none())
+            || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
+    }
+
+    /// The step of the nearest game action of the table of the track, when every action waiting
+    /// is dated by a step: a step its sleep ends at, as the deadline of a system does
+    /// (`docs/design/commandes.md` amendment 118). None without a table, or when no action waits
+    /// or one is dated by an instant. One comparison, no walk.
+    #[inline]
+    pub(crate) fn next_dated_step(&self) -> Option<TickIndex> {
+        self.open.as_ref()?.commands.next_dated_step()
     }
 
     /// Refuses every call to `track` from now on, its removal under way

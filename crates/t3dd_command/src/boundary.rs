@@ -773,6 +773,18 @@ impl TrackCommands {
         self.dated.len()
     }
 
+    /// The step of the nearest game action waiting for its date, when every action waiting is
+    /// dated by a step: what a track may sleep until (`docs/design/commandes.md` amendment
+    /// 118). None when no action waits, or when one is dated by an instant, whose step only its
+    /// time base says, or by nothing, which only a walk judges. Kept as the table changes: one
+    /// comparison, no walk.
+    pub fn next_dated_step(&self) -> Option<TickIndex> {
+        if self.dated.is_empty() || self.dated_by_instant > 0 {
+            return None;
+        }
+        Some(TickIndex(self.dated_steps.0))
+    }
+
     /// Installs the source of identities of a replayed script; gives back the one it
     /// replaces.
     pub fn install_ids(&mut self, ids: IdSource) -> IdSource {

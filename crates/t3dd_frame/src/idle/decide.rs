@@ -238,8 +238,9 @@ impl SleepRule {
     /// After the step of `lot` closed, `wrote` saying whether it wrote: at the last step of
     /// the lot, what the track does next — asleep when `frame.idle.sleep` is on, the step
     /// wrote nothing, its mailbox is empty, no command keeps it awake and no system that keeps
-    /// it awake is present; until the earliest of the step of its next dated entry and the
-    /// deadline a system of `graph` asked for (`World::next_deadline`), or awake when that
+    /// it awake is present; until the earliest of the step of its next dated entry, the
+    /// deadline a system of `graph` asked for (`World::next_deadline`) and the step of its
+    /// nearest game action dated by a step (`next_dated_step`), or awake when that
     /// step is the next one or before, at a fixed step (at a variable step, the image that
     /// wakes it plays that step). `None` at an earlier step, and for a variant that does not
     /// decide the sleep. Under `frame.idle.verify`, the track stays awake, and each step
@@ -298,10 +299,16 @@ impl SleepRule {
             SleepRequest::Awake
         } else {
             let next = TickIndex(tick.0.saturating_add(1));
-            let earliest = match (lot.queue.next_at(), lot.world.next_deadline(graph)) {
-                (Some(dated), Some(called)) => Some(dated.min(called)),
-                (dated, called) => dated.or(called),
-            };
+            // The earliest of the next dated entry, the deadline a system asked for and the
+            // nearest game action dated by a step.
+            let earliest = [
+                lot.queue.next_at(),
+                lot.world.next_deadline(graph),
+                lot.boundary.next_dated_step(),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             // At a variable step, the next image of the master wakes an asleep track for its
             // next step, and its deadlines ask the master for that image
             // (`images_wanted`): a deadline there still lets it sleep.
@@ -332,8 +339,9 @@ impl SleepRule {
         Some(SleepRequest::Awake)
     }
 
-    /// At the end of the last step of `lot`: what the deadlines of the systems of `graph` and
-    /// its dated queue need of the images of the master, at a variable step;
+    /// At the end of the last step of `lot`: what the deadlines of the systems of `graph`, its
+    /// dated queue and its game actions dated by a step need of the images of the master, at a
+    /// variable step;
     /// `ImagesWanted::None` at a fixed step. Nothing for a variant that does not decide the
     /// sleep: what the lot before said holds. One read of the queue and three per system
     /// called back; no allocation.
@@ -345,7 +353,10 @@ impl SleepRule {
             return Some(ImagesWanted::None);
         }
         let (step, instant) = lot.world.next_deadlines(graph);
-        if step.is_some() || lot.queue.next_at().is_some() {
+        if step.is_some()
+            || lot.queue.next_at().is_some()
+            || lot.boundary.next_dated_step().is_some()
+        {
             return Some(ImagesWanted::Each);
         }
         Some(instant.map_or(ImagesWanted::None, ImagesWanted::At))
