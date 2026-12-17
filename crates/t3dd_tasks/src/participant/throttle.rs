@@ -1228,7 +1228,7 @@ mod measure_tests {
     use crate::participant::test_waits::until;
     use crate::participant::{Count, Scheduler, SchedulerConfig, TaskError, ThrottleConfig};
     use crate::queue::Band;
-    use crate::threads::{NativeThreads, NoThreads, ThreadProvider};
+    use crate::threads::{NativeThreads, ThreadProvider};
 
     /// Fixed (test): the length of a measure of the tests that has one.
     const MEASURE_LENGTH: NanoDuration = NanoDuration(5_000_000);
@@ -1244,17 +1244,18 @@ mod measure_tests {
     /// given to the measure itself, after the start: a window of no length, or longer than
     /// its setting admits, is no configuration the scheduler takes, and these tests judge
     /// the measure alone.
-    fn two_levels(window: NanoDuration) -> Result<Scheduler, TaskError> {
-        let topology = CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
-        let scheduler =
-            Scheduler::start_with(&SchedulerConfig::default(), &topology, Box::new(NoThreads))?;
+    fn two_levels(window: NanoDuration) -> Scheduler {
+        let scheduler = crate::test_support::threadless_on(
+            &SchedulerConfig::default(),
+            &t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]),
+        );
         scheduler
             .shared
             .throttle
             .settings
             .locked()
             .level_calibration = window;
-        Ok(scheduler)
+        scheduler
     }
 
     /// A measure of no length, asked of real workers, ends at once and leaves none of them
@@ -1287,9 +1288,9 @@ mod measure_tests {
 
     /// A measure with no place to take, or of no length, is closed as it is launched.
     #[test]
-    fn a_measure_with_nobody_or_no_time_closes_at_once() -> Result<(), TaskError> {
+    fn a_measure_with_nobody_or_no_time_closes_at_once() {
         for (window, wanted) in [(MEASURE_LENGTH, 0), (NanoDuration(0), 2)] {
-            let scheduler = two_levels(window)?;
+            let scheduler = two_levels(window);
             let shared = &scheduler.shared;
             let throttle = &shared.throttle;
             assert!(throttle.launch_measure(shared, wanted));
@@ -1299,14 +1300,13 @@ mod measure_tests {
             assert_eq!(report.launched, 1);
             assert!(report.ended.is_some());
         }
-        Ok(())
     }
 
     /// A measure nobody joins (its workers busy past its window) is closed by whoever sees
     /// its deadline past, with an empty reading; past it, nobody keeps from sleeping for it.
     #[test]
-    fn a_measure_nobody_joins_is_closed_past_its_deadline() -> Result<(), TaskError> {
-        let scheduler = two_levels(MEASURE_LENGTH)?;
+    fn a_measure_nobody_joins_is_closed_past_its_deadline() {
+        let scheduler = two_levels(MEASURE_LENGTH);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         assert!(throttle.launch_measure(shared, 2));
@@ -1323,7 +1323,6 @@ mod measure_tests {
         assert!(throttle.launch_measure(shared, 2));
         throttle.wait_measure(shared);
         assert_eq!(throttle.measure_epoch(), None);
-        Ok(())
     }
 
     /// A closer that looks at the measures, on another thread, never closes a measure
@@ -1334,8 +1333,8 @@ mod measure_tests {
     /// while the old one is closed and the new one launched: let go, it closes nothing, the
     /// close taking only the number it found.
     #[test]
-    fn a_new_measure_is_never_closed_as_the_old_one() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(60_000_000_000))?;
+    fn a_new_measure_is_never_closed_as_the_old_one() {
+        let scheduler = two_levels(NanoDuration(60_000_000_000));
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
@@ -1379,7 +1378,6 @@ mod measure_tests {
             new.is_some() && new != Some(old),
             "the new measure was closed as the old one"
         );
-        Ok(())
     }
 
     /// A measure cut by a lot of a frame is closed on the frame's path: it allocates
@@ -1387,7 +1385,7 @@ mod measure_tests {
     /// the start or the stop, which nobody waits on now.
     #[test]
     fn a_cut_measure_closes_without_allocating_or_waiting() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(60_000_000_000))?;
+        let scheduler = two_levels(NanoDuration(60_000_000_000));
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         assert!(throttle.launch_measure(shared, 2));
@@ -1425,8 +1423,8 @@ mod measure_tests {
     /// kept off the cores, mid-reading, by a loaded machine — leaves it alone (amendment 17
     /// point 1).
     #[test]
-    fn while_the_start_reads_no_worker_closes_the_measure() -> Result<(), TaskError> {
-        let scheduler = two_levels(MEASURE_LENGTH)?;
+    fn while_the_start_reads_no_worker_closes_the_measure() {
+        let scheduler = two_levels(MEASURE_LENGTH);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         throttle.start_reads(true);
@@ -1440,14 +1438,13 @@ mod measure_tests {
         throttle.wait_measure(shared);
         throttle.start_reads(false);
         assert_eq!(throttle.measure_epoch(), None);
-        Ok(())
     }
 
     /// A participant that took a place and never finishes — kept off the cores — holds the
     /// start one window past the deadline at most: the start closes the measure without it.
     #[test]
-    fn a_participant_kept_off_the_cores_does_not_hold_the_start() -> Result<(), TaskError> {
-        let scheduler = two_levels(MEASURE_LENGTH)?;
+    fn a_participant_kept_off_the_cores_does_not_hold_the_start() {
+        let scheduler = two_levels(MEASURE_LENGTH);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         throttle.start_reads(true);
@@ -1476,17 +1473,15 @@ mod measure_tests {
         });
         throttle.start_reads(false);
         assert_eq!(throttle.measure_epoch(), None);
-        Ok(())
     }
 
     /// A probe judged slower than the factor is counted, and `task.topology.get` gives the
     /// count (TM-3): a reference of one nanosecond makes the next run slower than any factor.
     #[test]
-    fn a_probe_slower_than_the_factor_is_counted() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(1)?;
+    fn a_probe_slower_than_the_factor_is_counted() {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = true;
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let scheduler = crate::test_support::threadless_on_one_core(&config);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         // The first probe is due at once: its next time starts at 0, whatever the interval.
@@ -1519,15 +1514,14 @@ mod measure_tests {
                 .probes_slow,
             1
         );
-        Ok(())
     }
 
     /// A measure of the ratio of the levels asked, a reread having changed a fact, is said
     /// to be pending by `task.topology.get` until it runs; the times of the last measure are
     /// given.
     #[test]
-    fn a_measure_asked_again_is_said_pending() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(0))?;
+    fn a_measure_asked_again_is_said_pending() {
+        let scheduler = two_levels(NanoDuration(0));
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         assert!(
@@ -1547,7 +1541,6 @@ mod measure_tests {
             report.started_ns.is_some() && report.ended_ns.is_some(),
             "{report:?}"
         );
-        Ok(())
     }
 
     /// The threads of the system, each body held until `go`; whether the caller may block is
@@ -1584,6 +1577,22 @@ mod measure_tests {
         fn caller_may_block(&self) -> bool {
             self.caller_may_block
         }
+    }
+
+    /// A scheduler of `config` on `topology` that did not wait for its workers, their threads
+    /// held until the flag returned is set; the caller lets them go by a guard
+    /// (`Lift::releasing`) declared after the scheduler.
+    fn start_held(
+        config: &SchedulerConfig,
+        topology: &CpuTopology,
+    ) -> Result<(Scheduler, Arc<AtomicBool>), TaskError> {
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let scheduler = Scheduler::start_with(config, topology, Box::new(provider))?;
+        Ok((scheduler, go))
     }
 
     /// Two workers of frame, none of service, the probe on (it is by default).
@@ -1655,12 +1664,7 @@ mod measure_tests {
     fn a_measure_asked_at_a_start_that_did_not_wait_never_runs_with_the_calibration()
     -> Result<(), TaskError> {
         let topology = CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
-        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&two_of_frame(), &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
@@ -1691,12 +1695,7 @@ mod measure_tests {
     fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_with_the_spinning()
     -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
-        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&two_of_frame(), &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
@@ -1732,12 +1731,7 @@ mod measure_tests {
     fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_during_an_image()
     -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
-        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&two_of_frame(), &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
@@ -1817,13 +1811,7 @@ mod measure_tests {
     fn a_probe_turned_on_during_the_spinning_leaves_its_loop_to_a_worker() -> Result<(), TaskError>
     {
         let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
-        let scheduler =
-            Scheduler::start_with(&probe_off(two_of_frame()), &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&probe_off(two_of_frame()), &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
@@ -1866,16 +1854,11 @@ mod measure_tests {
     #[test]
     fn a_setting_applied_while_the_loop_is_asked_leaves_it_to_a_worker() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
-        let go = Arc::new(AtomicBool::new(false));
-        let provider = HeldThreads {
-            go: Arc::clone(&go),
-            caller_may_block: false,
-        };
         let config = SchedulerConfig {
             frame_workers: Count::Set(1),
             ..two_of_frame()
         };
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(provider))?;
+        let (scheduler, go) = start_held(&config, &topology)?;
         // The held threads let go as the guard falls, whatever way the test ends.
         let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;

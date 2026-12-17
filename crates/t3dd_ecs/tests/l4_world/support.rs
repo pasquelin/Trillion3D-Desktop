@@ -1,6 +1,8 @@
 //! The types and the worlds the tests of the lot L4 share: their reflection derived, their
 //! declarations written by hand, as the derivation of `Component` will write them.
 
+#[path = "../common/cell_position.rs"]
+mod cell_position;
 #[path = "../common/changed_rows.rs"]
 mod changed_rows;
 
@@ -11,8 +13,8 @@ use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::{give, types_of};
 use t3dd_ecs::{
     BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError, FrozenTypes,
-    GroupKey, OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits, Storage,
-    StorageShare, Tracking, World,
+    OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits, Storage, StorageShare,
+    Tracking, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -45,11 +47,6 @@ pub struct Moving;
 #[reflect(name = "move.frozen")]
 pub struct Frozen;
 
-/// The cell of an entity, a key that groups the rows of its archetype.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
-#[reflect(name = "move.cell")]
-pub struct Cell(pub u32);
-
 /// A heading, of the role `authored` alone: marked row by row by its role, without a tracking
 /// declared.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
@@ -70,18 +67,7 @@ pub struct Mood {
 #[reflect(name = "move.holds")]
 pub struct Holds;
 
-impl GroupKey for Cell {
-    fn group_value(&self) -> u128 {
-        u128::from(self.0)
-    }
-}
-
-/// Marked row by row: a type the scene writes.
-impl Component for Position {
-    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Position>()
-        .with_role(Role::Authored)
-        .with_tracking(Tracking::Rows);
-}
+cell_position::cell_and_position!("move.cell");
 
 /// Marked by chunk, the default.
 impl Component for Velocity {
@@ -102,11 +88,6 @@ impl Component for Moving {
 /// A marker, only in the archetype.
 impl Component for Frozen {
     const DECL: &'static ComponentDecl = &ComponentDecl::of::<Frozen>();
-}
-
-impl Component for Cell {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of_cloneable::<Cell>().with_group_key::<Cell>();
 }
 
 /// Marked row by row by its role only.

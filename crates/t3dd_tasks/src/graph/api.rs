@@ -539,20 +539,14 @@ mod tests {
         TaskHandle, WaitReport,
     };
     use crate::queue::Band;
-    use crate::test_support::{FinishingNode, IdleBlocks, start_without_workers};
-    use crate::threads::{CoreOccupancy, NoThreads};
+    use crate::test_support::{FinishingNode, IdleBlocks, threadless_on_one_core};
+    use crate::threads::CoreOccupancy;
 
-    /// A slot emptied keeps its place; its run
-    /// is refused until a graph is installed in it again, and the graph comes back.
-    #[test]
-    fn a_cleared_slot_keeps_its_place() {
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = start_without_workers(&topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
-        let Ok(mut me) = scheduler
+    /// A scheduler without workers nor threads on one core, the thread of the test attached to
+    /// it, and a graph of one exclusive node that finishes.
+    fn finishing_alone() -> (Scheduler, AttachedThread, GraphSpec) {
+        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
+        let Ok(me) = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
         else {
             panic!("not attached");
@@ -565,6 +559,14 @@ mod tests {
                 NodeKind::Exclusive(Box::new(FinishingNode)),
             )],
         );
+        (scheduler, me, spec)
+    }
+
+    /// A slot emptied keeps its place; its run
+    /// is refused until a graph is installed in it again, and the graph comes back.
+    #[test]
+    fn a_cleared_slot_keeps_its_place() {
+        let (scheduler, mut me, spec) = finishing_alone();
         let (Ok(slot), Ok(compiled)) = (
             scheduler.reserve_graph_slot(),
             scheduler.compile_graph(spec),
@@ -600,25 +602,7 @@ mod tests {
     /// in the cache of the participant).
     #[test]
     fn graph_count_steady() {
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = start_without_workers(&topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
-        let Ok(mut me) = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-        else {
-            panic!("not attached");
-        };
-        let spec = GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "finishes",
-                t3dd_base::test_support::TEST_MODULE,
-                NodeKind::Exclusive(Box::new(FinishingNode)),
-            )],
-        );
+        let (scheduler, mut me, spec) = finishing_alone();
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
@@ -662,17 +646,17 @@ mod tests {
     /// participant.
     fn started(frame: u32) -> (Scheduler, AttachedThread) {
         let config = SchedulerConfig::for_tests(frame, u32::from(frame > 0));
-        let cores = t3dd_base::saturated_u16_of_u32(frame + 1);
-        let Ok(topology) = CpuTopology::given_one_level(cores) else {
-            panic!("no topology");
-        };
         let scheduler = if frame == 0 {
-            Scheduler::start_with(&config, &topology, Box::new(NoThreads))
+            threadless_on_one_core(&config)
         } else {
-            Scheduler::start(&config, &topology)
-        };
-        let Ok(scheduler) = scheduler else {
-            panic!("no scheduler");
+            let cores = t3dd_base::saturated_u16_of_u32(frame + 1);
+            let Ok(topology) = CpuTopology::given_one_level(cores) else {
+                panic!("no topology");
+            };
+            let Ok(scheduler) = Scheduler::start(&config, &topology) else {
+                panic!("no scheduler");
+            };
+            scheduler
         };
         let Ok(me) = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
