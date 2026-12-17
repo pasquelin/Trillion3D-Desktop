@@ -14,6 +14,41 @@ use t3dd_reflect::{
     boxed_default, value_as, visit_composite,
 };
 
+/// The reflection of a tuple of one copied value, written by hand: its one field, a copy of a
+/// value of its own type set into it, its walk as a composite.
+macro_rules! one_field_reflect {
+    ($ty:ident) => {
+        impl Reflect for $ty {
+            fn type_desc(&self) -> &'static TypeDesc {
+                Self::TYPE_DESC
+            }
+
+            fn field(&self, index: usize) -> Option<&dyn Reflect> {
+                match index {
+                    0 => Some(&self.0),
+                    _ => None,
+                }
+            }
+
+            fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+                match index {
+                    0 => Some(&mut self.0),
+                    _ => None,
+                }
+            }
+
+            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+                *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+                Ok(())
+            }
+
+            fn visit(&self, visitor: &mut dyn ValueVisitor) {
+                visit_composite(self, visitor);
+            }
+        }
+    };
+}
+
 /// A tuple of one `u32`, reflected by hand: made from itself or from a `u32` (the carrier of
 /// its kind), its field within `$field` (a `FieldDesc` of `u32`).
 macro_rules! number_tuple {
@@ -47,34 +82,7 @@ macro_rules! number_tuple {
             }
         }
 
-        impl Reflect for $ty {
-            fn type_desc(&self) -> &'static TypeDesc {
-                Self::TYPE_DESC
-            }
-
-            fn field(&self, index: usize) -> Option<&dyn Reflect> {
-                match index {
-                    0 => Some(&self.0),
-                    _ => None,
-                }
-            }
-
-            fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-                match index {
-                    0 => Some(&mut self.0),
-                    _ => None,
-                }
-            }
-
-            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-                *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-                Ok(())
-            }
-
-            fn visit(&self, visitor: &mut dyn ValueVisitor) {
-                visit_composite(self, visitor);
-            }
-        }
+        one_field_reflect!($ty);
     };
 }
 
@@ -168,34 +176,7 @@ impl Reflected for Aim {
     }
 }
 
-impl Reflect for Aim {
-    fn type_desc(&self) -> &'static TypeDesc {
-        Self::TYPE_DESC
-    }
-
-    fn field(&self, index: usize) -> Option<&dyn Reflect> {
-        match index {
-            0 => Some(&self.0),
-            _ => None,
-        }
-    }
-
-    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-        match index {
-            0 => Some(&mut self.0),
-            _ => None,
-        }
-    }
-
-    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        Ok(())
-    }
-
-    fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visit_composite(self, visitor);
-    }
-}
+one_field_reflect!(Aim);
 
 impl GroupKey for Zone {
     fn group_value(&self) -> u128 {
