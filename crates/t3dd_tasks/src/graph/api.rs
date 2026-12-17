@@ -539,7 +539,9 @@ mod tests {
         TaskHandle, WaitReport,
     };
     use crate::queue::Band;
-    use crate::test_support::{FinishingNode, IdleBlocks, installed, threadless_on_one_core};
+    use crate::test_support::{
+        FinishingNode, IdleBlocks, installed, reserved_slot, threadless_on_one_core,
+    };
     use crate::threads::CoreOccupancy;
 
     /// A scheduler without workers nor threads on one core, the thread of the test attached to
@@ -567,9 +569,7 @@ mod tests {
     #[test]
     fn a_cleared_slot_keeps_its_place() {
         let (scheduler, mut me, spec) = finishing_alone();
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = reserved_slot(&scheduler);
         installed(&scheduler, slot, spec);
         let run = |me: &mut AttachedThread| {
             me.run_graph(slot, Band::Frame, VersionBase(0))
@@ -581,9 +581,7 @@ mod tests {
         };
         // Empty: its run refused, its place kept, emptied again for nothing.
         assert_eq!(run(&mut me).err(), Some(GraphError::UnknownGraph));
-        let Ok(other) = scheduler.reserve_graph_slot() else {
-            panic!("no other slot");
-        };
+        let other = reserved_slot(&scheduler);
         assert_ne!(other.index, slot.index);
         assert!(matches!(scheduler.clear_graph(slot), Ok(None)));
         // The same slot takes the graph again, and runs it.
@@ -597,9 +595,7 @@ mod tests {
     #[test]
     fn graph_count_steady() {
         let (scheduler, mut me, spec) = finishing_alone();
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = reserved_slot(&scheduler);
         installed(&scheduler, slot, spec);
         let count = || {
             let state = scheduler.shared.graphs.slot(slot.index);
@@ -709,9 +705,7 @@ mod tests {
     #[test]
     fn no_wake_to_clean_caches_in_steady_state() {
         let (scheduler, mut me) = started(3);
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = reserved_slot(&scheduler);
         installed(&scheduler, slot, blocks_then_finish());
         for _ in 0..50 {
             run_once(&mut me, slot, Band::Frame);
@@ -745,9 +739,7 @@ mod tests {
         let (scheduler, mut me) = started(0);
         let slots: Vec<GraphSlot> = (0..9)
             .map(|_| {
-                let Ok(slot) = scheduler.reserve_graph_slot() else {
-                    panic!("no slot");
-                };
+                let slot = reserved_slot(&scheduler);
                 installed(&scheduler, slot, finishes());
                 slot
             })
@@ -772,9 +764,7 @@ mod tests {
     #[test]
     fn a_slot_held_by_a_reader_is_released_whole_or_not_at_all() {
         let (scheduler, _me) = started(1);
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = reserved_slot(&scheduler);
         installed(&scheduler, slot, finishes());
         let Some(state) = scheduler.shared.graphs.slot(slot.index) else {
             panic!("no state");
@@ -806,9 +796,7 @@ mod tests {
     fn nothing_of_a_frame_in_flight_after_a_run_on_the_attached_thread() {
         for band in [Band::Frame, Band::Urgent] {
             let (scheduler, mut me) = started(0);
-            let Ok(slot) = scheduler.reserve_graph_slot() else {
-                panic!("no slot");
-            };
+            let slot = reserved_slot(&scheduler);
             installed(&scheduler, slot, halves(band));
             run_once(&mut me, slot, band);
             assert!(
@@ -826,9 +814,7 @@ mod tests {
     #[test]
     fn a_pump_stopped_on_its_budget_leaves_no_bit() {
         let (scheduler, mut me) = started(0);
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = reserved_slot(&scheduler);
         installed(&scheduler, slot, halves(Band::Frame));
         let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
             panic!("refused");
@@ -877,9 +863,7 @@ mod tests {
         let Some(place) = me.id().map(|id| id.0) else {
             panic!("a participant");
         };
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = reserved_slot(&scheduler);
         installed(&scheduler, slot, halves(Band::Frame));
         // A run open beside the images: a bit posed would be taken for work.
         scheduler.open_frame_run();
@@ -1023,9 +1007,7 @@ mod tests {
         let Some(place) = me.id().map(|id| id.0) else {
             panic!("a participant");
         };
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = reserved_slot(&scheduler);
         installed(&scheduler, slot, halves(Band::Frame));
         // The frame worker held, then the global shelf filled. The guard falls before the
         // scheduler.

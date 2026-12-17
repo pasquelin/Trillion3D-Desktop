@@ -1302,7 +1302,8 @@ mod tests {
     };
     use crate::queue::Band;
     use crate::test_support::{
-        FinishingNode, IdleBlocks, installed, start_without_workers, threadless_on_one_core,
+        FinishingNode, IdleBlocks, installed, reserved_slot, start_without_workers,
+        threadless_on_one_core,
     };
     use crate::threads::CoreOccupancy;
 
@@ -1349,9 +1350,7 @@ mod tests {
         const GRAPHS: u32 = 300;
         let scheduler = threadless(|_| {});
         for _ in 0..GRAPHS {
-            let Ok(slot) = scheduler.reserve_graph_slot() else {
-                panic!("no slot");
-            };
+            let slot = reserved_slot(&scheduler);
             install_finishes(&scheduler, slot);
         }
         let graphs = &scheduler.shared.graphs;
@@ -1406,12 +1405,7 @@ mod tests {
             Err(error) => panic!("not attached: {error}"),
         };
         let mut resting = attach("test.resting");
-        let (Ok(slot), Ok(empty)) = (
-            scheduler.reserve_graph_slot(),
-            scheduler.reserve_graph_slot(),
-        ) else {
-            panic!("no slots");
-        };
+        let (slot, empty) = (reserved_slot(&scheduler), reserved_slot(&scheduler));
         // The body replaced is retired, and its task of retirement posted.
         install_finishes(&scheduler, slot);
         install_finishes(&scheduler, slot);
@@ -1474,9 +1468,7 @@ mod tests {
     fn sentinel_installed(
         scheduler: &Scheduler,
     ) -> (GraphSlot, std::sync::Arc<core::sync::atomic::AtomicBool>) {
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = reserved_slot(scheduler);
         let dropped = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         installed(
             scheduler,
@@ -1667,12 +1659,7 @@ mod tests {
             Ok(attached) => attached,
             Err(error) => panic!("not attached: {error}"),
         };
-        let (Ok(slot), Ok(empty)) = (
-            scheduler.reserve_graph_slot(),
-            scheduler.reserve_graph_slot(),
-        ) else {
-            panic!("no slots");
-        };
+        let (slot, empty) = (reserved_slot(&scheduler), reserved_slot(&scheduler));
         install_finishes(&scheduler, slot);
         install_finishes(&scheduler, slot);
         let graphs = &scheduler.shared.graphs;
@@ -1772,12 +1759,7 @@ mod tests {
             panic!("W not attached");
         };
         assert_eq!(Some(w.id()), left);
-        let (Ok(slot), Ok(empty)) = (
-            scheduler.reserve_graph_slot(),
-            scheduler.reserve_graph_slot(),
-        ) else {
-            panic!("no slots");
-        };
+        let (slot, empty) = (reserved_slot(&scheduler), reserved_slot(&scheduler));
         assert!(
             install_blocks(&scheduler, slot),
             "the first graph not installed"
