@@ -1061,6 +1061,7 @@ impl FrameConductor {
                     HoldWord::Stepping
                 },
                 until: Some(stepping.until.0),
+                since: Some(stepping.began_at().0),
                 receipts: u32::from(stepping.holds_answer()),
             };
         }
@@ -1070,11 +1071,11 @@ impl FrameConductor {
         let Some(hold) = self.hold_of(track).and_then(|place| self.holds.get(place)) else {
             return TrackHold::FREE;
         };
-        let (kind, until) = match hold.kind {
-            HoldKind::Stopping { at, .. } => (HoldWord::GroupStopping, at),
-            HoldKind::Stepping { until, .. } => (HoldWord::GroupStepping, until),
-            HoldKind::Checking { at, .. } => (HoldWord::GroupChecking, at),
-            HoldKind::Failing { tick, .. } => (HoldWord::GroupFailing, tick),
+        let (kind, until, since) = match hold.kind {
+            HoldKind::Stopping { at, .. } => (HoldWord::GroupStopping, at, None),
+            HoldKind::Stepping { from, until } => (HoldWord::GroupStepping, until, Some(from.0)),
+            HoldKind::Checking { at, .. } => (HoldWord::GroupChecking, at, None),
+            HoldKind::Failing { tick, .. } => (HoldWord::GroupFailing, tick, None),
         };
         let receipts = hold
             .receipts
@@ -1084,6 +1085,7 @@ impl FrameConductor {
         TrackHold {
             kind,
             until: Some(until.0),
+            since,
             receipts: t3dd_base::saturated_u32(receipts),
         }
     }

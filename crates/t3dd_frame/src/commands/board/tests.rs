@@ -472,6 +472,7 @@ fn records_read_back_as_written() {
         hold: TrackHold {
             kind: HoldWord::GroupChecking,
             until: Some(130),
+            since: Some(1_300),
             receipts: 131,
         },
         asked: TrackAsked {
@@ -482,6 +483,7 @@ fn records_read_back_as_written() {
             lockstep_substeps_asked: Some(136),
         },
         awake: TrackAwake::of(&awake_by(17, &[137, 138, 139])),
+        failed: [140, 141],
     };
     read_back([track]);
     read_back([TrackRecord {
@@ -552,6 +554,7 @@ fn records_read_back_as_written() {
         last_image_ns: Some(108),
         rested_at_ns: Some(109),
         hidden_after_ns: Some(110),
+        failed: 111,
     };
     read_back([output]);
     read_back([false, true].map(|phase_master| OutputRecord {
@@ -680,8 +683,10 @@ fn records_read_back_as_written() {
         ..conductor
     }]);
     // Each record keeps as many words as when its words were written field by field; a track,
-    // three more since, those of its hold, then five for the values asked of its clock and nine
-    // for the systems that keep it awake; a stage, one more since, its name.
+    // three more since, those of its hold, then five for the values asked of its clock, nine
+    // for the systems that keep it awake, one for the step its control began at and two for
+    // its lots that failed; a stage, one more since, its name, then one for its images that
+    // failed.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -689,7 +694,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [54, 18, 4, 45]
+        [57, 19, 4, 45]
     );
 }
 
@@ -781,4 +786,107 @@ fn the_names_keeping_a_track_awake_read_back_in_their_order() {
     by.names[0] = None;
     assert_eq!(TrackAwake::of(&by).numbers().collect::<Vec<_>>(), [6]);
     assert_eq!(TrackAwake::default().numbers().count(), 0);
+}
+
+/// What the board says of the conductor and of a stage, from the record written last to the
+/// next: a swap past its cap, the source lost then back, the phase master fallen back, an image
+/// that failed; nothing for a record that changed nothing they carry.
+#[test]
+fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
+    use crate::commands::{
+        CLOCK_SOURCE_LOST, CLOCK_SOURCE_RESTORED, FRAME_SET, PHASE_MASTER_FALLBACK, RELOAD_OVERRAN,
+        STAGE_FAILED,
+    };
+    let registry = std::sync::Arc::new(t3dd_command::test_support::test_registry(
+        &[&FRAME_SET],
+        Vec::new(),
+    )?);
+    let names = [
+        RELOAD_OVERRAN.name,
+        CLOCK_SOURCE_LOST.name,
+        CLOCK_SOURCE_RESTORED.name,
+        PHASE_MASTER_FALLBACK.name,
+        STAGE_FAILED.name,
+    ];
+    let (topics, mut sorter) =
+        t3dd_command::test_support::listen(&registry, &names, t3dd_command::SourceId::live(3))?;
+    let said = super::BoardTopics::of(std::sync::Arc::clone(&registry));
+    let source = SourceStanding {
+        kind: ClockSourceKind::Timecode,
+        cadence: Rate::whole(25),
+        lost: false,
+    };
+    let before = ConductorRecord {
+        run_refused: [0; 3],
+        stage_failed: [0; 3],
+        holds: ConductorHolds::default(),
+        main_track: Some(0),
+        phase_master: Some(2),
+        master_fell_back: false,
+        wait_method: WaitMethod::Park,
+        frame_period_ns: None,
+        source: Some(source),
+        source_tally: SourceTally::default(),
+        tallies: ConductorTallies::default(),
+    };
+    let mut fenced = false;
+    // Nothing changed: nothing said.
+    said.say_conductor(&before, &before, &mut fenced);
+    let mut now = before;
+    now.tallies.main_service.swaps_overran = 1;
+    now.source_tally.losses = 1;
+    now.master_fell_back = true;
+    said.say_conductor(&before, &now, &mut fenced);
+    let back = ConductorRecord {
+        source_tally: SourceTally {
+            losses: 1,
+            restorations: 1,
+        },
+        ..now
+    };
+    said.say_conductor(&now, &back, &mut fenced);
+    let output = OutputRecord {
+        live: true,
+        output: 2,
+        name: None,
+        place: OutputPlace::default(),
+        images: OutputImages::default(),
+        redraw: 0,
+        reason: None,
+        last_image_ns: None,
+        rested_at_ns: None,
+        hidden_after_ns: None,
+        failed: 0,
+    };
+    said.say_output(&output, &output, &mut fenced);
+    said.say_output(
+        &output,
+        &OutputRecord {
+            failed: 1,
+            ..output
+        },
+        &mut fenced,
+    );
+    registry.sort_events(&mut sorter);
+    let events = registry.read_events(&topics, 0, usize::MAX).events;
+    let mut seen: Vec<(u16, [u64; 3])> = events
+        .iter()
+        .map(|event| {
+            let [a, b, c, ..] = event.payload;
+            (event.topic, [a, b, c])
+        })
+        .collect();
+    seen.sort_unstable();
+    let topic = |at: usize| topics.get(at).map_or(u16::MAX, |topic| topic.0);
+    let timecode = ClockSourceKind::Timecode.wide_word();
+    let mut expected = [
+        (topic(0), [1, 0, 0]),
+        (topic(1), [timecode, 0, 0]),
+        (topic(3), [2, 0, 0]),
+        (topic(2), [timecode, 0, 0]),
+        (topic(4), [2, 2, 1]),
+    ];
+    expected.sort_unstable();
+    assert_eq!(seen, expected, "each change said once: {events:?}");
+    Ok(())
 }

@@ -674,9 +674,17 @@ is written, so that whoever hears an event reads that state in `frame.status`:
 | `frame.slept` | a track fell asleep | `{track, since, until}` (until 2⁶⁴ − 1: until something wakes it) |
 | `frame.woke` | an asleep track woke | `{track, at}` |
 | `frame.rate_changed` | the rate of a track changed | `{track, num, den, from_tick}` |
+| `frame.stepped` | the steps of a `frame.step` ended, said before the pause they end in, for a track alone and for each track of a group | `{track, from, to, cut_short}`: the step they began at, the step it is paused at, 1 when a pause or a resume ended them early |
+| `frame.time_dropped` | a track fell behind past what it may catch up, and its steps due beyond its backlog were dropped | `{track, ticks, ns}`: the steps dropped and the real time they stood for, since it last dropped time |
+| `frame.stage_failed` | a lot failed: a node of a step, of a point of service or of an image | `{kind, place, failures}`: 0 steps, 1 service, 2 image; the track or the stage; its lots of that kind that failed so far |
+| `frame.reload_overran` | a swap of the game code passed its cap | `{swaps_overran}` |
+| `frame.clock_source_lost` | the external source that drives the loop is lost: its tracks run in real time | `{kind}`: 0 test, 1 genlock, 2 timecode, 3 ptp, 4 xr_runtime, 5 audio |
+| `frame.clock_source_restored` | the source came back | `{kind}` |
+| `frame.phase_master_fallback` | `frame.output.phase_master` names no living stage, and the loop took another | `{output}`: the stage taken (2⁶⁴ − 1 for none) |
 
 Nobody listening, a topic costs the loop one atomic read when something changed; a cycle where
-nothing changed costs nothing.
+nothing changed costs nothing. A track or a stage seen for the first time says nothing: nothing
+has changed yet.
 
 `frame.wait` waits for a track (`track`, the main track by default) to reach a step
 (`until_tick`, or `ticks` steps from its next one at the call), to fall asleep (`until_asleep`)

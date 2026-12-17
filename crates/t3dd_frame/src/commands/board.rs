@@ -296,6 +296,8 @@ in_words! {
         pub asked: TrackAsked,
         /// The systems present that kept it awake at its last decision.
         pub awake: TrackAwake,
+        /// Its lots that failed, by kind (steps, service): what `frame.stage_failed` says.
+        pub failed: [u64; LotKind::TRACK_KINDS],
     }
 }
 
@@ -394,6 +396,10 @@ in_words! {
         pub kind: HoldWord,
         /// The step it pauses at, or stops at, under the control; none when free.
         pub until: Option<u64>,
+        /// The step the steps of the control began at, for steps played under it (a
+        /// `frame.step` or a `frame.idle.check`, of a track alone or of a group); none otherwise:
+        /// what `frame.stepped` says they began at.
+        pub since: Option<u64>,
         /// The answers the control holds for the calls the track received.
         pub receipts: u32,
     }
@@ -404,6 +410,7 @@ impl TrackHold {
     pub const FREE: Self = Self {
         kind: HoldWord::Free,
         until: None,
+        since: None,
         receipts: 0,
     };
 }
@@ -503,6 +510,8 @@ in_words! {
         /// A stage that may skip and does not rest: the instant after which it counts as hidden
         /// if no image shows it before, on the clock of the engine.
         pub hidden_after_ns: Option<u64>,
+        /// Its images that failed: what `frame.stage_failed` says.
+        pub failed: u64,
     }
 }
 
@@ -1101,10 +1110,22 @@ struct BoardTopics {
     slept: Option<TopicId>,
     woke: Option<TopicId>,
     rate_changed: Option<TopicId>,
+    stepped: Option<TopicId>,
+    time_dropped: Option<TopicId>,
+    stage_failed: Option<TopicId>,
+    reload_overran: Option<TopicId>,
+    source_lost: Option<TopicId>,
+    source_restored: Option<TopicId>,
+    master_fallback: Option<TopicId>,
 }
 
 /// Fixed (format): the word of a value an event does not hold (no group, no end to a sleep).
 const NO_WORD: u64 = u64::MAX;
+
+/// The word an event gives the kind of a lot by: its rank (0 steps, 1 service, 2 image).
+fn lot_word(kind: LotKind) -> u64 {
+    u64::try_from(kind.rank()).unwrap_or(NO_WORD)
+}
 
 impl BoardTopics {
     /// The topics of `registry`.
@@ -1117,7 +1138,108 @@ impl BoardTopics {
             slept: topic(super::TRACK_SLEPT.name),
             woke: topic(super::TRACK_WOKE.name),
             rate_changed: topic(super::TRACK_RATE_CHANGED.name),
+            stepped: topic(super::TRACK_STEPPED.name),
+            time_dropped: topic(super::TRACK_TIME_DROPPED.name),
+            stage_failed: topic(super::STAGE_FAILED.name),
+            reload_overran: topic(super::RELOAD_OVERRAN.name),
+            source_lost: topic(super::CLOCK_SOURCE_LOST.name),
+            source_restored: topic(super::CLOCK_SOURCE_RESTORED.name),
+            master_fallback: topic(super::PHASE_MASTER_FALLBACK.name),
             registry,
+        }
+    }
+
+    /// Emits `words` on `topic`, if the registry declares it, for the track `track` at its step
+    /// `tick`, carrying `invocation`; the barrier of the cycle first (`fenced`).
+    fn emit(
+        &self,
+        topic: Option<TopicId>,
+        (track, tick): (TrackId, u64),
+        invocation: InvocationId,
+        words: [u64; 4],
+        fenced: &mut bool,
+    ) {
+        let Some(topic) = topic else {
+            return;
+        };
+        if !*fenced {
+            std::sync::atomic::fence(Ordering::SeqCst);
+            *fenced = true;
+        }
+        let [first, second, third, fourth] = words;
+        let _ = self.registry.emit(
+            topic,
+            track,
+            TickIndex(tick),
+            invocation,
+            [first, second, third, fourth, 0, 0],
+        );
+    }
+
+    /// Says what changed of the stage `now` from the record `before`, written last: an image
+    /// that failed. One comparison when nothing did.
+    fn say_output(&self, before: &OutputRecord, now: &OutputRecord, fenced: &mut bool) {
+        if now.failed > before.failed {
+            self.emit(
+                self.stage_failed,
+                (TrackId::MAIN, 0),
+                InvocationId::NONE,
+                [
+                    lot_word(LotKind::Image),
+                    u64::from(now.output),
+                    now.failed,
+                    0,
+                ],
+                fenced,
+            );
+        }
+    }
+
+    /// Says what changed of the conductor from the record `before`, written last, to `now`: a
+    /// swap past its cap, the external source lost or back, the phase master fallen back. A few
+    /// comparisons when nothing did.
+    fn say_conductor(&self, before: &ConductorRecord, now: &ConductorRecord, fenced: &mut bool) {
+        let at = (TrackId::MAIN, 0);
+        let overran = now.tallies.main_service.swaps_overran;
+        if overran > before.tallies.main_service.swaps_overran {
+            self.emit(
+                self.reload_overran,
+                at,
+                InvocationId::NONE,
+                [overran, 0, 0, 0],
+                fenced,
+            );
+        }
+        let kind = now
+            .source
+            .or(before.source)
+            .map_or(NO_WORD, |source| source.kind.wide_word());
+        if now.source_tally.losses > before.source_tally.losses {
+            self.emit(
+                self.source_lost,
+                at,
+                InvocationId::NONE,
+                [kind, 0, 0, 0],
+                fenced,
+            );
+        }
+        if now.source_tally.restorations > before.source_tally.restorations {
+            self.emit(
+                self.source_restored,
+                at,
+                InvocationId::NONE,
+                [kind, 0, 0, 0],
+                fenced,
+            );
+        }
+        if now.master_fell_back && !before.master_fell_back {
+            self.emit(
+                self.master_fallback,
+                at,
+                InvocationId::NONE,
+                [now.phase_master.map_or(NO_WORD, u64::from), 0, 0, 0],
+                fenced,
+            );
         }
     }
 
@@ -1137,21 +1259,7 @@ impl BoardTopics {
         let track = u64::from(now.track);
         let next = now.progress.next_tick;
         let mut emit = |topic: Option<TopicId>, invocation, words: [u64; 4]| {
-            let Some(topic) = topic else {
-                return;
-            };
-            if !*fenced {
-                std::sync::atomic::fence(Ordering::SeqCst);
-                *fenced = true;
-            }
-            let [first, second, third, fourth] = words;
-            let _ = self.registry.emit(
-                topic,
-                id,
-                TickIndex(next),
-                invocation,
-                [first, second, third, fourth, 0, 0],
-            );
+            self.emit(topic, (id, next), invocation, words, fenced);
         };
         if next > before.progress.next_tick {
             emit(
@@ -1203,6 +1311,50 @@ impl BoardTopics {
                     ],
                 ),
                 StateWord::Awake => {}
+            }
+        }
+        if matches!(
+            before.hold.kind,
+            HoldWord::Stepping | HoldWord::GroupStepping
+        ) && now.hold.kind != before.hold.kind
+        {
+            // The steps of a `frame.step` ended: said before the pause they end in.
+            let to = now.progress.state_tick.unwrap_or(next);
+            let cut_short = before.hold.until.is_some_and(|until| to < until);
+            emit(
+                self.stepped,
+                InvocationId::NONE,
+                [
+                    track,
+                    before.hold.since.unwrap_or(NO_WORD),
+                    to,
+                    u64::from(cut_short),
+                ],
+            );
+        }
+        if now.counts.drops > before.counts.drops {
+            emit(
+                self.time_dropped,
+                InvocationId::NONE,
+                [
+                    track,
+                    now.counts
+                        .dropped_ticks
+                        .saturating_sub(before.counts.dropped_ticks),
+                    now.counts
+                        .dropped_ns
+                        .saturating_sub(before.counts.dropped_ns),
+                    0,
+                ],
+            );
+        }
+        for (rank, (&failed, &was)) in now.failed.iter().zip(&before.failed).enumerate() {
+            if failed > was {
+                emit(
+                    self.stage_failed,
+                    InvocationId::NONE,
+                    [u64::try_from(rank).unwrap_or(NO_WORD), track, failed, 0],
+                );
             }
         }
         if now.rate != before.rate {
@@ -1310,7 +1462,17 @@ impl StatusBoard {
         }
         for rank in marks.stages.iter() {
             match output_record(conductor, rank) {
-                Some(record) => write_at(&mut self.outputs, &self.shared.outputs, rank, record),
+                Some(record) => {
+                    let before = self
+                        .outputs
+                        .get(rank)
+                        .and_then(Option::as_ref)
+                        .map(|written| written.last);
+                    write_at(&mut self.outputs, &self.shared.outputs, rank, record);
+                    if let (Some(topics), Some(before)) = (&self.topics, before) {
+                        topics.say_output(&before, &record, &mut fenced);
+                    }
+                }
                 // Its stage removed: said once.
                 None => self.retire_output(rank),
             }
@@ -1320,7 +1482,10 @@ impl StatusBoard {
         let record = conductor_record(conductor, &status, source, service, self.wait_method);
         if self.conductor_last != Some(record) {
             self.conductor.push(record);
-            self.conductor_last = Some(record);
+            let before = self.conductor_last.replace(record);
+            if let (Some(topics), Some(before)) = (&self.topics, before) {
+                topics.say_conductor(&before, &record, &mut fenced);
+            }
         }
     }
 
@@ -1564,6 +1729,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         hold: conductor.track_hold(id),
         asked,
         awake: TrackAwake::of(&awake_by),
+        failed: conductor.track_failed(id),
     }
 }
 
@@ -1598,6 +1764,7 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
         last_image_ns: drawing.last_image.map(|at| at.0),
         rested_at_ns: drawing.rested_at.map(|at| at.0),
         hidden_after_ns: drawing.hidden_after.map(|at| at.0),
+        failed: conductor.output_failed(output).unwrap_or_default(),
     })
 }
 

@@ -372,6 +372,12 @@ pub(crate) struct StepHold {
 }
 
 impl StepHold {
+    /// The step it was paused at when the steps began.
+    #[inline]
+    pub(crate) fn began_at(&self) -> TickIndex {
+        self.from
+    }
+
     /// The call whose steps these are, the null invocation for a call no answer is held for.
     #[inline]
     pub(crate) fn by(&self) -> InvocationId {

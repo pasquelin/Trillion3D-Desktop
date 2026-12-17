@@ -234,6 +234,12 @@ impl Bench {
         self.now += STEP_120;
     }
 
+    /// Moves the time on by `steps` steps without playing them: the next cycle finds them all
+    /// due at once.
+    pub(super) fn leap(&mut self, steps: u64) {
+        self.now += STEP_120 * steps;
+    }
+
     /// Plays `steps` steps of time.
     pub(super) fn steps_of_time(&mut self, steps: u32) {
         for _ in 0..steps {

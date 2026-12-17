@@ -174,6 +174,8 @@ struct TrackEntry {
     served_last: bool,
     lots: [u64; LotKind::TRACK_KINDS],
     refused: [u64; LotKind::TRACK_KINDS],
+    /// Its lots that failed, by kind: what `frame.stage_failed` says of it.
+    failed: [u64; LotKind::TRACK_KINDS],
     steps: u64,
     /// The sleeps it asked that the loop held awake: in lockstep before a step of its next
     /// turn, or while it owes a stage what it lost.
@@ -335,6 +337,8 @@ struct StageEntry {
     load: Arc<FrameLoadCell>,
     images: u64,
     refused: u64,
+    /// Its images that failed: what `frame.stage_failed` says of it.
+    failed: u64,
     left_over_half: bool,
     /// After an image refused, when it is tried again at the latest.
     retry_at: Option<Retry>,
@@ -1791,6 +1795,18 @@ impl FrameConductor {
         Some((stage.images, stage.refused))
     }
 
+    /// The images of `output` that failed: what `frame.stage_failed` says of it.
+    pub(crate) fn output_failed(&self, output: OutputId) -> Option<u64> {
+        Some(held_at(&self.stages, usize::from(output.0))?.failed)
+    }
+
+    /// The lots of the track `id` that failed, by kind (steps, service): what
+    /// `frame.stage_failed` says of it; none where it has no entry.
+    pub(crate) fn track_failed(&self, id: TrackId) -> [u64; LotKind::TRACK_KINDS] {
+        self.entry(id)
+            .map_or([0; LotKind::TRACK_KINDS], |entry| entry.failed)
+    }
+
     /// The steps `output` skipped (`frame.output.steps_skipped`).
     pub fn steps_skipped(&self, output: OutputId) -> Option<u64> {
         Some(held_at(&self.stages, usize::from(output.0))?.skipped)
@@ -2301,6 +2317,7 @@ impl FrameConductor {
             served_last: false,
             lots: [0; LotKind::TRACK_KINDS],
             refused: [0; LotKind::TRACK_KINDS],
+            failed: [0; LotKind::TRACK_KINDS],
             steps: 0,
             sleeps_held: 0,
             images_wanted: ImagesWanted::None,
@@ -2641,6 +2658,7 @@ impl FrameConductor {
             load: Arc::new(FrameLoadCell::default()),
             images: 0,
             refused: 0,
+            failed: 0,
             left_over_half: false,
             retry_at: None,
             spare_taken: Vec::new(),
@@ -4693,6 +4711,9 @@ impl FrameConductor {
         }
         if failed {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
+            if let Some(count) = entry.failed.get_mut(LotKind::Step.rank()) {
+                *count += 1;
+            }
             sim.pause(self.last_now);
             entry.paused_by = InvocationId::NONE;
         }
@@ -4917,6 +4938,9 @@ impl FrameConductor {
         entry.carrier = Some(back.input);
         if failed {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
+            if let Some(count) = entry.failed.get_mut(LotKind::Service.rank()) {
+                *count += 1;
+            }
             let before = sim.state;
             // At the instant of this cycle: an asleep track leaves its sleep first.
             sim.pause(self.last_now);
@@ -5495,6 +5519,7 @@ impl FrameConductor {
         }
         if failed {
             self.status.stage_failed[LotKind::Image.rank()] += 1;
+            stage.failed += 1;
         }
         let master = self.master.map(|(master, _)| master);
         // The master is seldom home when the lot of service leaves: its

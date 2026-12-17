@@ -5,7 +5,8 @@
 use t3dd_command::SourceId;
 use t3dd_command::test_support::{listen, result_now};
 use t3dd_frame::commands::{
-    FramePauseCommand, FrameWaitCommand, TRACK_PAUSED, TRACK_RESUMED, TRACK_TICKED, WaitResult,
+    FramePauseCommand, FrameStepCommand, FrameWaitCommand, STAGE_FAILED, TRACK_PAUSED,
+    TRACK_RESUMED, TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, WaitResult,
 };
 
 use super::bench::Bench;
@@ -101,5 +102,67 @@ fn a_wait_answers_at_once_with_the_state_it_reads() {
                 .unwrap_or_else(|| panic!("{args} is refused"));
             assert!(said.contains("invalid_arguments"), "{args}: {said}");
         }
+    });
+}
+
+/// The end of a `frame.step`, the time a track drops when it falls behind past its backlog,
+/// and a lot that fails, each said once by the board, with what they say.
+#[test]
+fn the_board_says_steps_ended_time_dropped_and_a_lot_failed() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (track, world) = bench.track_breaking("l6b.topics.ends", true);
+        let (topics, mut sorter) = listen(
+            &bench.status,
+            &[
+                TRACK_STEPPED.name,
+                TRACK_TIME_DROPPED.name,
+                STAGE_FAILED.name,
+            ],
+            SourceId::live(8),
+        )
+        .unwrap_or_else(|said| panic!("{said}"));
+        let topic = |at: usize| topics.get(at).map_or(u16::MAX, |topic| topic.0);
+        let step = bench.call(track, FrameStepCommand::NAME, r#"{"steps":3}"#);
+        let answer = bench.final_answer(step);
+        let played: t3dd_frame::commands::StepResult = super::bench::result_of(&answer);
+        let to = played.last_tick.map_or(0, |last| last + 1);
+        // Resumed, then far behind: the steps past the backlog are dropped.
+        let resume = bench.call(track, t3dd_frame::commands::FrameResumeCommand::NAME, "{}");
+        let _ = bench.final_answer(resume);
+        bench.leap(100_000);
+        bench.steps_of_time(2);
+        // Its next step fails: the track pauses at its fault.
+        Bench::break_next(world);
+        bench.steps_of_time(4);
+        bench.status.sort_events(&mut sorter);
+        let events = bench.status.read_events(&topics, 0, usize::MAX).events;
+        let of = |at: usize| -> Vec<[u64; 4]> {
+            events
+                .iter()
+                .filter(|event| event.topic == topic(at))
+                .map(|event| {
+                    let [a, b, c, d, ..] = event.payload;
+                    [a, b, c, d]
+                })
+                .collect()
+        };
+        let raw = u64::from(track.to_raw());
+        assert_eq!(
+            of(0),
+            [[raw, to - 3, to, 0]],
+            "the steps said once, from where they began to where they paused: {events:?}"
+        );
+        let dropped = of(1);
+        assert_eq!(dropped.len(), 1, "the time dropped said once: {events:?}");
+        assert!(
+            dropped[0][0] == raw && dropped[0][1] > 0 && dropped[0][2] > 0,
+            "{dropped:?}"
+        );
+        assert_eq!(
+            of(2),
+            [[0, raw, 1, 0]],
+            "a lot of steps that failed, said once: {events:?}"
+        );
     });
 }

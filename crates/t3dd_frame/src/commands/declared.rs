@@ -4,13 +4,14 @@
 
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
-    ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
-    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, HistoryPage,
-    HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult, IdleWriterEntry,
-    LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED,
-    OutputActivityList, OutputEntry, PauseResult, ResumeResult, SET, SourceEntry, StatusArgs,
-    StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
-    TRACK_TICKED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    ActivityPlaceEntry, ActivityStageEntry, CLOCK_SOURCE_LOST, CLOCK_SOURCE_RESTORED,
+    CONSUMER_ADDED, CONSUMER_REMOVED, CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs,
+    FrameStatus, HistoryPage, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult,
+    IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED,
+    OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK, PauseResult,
+    RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, SourceEntry, StatusArgs, StepArgs, StepResult,
+    TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED,
+    TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
     WaitArgs, WaitResult,
 };
 
@@ -998,6 +999,70 @@ mod set {
     /// governs from.
     #[event_topic(name = "frame.rate_changed")]
     pub type TrackRateChanged;
+
+    /// The steps of a `frame.step` ended: the track paused again.
+    ///
+    /// Said for a track alone and for each track of a group.
+    ///
+    /// Its words: `{track, from, to, cut_short}`: the step the steps began at, the step it is
+    /// paused at now (the first not played), and 1 when a pause or a resume ended them before
+    /// the steps asked.
+    #[event_topic(name = "frame.stepped")]
+    pub type TrackStepped;
+
+    /// A track fell behind past what it may catch up: steps were dropped.
+    ///
+    /// The steps due beyond its backlog are dropped, and its time moves on without them.
+    ///
+    /// Its words: `{track, ticks, ns}`: the steps dropped, and the real time they stood for, in
+    /// nanoseconds, since it last dropped time.
+    #[event_topic(name = "frame.time_dropped")]
+    pub type TrackTimeDropped;
+
+    /// A lot of the loop failed: a node of a step, of a point of service or of an image.
+    ///
+    /// A track whose lot failed pauses at its fault.
+    ///
+    /// Its words: `{kind, place, failures}`: the kind of the lot (0 steps, 1 service, 2 image),
+    /// the track or the output stage it belongs to, and the lots of that kind of it that failed
+    /// so far.
+    #[event_topic(name = "frame.stage_failed")]
+    pub type StageFailed;
+
+    /// A swap of the game code passed its cap.
+    ///
+    /// Its pause or its photo lasted longer than its settings allow
+    /// (`frame.reload.max_pause_steps`, `frame.reload.snapshot_max_permille`).
+    ///
+    /// Its words: `{swaps_overran}`: the swaps that passed their cap so far.
+    #[event_topic(name = "frame.reload_overran")]
+    pub type ReloadOverran;
+
+    /// The external source that drives the loop is lost.
+    ///
+    /// The tracks it drove run in real time until it comes back.
+    ///
+    /// Its words: `{kind}`: what the source is, by its rank (0 test, 1 genlock, 2 timecode,
+    /// 3 ptp, 4 xr_runtime, 5 audio).
+    #[event_topic(name = "frame.clock_source_lost")]
+    pub type ClockSourceLost;
+
+    /// The external source that drives the loop came back.
+    ///
+    /// The tracks it drives follow its beats again.
+    ///
+    /// Its words: `{kind}`, as `frame.clock_source_lost` gives it.
+    #[event_topic(name = "frame.clock_source_restored")]
+    pub type ClockSourceRestored;
+
+    /// The phase master named no living stage: the loop took another.
+    ///
+    /// The name `frame.output.phase_master` gives names no living stage; the stage taken sets
+    /// the phase of the simulation.
+    ///
+    /// Its words: `{output}`: the stage taken, 2⁶⁴ − 1 when no stage is held.
+    #[event_topic(name = "frame.phase_master_fallback")]
+    pub type PhaseMasterFallback;
 
     /// The cell of control the loop lends the call, or why the call has none.
     fn cell_of<'c>(ctx: &'c mut ControlCtx<'_>) -> Result<&'c mut TrackControl, CommandError> {
