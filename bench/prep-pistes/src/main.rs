@@ -443,6 +443,7 @@ mod tests {
         }
     }
 
+    /// The level applies to the host read; a WebAssembly build names its target and no level.
     #[test]
     fn the_build_lines_carry_the_level_for_the_host_or_the_target() {
         let m2 = aarch64_level("apple-m2", &["neon"]);
