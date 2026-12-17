@@ -360,6 +360,7 @@ impl Bench {
                 play_limits: self.limits,
                 commands: &mut self.commands,
                 hook: None,
+                owner_state: None,
             },
         );
         self.tick += 1;
