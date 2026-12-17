@@ -244,11 +244,11 @@ fn a_local_source_past_its_answer_places_is_busy() -> Outcome {
     }
     let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
     let deposited = inbound.inbound.len();
-    let CallTicket::Ready(refused) =
-        local.call(&registry, CallRequest::json("demo.set", "{\"value\":9}"))
-    else {
-        return Err("the call past the places is refused at once".into());
-    };
+    let refused = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("demo.set", "{\"value\":9}"),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::BUSY), "{refused:?}");
     assert_eq!(inbound.inbound.len(), deposited, "nothing deposited");
     assert_eq!(places_held(&registry, &local), capacity);
@@ -271,11 +271,11 @@ fn a_refused_deposit_gives_its_places_back() -> Outcome {
     while let CallTicket::Queued(_) =
         registry.call(&mut link, CallRequest::json("demo.set", "{\"value\":1}"))
     {}
-    let CallTicket::Ready(refused) =
-        local.call(&registry, CallRequest::json("demo.set", "{\"value\":2}"))
-    else {
-        return Err("the deposit is refused".into());
-    };
+    let refused = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("demo.set", "{\"value\":2}"),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::BUSY), "{refused:?}");
     assert_eq!(places_held(&registry, &local), 0, "the places came back");
     local.close(&registry)?;
@@ -315,10 +315,7 @@ fn a_job_end_has_its_place() -> Outcome {
     let registry = local_registry(&settings())?;
     let runner = held_jobs(&registry);
     let (mut local, _) = open_local(&registry)?;
-    let CallTicket::Ready(pending) = local.call(&registry, CallRequest::json("demo.run", "{}"))
-    else {
-        return Err("the job answers `pending` at once".into());
-    };
+    let pending = local_at_once(&registry, &mut local, CallRequest::json("demo.run", "{}"))?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     let job = pending.job.ok_or("the job of the call")?;
     // The `pending` given at once gave its place back: the end of the job keeps one.
@@ -400,11 +397,11 @@ fn a_refused_or_expired_confirmation_has_its_place() -> Outcome {
         }))?;
         let _track = Track::open(&registry, TrackId::MAIN)?;
         let (mut local, _) = open_local(&registry)?;
-        let CallTicket::Ready(asked) =
-            local.call(&registry, CallRequest::json("demo.remove", "{}"))
-        else {
-            return Err("a person is asked at once".into());
-        };
+        let asked = local_at_once(
+            &registry,
+            &mut local,
+            CallRequest::json("demo.remove", "{}"),
+        )?;
         assert_eq!(
             asked.error_code(),
             Some(codes::NEEDS_CONFIRMATION),
