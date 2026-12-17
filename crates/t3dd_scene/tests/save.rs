@@ -500,7 +500,7 @@ const STEP_AT_120: NanoDuration = NanoDuration(8_333_333);
 
 /// Takes the whole snapshot at the boundary, then runs the job: what `scene.saved` says.
 fn save_all(
-    document: &Document,
+    document: &mut Document,
     state: &SavedState,
     options: SaveOptions,
     storage: &MemoryStorage,
@@ -538,7 +538,7 @@ fn snapshot_budget_is_its_share_of_the_step() -> Outcome {
     document.advance_revision();
     let state = SavedState::never_saved(Some(project_path("scenes/a.scene.toml")?));
     let SaveBegin::Begun(mut run) =
-        begin_save(&document, &state, SaveOptions::default(), &paged(64))?
+        begin_save(&mut document, &state, SaveOptions::default(), &paged(64))?
     else {
         return Err("a document never saved is saved".into());
     };
@@ -557,9 +557,15 @@ fn save_unchanged_writes_nothing() -> Outcome {
     let storage = MemoryStorage::new();
     let path = project_path("scenes/crates.scene.toml")?;
     put(&storage, &path, crates(3).as_bytes())?;
-    let (document, state) = opened(&storage, &path, &types)?;
+    let (mut document, state) = opened(&storage, &path, &types)?;
     let before = storage.snapshot();
-    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?;
     assert!(saved.is_none());
     assert_eq!(storage.snapshot(), before);
     Ok(())
@@ -582,8 +588,14 @@ fn save_records_its_revision_and_cleans_the_document() -> Outcome {
     let revision = document.advance_revision();
     document.set_component(first, &types, &changed, &mut Replaced::default())?;
     assert!(!state.is_clean(&document));
-    let saved =
-        save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save")?;
     assert_eq!(saved.revision, revision);
     assert_eq!(saved.document, document.key());
     assert_eq!(saved.file.path, path);
@@ -593,14 +605,26 @@ fn save_records_its_revision_and_cleans_the_document() -> Outcome {
     assert_eq!(saved.bytes, u64::try_from(on_disk.len())?);
     assert!(state.record(&saved, &mut document));
     assert_eq!(
-        save_all(&document, &state, SaveOptions::default(), &storage, &types)?,
+        save_all(
+            &mut document,
+            &state,
+            SaveOptions::default(),
+            &storage,
+            &types
+        )?,
         None
     );
     // An edit lands between the snapshot and the end of the save.
     document.advance_revision();
     document.set_component(first, &types, &Crate::default(), &mut Replaced::default())?;
-    let saved =
-        save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save")?;
     document.advance_revision();
     assert!(!state.record(&saved, &mut document));
     Ok(())
@@ -617,14 +641,21 @@ fn save_refuses_a_file_changed_on_disk() -> Outcome {
     let (mut document, state) = opened(&storage, &path, &types)?;
     document.advance_revision();
     put(&storage, &path, b"another tool")?;
-    let refused = save_all(&document, &state, SaveOptions::default(), &storage, &types).err();
+    let refused = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )
+    .err();
     assert!(refused.is_some_and(|error| error.to_string().contains("command.conflict")));
     assert_eq!(bytes_at(&storage, &path)?, b"another tool");
     let overwrite = SaveOptions {
         overwrite: true,
         ..SaveOptions::default()
     };
-    let saved = save_all(&document, &state, overwrite, &storage, &types)?.ok_or("a save")?;
+    let saved = save_all(&mut document, &state, overwrite, &storage, &types)?.ok_or("a save")?;
     assert!(saved.written.files.iter().all(|file| file.backup.is_some()));
     Ok(())
 }
@@ -636,7 +667,7 @@ fn save_without_a_file_is_refused() -> Outcome {
     let mut document = open(&crates(1), &types)?;
     document.advance_revision();
     let refused = begin_save(
-        &document,
+        &mut document,
         &SavedState::never_saved(None),
         SaveOptions::default(),
         &SceneSaveSettings::default(),
@@ -674,7 +705,7 @@ fn save_as_leaves_original_untouched() -> Outcome {
                 switch,
             }),
         };
-        let saved = save_all(&document, &state, options, &storage, &types)?.ok_or("a save")?;
+        let saved = save_all(&mut document, &state, options, &storage, &types)?.ok_or("a save")?;
         assert_eq!(saved.document, Some(key));
         state.record(&saved, &mut document);
         assert_eq!(state.path(), Some(if switch { &other } else { &path }));
@@ -718,8 +749,14 @@ fn save_writes_only_dirty_shards() -> Outcome {
     assert_eq!(shard_count_of(&document), Some(shards));
     document.advance_revision();
     let mut state = SavedState::never_saved(Some(header.clone()));
-    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
-        .ok_or("a first save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a first save")?;
     assert_eq!(saved.written.files.len(), 1 + shards as usize);
     assert_eq!(
         saved.written.files.last().map(|file| &file.path),
@@ -736,8 +773,14 @@ fn save_writes_only_dirty_shards() -> Outcome {
         ..Crate::default()
     };
     document.set_component(last, &types, &changed, &mut Replaced::default())?;
-    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
-        .ok_or("a second save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a second save")?;
     let shard = shard_of(
         StableId::parse("1f2c4a1b7e3d5f60-0000000000000028")?,
         shards,
@@ -754,7 +797,13 @@ fn save_writes_only_dirty_shards() -> Outcome {
     let expected = outs.get(shard as usize).ok_or("the shard")?;
     assert_eq!(bytes_at(&storage, &shard_file)?, expected.as_bytes());
     assert_eq!(
-        save_all(&document, &state, SaveOptions::default(), &storage, &types)?,
+        save_all(
+            &mut document,
+            &state,
+            SaveOptions::default(),
+            &storage,
+            &types
+        )?,
         None
     );
     assert_eq!(
@@ -877,6 +926,29 @@ fn reload_reads_a_file_changed_on_disk() -> Outcome {
     Ok(())
 }
 
+/// A header changed puts the text together whatever its shards, even with no shard file to hash
+/// (`shards = 0`): a reload never says unchanged a file whose header changed.
+#[test]
+fn a_header_changed_puts_the_text_together_without_shards() -> Outcome {
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    let header = b"format = \"t3dd.scene.v1\"\nshards = 0\n";
+    let mut text = Vec::new();
+    let mut files = Vec::new();
+    let joined = read_shards(
+        &mut StorageCalls::immediate(&storage),
+        &path,
+        0,
+        (header, None),
+        &mut text,
+        &mut files,
+    )?;
+    assert!(joined);
+    assert_eq!(text, header);
+    assert!(files.is_empty());
+    Ok(())
+}
+
 /// `backup: 1` puts the version before the last save in the open document, which differs from
 /// its file until a save writes it; a rank without a copy is `backup.unknown_copy`.
 #[test]
@@ -893,8 +965,14 @@ fn reload_backup_gives_back_a_kept_copy() -> Outcome {
         ..Crate::default()
     };
     document.set_component(first, &types, &changed, &mut Replaced::default())?;
-    let saved =
-        save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save")?;
     assert!(state.record(&saved, &mut document));
     let after_save = written(&document)?;
     let unknown = reload_all(
@@ -914,8 +992,14 @@ fn reload_backup_gives_back_a_kept_copy() -> Outcome {
     assert_eq!(written(&document)?, crates(3));
     assert!(!state.is_clean(&document));
     assert_eq!(bytes_at(&storage, &path)?, after_save.as_bytes());
-    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
-        .ok_or("the copy saved")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("the copy saved")?;
     assert!(state.record(&saved, &mut document));
     assert_eq!(bytes_at(&storage, &path)?, crates(3).as_bytes());
     Ok(())
@@ -943,7 +1027,7 @@ fn save_as_switch_follows_in_the_open_document() -> Outcome {
             switch: true,
         }),
     };
-    let saved = save_all(&document, &state, options, &storage, &types)?.ok_or("a save")?;
+    let saved = save_all(&mut document, &state, options, &storage, &types)?.ok_or("a save")?;
     let renewed = saved.renewed.as_ref().ok_or("the identities given")?;
     let old = document
         .slots()
@@ -974,8 +1058,14 @@ fn a_document_in_shards_reads_back() -> Outcome {
     let mut document = open(&crates_in_shards(40, shards), &types)?;
     document.advance_revision();
     let mut state = SavedState::never_saved(Some(header.clone()));
-    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
-        .ok_or("a first save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a first save")?;
     assert!(state.record(&saved, &mut document));
     let header_bytes = bytes_at(&storage, &header)?;
     assert_eq!(shard_count_in(&header_bytes), Some(shards));
@@ -984,7 +1074,7 @@ fn a_document_in_shards_reads_back() -> Outcome {
         &mut StorageCalls::immediate(&storage),
         &header,
         shards,
-        (&header_bytes, &[]),
+        (&header_bytes, None),
         &mut text,
         &mut files,
     )?;
@@ -996,7 +1086,7 @@ fn a_document_in_shards_reads_back() -> Outcome {
         &mut StorageCalls::immediate(&storage),
         &header,
         shards,
-        (&header_bytes, &known),
+        (&header_bytes, Some(&known)),
         &mut again,
         &mut files,
     )?;
@@ -1051,7 +1141,13 @@ fn stale_path_hints_refreshed_on_save() -> Outcome {
     );
     // Clean: nothing to save, the stale hint waits for a save that writes the document.
     assert_eq!(
-        save_all(&document, &state, SaveOptions::default(), &storage, &types)?,
+        save_all(
+            &mut document,
+            &state,
+            SaveOptions::default(),
+            &storage,
+            &types
+        )?,
         None
     );
     // An edit of A: the save writes the new path.
@@ -1060,7 +1156,7 @@ fn stale_path_hints_refreshed_on_save() -> Outcome {
     document.set_component(object, &types, &Crate::default(), &mut Replaced::default())?;
     let settings = SceneSaveSettings::default();
     let SaveBegin::Begun(mut run) =
-        begin_save(&document, &state, SaveOptions::default(), &settings)?
+        begin_save(&mut document, &state, SaveOptions::default(), &settings)?
     else {
         return Err("a changed document is saved".into());
     };
@@ -1101,7 +1197,7 @@ fn a_path_hint_passes_over_a_link_changed_during_the_save() -> Outcome {
     document.set_component(object, &types, &Crate::default(), &mut Replaced::default())?;
     let settings = SceneSaveSettings::default();
     let SaveBegin::Begun(mut run) =
-        begin_save(&document, &state, SaveOptions::default(), &settings)?
+        begin_save(&mut document, &state, SaveOptions::default(), &settings)?
     else {
         return Err("a changed document is saved".into());
     };
@@ -1142,7 +1238,7 @@ fn a_file_past_the_warning_size_is_said() -> Outcome {
     document.advance_revision();
     let state = SavedState::never_saved(Some(path.clone()));
     let SaveBegin::Begun(mut run) = begin_save(
-        &document,
+        &mut document,
         &state,
         SaveOptions::default(),
         &SceneSaveSettings::default(),
@@ -1164,7 +1260,7 @@ fn a_file_past_the_warning_size_is_said() -> Outcome {
     let size = u64::try_from(bytes_at(&storage, &path)?.len())?;
     assert_eq!(saved.oversized, vec![(path, size)]);
     let quiet = save_all(
-        &document,
+        &mut document,
         &SavedState::never_saved(Some(project_path("scenes/b.scene.toml")?)),
         SaveOptions::default(),
         &storage,
@@ -1391,8 +1487,12 @@ fn save_as_renews_the_identities_of_the_texts_not_those_of_names_nor_comments() 
             switch: true,
         }),
     };
-    let SaveBegin::Begun(mut run) =
-        begin_save(&document, &state, options, &SceneSaveSettings::default())?
+    let SaveBegin::Begun(mut run) = begin_save(
+        &mut document,
+        &state,
+        options,
+        &SceneSaveSettings::default(),
+    )?
     else {
         return Err("a save under another path is begun".into());
     };
@@ -1452,7 +1552,14 @@ fn save_as_renews_an_identity_written_since_the_copy() -> Outcome {
     document.advance_revision();
     document.remove_subtree(third, &types, &mut Removed::default())?;
     state.record(
-        &save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?,
+        &save_all(
+            &mut document,
+            &state,
+            SaveOptions::default(),
+            &storage,
+            &types,
+        )?
+        .ok_or("a save")?,
         &mut document,
     );
     let mut ids = IdSource::new(SessionSeed(29), 1)?;
@@ -1466,7 +1573,7 @@ fn save_as_renews_an_identity_written_since_the_copy() -> Outcome {
         }),
     };
     let settings = SceneSaveSettings::default();
-    let SaveBegin::Begun(mut run) = begin_save(&document, &state, options, &settings)? else {
+    let SaveBegin::Begun(mut run) = begin_save(&mut document, &state, options, &settings)? else {
         return Err("a save under another path is begun".into());
     };
     while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
@@ -1759,7 +1866,7 @@ fn a_path_hint_keeps_the_other_keys_of_its_link() -> Outcome {
         &mut Replaced::default(),
     )?;
     let SaveBegin::Begun(mut run) = begin_save(
-        &document,
+        &mut document,
         &state,
         SaveOptions::default(),
         &SceneSaveSettings::default(),
@@ -1824,7 +1931,7 @@ fn a_path_hint_leaves_an_untouched_object_as_read() -> Outcome {
     document.advance_revision();
     document.set_component(second, &types, &Crate::default(), &mut Replaced::default())?;
     let SaveBegin::Begun(mut run) = begin_save(
-        &document,
+        &mut document,
         &state,
         SaveOptions::default(),
         &SceneSaveSettings::default(),
@@ -1916,7 +2023,7 @@ fn a_reload_refuses_a_save_under_another_path_made_while_it_read() -> Outcome {
             switch: true,
         }),
     };
-    let saved = save_all(&document, &state, options, &storage, &types)?.ok_or("a save")?;
+    let saved = save_all(&mut document, &state, options, &storage, &types)?.ok_or("a save")?;
     state.record(&saved, &mut document);
     let refused = read.apply(&mut document, &mut state).err();
     assert_eq!(refused, Some(SaveError::UnsavedChanges));
@@ -1936,8 +2043,14 @@ fn a_header_changed_on_disk_refuses_a_save_in_shards() -> Outcome {
     let mut document = open(&crates_in_shards(8, 4), &types)?;
     document.advance_revision();
     let mut state = SavedState::never_saved(Some(header.clone()));
-    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
-        .ok_or("a first save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a first save")?;
     assert!(state.record(&saved, &mut document));
     let mut other = bytes_at(&storage, &header)?;
     other.extend_from_slice(b"# another tool\n");
@@ -1945,7 +2058,14 @@ fn a_header_changed_on_disk_refuses_a_save_in_shards() -> Outcome {
     let first = document.slots().next().ok_or("an object")?;
     document.advance_revision();
     document.set_component(first, &types, &Crate::default(), &mut Replaced::default())?;
-    let refused = save_all(&document, &state, SaveOptions::default(), &storage, &types).err();
+    let refused = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )
+    .err();
     assert!(refused.is_some_and(|error| error.to_string().contains("command.conflict")));
     assert_eq!(bytes_at(&storage, &header)?, other);
     Ok(())
@@ -1961,8 +2081,14 @@ fn sharded_and_changed(
     let mut document = open(&crates_in_shards(8, 4), types)?;
     document.advance_revision();
     let mut state = SavedState::never_saved(Some(header.clone()));
-    let saved = save_all(&document, &state, SaveOptions::default(), storage, types)?
-        .ok_or("a first save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        storage,
+        types,
+    )?
+    .ok_or("a first save")?;
     assert!(state.record(&saved, &mut document));
     let written = bytes_at(storage, header)?;
     let first = document.slots().next().ok_or("an object")?;
@@ -1986,7 +2112,7 @@ fn an_overwrite_writes_again_a_header_another_tool_changed() -> Outcome {
         overwrite: true,
         save_as: None,
     };
-    let saved = save_all(&document, &state, options, &storage, &types)?.ok_or("a save")?;
+    let saved = save_all(&mut document, &state, options, &storage, &types)?.ok_or("a save")?;
     assert_eq!(bytes_at(&storage, &header)?, written);
     assert_eq!(saved.file.hash, ContentHash::of(&written));
     assert!(state.record(&saved, &mut document));
@@ -1997,7 +2123,14 @@ fn an_overwrite_writes_again_a_header_another_tool_changed() -> Outcome {
         ..Crate::default()
     };
     document.set_component(first, &types, &moved, &mut Replaced::default())?;
-    save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
+    save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save")?;
     Ok(())
 }
 
@@ -2007,12 +2140,18 @@ fn a_header_gone_is_written_again() -> Outcome {
     let types = types()?;
     let storage = MemoryStorage::new();
     let header = project_path("scenes/city.scene/scene.toml")?;
-    let (document, state, written) = sharded_and_changed(&storage, &header, &types)?;
+    let (mut document, state, written) = sharded_and_changed(&storage, &header, &types)?;
     storage
         .remove(&header)
         .map_err(StorageError::into_command)?;
-    let saved =
-        save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save")?;
     assert_eq!(bytes_at(&storage, &header)?, written);
     assert!(saved.written.files.iter().any(|file| file.path == header));
     Ok(())
@@ -2058,16 +2197,28 @@ fn a_loose_block_stays_in_its_clean_shard() -> Outcome {
     assert_eq!(document.loose_blocks().count(), 1);
     document.advance_revision();
     let mut state = SavedState::never_saved(Some(header.clone()));
-    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
-        .ok_or("a first save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a first save")?;
     assert!(state.record(&saved, &mut document));
     let header_bytes = bytes_at(&storage, &header)?;
     assert!(!String::from_utf8(header_bytes.clone())?.contains("Kept whole"));
     let slot = document.find(other).ok_or("the other object")?;
     document.advance_revision();
     document.set_component(slot, &types, &Crate::default(), &mut Replaced::default())?;
-    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
-        .ok_or("a second save")?;
+    let saved = save_all(
+        &mut document,
+        &state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a second save")?;
     let paths: Vec<&StoragePath> = saved.written.files.iter().map(|file| &file.path).collect();
     let dirty = shard_path(&header, shard_of(other, shards), shards).ok_or("a shard path")?;
     assert_eq!(paths, vec![&dirty]);

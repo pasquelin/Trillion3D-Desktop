@@ -137,9 +137,8 @@ fn link_entry(document: &Document, slot: ObjectSlot) -> Option<(usize, usize)> {
 }
 
 /// Writes the value of `hint` as the value of the instance link at `(node, at)` of `document`,
-/// without changing the revision of the object: a hint is no edit. The old value stays in the
-/// text of the syntax until its next compaction, which copies only what the objects hold: it is
-/// not counted, as the dead room of the syntax counts whole objects.
+/// without changing the revision of the object: a hint is no edit. The old value is dead room of
+/// the text of the syntax, counted in bytes, and given back by its compaction.
 fn write_link(document: &mut Document, (node, at): (usize, usize), hint: &PathHint) {
     let syntax = &mut document.syntax;
     let start = to_u32(syntax.text.len());
@@ -154,7 +153,8 @@ fn write_link(document: &mut Document, (node, at): (usize, usize), hint: &PathHi
     };
     let path = syntax.decoded_of(quoted, hint.path());
     if let Some(entry) = syntax.entries.get_mut(at) {
-        entry.value = value;
+        let old = core::mem::replace(&mut entry.value, value);
+        document.waste.syntax_text += old.end.saturating_sub(old.start) as usize;
     }
     if let Some(object) = syntax.objects.get_mut(node) {
         object.instance_path = path;
@@ -221,8 +221,10 @@ pub(crate) fn refresh_path_hints(
 
 /// Writes in `document`, the open one, the path hints `refreshed` gives, by identity, as the job
 /// wrote them: an object gone, without an instance link any more, linked to another document,
-/// or whose link changed since the copy, is passed over.
+/// or whose link changed since the copy, is passed over. The dead room the old values leave is
+/// given back once it passes the factor of compaction.
 pub(crate) fn apply_path_hints(document: &mut Document, refreshed: &[PathHint]) {
+    let mut written = false;
     for hint in refreshed {
         let Some(slot) = document.find(hint.id) else {
             continue;
@@ -241,5 +243,73 @@ pub(crate) fn apply_path_hints(document: &mut Document, refreshed: &[PathHint]) 
             continue;
         };
         write_link(document, place, hint);
+        written = true;
+    }
+    if written {
+        document.compact_if_wasteful();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::Outcome;
+
+    use super::*;
+    use crate::document::things;
+    use crate::document::{DocumentLimits, DocumentRead};
+    use crate::format::{ReadReport, RecordReader};
+    use crate::migrate::MigrationRegistry;
+
+    /// An object linked to another document by its path.
+    const LINKED: &str = "format = \"t3dd.scene.v1\"\nid = \"0aa0aa0aa0aa0aa0-0000000000000002\"\n\n\
+        [[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\
+        instance_of = { document = \"0bb0bb0bb0bb0bb0-0000000000000001\", path = \
+        \"scenes/m000/b.scene.toml\" }\n";
+
+    fn opened(text: &str) -> Outcome<Document> {
+        let types = things()?;
+        let migrations = MigrationRegistry::new();
+        let context = DocumentRead {
+            types: &types,
+            migrations: &migrations,
+            limits: DocumentLimits::default(),
+        };
+        let mut document = Document::new();
+        document.read(
+            text,
+            &context,
+            &mut RecordReader::new(),
+            &mut ReadReport::new(),
+        )?;
+        Ok(document)
+    }
+
+    /// The document a link names moved again and again: the open document takes each new path,
+    /// and the text of its syntax stays bounded, the old values given back by its compaction.
+    #[test]
+    fn repeated_moves_keep_the_text_of_the_syntax_bounded() -> Outcome {
+        let mut document = opened(LINKED)?;
+        let mut copy = opened(LINKED)?;
+        let first = document.syntax.text.len();
+        let key = DocumentKey(StableId::parse("0bb0bb0bb0bb0bb0-0000000000000001")?);
+        let mut hints = Vec::new();
+        for rank in 1..=64 {
+            let mut index = DocumentIndex::new();
+            index.add(&format!("scenes/m{rank:03}/b.scene.toml"), key);
+            assert_eq!(refresh_path_hints(&mut copy, &index, &mut hints), 1);
+            apply_path_hints(&mut document, &hints);
+        }
+        let link = document.instance_of(document.slots().next().ok_or("the object")?);
+        assert_eq!(
+            link.and_then(|link| link.hint),
+            Some("scenes/m064/b.scene.toml")
+        );
+        let bound = first.saturating_mul(document.compact_dead_factor as usize);
+        assert!(
+            document.syntax.text.len() <= bound,
+            "{} bytes for {first} at first",
+            document.syntax.text.len()
+        );
+        Ok(())
     }
 }

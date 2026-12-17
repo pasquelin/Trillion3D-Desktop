@@ -187,6 +187,9 @@ pub(crate) struct Waste {
     pub(crate) unknown: usize,
     pub(crate) comments: usize,
     pub(crate) syntax: usize,
+    /// The bytes of the text of the syntax no entry holds any more: the values a path hint
+    /// replaced, weighed against the length of that text.
+    pub(crate) syntax_text: usize,
     /// Whether a copy shares texts with its source: the texts are then compacted at a save
     /// even without a dead room counted.
     pub(crate) shared: bool,

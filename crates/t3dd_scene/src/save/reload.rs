@@ -114,9 +114,9 @@ impl ReloadWork {
                 let mut shards = Vec::new();
                 let text = match shard_count_in(&current) {
                     Some(count) => {
-                        // The shards hashed first: put together only when one differs.
-                        let known: &[Option<ContentHash>] =
-                            if unchanged { &self.shards } else { &[] };
+                        // The shards hashed first, under a header unchanged: put together only
+                        // when one differs. A header changed puts it together always.
+                        let known = unchanged.then_some(self.shards.as_slice());
                         let mut text = Vec::new();
                         let header = (current.as_slice(), known);
                         if !read_shards(

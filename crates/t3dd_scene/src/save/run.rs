@@ -193,13 +193,24 @@ pub enum SaveBegin {
 /// Begins the save of `document` at the boundary of its edit track: `Unchanged` when it is clean
 /// (and the save is not under another path); refused when it has no file to go to.
 pub fn begin_save(
-    document: &Document,
+    document: &mut Document,
     saved: &SavedState,
     options: SaveOptions,
     settings: &SceneSaveSettings,
 ) -> Result<SaveBegin, SaveError> {
     if options.save_as.is_none() && saved.is_clean(document) {
         return Ok(SaveBegin::Unchanged);
+    }
+    // A save under another path the session follows renews the identities: the document moves
+    // to its next revision first, so that the objects of the last command are older than the
+    // copy and keep the places of identity the job finds, and a change made after the copy is
+    // told by its revision.
+    if options
+        .save_as
+        .as_ref()
+        .is_some_and(|save_as| save_as.switch)
+    {
+        document.advance_revision();
     }
     let (path, known, key) = match &options.save_as {
         Some(save_as) => (save_as.path.clone(), None, Some(save_as.key)),

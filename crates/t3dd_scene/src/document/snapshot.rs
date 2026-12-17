@@ -465,7 +465,9 @@ impl Document {
             }
             // Intact since the copy: a live object of the copy, and no change since — every
             // change after the copy carries a revision at least that of the copy, so a change
-            // made at that very revision is taken as one too.
+            // made at that very revision is taken as one too. The save moved the document to
+            // its next revision before the copy (`begin_save`): the objects of the last command
+            // are older than the copy, and intact.
             let intact = renewed.was_copied(at) && record.revision < renewed.revision;
             let applied = intact && places.iter().all(|place| self.renumber_at(place, ids));
             if !applied {
@@ -610,6 +612,7 @@ impl Document {
         {
             return;
         }
+        self.step();
         self.each_holder(at, |holder, buffer, (start, end)| {
             Self::identities_in(
                 self.buffer(buffer).get(start..end).unwrap_or_default(),
@@ -1036,6 +1039,65 @@ mod tests {
             TreeWriter::new().write_head(&copy, &mut written);
             assert_eq!(written, expected);
         }
+        Ok(())
+    }
+
+    /// A save under another path the session follows, right after a command that touched every
+    /// object, searches the text of none of them at the boundary: the save moves the document to
+    /// its next revision before its copy, so the objects of the last command are intact in it.
+    #[test]
+    fn save_as_after_a_command_searches_no_object_again() -> Outcome {
+        use t3dd_base::SessionSeed;
+        use t3dd_command::persist::{StoragePath, StorageRoot};
+
+        use crate::save::{SaveAs, SaveBegin, SaveOptions, SavedState, begin_save};
+
+        let many = 64;
+        let mut text = String::from("format = \"t3dd.scene.v1\"\n");
+        for rank in 1..=many {
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\n\n\
+                 [object.\"test.thing@1\"]\nlevel = {rank}\n"
+            ));
+        }
+        let types = things()?;
+        let path =
+            StoragePath::new(StorageRoot::Project, "scenes/copy.scene.toml").ok_or("a path")?;
+        let mut searched = Vec::new();
+        for touched in [false, true] {
+            let mut document = opened(&text)?;
+            if touched {
+                document.advance_revision();
+                let slots: Vec<ObjectSlot> = document.slots().collect();
+                for slot in slots {
+                    document.set_name(slot, Some("renamed"))?;
+                }
+            }
+            let mut ids = IdSource::new(SessionSeed(5), 1)?;
+            let options = SaveOptions {
+                overwrite: false,
+                save_as: Some(SaveAs {
+                    path: path.clone(),
+                    key: DocumentKey(ids.next()),
+                    ids: ids.split(many),
+                    switch: true,
+                }),
+            };
+            let settings = SceneSaveSettings::default();
+            let SaveBegin::Begun(mut run) =
+                begin_save(&mut document, &SavedState::default(), options, &settings)?
+            else {
+                return Err("a save under another path is begun".into());
+            };
+            let snapshot = run.snapshot_mut();
+            snapshot.copy_rest(&document, &types)?;
+            let mut copy = snapshot.finish().ok_or("the copy")?;
+            let renewed = copy.renew_identities(DocumentKey(ids.next()), &mut ids);
+            let before = document.steps.get();
+            document.take_renewed(&renewed);
+            searched.push(document.steps.get() - before);
+        }
+        assert_eq!(searched.first(), searched.last(), "{searched:?}");
         Ok(())
     }
 

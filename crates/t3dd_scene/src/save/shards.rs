@@ -230,7 +230,8 @@ impl ShardLayout {
 /// `header`, then the objects of each shard file, in the order of the shards — into `text`, and
 /// the hash of each shard file into `files` (`None` for a shard without a file); both emptied
 /// first. The files are first only hashed, while each is as `known` says (the hash of each
-/// shard file as read or written last; empty: none known): when every one is, nothing is put
+/// shard file as read or written last, for a header unchanged; `None`, a header changed or
+/// unknown, puts the text together whatever the shards): when every one is, nothing is put
 /// together. At the first that differs, the files before it are read again and the text is put
 /// together from there, each file added as soon as it is read and dropped: the document is held
 /// once, never beside its parts. Whether the text was put together.
@@ -238,7 +239,7 @@ pub fn read_shards(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     count: u32,
-    (header, known): (&[u8], &[Option<ContentHash>]),
+    (header, known): (&[u8], Option<&[Option<ContentHash>]>),
     text: &mut Vec<u8>,
     files: &mut Vec<Option<ContentHash>>,
 ) -> Result<bool, SaveError> {
@@ -246,7 +247,11 @@ pub fn read_shards(
     files.clear();
     let mut paths = Vec::new();
     shard_paths(path, count, &mut paths)?;
-    let mut joined = false;
+    let mut joined = known.is_none();
+    if joined {
+        text.extend_from_slice(header);
+    }
+    let known = known.unwrap_or_default();
     for (shard, at) in paths.iter().enumerate() {
         let bytes = read_shard(storage, at)?;
         let hash = bytes.as_deref().map(ContentHash::of);

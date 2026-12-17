@@ -24,7 +24,7 @@ pub struct SaveLimits {
     pub warn_bytes: u64,
     /// `scene.save.migrate = all`: the one reading of the setting, which commands the reading
     /// of a document (`reading`), its writer and the check of its canonical text
-    /// (`Validator::migrate_all`).
+    /// (`Validator::follow_save`).
     pub migrate_all: bool,
 }
 
