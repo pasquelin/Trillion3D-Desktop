@@ -32,7 +32,18 @@ the blend an output stage plays when the way it shows the steps changes:
 `frame.interpolation.blend_ticks`, left empty, turns into steps of the track — 8 steps at 120
 steps per second, 4 at 60, 16 at 240. Write a number of steps in `blend_ticks` only to fix it
 whatever the rate. Both are read by each output stage once the stage reads its settings; until
-then each setting is shown and checked.
+then each setting is shown and checked, in an editor or a host that runs no loop, but a host that
+runs the loop does not carry them: it carries only the settings something reads there.
+
+**Changing the rate while the game plays.** `frame.sim.rate_hz`, written for a track or for
+all, waits for the next service point of each track: there its clock is reloaded, and the first
+step not yet played is the first at the new rate; no time is lost or played twice. The value
+runs, and `setting.get` says it, once the clock is reloaded. `frame.sim.step_mode` (`fixed` or
+`variable`) takes effect at the next boundary of each track.
+
+```
+t3dd call setting.set --args '{"name": "frame.sim.rate_hz", "value": "60"}'
+```
 
 ## When the machine falls behind
 
@@ -138,6 +149,13 @@ force stays. Without a worker of a family (`task.frame_workers` or `task.service
 0), the loop plays that work itself, by slices of at most `frame.wait.play_slice_us`, looking for
 a finished image and for a stop between two; changed in play, the slice also takes effect at the
 next boundary, without making the wait again.
+
+Under Linux and Android, the system may add a small slack to each timed sleep of a thread, to
+group its wakes and save power: 50 µs for most programs. `frame.wait.timer_slack_ns` sets that
+slack for the thread of the loop alone; 0, the default, keeps the system's. It is posed when
+the loop starts and, changed while the game plays, at the next boundary, without making the wait
+again. Elsewhere the system has no such slack: a value other than 0 is not posed, and the
+journal says so.
 
 ## Images the system asks for
 
@@ -693,7 +711,7 @@ is written, so that whoever hears an event reads that state in `frame.status`:
 | `frame.reload_overran` | a swap of the game code passed its cap | `{swaps_overran}` |
 | `frame.clock_source_lost` | the external source that drives the loop is lost: its tracks run in real time | `{kind}`: 0 test, 1 genlock, 2 timecode, 3 ptp, 4 xr_runtime, 5 audio |
 | `frame.clock_source_restored` | the source came back | `{kind}` |
-| `frame.phase_master_fallback` | `frame.output.phase_master` names no living stage, and the loop took another | `{output}`: the stage taken (2⁶⁴ − 1 for none) |
+| `frame.phase_master_fallback` | `frame.output.phase_master` names no living stage, and the loop took another; written while the game plays, the name takes effect at the next boundary of the main track, and every track follows the new master as when a stage is added | `{output}`: the stage taken (2⁶⁴ − 1 for none) |
 | `frame.cadence_changed` | the case of the cadences of a stage changed, as the head node of its image said it | `{output, period_ns, case, changes}`: the stage, the period of its images (2⁶⁴ − 1 without one of its own), the case (0 locked, 1 images_per_step, 2 steps_per_image, 3 measured, 4 follow_sim), its changes so far |
 | `frame.state_published` | a `frame.wait` whose condition did not hold when it began asked the loop to publish its state: said once, at the end of the next cycle, after everything that cycle wrote; never said otherwise | `{cycle}`: the count of the cycles of the loop |
 
