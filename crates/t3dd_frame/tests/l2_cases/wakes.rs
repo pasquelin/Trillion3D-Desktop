@@ -22,7 +22,7 @@ use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service,
+    ImageProbe, LotSeen, MS, Probe, Rig, ServiceScript, TestStage, config, idle_service,
     image_graph, images_made, main_service, spec, wait_for, within, within_alone,
 };
 
@@ -43,10 +43,8 @@ fn late_lots(
     origin: (Instant, Nanos),
     skip: usize,
 ) -> Result<(usize, usize), String> {
-    let Some(sim) = rig.conductor.tracks().get(track) else {
-        panic!("the track");
-    };
-    let dropped = sim.clock.dropped().events;
+    let clock = rig.track_clock(track);
+    let dropped = clock.dropped().events;
     if dropped > 0 {
         return Err(format!("time dropped {dropped} times"));
     }
@@ -56,7 +54,7 @@ fn late_lots(
         .filter(|lot| lot.track == track)
         .skip(skip)
         .map(|lot| {
-            let due = sim.clock.due_at(t3dd_base::TickIndex(lot.first));
+            let due = clock.due_at(t3dd_base::TickIndex(lot.first));
             let due = origin.0 + Duration::from_nanos(due.0.saturating_sub(origin.1.0));
             lot.start.saturating_duration_since(due)
         })
@@ -301,10 +299,7 @@ fn held_service_sleeps_instead_of_spinning() {
             dues.push_back(Some(Nanos(1)));
         }
         let start = rig.conductor.time();
-        for step in 1..=6 {
-            rig.ask_service(main);
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps_asking_service(main, start, 1, 6);
         assert_eq!(script.lots.locked().len(), 3);
         if let Some(lot) = rig.conductor.track_lot(main) {
             lot.wants_service = false;
@@ -546,9 +541,7 @@ fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
     );
     // Paused, the track publishes nothing more: the recording shows every step played.
     let now = rig.conductor.time();
-    if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-        let _ = track.pause(now);
-    }
+    let _ = rig.sim_mut(track).pause(now);
     let played = probe.count_of(track) as u64;
     crate::l2_common::wait_for("every step recorded", || {
         rig.cycle(rig.scheduler.clock().now());

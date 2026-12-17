@@ -10,10 +10,15 @@ use std::sync::Arc;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::test_support::name_key;
-use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock};
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry, Status};
-use t3dd_ecs::{AuthorityCheck, WorldId};
+use t3dd_ecs::settings::{EcsRelationSettings, RELATION_KEYS, RELATION_SETS, relation_keys};
+use t3dd_ecs::test_support::type_key;
+use t3dd_ecs::{
+    AuthorityCheck, Component, ComponentSet, FrozenTypes, OnTargetDestroyed, ReflectedValues,
+    TypeRegistry, WorldId, component_set,
+};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameStepCommand};
 use t3dd_frame::conductor::{
@@ -23,7 +28,8 @@ use t3dd_frame::conductor::{
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
 use t3dd_frame::step::{StepGraph, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
-use t3dd_settings::{SettingSetDecl, SettingValue};
+use t3dd_reflect::Reflect;
+use t3dd_settings::{SettingSetDecl, SettingType, SettingValue, SettingsBuilder, SettingsRegistry};
 
 use super::boundary::AWAKE;
 use super::commands::test_settings_service;
@@ -108,19 +114,22 @@ impl Facade {
 /// A conductor whose main track carries a settings service of the sets of these tests, with
 /// the registry of the commands of the tally; and the facade of the tests.
 fn main_rig() -> (Rig, Facade, Arc<Registry>) {
-    main_rig_of(tally_commands_on)
+    main_rig_of(tally_commands_on, registry_of(&SETS))
 }
 
 /// A conductor as `main_rig` makes it, its registry of commands made by `commands` on the clock
-/// of the scheduler.
-fn main_rig_of(commands: fn(Option<MonotonicClock>) -> Registry) -> (Rig, Facade, Arc<Registry>) {
+/// of the scheduler, its main track carrying a settings service of `settings`.
+fn main_rig_of(
+    commands: fn(Option<MonotonicClock>) -> Registry,
+    settings: SettingsRegistry,
+) -> (Rig, Facade, Arc<Registry>) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     // The registry on the clock of the scheduler, as the facade builds it.
     let registry = Arc::new(commands(Some(rig.scheduler.clock())));
     let template = ServiceTemplate::main(Arc::clone(&registry));
     let service = service_graph(&rig, template);
     let (main, _) = add_served_track(&mut rig, "l3b.birth_main", &[], false, service);
-    let mut settings = Box::new(test_settings_service(registry_of(&SETS)));
+    let mut settings = Box::new(test_settings_service(settings));
     // A value every track reads, which a track born later takes in its copies.
     assert!(
         settings
@@ -160,7 +169,16 @@ fn tally_types() -> t3dd_ecs::FrozenTypes {
 /// A track to be born whose graph of steps plays the commands of `registry`, its two graphs
 /// compiled for `compiled_for`, or for the identity reserved when it is `None`.
 fn birth(rig: &Rig, registry: &Arc<Registry>, compiled_for: Option<WorldId>) -> TrackBirth {
-    let types = tally_types();
+    birth_of(rig, registry, compiled_for, tally_types())
+}
+
+/// A track to be born as `birth` makes it, its world of the types `types`.
+fn birth_of(
+    rig: &Rig,
+    registry: &Arc<Registry>,
+    compiled_for: Option<WorldId>,
+    types: FrozenTypes,
+) -> TrackBirth {
     let rules = test_rules();
     let reserved = WorldId::reserve();
     let target = StepTarget {
@@ -197,10 +215,17 @@ fn born_of() -> (Rig, Facade, TrackId, Arc<Registry>) {
 fn born_with(
     commands: fn(Option<MonotonicClock>) -> Registry,
 ) -> (Rig, Facade, TrackId, Arc<Registry>) {
-    let (mut rig, mut facade, registry) = main_rig_of(commands);
+    let (mut rig, mut facade, registry) = main_rig_of(commands, registry_of(&SETS));
+    let born = birth(&rig, &registry, None);
+    let place = born_in(&mut rig, &mut facade, born);
+    (rig, facade, place, registry)
+}
+
+/// `birth` born at the next lot of service of the main track of `rig`: its place.
+fn born_in(rig: &mut Rig, facade: &mut Facade, birth: TrackBirth) -> TrackId {
     let start = rig.conductor.time();
-    facade.births.push(birth(&rig, &registry, None));
-    rig.settle_with(&mut facade, start);
+    facade.births.push(birth);
+    rig.settle_with(facade, start);
     let place = facade
         .back
         .iter()
@@ -212,7 +237,82 @@ fn born_with(
     let Some(place) = place else {
         panic!("the birth came back with its place");
     };
-    (rig, facade, place, registry)
+    place
+}
+
+/// A link of the tests, which declares that it goes with its target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "tether.tie")]
+#[component(relation(targets = "many", on_target_destroyed = "remove"))]
+struct Tie;
+
+/// The module of the link of the tests.
+static TETHER: ComponentSet = component_set!(tether: Tie);
+
+/// The settings of these tests, with the setting of the links, its key of `Tie` given
+/// `DestroySource` in the file of the project.
+fn tethered_settings(types: &TypeRegistry) -> Result<SettingsRegistry, String> {
+    let keys = relation_keys(types.component_sets()).map_err(|refused| refused.to_string())?;
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys(RELATION_KEYS, &keys);
+    for (module, set) in SETS {
+        builder
+            .add_set(ModuleName(module), set)
+            .map_err(|refused| refused.to_string())?;
+    }
+    for set in RELATION_SETS {
+        builder
+            .add_set(t3dd_ecs::MODULE_NAME, set)
+            .map_err(|refused| refused.to_string())?;
+    }
+    let (head, tail) =
+        t3dd_settings::key_template_parts(EcsRelationSettings::ON_TARGET_DESTROYED_NAME);
+    let name = format!("{head}tether_tie{tail}");
+    let rule = OnTargetDestroyed::DestroySource.to_value();
+    let file = t3dd_settings::test_support::project_file(builder.decl_index(), &[(&name, rule)]);
+    builder.add_source_file(file);
+    builder
+        .freeze()
+        .map(|(registry, _)| registry)
+        .map_err(|refused| refused.to_string())
+}
+
+/// What a track born by the service makes of a link whose target is destroyed: whether the
+/// source is still there.
+fn source_kept_in_a_born_track() -> Result<bool, String> {
+    let mut types = tally_registry();
+    types.declare(&TETHER);
+    let (mut rig, mut facade, registry) =
+        main_rig_of(tally_commands_on, tethered_settings(&types)?);
+    let frozen = types.freeze().map_err(|refused| refused.to_string())?;
+    let born = birth_of(&rig, &registry, None, frozen);
+    let place = born_in(&mut rig, &mut facade, born);
+    let world = &mut rig.home_lot(place).world;
+    let tie = type_key::<Tie>(world).map_err(|refused| refused.to_string())?;
+    let target = world
+        .create_now(&mut ReflectedValues(&[]))
+        .map_err(|refused| refused.to_string())?;
+    let source = world
+        .create_now(&mut ReflectedValues(&[]))
+        .map_err(|refused| refused.to_string())?;
+    world
+        .relate_now(tie, source, target, &Tie)
+        .map_err(|refused| refused.to_string())?;
+    world
+        .destroy_now(target)
+        .map_err(|refused| refused.to_string())?;
+    Ok(world.contains(source))
+}
+
+/// A track born by the service reads the rule of its links by their names in the registry, as
+/// the main track does (docs/design/ecs.md amendment 79 point 1): its key given
+/// `DestroySource`, the source goes with its target. Fault caught: the names of the keys
+/// learnt at the start of the host only, a track born later keeping the rule its type declares
+/// (the link removed, the source kept).
+#[test]
+fn a_born_track_takes_the_rule_set_for_its_links() {
+    let kept = within(source_kept_in_a_born_track);
+    assert_eq!(kept, Ok(false), "the source destroyed with its target");
 }
 
 #[test]

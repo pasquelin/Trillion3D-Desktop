@@ -832,6 +832,28 @@ impl StructureLog {
             .is_some_and(|version| version >= range.start.0)
     }
 
+    /// The position just past the last record the log holds at `version`, the newest version
+    /// it holds: where a reader that read every record up to now goes on from, the records a
+    /// boundary adds later at the same version included. Two searches by halves in the last
+    /// segment, no record walked.
+    pub(crate) fn end_at(&self, version: u64) -> LogPosition {
+        let ring = Ring::Changes;
+        let records = self.ring(ring);
+        let rank = self.segments.back().map_or(0, |segment| {
+            let first = records.len().saturating_sub(segment.len_in(ring));
+            let start = match version.checked_sub(1) {
+                Some(since) => self.first_after(ring, segment, first, since),
+                None => first,
+            };
+            self.first_after(ring, segment, first, version)
+                .saturating_sub(start)
+        });
+        LogPosition {
+            version: WorldVersion(version),
+            rank: t3dd_base::saturated_u32(rank),
+        }
+    }
+
     /// One of the two rings.
     fn ring(&self, ring: Ring) -> &VecDeque<StructureRecord> {
         match ring {

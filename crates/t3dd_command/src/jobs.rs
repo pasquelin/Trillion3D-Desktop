@@ -1059,6 +1059,9 @@ pub struct TopicsWait {
     condition: &'static dyn crate::events::TopicCondition,
     /// The track of the call: its answer is of the same track.
     track: TrackId,
+    /// The result the command declares: the answer of the condition is copied into a value of
+    /// it, as the answer given at once is.
+    result: &'static t3dd_reflect::TypeDesc,
     /// How far it looked: the level of the sorter read at its inscription, then where its last
     /// read went up to. Only what the sorter numbers past it is new to it.
     pub(crate) looked: u64,
@@ -1086,6 +1089,7 @@ impl PartialEq for TopicsWait {
             && self.track == other.track
             && self.looked == other.looked
             && self.lost == other.lost
+            && core::ptr::eq(self.result, other.result)
             && core::ptr::addr_eq(self.condition, other.condition)
     }
 }
@@ -1532,6 +1536,50 @@ pub(crate) use place::ReservedPlace;
 struct ReadyJob {
     place: ReservedPlace,
     task: JobTask,
+}
+
+/// The job of a call gone on as a job at a boundary, at node 1, node 2 or node S2, visible
+/// (`running` for `job.status` and `job.wait`) and not spawned: carried by its `pending`
+/// (`Envelope::launch`), it is spawned once that `pending` enters a queue out
+/// (`Registry::launch_continued`). Let go before, with the table its `pending` waited in (a
+/// track dropped, a host that stops), it is closed all the same: it goes to the table of
+/// refusals of its registry, raises the mark of the global work and wakes the service, so that
+/// the next pass of node S2 ends it (`close_refused`), never left `running`.
+#[must_use = "a job readied is spawned after its pending is out"]
+pub(crate) struct ContinuedJob {
+    /// The job; taken by its spawn.
+    task: Option<JobTask>,
+    /// The table of refusals of its registry.
+    refused: std::sync::Arc<BoundedQueue<Box<SpawnRefused>>>,
+    /// The mark of the global work of its registry.
+    global_wake_asked: std::sync::Arc<core::sync::atomic::AtomicBool>,
+    /// The wake of the service of its registry, once its host set one.
+    service_waker: std::sync::Arc<std::sync::OnceLock<Box<dyn crate::registry::ServiceWaker>>>,
+}
+
+impl Drop for ContinuedJob {
+    fn drop(&mut self) {
+        let Some(task) = self.task.take() else {
+            return;
+        };
+        let refused = Box::new(SpawnRefused {
+            task,
+            error: CommandError::new(
+                codes::CANCELLED,
+                t3dd_base::message!(
+                    "the answer of the call was let go before it went out: its job never ran"
+                ),
+            ),
+        });
+        // A place per job: never full. The mark raised, the conductor runs the pass that ends
+        // it (`global_work` sees the table); a loop asleep is woken by the service's wake.
+        if self.refused.push(refused).is_ok()
+            && crate::registry::raise_mark(&*self.global_wake_asked)
+            && let Some(waker) = self.service_waker.get()
+        {
+            waker.wake();
+        }
+    }
 }
 
 /// The job of a prepared command readied at node S2, visible and not spawned: it is spawned
@@ -2659,15 +2707,85 @@ impl Registry {
         }
     }
 
-    /// Goes on as a job with a call whose handler reached files on a thread of a frame: the
-    /// handler runs again in the job, from its start, with a fresh result.
+    /// Goes on as a job with a call whose handler reached files on the thread of its caller: the
+    /// handler runs again in the job, from its start, with a fresh result. The caller holds the
+    /// `pending` in hand, ahead of anything the job sends.
     pub(crate) fn continue_as_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
+        self.fresh_for_job(envelope, decl);
+        self.start_job(envelope, decl);
+    }
+
+    /// Readies the job of a call whose handler reached files at a boundary, at node 1, node 2
+    /// or node S2, and makes it visible at once (`running`), as `ready_prepared` does, before
+    /// its number goes out in its `pending`: a `job.wait` or `job.status` that reads that
+    /// number finds it. It is not spawned yet: `envelope` becomes its `pending`, which carries
+    /// it (`Envelope::launch`) and goes out first, by the way of any answer of its node, lock-free
+    /// (`launch_continued`), so that the end of the job, sent by its thread, can never pass it.
+    /// `None`: the job did not ready, and the envelope says why.
+    pub(crate) fn ready_continued(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+    ) -> Option<ContinuedJob> {
+        self.fresh_for_job(envelope, decl);
+        let args_json = self.checkpoint_args(envelope, decl);
+        let place = match self.reserve_job(envelope.track) {
+            Ok(place) => place,
+            Err(error) => {
+                envelope.fail(error);
+                return None;
+            }
+        };
+        let ReadyJob { place, task } = self.ready_job(envelope, decl, place, args_json)?;
+        if self.jobs.start_reserved(place).is_none() {
+            take_back(envelope, task.envelope);
+            envelope.fail(crate::gate::internal());
+            return None;
+        }
+        Some(ContinuedJob {
+            task: Some(task),
+            refused: std::sync::Arc::clone(&self.refused),
+            global_wake_asked: std::sync::Arc::clone(&self.global_wake_asked),
+            service_waker: std::sync::Arc::clone(&self.service_waker),
+        })
+    }
+
+    /// Spawns the job of a call gone on as a job at a boundary, once its `pending` entered a
+    /// queue out: the end of the job, sent by its thread, then comes after it. Refused by the
+    /// runner, the job, known since its `pending`, is closed as any job the runner refuses
+    /// (`close_refused`): it ends failed, or cancelled when the engine stops, its end recorded
+    /// and sent; off the frame, by the pass of node S2 the table of refusals asks for
+    /// (`spawn_or_refuse`), that table holding a place per job. No lock, nothing allocated.
+    pub(crate) fn launch_continued(&self, job: ContinuedJob) {
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::AFTER_PENDING_SENT);
+        let mut job = job;
+        let Some(task) = job.task.take() else {
+            return;
+        };
+        let Some(slot) = self.jobs.slot(task.control.id) else {
+            // Its place was taken and started (`ready_continued`): never missing. Were it so,
+            // its end goes out the lock-free way its `pending` went, never by `send_out`: the
+            // queue full, it is let go.
+            debug_assert!(false, "the place of a job gone on at a boundary is missing");
+            let mut end = task.envelope;
+            end.job = None;
+            end.fail(crate::gate::internal());
+            if let Err(end) = self.send_local(end) {
+                let _let_go = self.push_out(end);
+            }
+            return;
+        };
+        self.spawn_or_refuse(slot, task);
+    }
+
+    /// What a call takes before it goes on as a job: a fresh result, no warning, and, for a call
+    /// of a local source whose declaration announced no job, the place of the end of its job,
+    /// when its source has one (amendment 82 point 10).
+    fn fresh_for_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         envelope.result = decl.result.default_value.map(|make| make());
         envelope.warnings = Warnings::default();
-        // A call of a local source whose declaration announced no job: the place of the end of
-        // its job, when its source has one (amendment 82 point 10).
         self.promise_one_more(envelope, decl);
-        self.start_job(envelope, decl);
     }
 
     /// Gives back, in memory, what the case of a resume still holds: the mark of the point it
@@ -3999,23 +4117,35 @@ impl Registry {
     /// the job goes to the table of refusals: the service ends it off the frame
     /// (`service_storage`), since a wake may come from a boundary.
     fn spawn_or_fail(&self, slot: &JobSlot, task: JobTask) {
+        if self.spawn_or_refuse(slot, task) {
+            self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Gives a job known as running to the runner. Refused, the job goes to the table of
+    /// refusals, which the pass of node S2 ends off the frame (`close_refused`), asked for by the
+    /// mark of the global work (`wake_service`; `global_work` sees the table): whether it went
+    /// there. Closed on the spot instead (no runner; that table full, which never is): `false`.
+    fn spawn_or_refuse(&self, slot: &JobSlot, task: JobTask) -> bool {
         // A job exists only once a runner is set (`start_job`), and a runner is never taken
         // back: the type alone asks for this branch, which never loses a job.
         let Some(runner) = self.runner.get() else {
             let mut task = task;
             task.envelope.fail(Registry::no_runner());
             self.close_off_runner(slot, task, JobState::Failed);
-            return;
+            return false;
         };
         let Err(refused) = runner.spawn(task) else {
-            return;
+            return false;
         };
-        self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
         if let Err(refused) = self.refused.push(refused) {
             // The table holds a place per job: never full; ended at once if it were.
             let SpawnRefused { task, error } = *refused;
             self.close_refused(slot, task, error);
+            return false;
         }
+        self.wake_service();
+        true
     }
 
     /// Ends a job the runner refused. A job whose last step had begun ends as it began
@@ -4294,8 +4424,27 @@ impl Registry {
                     }
                     let mut envelope = answer(waiting.invocation, Status::Done);
                     envelope.track = wait.track;
-                    envelope.result =
-                        Some(wait.condition.answer(found, wait.lost, self, &wait.args));
+                    // The answer of the type the command declares is taken as it is; another
+                    // goes through the same copy and check as the answer given at once, an
+                    // answer of another type being a defect of its module.
+                    let given = wait.condition.answer(found, wait.lost, self, &wait.args);
+                    let written: Result<Box<dyn Reflect>, CommandError> =
+                        if core::ptr::eq(given.type_desc(), wait.result) {
+                            Ok(given)
+                        } else {
+                            wait.result
+                                .default_value
+                                .map(|make| make())
+                                .ok_or_else(crate::gate::internal)
+                                .and_then(|mut result| {
+                                    write_topic_answer(result.as_mut(), &*given)?;
+                                    Ok(result)
+                                })
+                        };
+                    match written {
+                        Ok(result) => envelope.result = Some(result),
+                        Err(error) => envelope.fail(error),
+                    }
                     answered.push(envelope);
                     false
                 }
@@ -4567,6 +4716,7 @@ impl Registry {
                 args: wait.args,
                 condition,
                 track,
+                result: out.type_desc(),
                 looked: 0,
                 lost: 0,
             },

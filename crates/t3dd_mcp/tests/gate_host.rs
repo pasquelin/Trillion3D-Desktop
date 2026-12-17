@@ -2891,7 +2891,10 @@ fn a_marked_answer_by_the_boundary_waits_for_its_end_through_the_plan_b() -> Out
 #[derive(Default)]
 struct HeldReceipt(Option<t3dd_command::HeldCall>);
 
-/// The places of answers held the loop asks for each of its tracks.
+/// The places of answers held the loop asks for each of its tracks. Its one source will be the
+/// loop's, in `t3dd_frame`, once `frame-L6b` opens its tracks holding answers
+/// (`docs/design/commandes/amendements/111.md`, point 10); until then this number stands for it
+/// here and as `LOOP_PLACES` in the tests of `t3dd_command` (`src/tests/held_answers.rs`).
 const LOOP_HELD_PLACES: usize = 2;
 
 /// What the end of a call held writes in its result.
@@ -2926,9 +2929,7 @@ fn held_answer_reaches_an_mcp_client() -> Outcome {
         t3dd_command::HeldEnd {
             outcome: t3dd_command::HeldOutcome::Done,
             write: &mut |result| {
-                if let Some(relayed) =
-                    t3dd_command::__macro_support::value_as_mut::<Relayed>(result)
-                {
+                if let Some(relayed) = t3dd_reflect::value_as_mut::<Relayed>(result) {
                     relayed.value = GIVEN_LATER;
                 }
             },

@@ -126,11 +126,61 @@ impl TopicCondition for AtLeast {
 
 static AT_LEAST: AtLeast = AtLeast;
 
+/// The condition of `waiter.wrong.wait`: judged as `AtLeast`, it answers a value of another type
+/// than the result its command declares, a defect of its module.
+struct WrongAnswer;
+
+impl TopicCondition for WrongAnswer {
+    fn holds(&self, registry: &Registry, args: &TopicWaitWords) -> Option<TopicWaitWords> {
+        AT_LEAST.holds(registry, args)
+    }
+
+    fn met(
+        &self,
+        registry: &Registry,
+        event: &EventRecord,
+        args: &TopicWaitWords,
+    ) -> Option<TopicWaitWords> {
+        AT_LEAST.met(registry, event, args)
+    }
+
+    fn answer(
+        &self,
+        _found: Option<TopicWaitWords>,
+        _lost: u64,
+        _registry: &Registry,
+        _args: &TopicWaitWords,
+    ) -> Box<dyn Reflect + Send> {
+        Box::new(ValueResult::default())
+    }
+}
+
+static WRONG_ANSWER: WrongAnswer = WrongAnswer;
+
 /// Waits until the value reaches `at_least`, or `wait_ms`.
 fn waiter_wait(
     raw: &dyn Reflect,
     out: &mut dyn Reflect,
     ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
+    wait_under(raw, out, ctx, &AT_LEAST)
+}
+
+/// Waits as `waiter.value.wait`, under a condition that answers the wrong type.
+fn waiter_wrong_wait(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
+    wait_under(raw, out, ctx, &WRONG_ANSWER)
+}
+
+/// Waits until the value reaches `at_least`, or `wait_ms`, judged by `condition`.
+fn wait_under(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+    condition: &'static dyn TopicCondition,
 ) -> HandlerResult {
     let args = value_as::<WaitArgs>(raw).ok_or_else(crate::gate::internal)?;
     let registry = ctx.registry();
@@ -147,7 +197,7 @@ fn waiter_wait(
             topics: &topics,
             wait_ms: args.wait_ms,
             args: [args.at_least, 0, 0, 0],
-            condition: &AT_LEAST,
+            condition,
         },
         out,
     )
@@ -159,6 +209,19 @@ static WAITER_WAIT: CommandDecl = CommandDecl::new(
     desc!(WaitArgs),
     desc!(WaitAnswer),
     Entry::Observe(waiter_wait),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"at_least\":1,\"wait_ms\":0}",
+    result: None,
+}]);
+
+static WAITER_WRONG_WAIT: CommandDecl = CommandDecl::new(
+    "waiter.wrong.wait",
+    "Wait as `waiter.value.wait`, under a condition that answers the wrong type.",
+    desc!(WaitArgs),
+    desc!(WaitAnswer),
+    Entry::Observe(waiter_wrong_wait),
 )
 .phase(Phase::Immediate)
 .examples(&[Example {
@@ -180,7 +243,7 @@ static WAITER_PUBLISHED: TopicDecl = TopicDecl {
 
 static WAITER_SET: CommandSet = CommandSet {
     module: Some(ModuleName("waiter")),
-    commands: &[&WAITER_WAIT],
+    commands: &[&WAITER_WAIT, &WAITER_WRONG_WAIT],
     topics: &[&WAITER_CHANGED, &WAITER_PUBLISHED],
 };
 
@@ -212,8 +275,18 @@ fn wait(
     at_least: u64,
     wait_ms: u32,
 ) -> Outcome<Box<Envelope>> {
+    wait_named(registry, source, "waiter.value.wait", (at_least, wait_ms))
+}
+
+/// What a call of the wait `name`, for `at_least` for `wait_ms`, answers now.
+fn wait_named(
+    registry: &Registry,
+    source: &mut CallSource,
+    name: &str,
+    (at_least, wait_ms): (u64, u32),
+) -> Outcome<Box<Envelope>> {
     let args = format!("{{\"at_least\":{at_least},\"wait_ms\":{wait_ms}}}");
-    match registry.call(source, CallRequest::json("waiter.value.wait", &args)) {
+    match registry.call(source, CallRequest::json(name, &args)) {
         CallTicket::Ready(envelope) => Ok(envelope),
         CallTicket::Queued(_) => Err("a wait on topics answers at once".into()),
     }
@@ -460,5 +533,33 @@ fn topic_waits_are_bounded_per_source() -> Outcome {
     // The end of the source gives the readers of its wait back.
     registry.end_source(&mut source);
     assert_eq!(readers(&registry, "waiter.changed")?, 0);
+    Ok(())
+}
+
+#[test]
+fn topic_wait_of_the_wrong_type_fails_both_ways() -> Outcome {
+    let registry = waiter_registry()?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut source = linked_agent(2);
+    // Deferred: the answer at its event goes through the same check as one given at once.
+    let waiting = wait_named(
+        &registry,
+        &mut source,
+        "waiter.wrong.wait",
+        (AIMED, LONG_WAIT_MS),
+    )?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    change(&registry, AIMED)?;
+    registry.sort_events(&mut sorter);
+    let deferred = served(&registry, &mut source)?;
+    assert_eq!(deferred.error_code(), Some(codes::INTERNAL), "{deferred:?}");
+    // At once: the state holds already.
+    let now = wait_named(
+        &registry,
+        &mut source,
+        "waiter.wrong.wait",
+        (AIMED, LONG_WAIT_MS),
+    )?;
+    assert_eq!(now.error_code(), Some(codes::INTERNAL), "{now:?}");
     Ok(())
 }

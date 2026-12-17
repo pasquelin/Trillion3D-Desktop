@@ -142,7 +142,63 @@ fn inscribed_sets(host_sets: &'static [&'static SettingSetDecl]) -> Vec<&'static
     .flatten()
     .copied()
     .chain(t3dd_ecs::settings::inscribed_sets())
+    .chain(t3dd_ecs::settings::RELATION_SETS.iter().copied())
     .collect()
+}
+
+/// The setting of the links is inscribed with its keys, one per type of link the modules of the
+/// host declare (the hierarchy apart), each a setting of the registry found by its name, at
+/// the rule its type declares: here the two of the module of the tests, one under the key it
+/// gives (docs/design/ecs.md amendment 52 point 4, amendment 79 point 1).
+#[test]
+fn a_host_starts_with_the_relation_settings() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = started(t3dd_engine::start_declaring(
+        project.launching(&[], &PROBE_SETS),
+        &t3dd_engine::test_support::WITH_BONDS,
+        t3dd_base::NO_MODULES,
+    ));
+    let registry = host.settings();
+    let (head, tail) = t3dd_settings::key_template_parts(
+        t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
+    );
+    let mut lines: Vec<String> = (0..registry.len())
+        .filter_map(|rank| u32::try_from(rank).ok())
+        .map(|rank| registry.name(t3dd_settings::SettingKey(rank)).to_owned())
+        .filter(|name| name.starts_with(head) && name.ends_with(tail))
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            format!("{head}bonds_tie{tail}"),
+            format!("{head}threads{tail}")
+        ],
+        "one setting per type of link, by its key"
+    );
+    for name in &lines {
+        assert!(
+            matches!(
+                registry.decl_index().lookup(name),
+                Lookup::Found { renamed: false, .. }
+            ),
+            "{name} is found by its name"
+        );
+    }
+    let copy = registry
+        .current(t3dd_ecs::settings::EcsRelationSettings::DECL, None)
+        .and_then(|copy| value_as::<t3dd_ecs::settings::EcsRelationSettings>(copy))
+        .unwrap_or_else(|| panic!("the set of the links is inscribed"));
+    // In the order of the stable names: `bonds.thread`, then `bonds.tie`.
+    assert_eq!(
+        copy.on_target_destroyed.as_slice(),
+        [
+            t3dd_ecs::OnTargetDestroyed::KeepDangling,
+            t3dd_ecs::OnTargetDestroyed::DestroySource
+        ],
+        "each key at the rule its type declares"
+    );
 }
 
 #[test]
@@ -227,6 +283,8 @@ fn p1_settings_host_is_unchanged() {
             None => 1,
             Some(keys) if Some(keys) == journal_keys => t3dd_journal::channels().len(),
             Some(keys) if keys == t3dd_frame::FAMILY_KEYS => 0,
+            // No type of link but the hierarchy without a module: no key.
+            Some(keys) if keys == t3dd_ecs::settings::RELATION_KEYS => 0,
             Some(keys) => panic!(
                 "{}: a set of keys the test does not know, {keys}",
                 setting.name

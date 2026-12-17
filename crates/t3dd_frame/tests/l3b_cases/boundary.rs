@@ -876,22 +876,12 @@ fn played_world() -> World {
 
 /// Whether `track` is paused.
 fn paused(bench: &Bench, track: TrackId) -> bool {
-    bench
-        .rig
-        .conductor
-        .tracks()
-        .get(track)
-        .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }))
+    matches!(bench.rig.track_state(track), TrackState::Paused { .. })
 }
 
 /// Whether `track` is asleep.
 fn asleep(bench: &Bench, track: TrackId) -> bool {
-    bench
-        .rig
-        .conductor
-        .tracks()
-        .get(track)
-        .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
+    matches!(bench.rig.track_state(track), TrackState::Asleep { .. })
 }
 
 /// The steps a game action of the test of the sleep is dated ahead of the next step: past the

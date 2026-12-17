@@ -509,11 +509,7 @@ impl Bench {
 
     /// Whether the state of the main track passes `test`.
     fn state_is(&self, test: impl Fn(&TrackState) -> bool) -> bool {
-        self.rig
-            .conductor
-            .tracks()
-            .get(self.main)
-            .is_some_and(|sim| test(&sim.state))
+        test(&self.rig.track_state(self.main))
     }
 
     /// Starts the global job of the tests, `slices` slices to its end: its call is accepted by

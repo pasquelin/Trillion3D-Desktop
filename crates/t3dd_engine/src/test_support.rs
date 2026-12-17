@@ -7,6 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
+use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
+use t3dd_module::{
+    ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
+};
+use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::{USER_CACHE_DIR, USER_CONFIG_DIR, USER_DATA_DIR};
 
 /// The three facts of the folders of the user, each with the name of its folder under the folder
@@ -51,3 +56,62 @@ pub fn launch_arguments(folder: &Path, project: &Path, more: &[&str]) -> Vec<Str
     arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
     arguments
 }
+
+/// The answer of the preparation of a module of the tests that is only declared: a host without a
+/// track never prepares it, and a test that would is told so.
+pub fn never_prepared() -> Result<Box<dyn PreparedModule>, EngineError> {
+    Err(EngineError::new(
+        t3dd_module::codes::STEP_FAILED,
+        t3dd_base::message!("a module only declared is never prepared"),
+    ))
+}
+
+/// A tie of the module of the links of the tests: its target gone, its source goes too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, t3dd_ecs::Component)]
+#[reflect(name = "bonds.tie")]
+#[component(relation(targets = "one", on_target_destroyed = "destroy_source"))]
+struct Tie;
+
+/// A thread of the module of the links of the tests, under a key of its own: kept dangling.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, t3dd_ecs::Component)]
+#[reflect(name = "bonds.thread")]
+#[component(relation(
+    targets = "many",
+    on_target_destroyed = "keep_dangling",
+    setting_key = "threads"
+))]
+struct Thread;
+
+/// The components of the module of the links of the tests.
+static BOND_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::component_set!(bonds: Tie, Thread);
+
+/// A module of the tests that declares two types of link, and nothing else: `bonds.tie`, under its
+/// own name as its key, and `bonds.thread`, under the key `threads`.
+struct Bonds;
+
+impl ModuleDefinition for Bonds {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.components(&BOND_TYPES);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        never_prepared()
+    }
+}
+
+/// The module of the links of the tests, for a host of tools or of an editor.
+static BONDS: PresentModule = PresentModule::new(
+    ModuleName("bonds"),
+    &[],
+    HostSet::of(&[HostKind::Tool, HostKind::Editor]),
+    &Bonds,
+);
+
+/// The modules of a host of the tests of the setting of the links (`ecs.relation.*`): the module
+/// of the links of the tests alone, only declared.
+pub static WITH_BONDS: [&PresentModule; 1] = [&BONDS];

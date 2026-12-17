@@ -367,6 +367,7 @@ setting ecs.log.max_bytes
 setting ecs.log.memory_fraction
 setting ecs.log.retained_backlog_factor
 setting ecs.log.retained_ticks
+setting ecs.relation.on_target_destroyed.*
 setting ecs.spatial.calibration_children
 setting ecs.spatial.calibration_min_ticks
 setting ecs.spatial.calibration_nodes
@@ -559,6 +560,7 @@ setting editor.chart_light.viewport
 setting editor.chart_light.viewport_line
 setting editor.click.slop_px
 setting editor.collections_most
+setting editor.engine_host.close_boundaries
 setting editor.engine_host.events_per_read
 setting editor.engine_host.restart_wait_factor
 setting editor.engine_host.start_wait_ms
@@ -766,6 +768,7 @@ setting gpu.queue.copy
 setting gpu.rays.mode
 setting gpu.read.max_bytes
 setting gpu.readback.max_rings
+setting gpu.readback.slots
 setting gpu.retire.capacity
 setting gpu.surface.final_copy
 setting gpu.surface.max
@@ -781,8 +784,16 @@ setting gpu.tape.reservoir_max_bytes
 setting gpu.tape.reservoir_memory_permille
 setting gpu.tape.tapes_per_image
 setting gpu.tile.mode
+setting gpu.timing.calibration_max_deviation_ns
+setting gpu.timing.calibration_ms
+setting gpu.timing.calibration_tries
+setting gpu.timing.drift_tolerance_ppm
 setting gpu.timing.history_images
 setting gpu.timing.history_ms
+setting gpu.timing.outputs
+setting gpu.timing.range_history_bytes
+setting gpu.timing.ranges_per_image
+setting gpu.timing.scopes
 setting gpu.upload.background_regions
 setting gpu.upload.bytes_per_image
 setting gpu.upload.memory_permille

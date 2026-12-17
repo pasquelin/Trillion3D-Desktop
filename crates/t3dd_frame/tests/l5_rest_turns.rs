@@ -61,16 +61,11 @@ fn rest_turns_are_odd_at_rest_and_even_in_play() {
         // both read while the loop runs, never at its stop.
         // The first step whose instant is `SLEPT_NS` past now, on the clock of the track.
         let wake_at = rig.conductor.time().0.saturating_add(SLEPT_NS);
-        let until = rig.conductor.tracks().get(track).map_or_else(
-            || panic!("no track {track}"),
-            |sim| {
-                let mut until = sim.clock.next_tick();
-                while sim.clock.due_at(until).0 < wake_at {
-                    until = TickIndex(until.0 + 1);
-                }
-                until
-            },
-        );
+        let clock = rig.track_clock(track);
+        let mut until = clock.next_tick();
+        while clock.due_at(until).0 < wake_at {
+            until = TickIndex(until.0 + 1);
+        }
         let _ = put_to_sleep(&mut rig, track, Some(until));
         let lots_asleep = probe.count_of(track);
         let at_rest_seen = Arc::new(AtomicU64::new(UNREAD));

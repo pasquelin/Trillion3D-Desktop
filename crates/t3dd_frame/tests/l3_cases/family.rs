@@ -746,8 +746,8 @@ fn a_family_keeps_its_track_awake_while_a_gate_shut_without_reopening_holds_a_de
             );
             assert_eq!(rig.home_lot(track).world.next_deadline(STEP_GRAPH), None);
             assert_eq!(
-                rig.conductor.tracks().get(track).map(|sim| sim.state),
-                Some(TrackState::Awake),
+                rig.track_state(track),
+                TrackState::Awake,
                 "asleep after step {step}"
             );
         }

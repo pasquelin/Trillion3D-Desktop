@@ -3082,7 +3082,7 @@ impl FrameConductor {
         // Its consumers and its channel presented late, reserved now at the settings of its
         // scope (`frame.md` amendment 55 point 9).
         let consumers = consumer_settings(&copies, &self.board.consumers().settings);
-        let input = ImageInput::new(
+        let mut input = ImageInput::new(
             output,
             copies,
             self.settings.settings_mailbox_slots,
@@ -3092,6 +3092,7 @@ impl FrameConductor {
                 (self.consumers_account, room(consumers.late_reserve)),
             ),
         );
+        input.generation = generation;
         let group = group.map(|group| self.join_group(group, place));
         let redraw = stage.redraw();
         let shown_delay = stage.shown_delay();

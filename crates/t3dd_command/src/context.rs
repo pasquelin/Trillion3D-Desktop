@@ -235,8 +235,10 @@ pub struct CallSite<'a> {
     pub(crate) ending: EndingSlot,
     /// What the holder of the boundary lends the handlers of its track for the call
     /// (`BoundaryInput::owner_state`; docs/design/commandes.md, amendment 38 point 1): present at
-    /// node 1 only, for the calls of the surfaces and the commands the systems sent; absent
-    /// everywhere else. This crate never reads it.
+    /// node 1 only, for the calls of the surfaces, the plans of their dry runs and the commands
+    /// the systems sent; absent everywhere else (the gate, its plans, a read at node 2, the end
+    /// of a job applied at the boundary, a job, node S2 and its plans, the steps of a batch).
+    /// This crate never reads it.
     pub(crate) owner_state: Option<&'a mut (dyn Any + Send)>,
     /// Where a handler holds its answer (`CallSite::hold_answer`): lent at node 1 only, for a
     /// call of a surface applied there; absent everywhere else.
@@ -247,10 +249,14 @@ pub struct CallSite<'a> {
 /// the call notes the place it takes (docs/design/commandes.md, amendment 38 point 2 (a)): the
 /// boundary hands its envelope over to that place once the handler answered.
 pub(crate) struct HoldLend<'a> {
-    /// The answers the track holds now: read for a free place.
-    pub(crate) table: &'a crate::boundary::HeldAnswers,
+    /// The answers the track holds now: where the handler takes its place, or finds the one it
+    /// took at a run before.
+    pub(crate) table: &'a mut crate::boundary::HeldAnswers,
     /// The receipt the handler took, if it held its answer.
     pub(crate) asked: &'a mut Option<crate::boundary::HeldCall>,
+    /// The place the call took at a run before, kept on its envelope (`Envelope::held_place`):
+    /// found again in constant time, and noted when the call takes one.
+    pub(crate) place: &'a mut Option<u32>,
 }
 
 /// Where a handler notes that the end of its call is an event.
@@ -318,28 +324,28 @@ impl<'a> CallSite<'a> {
     /// point 1): once the handler answers, its envelope goes out `pending`, recorded at its rank
     /// and marked that its answer follows, and a new envelope of the same call, which keeps its
     /// arguments and the result the handler wrote, waits in a place of the table of the track.
-    /// The receipt names the call and its place; a second hold of the same call gives the same
-    /// receipt. Nothing is held when the handler fails, runs again at the next boundary, or goes
-    /// on as a job: the receipt then names no call held. Refused with `command.busy`, worth
+    /// The receipt names the call and its place; a second hold of the same call, at the same run
+    /// or at a run again at the next boundary, gives the same receipt and the same place. A
+    /// handler that fails, goes on as a job, or answers without asking at its last run gives the
+    /// place back: its receipt then names no call held. Refused with `command.busy`, worth
     /// retrying, when every place the opener of the track asked is taken; with
-    /// `command.unavailable` off the boundary of a track (a plan, a job, the gate, node S2, a
-    /// command a system sent), where no call is held. No allocation, no lock.
+    /// `command.unavailable`, never worth retrying, on a track opened without a place, and off
+    /// the boundary of a track (a plan, a job, the gate, node S2, a command a system sent), where
+    /// no call is held. No allocation, no lock.
     pub fn hold_answer(&mut self) -> Result<crate::boundary::HeldCall, CommandError> {
-        let Some(hold) = self.hold.as_mut() else {
+        let Some(hold) = self.hold.as_mut().filter(|hold| hold.table.has_places()) else {
             return Err(CommandError::new(
                 codes::UNAVAILABLE,
                 t3dd_base::message!(
-                    "only a call applied at the boundary of its track holds its answer"
+                    "only a call applied at the boundary of a track opened with places for answers held holds its answer"
                 ),
             ));
         };
-        if let Some(held) = *hold.asked {
-            return Ok(held);
-        }
         let place = hold
             .table
-            .free_place()
+            .take_for(self.invocation, *hold.place)
             .ok_or_else(|| self.registry.busy(self.track))?;
+        *hold.place = Some(place);
         let held = crate::boundary::HeldCall::new(self.invocation, place);
         *hold.asked = Some(held);
         Ok(held)
@@ -383,7 +389,8 @@ impl<'a> ObserveCtx<'a> {
 
     /// What the holder of the boundary of the track lends its handlers, to read
     /// (docs/design/commandes.md, amendment 38 point 1): present when node 1 runs this handler,
-    /// absent everywhere else (a plan or a read at node 2, the gate, a job, node S2).
+    /// the plan of a dry run judged there included; absent everywhere else (a read at node 2,
+    /// the gate and its plans, a job, node S2 and its plans, the steps of a batch).
     pub fn owner_state(&self) -> Option<&(dyn Any + Send)> {
         self.site.owner_state.as_deref()
     }

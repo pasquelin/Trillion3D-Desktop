@@ -105,8 +105,10 @@ sleeps; a change of the track's rate while it sleeps moves that step with it. If
 cannot run for another reason (a quota of zero, a module off), its family keeps the track
 awake, and the system is called at the first step it can run. A setting changed wakes it.
 A call waiting for the track keeps it awake; an answer that waits only for room in the
-outbound queue does not: while no program takes its answers, the track sleeps, and the
-first answer taken wakes it, its waiting answers going out at its next step. Calls that
+outbound queue does not: while no program takes its answers, the track sleeps. Room comes
+back only when the queue has a free place and its overflow is empty (the answers sent past a
+full queue outside a step, which a step never passes): the answer taken that makes it so
+wakes the track, its waiting answers going out at its next step. Calls that
 come while its table of calls is full of such answers wait in its queue without waking it,
 or giving a paused track its lot of service; they are read in their order as the answers are
 taken. `command.inbound_capacity` sets how many calls the table of a track holds (and its

@@ -611,6 +611,10 @@ impl SpareOwnerLists {
 pub struct ImageInput {
     notify: bool,
     output: OutputId,
+    /// The generation of the place of the stage (`frame.md` amendment 39 point 5): with
+    /// `output`, the identity of the stage for its whole life, which a stage taking the place
+    /// again does not share.
+    pub(crate) generation: u32,
     applied: u32,
     /// The number of the image.
     pub image: FrameIndex,
@@ -655,6 +659,7 @@ impl ImageInput {
         Self {
             notify: true,
             output,
+            generation: 0,
             applied: 0,
             image: FrameIndex(0),
             request: ImageRequest::at(Nanos(0)),
@@ -712,6 +717,13 @@ impl ImageInput {
     #[inline]
     pub fn output(&self) -> OutputId {
         self.output
+    }
+
+    /// The generation of the place of the stage of the image: `output()` and it name the stage
+    /// for its whole life, a stage added later on the same place having a generation higher.
+    #[inline]
+    pub fn output_generation(&self) -> u32 {
+        self.generation
     }
 
     /// Whether its end wakes the conductor.
