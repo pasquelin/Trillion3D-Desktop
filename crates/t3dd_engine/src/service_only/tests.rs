@@ -135,8 +135,8 @@ fn a_refusal_of_the_scheduler_keeps_the_reading_of_the_pressure() {
     assert!(host.service_loop().next_pressure_reading().is_some());
 }
 
-/// Reads the machine of `host` again as one of many slower cores, whose service workers do not
-/// fit, given the scheduler at the next pass that changes a set: that machine.
+/// Marks the machine of `host` as read again with many slower cores, whose service workers do not
+/// fit, to be given to the scheduler at the next pass that changes a set; returns that machine.
 fn read_again_with_many_slow_cores(host: &mut RunningHost) -> CpuTopology {
     let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().upkeep.topology);
     let service_loop = host.service_loop();
@@ -198,7 +198,7 @@ fn refusals_said_after(after: u64) -> usize {
 fn a_topology_read_again_refused_is_not_given_again_in_the_same_lot() {
     let mut test = host_with_written_workers();
     let host = &mut test.host;
-    let _many = read_again_with_many_slow_cores(host);
+    read_again_with_many_slow_cores(host);
     drain_journal();
     let before = t3dd_journal::newest_sequence();
     write_whole(
