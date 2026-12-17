@@ -401,8 +401,8 @@ impl Opened {
 
     /// Where the form in place of the output `id` lives, to tell whether it changed; nothing
     /// without one.
-    fn image_ptr(&self, id: RenderOutputId) -> Option<*const OutputImage> {
-        self.graphs.image(id).map(|image| Arc::as_ptr(&image))
+    fn image_ptr(&self, id: RenderOutputId) -> Option<usize> {
+        self.graphs.image(id).map(|image| Arc::as_ptr(&image).addr())
     }
 
     /// The capacity of the form in place of the output opened first; nothing without one.
