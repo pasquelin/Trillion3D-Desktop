@@ -214,7 +214,7 @@ fn order_cycle_in_a_phase_is_refused() {
         assert_refused_naming(
             &[StepSystem::core(&P), StepSystem::core(&Q)],
             codes::ORDER_CYCLE,
-            &[],
+            &["trial.p"],
             "a cycle of order in a phase is refused",
         );
     });
@@ -237,7 +237,7 @@ fn unknown_phase_named_before_order() {
         assert_refused_naming(
             &[StepSystem::core(&W), StepSystem::core(&STRAY)],
             codes::UNKNOWN_PHASE,
-            &[],
+            &["elsewhere"],
             "an order to a phase the step does not have is refused",
         );
     });
