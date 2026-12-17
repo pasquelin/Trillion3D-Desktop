@@ -3,6 +3,10 @@
 //! `marked`, the resources `predicted`, and what none of it costs when the window is zero.
 #![cfg(feature = "rollback")]
 
+#[path = "l10a_rollback/commands.rs"]
+mod commands;
+#[path = "l10a_rollback/hierarchy.rs"]
+mod hierarchy;
 #[path = "l10a_rollback/support.rs"]
 mod support;
 

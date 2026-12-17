@@ -70,6 +70,12 @@ With `by_component`, each type gets its own fingerprint, in the order of the sta
 `keys: "identity"` orders the rows by stable identity, so
 that two machines whose handles differ compare equal.
 
+A type the engine rebuilds from others and that no machine compares is left out of every
+fingerprint: `spatial.hierarchy_links`, which holds the order of the siblings and the number of
+a node in the table of the hierarchy, neither of which is a simulated state. Named in
+`components`, it gets no fingerprint and is not counted, without an error (a name the world
+does not know is still refused).
+
 A name of `components` the world does not know is refused, with `by_component` or not.
 
 ## Changing the world

@@ -1,0 +1,108 @@
+# Going back in time
+
+A world that predicts keeps a photo of each step it plays, so that it can go back to an
+earlier step and play the steps again: a client that corrects what it predicted, a game you
+rewind while you test it. A world that does not predict — a solo game, a server, the world that
+holds the authority — keeps nothing and pays nothing.
+
+This needs the option `rollback` of the crate `t3dd_ecs`, which the network module turns on.
+Without it, none of this code is in your build.
+
+## Turning it on
+
+The window, the count of steps a world keeps, is the setting `ecs.rollback.window_ticks` of its
+track. Left to `auto`, it is 0: the world keeps nothing. A track that turns predicting writes it
+for itself (`frame.resim.enable`): ⌈`command.play.max_lead_ms` × `frame.sim.rate_hz` ÷ 1 000⌉
+steps, 30 steps at 120 steps per second for 250 ms. The track then calls
+`World::set_rollback_scope`, which opens the window from the world as it is: that state is the
+first floor.
+
+## What is followed
+
+The scope says which entities a going back gives back:
+
+| Scope | Followed | Who uses it |
+|-------|----------|-------------|
+| `all` | every entity that carries a component declared `predicted` | a world whose authority is local: rewinding a game |
+| `marked` | the entities whose switch `Predicted` is on | a client: its character, what it holds or touches |
+
+Of a followed entity, the going back gives back:
+
+- the values of its components declared `predicted` (`#[component(predicted)]`, a `Copy` type);
+- its structure: an entity born after the step is taken away for good (its handle never names
+  anything again); an entity destroyed after it comes back **with its handle**, with all its
+  components, its stable identity back in its index; a component added is taken off, a
+  component removed comes back;
+- the resources declared `predicted` (the seed of the world, the players, the cursor of a
+  family);
+- in the scope `marked`, its switch `Predicted`: an entity marked at a step and taken back to an
+  older one loses the mark, since its state before was not followed (counted in
+  `unmarked_before_floor`); an entity unmarked at a step stays followed until that step passes
+  under the floor, so a going back before it puts it back exactly, mark included.
+
+A component that is not `predicted` is never given back by a value: it holds what the authority
+says, or what is local to the machine (the rendering, the interface). A row given back counts as
+a write: the propagation of the placements, the publication and the replication see it.
+
+## The floor
+
+The floor is the oldest step a world can still go back to. It rises:
+
+| Why | `floor_reason` | Asking for an older step |
+|-----|----------------|--------------------------|
+| the window: steps older than it are given back | `window` | `ecs.rollback_too_old`, with the floor |
+| the part of the bound of the memory of this world (`ecs.rollback.max_bytes`): its oldest steps are given back | `memory` | `ecs.rollback_too_old`, with the floor |
+| a batch of a service, such as a load of the scene or an edit of a running game, applied at that step | `service_batch` | `ecs.rollback_before_load`, with the step and the service |
+| something left the world whole at that step: a followed entity moved into another world, a link undone by the destruction of a followed entity | `left_whole` | `ecs.rollback_before_load`, with the step, the world named |
+
+A batch the game makes itself (`BatchOrigin::World`) and the content of a cell of an open world
+(`BatchOrigin::Cell`) never raise the floor: a going back takes them away, and playing the steps
+again makes them again. A game edited while it runs never goes back before its last edit.
+
+## The graveyard
+
+While the window is open, every value a followed entity leaves the world with goes to a
+graveyard first, whatever the path: a change your systems defer, a destruction made at once in
+an exclusive node (`destroy_now`, `remove_now`), a command of the terminal (`entity.destroy`).
+The index of a destroyed entity is held there until its step passes under the floor: no other
+entity takes it meanwhile, so the entity can come back with its own handle. An entity that is
+not followed gives its index back at once.
+
+## The order of the siblings
+
+The order in which the children of a parent were attached is not a simulated state. A going
+back gives each child its parent back, and the table of the hierarchy is built again from that;
+the siblings may come back in another order, while the place of every entity in the world is
+the same to the bit. Neither the fingerprints nor the photo read that order. If your game needs
+an order of its own (the weapon held first), keep it in a component of its own, declared
+`predicted`.
+
+A system that writes the placements must be declared `predicted`: a system that is not,
+writing a type `predicted`, would write what no going back gives back and no replay plays
+again. The scope `all` refuses such a graph (`check_rollback_all_scope`).
+
+## From a terminal
+
+| Command | What it says |
+|---------|--------------|
+| `world.rollback.status` | the window, the scope, the floor and why it is there, the newest step photographed, the bytes the photos hold and the part of the bound this world holds to, the goings back made, how deep and how long the last one was, the steps the bound of the memory gave back, the entities unmarked by a going back |
+
+The topic `world.rolled_back {from, to, changes}` says each going back: the step it left, the
+step it went back to, and the changes it made.
+
+## Settings
+
+| Setting | What it does |
+|---------|--------------|
+| `ecs.rollback.window_ticks` | the steps a world that predicts keeps, per track; `auto` is 0, a predicting track writes its own |
+| `ecs.rollback.max_bytes` | the bytes the photos of every predicting world of the process hold, shared in equal parts between them; 1/256 of the memory allowed to the process, between 1 MiB and 1 GiB |
+
+## What it costs
+
+A step where no followed row changed costs one read per type `predicted`. Otherwise the photo
+walks only the rows marked as written in the step, one node per type in parallel at the end of
+the step, and keeps their old values; going back costs what the steps it undoes changed. Once the
+first steps have made room, neither the photo nor a going back allocates.
+
+Going back in a track — the clock, the actions played again, the effects — is described on the
+page of the frame.
