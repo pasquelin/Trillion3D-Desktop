@@ -1116,12 +1116,8 @@ mod tests {
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), None);
         let (swatch, hex_rect, _) = field.parts(&look, rect);
-        let play = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {
-            events
-                .iter()
-                .map(|event| field.event_field(*event, rect, &look, &text))
-                .filter(|intent| *intent != ColorIntent::None)
-                .collect()
+        let play = |field: &mut ColorField, events: &[Event<'_>]| {
+            test_kit::color_intents(field, events, rect, (&look, &text))
         };
         // The value typed, then a click on the swatch: kept, and the picker opens.
         type_over(&mut field, hex_rect, "#ff0000", |field, event| {
