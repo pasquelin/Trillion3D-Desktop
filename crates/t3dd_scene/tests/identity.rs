@@ -12,6 +12,8 @@
 mod common;
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/remarks.rs"]
+mod remarks;
 #[path = "common/written.rs"]
 mod written;
 
@@ -34,6 +36,7 @@ use t3dd_scene::identity::{
 use t3dd_scene::index::{DocumentIndex, DocumentResolver};
 
 use documents::open_document;
+use remarks::{said, said_at};
 use t3dd_scene::test_support::{MemoryFiles, tree_of};
 use written::written;
 
@@ -210,15 +213,6 @@ fn canonical(text: &str) -> Outcome<String> {
     let mut out = String::new();
     write_source_tree(&tree, &mut out);
     Ok(out)
-}
-
-/// The subjects of the remarks of `code`, in their order.
-fn said(report: &ReadReport, code: t3dd_base::ErrorCode) -> Vec<String> {
-    report
-        .remarks
-        .of(code)
-        .map(|remark| report.remarks.subject(remark).to_owned())
-        .collect()
 }
 
 /// A scene of every kind of thing a document keeps: settings, comments on objects, keys and
@@ -628,7 +622,7 @@ fn unknown_field_round_trips() -> Outcome {
     assert_eq!(canonical(&text)?, text);
     let (mut document, report) = open(&text)?;
     assert_eq!(
-        said(&report, format_codes::FIELD_UNKNOWN),
+        said(&report.remarks, format_codes::FIELD_UNKNOWN),
         vec!["color", "size"]
     );
     let slot = document
@@ -661,7 +655,10 @@ fn unknown_field_round_trips() -> Outcome {
     );
     assert_eq!(canonical(&nested)?, nested);
     let (document, report) = open(&nested)?;
-    assert_eq!(said(&report, format_codes::FIELD_UNKNOWN), vec!["extra"]);
+    assert_eq!(
+        said(&report.remarks, format_codes::FIELD_UNKNOWN),
+        vec!["extra"]
+    );
     assert_eq!(written(&document)?, nested);
     Ok(())
 }
@@ -769,10 +766,10 @@ target = "1f2c4a1b7e3d5f60-00000000000000fe"
     let (mut document, report) = open(text)?;
     assert_eq!(report.remarks.of(codes::OBJECT_ID_DUPLICATE).count(), 1);
     assert_eq!(
-        said(&report, codes::REFERENCE_DANGLING),
+        said(&report.remarks, codes::REFERENCE_DANGLING),
         vec![
-            "parent 1f2c4a1b7e3d5f60-00000000000000ff".to_owned(),
-            "test.crate.target 1f2c4a1b7e3d5f60-00000000000000fe".to_owned()
+            "parent 1f2c4a1b7e3d5f60-00000000000000ff",
+            "test.crate.target 1f2c4a1b7e3d5f60-00000000000000fe"
         ],
         "the field, the type and the identity named"
     );
@@ -1033,16 +1030,8 @@ fn asset_path_refused() -> Outcome {
         "\n[object.\"effects.instance@1\"]\neffect = \"effects/smoke.fx\"\nseed = 9\nspawn_step = 0\n",
     );
     let (document, report) = open(&text)?;
-    let refused: Vec<(String, u32)> = report
-        .remarks
-        .of(format_codes::ASSET_PATH_REFUSED)
-        .map(|remark| (report.remarks.subject(remark).to_owned(), remark.spot.line))
-        .collect();
-    assert_eq!(
-        refused,
-        vec![("effect".to_owned(), 7)],
-        "the field and its line"
-    );
+    let refused = said_at(&report.remarks, format_codes::ASSET_PATH_REFUSED);
+    assert_eq!(refused, vec![("effect", 7)], "the field and its line");
     let slot = document
         .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the object")?;
@@ -1071,7 +1060,7 @@ fn source_key_found() -> Outcome {
         vec![Some(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)]
     );
     assert_eq!(
-        said(&report, codes::SOURCE_KEY_TOO_LONG),
+        said(&report.remarks, codes::SOURCE_KEY_TOO_LONG),
         vec!["source_key"]
     );
     assert_eq!(document.find_source_key(&long).count(), 1, "too long, kept");
@@ -1158,12 +1147,8 @@ fn ui_screen_literal_text_refused() -> Outcome {
     // A literal text: refused, kept as it is, not projected, its line said.
     let literal = screen("Press start");
     let (document, report) = open(&literal)?;
-    let refused: Vec<(String, u32)> = report
-        .remarks
-        .of(codes::LITERAL_TEXT_REFUSED)
-        .map(|remark| (report.remarks.subject(remark).to_owned(), remark.spot.line))
-        .collect();
-    assert_eq!(refused, vec![("text".to_owned(), 10)]);
+    let refused = said_at(&report.remarks, codes::LITERAL_TEXT_REFUSED);
+    assert_eq!(refused, vec![("text", 10)]);
     let slot = document
         .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
         .ok_or("the label")?;
@@ -1609,12 +1594,8 @@ fn an_asset_path_inside_a_structure_is_refused_on_its_line() -> Outcome {
     let text =
         one_object("\n[object.\"test.model@1\"]\nmesh = { asset = \"meshes/crate.mesh\" }\n");
     let (_, report) = open(&text)?;
-    let refused: Vec<(String, u32)> = report
-        .remarks
-        .of(format_codes::ASSET_PATH_REFUSED)
-        .map(|remark| (report.remarks.subject(remark).to_owned(), remark.spot.line))
-        .collect();
-    assert_eq!(refused, vec![("asset".to_owned(), 7)]);
+    let refused = said_at(&report.remarks, format_codes::ASSET_PATH_REFUSED);
+    assert_eq!(refused, vec![("asset", 7)]);
     Ok(())
 }
 
@@ -1745,7 +1726,10 @@ fn an_empty_name_is_a_path_by_identity() -> Outcome {
 fn an_order_key_outside_the_digits_is_said_and_kept() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Odd\"\norder = \"a_1\"\n";
     let (mut document, report) = open(text)?;
-    assert_eq!(said(&report, codes::ORDER_KEY_UNUSUAL), vec!["order"]);
+    assert_eq!(
+        said(&report.remarks, codes::ORDER_KEY_UNUSUAL),
+        vec!["order"]
+    );
     let odd = document
         .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("odd")?;
@@ -1976,7 +1960,7 @@ fn an_asset_path_inside_an_optional_item_is_refused() -> Outcome {
     );
     let (_, report) = open(&text)?;
     assert_eq!(
-        said(&report, format_codes::ASSET_PATH_REFUSED),
+        said(&report.remarks, format_codes::ASSET_PATH_REFUSED),
         vec!["asset"]
     );
     Ok(())
@@ -1988,7 +1972,7 @@ fn an_asset_path_in_a_list_inside_a_list_or_an_option_is_refused() -> Outcome {
         "\n[object.\"test.album@1\"]\nmaybe = [\"meshes/a.mesh\"]\nrows = [[\"meshes/b.mesh\"]]\n",
     );
     let (_, report) = open(&text)?;
-    let mut refused = said(&report, format_codes::ASSET_PATH_REFUSED);
+    let mut refused = said(&report.remarks, format_codes::ASSET_PATH_REFUSED);
     refused.sort_unstable();
     assert_eq!(refused, vec!["maybe", "rows"]);
     Ok(())
@@ -2342,7 +2326,10 @@ fn infinities_in_a_component_round_trip() -> Outcome {
 fn a_parent_cycle_read_from_a_file_is_broken_and_said() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
     let (document, report) = open(text)?;
-    assert_eq!(said(&report, format_codes::VALUE_INVALID), vec!["parent"]);
+    assert_eq!(
+        said(&report.remarks, format_codes::VALUE_INVALID),
+        vec!["parent"]
+    );
     assert_eq!(
         document.children(None).count(),
         1,

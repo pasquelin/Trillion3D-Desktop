@@ -7,6 +7,8 @@
 //! of the syntax need no engine; those of the meaning (`engine`) read and write components.
 
 mod common;
+#[path = "common/remarks.rs"]
+mod remarks;
 
 use t3dd_base::StableId;
 use t3dd_base::test_support::allocations_of;
@@ -18,6 +20,8 @@ use t3dd_scene::format::syntax::{
 use t3dd_scene::format::{ParseProblem, SceneError, Unwritable, codes};
 use t3dd_scene::scan_types;
 use t3dd_scene::test_support::tree_of;
+
+use remarks::{said, said_at};
 
 use t3dd_base::test_support::{Draws, Outcome};
 
@@ -631,11 +635,7 @@ load = "deferred"
 "#;
     let tree = tree_of(text)?;
     assert_eq!(rewrite(text)?, text);
-    let kept: Vec<&str> = tree
-        .remarks()
-        .of(codes::RESERVED_KEY_KEPT)
-        .map(|remark| tree.remarks().subject(remark))
-        .collect();
+    let kept = said(tree.remarks(), codes::RESERVED_KEY_KEPT);
     assert_eq!(
         kept,
         vec![
@@ -674,11 +674,7 @@ fn an_unknown_load_is_said_and_kept() -> Outcome {
         "{HEAD}\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\nload = \"lazy\"\n"
     );
     let tree = tree_of(&text)?;
-    let said: Vec<(&str, u32)> = tree
-        .remarks()
-        .of(codes::VALUE_INVALID)
-        .map(|remark| (tree.remarks().subject(remark), remark.spot.line))
-        .collect();
+    let said = said_at(tree.remarks(), codes::VALUE_INVALID);
     assert_eq!(said, vec![("load", 5)]);
     let object = tree.objects().first().ok_or("the object")?;
     assert_eq!(object.load(), LoadMode::Eager);
@@ -793,11 +789,7 @@ fn unknown_curve_kind_kept() -> Outcome {
     );
     assert_eq!(rewrite(&text)?, text);
     let tree = tree_of(&text)?;
-    let unknown: Vec<&str> = tree
-        .remarks()
-        .of(codes::CURVE_KIND_UNKNOWN)
-        .map(|remark| tree.remarks().subject(remark))
-        .collect();
+    let unknown = said(tree.remarks(), codes::CURVE_KIND_UNKNOWN);
     assert_eq!(unknown, vec!["spline_x", "bounce"]);
     Ok(())
 }
@@ -925,11 +917,7 @@ fn sound_track_event_curve_round_trips() -> Outcome {
     assert!(tree_of(&text)?.remarks().is_empty());
     let with_path = text.replace("weapon.rifle.reload", "sounds/rifle/reload.wav");
     let tree = tree_of(&with_path)?;
-    let refused: Vec<&str> = tree
-        .remarks()
-        .of(codes::ASSET_PATH_REFUSED)
-        .map(|remark| tree.remarks().subject(remark))
-        .collect();
+    let refused = said(tree.remarks(), codes::ASSET_PATH_REFUSED);
     assert_eq!(refused, vec!["sounds/rifle/reload.wav"]);
     assert_eq!(rewrite(&with_path)?, with_path, "refused, kept as it is");
     Ok(())
@@ -1376,7 +1364,7 @@ mod meaning {
         Crate, EffectInstance, Kind, Numbers, Path, Records, SECOND_OBJECT, Speed, one_object,
         read, types,
     };
-    use super::{Outcome, written};
+    use super::{Outcome, said, written};
 
     /// A tree with the header of a scene and the object `id` open.
     fn open_tree(id: StableId) -> SourceTree {
@@ -1729,11 +1717,7 @@ mod meaning {
         );
         let (records, report) = read(&text)?;
         assert_eq!(records.kept.len(), 1);
-        let said: Vec<&str> = report
-            .remarks
-            .of(codes::PARSE_FAILED)
-            .map(|remark| report.remarks.subject(remark))
-            .collect();
+        let said = said(&report.remarks, codes::PARSE_FAILED);
         assert_eq!(said.len(), 2, "{said:?}");
         assert!(
             said.iter().any(|subject| subject.contains("comment")),
@@ -1817,11 +1801,7 @@ mod meaning {
         for extra in ["", SECOND_OBJECT] {
             let text = one_object(&format!("\n[object.\"test.raw@1\"]\nlevel = 1.0\n{extra}"));
             let (records, report) = read(&text)?;
-            let said: Vec<&str> = report
-                .remarks
-                .of(codes::VALUE_INVALID)
-                .map(|remark| report.remarks.subject(remark))
-                .collect();
+            let said = said(&report.remarks, codes::VALUE_INVALID);
             assert_eq!(said, vec!["a type without a starting value"], "{extra}");
             let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
             assert_eq!(reasons, vec![KeptReason::ValueInvalid]);
