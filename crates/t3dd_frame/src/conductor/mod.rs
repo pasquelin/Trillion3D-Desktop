@@ -32,6 +32,8 @@ mod service;
 mod waiter;
 mod waiter_choice;
 
+/// What the head node of an image says of the instant it shows (`ImageInput::note_shown`).
+pub use crate::history::ImageShown;
 pub(crate) use activity::CaseView;
 pub(crate) use activity::StageActivityView;
 pub use activity::{

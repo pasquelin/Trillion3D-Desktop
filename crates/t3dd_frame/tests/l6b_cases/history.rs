@@ -2,10 +2,16 @@
 //! 17 point 157): one record per step played, read through `frame.history.read` after a number,
 //! the numbers going on from one read to the next, a pause cutting a step said so.
 
+use core::num::NonZeroU32;
+
+use t3dd_base::Nanos;
+use t3dd_frame::cadence::CadenceCase;
 use t3dd_frame::commands::{FramePauseCommand, HistoryPage};
+use t3dd_frame::conductor::ImageShown;
+use t3dd_tasks::ExclusiveOutcome;
 
 use super::bench::Bench;
-use crate::l2_common::within;
+use crate::l2_common::{TestStage, graph_of, image, within};
 
 /// Fixed (test): the steps of time played before the history is read.
 const STEPS: u32 = 12;
@@ -25,7 +31,7 @@ fn each_step_played_is_read_once_in_order() {
         bench.steps_of_time(STEPS);
         let args = format!(r#"{{"track":"{}"}}"#, track.to_raw());
         let first = page(&bench, &args);
-        assert_eq!(first.track, u32::from(track.to_raw()));
+        assert_eq!(first.track, Some(u32::from(track.to_raw())));
         assert_eq!(first.lost, 0, "nothing lost: {first:?}");
         let steps: Vec<_> = first
             .records
@@ -105,7 +111,11 @@ fn a_read_beyond_its_limit_or_of_another_kind_is_refused() {
             (r#"{"output":"main"}"#.to_owned(), "invalid_arguments"),
             (
                 format!(r#"{{"track":"{raw}","kind":"image"}}"#),
-                "unavailable",
+                "invalid_arguments",
+            ),
+            (
+                r#"{"kind":"image","output":"l6b_no_stage"}"#.to_owned(),
+                "unknown_output",
             ),
         ] {
             let said = bench
@@ -147,5 +157,75 @@ fn a_step_a_pause_cuts_is_said_cut() {
             cut[0].commands >= 1,
             "the pause was applied at its boundary"
         );
+    });
+}
+
+/// Each image of a stage that came back is read once, in order, with the steps it took and
+/// what its head node said of its instant; a stage is named by its name or its number, the one
+/// that sets the phase by default.
+#[test]
+fn each_image_is_read_once_with_what_its_node_said() {
+    within(|| {
+        let mut bench = Bench::new();
+        bench.track("l6b.history.shown", false);
+        let shown = ImageShown {
+            delay_ns: 4_000_000,
+            fraction: 0.5,
+            case: CadenceCase::StepsPerImage(NonZeroU32::MIN.saturating_add(1)),
+            case_changes: 1,
+        };
+        let graph = graph_of(
+            &bench.rig.scheduler,
+            "l6b.history.image",
+            move |_, input| {
+                let image = image(input);
+                let _ = image.apply_settings();
+                image.note_shown(shown);
+                Ok(ExclusiveOutcome::Finish)
+            },
+        );
+        let start = Nanos(bench.rig.conductor.time().0);
+        let output = bench.rig.add_stage(
+            t3dd_base::NameKey::new("l6b_history_stage").unwrap_or_else(|said| panic!("{said}")),
+            TestStage::new(graph, 60, start),
+        );
+        bench.steps_of_time(STEPS);
+        let by_default = page(&bench, r#"{"kind":"image"}"#);
+        assert_eq!(by_default.output, Some(u32::from(output.to_raw())));
+        assert!(by_default.records.is_empty() && by_default.track.is_none());
+        assert!(!by_default.images.is_empty(), "{by_default:?}");
+        assert_eq!(by_default.lost, 0);
+        for pair in by_default.images.windows(2) {
+            let [before, after] = pair else { continue };
+            assert_eq!(after.number, before.number + 1, "{by_default:?}");
+            assert_eq!(after.image, before.image + 1, "{by_default:?}");
+            assert!(after.at_ns > before.at_ns, "{by_default:?}");
+        }
+        let took = by_default
+            .images
+            .iter()
+            .find(|entry| !entry.starved)
+            .unwrap_or_else(|| panic!("an image took steps: {by_default:?}"));
+        assert!(took.slots > 0 && took.first_tick.is_some() && took.last_tick >= took.first_tick);
+        assert_eq!(took.delay_ns, Some(4_000_000));
+        assert_eq!(took.fraction, Some(0.5));
+        assert_eq!(took.case, "steps_per_image");
+        // By its name, then by its number, read on after the last read: nothing again.
+        let by_name = page(
+            &bench,
+            &format!(
+                r#"{{"kind":"image","output":"l6b_history_stage","after":{}}}"#,
+                by_default.last
+            ),
+        );
+        assert!(by_name.images.is_empty() && by_name.last == by_default.last);
+        let by_number = page(
+            &bench,
+            &format!(
+                r#"{{"kind":"image","output":"{}","limit":1}}"#,
+                output.to_raw()
+            ),
+        );
+        assert_eq!(by_number.images.len(), 1);
     });
 }

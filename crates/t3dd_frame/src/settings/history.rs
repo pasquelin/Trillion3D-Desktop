@@ -198,6 +198,16 @@ pub struct FrameHistorySettings {
               sources = "project", writer = author,
               takes_effect = reload(resource("frame_history"), reason = "rings are reserved for it"))]
     pub span_ms: u32,
+    /// The most images a second the history of the images of a stage is reserved for: its ring
+    /// holds `span_ms` of images at this rate, reserved once when the stage is added, so that
+    /// no change of the rate of a display grows it. At a lower rate it reaches back further,
+    /// past the ceiling a little less.
+    #[reflect(range(30..=4_000), unit = "Hz")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: the highest bound of frame.output.rate_hz; the ring of the images is reserved for it once, so that no change of the rate of a display allocates",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("frame_history"), reason = "rings are reserved for it"))]
+    pub image_rate_ceiling_hz: u32,
     /// Whether the history notes the hour each step began at and the hour it ended at, and
     /// the conductor the time of each of its cycles: two reads of the clock per step, one per
     /// cycle; off, the words stay absent and nothing is read.

@@ -28,6 +28,7 @@ use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
 use crate::commands::{MainServiceCounts, TrackControl};
+use crate::history::ImageShown;
 use crate::idle::ImagesWanted;
 use crate::interp::DisplayInstant;
 use crate::publish::{FeedReport, PublishCursor};
@@ -553,6 +554,9 @@ pub struct ImageInput {
     pub copies: PublishedCopies,
     /// The time the graphics card spent on the image, when the stage knows it (P2).
     pub gpu_ns: Option<u64>,
+    /// What the head node of the image said of the instant it shows (`note_shown`), for the
+    /// history of the images of the stage; none when it said nothing.
+    shown: Option<ImageShown>,
     /// The consumers of the slots of the stage, in the order of their inscription, the list
     /// reserved when the stage is added (`frame.md` amendment 55 point 2 (b)).
     pub(crate) consumers: Vec<ConsumerEntry>,
@@ -586,6 +590,7 @@ impl ImageInput {
             returns: SettingsReturns::new(mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT)),
             copies,
             gpu_ns: None,
+            shown: None,
             consumers: Vec::with_capacity(consumers),
             consumers_most: consumers,
             feed: FeedScratch::new(slots),
@@ -649,7 +654,23 @@ impl ImageInput {
         self.notify = notify;
         self.applied = 0;
         self.gpu_ns = None;
+        self.shown = None;
         self.late.restart();
+    }
+
+    /// What the head node of the image says of the instant it shows, once it placed it: the
+    /// delay of display, where the instant falls in its step, and the case of the cadences of
+    /// the stage. Written in the record of the image in the history of its stage when the image
+    /// comes back; a node that says nothing leaves them absent there. A copy of four words.
+    #[inline]
+    pub fn note_shown(&mut self, shown: ImageShown) {
+        self.shown = Some(shown);
+    }
+
+    /// What the head node said of the instant the image shows, if it said it.
+    #[inline]
+    pub(crate) fn shown(&self) -> Option<ImageShown> {
+        self.shown
     }
 
     /// The buffers the image applied.

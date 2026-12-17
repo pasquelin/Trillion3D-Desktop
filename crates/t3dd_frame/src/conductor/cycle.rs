@@ -51,7 +51,10 @@ use crate::commands::{
     TrackCounts, count_of,
 };
 use crate::commands::{StepHold, apply_order, view_of};
-use crate::history::{HistoryPost, StepHistory, steps_for};
+use crate::history::{
+    HistoryPost, ImageHistory, ImageRecord, QuotaHistory, QuotaRecord, StepHistory, case_rank,
+    images_for, steps_for,
+};
 use crate::idle::{
     AwakeBy, ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes,
     wakes_with_images,
@@ -370,6 +373,15 @@ struct StageEntry {
     /// When it was last shown: added, out of its rest, or by every image launched (`frame.md`
     /// amendment 38 point 2 (i)); what says it hidden, with its rest.
     shown_at: Nanos,
+    /// The writer of the history of its images; none when its place's box could not be set.
+    history: Option<ImageHistory>,
+    /// What its image out took, noted as it left: the record of the history is ended with the
+    /// load when it comes back.
+    noted: ImageRecord,
+    /// The changes of the case of its cadences its last image said, and that case by its rank:
+    /// what `frame.cadence_changed` follows.
+    case_changes: u64,
+    case: Option<u8>,
 }
 
 impl StageEntry {
@@ -847,6 +859,16 @@ pub struct FrameConductor {
     /// The boxes of the history of the tracks, one per number, set at the first birth there:
     /// shared with the board, which reads them for `frame.history.read`.
     history: Arc<OnceTable<Arc<HistoryPost>>>,
+    /// The boxes of the history of the images of the stages, one per place, set when a stage is
+    /// first added there: shared with the board, which reads them for `frame.history.read`.
+    image_history: Arc<OnceTable<Arc<HistoryPost<ImageRecord>>>>,
+    /// The boxes of the history of the quotas of the families of the tracks, one per number,
+    /// set at the first birth there of a track with families.
+    quota_history: Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>,
+    /// `frame.history.span_ms` and `frame.history.image_rate_ceiling_hz` in force, as the
+    /// copies of the last track born or of the main track last said them: what the ring of the
+    /// images of a stage added is reserved for.
+    history_spans: (u32, u32),
     /// Whether each cycle reads the clock again at its end, for its time: `frame.history.
     /// step_times`, as the main track last said it.
     cycle_times: bool,
@@ -1362,6 +1384,12 @@ impl FrameConductor {
             kept_settings: None,
             status_board: None,
             history: Arc::new(OnceTable::new()),
+            image_history: Arc::new(OnceTable::new()),
+            quota_history: Arc::new(OnceTable::new()),
+            history_spans: {
+                let defaults = FrameHistorySettings::default();
+                (defaults.span_ms, defaults.image_rate_ceiling_hz)
+            },
             cycle_times: false,
             cycle_ns: None,
             touched,
@@ -1453,7 +1481,11 @@ impl FrameConductor {
     pub fn set_status_board(&mut self, mut board: Option<Box<StatusBoard>>) {
         if let Some(board) = board.as_deref_mut() {
             board.read_lateness(self.waiter.lateness());
-            board.read_history(Arc::clone(&self.history));
+            board.read_history(
+                Arc::clone(&self.history),
+                Arc::clone(&self.image_history),
+                Arc::clone(&self.quota_history),
+            );
             self.touched.every_track(&self.tracks);
             self.touched.every_stage(self.stages.len());
         }
@@ -1793,6 +1825,20 @@ impl FrameConductor {
     pub fn output_images(&self, output: OutputId) -> Option<(u64, u64)> {
         let stage = held_at(&self.stages, usize::from(output.0))?;
         Some((stage.images, stage.refused))
+    }
+
+    /// The changes of the case of the cadences of `output` its last image said, that case by its
+    /// rank, and its period: what `frame.cadence_changed` follows.
+    pub(crate) fn output_cadence(
+        &self,
+        output: OutputId,
+    ) -> Option<(u64, Option<u8>, Option<u64>)> {
+        let stage = held_at(&self.stages, usize::from(output.0))?;
+        let period = stage
+            .stage
+            .rate()
+            .map(|rate| u64::try_from(rate.instant_ns(1)).unwrap_or(u64::MAX));
+        Some((stage.case_changes, stage.case, period))
     }
 
     /// The images of `output` that failed: what `frame.stage_failed` says of it.
@@ -2184,25 +2230,43 @@ impl FrameConductor {
     /// `frame.history.span_ms` of its steps, as the copies of its world say it, the declared
     /// value where they hold none; its box posted once at its number. None for a number past
     /// the table. Off the steady state: the ring is reserved here.
-    fn step_history(&self, id: TrackId, world: &World, rate: Rate) -> Option<StepHistory> {
+    fn step_history(&mut self, id: TrackId, world: &World, rate: Rate) -> Option<StepHistory> {
         let defaults = FrameHistorySettings::default();
-        let span_ms = read_copy(world, FrameHistorySettings::DECL, |copy| {
-            copy.read(FrameHistorySettings::SPAN_MS.field)
+        let whole = |copy: &dyn t3dd_settings::SettingSetValue,
+                     setting: t3dd_settings::SettingRef| {
+            copy.read(setting.field)
                 .as_unsigned()
-                .and_then(|span| u32::try_from(span).ok())
+                .and_then(|value| u32::try_from(value).ok())
+        };
+        let span_ms = read_copy(world, FrameHistorySettings::DECL, |copy| {
+            whole(copy, FrameHistorySettings::SPAN_MS)
         })
         .unwrap_or(defaults.span_ms);
+        let ceiling = read_copy(world, FrameHistorySettings::DECL, |copy| {
+            whole(copy, FrameHistorySettings::IMAGE_RATE_CEILING_HZ)
+        })
+        .unwrap_or(defaults.image_rate_ceiling_hz);
+        // Global settings: what the ring of the images of a stage added next is reserved for.
+        self.history_spans = (span_ms, ceiling);
         let post = self
             .history
             .get_or_set(usize::from(id.to_raw()), || Arc::new(HistoryPost::new()))?;
-        let mut history = StepHistory::new(
-            steps_for(span_ms, rate),
-            Arc::clone(post),
-            self.clock,
-            defaults.step_times,
-        );
+        let steps = steps_for(span_ms, rate);
+        let mut history =
+            StepHistory::new(steps, Arc::clone(post), self.clock, defaults.step_times);
         // Its hours and the limits of its reads, as its copies say them.
         history.follow(world);
+        // The history of the quotas of its families, reserved with it; none without a family.
+        let families = world
+            .resource::<crate::family::FamilySteps>()
+            .map_or(0, |steps| steps.family_count());
+        if let Some(families) = core::num::NonZeroUsize::new(families)
+            && let Some(post) = self
+                .quota_history
+                .get_or_set(usize::from(id.to_raw()), || Arc::new(HistoryPost::new()))
+        {
+            history.with_quotas(QuotaHistory::new(steps, families, Arc::clone(post)));
+        }
         Some(history)
     }
 
@@ -2640,6 +2704,13 @@ impl FrameConductor {
         let group = group.map(|group| self.join_group(group, place));
         let redraw = stage.redraw();
         let shown_delay = stage.shown_delay();
+        // The ring of its images, reserved once for `span_ms` at the ceiling of the rate of the
+        // images, so that no change of the rate of its display grows it.
+        let (span_ms, ceiling) = self.history_spans;
+        let history = self
+            .image_history
+            .get_or_set(usize::from(place), || Arc::new(HistoryPost::new()))
+            .map(|post| ImageHistory::new(images_for(span_ms, ceiling), Arc::clone(post)));
         let entry = StageEntry {
             name,
             name_number: t3dd_collections::intern(name.as_str())
@@ -2672,6 +2743,10 @@ impl FrameConductor {
             reason: None,
             last_image: None,
             shown_at: self.present(),
+            history,
+            noted: ImageRecord::default(),
+            case_changes: 0,
+            case: None,
         };
         let at = usize::from(place);
         if self.stages.len() <= at {
@@ -3130,8 +3205,13 @@ impl FrameConductor {
             mut carrier,
             rested_at,
             stage,
+            history,
             ..
         } = entry;
+        // The next stage at its place numbers the history of its images after this one's.
+        if let Some(history) = &history {
+            history.retire();
+        }
         self.held_stages = self.held_stages.saturating_sub(1);
         if rested_at.is_some() {
             self.resting = self.resting.saturating_sub(1);
@@ -5498,6 +5578,24 @@ impl FrameConductor {
         };
         stage.last_start = Some(input.request.at);
         stage.load.publish(load);
+        // Its record in the history of the images of the stage: what it took, noted as it
+        // left, what its head node said of its instant, and its load. Ten words.
+        let shown = input.shown();
+        if let Some(history) = stage.history.as_mut() {
+            history.push(ImageRecord {
+                delay_ns: shown.map(|shown| shown.delay_ns),
+                fraction: shown.map(|shown| shown.fraction),
+                case: shown.map(|shown| case_rank(shown.case)),
+                cpu_ns: load.cpu_ns,
+                gpu_ns: load.gpu_ns,
+                period_ns: load.period_ns,
+                ..stage.noted
+            });
+        }
+        if let Some(shown) = shown {
+            stage.case_changes = shown.case_changes;
+            stage.case = Some(case_rank(shown.case));
+        }
         let report = ImageReport {
             image: input.image.0,
             launched,
@@ -6950,6 +7048,8 @@ impl FrameConductor {
         let mut skipped = 0_u64;
         // Whether it takes the slots of a track in lockstep.
         let mut turns_taken = false;
+        // What the image takes, for the record of its history.
+        let mut took = ImageRecord::default();
         if let Some(input) = carrier.as_any_mut().downcast_mut::<ImageInput>() {
             input.prepare(lockstep || blocked);
             over_half = input.returns.over_half();
@@ -7010,6 +7110,17 @@ impl FrameConductor {
                 }
                 skipped = skipped.saturating_add(u64::from(older));
             }
+            took.slots = u16::try_from(input.taken.len()).unwrap_or(u16::MAX);
+            took.starved = input.taken.is_empty();
+            for slot in &input.taken {
+                if slot.ticks() == 0 {
+                    continue;
+                }
+                let first = slot.first().0;
+                let last = slot.end().0.saturating_sub(1);
+                took.first = Some(took.first.map_or(first, |held| held.min(first)));
+                took.last = Some(took.last.map_or(last, |held| held.max(last)));
+            }
             if !input.consumers.is_empty() {
                 // Slots of more steps than before (`frame.pipeline.max_pending_ticks` raised):
                 // the steps an image lends get their room now, before the image leaves; one
@@ -7037,6 +7148,12 @@ impl FrameConductor {
         ) {
             Ok(_) => {
                 let image = FrameIndex(stage.next_image);
+                stage.noted = ImageRecord {
+                    image: image.0,
+                    at: request.at,
+                    skipped: u32::try_from(skipped).unwrap_or(u32::MAX),
+                    ..took
+                };
                 stage.launched = Some(now);
                 stage.retry_at = None;
                 // One image answers every request of the system that came before it left.

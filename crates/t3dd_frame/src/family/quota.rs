@@ -479,6 +479,11 @@ impl FamilySteps {
         }
     }
 
+    /// The families of the graph.
+    pub(crate) fn family_count(&self) -> usize {
+        self.families.len()
+    }
+
     /// The budget of the family `name`, in thousandths of the nominal step.
     pub fn budget_permille(&self, name: &str) -> Option<u32> {
         Some(self.find(name)?.budget_permille)
@@ -579,6 +584,17 @@ impl FamilyReads {
         self.read_moved(world);
         if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) {
             steps.begin_step(clock, step_ns);
+        }
+    }
+
+    /// The quota of each family of the step opened in `world`, by its rank: what node 1 notes
+    /// in the history of the quotas. One borrow of the state, one read per family.
+    pub(crate) fn quotas(&self, world: &World, mut visit: impl FnMut(usize, u32)) {
+        let Ok(steps) = world.resource_at::<FamilySteps>(self.key) else {
+            return;
+        };
+        for (rank, state) in steps.families.iter().enumerate() {
+            visit(rank, state.quota);
         }
     }
 

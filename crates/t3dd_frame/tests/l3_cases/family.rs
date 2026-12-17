@@ -94,6 +94,12 @@ fn solve_b(quota: StepQuota<'_>) {
     saw("solve.b", &quota);
 }
 
+/// Serves its units, apart from what the other systems saw.
+#[system(module = "trial", family = "trial_logged")]
+fn logged(quota: StepQuota<'_>) {
+    quota.served(quota.units());
+}
+
 #[system(module = "trial", family = "trial_weight")]
 fn weighed(quota: StepQuota<'_>) {
     quota.served(quota.units());
@@ -312,6 +318,62 @@ fn family_quota_shared_among_its_nodes() {
                 shares.windows(2).all(|pair| pair[0] >= pair[1]),
                 "{shares:?}"
             );
+        }
+    });
+}
+
+/// The quota of a family is written in the history of its track at its first step and at each
+/// change only, read by `frame.history.read` with the kind `quota` (`docs/design/frame.md`
+/// amendment 17 point 158): the quota in force at each step is the last written before it.
+#[test]
+fn family_quota_is_written_when_it_changes() {
+    within(|| {
+        let declared = family("trial_logged", FamilyCadence::SubSteps(count(3)), None);
+        let (mut rig, track) = track(&[StepSystem::core(&LOGGED)], declared);
+        let (board, reader) = t3dd_frame::commands::StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let registry = t3dd_command::test_support::test_registry(
+            &[&t3dd_frame::commands::FRAME_SET],
+            vec![Box::new(reader)],
+        )
+        .unwrap_or_else(|said| panic!("{said}"));
+        let start = rig.conductor.time();
+        let mut quotas = Vec::new();
+        for step in 0..12 {
+            play(&mut rig, start, step..step + 1);
+            quotas.push(steps_of(&mut rig, track, |steps| {
+                steps.quota("trial_logged")
+            }));
+        }
+        let page: t3dd_frame::commands::HistoryPage = t3dd_command::test_support::result_now(
+            &registry,
+            t3dd_frame::commands::FrameHistoryReadCommand::NAME,
+            &format!(r#"{{"track":"{}","kind":"quota"}}"#, track.to_raw()),
+        )
+        .unwrap_or_else(|said| panic!("{said}"));
+        assert!(page.records.is_empty() && page.images.is_empty());
+        let written: Vec<(u64, u32)> = page
+            .quotas
+            .iter()
+            .map(|entry| {
+                assert_eq!(entry.family, 0, "one family: {page:?}");
+                (entry.tick, entry.quota)
+            })
+            .collect();
+        assert_eq!(written.first().map(|first| first.0), Some(0), "{written:?}");
+        // Each record is a change, and the last written before each step is its quota.
+        assert!(
+            written.windows(2).all(|pair| pair[0].1 != pair[1].1),
+            "{written:?}"
+        );
+        for (step, quota) in quotas.iter().enumerate() {
+            let step = u64::try_from(step).unwrap_or(u64::MAX);
+            let in_force = written
+                .iter()
+                .rev()
+                .find(|(tick, _)| *tick <= step)
+                .map(|(_, quota)| *quota);
+            assert_eq!(in_force, *quota, "step {step}: {written:?}");
         }
     });
 }

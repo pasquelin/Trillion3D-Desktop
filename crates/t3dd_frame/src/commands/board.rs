@@ -29,7 +29,7 @@ use crate::conductor::{
     ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, ViewRunState,
     WaitMethod, WaitPrecision,
 };
-use crate::history::HistoryPost;
+use crate::history::{HistoryPost, ImageRecord, QuotaRecord};
 use crate::idle::{AWAKE_NAMES_SAID, AwakeBy};
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 use t3dd_base::TickIndex;
@@ -512,6 +512,13 @@ in_words! {
         pub hidden_after_ns: Option<u64>,
         /// Its images that failed: what `frame.stage_failed` says.
         pub failed: u64,
+        /// The changes of the case of its cadences its last image said: what
+        /// `frame.cadence_changed` follows.
+        pub case_changes: u64,
+        /// That case, by its rank, when an image said it.
+        pub case: Option<u64>,
+        /// The period of its images, in nanoseconds, when it has a cadence of its own.
+        pub period_ns: Option<u64>,
     }
 }
 
@@ -989,6 +996,10 @@ struct BoardShared {
     views: ViewTable,
     /// The boxes of the history of the tracks, given once the board is set on a conductor.
     history: OnceLock<Arc<OnceTable<Arc<HistoryPost>>>>,
+    /// The boxes of the history of the images of the stages, given with those of the tracks.
+    image_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<ImageRecord>>>>>,
+    /// The boxes of the history of the quotas of the tracks, given with those of the tracks.
+    quota_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>>,
     /// The records of tracks the board built: what proves a track not touched costs no record.
     #[cfg(test)]
     built: AtomicU64,
@@ -1056,6 +1067,26 @@ impl StatusReader {
             .map(|post| &**post)
     }
 
+    /// The box of the history of the quotas of the track numbered `track`, once a track with
+    /// families was born there.
+    pub(crate) fn quota_history(&self, track: TrackId) -> Option<&HistoryPost<QuotaRecord>> {
+        self.shared
+            .quota_history
+            .get()?
+            .get(usize::from(track.to_raw()))
+            .map(|post| &**post)
+    }
+
+    /// The box of the history of the images of the stage at place `output`, once a stage was
+    /// added there.
+    pub(crate) fn image_history(&self, output: u16) -> Option<&HistoryPost<ImageRecord>> {
+        self.shared
+            .image_history
+            .get()?
+            .get(usize::from(output))
+            .map(|post| &**post)
+    }
+
     /// The newest record of every output stage, in the order of their numbers.
     pub(crate) fn outputs(&self, mut visit: impl FnMut(OutputRecord)) {
         let ControlFlow::<Infallible>::Continue(()) = self.shared.outputs.newest(|record| {
@@ -1117,6 +1148,7 @@ struct BoardTopics {
     source_lost: Option<TopicId>,
     source_restored: Option<TopicId>,
     master_fallback: Option<TopicId>,
+    cadence_changed: Option<TopicId>,
 }
 
 /// Fixed (format): the word of a value an event does not hold (no group, no end to a sleep).
@@ -1145,6 +1177,7 @@ impl BoardTopics {
             source_lost: topic(super::CLOCK_SOURCE_LOST.name),
             source_restored: topic(super::CLOCK_SOURCE_RESTORED.name),
             master_fallback: topic(super::PHASE_MASTER_FALLBACK.name),
+            cadence_changed: topic(super::CADENCE_CHANGED.name),
             registry,
         }
     }
@@ -1177,8 +1210,22 @@ impl BoardTopics {
     }
 
     /// Says what changed of the stage `now` from the record `before`, written last: an image
-    /// that failed. One comparison when nothing did.
+    /// that failed, the case of its cadences. Two comparisons when nothing did.
     fn say_output(&self, before: &OutputRecord, now: &OutputRecord, fenced: &mut bool) {
+        if now.case_changes != before.case_changes {
+            self.emit(
+                self.cadence_changed,
+                (TrackId::MAIN, 0),
+                InvocationId::NONE,
+                [
+                    u64::from(now.output),
+                    now.period_ns.unwrap_or(NO_WORD),
+                    now.case.unwrap_or(NO_WORD),
+                    now.case_changes,
+                ],
+                fenced,
+            );
+        }
         if now.failed > before.failed {
             self.emit(
                 self.stage_failed,
@@ -1384,6 +1431,8 @@ impl StatusBoard {
             outputs: ReaderTable::new(),
             views: ViewTable::new(),
             history: OnceLock::new(),
+            image_history: OnceLock::new(),
+            quota_history: OnceLock::new(),
             #[cfg(test)]
             built: AtomicU64::new(0),
         });
@@ -1489,11 +1538,19 @@ impl StatusBoard {
         }
     }
 
-    /// Reads the history of the tracks of the conductor through `history`, when the board is
-    /// set on it, off the frame.
-    pub(crate) fn read_history(&mut self, history: Arc<OnceTable<Arc<HistoryPost>>>) {
+    /// Reads the history of the tracks of the conductor through `history`, that of the images
+    /// of its stages through `images` and that of the quotas of its tracks through `quotas`,
+    /// when the board is set on it, off the frame.
+    pub(crate) fn read_history(
+        &mut self,
+        history: Arc<OnceTable<Arc<HistoryPost>>>,
+        images: Arc<OnceTable<Arc<HistoryPost<ImageRecord>>>>,
+        quotas: Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>,
+    ) {
         // Set once: the board is set on one conductor, once, and never given back.
         let _ = self.shared.history.set(history);
+        let _ = self.shared.image_history.set(images);
+        let _ = self.shared.quota_history.set(quotas);
     }
 
     /// Reads the lateness of the wakes of the conductor through `lateness`, from its waiter:
@@ -1741,6 +1798,7 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     let (images, images_refused) = conductor.output_images(output)?;
     let drawing = conductor.output_drawing(output)?;
     let (generation, leaving, group) = conductor.output_life(output)?;
+    let (case_changes, case, period_ns) = conductor.output_cadence(output)?;
     Some(OutputRecord {
         live: true,
         output: raw,
@@ -1765,6 +1823,9 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
         rested_at_ns: drawing.rested_at.map(|at| at.0),
         hidden_after_ns: drawing.hidden_after.map(|at| at.0),
         failed: conductor.output_failed(output).unwrap_or_default(),
+        case_changes,
+        case: case.map(u64::from),
+        period_ns,
     })
 }
 

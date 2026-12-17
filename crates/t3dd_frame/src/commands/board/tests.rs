@@ -555,6 +555,9 @@ fn records_read_back_as_written() {
         rested_at_ns: Some(109),
         hidden_after_ns: Some(110),
         failed: 111,
+        case_changes: 112,
+        case: Some(4),
+        period_ns: Some(113),
     };
     read_back([output]);
     read_back([false, true].map(|phase_master| OutputRecord {
@@ -686,7 +689,7 @@ fn records_read_back_as_written() {
     // three more since, those of its hold, then five for the values asked of its clock, nine
     // for the systems that keep it awake, one for the step its control began at and two for
     // its lots that failed; a stage, one more since, its name, then one for its images that
-    // failed.
+    // failed and three for its cadence.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -694,7 +697,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [57, 19, 4, 45]
+        [57, 22, 4, 45]
     );
 }
 
@@ -790,12 +793,12 @@ fn the_names_keeping_a_track_awake_read_back_in_their_order() {
 
 /// What the board says of the conductor and of a stage, from the record written last to the
 /// next: a swap past its cap, the source lost then back, the phase master fallen back, an image
-/// that failed; nothing for a record that changed nothing they carry.
+/// that failed, the case of the cadences of a stage; nothing for a record that changed nothing they carry.
 #[test]
 fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
     use crate::commands::{
-        CLOCK_SOURCE_LOST, CLOCK_SOURCE_RESTORED, FRAME_SET, PHASE_MASTER_FALLBACK, RELOAD_OVERRAN,
-        STAGE_FAILED,
+        CADENCE_CHANGED, CLOCK_SOURCE_LOST, CLOCK_SOURCE_RESTORED, FRAME_SET,
+        PHASE_MASTER_FALLBACK, RELOAD_OVERRAN, STAGE_FAILED,
     };
     let registry = std::sync::Arc::new(t3dd_command::test_support::test_registry(
         &[&FRAME_SET],
@@ -807,6 +810,7 @@ fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
         CLOCK_SOURCE_RESTORED.name,
         PHASE_MASTER_FALLBACK.name,
         STAGE_FAILED.name,
+        CADENCE_CHANGED.name,
     ];
     let (topics, mut sorter) =
         t3dd_command::test_support::listen(&registry, &names, t3dd_command::SourceId::live(3))?;
@@ -857,6 +861,9 @@ fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
         rested_at_ns: None,
         hidden_after_ns: None,
         failed: 0,
+        case_changes: 0,
+        case: None,
+        period_ns: Some(16_666_667),
     };
     said.say_output(&output, &output, &mut fenced);
     said.say_output(
@@ -867,6 +874,12 @@ fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
         },
         &mut fenced,
     );
+    let measured = OutputRecord {
+        case_changes: 1,
+        case: Some(3),
+        ..output
+    };
+    said.say_output(&output, &measured, &mut fenced);
     registry.sort_events(&mut sorter);
     let events = registry.read_events(&topics, 0, usize::MAX).events;
     let mut seen: Vec<(u16, [u64; 3])> = events
@@ -885,6 +898,7 @@ fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
         (topic(3), [2, 0, 0]),
         (topic(2), [timecode, 0, 0]),
         (topic(4), [2, 2, 1]),
+        (topic(5), [2, 16_666_667, 3]),
     ];
     expected.sort_unstable();
     assert_eq!(seen, expected, "each change said once: {events:?}");

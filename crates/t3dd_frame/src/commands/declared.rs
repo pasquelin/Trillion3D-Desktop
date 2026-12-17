@@ -4,9 +4,10 @@
 
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
-    ActivityPlaceEntry, ActivityStageEntry, CLOCK_SOURCE_LOST, CLOCK_SOURCE_RESTORED,
-    CONSUMER_ADDED, CONSUMER_REMOVED, CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs,
-    FrameStatus, HistoryPage, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult,
+    ActivityPlaceEntry, ActivityStageEntry, CADENCE_CHANGED, CLOCK_SOURCE_LOST,
+    CLOCK_SOURCE_RESTORED, CONSUMER_ADDED, CONSUMER_REMOVED, CONSUMER_RESERVE_SHORT,
+    ConductorEntry, ConsumerListArgs, FrameStatus, HistoryImageEntry, HistoryPage,
+    HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult,
     IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED,
     OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK, PauseResult,
     RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, SourceEntry, StatusArgs, StepArgs, StepResult,
@@ -44,7 +45,10 @@ mod set {
     use super::super::control::{
         ControlAsk, ControlOrder, ControlState, ControlView, TrackControl,
     };
-    use crate::history::{FLAG_CUT, FLAG_SERVICE, FLAG_SETTINGS, FLAG_WROTE, StepRecord};
+    use crate::history::{
+        CASE_NAMES, FLAG_CUT, FLAG_SERVICE, FLAG_SETTINGS, FLAG_WROTE, HistoryPost, ImageRecord,
+        QuotaRecord, StepRecord,
+    };
     use crate::settings::{FrameCommandSettings, STEP_MAX_HIGHEST};
 
     use super::super::board::{
@@ -1064,6 +1068,17 @@ mod set {
     #[event_topic(name = "frame.phase_master_fallback")]
     pub type PhaseMasterFallback;
 
+    /// The case of the cadences of an output stage changed.
+    ///
+    /// Said when the image that drew in the new case comes back, from what its head node said
+    /// (`ImageInput::note_shown`).
+    ///
+    /// Its words: `{output, period_ns, case, changes}`: the stage, the period of its images
+    /// (2⁶⁴ − 1 without a cadence of its own), the case by its rank (0 locked, 1
+    /// images_per_step, 2 steps_per_image, 3 measured, 4 follow_sim), and its changes so far.
+    #[event_topic(name = "frame.cadence_changed")]
+    pub type CadenceChanged;
+
     /// The cell of control the loop lends the call, or why the call has none.
     fn cell_of<'c>(ctx: &'c mut ControlCtx<'_>) -> Result<&'c mut TrackControl, CommandError> {
         ctx.owner_state()
@@ -1743,16 +1758,21 @@ mod set {
     const HISTORY_KIND_TICK: &str = "tick";
     /// Fixed (format): the kind of `frame.history.read` that reads the images of a stage.
     const HISTORY_KIND_IMAGE: &str = "image";
+    /// Fixed (format): the kind of `frame.history.read` that reads the quotas of the families of
+    /// a track.
+    const HISTORY_KIND_QUOTA: &str = "quota";
 
     /// The arguments of `frame.history.read`.
     #[t3dd_command::command_args]
     #[reflect(name = "frame.history_read_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct HistoryReadArgs {
-        /// The track whose steps to read, by its name or its number, as `frame.track.list`
-        /// gives them; the main track when absent. Only with the kind `tick`.
+        /// The track whose steps or quotas to read, by its name or its number, as
+        /// `frame.track.list` gives them; the main track when absent. Not with the kind
+        /// `image`.
         pub track: Option<String>,
-        /// The stage whose images to read, by its name. Only with the kind `image`.
+        /// The stage whose images to read, by its name or its number; the stage that sets the
+        /// phase when absent. Only with the kind `image`.
         pub output: Option<String>,
         /// The number to read after, as an answer gave it in `last`; the oldest record still
         /// held when absent.
@@ -1761,8 +1781,8 @@ mod set {
         /// The most records to read: `frame.history.read_limit` when absent, at most
         /// `frame.history.read_limit_max`.
         pub limit: Option<u32>,
-        /// What to read: `tick`, the steps of a track (the default), or `image`, the images of
-        /// a stage.
+        /// What to read: `tick`, the steps of a track (the default), `image`, the images of a
+        /// stage, or `quota`, the quotas of the families of a track as they changed.
         pub kind: Option<String>,
     }
 
@@ -1827,15 +1847,113 @@ mod set {
         }
     }
 
+    /// One record of the history of the images of a stage: an image that came back.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.history_image", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryImageEntry {
+        /// Its number: what `after` takes to read on from it.
+        pub number: u64,
+        /// The number of the image.
+        pub image: u64,
+        /// The instant it started at, in nanoseconds of the engine.
+        pub at_ns: u64,
+        /// The delay of display it was placed by, in nanoseconds; none when the head node of
+        /// the image did not say it.
+        pub delay_ns: Option<u64>,
+        /// Where the instant it showed fell in its step, from 0 to 1; none when its head node
+        /// did not say it.
+        pub fraction: Option<f64>,
+        /// The case of the cadences it was drawn in (`locked`, `images_per_step`,
+        /// `steps_per_image`, `measured`, `follow_sim`); empty when its head node did not say
+        /// it.
+        pub case: String,
+        /// Whether it took no step: it showed nothing new.
+        pub starved: bool,
+        /// The slots it took.
+        pub slots: u32,
+        /// The steps the stage skipped at it, to show newer ones.
+        pub steps_skipped: u64,
+        /// The first step it took; none when it took none.
+        pub first_tick: Option<u64>,
+        /// The last step it took; none when it took none.
+        pub last_tick: Option<u64>,
+        /// Its time on the processor, from its launch to its return, in nanoseconds.
+        pub cpu_ns: u64,
+        /// Its time on the graphics card, when the stage said it.
+        pub gpu_ns: Option<u64>,
+        /// The time between its start and the start of the image before, in nanoseconds.
+        pub period_ns: u64,
+    }
+
+    impl HistoryImageEntry {
+        /// The entry of `record`, numbered `number`.
+        fn of(number: u64, record: ImageRecord) -> Self {
+            Self {
+                number,
+                image: record.image,
+                at_ns: record.at.0,
+                delay_ns: record.delay_ns,
+                fraction: record.fraction,
+                case: record
+                    .case
+                    .and_then(|case| CASE_NAMES.get(usize::from(case)))
+                    .map_or_else(String::new, |name| (*name).to_owned()),
+                starved: record.starved,
+                slots: u32::from(record.slots),
+                steps_skipped: u64::from(record.skipped),
+                first_tick: record.first,
+                last_tick: record.last,
+                cpu_ns: record.cpu_ns,
+                gpu_ns: record.gpu_ns,
+                period_ns: record.period_ns,
+            }
+        }
+    }
+
+    /// One record of the history of the quotas of a track: from this step, a family takes
+    /// this quota.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.history_quota", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryQuotaEntry {
+        /// Its number: what `after` takes to read on from it.
+        pub number: u64,
+        /// The step the quota is in force from.
+        pub tick: u64,
+        /// The rank of the family in the graph of the steps of the track.
+        pub family: u32,
+        /// The units of all the nodes of the family at each step, until the next record of it.
+        pub quota: u32,
+    }
+
+    impl HistoryQuotaEntry {
+        /// The entry of `record`, numbered `number`.
+        fn of(number: u64, record: QuotaRecord) -> Self {
+            Self {
+                number,
+                tick: record.tick,
+                family: u32::from(record.family),
+                quota: record.quota,
+            }
+        }
+    }
+
     /// What `frame.history.read` answers.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.history_page", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct HistoryPage {
-        /// The track read.
-        pub track: u32,
-        /// The records, oldest first.
+        /// The track read, for the kind `tick`.
+        pub track: Option<u32>,
+        /// The output stage read, for the kind `image`.
+        pub output: Option<u32>,
+        /// The records of the steps, oldest first, for the kind `tick`.
         pub records: Vec<HistoryRecordEntry>,
+        /// The records of the images, oldest first, for the kind `image`.
+        pub images: Vec<HistoryImageEntry>,
+        /// The records of the quotas, oldest first, for the kind `quota`.
+        pub quotas: Vec<HistoryQuotaEntry>,
         /// The number to read after next time.
         pub last: u64,
         /// The records after the number asked that the history no longer held: a gap, never a
@@ -1851,52 +1969,137 @@ mod set {
         field
     }
 
-    /// Read the history of the steps of a track, after a number: gaps are said, never silent.
+    /// The limit of a read: `limit`, by default the one the box says, within its most.
+    fn read_limit_of<R: t3dd_collections::FixedRecord>(
+        limit: Option<u32>,
+        post: &HistoryPost<R>,
+    ) -> Result<usize, CommandError> {
+        let (default, most) = post.limits();
+        let limit = limit.unwrap_or(default);
+        if limit == 0 || limit > most {
+            return Err(CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!("limit must be from 1 to {most}", most = most;
+                                    hint = t3dd_base::joined_text!("raise ", crate::settings::FrameHistorySettings::READ_LIMIT_MAX_NAME);
+                                    hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
+            )
+            .at_field(history_field(3)));
+        }
+        Ok(usize::try_from(limit).unwrap_or(usize::MAX))
+    }
+
+    /// The stage `text` names, by its name or its number; the stage that sets the phase when
+    /// none is named.
+    fn find_output(reader: &StatusReader, text: Option<&str>) -> Result<u16, CommandError> {
+        let Some(text) = text else {
+            return conductor_of(reader)?.phase_master.ok_or_else(|| {
+                CommandError::new(
+                    UNKNOWN_OUTPUT,
+                    t3dd_base::message!("the frame loop has no output stage: name one"; hint_command = FrameStatusCommand::NAME),
+                )
+            });
+        };
+        let name = t3dd_collections::find_name(text).map(t3dd_collections::NameId::raw);
+        let mut found = None;
+        reader.outputs(|record| {
+            if found.is_none() && record.live && name.is_some() && record.name == name {
+                found = Some(record.output);
+            }
+        });
+        if found.is_none()
+            && let Ok(raw) = text.parse::<u16>()
+        {
+            reader.outputs(|record| {
+                if record.live && record.output == raw {
+                    found = Some(raw);
+                }
+            });
+        }
+        found.ok_or_else(|| {
+            CommandError::new(
+                UNKNOWN_OUTPUT,
+                t3dd_base::message!("no output stage has this name or this number"; hint_command = FrameStatusCommand::NAME),
+            )
+        })
+    }
+
+    /// Read the history of a track or of an output stage, after a number: gaps are said.
     ///
-    /// Each step a track played, with its due instant, the instants it began and ended (when
-    /// `frame.history.step_times` is on), whether it wrote the world, whether settings were
-    /// applied, the calls applied at its boundary, its lot, the steps slept before it and its
-    /// duration; a step a pause cut; the passes of the global commands of the main track. The
-    /// history reaches back `frame.history.span_ms`. Read again from `last` to follow it.
+    /// The kind `tick` (the default) reads the steps a track played (`track`, the main track by
+    /// default), with their due instant, the instants they began and ended (when
+    /// `frame.history.step_times` is on), whether they wrote the world, whether settings were
+    /// applied, the calls applied at their boundary, their lot, the steps slept before them and
+    /// their duration; a step a pause cut; the passes of the global commands of the main track.
+    /// The kind `image` reads the images of a stage (`output`, the stage that sets the phase by
+    /// default): their instant, the delay and the case they were drawn in, the steps they took
+    /// and skipped, their load. The history reaches back `frame.history.span_ms`. Read again
+    /// from `last` to follow it; the records lost in between are counted, never silent.
     #[command(
         name = "frame.history.read",
         effect = observe,
         phase = immediate,
         scope = global,
         idempotent,
-        errors(UNKNOWN_TRACK),
+        errors(UNKNOWN_TRACK, UNKNOWN_OUTPUT),
         example(args = "{\"limit\":120}"),
     )]
     fn frame_history_read(
         args: &HistoryReadArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<HistoryPage, CommandError> {
-        match args.kind.as_deref() {
-            None | Some(HISTORY_KIND_TICK) => {}
-            Some(HISTORY_KIND_IMAGE) => {
-                return Err(CommandError::new(
-                    t3dd_command::codes::UNAVAILABLE,
-                    t3dd_base::message!(
-                        "the history of the images of a stage is not kept yet: read the steps of a track"
-                    ),
-                ));
-            }
+        let (images, quotas) = match args.kind.as_deref() {
+            None | Some(HISTORY_KIND_TICK) => (false, false),
+            Some(HISTORY_KIND_IMAGE) => (true, false),
+            Some(HISTORY_KIND_QUOTA) => (false, true),
             Some(_) => {
                 return Err(CommandError::new(
                     t3dd_command::codes::INVALID_ARGUMENTS,
-                    t3dd_base::message!("kind is tick or image"),
+                    t3dd_base::message!("kind is tick, image or quota"),
                 )
                 .at_field(history_field(4)));
             }
-        }
-        if args.output.is_some() {
+        };
+        if !images && args.output.is_some() {
             return Err(CommandError::new(
                 t3dd_command::codes::INVALID_ARGUMENTS,
                 t3dd_base::message!("output names a stage, read with the kind image only"),
             )
             .at_field(history_field(1)));
         }
+        if images && args.track.is_some() {
+            return Err(CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!("track names a track, read with the kind tick or quota"),
+            )
+            .at_field(history_field(0)));
+        }
         let reader = reader_of(ctx)?;
+        if images {
+            let output = find_output(&reader, args.output.as_deref())?;
+            let mut page = HistoryPage {
+                output: Some(u32::from(output)),
+                last: args.after.unwrap_or(0),
+                ..HistoryPage::default()
+            };
+            let Some(post) = reader.image_history(output) else {
+                // A stage with no history yet: nothing to read.
+                return Ok(page);
+            };
+            // The limits of a read are those the main track's copies say: global settings.
+            let limit = match conductor_of(&reader)?
+                .main_track
+                .and_then(|raw| reader.history(TrackId::from_raw(raw)))
+            {
+                Some(steps) => read_limit_of(args.limit, steps)?,
+                None => read_limit_of(args.limit, post)?,
+            };
+            let read = post.read(args.after, limit, |number, record| {
+                page.images.push(HistoryImageEntry::of(number, record));
+            });
+            page.last = read.last;
+            page.lost = read.lost;
+            return Ok(page);
+        }
         let record = match args.track.as_deref() {
             Some(text) => find_track(&reader, text)?,
             None => conductor_of(&reader)?
@@ -1910,36 +2113,33 @@ mod set {
                 })?,
         };
         let id = TrackId::from_raw(record.track);
+        let mut page = HistoryPage {
+            track: Some(u32::from(record.track)),
+            last: args.after.unwrap_or(0),
+            ..HistoryPage::default()
+        };
         let Some(post) = reader.history(id) else {
             // A track with no history yet: nothing to read.
-            return Ok(HistoryPage {
-                track: u32::from(record.track),
-                last: args.after.unwrap_or(0),
-                ..HistoryPage::default()
-            });
+            return Ok(page);
         };
-        let (default, most) = post.limits();
-        let limit = args.limit.unwrap_or(default);
-        if limit == 0 || limit > most {
-            return Err(CommandError::new(
-                t3dd_command::codes::INVALID_ARGUMENTS,
-                t3dd_base::message!("limit must be from 1 to {most}", most = most;
-                                    hint = t3dd_base::joined_text!("raise ", crate::settings::FrameHistorySettings::READ_LIMIT_MAX_NAME);
-                                    hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
-            )
-            .at_field(history_field(3)));
+        let limit = read_limit_of(args.limit, post)?;
+        if quotas {
+            // A track without a family keeps no quota: nothing to read.
+            if let Some(quotas) = reader.quota_history(id) {
+                let read = quotas.read(args.after, limit, |number, record| {
+                    page.quotas.push(HistoryQuotaEntry::of(number, record));
+                });
+                page.last = read.last;
+                page.lost = read.lost;
+            }
+            return Ok(page);
         }
-        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        let mut records = Vec::new();
         let read = post.read(args.after, limit, |number, record| {
-            records.push(HistoryRecordEntry::of(number, record));
+            page.records.push(HistoryRecordEntry::of(number, record));
         });
-        Ok(HistoryPage {
-            track: u32::from(record.track),
-            records,
-            last: read.last,
-            lost: read.lost,
-        })
+        page.last = read.last;
+        page.lost = read.lost;
+        Ok(page)
     }
 
     /// The arguments of `frame.wait`: exactly one condition.

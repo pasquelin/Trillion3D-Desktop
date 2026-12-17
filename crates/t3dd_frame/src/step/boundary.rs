@@ -37,6 +37,7 @@ use crate::commands::{
     MemberStep, MemberSteps, PauseResult, ResumeResult, StepResult,
 };
 use crate::family::FamilyReads;
+use crate::history::StepHistory;
 use crate::publish::PublishFeed;
 use crate::track::DatedItem;
 
@@ -275,6 +276,10 @@ impl ExclusiveTask for BoundaryNode {
         lot.step_clock = clock;
         if let Some(families) = &self.families {
             families.open(&mut lot.world, clock, lot.plan.step.duration_ns, boundary);
+            // The quota of each family, written in the history only when it changes.
+            if let Some(quotas) = lot.history.as_mut().and_then(StepHistory::quotas_mut) {
+                families.quotas(&lot.world, |family, quota| quotas.note(tick, family, quota));
+            }
         }
         Ok(ExclusiveOutcome::Continue)
     }

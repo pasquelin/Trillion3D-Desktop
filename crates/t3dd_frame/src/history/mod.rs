@@ -11,14 +11,24 @@
 
 use core::num::NonZeroUsize;
 use core::ops::ControlFlow;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use t3dd_base::{MonotonicClock, Nanos, Rate, TickIndex};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingReader, SequencedRing};
 use t3dd_ecs::World;
 
 use crate::clock::{RateAnchor, RealAnchor, tick_start};
+
+mod image;
+mod quota;
+
+pub use image::ImageShown;
+pub(crate) use image::{CASE_NAMES, ImageRecord, case_rank, images_for};
+pub(crate) use quota::{QuotaHistory, QuotaRecord};
+
+/// The writer of the history of the images of a stage, in the entry the conductor keeps of it.
+pub(crate) type ImageHistory = HistoryRing<ImageRecord>;
 use crate::settings::{FrameHistorySettings, read_copy};
 
 /// Fixed (format): the word of a value absent from a record (an hour not noted, a step due at
@@ -120,13 +130,12 @@ impl FixedRecord for StepRecord {
 
 /// A ring handed to the readers, with the number its first record follows: the numbers of
 /// the history go on from one ring to the next.
-#[derive(Clone)]
-struct PostedRing {
-    reader: RingReader<StepRecord>,
+struct PostedRing<R: FixedRecord> {
+    reader: RingReader<R>,
     base: u64,
 }
 
-impl PostedRing {
+impl<R: FixedRecord> PostedRing<R> {
     /// The number of its newest record, in the numbers of the history.
     fn newest(&self) -> u64 {
         self.base + self.reader.newest()
@@ -141,19 +150,18 @@ impl PostedRing {
 
 /// The rings the readers hold: the newest and the one before it, whose records a read that
 /// began before the change still finds.
-#[derive(Default)]
-struct PostReaders {
-    current: Option<PostedRing>,
-    previous: Option<PostedRing>,
+struct PostReaders<R: FixedRecord> {
+    current: Option<PostedRing<R>>,
+    previous: Option<PostedRing<R>>,
 }
 
-/// The box of the history of one track number, posted once in the table the board shares
-/// (`docs/design/frame.md` amendment 17 point 157 (c)): the writer hands a ring reserved anew
-/// through a lock-free queue of one place; the readers alone take the lock of the rings they
-/// hold, on the thread of the caller.
-pub(crate) struct HistoryPost {
-    fresh: BoundedQueue<PostedRing>,
-    readers: Mutex<PostReaders>,
+/// The box of the history of one track number, or of one place of a stage, posted once in the
+/// table the board shares (`docs/design/frame.md` amendment 17 point 157 (c)): the writer hands
+/// a ring reserved anew through a lock-free queue of one place; the readers alone take the lock
+/// of the rings they hold, on the thread of the caller.
+pub(crate) struct HistoryPost<R: FixedRecord = StepRecord> {
+    fresh: BoundedQueue<PostedRing<R>>,
+    readers: Mutex<PostReaders<R>>,
     /// The number the ring of the next track born at this number follows: written when a
     /// track leaves it, so that the numbers of the history never go back.
     next_base: AtomicU64,
@@ -172,13 +180,16 @@ pub(crate) struct HistoryRead {
     pub(crate) lost: u64,
 }
 
-impl HistoryPost {
+impl<R: FixedRecord> HistoryPost<R> {
     /// An empty box: no ring yet.
     pub(crate) fn new() -> Self {
         let defaults = FrameHistorySettings::default();
         Self {
             fresh: BoundedQueue::new(NonZeroUsize::MIN),
-            readers: Mutex::new(PostReaders::default()),
+            readers: Mutex::new(PostReaders {
+                current: None,
+                previous: None,
+            }),
             next_base: AtomicU64::new(0),
             read_limit: AtomicU32::new(defaults.read_limit),
             read_limit_max: AtomicU32::new(defaults.read_limit_max),
@@ -195,7 +206,7 @@ impl HistoryPost {
 
     /// Hands `ring`, whose first record follows `base`, to the readers. The writer is alone:
     /// a ring no read took yet is taken back first, and its records are said lost.
-    fn post(&self, ring: PostedRing) {
+    fn post(&self, ring: PostedRing<R>) {
         let mut ring = ring;
         // Two turns at most: the one writer frees the place it fills.
         for _ in 0..2 {
@@ -215,7 +226,7 @@ impl HistoryPost {
         &self,
         after: Option<u64>,
         limit: usize,
-        mut visit: impl FnMut(u64, StepRecord),
+        mut visit: impl FnMut(u64, R),
     ) -> HistoryRead {
         let mut readers = match self.readers.lock() {
             Ok(readers) => readers,
@@ -225,7 +236,7 @@ impl HistoryPost {
             readers.previous = readers.current.replace(ring);
         }
         let first = readers.previous.as_ref().or(readers.current.as_ref());
-        let mut cursor = after.unwrap_or_else(|| first.map_or(0, PostedRing::oldest_after));
+        let mut cursor = after.unwrap_or_else(|| first.map_or(0, PostedRing::<R>::oldest_after));
         let mut lost = 0;
         let mut left = limit;
         for ring in [readers.previous.as_ref(), readers.current.as_ref()]
@@ -272,13 +283,54 @@ pub(crate) fn steps_for(span_ms: u32, rate: Rate) -> NonZeroUsize {
         .unwrap_or(NonZeroUsize::MIN)
 }
 
+/// The writing end of one ring of a history, with the number its first record follows and the
+/// box it is handed to the readers through.
+pub(crate) struct HistoryRing<R: FixedRecord> {
+    ring: SequencedRing<R>,
+    /// The number the first record of the ring follows.
+    base: u64,
+    post: Arc<HistoryPost<R>>,
+}
+
+impl<R: FixedRecord> HistoryRing<R> {
+    /// A ring of `capacity` records, handed to the readers through `post`, its numbers after
+    /// those of the ring the box held before. Off the steady state: the ring is reserved here.
+    pub(crate) fn new(capacity: NonZeroUsize, post: Arc<HistoryPost<R>>) -> Self {
+        let ring = SequencedRing::new(capacity);
+        let base = post.next_base.load(Ordering::Acquire);
+        post.post(PostedRing {
+            reader: ring.reader(),
+            base,
+        });
+        Self { ring, base, post }
+    }
+
+    /// Its box leaves this ring: the next ring posted there numbers its records after this
+    /// one's.
+    pub(crate) fn retire(&self) {
+        self.post
+            .next_base
+            .store(self.base + self.ring.newest(), Ordering::Release);
+    }
+
+    /// Writes `record`: its words and the two barriers of the ring.
+    #[inline]
+    pub(crate) fn push(&mut self, record: R) {
+        self.ring.push(record);
+    }
+
+    /// Its box.
+    pub(crate) fn post(&self) -> &HistoryPost<R> {
+        &self.post
+    }
+}
+
 /// The writer of the history of a track, in the carrier of its lots, with what node 1 noted of
 /// the step under way.
 pub(crate) struct StepHistory {
-    ring: SequencedRing<StepRecord>,
-    /// The number the first record of the ring follows.
-    base: u64,
-    post: std::sync::Arc<HistoryPost>,
+    ring: HistoryRing<StepRecord>,
+    /// The history of the quotas of its families, reserved with it; none without a family.
+    quotas: Option<QuotaHistory>,
     clock: MonotonicClock,
     /// `frame.history.step_times`, as the copies of the world last said it.
     step_times: bool,
@@ -304,20 +356,13 @@ impl StepHistory {
     /// reserved here.
     pub(crate) fn new(
         capacity: NonZeroUsize,
-        post: std::sync::Arc<HistoryPost>,
+        post: Arc<HistoryPost>,
         clock: MonotonicClock,
         step_times: bool,
     ) -> Self {
-        let ring = SequencedRing::new(capacity);
-        let base = post.next_base.load(Ordering::Acquire);
-        post.post(PostedRing {
-            reader: ring.reader(),
-            base,
-        });
         Self {
-            ring,
-            base,
-            post,
+            ring: HistoryRing::new(capacity, post),
+            quotas: None,
             clock,
             step_times,
             lot: 0,
@@ -334,9 +379,22 @@ impl StepHistory {
     /// The track leaves its number: the next track born there numbers its history after this
     /// one. Off the steady state.
     pub(crate) fn retire(&self) {
-        self.post
-            .next_base
-            .store(self.base + self.ring.newest(), Ordering::Release);
+        self.ring.retire();
+        if let Some(quotas) = &self.quotas {
+            quotas.retire();
+        }
+    }
+
+    /// Keeps the history of the quotas of the families of the track in `quotas`. Off the steady
+    /// state.
+    pub(crate) fn with_quotas(&mut self, quotas: QuotaHistory) {
+        self.quotas = Some(quotas);
+    }
+
+    /// The writer of the history of the quotas, when the track has families.
+    #[inline]
+    pub(crate) fn quotas_mut(&mut self) -> Option<&mut QuotaHistory> {
+        self.quotas.as_mut()
     }
 
     /// The settings `frame.history.*` as the copies of `world` say them now, after a version
@@ -362,10 +420,13 @@ impl StepHistory {
             self.step_times = step_times;
         }
         if let Some(limit) = limit {
-            self.post.read_limit.store(limit, Ordering::Relaxed);
+            self.ring.post().read_limit.store(limit, Ordering::Relaxed);
         }
         if let Some(most) = most {
-            self.post.read_limit_max.store(most, Ordering::Relaxed);
+            self.ring
+                .post()
+                .read_limit_max
+                .store(most, Ordering::Relaxed);
         }
     }
 
@@ -462,8 +523,6 @@ impl StepHistory {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     /// A record of step `tick`.
