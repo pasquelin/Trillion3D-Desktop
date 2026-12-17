@@ -480,6 +480,7 @@ pub fn open_window(
 
 /// Serves `host` with `body` for its server, given the window of its program, opened as `plays`
 /// says with the bounds the host reads for its main track: the host ended well.
+#[track_caller]
 pub fn serve_program_window(
     mut host: RunningHost,
     plays: Plays,
