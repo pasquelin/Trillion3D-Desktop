@@ -54,9 +54,11 @@ pub mod codes {
         /// `wait_offline`) (C-3). What to do: prepare before the loading ends, in a host of
         /// development, or under a policy that creates.
         pub PREPARE_AFTER_LOAD = "shader.prepare_after_load";
-        /// The table of the pipelines of the layer is full (`gpu.table_full`): nothing was
-        /// created nor kept, the creation waits in its queue and is asked again once the layer
-        /// gives a pipeline back. What to do: give pipelines back (`shader.trim`), or raise
+        /// The table of the pipelines of the layer is full (`gpu.table_full`) and the chain of
+        /// fallback of the request has nothing made: nothing was created nor kept, the creation
+        /// waits, parked or in its queue, and is asked again once the layer gives a pipeline back;
+        /// an entry of the gate that nothing can ever make a place for fails with it, the loading
+        /// ending on its fallbacks. What to do: give pipelines back (`shader.trim`), or raise
         /// `gpu.objects.max_pipelines`.
         pub PIPELINES_FULL = "shader.pipelines_full";
     }
@@ -237,7 +239,7 @@ impl fmt::Display for ShaderError {
                 "the package holds no such entry point at the stage {stage}"
             ),
             Self::PipelinesFull => f.write_str(
-                "the table of the pipelines of the layer is full: asked again once a pipeline is given back",
+                "the table of the pipelines of the layer is full and nothing of its chain of fallback is made: asked again once a pipeline is given back",
             ),
         }
     }

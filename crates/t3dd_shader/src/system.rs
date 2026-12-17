@@ -434,6 +434,9 @@ pub(crate) struct ShaderCounts {
     /// Creations `shader.prepare.run` queued after the loading and let go uncreated: their bytes
     /// refused at the reading again, or their creation refused before the layer.
     pub later_dropped: u64,
+    /// Entries of the gate failed because the table of the pipelines of the layer was full and
+    /// nothing could free a place (`shader.pipelines_full`): the loading ended on their fallbacks.
+    pub failed_for_room: u64,
     /// Per need, in the order of `Need::ALL`: the pipelines asked, ready, failed.
     pub per_need: [NeedCounts; Need::ALL.len()],
 }
@@ -486,7 +489,7 @@ pub struct ShaderSystem {
     /// names it: given back only once a table of that number or later is published, so that no
     /// table a pass reads names a pipeline given back; one still pending, or one a held pipeline
     /// falls back on (`gpu.pipeline_in_use`), at a later point of service.
-    forgotten: Vec<(PipelineId, u64)>,
+    forgotten: Vec<(PipelineId, u64, bool)>,
     /// The number of the last building of the table published (`table_published`).
     published: u64,
     /// A giving back is owed at the next point of service: a table published that no longer
@@ -497,6 +500,12 @@ pub struct ShaderSystem {
     /// point of service, which the layer asks when a pipeline is given back (its fallbacks then
     /// lose a user), never by a period.
     give_back_held: bool,
+    /// The layer gave pipelines back since the last point of service (`note_given_back`): the
+    /// fallbacks forgotten and held are tried again, and the creations waiting for a place.
+    layer_gave_back: bool,
+    /// The table of the pipelines of the layer refused a creation for lack of a place since it
+    /// last gave one back: nothing more is asked of it until then.
+    awaits_room: bool,
     /// The neutral matters of each slot (family, pass), in the order of their loadings, kept with
     /// the declarations and the unloadings: a creation finds the last one loaded without walking
     /// the recipes, and one unloaded leaves its place to the one before.
@@ -687,6 +696,8 @@ impl ShaderSystem {
             published: 0,
             give_back_due: false,
             give_back_held: false,
+            layer_gave_back: false,
+            awaits_room: false,
             neutrals: FastMap::default(),
             loads: 0,
             gate: LoadGate::new(),
@@ -1126,7 +1137,7 @@ impl ShaderSystem {
                     gate.leave(false);
                 }
             }
-            forgotten.push((made.pipeline, excluded_from));
+            forgotten.push((made.pipeline, excluded_from, false));
             false
         });
         self.changed = true;
@@ -1154,13 +1165,46 @@ impl ShaderSystem {
         self.give_back_due |= self
             .forgotten
             .first()
-            .is_some_and(|(_, excluded_from)| Self::unnamed(*excluded_from, published));
+            .is_some_and(|(_, excluded_from, _)| Self::unnamed(*excluded_from, published));
     }
 
     /// Whether a giving back is owed: what the module retries after `shader.prepare.retry_ms`
     /// when nothing else asks its service.
     pub(crate) fn give_back_due(&self) -> bool {
         self.give_back_due
+    }
+
+    /// The table of the layer full while nothing may give it a place back (no creation of the
+    /// module in flight, no pipeline forgotten, none waiting for the card): the entries left in the
+    /// queue of the gate fail with `shader.pipelines_full`, so that the loading ends on their
+    /// fallbacks rather than never.
+    fn fail_if_no_room(&mut self, device: &GpuDevice) {
+        if !self.awaits_room
+            || self.queue.is_empty()
+            || !self.in_flight.is_empty()
+            || !self.forgotten.is_empty()
+            || device.pipeline_counts().retiring > 0
+        {
+            return;
+        }
+        while let Some(item) = self.queue.take_next() {
+            self.queued.remove(&item.key);
+            self.gate.leave(true);
+            self.counts.failed_for_room += 1;
+        }
+        self.changed = true;
+    }
+
+    /// The layer gave pipelines back (`PipelineEnds::take_given_back`): at the next point of
+    /// service, the fallbacks forgotten and held are tried again, and the creations waiting for a
+    /// place.
+    pub(crate) fn note_given_back(&mut self) {
+        self.layer_gave_back = true;
+    }
+
+    /// Whether creations wait for a place in the table of the pipelines of the layer.
+    pub(crate) fn awaits_room(&self) -> bool {
+        self.awaits_room
     }
 
     /// For the tests: whether pipelines forgotten wait, still a fallback of a pipeline held.
@@ -1174,29 +1218,36 @@ impl ShaderSystem {
     /// one still pending, one a held pipeline falls back on, or one the queue of the retirements
     /// of the layer has no place for, stays. The giving back stays owed for the last two only:
     /// the end of a creation pending asks the service itself (`serve`). Off the image.
-    fn give_back_forgotten(&mut self, device: &GpuDevice) {
+    fn give_back_forgotten(&mut self, device: &GpuDevice, gave_back: bool) {
         let published = self.published;
         let mut full = false;
         let mut held = false;
         loop {
             let before = self.forgotten.len();
-            self.forgotten.retain(|(pipeline, excluded_from)| {
-                if full || !Self::unnamed(*excluded_from, published) {
-                    return true;
-                }
-                match device.release_pipeline(*pipeline) {
-                    Err(GpuError::PipelineInUse { pending }) => {
-                        held |= !pending;
-                        true
+            self.forgotten
+                .retain_mut(|(pipeline, excluded_from, waits_held)| {
+                    // A fallback held is tried again only once the layer gave a pipeline back.
+                    if full
+                        || !Self::unnamed(*excluded_from, published)
+                        || (*waits_held && !gave_back)
+                    {
+                        held |= *waits_held;
+                        return true;
                     }
-                    Err(GpuError::RetireFull { .. }) => {
-                        full = true;
-                        true
+                    match device.release_pipeline(*pipeline) {
+                        Err(GpuError::PipelineInUse { pending }) => {
+                            *waits_held = !pending;
+                            held |= !pending;
+                            true
+                        }
+                        Err(GpuError::RetireFull { .. }) => {
+                            full = true;
+                            true
+                        }
+                        // Given back, gone already, or refused for good by the realization.
+                        _ => false,
                     }
-                    // Given back, gone already, or refused for good by the realization.
-                    _ => false,
-                }
-            });
+                });
             if self.forgotten.is_empty() || self.forgotten.len() == before || full {
                 break;
             }
@@ -1234,7 +1285,7 @@ impl ShaderSystem {
                 && made.quality == PipelineQuality::Specialized
                 && !asked;
             if unowned {
-                forgotten.push((made.pipeline, excluded_from));
+                forgotten.push((made.pipeline, excluded_from, false));
             }
             !unowned
         });
@@ -1840,15 +1891,18 @@ impl ShaderSystem {
             _ => {}
         }
         self.unpark(parked);
-        if made.is_some() || bytes == Some(BytesFor::Held) {
-            // Its place in the gate, when it waits in the queue of the gate, taken with it.
+        if let Some(rank) = made {
+            // Made meanwhile: it counts in the gate as a creation would, by the one rule; its
+            // place in the gate, when it waits in the queue of the gate, taken with it.
             let gate = self.gate_entry(parked.recipe, parked.variant, need);
-            match made {
-                // Made meanwhile: it counts in the gate as a creation would, by the one rule.
-                Some(rank) => self.join_gate(rank, gate),
-                None => {
-                    let _ = self.create(device, parked.recipe, parked.variant, need, gate);
-                }
+            self.join_gate(rank, gate);
+        } else if bytes == Some(BytesFor::Held) {
+            let in_gate = self.enters_gate(need);
+            let created = self.create_counted(device, parked.recipe, parked.variant, need, in_gate);
+            // The table of the layer full: it stays parked until the layer gives one back.
+            if created == Ok(None) {
+                let _ = self.parked_needs.try_insert(parked, need);
+                return true;
             }
         }
         // Otherwise gone, or its bytes will never come back: it is not created.
@@ -2030,6 +2084,7 @@ impl ShaderSystem {
             return Ok(self.own(rank, owner, quality));
         }
         let creates = !self.loading_done || self.config.creates_after_load();
+        let mut awaits_room = false;
         if !creates {
             // The policy first: nothing is read again for a creation it refuses.
             self.counts.refused_after_load += 1;
@@ -2042,10 +2097,19 @@ impl ShaderSystem {
                     self.park(parked, need, [None, None]);
                 }
                 BytesFor::Held => {
-                    let gate = self.gate_entry(recipe, variant, need);
-                    let rank = self.create(device, recipe, variant, need, gate)?;
-                    self.wake();
-                    return Ok(self.own(rank, owner, quality));
+                    let in_gate = self.enters_gate(need);
+                    match self.create_counted(device, recipe, variant, need, in_gate)? {
+                        Some(rank) => {
+                            self.wake();
+                            return Ok(self.own(rank, owner, quality));
+                        }
+                        // The table of the layer full: parked until it gives a pipeline back,
+                        // drawn meanwhile by its chain of fallback.
+                        None => {
+                            awaits_room = true;
+                            self.park(Parked { recipe, variant }, need, [None, None]);
+                        }
+                    }
                 }
                 // Bytes it needs were given back after the gate: read again in the background,
                 // and the creation made at the point of service that finds them.
@@ -2067,6 +2131,7 @@ impl ShaderSystem {
             .and_then(|decl| self.made_neutral(decl.slot.as_ref()?));
         match neutral {
             Some(rank) => Ok(self.own(rank, owner, PipelineQuality::Neutral)),
+            None if awaits_room => Err(ShaderError::PipelinesFull),
             None => Err(ShaderError::NotPrepared),
         }
     }
@@ -2144,10 +2209,45 @@ impl ShaderSystem {
         gate: GateEntry,
     ) -> Result<usize, ShaderError> {
         let created = self.create_with_fallbacks(device, recipe, variant, need, gate);
-        if created.is_err() && gate == GateEntry::Counted {
+        // A table full is a wait, never a failure: the place in the gate stays.
+        if gate == GateEntry::Counted
+            && created.is_err()
+            && created != Err(ShaderError::PipelinesFull)
+        {
             self.gate.leave(true);
         }
         created
+    }
+
+    /// The creation of `variant` of `recipe` for `need`, entering the gate `in_gate`: its entry
+    /// of the queue of the gate, if any, leaves the queue only once the creation is asked of the
+    /// layer; `None` when the table of the layer is full, the entry then left in its queue and
+    /// counted in the gate as before, nothing failed.
+    ///
+    /// # Errors
+    ///
+    /// What `create_with_fallbacks` refused, but `shader.pipelines_full`.
+    fn create_counted(
+        &mut self,
+        device: &GpuDevice,
+        recipe: RecipeId,
+        variant: usize,
+        need: Need,
+        in_gate: bool,
+    ) -> Result<Option<usize>, ShaderError> {
+        let queued = !self.queued.is_empty() && self.queued.contains(&queue_key(recipe, variant));
+        let entry = GateEntry::of(queued, in_gate);
+        let created = self.create_with_fallbacks(device, recipe, variant, need, entry);
+        if created == Err(ShaderError::PipelinesFull) {
+            return Ok(None);
+        }
+        if queued {
+            let _ = self.take_queued(recipe, variant);
+        }
+        if created.is_err() && entry == GateEntry::Counted {
+            self.gate.leave(true);
+        }
+        created.map(Some)
     }
 
     /// `create`, its place in the gate aside.
@@ -2183,11 +2283,14 @@ impl ShaderSystem {
         // Its key, folded by the device (it reads no fallback): a variant whose native object is
         // made already takes it, created once (§3.4), after its own fallbacks. One description
         // filled, for the key and the creation.
+        // The table of the layer full since it last gave a pipeline back: nothing asked of it, so
+        // that a wait for a place costs nothing and counts nothing there.
+        let awaits_room = self.awaits_room;
         let created = self.describe(recipe, variant, fallbacks, |desc| {
             let key = device.pipeline_key(desc);
             match self.by_folded.get(&key) {
                 Some(&rank) => Err(rank),
-                None => Ok((key, device.create_pipeline(desc))),
+                None => Ok((key, (!awaits_room).then(|| device.create_pipeline(desc)))),
             }
         })?;
         let (key, pipeline) = match created {
@@ -2196,14 +2299,18 @@ impl ShaderSystem {
         };
         // The table of the layer full, for now: nothing kept nor indexed (its handle is shared by
         // every such refusal), the caller asks again once the layer gives a pipeline back.
-        if matches!(
-            device.pipeline_state(pipeline),
-            PipelineState::Failed {
-                error: GpuError::TableFull { .. }
-            }
-        ) {
+        let full = pipeline.is_none_or(|pipeline| {
+            matches!(
+                device.pipeline_state(pipeline),
+                PipelineState::Failed {
+                    error: GpuError::TableFull { .. }
+                }
+            )
+        });
+        let Some(pipeline) = pipeline.filter(|_| !full) else {
+            self.awaits_room = true;
             return Err(ShaderError::PipelinesFull);
-        }
+        };
         if gate == GateEntry::Enter {
             self.gate.enter();
         }
@@ -2272,21 +2379,10 @@ impl ShaderSystem {
             self.join_gate(rank, GateEntry::of(queued, in_gate));
             return Ok(self.made[rank].pipeline);
         }
-        // Its entry of the queue of the gate, if any, leaves it once the creation is asked: a
-        // table of the layer full leaves it waiting there, counted in the gate as before.
-        let queued = !self.queued.is_empty() && self.queued.contains(&queue_key(recipe, variant));
-        let entry = GateEntry::of(queued, in_gate);
-        let created = self.create_with_fallbacks(device, recipe, variant, need, entry);
-        if created == Err(ShaderError::PipelinesFull) {
-            return Err(ShaderError::PipelinesFull);
-        }
-        if queued {
-            let _ = self.take_queued(recipe, variant);
-        }
-        if created.is_err() && entry == GateEntry::Counted {
-            self.gate.leave(true);
-        }
-        Ok(self.made[created?].pipeline)
+        let rank = self
+            .create_counted(device, recipe, variant, need, in_gate)?
+            .ok_or(ShaderError::PipelinesFull)?;
+        Ok(self.made[rank].pipeline)
     }
 
     /// `variant` of `recipe` takes the pipeline of `rank`, made already for another variant of
@@ -2499,9 +2595,14 @@ impl ShaderSystem {
                     .is_some_and(|made| made.state == MadeState::Pending)
             });
         }
-        // An end may free a pipeline to give back: one pending, or a fallback.
-        if self.give_back_due || self.give_back_held || !ended.is_empty() || reread {
-            self.give_back_forgotten(device);
+        // A pipeline given back by the layer frees a fallback held, and a place.
+        let gave_back = core::mem::take(&mut self.layer_gave_back) || reread;
+        if gave_back {
+            self.awaits_room = false;
+        }
+        // An end may free a pipeline to give back: one pending.
+        if self.give_back_due || (self.give_back_held && gave_back) || !ended.is_empty() || reread {
+            self.give_back_forgotten(device, gave_back);
         }
         // The pause suspends the creations outside the gate only: those of the gate go on.
         self.serve_parked(device);
@@ -2550,6 +2651,7 @@ impl ShaderSystem {
             }
         }
         self.serve_later(device, limit);
+        self.fail_if_no_room(device);
         self.release_if_due();
         let recipes = &self.recipes;
         let drained = self.known.drain(&self.unforeseen, |recipe| {

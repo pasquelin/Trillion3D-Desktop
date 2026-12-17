@@ -427,6 +427,9 @@ pub(crate) struct PipelineShared {
     closed: AtomicBool,
     /// The watchers of the ends.
     pub(crate) ends: EndWatchers,
+    /// Pipelines were given back since the last service point of the objects, which wakes the
+    /// watchers once for all of them (`serve_objects`).
+    pub(crate) given_back: AtomicBool,
     /// The bytes of the artifacts of the creations waiting, one copy per artifact.
     artifact_bytes: ArtifactBytes,
     /// The ends a watcher holds.
@@ -495,6 +498,7 @@ impl Pipelines {
                 poster: Mutex::new(Poster::Unarmed),
                 refusal_said: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
+                given_back: AtomicBool::new(false),
                 ends: EndWatchers::default(),
                 artifact_bytes: ArtifactBytes::default(),
                 ends_per_watcher,
@@ -1221,7 +1225,7 @@ impl GpuDevice {
         if shared.table.loading_done.swap(true, Ordering::AcqRel) {
             return;
         }
-        shared.ends.wake_all();
+        shared.ends.wake_all(false);
         // Written once the creations asked before are made: now if none waits, else at the end
         // of the last work that makes them (`after_work`, node S3).
         shared.cache.after_loading.store(true, Ordering::Release);

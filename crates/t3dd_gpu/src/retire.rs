@@ -1338,10 +1338,15 @@ impl GpuDevice {
             .table
             .release(id, |native| self.backend_ref().retire(native));
         if released.is_ok() {
-            // Its fallbacks lost a user, or its slot is free: the watchers of the ends are woken,
-            // so that a module retries what waited for that (a fallback to give back, a creation
-            // refused by a full table) at once, never by a period.
-            self.pipelines.shared.ends.wake_all();
+            // Its fallbacks lost a user, or its slot is free: the watchers of the ends are woken
+            // once at the next service point, for every pipeline given back until then, so that a
+            // module retries what waited for that (a fallback to give back, a creation refused by
+            // a full table), never by a period.
+            self.pipelines
+                .shared
+                .given_back
+                .store(true, Ordering::Release);
+            objects.ask_service();
         }
         match released {
             Ok(ReleaseStep::Retiring(handle)) => {
@@ -1351,7 +1356,6 @@ impl GpuDevice {
                     handle,
                 });
                 // Accepted: the service of the module gives it back once every queue passed it.
-                objects.ask_service();
                 Ok(())
             }
             // Freed at once, or refused: the place is not used.
@@ -1440,6 +1444,11 @@ impl GpuDevice {
         if report.released.saturating_add(report.nulled) != 0 && report.waiting != 0 {
             objects.ask_service();
         }
+        // Pipelines given back since the last service point: the watchers of the ends woken once.
+        let shared = &self.pipelines.shared;
+        if shared.given_back.swap(false, Ordering::AcqRel) {
+            shared.ends.wake_all(true);
+        }
         report
     }
 
@@ -1522,8 +1531,12 @@ impl GpuDevice {
             }
             RetiredKind::Pipeline => {
                 self.pipelines.shared.table.released(handle);
-                // Its slot free: a creation refused by a full table may be asked again.
-                self.pipelines.shared.ends.wake_all();
+                // Its slot free: a creation refused by a full table may be asked again, said once
+                // at the end of this service point.
+                self.pipelines
+                    .shared
+                    .given_back
+                    .store(true, Ordering::Release);
             }
         }
         Attempt::Released

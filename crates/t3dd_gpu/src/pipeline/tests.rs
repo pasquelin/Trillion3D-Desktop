@@ -951,12 +951,13 @@ fn pipeline_used_as_fallback_is_not_released() {
     );
 }
 
-/// A pipeline given back wakes the watchers of the ends, no end told: its fallbacks lost a user
-/// or its slot is free, and a module retries at once what waited for that, never by a period.
-/// Fault seen failing: a fallback forgotten by a module, freed by the layer, never given back
-/// until an unrelated point of service.
+/// Pipelines given back wake the watchers of the ends once, at the next service point of the
+/// objects, no end told, saying it (`take_given_back`): their fallbacks lost a user or their slots
+/// are free, and a module retries at once what waited for that, never by a period. Fault seen
+/// failing: a fallback forgotten by a module never given back until an unrelated point of
+/// service; then one pass over the watchers per pipeline given back.
 #[test]
-fn a_pipeline_given_back_wakes_the_watchers() {
+fn pipelines_given_back_wake_the_watchers_once() {
     let sealed = package();
     let device = device();
     let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
@@ -973,13 +974,22 @@ fn a_pipeline_given_back_wakes_the_watchers() {
     let _ = ends.take(&mut ended);
     assert!(!ends.woken());
     assert_eq!(device.release_pipeline(falls_back), Ok(()));
+    assert_eq!(device.release_pipeline(fallback), Ok(()));
+    // Asked of the service point, said there once for both.
+    assert!(!ends.woken());
+    assert!(!ends.take_given_back());
+    assert_eq!(device.pipeline_counts().retiring, 2);
+    device.serve_objects();
     assert!(ends.woken());
+    assert!(ends.take_given_back());
+    assert!(!ends.take_given_back());
+    assert_eq!(device.pipeline_counts().retiring, 0);
     ended.clear();
     assert!(!ends.take(&mut ended));
     assert!(ended.is_empty());
-    // Its native object given back at the service point: its slot free, the watchers woken.
+    // Nothing given back since: the next service point wakes nobody.
     device.serve_objects();
-    assert!(ends.woken());
+    assert!(!ends.woken());
 }
 
 /// `loading_done_read_by_a_module` (amendment 78 line 3): the end of the loading the host says is

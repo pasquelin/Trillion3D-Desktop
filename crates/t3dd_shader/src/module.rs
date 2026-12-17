@@ -953,6 +953,14 @@ impl Running {
         }
         reread
     }
+
+    /// Whether the layer gave pipelines back since the last point of service: what a fallback
+    /// forgotten and held, or a creation that waits for a place, waits for.
+    fn take_given_back(&self) -> bool {
+        self.ends
+            .as_ref()
+            .is_some_and(|watched| watched.ends.take_given_back())
+    }
 }
 
 impl RunningModule for Running {
@@ -1083,6 +1091,9 @@ impl RunningModule for Running {
             state.system.follow_loading(&device);
             state.system.serve_device(device.id());
             let reread = self.take_ends(&device);
+            if self.take_given_back() {
+                state.system.note_given_back();
+            }
             let ready_before = state.system.counts().ready;
             let (served, drained) = state.system.serve(&device, &self.ended, reread);
             self.ended.clear();
@@ -1104,11 +1115,12 @@ impl RunningModule for Running {
             .end_of_service(now, closed, served && state.system.give_back_due());
         self.say_preparation(&state);
         if let Some(late_ms) = late {
+            // Its fourth word names a table of the pipelines of the layer full.
             let _ = self.emitters.late.emit([
                 u64::from(gate.pending()),
                 u64::from(waiting),
                 late_ms,
-                0,
+                u64::from(state.system.awaits_room()),
                 0,
                 0,
             ]);

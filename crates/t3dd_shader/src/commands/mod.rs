@@ -336,6 +336,11 @@ mod set {
         pub gate_failed: u32,
         /// Whether the gate is open.
         pub gate_open: bool,
+        /// Whether creations wait for a place in the table of the pipelines of the layer, full.
+        pub awaits_room: bool,
+        /// The entries of the gate failed because that table was full and nothing could free a
+        /// place: the loading ended on their fallbacks.
+        pub failed_for_room: u64,
         /// Whether the loading ended.
         pub loading_done: bool,
         /// The policy after the loading in force.
@@ -381,6 +386,8 @@ mod set {
                 gate_pending: gate.pending(),
                 gate_failed: gate.failed(),
                 gate_open: gate.is_open(),
+                awaits_room: system.awaits_room(),
+                failed_for_room: system.counts().failed_for_room,
                 loading_done: system.loading_done(),
                 policy: config.policy.as_str().to_owned(),
                 fallback: config.fallback.as_str().to_owned(),
@@ -1628,8 +1635,9 @@ mod set {
     ///
     /// Said once per closing of the gate; the loading goes on.
     ///
-    /// Its words: the creations the gate still waits for, those still in its queue, and the
-    /// milliseconds it has been closed.
+    /// Its words: the creations the gate still waits for, those still in its queue, the
+    /// milliseconds it has been closed, and 1 when they wait for a place in the table of the
+    /// pipelines of the layer, full (`shader.pipelines_full`), 0 otherwise.
     #[event_topic(name = "shader.gate_late")]
     pub(crate) type GateLate;
 

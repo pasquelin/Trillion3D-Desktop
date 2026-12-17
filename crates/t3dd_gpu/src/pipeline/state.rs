@@ -147,6 +147,8 @@ pub(crate) struct PipelineCounts {
     pub(crate) after_load: AtomicU64,
     /// Those given back.
     pub(crate) released: AtomicU64,
+    /// Those given back whose native object waits for the queue of the retirements.
+    pub(crate) retiring: AtomicU64,
 }
 
 /// What the counters say now, as `gpu.pipeline.status` reads them.
@@ -165,6 +167,9 @@ pub struct PipelineCountsReading {
     pub after_load: u64,
     /// Those given back (`GpuDevice::release_pipeline`).
     pub released: u64,
+    /// Those given back whose native object waits for the card: their slots free once it passed
+    /// them.
+    pub retiring: u64,
 }
 
 /// What giving a pipeline back did.
@@ -355,6 +360,7 @@ impl PipelineTable {
                 self.words[slot].store(word, Ordering::Release);
                 return Err(refused);
             }
+            self.counts.retiring.fetch_add(1, Ordering::Relaxed);
             ReleaseStep::Retiring(RawHandle::new(raw.index(), next))
         } else {
             if let Some(entry) = entries.get_mut(slot) {
@@ -405,6 +411,7 @@ impl PipelineTable {
             give_back_bytes(&entry);
         }
         self.free_slot(handle.index(), handle.generation());
+        self.counts.retiring.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// Takes the memory of every native object the table still holds out of its account: as the
@@ -563,6 +570,7 @@ impl PipelineTable {
             failed,
             after_load: self.counts.after_load.load(Ordering::Relaxed),
             released: self.counts.released.load(Ordering::Relaxed),
+            retiring: self.counts.retiring.load(Ordering::Relaxed),
         }
     }
 
@@ -611,6 +619,9 @@ pub(crate) struct EndsInbox {
     /// Set by the end that wakes the watcher, put down by its `take`: one wake per service point,
     /// not one per end.
     woken: AtomicBool,
+    /// Set by a wake that pipelines were given back (their fallbacks lost a user, their slots
+    /// freed), put down by `take_given_back`.
+    given_back: AtomicBool,
     /// What wakes the watcher.
     wake: EndWake,
 }
@@ -666,6 +677,14 @@ impl PipelineEnds {
         }
         reread
     }
+
+    /// Whether pipelines were given back since the last call (`GpuDevice::release_pipeline`, and
+    /// their native objects given back by the queue of the retirements): what a module waited
+    /// for to give back a fallback it forgot, or to ask a creation a full table refused. One
+    /// atomic exchange.
+    pub fn take_given_back(&self) -> bool {
+        self.inbox.given_back.swap(false, Ordering::AcqRel)
+    }
 }
 
 #[cfg(test)]
@@ -709,6 +728,7 @@ impl EndWatchers {
             ended: BoundedQueue::new(places),
             reread: AtomicBool::new(false),
             woken: AtomicBool::new(false),
+            given_back: AtomicBool::new(false),
             wake,
         });
         let mut watchers = self.watchers();
@@ -719,9 +739,14 @@ impl EndWatchers {
 
     /// Wakes every watcher whose last `take` was not followed by a wake yet, no end told: what the
     /// end of the loading does, so that a module reads it at once (`GpuDevice::loading_done`), and
-    /// a pipeline given back, so that it retries what waited for a fallback or a free slot.
-    pub(crate) fn wake_all(&self) {
+    /// pipelines `given_back`, said to each (`PipelineEnds::take_given_back`), so that it retries
+    /// what waited for a fallback or a free slot.
+    pub(crate) fn wake_all(&self, given_back: bool) {
         for inbox in self.watchers().iter().filter_map(Weak::upgrade) {
+            if given_back {
+                // Release: read by `take_given_back` (acquire), before or after the wake.
+                inbox.given_back.store(true, Ordering::Release);
+            }
             if !inbox.woken.swap(true, Ordering::SeqCst) {
                 inbox.wake.wake();
             }

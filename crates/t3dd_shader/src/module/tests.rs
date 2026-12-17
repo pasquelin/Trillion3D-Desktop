@@ -295,9 +295,9 @@ fn a_table_refused_by_a_stop_wants_no_due() {
     assert_eq!(pacing.due, Some(retry_at(NOW)));
 }
 
-/// Pipelines the layer did not take back yet (still drawn as a fallback, its queue of
-/// retirements full) make the module want a point of service `shader.prepare.retry_ms` later,
-/// before the warning of a gate closed when it comes sooner; none once they are taken back.
+/// Pipelines the layer had no place to take back (its queue of retirements full) make the module
+/// want a point of service `shader.prepare.retry_ms` later, before the warning of a gate closed
+/// when it comes sooner; none once they are taken back.
 /// Fault seen failing: a pipeline forgotten and never given back once the game is loaded, its
 /// native object and its bytes kept.
 #[test]

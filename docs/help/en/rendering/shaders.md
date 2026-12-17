@@ -110,7 +110,7 @@ closing; the loading goes on). Each is said at a point of service of the module.
 `shader.unknown_recipe`, `shader.unknown_package`, `shader.unknown_pipeline`,
 `shader.layout_mismatch`, `shader.package_in_use`, `shader.package_refused`,
 `shader.wait_offline_refused`, `shader.no_device`, `shader.not_prepared`,
-`shader.scope_blocked`, `shader.file_exists`, `shader.unknown_entry`, `shader.prepare_after_load`, `shader.pipelines_full` (the table of the pipelines of the layer full, for now: the creation waits in its queue and is asked again once the layer gives a pipeline back); and those of the format: `shader.package_unreadable`,
+`shader.scope_blocked`, `shader.file_exists`, `shader.unknown_entry`, `shader.prepare_after_load`, `shader.pipelines_full` (the table of the pipelines of the layer full and nothing of the chain of fallback made: the creation waits, parked or in its queue, and is asked again once the layer gives a pipeline back; when nothing can give a place back, the entries left in the gate fail with it and the loading ends on their fallbacks, said by `awaits_room` and `failed_for_room` of `shader.status` and the fourth word of `shader.gate_late`); and those of the format: `shader.package_unreadable`,
 `shader.package_malformed`, `shader.package_version`.
 
 ## Limits
