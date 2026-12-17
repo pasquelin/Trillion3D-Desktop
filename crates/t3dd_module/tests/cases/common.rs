@@ -809,8 +809,18 @@ pub fn said_host(
     all_on: bool,
     scheduler: &Scheduler,
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
+    said_host_with(present, all_on, scheduler, values())
+}
+
+/// The host of `said_host`, running with `values`.
+pub fn said_host_with(
+    present: &[&'static PresentModule],
+    all_on: bool,
+    scheduler: &Scheduler,
+    values: ModuleHostValues,
+) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(present, NO_MODULES, values(), clock)?;
+    let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
     // The registry on the clock of the host, as in the facade.
     let commands = Arc::new(registry_of_board(&host, NO_MODULES, Some(clock))?);
     prepare_and_attach(&mut host, all_on, scheduler, &commands, clock)?;
@@ -1494,4 +1504,85 @@ pub fn declaring(
     let mut declared = ModuleDeclarations::new();
     declare(&mut declared);
     Ok(declared)
+}
+
+// --- The bench of a test: a host opened and closed in one writing -------------------------------
+
+/// A host of a test on its own scheduler, with its world and the registry of its commands: every
+/// module asked on, its board published with the commands `module.*` (`said_host`), so that its
+/// events are said. The test serves it through `ServiceContext::main(&mut bench.world)`.
+pub struct Bench {
+    pub scheduler: Scheduler,
+    pub host: ModuleHost,
+    pub world: World,
+    pub commands: Arc<Registry>,
+}
+
+impl Bench {
+    /// The bench of `present`, on the scheduler of the tests, with the values of the tests.
+    pub fn said(present: &[&'static PresentModule]) -> Outcome<Self> {
+        Self::said_on(present, scheduler()?, values())
+    }
+
+    /// The bench of `present`, on `scheduler`, running with `values`.
+    pub fn said_on(
+        present: &[&'static PresentModule],
+        scheduler: Scheduler,
+        values: ModuleHostValues,
+    ) -> Outcome<Self> {
+        let (host, commands) = said_host_with(present, true, &scheduler, values)?;
+        Ok(Self {
+            scheduler,
+            host,
+            world: world()?,
+            commands,
+        })
+    }
+
+    /// Ends the test: the registry let go, the host stopped, the openers `openers` kept by its
+    /// modules let go, the scheduler stopped; whether the board went with the host, nothing left
+    /// holding it.
+    pub fn end(self, openers: &[&KeptOpener]) -> bool {
+        let Self {
+            scheduler,
+            mut host,
+            mut world,
+            commands,
+        } = self;
+        drop(commands);
+        host.stop_all(&mut ServiceContext::main(&mut world), ChangeCause::HostStop);
+        for opener in openers {
+            drop(opener.take());
+        }
+        scheduler.stop();
+        closed(host)
+    }
+
+    /// Drops the host without its stop, the registry let go before, then stops the scheduler:
+    /// whether the board went with the host.
+    pub fn close(self) -> bool {
+        let Self {
+            scheduler,
+            host,
+            world,
+            commands,
+        } = self;
+        drop(commands);
+        let gone = closed(host);
+        drop(world);
+        scheduler.stop();
+        gone
+    }
+}
+
+/// Serves `host` until `done`: whether it came.
+pub fn served_until(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    mut done: impl FnMut(&ModuleHost) -> bool,
+) -> bool {
+    until(|| {
+        serve(host, ctx);
+        done(host)
+    })
 }
