@@ -10,6 +10,7 @@ use t3dd_base::StableId;
 use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, ReferenceJudgments};
 
+use crate::document::identity::rekey;
 use crate::document::store::{Column, Document, NONE, References, Work};
 use crate::document::walk::each_held_handle;
 use crate::format::syntax::value::to_u32;
@@ -78,6 +79,22 @@ impl Default for Referrers {
 }
 
 impl Referrers {
+    /// Names `to` each identity named `from` in `renamed` (from, to): the values that named
+    /// the one now name the other (`Document::reidentify`).
+    /// `staged` is a buffer, emptied.
+    pub(crate) fn rename(
+        &mut self,
+        renamed: &FastMap<StableId, StableId>,
+        staged: &mut Vec<(StableId, u32)>,
+    ) {
+        rekey(&mut self.cases_by_id, renamed, staged);
+        for (to, case) in staged.iter() {
+            if let Some(named) = self.cases.get_mut(*case as usize) {
+                named.target = *to;
+            }
+        }
+    }
+
     /// Forgets every reference, keeping the capacity.
     pub(crate) fn clear(&mut self) {
         self.cases_by_id.clear();

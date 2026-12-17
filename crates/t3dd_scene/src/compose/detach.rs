@@ -328,7 +328,7 @@ impl DetachPlan {
             };
             let dropped = matches!(
                 view.state,
-                OverrideState::Orphaned(_) | OverrideState::Superseded
+                OverrideState::Orphaned(_) | OverrideState::Superseded | OverrideState::Cycle
             );
             if dropped && !view.from_variant && view.owner == instance {
                 self.dropped.push(rank);
@@ -363,12 +363,7 @@ impl DetachPlan {
         // copies do not carry them.
         let unread = resolution
             .overrides()
-            .filter(|view| {
-                matches!(
-                    view.state,
-                    OverrideState::Unreadable | OverrideState::Unsupported
-                ) && under(Some(view.owner))
-            })
+            .filter(|view| view.state == OverrideState::Unreadable && under(Some(view.owner)))
             .count();
         self.kept = self.kept.saturating_add(t3dd_base::saturated_u32(unread));
         self.refuse_included_references(resolution, sources)?;

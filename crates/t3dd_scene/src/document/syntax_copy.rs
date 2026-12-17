@@ -89,6 +89,16 @@ pub(crate) fn copy_table_replacing(
 
 /// Copies `table` of `from`, its entries and its comments, to the current section of `to`.
 pub(crate) fn copy_table(from: &SourceTree, table: &Table, to: &mut SourceTree) {
+    copy_table_but(from, table, None, to);
+}
+
+/// `copy_table`, its entry of key `skip` left out when given.
+pub(crate) fn copy_table_but(
+    from: &SourceTree,
+    table: &Table,
+    skip: Option<&str>,
+    to: &mut SourceTree,
+) {
     to.begin_table(table.kind(), from.name(table), table.version());
     let leading = copy_comments(from, table.leading, to);
     let trailing = copy_comment(from, table.trailing, to);
@@ -97,7 +107,9 @@ pub(crate) fn copy_table(from: &SourceTree, table: &Table, to: &mut SourceTree) 
         last.trailing = trailing;
     }
     for entry in from.entries(table) {
-        copy_entry(from, entry, to);
+        if skip != Some(from.key(entry)) {
+            copy_entry(from, entry, to);
+        }
     }
 }
 
