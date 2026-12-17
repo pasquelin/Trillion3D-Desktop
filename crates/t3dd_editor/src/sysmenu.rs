@@ -776,7 +776,8 @@ mod tests {
     use crate::labels::Label;
     use crate::shell::MENU_COUNT;
 
-    /// Every line of the bar, menu by menu, those of a submenu in its place.
+    /// Every line of the bar, menu by menu, those of a submenu in its place: the row that opens a
+    /// submenu left out.
     fn every_line() -> impl Iterator<Item = &'static Line> {
         let menus: &'static [(Label, &[Line]); MENU_COUNT] = &MENUS;
         menus

@@ -1674,8 +1674,12 @@ impl EditorWindow {
                     );
                 }
                 let before = canvas.clip_to((view.x, view.y, view.w, view.h));
+                // The rows go down: those over the view are passed, the first under it ends.
                 for (place, row) in module_rows(view, *offset, shown, &heights) {
-                    if row.bottom() < view.y || row.y > view.bottom() {
+                    if row.y > view.bottom() {
+                        break;
+                    }
+                    if row.bottom() < view.y {
                         continue;
                     }
                     let words = module_words(place, language, captions);

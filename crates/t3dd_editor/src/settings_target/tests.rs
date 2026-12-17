@@ -923,10 +923,9 @@ fn a_session_of_settings_replays_the_same_files() {
 /// a setting without effect in silence.
 #[test]
 fn a_project_value_under_a_player_value_says_so_before() {
-    let mut host = under_the_player();
+    let mut host = foreseen_page_size();
     let before = host.project_file();
-    assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
-    host.flush();
+    host.quiet();
     assert_eq!(host.project_file(), before, "a dry run writes nothing");
     let key = host.key(PAGE_SIZE);
     let Some(LineNote::Masked {

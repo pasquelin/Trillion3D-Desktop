@@ -1316,8 +1316,8 @@ mod tests {
         (ends, ways, screen, turns)
     }
 
-    /// A thread turned by the test, turned once on an update with nothing to present: never a
-    /// fault, nothing presented asked.
+    /// A thread turned by the test, turned once on an update with no image handed over: never a
+    /// fault.
     fn turned_on_an_update() -> (ThreadEnds<TestScreen>, Ways, TestScreen, Turns<u8>) {
         let (ends, ways, mut screen, mut turns) = turned();
         ways.update();

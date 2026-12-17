@@ -686,15 +686,15 @@ mod tests {
     }
 
     /// The documents of `inputs` painted, as `painted` paints them: the image, the look, and the
-    /// column of the library of the welcome.
+    /// column of the library at `place`.
     fn library_column(
         inputs: &mut crate::ui::Inputs,
         ui: &mut crate::ui::Ui,
-        text: &Text,
+        (text, place): (&Text, LibraryPlace),
     ) -> (Canvas, Look, Rect) {
         let canvas = painted(inputs, ui, text);
         let look = inputs.look;
-        let Some(column) = ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)) else {
+        let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
             panic!("the welcome shows the library");
         };
         (canvas, look, column)
@@ -741,7 +741,8 @@ mod tests {
     fn each_kind_of_the_library_wears_its_color_and_its_count_of_templates() {
         let (mut inputs, mut ui, text) = welcome();
         inputs.documents.kept.recent.clear();
-        let (canvas, look, column) = library_column(&mut inputs, &mut ui, &text);
+        let (canvas, look, column) =
+            library_column(&mut inputs, &mut ui, (&text, LibraryPlace::Start));
         let kinds = &inputs.documents.start.kinds;
         for (index, kind) in NEW_KINDS.iter().enumerate().take(3) {
             let line = kinds.line_rect(&look, column, (NEW_KINDS.len(), index));
@@ -763,7 +764,8 @@ mod tests {
     #[test]
     fn the_welcome_lists_its_recent_documents_first_with_their_count() {
         let (mut inputs, mut ui, text) = welcome();
-        let (canvas, look, column) = library_column(&mut inputs, &mut ui, &text);
+        let (canvas, look, column) =
+            library_column(&mut inputs, &mut ui, (&text, LibraryPlace::Start));
         let lines = NEW_KINDS.len() + 1;
         let kinds = &inputs.documents.start.kinds;
         let first = kinds.line_rect(&look, column, (lines, 0));
@@ -805,7 +807,7 @@ mod tests {
     fn the_recent_documents_chosen_show_their_tiles_a_click_picks_one_a_double_click_opens_it() {
         let (mut inputs, mut ui, text) = welcome();
         let place = LibraryPlace::Start;
-        let (_, look, column) = library_column(&mut inputs, &mut ui, &text);
+        let (_, look, column) = library_column(&mut inputs, &mut ui, (&text, place));
         let family =
             inputs
                 .documents
@@ -888,7 +890,7 @@ mod tests {
     fn the_card_of_a_recent_document_shows_only_while_the_recent_documents_are_in_front() {
         let (mut inputs, mut ui, text) = welcome();
         let place = LibraryPlace::Start;
-        let (canvas, look, column) = library_column(&mut inputs, &mut ui, &text);
+        let (canvas, look, column) = library_column(&mut inputs, &mut ui, (&text, place));
         // Opened on the scenes, their first template chosen: its card and its button that creates.
         let Some(create) = ui.first_inert() else {
             panic!("the card of the template chosen and its button");
