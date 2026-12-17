@@ -241,12 +241,13 @@ impl PartCase {
     /// never grows its case in the walk.
     #[cold]
     #[inline(never)]
-    fn raise_to(&mut self, reserves: &PublishReserves, account: MemoryAccount) {
+    fn raise_to(&mut self, reserves: &PublishReserves) {
         if self.transforms.capacity() < reserves.transforms.room() {
-            self.transforms = FrameBuffer::new(account, reserves.transforms.room());
+            self.transforms =
+                FrameBuffer::new(self.transforms.account(), reserves.transforms.room());
         }
         if self.sets.capacity() < reserves.sets.room() {
-            self.sets = FrameBuffer::new(account, reserves.sets.room());
+            self.sets = FrameBuffer::new(self.sets.account(), reserves.sets.room());
         }
     }
 }
@@ -638,8 +639,7 @@ impl PublishFeed {
     #[inline(never)]
     fn raise_cases(&self, reserves: &PublishReserves, parts: u32) -> Result<(), OutputError> {
         for part in 0..parts {
-            self.output
-                .write(part, |case| case.raise_to(reserves, self.account))?;
+            self.output.write(part, |case| case.raise_to(reserves))?;
         }
         Ok(())
     }

@@ -383,9 +383,8 @@ impl ConsumerReserve {
     #[cold]
     #[inline(never)]
     fn want_shape(&mut self, shape: Option<FamilyShape>) {
-        let covering = shape.map(|shape| shape.covering(self.shape));
-        if covering.is_some() {
-            self.shape = covering;
+        if let Some(shape) = shape {
+            self.shape = Some(shape.covering(self.shape));
         }
         self.reshape = true;
     }
