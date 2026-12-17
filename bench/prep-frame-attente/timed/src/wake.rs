@@ -65,8 +65,8 @@ struct Shared {
 }
 
 impl Shared {
-    /// The lines of a round, `issued` wakes already issued, no wake ready for, the clock started
-    /// now.
+    /// The lines of a round: `issued` wakes already issued, the conductor ready for none yet, and
+    /// the clock started now.
     fn issued(issued: u64) -> Self {
         Shared {
             issued: Line(AtomicU64::new(issued)),
