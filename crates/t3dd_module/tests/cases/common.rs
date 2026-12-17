@@ -1507,12 +1507,13 @@ pub fn declaring(
 
 /// A host of a test on its own scheduler, with its world and the registry of its commands: every
 /// module asked on, its board published with the commands `module.*` (`said_host`), so that its
-/// events are said. The test serves it through `ServiceContext::main(&mut bench.world)`.
+/// events are said. The test serves it through `ServiceContext::main(&mut bench.world)`. Its
+/// fields are dropped in their order when a test stops early: the scheduler last, after the host.
 pub struct Bench {
-    pub scheduler: Scheduler,
-    pub host: ModuleHost,
     pub world: World,
     pub commands: Arc<Registry>,
+    pub host: ModuleHost,
+    pub scheduler: Scheduler,
 }
 
 impl Bench {
