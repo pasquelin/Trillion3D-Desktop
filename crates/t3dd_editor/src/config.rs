@@ -4991,6 +4991,31 @@ mod tests {
         (host, session, crate::test_kit::OnHost::new(link, turn))
     }
 
+    /// The pointer moved to `at`, over a part of the line of the setting `name` that says where its
+    /// value comes from: the host is asked it, once, the bubble `tip` shown at once with nothing
+    /// said; then the host answers and the window follows it.
+    #[track_caller]
+    fn hovered_asks_origin(
+        config: &mut Config,
+        (session, on): (&mut Session, &mut crate::test_kit::OnHost),
+        setup: (&Text, &Look),
+        (name, at, tip): (&str, (f32, f32), &str),
+    ) {
+        let asked = config.event(Event::Move(at, Mods::default()), setup, session);
+        assert_eq!(
+            asked,
+            ConfigIntent::Settings(SettingsAsk::Origin(name.to_owned()))
+        );
+        let Some((_, shown)) = config.tip() else {
+            panic!("{tip}: a bubble is shown");
+        };
+        assert_eq!(shown.name, tip);
+        assert_eq!(shown.explains, "", "nothing said before the host answers");
+        assert_eq!(session.settings.ask_origin(name), Ok(()));
+        crate::test_kit::settle(session, &mut on.link);
+        let _ = config.follow(session);
+    }
+
     /// A click at `point`.
     fn click(
         config: &mut Config,
@@ -5526,19 +5551,8 @@ mod tests {
         assert!(config.surface(setup).is_none(), "closed once chosen");
         // Its button: what it takes the value back from, then, the host asked once, what comes back.
         let reset = Rect::middle(line.reset);
-        let asked = config.event(Event::Move(reset, mods), setup, &session);
-        assert_eq!(
-            asked,
-            ConfigIntent::Settings(SettingsAsk::Origin(name.to_owned()))
-        );
-        let Some((_, tip)) = config.tip() else {
-            panic!("its button has a tooltip");
-        };
-        assert_eq!(tip.name, "Retirer la valeur : Essai");
-        assert_eq!(tip.explains, "", "nothing said before the host answers");
-        assert_eq!(session.settings.ask_origin(name), Ok(()));
-        crate::test_kit::settle(&mut session, &mut on.link);
-        let _ = config.follow(&session);
+        let hover = (name, reset, "Retirer la valeur : Essai");
+        hovered_asks_origin(&mut config, (&mut session, &mut on), setup, hover);
         let again = config.event(Event::Move(reset, mods), setup, &session);
         assert_eq!(again, ConfigIntent::None, "asked once");
         let Some((_, tip)) = config.tip() else {
@@ -8608,20 +8622,9 @@ mod tests {
         let (_, line) = seen_line(&mut config, PageId::General, name, setup);
         let mods = Mods::default();
         let mark = Rect::middle(line.level);
-        let asked = config.event(Event::Move(mark, mods), setup, &session);
-        assert_eq!(
-            asked,
-            ConfigIntent::Settings(SettingsAsk::Origin(name.to_owned()))
-        );
-        let Some((_, tip)) = config.tip() else {
-            panic!("its mark has a bubble");
-        };
-        assert_eq!(tip.name, "D’où vient sa valeur");
-        assert_eq!(tip.explains, "", "nothing said before the host answers");
-        assert_eq!(session.settings.ask_origin(name), Ok(()));
-        crate::test_kit::settle(&mut session, &mut on.link);
+        let hover = (name, mark, "D’où vient sa valeur");
+        hovered_asks_origin(&mut config, (&mut session, &mut on), setup, hover);
         // The pointer at rest: the bubble says the provenance once it came, with no move.
-        let _ = config.follow(&session);
         assert_eq!(config.take_asked(), None, "asked once");
         let Some((_, tip)) = config.tip() else {
             panic!("its mark has a bubble");
