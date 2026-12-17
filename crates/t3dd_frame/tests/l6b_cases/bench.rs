@@ -239,6 +239,12 @@ impl Bench {
         self.now += STEP_120;
     }
 
+    /// Plays one cycle at the time of the bench, without waiting for the lots out: what a test
+    /// that holds a lot out drives by hand, cycle by cycle.
+    pub(super) fn cycle(&mut self) {
+        let _ = self.rig.cycle(Nanos(self.now));
+    }
+
     /// Moves the time on by `steps` steps without playing them: the next cycle finds them all
     /// due at once.
     pub(super) fn leap(&mut self, steps: u64) {

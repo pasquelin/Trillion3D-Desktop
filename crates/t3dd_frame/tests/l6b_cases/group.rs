@@ -11,15 +11,16 @@ use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{Envelope, Status};
 use t3dd_ecs::World;
 use t3dd_frame::commands::{
-    FramePauseCommand, FrameResumeCommand, FrameStepCommand, LOOP_HELD_PLACES, MemberStep,
-    PauseResult, ResumeResult, StepResult, TRACK_STEPPED, control_codes,
+    FramePauseCommand, FrameResumeCommand, FrameStepCommand, HoldWord, LOOP_HELD_PLACES,
+    MemberStep, PauseResult, ResumeResult, StepResult, TRACK_STEPPED, control_codes,
 };
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
 
 use super::bench::{Bench, Service, detail, paused_at, result_of};
-use super::holder::holds;
-use crate::l2_common::within;
+use super::holder::{GATE, holds};
+use crate::l2_common::{wait_for, within};
+use t3dd_base::test_support::Lift;
 
 /// Fixed (test): the steps of time played before a call, so that the tracks have played some.
 const WARM: u32 = 4;
@@ -247,6 +248,60 @@ fn pause_during_the_check_of_a_group_wins() {
             superseded,
             "no pause came during the check in {ATTEMPTS} tries"
         );
+    });
+}
+
+/// A pause noted while the hold of a group checks, before the check left, wins at once: driven
+/// cycle by cycle, the lot of the other track, which carries the pause, is held out at its
+/// boundary (`GATE`) while the lot of the first track brings the resume and the group enters its
+/// check, which waits for every track home; the pause comes home only then, and the check, whose
+/// verdict it would set aside, never runs (`docs/design/frame.md` amendment 69 point 20 (a)).
+#[test]
+fn a_pause_noted_before_the_check_leaves_wins_without_a_check() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, other, seen) = checked_pair(&mut bench, "l6b.superseded_by_hand", true);
+        bench.steps_of_time(WARM);
+        let gate = Lift::holding(&GATE);
+        // The lot of the other track leaves first, held at its boundary, the pause after the
+        // gate.
+        let held = bench.call(other, holds::GateCommand::NAME, "{}");
+        let pause = bench.call(other, FramePauseCommand::NAME, "{}");
+        wait_for("the lot of the other track out", || {
+            bench.cycle();
+            bench.rig.conductor.track_lot(other).is_none()
+        });
+        // Then the resume, on the first track: the group enters its check, which waits for the
+        // other track.
+        let resume = bench.call(first, FrameResumeCommand::NAME, "{}");
+        wait_for("the group checks", || {
+            bench.cycle();
+            bench.describe(first).hold == HoldWord::GroupChecking.as_str()
+        });
+        assert!(
+            bench.rig.conductor.track_lot(other).is_none(),
+            "the lot of the other track is still out"
+        );
+        assert_eq!(seen.calls.load(Ordering::Relaxed), 0, "no check left yet");
+        drop(gate);
+        let resumed = bench.final_answer(resume);
+        assert_eq!(
+            resumed.error_code(),
+            Some(control_codes::CONTROL_SUPERSEDED),
+            "{resumed:?}"
+        );
+        assert_eq!(
+            detail(&resumed, "superseded_by"),
+            Some(pause.to_string()),
+            "{resumed:?}"
+        );
+        let paused = bench.final_answer(pause);
+        assert_eq!(paused.status, Status::Unchanged, "{paused:?}");
+        assert_eq!(bench.final_answer(held).status, Status::Done);
+        assert_eq!(seen.calls.load(Ordering::Relaxed), 0, "the check never ran");
+        for track in [first, other] {
+            assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(0) });
+        }
     });
 }
 
