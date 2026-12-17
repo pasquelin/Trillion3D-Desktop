@@ -701,10 +701,7 @@ impl Verifier {
                 let Some(mut facts) = self.births.hold() else {
                     return false;
                 };
-                *facts = Tables::default();
-                *state = TrackState::EMPTY;
-                self.published.publish(&state);
-                self.reserved.store(false, Ordering::Relaxed);
+                self.give_back(&mut state, &mut facts);
             }
             journal!(
                 info,
@@ -736,6 +733,15 @@ impl Verifier {
             "the strict verifier judges from now: an object it did not see made is unknown to it"
         );
         false
+    }
+
+    /// Gives back the state and the facts of the objects, both held: the verifier no longer
+    /// reserved, its status published empty. Off the frame.
+    fn give_back(&self, state: &mut TrackState, facts: &mut Tables) {
+        *facts = Tables::default();
+        *state = TrackState::EMPTY;
+        self.published.publish(state);
+        self.reserved.store(false, Ordering::Relaxed);
     }
 
     /// Whether the memory of the verifier was refused for the ask `ask` of
@@ -784,9 +790,7 @@ impl Verifier {
                     self.reserved.store(true, Ordering::Relaxed);
                 }
                 Err(error) => {
-                    *state = TrackState::EMPTY;
-                    self.published.publish(&state);
-                    self.reserved.store(false, Ordering::Relaxed);
+                    self.give_back(&mut state, &mut facts);
                     self.refused_ask
                         .store(ask.wrapping_add(1), Ordering::Relaxed);
                     journal!(
