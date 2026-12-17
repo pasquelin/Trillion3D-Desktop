@@ -248,6 +248,12 @@ dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t
   §3.16 point 5), chacun à sa cadence, ne jamais faire se recouvrir sur un même appareil, du prêt des
   bandes à leur reprise, les graphes de deux images (demande de `presentation.md` ci-dessus) ;
   une image en recouvrement est refusée (`gpu.usage_mismatch`) et comptée, jamais un plantage.
+- *(ajouté le 2026-12-17, amendement 75 ; écrit par l'implémenteur de `gpu-L7` en brouillon, sa
+  validation revient à l'agent qui conduit, DEC-233)* l'entrée de chaque image dit la génération
+  de la place de son étage, `ImageInput::output_generation()`, à côté de `output()` : le temps de
+  la carte se garde par sortie, et un étage neuf repris sur la place d'un étage retiré ne doit pas
+  hériter du sien. **Demande portée** par `frame.md` amendement 68 (brouillon), codée par
+  `gpu-L7` dans `t3dd_frame` (`conductor/lot.rs`, `conductor/cycle.rs`).
 
 **`reglages.md`** (P1) : la ligne `gpu.*` des faits est remplie au §3.6 ; l'exemple de
 `reglages.md` §3.3 lit `gpu.memory_bytes`, le fait publié s'appelle `gpu.memory.budget_bytes`

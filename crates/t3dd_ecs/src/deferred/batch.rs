@@ -31,7 +31,7 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
 use crate::entity::world::{
-    STORAGE_ACCOUNT, World, WorldCells, arrive_adding, link_records, stage_companion,
+    STORAGE_ACCOUNT, World, WorldCells, WorldTally, arrive_adding, link_records, stage_companion,
 };
 use crate::held::room_of;
 use crate::identity::StableIdentity;
@@ -258,19 +258,6 @@ struct BatchLink {
     source: Place,
     target: Place,
     payload: u32,
-}
-
-/// The counters of the creation batches a world keeps for `world.status`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) struct BatchCounters {
-    /// The applications of batches `World` or `Cell` past their part of the step.
-    pub(crate) over_budget: u64,
-    /// The groups bigger than their bound.
-    pub(crate) oversized_groups: u64,
-    /// The rows refused for an identity already held.
-    pub(crate) identities_refused: u64,
-    /// The rows refused for a value whose reference lies deeper than a path can name.
-    pub(crate) values_refused: u64,
 }
 
 /// Where a batch application stopped.
@@ -823,7 +810,7 @@ impl World {
         let elapsed = stopwatch.elapsed().0;
         if !matches!(origin, BatchOrigin::Service { .. }) && elapsed > budget {
             progress.over_budget = true;
-            self.batch_counters.over_budget = self.batch_counters.over_budget.saturating_add(1);
+            WorldTally::add(&self.cells.tally.world_batch_over_budget, 1);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -835,10 +822,10 @@ impl World {
                 rules.world_batch_bytes_per_step
             );
         }
-        self.batch_counters.oversized_groups = self
-            .batch_counters
-            .oversized_groups
-            .saturating_add(u64::from(progress.oversized_groups));
+        WorldTally::add(
+            &self.cells.tally.oversized_groups,
+            u64::from(progress.oversized_groups),
+        );
         if !records.is_empty() {
             self.notify(
                 &records,
@@ -1123,14 +1110,9 @@ impl World {
         progress.identities_refused = progress.identities_refused.saturating_add(refused);
         progress.handles_refused = progress.handles_refused.saturating_add(handles_refused);
         progress.values_refused = progress.values_refused.saturating_add(values_refused);
-        self.batch_counters.identities_refused = self
-            .batch_counters
-            .identities_refused
-            .saturating_add(u64::from(refused));
-        self.batch_counters.values_refused = self
-            .batch_counters
-            .values_refused
-            .saturating_add(u64::from(values_refused));
+        // The identities refused are counted row by row, with the first of them
+        // (`WorldTally::identity_refused`).
+        WorldTally::add(&self.cells.tally.values_refused, u64::from(values_refused));
         outcome
     }
 
@@ -1317,11 +1299,11 @@ fn apply_row<const COMPANIONS: bool>(
         .and_then(|column| column.row(position))
         .and_then(value_as::<StableIdentity>)
         .map(|identity| identity.0);
-    let taken = match identity {
-        Some(id) => cells.index()?.find(id).is_some(),
-        None => false,
+    let holder = match identity {
+        Some(id) => cells.index()?.find(id),
+        None => None,
     };
-    if taken {
+    if let Some(holder) = holder {
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
@@ -1329,11 +1311,16 @@ fn apply_row<const COMPANIONS: bool>(
             "a row of a batch holds a stable identity already held"
         );
         let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
+        // The entity refused: the handle given in advance, if one was; a batch names no
+        // system.
+        let mut refused = EntityHandle::DANGLING;
         if span.reserved
             && let Some(&handle) = section.handles.get(row_index)
         {
             cells.entities_mut()?.release(handle)?;
+            refused = handle;
         }
+        cells.tally.identity_refused(refused, holder, "");
         refuse_row(section, row_index, position)?;
         return Ok(RowDone::Refused);
     }

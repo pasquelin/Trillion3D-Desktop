@@ -4,9 +4,16 @@
 //! tree loses its links and its depth in one move of its row, without an allocation once the
 //! keeper made its room, at once or by the deferred writer.
 
+#[path = "common/kinds.rs"]
+#[expect(
+    dead_code,
+    reason = "the kinds of the tests are shared by several programs of tests; this one declares a count, a mark and a note only"
+)]
+mod kinds;
 #[path = "common/rounds.rs"]
 mod rounds;
 
+use kinds::{Count, Mark, Note};
 use rounds::{MEASURED, WARM};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,28 +27,11 @@ use t3dd_ecs::{
     AppliedFrom, Component, EcsError, EntityHandle, ReflectedValues, StructureKind,
     StructureObserver, StructureRecord, TypeRegistry, World, component_set,
 };
-use t3dd_reflect::Reflect;
 
 use t3dd_base::test_support::Outcome;
 
-/// A count the tests give an entity.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "lot.count")]
-struct Count(u32);
-
-/// A mark the tests give an entity.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "lot.mark")]
-struct Mark(u16);
-
-/// A value keyed by entity: it moves no row.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "lot.note")]
-#[component(storage = "keyed")]
-struct Note(u8);
-
 /// The types of the tests.
-static LOT: t3dd_ecs::ComponentSet = component_set!(lot: Count, Mark, Note);
+static LOT: t3dd_ecs::ComponentSet = component_set!(kinds: Count, Mark, Note);
 
 /// A world of the placement and of the types of the tests.
 fn world() -> Result<World, EcsError> {

@@ -76,6 +76,9 @@ fn levels_of(topology: &CpuTopology) -> FactValue {
                 l1d_bytes: u64::from(level.l1d_bytes),
                 l2_bytes: level.l2_bytes,
                 cores_per_l2: u32::from(level.cores_per_l2),
+                // The topology says no plan of workers: the facade fills it from the plan
+                // applied (docs/design/core.md amendment 49 point 3).
+                frame_workers: 0,
             })
         })
         .collect();

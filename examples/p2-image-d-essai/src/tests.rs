@@ -38,6 +38,37 @@ fn options_into(project: PathBuf) -> Outcome<Options> {
     })
 }
 
+/// A project of a test in a folder of its own named `name`, removed whatever ends the test: the
+/// folder, the project in it, the options of a run into it (`options_into`) and the arguments of
+/// its launch.
+fn test_project(name: &str) -> Outcome<(TestFolder, PathBuf, Options, Vec<String>)> {
+    let folder = TestFolder::new(name);
+    let project = folder.path().join("project");
+    let options = options_into(project.clone())?;
+    let arguments = launch_arguments(folder.path(), &project, &[]);
+    Ok((folder, project, options, arguments))
+}
+
+/// The engine of the example run on a thread of its own, launched with `launch`, the order
+/// of the test pattern of `SIZE` told to `told`, which lends it until the sender given back is
+/// sent to or dropped: that sender, and the thread of the engine.
+fn engine_lending(
+    options: &Options,
+    launch: Vec<String>,
+    told: Sender<Told>,
+) -> (Sender<()>, std::thread::JoinHandle<Result<(), String>>) {
+    let (done, back) = channel();
+    let order = options.order(
+        SIZE,
+        FILE_FORMAT,
+        Then::Lend(back, Some(done.clone())),
+        told,
+    );
+    let arguments = options.engine_arguments(launch);
+    let engine = std::thread::spawn(move || run_engine(arguments, MODULES, order));
+    (done, engine)
+}
+
 /// Fixed (format): `CLEAR_COLOUR` as `rgba8_unorm` writes it.
 const CLEARED_TEXEL: [u8; 4] = [0, 0, 0, u8::MAX];
 
@@ -61,14 +92,8 @@ fn expected(size: Extent) -> Vec<u8> {
 fn the_example_writes_its_test_pattern() -> Outcome {
     let _turn = engine_turn();
     // Removed whatever ends the test; nothing of the person running it is read or written.
-    let folder = TestFolder::new("p2-image-d-essai-project");
-    let project = folder.path().join("project");
-    let options = options_into(project.clone())?;
-    let report = run(
-        &options,
-        launch_arguments(folder.path(), &project, &[]),
-        MODULES,
-    );
+    let (_folder, project, options, launch) = test_project("p2-image-d-essai-project")?;
+    let report = run(&options, launch, MODULES);
     let file = std::fs::read(project.join(DEFAULT_FILE));
     let report = report?;
     let mut reader = png::Decoder::new(std::io::Cursor::new(file?)).read_info()?;
@@ -121,17 +146,12 @@ const BLOCKED_WAIT_MS: u64 = 200;
 #[test]
 fn a_module_gpu_without_an_adapter_stops_the_example() -> Outcome {
     let _turn = engine_turn();
-    let folder = TestFolder::new("p2-image-d-essai-blocked");
-    let project = folder.path().join("project");
+    let (_folder, _, options, launch) = test_project("p2-image-d-essai-blocked")?;
     let options = Options {
         wait_ms: BLOCKED_WAIT_MS,
-        ..options_into(project.clone())?
+        ..options
     };
-    let ran = run(
-        &options,
-        launch_arguments(folder.path(), &project, &[]),
-        WITHOUT_ADAPTER,
-    );
+    let ran = run(&options, launch, WITHOUT_ADAPTER);
     let said = ran.err().map(|error| error.to_string());
     assert_eq!(
         said.as_deref(),
@@ -157,19 +177,9 @@ fn module_list(registry: &Registry) -> Outcome<String> {
 #[test]
 fn the_module_of_the_example_stops_before_gpu() -> Outcome {
     let _turn = engine_turn();
-    let folder = TestFolder::new("p2-image-d-essai-order");
-    let project = folder.path().join("project");
-    let options = options_into(project.clone())?;
+    let (_folder, _, options, launch) = test_project("p2-image-d-essai-order")?;
     let (told, hear) = channel();
-    let (done, back) = channel();
-    let order = options.order(
-        SIZE,
-        FILE_FORMAT,
-        Then::Lend(back, Some(done.clone())),
-        told,
-    );
-    let arguments = options.engine_arguments(launch_arguments(folder.path(), &project, &[]));
-    let engine = std::thread::spawn(move || run_engine(arguments, MODULES, order));
+    let (done, engine) = engine_lending(&options, launch, told);
     let listed = match hear.recv_timeout(options.wait()) {
         Ok(Told::Commands(registry)) => module_list(&registry),
         _ => Err("the module of the example gave no registry".into()),
@@ -199,20 +209,10 @@ fn the_module_of_the_example_stops_before_gpu() -> Outcome {
 #[test]
 fn a_stop_from_outside_while_lent_gives_the_texture_back() -> Outcome {
     let _turn = engine_turn();
-    let folder = TestFolder::new("p2-image-d-essai-outside-stop");
-    let project = folder.path().join("project");
-    let options = options_into(project.clone())?;
+    let (_folder, _, options, launch) = test_project("p2-image-d-essai-outside-stop")?;
     let (told, hear) = channel();
     // Kept until the engine ended: only the stop of the module wakes the thread that lends.
-    let (done, back) = channel::<()>();
-    let order = options.order(
-        SIZE,
-        FILE_FORMAT,
-        Then::Lend(back, Some(done.clone())),
-        told,
-    );
-    let arguments = options.engine_arguments(launch_arguments(folder.path(), &project, &[]));
-    let engine = std::thread::spawn(move || run_engine(arguments, MODULES, order));
+    let (done, engine) = engine_lending(&options, launch, told);
     let mut registry = None;
     let mut lent = false;
     let mut failure = None;

@@ -1268,13 +1268,14 @@ mod calibration_tests {
     use core::time::Duration;
     use std::sync::mpsc;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
-    use t3dd_topology::CpuTopology;
 
     use super::{
         BALL_DONE, BALL_IDLE, calibrate_as_pinger, calibrate_as_ponger, unpark_participant,
     };
-    use crate::participant::{AttachedRole, Scheduler, SchedulerConfig, TaskError};
-    use crate::threads::{CoreOccupancy, NoThreads};
+    use crate::participant::{AttachedRole, SchedulerConfig, TaskError};
+    use crate::test_support::threadless_on;
+    use crate::threads::CoreOccupancy;
+    use t3dd_topology::test_support::one_level_machine;
 
     /// Rounds of the test: each lasts the longest a calibration may, 20 ms.
     const ROUNDS: usize = 25;
@@ -1287,15 +1288,11 @@ mod calibration_tests {
     /// admits ends it sooner than the default, which the shortest of its measures shows
     /// whatever the load (amendment 26 point 22).
     #[test]
-    fn the_calibration_lasts_its_bound() -> Result<(), TaskError> {
+    fn the_calibration_lasts_its_bound() {
         use crate::commands::TaskSpinCalibrationSettings;
 
         let config = SchedulerConfig::for_tests(0, 0);
-        let scheduler = Scheduler::start_with(
-            &config,
-            &CpuTopology::given_one_level(2)?,
-            Box::new(NoThreads),
-        )?;
+        let scheduler = threadless_on(&config, &one_level_machine(2));
         let shared = &scheduler.shared;
         let ms = |ms: u32| t3dd_base::NanoDuration(u64::from(ms) * t3dd_base::NS_PER_MS);
         let shortest = ms(*TaskSpinCalibrationSettings::MAX_MS_RANGE.start());
@@ -1326,7 +1323,6 @@ mod calibration_tests {
             shortest_seen < Duration::from_nanos(default.0),
             "{shortest_seen:?}"
         );
-        Ok(())
     }
 
     /// The pinger that stops at its bound of time writes "done" while the ponger may be
@@ -1334,11 +1330,7 @@ mod calibration_tests {
     #[test]
     fn the_ponger_always_ends_when_the_pinger_stops_at_its_bound() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(0, 0);
-        let scheduler = Scheduler::start_with(
-            &config,
-            &CpuTopology::given_one_level(2)?,
-            Box::new(NoThreads),
-        )?;
+        let scheduler = threadless_on(&config, &one_level_machine(2));
         let pinger = scheduler
             .attach_current_thread(AttachedRole::Participant("pinger"), CoreOccupancy::Sleeping)?;
         let pinger_place = pinger.id().map_or(usize::MAX, |id| id.0);
@@ -1398,26 +1390,40 @@ mod calibration_tests {
 #[cfg(test)]
 mod rule_tests {
     use core::sync::atomic::Ordering;
-    use t3dd_topology::CpuTopology;
 
     use super::{Sleep, StopSearch, stop_searching, wake_worker};
     use crate::fixed::{PooledTask, TaskPayload};
     use crate::participant::{Family, Scheduler, SchedulerConfig, Shared, TaskError};
     use crate::queue::{Band, Shelf, TaskRef};
-    use crate::threads::NoThreads;
+    use t3dd_topology::test_support::one_level_machine;
 
     /// A scheduler without threads whose places are played by hand: four places of
     /// workers (0 to 3), then the attached ones; the frame family said to have workers.
-    fn by_hand() -> Result<Scheduler, TaskError> {
+    fn by_hand() -> Scheduler {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
-        let scheduler = Scheduler::start_with(
+        let scheduler = crate::test_support::threadless_on(
             &config,
-            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
-            Box::new(NoThreads),
-        )?;
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
+        );
         scheduler.shared.tunables.wanted[Family::Frame.rank()].store(2, Ordering::Relaxed);
-        Ok(scheduler)
+        scheduler
+    }
+
+    /// Plays the end of a search by hand: `sleeper` asleep in `family`, the participant of place
+    /// `me`, the last searcher, stops for `why`. Whether `sleeper` was woken: its bit taken.
+    fn last_searcher_wakes(
+        shared: &Shared,
+        family: Family,
+        sleeper: usize,
+        me: usize,
+        why: StopSearch,
+    ) -> bool {
+        let sleepers = &shared.sleep.sleepers[family.rank()];
+        sleepers.insert(sleeper, Ordering::SeqCst);
+        shared.sleep.begin_search(family);
+        stop_searching(shared, family, me, why);
+        !sleepers.remove(sleeper, Ordering::SeqCst)
     }
 
     /// Puts a task on `shelf`, nobody told.
@@ -1438,7 +1444,7 @@ mod rule_tests {
     /// The one that leaves, the last searcher, with `shelf` and `bands` work waiting, and a
     /// frame worker (place 1) and an attached participant (place 5) asleep: who is woken.
     fn leaving_wakes(shelf: bool, bands: bool) -> Result<(bool, bool), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         if shelf {
             waiting_on(shared, Shelf::DeferredForFrame)?;
@@ -1477,20 +1483,21 @@ mod rule_tests {
     /// only as the last searcher; it never wakes another attached participant.
     #[test]
     fn sleeping_passes_the_wake_for_the_shelf_only() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         waiting_on(shared, Shelf::Band(Band::Frame))?;
-        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
-        sleepers.insert(5, Ordering::SeqCst);
         // Bands only: work it takes itself; nobody woken.
-        shared.sleep.begin_search(Family::Frame);
-        stop_searching(
-            shared,
-            Family::Frame,
-            4,
-            StopSearch::Sleeping { attached: true },
+        assert!(
+            !last_searcher_wakes(
+                shared,
+                Family::Frame,
+                5,
+                4,
+                StopSearch::Sleeping { attached: true },
+            ),
+            "nobody woken"
         );
-        assert!(sleepers.remove(5, Ordering::SeqCst), "nobody woken");
+        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         // The shelf alone (the band task taken): a frame worker, not the attached participant.
         assert!(shared.globals.pop(Shelf::Band(Band::Frame)).is_some());
         waiting_on(shared, Shelf::DeferredForFrame)?;
@@ -1517,8 +1524,8 @@ mod rule_tests {
     /// `wake_worker` starts from the place given, takes only places of workers, and counts
     /// the one woken as searching; nobody asleep, it gives its count back.
     #[test]
-    fn wake_worker_starts_where_told_and_wakes_workers_only() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+    fn wake_worker_starts_where_told_and_wakes_workers_only() {
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         for place in [0, 2, 5] {
@@ -1535,23 +1542,18 @@ mod rule_tests {
         assert!(!wake_worker(shared, Family::Frame, 0));
         assert!(sleepers.remove(5, Ordering::SeqCst));
         assert_eq!(shared.sleep.searching(Family::Frame), 1);
-        Ok(())
     }
 
     /// Without workers of service the attached participants take the shelf of steps
     /// (amendment 21 point 7): one that leaves, the last searcher, wakes another asleep.
     #[test]
     fn leaving_wakes_an_attached_for_the_shelf_without_service_workers() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Relaxed);
         waiting_on(shared, Shelf::DeferredForFrame)?;
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(5, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 4, StopSearch::Leaving);
         assert!(
-            !sleepers.remove(5, Ordering::SeqCst),
+            last_searcher_wakes(shared, Family::Service, 5, 4, StopSearch::Leaving),
             "the attached participant woken"
         );
         Ok(())
@@ -1562,19 +1564,15 @@ mod rule_tests {
     /// another asleep.
     #[test]
     fn leaving_wakes_the_service_for_the_shelf_of_steps() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared
             .tunables
             .frame_helps_background
             .store(false, Ordering::Relaxed);
         waiting_on(shared, Shelf::DeferredForFrame)?;
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
         assert!(
-            !sleepers.remove(1, Ordering::SeqCst),
+            last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "the worker of service woken"
         );
         Ok(())
@@ -1582,49 +1580,42 @@ mod rule_tests {
 
     /// The chain, played by hand: the last searcher that found work wakes a sleeper.
     #[test]
-    fn found_by_the_last_searcher_wakes_a_sleeper() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+    fn found_by_the_last_searcher_wakes_a_sleeper() {
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
-        let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Frame);
-        stop_searching(shared, Family::Frame, 0, StopSearch::Found);
-        assert!(!sleepers.remove(1, Ordering::SeqCst), "the sleeper woken");
+        assert!(
+            last_searcher_wakes(shared, Family::Frame, 1, 0, StopSearch::Found),
+            "the sleeper woken"
+        );
         assert_eq!(
             shared.sleep.searching(Family::Frame),
             1,
             "counted as searching"
         );
-        Ok(())
     }
 
     /// The last searcher of service that leaves without work while a deadline is set wakes
     /// a worker of service asleep, to keep it.
     #[test]
-    fn leaving_with_a_deadline_wakes_a_keeper() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+    fn leaving_with_a_deadline_wakes_a_keeper() {
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.sleep.store_deadline(Some((
             t3dd_base::Nanos(u64::MAX - 1),
             &crate::test_support::DOES_NOTHING,
             TaskPayload::default(),
         )));
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
         assert!(
-            !sleepers.remove(1, Ordering::SeqCst),
+            last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "a worker of service woken"
         );
-        Ok(())
     }
 
     /// With a keeper of time in place, the last searcher of service that leaves without
     /// work wakes nobody: the deadline is kept already.
     #[test]
-    fn leaving_with_a_keeper_in_place_wakes_nobody() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+    fn leaving_with_a_keeper_in_place_wakes_nobody() {
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.sleep.store_deadline(Some((
             t3dd_base::Nanos(u64::MAX - 1),
@@ -1632,19 +1623,17 @@ mod rule_tests {
             TaskPayload::default(),
         )));
         assert!(shared.sleep.become_keeper(2).is_some());
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
-        assert!(sleepers.remove(1, Ordering::SeqCst), "nobody woken");
-        Ok(())
+        assert!(
+            !last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
+            "nobody woken"
+        );
     }
 
     /// The keeper running what was due poses the next deadline without a wake; another poser
     /// with no keeper in place wakes a worker of service asleep (amendment 22 point 1).
     #[test]
-    fn only_the_returning_keeper_poses_a_deadline_quietly() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+    fn only_the_returning_keeper_poses_a_deadline_quietly() {
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         let at = Some((
             t3dd_base::Nanos(u64::MAX - 1),
@@ -1671,7 +1660,6 @@ mod rule_tests {
             !sleepers.remove(1, Ordering::SeqCst),
             "the worker asleep woken"
         );
-        Ok(())
     }
 
     /// The service helps the frame: two tasks of a frame wait (a slow helper takes one under
@@ -1679,7 +1667,7 @@ mod rule_tests {
     /// wake to it — wakes another asleep (amendment 11 point 2).
     #[test]
     fn leaving_wakes_the_service_for_frame_work_it_helps_with() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.tunables.service_helps.store(true, Ordering::Relaxed);
         shared
@@ -1688,12 +1676,8 @@ mod rule_tests {
             .store(true, Ordering::Relaxed);
         waiting_on(shared, Shelf::Band(Band::Frame))?;
         waiting_on(shared, Shelf::Band(Band::Frame))?;
-        let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
-        sleepers.insert(1, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Service);
-        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
         assert!(
-            !sleepers.remove(1, Ordering::SeqCst),
+            last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "the worker of service woken"
         );
         Ok(())

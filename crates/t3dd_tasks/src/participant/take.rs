@@ -903,9 +903,8 @@ mod tests {
     };
 
     use super::Seeker;
-    use crate::participant::{Choice, Count, Occupant, Scheduler, SchedulerConfig, TaskError};
+    use crate::participant::{Choice, Count, Occupant, SchedulerConfig, TaskError};
     use crate::queue::{Band, ParticipantMask, TaskRef, Within};
-    use crate::threads::NoThreads;
 
     /// The first queue a thief tries is drawn among the bits set, each with the same chance,
     /// however unevenly they are spaced: places 0 and 1 of 16, then places 3, 64 and 100 of
@@ -978,7 +977,7 @@ mod tests {
         config.throttle.probe = false;
         config.max_participants = Count::Set(4);
         config.steal_domain_first = Choice::On;
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let scheduler = crate::test_support::threadless_on(&config, &topology);
         let shared = &scheduler.shared;
         for place in 0..4_usize {
             let domain = usize::from(place >= 2);

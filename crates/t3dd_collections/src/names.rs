@@ -310,6 +310,12 @@ pub fn find_name(text: &str) -> Option<NameId> {
         .map(|&raw| NameId(raw))
 }
 
+/// `name.max_bytes` in force: the longest text a name holds, what a reader of names bounds a
+/// text it looks for by.
+pub fn name_max_bytes() -> u32 {
+    MAX_BYTES.load(Ordering::Relaxed)
+}
+
 /// What the table of names holds (`name.status`).
 pub fn name_status() -> NameStatus {
     NameStatus {

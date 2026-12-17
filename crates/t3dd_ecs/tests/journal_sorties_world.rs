@@ -171,6 +171,14 @@ fn removals_since_reports_a_gap() -> Outcome {
     Ok(())
 }
 
+/// Fills `made` with entities born with a mark, each its rank in `made`.
+fn create_marked(world: &mut World, made: &mut [EntityHandle]) -> Result<(), EcsError> {
+    for (at, slot) in (0_u32..).zip(made.iter_mut()) {
+        *slot = world.create_now(&mut One(Some(Mark(at))))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn removals_allocate_nothing_once_warm() -> Outcome {
     let mut world = world()?;
@@ -184,9 +192,7 @@ fn removals_allocate_nothing_once_warm() -> Outcome {
     // removals are read: written in both rings and read, without a reserve of the log.
     let mut frame = |world: &mut World, cursor: &mut WorldVersion| -> Result<u64, EcsError> {
         let step = in_node(world, 2)?;
-        for (at, slot) in (0_u32..).zip(made.iter_mut()) {
-            *slot = world.create_now(&mut One(Some(Mark(at))))?;
-        }
+        create_marked(world, &mut made)?;
         for &entity in made.iter().step_by(2) {
             world.remove_now(entity, mark)?;
         }
@@ -223,9 +229,7 @@ fn a_share_reads_the_removals_in_a_step() -> Outcome {
     // the share, in the step, from the version it read last.
     let mut frame = |world: &mut World, cursor: &mut WorldVersion| -> Result<u64, EcsError> {
         let step = in_node(world, 2)?;
-        for (at, slot) in (0_u32..).zip(made.iter_mut()) {
-            *slot = world.create_now(&mut One(Some(Mark(at))))?;
-        }
+        create_marked(world, &mut made)?;
         for &entity in &made {
             world.destroy_now(entity)?;
         }
