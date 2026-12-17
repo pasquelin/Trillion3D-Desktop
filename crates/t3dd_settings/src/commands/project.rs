@@ -1026,6 +1026,40 @@ fn links(
     Ok((extends, after))
 }
 
+/// The edits that write a profile: its links, then the values it keeps of `inherited` that the
+/// call does not give, then those of the call; with the settings the call writes.
+fn profile_edits(
+    service: &mut SettingsService,
+    named: (SettingKey, Selects, NameKey),
+    (extends, after): (Option<NameKey>, Vec<NameKey>),
+    args: &ProfileWriteArgs,
+    inherited: Vec<(SettingKey, EntryValue)>,
+) -> Result<(Vec<FileEdit>, Vec<SettingKey>), CommandError> {
+    let (selector, _, profile) = named;
+    let mut change = vec![FileEdit::SetProfileLinks {
+        selector,
+        name: profile,
+        extends,
+        after,
+    }];
+    let (values, keys) = profile_values(service, named, &args.selector, &args.values)?;
+    change.extend(
+        inherited
+            .into_iter()
+            .filter(|(key, _)| !keys.contains(key))
+            .map(|(key, value)| FileEdit::Set {
+                section: FileSection::Profile {
+                    selector,
+                    name: profile,
+                },
+                key,
+                value,
+            }),
+    );
+    change.extend(values);
+    Ok((change, keys))
+}
+
 /// `setting.profile.create`: a profile written in its file, keeping the form of the file.
 pub(crate) fn profile_create(
     service: &mut SettingsService,
@@ -1046,14 +1080,7 @@ pub(crate) fn profile_create(
     let (extends, after) = links(args.extends.as_deref(), args.after.as_deref(), None)?;
     let (layer, path, held) = profile_file(registry, &args.selector, args.file.as_deref())?;
     let held = held.cloned();
-    let mut change = vec![FileEdit::SetProfileLinks {
-        selector,
-        name: profile,
-        extends,
-        after,
-    }];
-    let (values, keys) = profile_values(service, named, &args.selector, &args.values)?;
-    change.extend(values);
+    let (change, keys) = profile_edits(service, named, (extends, after), args, Vec::new())?;
     let file = FileWork::of(layer, path, held.as_ref(), edits(change, true));
     Ok(AuthorWork::new(service, vec![file]).writes(keys, Aim::Profile { selector, profile }))
 }
@@ -1089,27 +1116,7 @@ pub(crate) fn profile_set(
     } else {
         Vec::new()
     };
-    let mut change = vec![FileEdit::SetProfileLinks {
-        selector,
-        name: profile,
-        extends,
-        after,
-    }];
-    let (values, keys) = profile_values(service, named, &args.selector, &args.values)?;
-    change.extend(
-        inherited
-            .into_iter()
-            .filter(|(key, _)| !keys.contains(key))
-            .map(|(key, value)| FileEdit::Set {
-                section: FileSection::Profile {
-                    selector,
-                    name: profile,
-                },
-                key,
-                value,
-            }),
-    );
-    change.extend(values);
+    let (change, keys) = profile_edits(service, named, (extends, after), args, inherited)?;
     let file = FileWork::of(layer, path, held.as_ref(), edits(change, true));
     let mut work =
         AuthorWork::new(service, vec![file]).writes(keys, Aim::Profile { selector, profile });
