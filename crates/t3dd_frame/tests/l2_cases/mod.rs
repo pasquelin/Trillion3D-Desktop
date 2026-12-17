@@ -25,7 +25,10 @@ use t3dd_frame::conductor::{ConductorStatus, FrameSettings, TrackClockSettings};
 fn assert_every_step_kept(try_with: fn(&FrameSettings) -> ConductorStatus) {
     let defaults = FrameSettings::default();
     let status = try_with(&defaults);
-    assert_eq!(status.holds.pending_blocked, 0, "{status:?}");
+    assert_eq!(
+        status.holds.pending_blocked, 0,
+        "with the defaults, held by max_pending_ticks: {status:?}"
+    );
     let settings = FrameSettings {
         track_clock: TrackClockSettings {
             max_pending_ticks: Some(4),
@@ -35,6 +38,12 @@ fn assert_every_step_kept(try_with: fn(&FrameSettings) -> ConductorStatus) {
         ..defaults
     };
     let status = try_with(&settings);
-    assert_eq!(status.holds.slot_blocked, 0, "{status:?}");
-    assert!(status.holds.pending_blocked > 0, "{status:?}");
+    assert_eq!(
+        status.holds.slot_blocked, 0,
+        "with slots to spare, held for want of a slot: {status:?}"
+    );
+    assert!(
+        status.holds.pending_blocked > 0,
+        "with few steps pending allowed, never held by max_pending_ticks: {status:?}"
+    );
 }

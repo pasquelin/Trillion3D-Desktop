@@ -304,15 +304,21 @@ fn idle_track(name: &str, systems: &[StepSystem]) -> (Rig, Nanos, TrackId, TestS
     (rig, start, track, settings)
 }
 
-/// A rig under `settings` with a track `name` of the probe at 120 steps a second, its
-/// service idle: the rig, the probe, the track and the instant the rig starts at.
-fn probed_idle_track(name: &str, settings: &FrameSettings) -> (Rig, Arc<Probe>, TrackId, Nanos) {
+/// A rig under `settings` with a track `l5.<name>` of the probe at 120 steps a second, its
+/// service idle: the rig, the instant it starts at, the probe and the track.
+fn probed_idle_track(name: &str, settings: &FrameSettings) -> (Rig, Nanos, Arc<Probe>, TrackId) {
     let mut rig = Rig::new(2, settings);
     let probe = Arc::new(Probe::default());
     let service = idle_service(&rig.scheduler);
-    let track = rig.add_track(name, Rate::whole(120), false, &probe, service);
+    let track = rig.add_track(
+        &format!("l5.{name}"),
+        Rate::whole(120),
+        false,
+        &probe,
+        service,
+    );
     let start = rig.conductor.time();
-    (rig, probe, track, start)
+    (rig, start, probe, track)
 }
 
 #[test]
@@ -514,8 +520,8 @@ fn an_entry_dated_at_the_next_step_keeps_awake() {
 #[test]
 fn asleep_track_plays_its_deadline_step_on_time() {
     within(|| {
-        let (mut rig, probe, track, start) =
-            probed_idle_track("l5.deadline", &FrameSettings::default());
+        let (mut rig, start, probe, track) =
+            probed_idle_track("deadline", &FrameSettings::default());
         rig.settle(start);
         assert_eq!(probe.steps_of(track), vec![0]);
         // Asleep after its first step, until the step 9, set by hand: the closing node of the
@@ -548,7 +554,7 @@ fn asleep_track_jumps_at_once_as_fast_as_possible() {
             clock_mode: ClockMode::AsFastAsPossible,
             ..FrameSettings::default()
         };
-        let (mut rig, probe, track, start) = probed_idle_track("l5.fast", &settings);
+        let (mut rig, start, probe, track) = probed_idle_track("fast", &settings);
         // Put asleep at home, before its first lot, until the step 50.
         let until = TickIndex(50);
         let _ = put_to_sleep(&mut rig, track, Some(until));
@@ -802,7 +808,7 @@ fn a_very_long_sleep_is_skipped_at_once() {
             clock_mode: ClockMode::AsFastAsPossible,
             ..FrameSettings::default()
         };
-        let (mut rig, probe, track, start) = probed_idle_track("l5.long_fast", &fast);
+        let (mut rig, start, probe, track) = probed_idle_track("long_fast", &fast);
         let _ = put_to_sleep(&mut rig, track, Some(TickIndex(LONG_UNTIL)));
         rig.cycle(start);
         wait_for("the first lot back", || probe.count_of(track) > 0);
@@ -814,8 +820,8 @@ fn a_very_long_sleep_is_skipped_at_once() {
 #[test]
 fn sleep_and_wake_allocate_nothing() {
     within(|| {
-        let (mut rig, _probe, track, start) =
-            probed_idle_track("l5.allocation", &FrameSettings::default());
+        let (mut rig, start, _probe, track) =
+            probed_idle_track("allocation", &FrameSettings::default());
         rig.settle(start);
         let mut now = start;
         let mut rounds = 0_u64;
