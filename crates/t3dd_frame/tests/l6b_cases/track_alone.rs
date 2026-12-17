@@ -283,3 +283,34 @@ fn control_costs_nothing_without_a_call() {
         assert_eq!(counted, 0, "the conductor allocated without a call");
     });
 }
+
+#[test]
+fn status_says_what_keeps_a_track_awake_and_the_values_asked() {
+    within(|| {
+        let mut bench = Bench::new();
+        let kept = bench.track("l6b.alone.kept_awake", false);
+        let free = bench.track_with("l6b.alone.free", false, &[]);
+        bench.steps_of_time(PLAYED);
+        // The system of the bench runs at each step: it keeps its track awake, said by name
+        // (`frame.md` amendment 14 point 137 (a)).
+        let said = bench.describe(kept);
+        assert_eq!(said.awake_system_count, 1, "{said:?}");
+        assert_eq!(said.awake_systems.len(), 1, "{said:?}");
+        assert!(
+            said.awake_systems
+                .first()
+                .is_some_and(|name| name.ends_with("awake")),
+            "{said:?}"
+        );
+        // A track of no system has nothing that keeps it awake.
+        let alone = bench.describe(free);
+        assert_eq!(alone.awake_system_count, 0, "{alone:?}");
+        assert!(alone.awake_systems.is_empty(), "{alone:?}");
+        // Nothing asked: every value that may be `auto` is the rule `auto`, beside the values in
+        // effect (point 137 (b)).
+        assert_eq!(said.asked.max_ticks_per_job_asked, None);
+        assert_eq!(said.asked.max_backlog_ticks_asked, None);
+        assert_eq!(said.asked.max_pending_ticks_asked, None);
+        assert!(said.counts.max_ticks_per_job > 0, "{said:?}");
+    });
+}

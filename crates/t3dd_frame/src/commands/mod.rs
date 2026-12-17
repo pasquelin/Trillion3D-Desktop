@@ -17,7 +17,7 @@ pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
 pub use board::{
     ConductorCycle, ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, CycleTally,
     HoldWord, MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally,
-    StatusBoard, StatusReader, TrackCounts, TrackHold, TrackProgress,
+    StatusBoard, StatusReader, TrackAsked, TrackCounts, TrackHold, TrackProgress,
 };
 pub(crate) use board::{OnceTable, TouchedMarks, count_of};
 pub use consumers::{

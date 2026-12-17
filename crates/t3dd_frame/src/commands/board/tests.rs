@@ -18,11 +18,12 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use super::{
-    BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorCycle, ConductorEvents, ConductorHolds,
-    ConductorRecord, ConductorTallies, CycleCounts, CycleTally, CycleWords, DueWord, FrameLoad,
-    HoldWord, MainServiceCounts, OutputImages, OutputPlace, OutputRecord, RoleWord, SourceStanding,
-    SourceTally, StateWord, StatusBoard, StatusReader, StepMode, TrackCounts, TrackHold,
-    TrackProgress, TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
+    AWAKE_NAMES_SAID, AwakeBy, BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorCycle,
+    ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts, CycleTally,
+    CycleWords, DueWord, FrameLoad, HoldWord, MainServiceCounts, OutputImages, OutputPlace,
+    OutputRecord, RoleWord, SourceStanding, SourceTally, StateWord, StatusBoard, StatusReader,
+    StepMode, TrackAsked, TrackAwake, TrackCounts, TrackHold, TrackProgress, TrackRecord,
+    ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::commands::{Words, WordsIn, WordsOut};
@@ -342,6 +343,9 @@ fn status_board_sees_a_clock_read_again() -> Outcome {
     assert_eq!(speed(&rig), Some(1.0));
     let mut clock = FrameSettings::default().track_clock;
     clock.time_scale = SimSpeed::new(2.0).ok_or("a speed of two")?;
+    clock.max_step_ticks = Some(5);
+    let asked = |rig: &Rig| rig.reader.track(paused).map(|record| record.asked);
+    assert_eq!(asked(&rig), Some(TrackAsked::default()), "`auto` at first");
     let lots = rig.conductor.track_lots(paused);
     assert!(rig.conductor.read_clock_again(paused, clock), "at home");
     rig.cycle(now)?;
@@ -351,6 +355,12 @@ fn status_board_sees_a_clock_read_again() -> Outcome {
         "no lot of the track left"
     );
     assert_eq!(speed(&rig), Some(2.0), "the speed taken is said");
+    // The value asked is said beside the value in effect (`frame.md` amendment 14 point 137
+    // (b)).
+    assert_eq!(
+        asked(&rig).and_then(|asked| asked.max_step_ticks_asked),
+        Some(5)
+    );
     Ok(())
 }
 
@@ -464,8 +474,21 @@ fn records_read_back_as_written() {
             until: Some(130),
             receipts: 131,
         },
+        asked: TrackAsked {
+            max_ticks_per_job_asked: Some(132),
+            max_backlog_ticks_asked: Some(133),
+            max_pending_ticks_asked: Some(134),
+            max_step_ticks_asked: Some(135),
+            lockstep_substeps_asked: Some(136),
+        },
+        awake: TrackAwake::of(&awake_by(17, &[137, 138, 139])),
     };
     read_back([track]);
+    read_back([TrackRecord {
+        asked: TrackAsked::default(),
+        awake: TrackAwake::default(),
+        ..track
+    }]);
     read_back(RoleWord::ALL.map(|role| TrackRecord { role, ..track }));
     read_back(StateWord::ALL.map(|state| TrackRecord { state, ..track }));
     read_back(StepMode::ALL.map(|step_mode| TrackRecord { step_mode, ..track }));
@@ -507,6 +530,7 @@ fn records_read_back_as_written() {
     let output = OutputRecord {
         live: true,
         output: 101,
+        name: Some(4_000_000_002),
         place: OutputPlace {
             generation: 4_000_000_000,
             leaving: true,
@@ -538,6 +562,10 @@ fn records_read_back_as_written() {
         ..output
     }));
     read_back([false, true].map(|live| OutputRecord { live, ..output }));
+    read_back([OutputRecord {
+        name: None,
+        ..output
+    }]);
     read_back([false, true].map(|leaving| OutputRecord {
         place: OutputPlace {
             leaving,
@@ -652,7 +680,8 @@ fn records_read_back_as_written() {
         ..conductor
     }]);
     // Each record keeps as many words as when its words were written field by field; a track,
-    // three more since, those of its hold.
+    // three more since, those of its hold, then five for the values asked of its clock and nine
+    // for the systems that keep it awake; a stage, one more since, its name.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -660,7 +689,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [40, 17, 4, 45]
+        [54, 18, 4, 45]
     );
 }
 
@@ -726,4 +755,30 @@ fn cycle_counts_read_back_as_stored() {
         words.store(&counts);
         assert_eq!(words.load(), counts);
     }
+}
+
+/// What node 10 would bring of `count` systems keeping a track awake, the first named
+/// `numbers`.
+fn awake_by(count: u32, numbers: &[u32]) -> AwakeBy {
+    let mut by = AwakeBy::default();
+    by.count = count;
+    for (slot, number) in by.names.iter_mut().zip(numbers) {
+        *slot = Some(*number);
+    }
+    by
+}
+
+#[test]
+fn the_names_keeping_a_track_awake_read_back_in_their_order() {
+    let numbers: Vec<u32> = (0..u32::try_from(AWAKE_NAMES_SAID).unwrap_or(u32::MAX))
+        .map(|at| at * 3 + 1)
+        .collect();
+    let full = TrackAwake::of(&awake_by(40, &numbers));
+    assert_eq!(full.numbers().collect::<Vec<_>>(), numbers);
+    assert_eq!(full.count, 40);
+    // Holes are skipped: a name the table had no room for is counted, not named.
+    let mut by = awake_by(3, &[5, 6]);
+    by.names[0] = None;
+    assert_eq!(TrackAwake::of(&by).numbers().collect::<Vec<_>>(), [6]);
+    assert_eq!(TrackAwake::default().numbers().count(), 0);
 }

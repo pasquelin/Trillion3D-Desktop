@@ -205,7 +205,7 @@ impl IdleRecord {
     }
 
     /// A check begins: nothing found yet; the room stays.
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.would_sleep_from = None;
         self.writers.clear();
     }
@@ -603,18 +603,6 @@ pub(crate) mod errors {
                                 hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
         )
         .at_field(field)
-    }
-
-    /// `frame.idle.check` on a track of a group: not checked yet by the hold of a group.
-    pub(crate) fn idle_check_grouped(track: TrackId) -> CommandError {
-        CommandError::new(
-            t3dd_command::codes::UNAVAILABLE,
-            t3dd_base::message!(
-                "the track {track} is in a group: frame.idle.check checks a track alone",
-                track = track;
-                hint = "take the track out of its group, or check it with frame.idle.verify"
-            ),
-        )
     }
 
     /// `steps` of `frame.step` out of 1 to `step_max`.

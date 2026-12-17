@@ -23,6 +23,29 @@ pub(crate) struct AwakeSystems {
     core: bool,
     modules: Vec<(&'static str, ModulePresence)>,
     names: Vec<&'static str>,
+    /// Each of them, in the order they were placed: the number of its name, interned at the
+    /// assembly (none when the table of names had no room for it), and the rank of its module in
+    /// `modules` (none for a system of the core). What `frame.status` says of them
+    /// (`frame.md` amendment 14 point 137 (a)).
+    said: Vec<(Option<u32>, Option<usize>)>,
+}
+
+/// Fixed (format): the most systems keeping a track awake whose names the record of the track
+/// holds for `frame.status`, two to a word; the others are counted.
+pub(crate) const AWAKE_NAMES_SAID: usize = 16;
+
+/// The systems present that kept a track awake at the last decision of its node 10, as the lot
+/// carries them back to the conductor (`frame.md` amendment 14 point 137 (a)): the numbers of
+/// their names, at most `AWAKE_NAMES_SAID`, and how many there were. Filled again only when the
+/// graph of steps or the presence of a module changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct AwakeBy {
+    /// The graph of steps and the presence of the modules it was taken at.
+    seen: Option<(GraphSlot, u64)>,
+    /// The systems present that keep the track awake.
+    pub(crate) count: u32,
+    /// The numbers of the names of the first `AWAKE_NAMES_SAID` of them that have one.
+    pub(crate) names: [Option<u32>; AWAKE_NAMES_SAID],
 }
 
 impl AwakeSystems {
@@ -39,20 +62,31 @@ impl AwakeSystems {
         {
             return;
         }
-        if !self.names.contains(&built.name) {
-            self.names.push(built.name);
-        }
-        match presence {
-            None => self.core = true,
-            Some(flag) => {
-                if !self
+        let module = match presence {
+            None => {
+                self.core = true;
+                None
+            }
+            Some(flag) => Some(
+                match self
                     .modules
                     .iter()
-                    .any(|(module, _)| *module == built.module)
+                    .position(|(module, _)| *module == built.module)
                 {
-                    self.modules.push((built.module, flag.clone()));
-                }
-            }
+                    Some(at) => at,
+                    None => {
+                        self.modules.push((built.module, flag.clone()));
+                        self.modules.len() - 1
+                    }
+                },
+            ),
+        };
+        if !self.names.contains(&built.name) {
+            self.names.push(built.name);
+            let number = t3dd_collections::intern(built.name)
+                .ok()
+                .map(t3dd_collections::NameId::raw);
+            self.said.push((number, module));
         }
     }
 
@@ -62,12 +96,55 @@ impl AwakeSystems {
         core::mem::take(&mut self.names)
     }
 
-    /// Whether one of them is present now: no read for a system of the core, one atomic read
-    /// per module otherwise.
-    fn any_present(&self) -> bool {
-        self.core || self.modules.iter().any(|(_, flag)| flag.is_present())
+    /// Which of them are present now, as bits: the first for the core, then one per module,
+    /// the modules past the bits sharing the last. Zero when none is: one atomic read per
+    /// module.
+    fn present(&self) -> u64 {
+        let mut bits = u64::from(self.core);
+        for (at, (_, flag)) in self.modules.iter().enumerate() {
+            if flag.is_present() {
+                bits |= 1 << (at + 1).min(PRESENCE_BITS - 1);
+            }
+        }
+        bits
+    }
+
+    /// Fills `by`, taken under `graph` with the modules present as `present` says, unless it was
+    /// already: off the steady state of a game, whose modules come and go rarely; no
+    /// allocation.
+    fn fill(&self, by: &mut AwakeBy, graph: GraphSlot, present: u64) {
+        let seen = Some((graph, present));
+        if by.seen == seen {
+            return;
+        }
+        *by = AwakeBy {
+            seen,
+            ..AwakeBy::default()
+        };
+        if present == 0 {
+            return;
+        }
+        let mut place = 0;
+        for &(number, module) in &self.said {
+            let here = module.is_none_or(|at| {
+                self.modules
+                    .get(at)
+                    .is_some_and(|(_, flag)| flag.is_present())
+            });
+            if !here {
+                continue;
+            }
+            by.count = by.count.saturating_add(1);
+            if let (Some(number), Some(slot)) = (number, by.names.get_mut(place)) {
+                *slot = Some(number);
+                place += 1;
+            }
+        }
     }
 }
+
+/// Fixed (format): the bits of the presence of the modules of `AwakeSystems::present`, one word.
+const PRESENCE_BITS: usize = 64;
 
 /// What a track at a variable step needs of the images of the phase master, read at the end of
 /// its last step: only those images play its steps, and a master that draws on demand makes
@@ -210,10 +287,12 @@ impl SleepRule {
             return None;
         }
         let variable = lot.plan.variable_ns.is_some();
+        let present = self.awake.present();
+        self.awake.fill(&mut lot.awake_by, graph, present);
         let request = if switches & SLEEP == 0
             || wrote
             || !lot.mailbox.is_empty()
-            || self.awake.any_present()
+            || present != 0
             || lot.boundary.commands_keep_awake(&lot.world, lot.track())
         {
             SleepRequest::Awake

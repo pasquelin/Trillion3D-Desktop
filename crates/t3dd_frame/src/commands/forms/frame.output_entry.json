@@ -1,6 +1,6 @@
 {
   "name": "frame.output_entry",
-  "fingerprint": 10115469146152199258,
+  "fingerprint": 406913663500839999,
   "schema": {
     "type": "object",
     "properties": {
@@ -8,6 +8,11 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 4294967295
+      },
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "x-t3dd-untrusted": true
       },
       "generation": {
         "type": "integer",
@@ -165,6 +170,12 @@
         "minimum": 0,
         "maximum": 4294967295,
         "description": "Its number: its place, which a stage added after it was removed may take again."
+      },
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "x-t3dd-untrusted": true,
+        "description": "Its name, kept when it was added: the scope of its settings. Empty when the table of\nnames had no room for it."
       },
       "generation": {
         "type": "integer",
@@ -339,6 +350,7 @@
   "values": [
     {
       "output": 1,
+      "name": "main",
       "generation": 2,
       "leaving": true,
       "group": 3,
@@ -370,6 +382,7 @@
     },
     {
       "output": 0,
+      "name": "",
       "generation": 0,
       "leaving": false,
       "group": null,

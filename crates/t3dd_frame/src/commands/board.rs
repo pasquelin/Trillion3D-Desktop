@@ -30,6 +30,7 @@ use crate::conductor::{
     WaitMethod, WaitPrecision,
 };
 use crate::history::HistoryPost;
+use crate::idle::{AWAKE_NAMES_SAID, AwakeBy};
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 use t3dd_base::TickIndex;
 use t3dd_command::{InvocationId, Registry, TopicId};
@@ -291,6 +292,96 @@ in_words! {
         pub due_at: Option<u64>,
         /// The control that holds it.
         pub hold: TrackHold,
+        /// The values of the settings of its clock that may be `auto`, as asked.
+        pub asked: TrackAsked,
+        /// The systems present that kept it awake at its last decision.
+        pub awake: TrackAwake,
+    }
+}
+
+in_words! {
+    /// The values of the settings of the clock of a track that may be `auto`, as asked, beside
+    /// the values in effect (`frame.md` amendment 14 point 137 (b)): none is the rule `auto`.
+    /// Kept in its record, and flattened into the tracks of `frame.status` and
+    /// `frame.track.describe`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.track_asked", default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct TrackAsked {
+        /// `frame.sim.max_ticks_per_job` as asked; none: the rule `auto`.
+        pub max_ticks_per_job_asked: Option<u32>,
+        /// `frame.sim.max_backlog_ticks` as asked; none: the rule `auto`.
+        pub max_backlog_ticks_asked: Option<u32>,
+        /// `frame.pipeline.max_pending_ticks` as asked; none: the rule `auto`.
+        pub max_pending_ticks_asked: Option<u32>,
+        /// `frame.sim.variable.max_step_ticks` as asked; none: the rule `auto`.
+        pub max_step_ticks_asked: Option<u32>,
+        /// `frame.lockstep.substeps` as asked; none: the rule `auto`.
+        pub lockstep_substeps_asked: Option<u32>,
+    }
+}
+
+impl TrackAsked {
+    /// The values `clock` asks.
+    pub(crate) fn of(clock: &crate::conductor::TrackClockSettings) -> Self {
+        Self {
+            max_ticks_per_job_asked: clock.max_ticks_per_job,
+            max_backlog_ticks_asked: clock.max_backlog_ticks,
+            max_pending_ticks_asked: clock.max_pending_ticks,
+            max_step_ticks_asked: clock.max_step_ticks,
+            lockstep_substeps_asked: clock.lockstep_substeps,
+        }
+    }
+}
+
+/// Fixed (format): the words of the names of the systems that keep a track awake, two names to
+/// a word.
+const AWAKE_WORDS: usize = AWAKE_NAMES_SAID.div_ceil(2);
+
+/// Fixed (format): the half of a word of names where no name is.
+const NO_NAME: u64 = u32::MAX as u64;
+
+in_words! {
+    /// The systems present that kept a track awake at the last decision of its node 10
+    /// (`frame.md` amendment 14 point 137 (a)): how many, and the numbers of the names of the
+    /// first `AWAKE_NAMES_SAID`, two to a word.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) struct TrackAwake {
+        /// How many systems present kept it awake.
+        pub(crate) count: u32,
+        /// The numbers of their names, two to a word, the low half first.
+        pub(crate) names: [u64; AWAKE_WORDS],
+    }
+}
+
+impl TrackAwake {
+    /// What `by` says.
+    pub(crate) fn of(by: &AwakeBy) -> Self {
+        let mut names = [NO_NAME | (NO_NAME << 32); AWAKE_WORDS];
+        for (word, pair) in names.iter_mut().zip(by.names.chunks(2)) {
+            let half =
+                |name: Option<&Option<u32>>| name.copied().flatten().map_or(NO_NAME, u64::from);
+            *word = half(pair.first()) | (half(pair.get(1)) << 32);
+        }
+        Self {
+            count: by.count,
+            names,
+        }
+    }
+
+    /// The numbers of the names it holds, in their order.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = u32> + '_ {
+        self.names
+            .iter()
+            .flat_map(|word| [*word & NO_NAME, *word >> 32])
+            .filter(|half| *half != NO_NAME)
+            .filter_map(|half| u32::try_from(half).ok())
+    }
+}
+
+impl Default for TrackAwake {
+    fn default() -> Self {
+        Self::of(&AwakeBy::default())
     }
 }
 
@@ -394,6 +485,9 @@ in_words! {
         pub live: bool,
         /// Its number.
         pub output: u16,
+        /// The number of its interned name, kept when it was added; none when the table of
+        /// names had no room for it.
+        pub name: Option<u32>,
         /// Its place, its group and whether it sets the phase.
         pub place: OutputPlace,
         /// Its images and their times.
@@ -1445,6 +1539,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         Due::NextBeat => (DueWord::NextBeat, None),
     };
     let next = clock.next_tick();
+    let (asked, awake_by) = conductor.track_asked(id);
     TrackRecord {
         live: true,
         track: id.to_raw(),
@@ -1467,6 +1562,8 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         due,
         due_at,
         hold: conductor.track_hold(id),
+        asked,
+        awake: TrackAwake::of(&awake_by),
     }
 }
 
@@ -1481,6 +1578,7 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     Some(OutputRecord {
         live: true,
         output: raw,
+        name: conductor.output_name(output),
         place: OutputPlace {
             generation,
             leaving,

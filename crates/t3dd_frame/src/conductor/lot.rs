@@ -122,6 +122,9 @@ pub struct TrackLot {
     /// The writer of the history of the steps of the track, set when the track is born
     /// (`docs/design/frame.md` amendment 17 point 157 (b)).
     pub(crate) history: Option<crate::history::StepHistory>,
+    /// The systems present that kept the track awake at the last decision of node 10, filled
+    /// again only when they change (`docs/design/frame.md` amendment 14 point 137 (a)).
+    pub(crate) awake_by: crate::idle::AwakeBy,
 }
 
 impl TrackLot {
@@ -161,6 +164,7 @@ impl TrackLot {
             unnamed: UnnamedWrites::default(),
             control: TrackControl::default(),
             history: None,
+            awake_by: crate::idle::AwakeBy::default(),
         }
     }
 

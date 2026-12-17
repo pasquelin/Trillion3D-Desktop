@@ -47,13 +47,14 @@ use super::waiter_choice::WaitChange;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{
-    ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, TouchedMarks, TrackCounts,
-    count_of,
+    ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, TouchedMarks, TrackAsked,
+    TrackCounts, count_of,
 };
 use crate::commands::{StepHold, apply_order, view_of};
 use crate::history::{HistoryPost, StepHistory, steps_for};
 use crate::idle::{
-    ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes, wakes_with_images,
+    AwakeBy, ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes,
+    wakes_with_images,
 };
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::publish::{ConsumerTracks, PublishCursor};
@@ -245,6 +246,13 @@ struct TrackEntry {
     /// The call that paused the track last, the null invocation for a pause of the host or on
     /// a fault: what `frame.paused` says (`frame.md` amendment 17 point 161 (b)).
     paused_by: InvocationId,
+    /// The values of the settings of its clock that may be `auto`, as asked: what `frame.status`
+    /// says beside the values in effect (`frame.md` amendment 14 point 137 (b)). Taken at its
+    /// birth and each time a lot of steps brings the settings of its clock read again.
+    asked: TrackAsked,
+    /// The systems present that kept it awake at the last decision of its node 10, as its last
+    /// lot of steps brought them (amendment 14 point 137 (a)).
+    awake_by: AwakeBy,
     /// By stage, its run of publications on the track (amendment 38 point 2 (a)), read for a
     /// stage that may skip. One place per stage, made when the stage or the track is added.
     runs: Vec<ViewRun>,
@@ -303,6 +311,9 @@ impl TrackEntry {
 /// What the conductor keeps of an output stage.
 struct StageEntry {
     name: NameKey,
+    /// The number of its name, interned when it was added (off the frame): what `frame.status`
+    /// says of it (`frame.md` amendment 14 point 137 (c)); none when the table of names is full.
+    name_number: Option<u32>,
     stage: Box<dyn OutputStage>,
     /// The slot of the graph of its image, which the conductor reserved and holds (`frame.md`
     /// amendment 39 point 6).
@@ -1821,6 +1832,13 @@ impl FrameConductor {
         Some((stage.generation, stage.leaving, group))
     }
 
+    /// The number of the name of the stage of `output`, interned when it was added: what
+    /// `frame.status` says of it (`frame.md` amendment 14 point 137 (c)); none for a place no
+    /// stage holds, or a name the table of names had no room for.
+    pub(crate) fn output_name(&self, output: OutputId) -> Option<u32> {
+        held_at(&self.stages, usize::from(output.0))?.name_number
+    }
+
     /// What `frame.status` says of the requests of stages of its board.
     pub(crate) fn stage_request_counts(&self) -> StageRequestCounts {
         self.board.stage_request_counts()
@@ -2308,6 +2326,8 @@ impl FrameConductor {
             awaiting_last: None,
             through: None,
             paused_by: InvocationId::NONE,
+            asked: TrackAsked::of(&clock),
+            awake_by: AwakeBy::default(),
             runs: vec![ViewRun::Awaiting; self.stages.len()],
             completes: vec![0; self.stages.len()],
             run_read: None,
@@ -2605,6 +2625,9 @@ impl FrameConductor {
         let shown_delay = stage.shown_delay();
         let entry = StageEntry {
             name,
+            name_number: t3dd_collections::intern(name.as_str())
+                .ok()
+                .map(t3dd_collections::NameId::raw),
             graph: slot,
             generation,
             leaving: false,
@@ -3450,6 +3473,14 @@ impl FrameConductor {
                 .map_or(0, |entry| count_of(&entry.refused, LotKind::Service)),
             dated_entries: narrow(track.queue.len()),
         }
+    }
+
+    /// The values of the settings of the clock of the track `id` that may be `auto`, as asked,
+    /// and the systems present that kept it awake at its last decision, as the board keeps them
+    /// (`frame.md` amendment 14 point 137 (a) and (b)); defaults where it has no entry.
+    pub(crate) fn track_asked(&self, id: TrackId) -> (TrackAsked, AwakeBy) {
+        self.entry(id)
+            .map_or_else(Default::default, |entry| (entry.asked, entry.awake_by))
     }
 
     /// The slots the ring of a track at `rate` needs: at least one
@@ -4569,6 +4600,7 @@ impl FrameConductor {
         // What takes effect at the next boundary now, the rest at the next lot of service; a
         // reload the clock no longer asks for leaves the values that waited for it running,
         // said reloaded.
+        entry.awake_by = lot.awake_by;
         if let Some(clock) = clock {
             let waits = entry.clock_waits;
             if follow_clock(
@@ -6435,7 +6467,15 @@ impl FrameConductor {
         };
         lot.prepare(LotKind::Step, notify);
         // What the handlers of control judge on, written only when it changed.
-        lot.control.set_view(view_of(sim, entry.hold));
+        let mut view = view_of(sim, entry.hold);
+        if entry.group.idle_check {
+            // The steps of a `frame.idle.check` of its group: its notes start empty.
+            if !lot.control.view().idle_check {
+                lot.control.idle.clear();
+            }
+            view.idle_check = true;
+        }
+        lot.control.set_view(view);
         // The ends a hold of its group posted, in their order, for node 1 to give back.
         if finishing {
             while let Some(finish) = entry.group.finishes.remove(0) {
@@ -7854,6 +7894,8 @@ fn follow_clock(
     now: Nanos,
 ) -> bool {
     let (mode, master, order) = how;
+    // The values asked, said beside those in effect (`frame.md` amendment 14 point 137 (b)).
+    entry.asked = TrackAsked::of(&clock);
     let wanted = clock.clock_settings(mode, sim.clock.rate(), master);
     if wanted.speed != sim.clock.real_anchor().speed {
         rest.wake(sim, now);

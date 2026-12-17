@@ -48,8 +48,8 @@ mod set {
 
     use super::super::board::{
         ConductorCycle, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts,
-        OutputImages, OutputPlace, OutputRecord, SourceTally, StateWord, StatusReader, TrackCounts,
-        TrackProgress, TrackRecord, ViewRecord, count_of,
+        OutputImages, OutputPlace, OutputRecord, SourceTally, StateWord, StatusReader, TrackAsked,
+        TrackCounts, TrackProgress, TrackRecord, ViewRecord, count_of,
     };
     use super::super::consumers::{ChannelList, ConsumerList};
     use crate::clock::{ClockMode, StepMode};
@@ -224,6 +224,17 @@ mod set {
         /// track alone or a group that plays. Not after a control that failed or stalled, or a
         /// fault out of any control: the next step or resume of the group realigns them.
         pub aligned: Option<bool>,
+        /// The values of the settings of its clock that may be `auto`, as asked, beside the
+        /// values in effect above.
+        #[reflect(flatten)]
+        pub asked: TrackAsked,
+        /// The systems that kept it awake at the end of its last lot of steps, present and run
+        /// at each step (they read the clock, or are declared `always`), in the order they
+        /// were placed: at most 16 named.
+        #[reflect(untrusted)]
+        pub awake_systems: Vec<String>,
+        /// How many systems kept it awake, named above or not.
+        pub awake_system_count: u32,
     }
 
     impl TrackEntry {
@@ -260,6 +271,13 @@ mod set {
                 hold_until: record.hold.until,
                 held_answers: record.hold.receipts,
                 aligned: None,
+                asked: record.asked,
+                awake_systems: record
+                    .awake
+                    .numbers()
+                    .map(|number| name_of(number).to_owned())
+                    .collect(),
+                awake_system_count: record.awake.count,
             }
         }
 
@@ -409,6 +427,10 @@ mod set {
     pub struct OutputEntry {
         /// Its number: its place, which a stage added after it was removed may take again.
         pub output: u32,
+        /// Its name, kept when it was added: the scope of its settings. Empty when the table of
+        /// names had no room for it.
+        #[reflect(untrusted)]
+        pub name: String,
         /// Its place, its group and whether it sets the phase.
         #[reflect(flatten)]
         pub place: OutputPlace,
@@ -497,6 +519,7 @@ mod set {
                     })
                     .collect(),
                 output: u32::from(record.output),
+                name: record.name.map_or("", name_of).to_owned(),
                 place: record.place,
                 images: record.images,
                 redraw,
@@ -1289,12 +1312,20 @@ mod set {
     /// every write is noted with the systems that wrote, as `frame.idle.verify` does. The answer
     /// comes once the track is paused again: the first step the sleep would have skipped, and
     /// each system that wrote in such a step, at its first; none when the activation declared
-    /// is right. Refused on a track that is not paused, while another control holds it, and on
-    /// a track of a group.
+    /// is right. Refused on a track that is not paused, and while another control holds it. On
+    /// a track of a group, the whole group plays the steps, realigned and checked first, each
+    /// track watched as a track alone; the answer says the track the call named.
     #[command(
         name = "frame.idle.check",
         effect = control,
-        errors(NOT_PAUSED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_STALLED),
+        errors(
+            NOT_PAUSED,
+            CONTROL_IN_PROGRESS,
+            CONTROL_LOT_FAILED,
+            CONTROL_SUPERSEDED,
+            CONTROL_GROUP_CHANGED,
+            CONTROL_STALLED
+        ),
         example(args = "{\"ticks\":120}"),
     )]
     fn frame_idle_check(
@@ -1314,7 +1345,7 @@ mod set {
             ..IdleCheckResult::default()
         };
         if view.grouped {
-            return Err(control_errors::idle_check_grouped(track));
+            return hold_for_group(ctx, ControlAsk::IdleCheck { ticks: args.ticks });
         }
         match view.state {
             ControlState::Playing => return Err(control_errors::not_paused(track)),

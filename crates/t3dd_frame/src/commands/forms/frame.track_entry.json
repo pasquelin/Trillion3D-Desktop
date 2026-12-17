@@ -1,6 +1,6 @@
 {
   "name": "frame.track_entry",
-  "fingerprint": 10426844051929203085,
+  "fingerprint": 6626355536633567180,
   "schema": {
     "type": "object",
     "properties": {
@@ -235,6 +235,79 @@
             "type": "null"
           }
         ]
+      },
+      "max_ticks_per_job_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "max_backlog_ticks_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "max_pending_ticks_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "max_step_ticks_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "lockstep_substeps_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "awake_systems": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-t3dd-kind": "text",
+          "x-t3dd-untrusted": true
+        }
+      },
+      "awake_system_count": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
       }
     },
     "additionalProperties": false,
@@ -514,6 +587,86 @@
           }
         ],
         "description": "Whether the tracks of its group, all paused, are paused at the same step; none for a\ntrack alone or a group that plays. Not after a control that failed or stalled, or a\nfault out of any control: the next step or resume of the group realigns them."
+      },
+      "max_ticks_per_job_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`frame.sim.max_ticks_per_job` as asked; none: the rule `auto`."
+      },
+      "max_backlog_ticks_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`frame.sim.max_backlog_ticks` as asked; none: the rule `auto`."
+      },
+      "max_pending_ticks_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`frame.pipeline.max_pending_ticks` as asked; none: the rule `auto`."
+      },
+      "max_step_ticks_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`frame.sim.variable.max_step_ticks` as asked; none: the rule `auto`."
+      },
+      "lockstep_substeps_asked": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`frame.lockstep.substeps` as asked; none: the rule `auto`."
+      },
+      "awake_systems": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-t3dd-kind": "text",
+          "x-t3dd-untrusted": true
+        },
+        "description": "The systems that kept it awake at the end of its last lot of steps, present and run\nat each step (they read the clock, or are declared `always`), in the order they\nwere placed: at most 16 named."
+      },
+      "awake_system_count": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "How many systems kept it awake, named above or not."
       }
     },
     "additionalProperties": false,
@@ -560,7 +713,16 @@
       "hold": "group_stepping",
       "hold_until": "26",
       "held_answers": 27,
-      "aligned": true
+      "aligned": true,
+      "max_ticks_per_job_asked": 28,
+      "max_backlog_ticks_asked": null,
+      "max_pending_ticks_asked": 29,
+      "max_step_ticks_asked": null,
+      "lockstep_substeps_asked": 30,
+      "awake_systems": [
+        "spin"
+      ],
+      "awake_system_count": 31
     },
     {
       "track": 0,
@@ -602,7 +764,14 @@
       "hold": "",
       "hold_until": null,
       "held_answers": 0,
-      "aligned": null
+      "aligned": null,
+      "max_ticks_per_job_asked": null,
+      "max_backlog_ticks_asked": null,
+      "max_pending_ticks_asked": null,
+      "max_step_ticks_asked": null,
+      "lockstep_substeps_asked": null,
+      "awake_systems": [],
+      "awake_system_count": 0
     }
   ]
 }

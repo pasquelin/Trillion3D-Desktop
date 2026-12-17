@@ -5,15 +5,18 @@
 //! `develop` held them at `c1b2614e5`, before the parts, passed through the `form_of` of this
 //! branch, for the values below and the default value. The form of a track gained since the four
 //! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `frame.md` amendment 14
-//! point 137 (e), amendment 19 point 177), written once more; the form of the conductor gained
-//! the time of its last cycle (`cycle_ns`, amendment 14 point 137 (d)), written once more.
+//! point 137 (e), amendment 19 point 177), written once more, then the values asked of its clock
+//! and the systems that keep it awake (amendment 14 point 137 (a) and (b)), written once more; the
+//! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
+//! (d)), written once more; the form of a stage gained its name (point 137 (c)), written once
+//! more.
 
 use t3dd_command::test_support::written_as_kept;
 
 use super::{
     ActivityHolderEntry, ConductorCycle, ConductorEntry, ConductorEvents, ConductorHolds,
     ConductorTallies, CycleTally, MainServiceCounts, OutputEntry, OutputImages, OutputPlace,
-    SourceEntry, SourceTally, TrackCounts, TrackEntry, TrackProgress, ViewRunEntry,
+    SourceEntry, SourceTally, TrackAsked, TrackCounts, TrackEntry, TrackProgress, ViewRunEntry,
 };
 use crate::conductor::FrameLoad;
 
@@ -152,6 +155,15 @@ fn a_track_is_answered_as_before() -> Result<(), String> {
         hold_until: Some(26),
         held_answers: 27,
         aligned: Some(true),
+        asked: TrackAsked {
+            max_ticks_per_job_asked: Some(28),
+            max_backlog_ticks_asked: None,
+            max_pending_ticks_asked: Some(29),
+            max_step_ticks_asked: None,
+            lockstep_substeps_asked: Some(30),
+        },
+        awake_systems: vec!["spin".to_owned()],
+        awake_system_count: 31,
     };
     written_as_kept(
         &[&now, &TrackEntry::default()],
@@ -164,6 +176,7 @@ fn a_track_is_answered_as_before() -> Result<(), String> {
 fn an_output_stage_is_answered_as_before() -> Result<(), String> {
     let now = OutputEntry {
         output: 1,
+        name: "main".to_owned(),
         place: OutputPlace {
             generation: 2,
             leaving: true,

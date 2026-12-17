@@ -1,7 +1,7 @@
-//! `frame.idle.check` on a track alone (`docs/design/frame.md` amendment 14 point 131): the
-//! steps of a `frame.step`, each watched as `frame.idle.verify` watches them; the answer says
+//! `frame.idle.check` (`docs/design/frame.md` amendment 14 point 131, amendment 66 point 16):
+//! the steps of a `frame.step`, each watched as `frame.idle.verify` watches them; the answer says
 //! the first step the sleep would have skipped and each system that wrote in such a step, at
-//! its first.
+//! its first. On a track of a group, the whole group plays the steps, each track watched.
 
 use t3dd_base::TickIndex;
 use t3dd_command::Status;
@@ -133,5 +133,44 @@ fn a_resume_cuts_a_check_short() {
         assert!(result.cut_short, "{result:?}");
         assert!(result.ticks_played < 10_000, "{result:?}");
         assert_eq!(bench.final_answer(resume).status, Status::Done);
+    });
+}
+
+#[test]
+fn a_check_on_a_group_plays_the_group_together() {
+    within(|| {
+        let mut bench = Bench::new();
+        let quiet = bench.track_with("l6b.check.group.quiet", true, &[]);
+        let other = bench.track_with("l6b.check.group.other", true, &[]);
+        bench.group(&[quiet, other], None);
+        let call = bench.call(
+            quiet,
+            FrameIdleCheckCommand::NAME,
+            &format!(r#"{{"ticks":{TICKS}}}"#),
+        );
+        let answer = bench.final_answer(call);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        let result = result_of::<IdleCheckResult>(&answer);
+        assert_eq!(result.track, u32::from(quiet.to_raw()));
+        assert_eq!(result.ticks_played, TICKS, "{result:?}");
+        assert!(!result.cut_short, "{result:?}");
+        assert!(result.would_sleep_from.is_some(), "{result:?}");
+        assert!(result.writers.is_empty(), "{result:?}");
+        // Both tracks played the steps, and pause again at the same step.
+        for track in [quiet, other] {
+            assert_eq!(
+                bench.state(track),
+                TrackState::Paused {
+                    at: TickIndex(TICKS)
+                },
+                "{track:?}"
+            );
+        }
+        // A check on a group that plays is refused, as a step is.
+        let resume = bench.call(other, FrameResumeCommand::NAME, "{}");
+        assert_eq!(bench.final_answer(resume).status, Status::Done);
+        let refused = bench.call(quiet, FrameIdleCheckCommand::NAME, r#"{"ticks":1}"#);
+        let answer = bench.final_answer(refused);
+        assert_eq!(answer.error_code(), Some(control_codes::NOT_PAUSED));
     });
 }

@@ -37,6 +37,9 @@ pub(super) struct MemberHold {
     pub(super) faulted: bool,
     /// Its next lot of service runs the check of its group (node S0, point 153).
     pub(super) checks: bool,
+    /// The steps its group plays are those of a `frame.idle.check` (`frame.md` amendment 66
+    /// point 16): its lots carry the check of the sleep, as those of a track alone do.
+    pub(super) idle_check: bool,
     /// The ends of the calls it received that the hold posted: moved into its cell when its lot
     /// of no step leaves (point 156 (c)).
     pub(super) finishes: InlineVec<ControlFinish, LOOP_HELD_PLACES>,
@@ -57,6 +60,9 @@ struct Receipt {
 enum Next {
     /// Play this many steps, then pause again.
     Steps(u64),
+    /// Play this many steps under the check of the sleep of a `frame.idle.check`, then pause
+    /// again.
+    Check(u64),
     /// Play again.
     Resume,
 }
@@ -528,7 +534,7 @@ impl FrameConductor {
                 self.answer(receipt, end);
             }
             ControlAsk::Pause => self.open_stop(group, &members, receipt, (None, stall), now),
-            ControlAsk::Step { .. } if !all => {
+            ControlAsk::Step { .. } | ControlAsk::IdleCheck { .. } if !all => {
                 self.answer(
                     receipt,
                     ControlEnd::Failed(control_errors::not_paused(track)),
@@ -555,12 +561,15 @@ impl FrameConductor {
             ControlAsk::Resume => {
                 self.open_stop(group, &members, receipt, (Some(Next::Resume), stall), now)
             }
-            // Refused by its handler on a track of a group; a track that joined a group since
-            // its lot left is refused here the same way.
-            ControlAsk::IdleCheck { .. } => {
-                self.answer(
+            // The steps of a step, each track of the group checked as a track alone is
+            // (`frame.md` amendment 66 point 16).
+            ControlAsk::IdleCheck { ticks } => {
+                self.open_stop(
+                    group,
+                    &members,
                     receipt,
-                    ControlEnd::Failed(control_errors::idle_check_grouped(track)),
+                    (Some(Next::Check(ticks)), stall),
+                    now,
                 );
             }
         }
@@ -624,7 +633,7 @@ impl FrameConductor {
                 }
                 for kept in hold.receipts.iter() {
                     let next = self.first_unplanned(kept.track, now);
-                    let end = stepped(from, next, true, hold.realigned_from.clone());
+                    let end = steps_end(kept, from, next, true, hold.realigned_from.clone());
                     self.post_end(kept, end);
                 }
                 let resumed_at = self.next_of(track);
@@ -737,8 +746,8 @@ impl FrameConductor {
                     let hold = self.end_hold(place);
                     for receipt in hold.receipts.iter() {
                         let end = match receipt.ask {
-                            ControlAsk::Step { .. } => {
-                                stepped(receipt.from, at, true, MemberSteps::default())
+                            ControlAsk::Step { .. } | ControlAsk::IdleCheck { .. } => {
+                                steps_end(receipt, receipt.from, at, true, MemberSteps::default())
                             }
                             _ => ControlEnd::Paused {
                                 paused_at: at,
@@ -755,7 +764,7 @@ impl FrameConductor {
             HoldKind::Stepping { from, until } if all_at(self, Some(until)) => {
                 let hold = self.end_hold(place);
                 for receipt in hold.receipts.iter() {
-                    let end = stepped(from, until, false, hold.realigned_from.clone());
+                    let end = steps_end(receipt, from, until, false, hold.realigned_from.clone());
                     self.post_end(receipt, end);
                 }
             }
@@ -802,7 +811,8 @@ impl FrameConductor {
     fn proceed(&mut self, place: usize, next: Next, at: TickIndex, now: Nanos) {
         let members = self.members_at(place);
         match next {
-            Next::Steps(steps) => {
+            Next::Steps(steps) | Next::Check(steps) => {
+                let idle_check = matches!(next, Next::Check(_));
                 let until = TickIndex(at.0.saturating_add(steps));
                 if let Some(hold) = self.holds.get_mut(place) {
                     hold.kind = HoldKind::Stepping { from: at, until };
@@ -814,6 +824,7 @@ impl FrameConductor {
                     self.set_paused(*member, false, now);
                     if let Some(held) = self.member(*member) {
                         held.stop = Some(until);
+                        held.idle_check = idle_check;
                     }
                 }
             }
@@ -901,6 +912,7 @@ impl FrameConductor {
             if let Some(held) = self.member(*member) {
                 held.held = false;
                 held.stop = None;
+                held.idle_check = false;
             }
             self.touched.track(*member);
         }
@@ -1143,5 +1155,24 @@ impl FrameConductor {
     /// What a hold asks of `track`.
     fn member(&mut self, track: TrackId) -> Option<&mut MemberHold> {
         entry_in(&mut self.entries, track).map(|entry| &mut entry.group)
+    }
+}
+
+/// The end of the steps `receipt` asked, played from `from` up to `next`: those of a
+/// `frame.idle.check` say the steps checked, its notes added by node 1 from the cell of the
+/// track that received it; those of a `frame.step`, the steps played.
+fn steps_end(
+    receipt: &Receipt,
+    from: TickIndex,
+    next: TickIndex,
+    cut_short: bool,
+    realigned_from: MemberSteps,
+) -> ControlEnd {
+    match receipt.ask {
+        ControlAsk::IdleCheck { .. } => ControlEnd::IdleChecked {
+            ticks_played: next.0.saturating_sub(from.0),
+            cut_short,
+        },
+        _ => stepped(from, next, cut_short, realigned_from),
     }
 }
