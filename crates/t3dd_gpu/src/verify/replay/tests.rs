@@ -1357,7 +1357,8 @@ fn the_ring_of_faults_finds_a_fingerprint_in_its_table() {
         count: 1,
         seen: 0,
     };
-    let mut ring = FaultRing::with_places(PLACES, (0, 0));
+    let mut ring =
+        FaultRing::with_places(PLACES, (0, 0)).unwrap_or_else(|error| panic!("a ring: {error}"));
     let index_room = ring.index.capacity();
     for pass in 0..FOUND {
         assert!(ring.keep(fault(pass)), "new: {pass}");
@@ -1399,4 +1400,41 @@ fn the_log_of_the_cases_follows_the_largest_texture() {
         cuts.saturating_mul(undo_cases_per_cut(u32::MAX))
     );
     assert_eq!(undo_cases_per_cut(u32::MAX), 32);
+}
+
+/// Its memory refused, the verifier stays off and says so; it is not tried again at each service
+/// point, only once `gpu.validate.tracking` is carried again, and then turns on. Faults seen
+/// failing: the reservation tried at each service point (on at the second, the refusal spent);
+/// the refusal kept for the next ask (never on again).
+#[test]
+fn a_refused_reservation_waits_for_the_setting_carried_again() {
+    let device = tracked_device();
+    let status = |device: &GpuDevice| {
+        device
+            .verify
+            .status(false, &mut |_| {})
+            .unwrap_or_else(|error| panic!("the status: {error}"))
+    };
+    device.verify.want_tracking(false);
+    assert!(!device.verify.serve());
+    device.verify.refuse_reservations(1);
+    device.verify.want_tracking(true);
+    assert!(!device.verify.serve());
+    let refused = status(&device);
+    assert!(!refused.tracking && refused.refused, "{refused:?}");
+    assert!(
+        !device.verify.reserved.load(Ordering::Relaxed),
+        "nothing kept"
+    );
+    for _ in 0..3 {
+        assert!(!device.verify.serve());
+    }
+    assert!(
+        !status(&device).tracking,
+        "not tried again at each service point"
+    );
+    device.verify.want_tracking(true);
+    assert!(!device.verify.serve());
+    let on = status(&device);
+    assert!(on.tracking && !on.refused, "{on:?}");
 }

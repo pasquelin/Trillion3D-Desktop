@@ -75,15 +75,20 @@ const BYTES: usize = 4;
 /// their tables, asked of the allocator at zero (a slot of generation 0 holds nothing): a page is
 /// given once a slot of it is written, so that their reservation follows nothing of the capacity
 /// (`docs/design/gpu.md` amendment 20 line 9 (b)).
-#[derive(Debug)]
-struct Tables {
+#[derive(Debug, Default)]
+pub(crate) struct Tables {
     buffers: Box<[AtomicU64]>,
     textures: Box<[AtomicU64]>,
 }
 
 impl Tables {
-    /// The tables of `buffers` and `textures` slots.
-    fn of(buffers: usize, textures: usize) -> Result<Self, GpuError> {
+    /// The tables of `buffers` and `textures` slots, reserved, not yet in force
+    /// ([`Births::replace`]).
+    ///
+    /// # Errors
+    ///
+    /// `gpu.processor_memory_refused` when the allocator refuses their memory.
+    pub(crate) fn of(buffers: usize, textures: usize) -> Result<Self, GpuError> {
         let words = |count: usize| {
             zeroed_atomics_u64(count.saturating_mul(BIRTH_WORDS)).map_err(
                 |refused: ZeroedRefused| GpuError::ProcessorMemoryRefused {
@@ -127,32 +132,23 @@ pub(crate) struct Births {
 }
 
 impl Births {
-    /// The facts of `buffers` buffers and `textures` textures: none for a verifier that does not
-    /// track, which reserves none.
-    ///
-    /// # Errors
-    ///
-    /// `gpu.processor_memory_refused` when the allocator refuses their memory.
-    pub(crate) fn new(buffers: usize, textures: usize) -> Result<Self, GpuError> {
-        Ok(Self {
-            tables: AtomicRefCell::new(Tables::of(buffers, textures)?),
-        })
+    /// The facts of no object: a verifier that does not track reserves none.
+    pub(crate) fn none() -> Self {
+        Self {
+            tables: AtomicRefCell::new(Tables::default()),
+        }
     }
 
-    /// Reserves the facts of `buffers` buffers and `textures` textures in place of those held,
-    /// none given back by zeros: at a service point, off the frame. `Ok(false)` while a creation
-    /// or a judgement reads them: nothing changed, the service point asks again. The facts held
-    /// before are forgotten: an object made before is unknown.
-    ///
-    /// # Errors
-    ///
-    /// `gpu.processor_memory_refused` when the allocator refuses their memory: nothing changed.
-    pub(crate) fn reserve(&self, buffers: usize, textures: usize) -> Result<bool, GpuError> {
-        let Ok(mut tables) = self.tables.try_borrow_mut() else {
-            return Ok(false);
+    /// Puts `tables`, reserved before, in place of those held, which are given back: at a
+    /// service point, off the frame. `false` while a creation or a judgement reads them: nothing
+    /// changed, the service point asks again. The facts held before are forgotten: an object
+    /// made before is unknown.
+    pub(crate) fn replace(&self, tables: Tables) -> bool {
+        let Ok(mut held) = self.tables.try_borrow_mut() else {
+            return false;
         };
-        *tables = Tables::of(buffers, textures)?;
-        Ok(true)
+        *held = tables;
+        true
     }
 
     /// Writes the facts of `object`, just made: called by the thread that made it, whose slot

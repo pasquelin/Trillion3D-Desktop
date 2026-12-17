@@ -71,6 +71,9 @@ pub(crate) struct ValidateStatus {
     pub(crate) since_mark: u64,
     /// The changes not undone after a list not sent, their log full.
     pub(crate) lost_undo: u64,
+    /// Whether the memory of the verifier was refused for what `gpu.validate.tracking` asks: it
+    /// stays off, and tries again once the setting is set again.
+    pub(crate) refused: bool,
     /// The faults of the ring, each once, since the last mark (or since the opening).
     pub(crate) faults: Vec<FaultLine>,
 }
@@ -111,6 +114,7 @@ fn status_of(device: &GpuDevice, from_start: bool) -> Result<ValidateStatus, cra
         found: status.found,
         since_mark: status.since_mark,
         lost_undo: status.lost_undo,
+        refused: status.refused,
         faults,
     })
 }

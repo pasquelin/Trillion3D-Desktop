@@ -74,7 +74,9 @@ Without arguments, the faults found since the last `gpu.validate.clear`; with `f
 every fault the ring kept since the opening. The answer also gives the cases of subresources
 taken and reserved (`cases`, `capacity`), the textures followed whole because the cases ran out
 (`coarse`), the faults found since the opening and since the mark (`found`, `since_mark`), and
-the changes the verifier could not undo after a list that did not leave (`lost_undo`).
+the changes the verifier could not undo after a list that did not leave (`lost_undo`), and
+whether the system refused the verifier its memory (`refused`): it then stays off, says so in
+the journal, and tries again once `gpu.validate.tracking` is set again.
 
 `gpu.validate.clear` marks the faults read: the next `gpu.validate.status` says only those found
 after. It answers how many were under the mark. The ring keeps them: `from_start` still says
