@@ -1239,6 +1239,17 @@ mod tests {
         Ok(())
     }
 
+    /// Opens a step of two nodes past `cursor` and enters its first node; the step opened.
+    fn open_at_first_node(
+        world: &mut World,
+        cursor: WorldVersion,
+    ) -> Result<VersionRange, EcsError> {
+        let step = VersionRange::after(cursor, 2);
+        world.open_step(step, next_test_time(world))?;
+        world.enter_node(step.start)?;
+        Ok(step)
+    }
+
     /// Without a removal after its version, a reader of the removals reads one word and never
     /// borrows the log: it answers while the log is held by a writer, with nothing; past a
     /// removal, it borrows the log, and a log held is refused, `Busy`, as `log_since` is
@@ -1249,9 +1260,7 @@ mod tests {
         let mut world = test_world(crate::TypeRegistry::new())?;
         let cursor = world.version();
         // A step of births alone.
-        let step = VersionRange::after(cursor, 2);
-        world.open_step(step, next_test_time(&world))?;
-        world.enter_node(step.start)?;
+        let step = open_at_first_node(&mut world, cursor)?;
         for _ in 0..100 {
             world.create_now(&mut Nothing)?;
         }
@@ -1295,9 +1304,7 @@ mod tests {
         use crate::test_support::{Nothing, close_step, test_world};
         let mut world = test_world(crate::TypeRegistry::new())?;
         let cursor = world.version();
-        let step = VersionRange::after(cursor, 2);
-        world.open_step(step, next_test_time(&world))?;
-        world.enter_node(step.start)?;
+        let step = open_at_first_node(&mut world, cursor)?;
         close_step(&mut world, step);
         let nothing = RemovalsAfter::NONE;
         {
