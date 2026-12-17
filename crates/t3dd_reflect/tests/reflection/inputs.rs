@@ -290,10 +290,10 @@ fn refusals_by_the_three_inputs() -> Outcome {
         assert_eq!(&toml[errors[0].span.start..errors[0].span.end], written);
         let mut by_tree = Spawn::default();
         let tree_errors = read_toml_tree(toml, &mut by_tree, UnknownFields::Refuse)?;
-        assert_eq!(tree_errors.len(), 1);
         assert_eq!(
-            (tree_errors[0].error, tree_errors[0].path),
-            (refusal, path(&[0])?)
+            the_only_refusal(&tree_errors),
+            Some((refusal, path(&[0])?)),
+            "{toml}: {tree_errors:?}"
         );
         assert_eq!(
             &toml[tree_errors[0].span.start..tree_errors[0].span.end],

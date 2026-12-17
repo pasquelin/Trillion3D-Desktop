@@ -263,9 +263,7 @@ fn a_time_code_given_but_refused_keeps_its_format_checked() -> Outcome {
     // The time code in place fits 24 images per second, not NTSC; the one given is refused
     // (no `;` under NTSC, or not a time code): the time code stays, so the format is refused.
     for cue in ["00:01:00:00", "not a time code"] {
-        let mut events = one_field("format", &NTSC_EVENTS);
-        events.pop();
-        events.extend([E::Key("cue"), E::Text(cue), E::TableEnd]);
+        let events = ntsc_then(&[E::Key("cue"), E::Text(cue)]);
         let mut track = Track {
             cue: Some(MINUTE),
             ..Track::default()
@@ -350,19 +348,24 @@ fn the_names_inside_a_value_put_back_go_with_it() -> Outcome {
     Ok(())
 }
 
-/// The events of a table that gives the format of NTSC and the two time codes of `stamps`.
-fn ntsc_and_stamps<'e>(first: &'e str, second: &'e str) -> Vec<E<'e>> {
+/// The events of a table that gives the format of NTSC, then the events `fields`.
+fn ntsc_then<'e>(fields: &[E<'e>]) -> Vec<E<'e>> {
     let mut events = one_field("format", &NTSC_EVENTS);
     events.pop();
-    events.extend([
+    events.extend_from_slice(fields);
+    events.push(E::TableEnd);
+    events
+}
+
+/// The events of a table that gives the format of NTSC and the two time codes of `stamps`.
+fn ntsc_and_stamps<'e>(first: &'e str, second: &'e str) -> Vec<E<'e>> {
+    ntsc_then(&[
         E::Key("stamps"),
         E::ListStart,
         E::Text(first),
         E::Text(second),
         E::ListEnd,
-        E::TableEnd,
-    ]);
-    events
+    ])
 }
 
 #[test]

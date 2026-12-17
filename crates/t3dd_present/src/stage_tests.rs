@@ -1002,10 +1002,11 @@ fn a_refused_lend_is_a_lost_image_never_a_crash() {
         "the list of the other taken back"
     );
     drop(device);
-    let before = bench.output_of(window).map_or(0, |(_, shared)| {
-        OutputCounters::read(&shared.counters.presented)
-    });
-    assert!(bench.presented(window, before + 1), "the output goes on");
+    let shared = bench.shared_of(window);
+    assert!(
+        bench.presents_more(window, &shared, 1),
+        "the output goes on"
+    );
 }
 
 /// A list of the tapes lost after a fault of a node: the image lost `ImageAborted`, counted once
@@ -1031,8 +1032,7 @@ fn a_lost_list_rebuilds_the_output_once() {
         shared.counters.lost(LostReason::ImageAborted) >= 1,
         "the image lost, said"
     );
-    let before = OutputCounters::read(&shared.counters.presented);
-    let again = bench.presented(window, before + IMAGES);
+    let again = bench.presents_more(window, &shared, IMAGES);
     assert!(
         again,
         "the output rebuilt presents again: {}",
@@ -1824,9 +1824,8 @@ fn resize_never_waits_for_gpu_idle() {
     for round in 0..FIRST_RESIZES {
         bench.hold_the_card(true);
         // One image presented that the card never reaches: in flight when the window is resized.
-        let before = OutputCounters::read(&shared.counters.presented);
         assert!(
-            bench.presented(window, before + 1),
+            bench.presents_more(window, &shared, 1),
             "an image in flight on the card held"
         );
         let to = if round % 2 == 0 { RESIZED_HELD } else { SIZE };
