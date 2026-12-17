@@ -43,3 +43,24 @@ t3dd_base::error_codes! {
     /// A file larger than the reader addresses (4 GiB): to be cut into shards.
     pub FILE_TOO_LARGE = "scene.file_too_large";
 }
+
+#[cfg(test)]
+mod tests {
+    /// Every code list of the crate, side by side.
+    const LISTS: [&[&t3dd_base::ErrorCode]; 8] = [
+        crate::compose::codes::ALL,
+        crate::diff::codes::ALL,
+        crate::document::codes::ALL,
+        super::ALL,
+        crate::identity::codes::ALL,
+        crate::index::codes::ALL,
+        crate::migrate::codes::ALL,
+        crate::project::codes::ALL,
+    ];
+
+    #[test]
+    fn scene_codes_are_distinct_and_in_their_domain() {
+        let every: Vec<&t3dd_base::ErrorCode> = LISTS.concat();
+        t3dd_base::test_support::codes_are_distinct_in(&every, "scene");
+    }
+}
