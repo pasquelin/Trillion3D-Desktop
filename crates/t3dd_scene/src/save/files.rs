@@ -31,12 +31,12 @@ use crate::save::error::SaveError;
 /// local to the machine and never next to the document (docs/design/scene.md §3.22.7).
 const PLAY_FOLDER: &str = ".t3dd/local/play";
 
-/// Fixed (system): the most bytes of one name of a path — a folder or a file — that every
+/// Fixed (standard): the most bytes of one name of a path — a folder or a file — that every
 /// system the engine writes on admits: 255 on ext4 and on APFS; NTFS counts 255 UTF-16 units,
 /// which 255 bytes of UTF-8 never pass (docs/design/scene.md §3.21).
 const NAME_MOST_BYTES: usize = 255;
 
-/// Fixed (system): the most bytes of the path of a file of a document under its root: 1 024,
+/// Fixed (standard): the most bytes of the path of a file of a document under its root: 1 024,
 /// the longest whole path of macOS and iOS, the shortest of the systems — Linux admits 4 096,
 /// Windows 32 767 characters by the long paths the standard library writes. A project goes from
 /// one system to another, so the shortest holds everywhere (docs/design/scene.md §3.21).

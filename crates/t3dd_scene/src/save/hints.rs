@@ -30,6 +30,13 @@ const PATH_KEY_ADDED: &str = ", path = ";
 const LINK_KEY: &str = "link";
 const READ_KEY: &str = "link = ";
 
+/// Fixed (structure): the times the text of a hint holds the link and the path: the link as read
+/// then as rewritten, the path quoted in the link then alone (`PathHint::of`).
+const HINT_COPIES: usize = 2;
+
+/// Fixed (format): the quotes around a basic string of TOML, one at each end.
+const STRING_QUOTES: usize = 2;
+
 /// A path hint a save brought up to date: written in the copy the save writes, and taken by the
 /// open document at the boundary while its link is the same.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -57,7 +64,10 @@ impl PathHint {
     /// does not read as an inline table.
     fn of(id: StableId, document: DocumentKey, link: &str, path: &str) -> Option<Self> {
         let mut text = String::with_capacity(
-            READ_KEY.len() + 2 * (link.len() + path.len()) + PATH_KEY_ADDED.len() + 2,
+            READ_KEY.len()
+                + HINT_COPIES * (link.len() + path.len())
+                + PATH_KEY_ADDED.len()
+                + STRING_QUOTES,
         );
         text.push_str(READ_KEY);
         text.push_str(link);

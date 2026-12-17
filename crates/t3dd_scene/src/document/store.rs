@@ -66,7 +66,7 @@ pub(crate) mod flag {
     pub(crate) const SHARED: u32 = SHARED_TEXTS | SHARED_NAME | SHARED_ORDER;
 }
 
-/// The revision a reading gives its records: no change stamps it, the revisions of the document
+/// Fixed (structure): the revision a reading gives its records: no change stamps it, the revisions of the document
 /// starting after it; a record at `AS_READ` is as its file had it (`scene.save.migrate`).
 pub(crate) const AS_READ: u64 = 0;
 
