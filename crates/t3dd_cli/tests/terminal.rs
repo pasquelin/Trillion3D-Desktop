@@ -46,6 +46,24 @@ fn launched(folder: &Path, words: &[&str]) -> std::io::Result<std::process::Chil
         .spawn()
 }
 
+/// Fixed (test): the pause between two looks of a test that waits for a process or a file.
+const LOOK_EVERY: Duration = Duration::from_millis(10);
+
+/// Whether `look` holds within the wait of a test, looked at every [`LOOK_EVERY`].
+fn seen(look: &mut dyn FnMut() -> bool) -> bool {
+    until_within(TEST_WAIT_LIMIT, LOOK_EVERY, look)
+}
+
+/// How `child` ended, once it did within the wait of a test; `None` when it still runs.
+fn ended(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let mut ended = None;
+    let _seen = seen(&mut || {
+        ended = child.try_wait().ok().flatten();
+        ended.is_some()
+    });
+    ended
+}
+
 /// One request of HTTP/1.1 to `address`, its status line and its body.
 fn request(address: &str, head: &str, body: &str) -> std::io::Result<(String, String)> {
     let written = format!(
@@ -106,7 +124,7 @@ fn server(folder: &Path, more: &[&str]) -> Result<Server, Box<dyn std::error::Er
         .join(t3dd_user_folders::ENGINE_USER_FOLDER);
     let announcement = dir.join(t3dd_cli::tool_announcement_file_name(child.id()));
     let mut read = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
+    let _seen = seen(&mut || {
         read = std::fs::read(&announcement).ok();
         read.is_some()
     });
@@ -216,20 +234,13 @@ fn http_disable_through_the_server_itself_ends() -> Outcome {
         ),
         "{}",
     );
-    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        !server.announcement.exists()
-    });
+    let gone = seen(&mut || !server.announcement.exists());
     assert!(gone, "the announcement of the server stays");
     let pid = server.child.id().to_string();
     let signalled = Command::new("kill").args(["-TERM", &pid]).status()?;
     assert!(signalled.success());
-    let mut ended = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        ended = server.child.try_wait().ok().flatten();
-        ended.is_some()
-    });
     assert_eq!(
-        ended.and_then(|status| status.code()),
+        ended(&mut server.child).and_then(|status| status.code()),
         Some(0),
         "the tool did not end"
     );
@@ -394,13 +405,8 @@ fn engine_stop_ends_the_server() -> Outcome {
         "{}",
     )?;
     assert!(status.contains("200"), "{status} {body}");
-    let mut ended = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        ended = server.child.try_wait().ok().flatten();
-        ended.is_some()
-    });
     assert_eq!(
-        ended.and_then(|status| status.code()),
+        ended(&mut server.child).and_then(|status| status.code()),
         Some(0),
         "the tool did not end: {body}"
     );
@@ -465,6 +471,44 @@ impl Drop for StoppedAtTheEnd {
     }
 }
 
+/// The number of the process `pid_file` names, once it is written within the wait of a test:
+/// stopped when the test ends.
+#[cfg(unix)]
+fn pid_written(pid_file: &Path) -> Option<StoppedAtTheEnd> {
+    let mut pid = String::new();
+    let written = seen(&mut || {
+        pid = std::fs::read_to_string(pid_file)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        !pid.is_empty()
+    });
+    written.then_some(StoppedAtTheEnd(pid))
+}
+
+/// Whether the process `pid` is gone within the wait of a test, or only waits for the system to
+/// reap it.
+#[cfg(unix)]
+fn gone(pid: &str) -> bool {
+    seen(&mut || !alive(pid))
+}
+
+/// `tool` sent Ctrl-C ([`ctrl_c_signal`]), then waited for: ended within the wait of a test, or
+/// killed and refused.
+#[cfg(unix)]
+fn interrupt_and_wait(tool: &mut std::process::Child) -> Outcome {
+    let interrupted = Command::new("kill")
+        .args([ctrl_c_signal()?, &tool.id().to_string()])
+        .status()?;
+    assert!(interrupted.success());
+    if ended(tool).is_none() {
+        let _killed = tool.kill();
+        let _reaped = tool.wait();
+        return Err("the tool did not end after Ctrl-C".into());
+    }
+    Ok(())
+}
+
 /// Ctrl-C while `--launch` waits for the host to announce itself: the launch is given up, the
 /// program launched stopped, and the tool ends at once, long before its wait would end.
 #[cfg(unix)]
@@ -489,34 +533,11 @@ fn ctrl_c_gives_up_a_launch_and_stops_its_host() -> Outcome {
             &pid_path,
         ],
     )?;
-    let mut host = String::new();
-    let started = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        host = std::fs::read_to_string(&pid_file)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        !host.is_empty()
-    });
-    assert!(started, "the program launched never started");
-    let host = StoppedAtTheEnd(host);
-    let interrupted = Command::new("kill")
-        .args([ctrl_c_signal()?, &tool.id().to_string()])
-        .status()?;
-    assert!(interrupted.success());
-    let mut ended = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        ended = tool.try_wait().ok().flatten();
-        ended.is_some()
-    });
-    if ended.is_none() {
-        let _killed = tool.kill();
-        let _reaped = tool.wait();
-        return Err("the tool did not end after Ctrl-C".into());
-    }
-    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        !alive(&host.0)
-    });
-    assert!(gone, "the program launched outlives the tool");
+    let Some(host) = pid_written(&pid_file) else {
+        panic!("the program launched never started");
+    };
+    interrupt_and_wait(&mut tool)?;
+    assert!(gone(&host.0), "the program launched outlives the tool");
     Ok(())
 }
 
@@ -637,37 +658,14 @@ fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
     let running: Value = serde_json::from_str(&body)?;
     assert_eq!(running["status"], "pending", "{running}");
     let pid_file = folder.path().join("grandchild.pid");
-    let mut grandchild = String::new();
-    let launched = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        grandchild = std::fs::read_to_string(&pid_file)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        !grandchild.is_empty()
-    });
-    assert!(launched, "the provider never launched its grandchild");
-    let grandchild = StoppedAtTheEnd(grandchild);
+    let Some(grandchild) = pid_written(&pid_file) else {
+        panic!("the provider never launched its grandchild");
+    };
     assert!(alive(&grandchild.0));
-    let interrupted = Command::new("kill")
-        .args([ctrl_c_signal()?, &tool.id().to_string()])
-        .status()?;
-    assert!(interrupted.success());
-    let mut ended = None;
-    let _seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        ended = tool.try_wait().ok().flatten();
-        ended.is_some()
-    });
-    if ended.is_none() {
-        let _killed = tool.kill();
-        let _reaped = tool.wait();
-        return Err("the tool did not end after Ctrl-C".into());
-    }
+    interrupt_and_wait(&mut tool)?;
     // Ended once the tree ended: the grandchild is gone, or only waits for the system to reap it.
-    let gone = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        !alive(&grandchild.0)
-    });
     assert!(
-        gone,
+        gone(&grandchild.0),
         "the grandchild of the federated call outlives the tool"
     );
     Ok(())
