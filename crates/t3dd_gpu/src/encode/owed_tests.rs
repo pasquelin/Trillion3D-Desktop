@@ -168,10 +168,12 @@ fn render_on(
 /// The colour a clear of these tests writes.
 const CLEARED: LoadAction = LoadAction::Clear([1.0, 0.0, 1.0, 1.0]);
 
-/// Sets the hook of the points of stop of the cuts owed of `device`.
+/// Sets the hook of the points of stop of the cuts owed of `device`; the test fails if the hook
+/// is held elsewhere at that time.
 fn set_owed_stop(device: &GpuDevice, hook: Option<OwedStopHook>) {
-    if let Ok(mut held) = device.image.owed_stop.try_borrow_mut() {
-        *held = hook;
+    match device.image.owed_stop.try_borrow_mut() {
+        Ok(mut held) => *held = hook,
+        Err(error) => panic!("the hook of the points of stop is held elsewhere: {error}"),
     }
 }
 
@@ -331,10 +333,7 @@ fn a_trailing_cut_crosses_images() {
 /// A tape of a lease of `device` that fills the word of `buffer`, and the lease, which the caller
 /// drops after the image.
 fn leased_fill(device: &GpuDevice, buffer: BufferId) -> (ImageTape, BackgroundRegion<'_>) {
-    crate::submit::tests::service_point(device);
-    let leased = device
-        .begin_background_region()
-        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    let leased = crate::commands::read::tests::lease(device);
     let header = PassHeader::main(40, leased.pass_region());
     let tape = copy_tape(device, &header, |pass| {
         pass.fill_buffer(word_of(buffer), 40);
@@ -499,15 +498,14 @@ fn a_background_between_plan_and_send_pays_the_cut_owed() {
         encode_owing_then_copy(&device, &mut encoding, from, to);
         let marked = marks_during(&device, QueueRole::Main, || {
             if stopped {
-                set_owed_stop(&device, Some(background_at_publication));
+                submit_encoded_stopped(&device, background_at_publication);
             } else {
                 assert!(matches!(
                     device.submit_background(QueueRole::Main, &[], &[], None),
                     Ok(BackgroundSubmit::Submitted(_))
                 ));
+                submit_encoded(&device);
             }
-            submit_encoded(&device);
-            set_owed_stop(&device, None);
         });
         // The mark of the background batch; N was encoded before.
         assert_eq!(marked, (1, PassKinds::COPY), "stopped: {stopped}");

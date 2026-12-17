@@ -12,7 +12,7 @@ use crate::retire::tests::{buffer_with, device, reference, texture_desc};
 use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::submit::tests::service_point;
 
-/// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage`, holding `texels`,
+/// A texture of `extent` texels of `rgba8_unorm` made with `usage`, holding `texels`,
 /// sent through a background region of `device` and copied off the image.
 fn texture_holding(
     device: &GpuDevice,
@@ -20,11 +20,16 @@ fn texture_holding(
     usage: TextureUsage,
     texels: &[u8],
 ) -> TextureId {
-    service_point(device);
-    let mut leased = device
-        .begin_background_region()
-        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    let mut leased = lease(device);
     texture_sent(device, &mut leased, extent, usage, texels)
+}
+
+/// The lease of the background region of `device`, opened by a service point.
+pub(crate) fn lease(device: &GpuDevice) -> BackgroundRegion<'_> {
+    service_point(device);
+    device
+        .begin_background_region()
+        .unwrap_or_else(|error| panic!("a lease: {error}"))
 }
 
 /// A texture of `extent` texels of `rgba8_unorm` made with `usage`, holding `texels`,
@@ -51,7 +56,11 @@ pub(crate) fn texture_sent(
 }
 
 /// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage` on `device`.
-fn texture_of(device: &GpuDevice, [width, height]: [u32; 2], usage: TextureUsage) -> TextureId {
+pub(crate) fn texture_of(
+    device: &GpuDevice,
+    [width, height]: [u32; 2],
+    usage: TextureUsage,
+) -> TextureId {
     device
         .create_texture(
             &TextureDesc {
@@ -66,7 +75,7 @@ fn texture_of(device: &GpuDevice, [width, height]: [u32; 2], usage: TextureUsage
 }
 
 /// The bytes the passes under `header` took from the upload ring of `device`, as of each call.
-fn taken_of<'a>(device: &'a GpuDevice, header: &PassHeader) -> impl Fn() -> u64 + 'a {
+fn taken_of<'a>(device: &'a GpuDevice, header: &PassHeader) -> impl Fn() -> u64 + use<'a> {
     let (region, _) = header.region.parts();
     move || {
         device
@@ -76,16 +85,23 @@ fn taken_of<'a>(device: &'a GpuDevice, header: &PassHeader) -> impl Fn() -> u64 
     }
 }
 
-/// The whole of mip 0, layer 0 of `object`, read back tight from `device`.
+/// The whole of `object` on `device` (a buffer whole, or mip 0, layer 0 of a texture), read
+/// back tight.
 fn read_whole(device: &GpuDevice, object: DeviceObject) -> Vec<u8> {
-    let what = read_of(
+    read_tight(device, whole_of(device, object), later())
+        .unwrap_or_else(|error| panic!("a read: {error:?}"))
+}
+
+/// What a read of the whole of `object` on `device` takes (a buffer whole, or mip 0, layer 0
+/// of a texture), under no bound.
+fn whole_of(device: &GpuDevice, object: DeviceObject) -> ReadWhat {
+    read_of(
         device,
         object,
         ReadPart::Whole { mip: 0, layer: 0 },
         u64::MAX,
     )
-    .unwrap_or_else(|error| panic!("what to read: {error}"));
-    read_tight(device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"))
+    .unwrap_or_else(|error| panic!("what to read: {error}"))
 }
 
 /// The instant a read of the tests waits until: the deadline of a step of the tests of the
@@ -170,10 +186,7 @@ fn texels_sent_follow_the_step_of_the_rows() {
 #[test]
 fn texels_refused_take_nothing_from_the_ring() {
     let device = device(&DeviceOptions::default());
-    service_point(&device);
-    let leased = device
-        .begin_background_region()
-        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    let leased = lease(&device);
     let texture = texture_of(&device, [3, 2], TextureUsage::COPY_DESTINATION);
     let header = PassHeader::main(1, leased.pass_region());
     let taken = taken_of(&device, &header);
@@ -217,10 +230,7 @@ fn texels_in_a_render_pass_are_refused_by_usage() {
     use crate::tape::format::{ColorAttachment, LoadAction, RenderPassDesc, StoreAction};
 
     let device = device(&DeviceOptions::default());
-    service_point(&device);
-    let leased = device
-        .begin_background_region()
-        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    let leased = lease(&device);
     let texture = texture_of(
         &device,
         [3, 2],
@@ -391,13 +401,7 @@ fn a_read_waits_for_its_fresh_ring() {
 
     let (device, unready) = device_with_rings_unready(&DeviceOptions::default());
     let buffer = buffer_with(&device, 16, BufferUsage::COPY_DESTINATION);
-    let what = read_of(
-        &device,
-        DeviceObject::Buffer(buffer),
-        ReadPart::Whole { mip: 0, layer: 0 },
-        u64::MAX,
-    )
-    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    let what = whole_of(&device, DeviceObject::Buffer(buffer));
     unready.store(2, Ordering::SeqCst);
     // The host of the module, serving on its own thread while the read waits.
     let done = core::sync::atomic::AtomicBool::new(false);

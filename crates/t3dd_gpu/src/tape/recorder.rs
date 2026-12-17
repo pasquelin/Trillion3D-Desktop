@@ -2379,26 +2379,19 @@ mod tests {
 
     #[test]
     fn a_read_past_its_case_is_refused_at_the_recording() {
-        use crate::memory::kinds::{TextureDesc, TextureFormat, TextureUsage};
+        use crate::commands::read::tests::texture_of;
+        use crate::memory::kinds::{TextureFormat, TextureUsage};
         use crate::readback::ReadSource;
-        use crate::retire::tests::texture_desc;
         use crate::tape::format::TextureRegion;
 
         let device = device_of(CHUNKS_LOWEST);
         let format = TextureFormat::Rgba8Unorm;
         let [width, height] = [3, 2];
-        let texture = device
-            .create_texture(
-                &TextureDesc {
-                    width,
-                    height,
-                    format,
-                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-                    ..texture_desc(1)
-                },
-                None,
-            )
-            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        let texture = texture_of(
+            &device,
+            [width, height],
+            TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+        );
         let row = u64::from(width) * format.texel_bytes();
         let step = row.next_multiple_of(device.read_row_step());
         assert!(step > row, "a step past the row of texels");
