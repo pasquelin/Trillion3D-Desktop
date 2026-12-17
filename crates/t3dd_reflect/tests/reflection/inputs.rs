@@ -12,7 +12,7 @@ use toml_parser::parser::{Event, EventKind, parse_document};
 use toml_parser::{ParseError, Source};
 
 use crate::Outcome;
-use crate::reader::{path, spawn_expected};
+use crate::reader::{path, spawn_expected, the_only_refusal};
 use crate::types::{Shape, Spawn};
 
 /// The value of `spawn_expected`, in TOML.
@@ -281,8 +281,11 @@ fn refusals_by_the_three_inputs() -> Outcome {
     for (toml, json, refusal, written) in cases {
         let mut by_events = Spawn::default();
         let errors = read_toml_events(toml, &mut by_events, UnknownFields::Refuse)?;
-        assert_eq!(errors.len(), 1, "{toml}");
-        assert_eq!((errors[0].error, errors[0].path), (refusal, path(&[0])?));
+        assert_eq!(
+            the_only_refusal(&errors),
+            Some((refusal, path(&[0])?)),
+            "{toml}: {errors:?}"
+        );
         // The position points at the value in the text.
         assert_eq!(&toml[errors[0].span.start..errors[0].span.end], written);
         let mut by_tree = Spawn::default();
