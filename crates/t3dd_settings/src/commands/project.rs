@@ -1257,9 +1257,7 @@ fn users_of(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey)
             .and_then(|at| context.session.get(at))
             .map(|(_, entry)| entry);
         if chooses(own) || chooses(session) {
-            users.push(crate::commands::answer::target_text(Some(context_target(
-                context,
-            ))));
+            users.push(crate::commands::answer::target_text(Some(context.target())));
         }
     }
     let defs = profile_sources(registry).flat_map(|(_, file)| &file.profiles);
@@ -1283,17 +1281,6 @@ fn users_of(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey)
         }
     }
     users
-}
-
-/// The target of a live context.
-fn context_target(context: &crate::registry::Context) -> crate::registry::publish::PublishTarget {
-    use crate::registry::ContextName;
-    use crate::registry::publish::PublishTarget;
-    match context.name {
-        ContextName::Track(id, _) => PublishTarget::Track(id),
-        ContextName::Output(name) => PublishTarget::Output(name),
-        ContextName::User(id) => PublishTarget::User(id),
-    }
 }
 
 /// The refusal of the removal of the profile `profile` of `selector`, which the call and its
