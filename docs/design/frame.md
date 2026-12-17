@@ -57,7 +57,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [12-01-12-plan-de-tests-et-de-mesures.md](frame/12-01-12-plan-de-tests-et-de-mesures.md) | 106 | 12. Plan de tests et de mesures |
 | [13-01-p1-13-ecarts-risques-questions-ouvertes.md](frame/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 215 | 13. Écarts, risques, questions ouvertes … Risques |
 | [13-01-p2-reponses-aux-sections-attendu-de-fra.md](frame/13-01-p2-reponses-aux-sections-attendu-de-fra.md) | 263 | Réponses aux sections « Attendu de frame.md » … Ce qui n'a pas pu être vérifié |
-| [amendements/README.md](frame/amendements/README.md) | 94 | amendements 1-38, 39-69 : un fichier par amendement, une ligne chacun dans cet index (86 fichiers) |
+| [amendements/README.md](frame/amendements/README.md) | 95 | amendements 1-38, 39-70 : un fichier par amendement, une ligne chacun dans cet index (87 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -596,7 +596,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](frame/amendements/README.md) | 1-38, 39-69 | 94 |
+| [amendements/README.md](frame/amendements/README.md) | 1-38, 39-70 | 95 |
 
 ## 16. Validation
 

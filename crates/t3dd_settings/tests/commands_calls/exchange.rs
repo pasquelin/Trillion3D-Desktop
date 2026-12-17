@@ -18,12 +18,64 @@ use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 use t3dd_base::NS_PER_MS;
 
 use crate::host::{Host, Start, queued, value};
+use crate::plain_hosts::player_host;
 use t3dd_settings::commands::commands::{
     ClearCommand, CoverageCheckCommand, DiffCommand, ExportCommand, FactClearCommand,
     FactListCommand, FactSimulateCommand, FileListCommand, FileMigrateCommand, FileReloadCommand,
     GetCommand, ImportCommand, MachineCheckCommand, ProfileCheckCommand, SetCommand,
     UserSaveCommand, UserSetCommand,
 };
+
+/// A host with a place for the player's file (named `user_file`, the default when `None`),
+/// whose `calls.count` is set to 6 for the player, not written yet.
+#[track_caller]
+pub(crate) fn six_for_the_player(user_file: Option<&'static str>) -> Host {
+    let mut host = Host::new(Start {
+        user_place: true,
+        user_file,
+        ..Start::default()
+    });
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    host
+}
+
+/// The host of `six_for_the_player`, its file written.
+#[track_caller]
+fn saved_six(user_file: Option<&'static str>) -> Host {
+    let mut host = six_for_the_player(user_file);
+    let save = host.run(UserSaveCommand::NAME, "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    host
+}
+
+/// The file of the player `file` changed by hand on the disk, to give `calls.count` the
+/// value `count`.
+fn written_by_hand(host: &Host, file: &str, count: u32) -> Outcome {
+    let path = StoragePath::new(StorageRoot::User, file).ok_or("a path")?;
+    let text =
+        format!("{{\"format\":\"t3dd.settings.v1\",\"values\":{{\"calls.count\":{count}}}}}");
+    host.storage
+        .write(&path, text.as_bytes())
+        .map_err(|_| "the file is written")?;
+    Ok(())
+}
+
+/// Asserts that `answer` is done and says that a change came while its file was read.
+#[track_caller]
+pub(crate) fn assert_changed_during(answer: &t3dd_command::Envelope) {
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    assert!(
+        answer
+            .warnings
+            .codes()
+            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{answer:?}"
+    )
+}
 
 #[test]
 fn export_import_and_diff_go_round() -> Outcome {
@@ -414,17 +466,7 @@ fn get_pages_a_prefix() -> Outcome {
 
 #[test]
 fn file_list_names_the_file_of_the_player() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
-    let set = host.run(
-        UserSetCommand::NAME,
-        r#"{"name":"calls.count","value":"6"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run(UserSaveCommand::NAME, "{}");
-    assert_eq!(save.status, Status::Done, "{save:?}");
+    let mut host = saved_six(None);
     // Written, never read again: its write names it, with the hash of what it wrote.
     let list = host.run(FileListCommand::NAME, "{}");
     let list = list.result_as::<FileList>().ok_or("the files")?;
@@ -528,17 +570,7 @@ fn an_import_counts_what_its_swap_poses() -> Outcome {
 
 #[test]
 fn a_file_of_the_player_read_again_unchanged_swaps_nothing() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
-    let set = host.run(
-        UserSetCommand::NAME,
-        r#"{"name":"calls.count","value":"6"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run(UserSaveCommand::NAME, "{}");
-    assert_eq!(save.status, Status::Done, "{save:?}");
+    let mut host = saved_six(None);
     let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
@@ -548,17 +580,7 @@ fn a_file_of_the_player_read_again_unchanged_swaps_nothing() -> Outcome {
 
 #[test]
 fn a_reading_of_the_player_file_drops_what_was_not_written() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
-    let set = host.run(
-        UserSetCommand::NAME,
-        r#"{"name":"calls.count","value":"6"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run(UserSaveCommand::NAME, "{}");
-    assert_eq!(save.status, Status::Done, "{save:?}");
+    let mut host = saved_six(None);
     // A change not written yet: the file still says 6.
     let later = host.run(
         UserSetCommand::NAME,
@@ -575,10 +597,7 @@ fn a_reading_of_the_player_file_drops_what_was_not_written() -> Outcome {
 #[test]
 fn a_reading_drops_a_change_of_a_player_file_not_yet_made() -> Outcome {
     // A first start: no file of the player yet.
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let set = host.run(
         UserSetCommand::NAME,
         r#"{"name":"calls.count","value":"7"}"#,
@@ -599,26 +618,9 @@ fn a_reading_drops_a_change_of_a_player_file_not_yet_made() -> Outcome {
 
 #[test]
 fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        user_file: Some("player/prefs.cfg"),
-        ..Start::default()
-    });
-    let set = host.run(
-        UserSetCommand::NAME,
-        r#"{"name":"calls.count","value":"6"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run(UserSaveCommand::NAME, "{}");
-    assert_eq!(save.status, Status::Done, "{save:?}");
+    let mut host = saved_six(Some("player/prefs.cfg"));
     // Changed by hand on the disk: read again, as JSON, whatever its name.
-    let path = StoragePath::new(StorageRoot::User, "player/prefs.cfg").ok_or("a path")?;
-    host.storage
-        .write(
-            &path,
-            b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":9}}",
-        )
-        .map_err(|_| "the file is written")?;
+    written_by_hand(&host, "player/prefs.cfg", 9)?;
     let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(value(&mut host, "calls.count")?, "9");
@@ -644,26 +646,9 @@ fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
 #[cfg(not(feature = "author-files"))]
 #[test]
 fn a_player_file_named_as_an_author_file_is_read_in_a_build_without_them() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        user_file: Some("player/settings.toml"),
-        ..Start::default()
-    });
-    let set = host.run(
-        UserSetCommand::NAME,
-        r#"{"name":"calls.count","value":"6"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run(UserSaveCommand::NAME, "{}");
-    assert_eq!(save.status, Status::Done, "{save:?}");
+    let mut host = saved_six(Some("player/settings.toml"));
     // Changed by hand on the disk: read again, as JSON.
-    let path = StoragePath::new(StorageRoot::User, "player/settings.toml").ok_or("a path")?;
-    host.storage
-        .write(
-            &path,
-            b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":9}}",
-        )
-        .map_err(|_| "the file is written")?;
+    written_by_hand(&host, "player/settings.toml", 9)?;
     let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(value(&mut host, "calls.count")?, "9");
@@ -672,10 +657,7 @@ fn a_player_file_named_as_an_author_file_is_read_in_a_build_without_them() -> Ou
 
 #[test]
 fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
+    let mut host = player_host();
     let first = host.run(
         UserSetCommand::NAME,
         r#"{"name":"calls.count","value":"7"}"#,
@@ -684,14 +666,7 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
     // The reading prepared with that change due, then a change of another setting before its
     // end is applied.
     let reload = with_a_change_during(&mut host, FileReloadCommand::NAME, "{}");
-    assert_eq!(reload.status, Status::Done, "{reload:?}");
-    assert!(
-        reload
-            .warnings
-            .codes()
-            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
-        "{reload:?}"
-    );
+    assert_changed_during(&reload);
     // The most recent change wins: nothing is dropped, the write stays due.
     assert_eq!(value(&mut host, "calls.detail")?, "6");
     assert_eq!(value(&mut host, "calls.count")?, "7");
@@ -702,24 +677,8 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
 /// A host whose player's file is written, then changed by hand to `calls.count: 5`: nothing
 /// is due, the registry holds what it wrote.
 fn player_file_changed_by_hand() -> Outcome<Host> {
-    let mut host = Host::new(Start {
-        user_place: true,
-        ..Start::default()
-    });
-    let set = host.run(
-        UserSetCommand::NAME,
-        r#"{"name":"calls.count","value":"6"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run(UserSaveCommand::NAME, "{}");
-    assert_eq!(save.status, Status::Done, "{save:?}");
-    let path = StoragePath::new(StorageRoot::User, "player/settings.json").ok_or("a path")?;
-    host.storage
-        .write(
-            &path,
-            b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":5}}",
-        )
-        .map_err(|_| "the file is written")?;
+    let host = saved_six(None);
+    written_by_hand(&host, "player/settings.json", 5)?;
     assert!(host.lent.0.user_saves().is_empty());
     Ok(host)
 }
@@ -743,14 +702,7 @@ fn with_a_change_during(host: &mut Host, name: &str, args: &str) -> t3dd_command
 fn a_change_made_while_a_player_file_with_nothing_due_is_read_stays() -> Outcome {
     let mut host = player_file_changed_by_hand()?;
     let reload = with_a_change_during(&mut host, FileReloadCommand::NAME, "{}");
-    assert_eq!(reload.status, Status::Done, "{reload:?}");
-    assert!(
-        reload
-            .warnings
-            .codes()
-            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
-        "{reload:?}"
-    );
+    assert_changed_during(&reload);
     // The most recent change wins: the file is not taken in.
     assert_eq!(value(&mut host, "calls.detail")?, "6");
     assert_eq!(value(&mut host, "calls.count")?, "6");
@@ -766,12 +718,8 @@ fn a_change_made_while_a_player_file_with_nothing_due_is_migrated_stays() -> Out
         FileMigrateCommand::NAME,
         r#"{"path":"user:player/settings.json"}"#,
     );
-    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    assert_changed_during(&migrate);
     let codes = migrate.warnings.codes();
-    assert!(
-        codes.contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
-        "{migrate:?}"
-    );
     // Not taken in: neither is its change on the disk, the value of the file (5) is not run.
     assert!(
         !codes.contains(&t3dd_settings::codes::warnings::FILE_CHANGED_ON_DISK),
@@ -797,13 +745,9 @@ fn a_migration_dropped_for_a_change_during_it_says_it_once() -> Outcome {
         FileMigrateCommand::NAME,
         r#"{"path":"user:player/settings.json"}"#,
     );
-    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    assert_changed_during(&migrate);
     let codes = migrate.warnings.codes();
     // Not taken in: neither is its change on the disk.
-    assert!(
-        codes.contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
-        "{migrate:?}"
-    );
     assert!(
         !codes.contains(&t3dd_settings::codes::warnings::FILE_CHANGED_ON_DISK),
         "{migrate:?}"

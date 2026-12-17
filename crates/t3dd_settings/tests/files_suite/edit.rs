@@ -2,7 +2,9 @@
 //! lot L3, second pass): the comments and the order of the author kept, one line per change,
 //! TOML 1.0 written, three versions merged by name of setting.
 
-use crate::common::{SCHEMA, changed_lines, index, platform, project};
+use crate::common::{
+    SCHEMA, changed_lines, edited_file, edited_file_of, index, merged_files, platform, project,
+};
 use t3dd_base::Rate;
 use t3dd_base::test_support::name_key;
 use t3dd_settings::fact_names;
@@ -11,7 +13,7 @@ use t3dd_settings::file::{
     schema_directive,
 };
 use t3dd_settings::test_support::{interned, setting_key};
-use t3dd_settings::{ConditionTest, EntryValue, FactValue, SettingValue};
+use t3dd_settings::{ConditionTest, DeclIndex, EntryValue, FactValue, SettingValue};
 
 /// A file of the project as an author writes it.
 const AUTHOR: &str = r#"# The settings of the demo.
@@ -27,12 +29,25 @@ format = "t3dd.settings.v1"
 "shadow.cascades" = 2
 "#;
 
+/// The file of the author `text` edited to remove the profile `high` of the shadow level.
+#[track_caller]
+fn remove_high(text: &str, index: &DeclIndex) -> String {
+    edited_file(
+        text,
+        &[FileEdit::RemoveProfile {
+            selector: setting_key(index, "render.shadow_level"),
+            name: name_key("high"),
+        }],
+        index,
+    )
+}
+
 #[test]
 fn edit_keeps_comments_and_order() {
     let index = index();
     let cascades = setting_key(&index, "shadow.cascades");
     let distance = setting_key(&index, "shadow.distance");
-    let edited = edit_settings_file(
+    let edited = edited_file(
         AUTHOR,
         &[FileEdit::Set {
             section: FileSection::Values,
@@ -41,9 +56,6 @@ fn edit_keeps_comments_and_order() {
         }],
         &index,
     );
-    let Ok(edited) = edited else {
-        panic!("the file is edited: {edited:?}");
-    };
     // One line changed, at its place; every comment kept.
     assert_eq!(
         changed_lines(AUTHOR, &edited),
@@ -85,9 +97,7 @@ fn edit_keeps_comments_and_order() {
             key: setting_key(&index, name),
             value: EntryValue::Value(value),
         }];
-        let Ok(edited) = edit_settings_file(AUTHOR, &edits, &index) else {
-            panic!("{name} is written");
-        };
+        let edited = edited_file_of(name, AUTHOR, &edits, &index);
         // One line added, in `[values]` after its last entry; every line of the author there,
         // in its order, comments included.
         let lines: Vec<&str> = edited.lines().collect();
@@ -101,7 +111,7 @@ fn edit_keeps_comments_and_order() {
         assert_eq!(others, AUTHOR.lines().collect::<Vec<_>>(), "{edited}");
     }
     // An entry under a former name is set in place, under that name.
-    let Ok(renamed) = edit_settings_file(
+    let renamed = edited_file(
         "format = \"t3dd.settings.v1\"\n[values]\n\"shadow.cascade_count\" = 2 # old\n",
         &[FileEdit::Set {
             section: FileSection::Values,
@@ -109,24 +119,20 @@ fn edit_keeps_comments_and_order() {
             value: EntryValue::Value(SettingValue::Unsigned(5)),
         }],
         &index,
-    ) else {
-        panic!("the file is edited");
-    };
+    );
     assert_eq!(
         renamed,
         "format = \"t3dd.settings.v1\"\n[values]\n\"shadow.cascade_count\" = 5 # old\n"
     );
     // Removed, under every name; the rest as it was.
-    let Ok(removed) = edit_settings_file(
+    let removed = edited_file(
         AUTHOR,
         &[FileEdit::Remove {
             section: FileSection::Values,
             key: cascades,
         }],
         &index,
-    ) else {
-        panic!("the file is edited");
-    };
+    );
     // The lines of the setting go, with the comment written above them; nothing else moves.
     assert_eq!(
         removed,
@@ -142,7 +148,7 @@ format = "t3dd.settings.v1"
     );
     // A profile, its links and the order of the platforms.
     let small = name_key("small");
-    let Ok(more) = edit_settings_file(
+    let more = edited_file(
         AUTHOR,
         &[
             FileEdit::Set {
@@ -162,9 +168,7 @@ format = "t3dd.settings.v1"
             FileEdit::SetOrder { order: vec![small] },
         ],
         &index,
-    ) else {
-        panic!("the file is edited");
-    };
+    );
     assert!(more.starts_with(AUTHOR.trim_end()), "{more}");
     assert!(
         more.contains(
@@ -208,10 +212,7 @@ fn edit_keeps_the_form_of_limits_and_conditions() {
             max: Some(SettingValue::Unsigned(2)),
         },
     ];
-    let edited = edit_settings_file(PLATFORM, &edits, &index);
-    let Ok(edited) = edited else {
-        panic!("the file is edited: {edited:?}");
-    };
+    let edited = edited_file(PLATFORM, &edits, &index);
     assert_eq!(
         edited,
         r#"format = "t3dd.settings.v1"
@@ -421,10 +422,7 @@ fn settings_merge3_disjoint_keys_clean() {
     let ours = BASE.replace("\"shadow.cascades\" = 3", "\"shadow.cascades\" = 4");
     let theirs = BASE.replace("\"shadow.distance\" = 120.0", "\"shadow.distance\" = 90.0")
         + "\n[select]\n\"render.shadow_level\" = \"small\"\n";
-    let merged = merge3(BASE, &ours, &theirs);
-    let Ok(merged) = merged else {
-        panic!("the files merge: {merged:?}");
-    };
+    let merged = merged_files(BASE, &ours, &theirs);
     assert!(merged.conflicts.is_empty());
     assert!(merged.text.contains("\"shadow.cascades\" = 4"));
     assert!(merged.text.contains("\"shadow.distance\" = 90.0"));
@@ -439,9 +437,7 @@ fn settings_merge3_disjoint_keys_clean() {
     let theirs = BASE
         .replace("\"shadow.label\" = \"atlas\"\n", "")
         .replace("\"shadow.cascades\" = 3", "\"shadow.cascades\" = 4");
-    let Ok(merged) = merge3(BASE, &ours, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(BASE, &ours, &theirs);
     assert!(merged.conflicts.is_empty());
     assert!(!merged.text.contains("shadow.label"));
     assert!(merged.text.contains("\"shadow.cascades\" = 0x4"));
@@ -451,9 +447,7 @@ fn settings_merge3_disjoint_keys_clean() {
 fn settings_merge3_same_key_listed() {
     let ours = BASE.replace("\"shadow.cascades\" = 3", "\"shadow.cascades\" = 4");
     let theirs = BASE.replace("\"shadow.cascades\" = 3", "\"shadow.cascades\" = 6");
-    let Ok(merged) = merge3(BASE, &ours, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(BASE, &ours, &theirs);
     assert_eq!(merged.conflicts.len(), 1);
     let conflict = &merged.conflicts[0];
     assert_eq!(&*conflict.section, "values");
@@ -472,7 +466,7 @@ fn settings_merge3_same_key_listed() {
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].theirs.as_deref(), Some("6"));
     // Setting the name in cause settles the conflict and removes its entry.
-    let Ok(settled) = edit_settings_file(
+    let settled = edited_file(
         &merged.text,
         &[FileEdit::Set {
             section: FileSection::Values,
@@ -480,16 +474,12 @@ fn settings_merge3_same_key_listed() {
             value: EntryValue::Value(SettingValue::Unsigned(6)),
         }],
         &index,
-    ) else {
-        panic!("the file is edited");
-    };
+    );
     assert!(!settled.contains("merge_conflict"), "{settled}");
     assert_eq!(merge_conflicts(&settled).map(|kept| kept.len()), Ok(0));
     // A removal against a change is a conflict too, the value absent on one side.
     let theirs = BASE.replace("\"shadow.cascades\" = 3\n", "");
-    let Ok(merged) = merge3(BASE, &ours, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(BASE, &ours, &theirs);
     assert_eq!(merged.conflicts.len(), 1);
     assert_eq!(merged.conflicts[0].theirs, None);
 }
@@ -501,9 +491,7 @@ fn settings_merge3_keeps_comments() {
         "\"shadow.cascades\" = 3   # tuned on the demo",
         "\"shadow.cascades\" = 5",
     ) + "\n[profiles.shadow_budget.large]\n\"shadow.cascades\" = 8\n";
-    let Ok(merged) = merge3(AUTHOR, &ours, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(AUTHOR, &ours, &theirs);
     assert!(merged.conflicts.is_empty());
     // Our comments, our order, their value at its place with our comment.
     assert_eq!(
@@ -547,9 +535,7 @@ fn settings_merge3_keeps_comments() {
         "[profiles.shadow_budget.small]   # the weakest machines\n\"shadow.cascades\" = 2\n",
         "",
     );
-    let Ok(merged) = merge3(AUTHOR, &ours, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(AUTHOR, &ours, &theirs);
     assert!(
         !merged.text.contains("shadow_budget.small"),
         "{}",
@@ -682,10 +668,7 @@ fn every_edit_settles_its_conflicts() {
             conflict(section, name),
             conflict("values", "shadow.label")
         );
-        let edited = edit_settings_file(&text, &[edit], &index);
-        let Ok(edited) = edited else {
-            panic!("{section}: the file is edited: {edited:?}");
-        };
+        let edited = edited_file_of(section, &text, &[edit], &index);
         let Ok(kept) = merge_conflicts(&edited) else {
             panic!("{section}: the conflicts are listed: {edited}");
         };
@@ -722,7 +705,7 @@ fn an_inline_section_is_named_in_the_refusal() {
 #[test]
 fn floats_that_are_not_finite_are_written_by_hand() {
     let index = index();
-    let edited = edit_settings_file(
+    let edited = edited_file(
         "format = \"t3dd.settings.v1\"\n",
         &[FileEdit::SetCondition {
             fact: Box::from(fact_names::MEMORY_ALLOWED_BYTES),
@@ -733,9 +716,6 @@ fn floats_that_are_not_finite_are_written_by_hand() {
         }],
         &index,
     );
-    let Ok(edited) = edited else {
-        panic!("the file is edited: {edited:?}");
-    };
     assert!(
         edited.contains("\"memory.allowed_bytes\" = { min = -inf, max = inf }"),
         "{edited}"
@@ -743,9 +723,7 @@ fn floats_that_are_not_finite_are_written_by_hand() {
     // At the merge, `inf` changed to `nan` on their side passes.
     let base = "format = \"t3dd.settings.v1\"\n[match]\n\"cpu.ratio\" = { max = inf }\n";
     let theirs = base.replace("inf", "nan");
-    let Ok(merged) = merge3(base, base, &theirs) else {
-        panic!("the files merge");
-    };
+    let merged = merged_files(base, base, &theirs);
     assert!(merged.text.contains("{ max = nan }"), "{}", merged.text);
 }
 
@@ -763,17 +741,7 @@ name = "high"
 ours = "{}"
 theirs = "{}"
 "#;
-    let edited = edit_settings_file(
-        text,
-        &[FileEdit::RemoveProfile {
-            selector: setting_key(&index, "render.shadow_level"),
-            name: name_key("high"),
-        }],
-        &index,
-    );
-    let Ok(edited) = edited else {
-        panic!("the file is edited: {edited:?}");
-    };
+    let edited = remove_high(text, &index);
     assert!(!edited.contains("merge_conflict"), "{edited}");
     assert!(!edited.contains("high"), "{edited}");
 }
@@ -799,17 +767,7 @@ name = "shadow.cascades"
 ours = "1"
 theirs = "2"
 "#;
-    let edited = edit_settings_file(
-        text,
-        &[FileEdit::RemoveProfile {
-            selector: setting_key(&index, "render.shadow_level"),
-            name: name_key("high"),
-        }],
-        &index,
-    );
-    let Ok(edited) = edited else {
-        panic!("the file is edited: {edited:?}");
-    };
+    let edited = remove_high(text, &index);
     assert!(!edited.contains("merge_conflict"), "{edited}");
 }
 
@@ -830,17 +788,7 @@ name = "shadow.cascades"
 ours = "1"
 theirs = "2"
 "#;
-    let edited = edit_settings_file(
-        text,
-        &[FileEdit::RemoveProfile {
-            selector: setting_key(&index, "render.shadow_level"),
-            name: name_key("high"),
-        }],
-        &index,
-    );
-    let Ok(edited) = edited else {
-        panic!("the file is edited: {edited:?}");
-    };
+    let edited = remove_high(text, &index);
     assert!(!edited.contains("merge_conflict"), "{edited}");
     assert!(!edited.contains("high"), "{edited}");
 }
