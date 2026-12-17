@@ -78,7 +78,7 @@ captured or not), `shader.pipeline_ready`, `shader.gate_late` (the gate closed p
 | `shader.package.dir` | empty | the folder the packages are read from at the opening |
 | `shader.package.keep_bytes` | empty: given back only when nothing can create after the gate (a shipped game, the policy in force `never`, no reloading) | whether the bytes of the artifacts stay after the gate; a creation that finds them given back reads its package again in the background, once at a time |
 | `shader.package.max_bytes` | 1 GiB | the most bytes a file of a package may hold; a longer file is refused unread |
-| `shader.package.parallel_hash_bytes` | 4 MiB (not measured yet) | a package longer than it is hashed in parts of that size, one background work each, then joined: the same hash as one pass |
+| `shader.package.parallel_hash_bytes` | 4 MiB (not measured yet) | a package longer than it is hashed in parts of that size, one background work each, then joined: the same hash as one pass; at least 128 KiB, below which hashing in parts is slower than one pass |
 | `shader.pieces.mode` | `auto` | whole pipelines or linked pieces (read by a later lot) |
 | `shader.reload.enabled`, `shader.reload.vulkan_shader_objects` | empty, `auto` | the reloading of shaders (read by a later lot) |
 | `shader.check.branching_tolerance`, `shader.check.branching_tolerance_relative` | 1, 2⁻¹⁰ | how far the variant with branches may differ (read by a later lot) |

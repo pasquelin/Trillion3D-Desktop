@@ -51,6 +51,12 @@ pub fn content_parts(len: usize, part_bytes: usize) -> Vec<Range<usize>> {
     parts
 }
 
+/// Whether a content of `len` bytes is cut into two parts at least by [`content_parts`] under
+/// `part_bytes`, without cutting it.
+pub fn content_is_parted(len: usize, part_bytes: usize) -> bool {
+    len > part_size(part_bytes)
+}
+
 /// The size of a part under `part_bytes`: a power of two of chunks of BLAKE3 (1 KiB), the largest
 /// not over `part_bytes`, one chunk at least.
 fn part_size(part_bytes: usize) -> usize {
@@ -58,21 +64,22 @@ fn part_size(part_bytes: usize) -> usize {
     blake3::CHUNK_LEN << chunks.ilog2()
 }
 
-/// Cuts the subtree of `len` bytes at `offset` into `parts` of at most `part_bytes`.
-fn cut(offset: usize, len: usize, part_bytes: usize, parts: &mut Vec<Range<usize>>) {
-    match left_of(len, part_bytes) {
+/// Cuts the subtree of `len` bytes at `offset` into `parts` of at most `size` bytes, a size of a
+/// part ([`part_size`]).
+fn cut(offset: usize, len: usize, size: usize, parts: &mut Vec<Range<usize>>) {
+    match left_of(len, size) {
         Some(left) => {
-            cut(offset, left, part_bytes, parts);
-            cut(offset + left, len - left, part_bytes, parts);
+            cut(offset, left, size, parts);
+            cut(offset + left, len - left, size, parts);
         }
         None => parts.push(offset..offset + len),
     }
 }
 
-/// The length of the left subtree of a subtree of `len` bytes cut by `part_bytes`; `None` when it
-/// is one part.
-fn left_of(len: usize, part_bytes: usize) -> Option<usize> {
-    if len <= part_size(part_bytes) {
+/// The length of the left subtree of a subtree of `len` bytes cut in parts of `size` bytes, a size
+/// of a part ([`part_size`]); `None` when it is one part.
+fn left_of(len: usize, size: usize) -> Option<usize> {
+    if len <= size {
         return None;
     }
     let total = u64::try_from(len).ok()?;
@@ -83,13 +90,13 @@ fn left_of(len: usize, part_bytes: usize) -> Option<usize> {
 /// parent, not the root.
 fn join_subtree(
     len: usize,
-    part_bytes: usize,
+    size: usize,
     parts: &mut core::slice::Iter<'_, ContentPart>,
 ) -> Option<[u8; CONTENT_HASH_BYTES]> {
-    match left_of(len, part_bytes) {
+    match left_of(len, size) {
         Some(left) => {
-            let left_value = join_subtree(left, part_bytes, parts)?;
-            let right_value = join_subtree(len - left, part_bytes, parts)?;
+            let left_value = join_subtree(left, size, parts)?;
+            let right_value = join_subtree(len - left, size, parts)?;
             Some(merge_subtrees_non_root(
                 &left_value,
                 &right_value,
@@ -122,10 +129,11 @@ impl ContentHash {
     /// content is one part (hashed by [`ContentHash::of`]) or the count of the values is not the
     /// count of the parts.
     pub fn join(len: usize, part_bytes: usize, parts: &[ContentPart]) -> Option<Self> {
-        let left = left_of(len, part_bytes)?;
+        let size = part_size(part_bytes);
+        let left = left_of(len, size)?;
         let mut values = parts.iter();
-        let left_value = join_subtree(left, part_bytes, &mut values)?;
-        let right_value = join_subtree(len - left, part_bytes, &mut values)?;
+        let left_value = join_subtree(left, size, &mut values)?;
+        let right_value = join_subtree(len - left, size, &mut values)?;
         if values.next().is_some() {
             return None;
         }

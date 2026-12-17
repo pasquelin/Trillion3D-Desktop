@@ -33,6 +33,10 @@ t3dd_collections = { path = "../t3dd_collections" }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+[dev-dependencies]
+# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+
 [features]
 # The one writing of a package (`write_package`): turned on by the tool that builds packages and by
 # the tooling only, never by the game nor by the module `shader`, so that a shipped game holds no

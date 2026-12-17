@@ -11,7 +11,9 @@ use std::path::Path;
 use rkyv::rancor;
 use rkyv::util::AlignedVec;
 use t3dd_base::{ErrorCode, HasErrorCode};
-use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash, ContentPart, content_parts};
+use t3dd_collections::{
+    CONTENT_HASH_BYTES, ContentHash, ContentPart, content_is_parted, content_parts,
+};
 
 use crate::codes;
 use crate::format::{
@@ -80,7 +82,7 @@ fn open_file(path: &Path, follow: bool) -> Result<File, PackageError> {
         .read(true)
         .custom_flags(flags)
         .open(path)
-        .map_err(unreadable)
+        .map_err(PackageError::from)
 }
 
 /// Fixed (format of the system): the flag of Windows that opens a link itself, not what it names
@@ -98,27 +100,21 @@ fn open_file(path: &Path, follow: bool) -> Result<File, PackageError> {
     let probe = std::fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(flags)
-        .open(path)
-        .map_err(unreadable)?;
-    if !probe.metadata().map_err(unreadable)?.is_file() {
+        .open(path)?;
+    if !probe.metadata()?.is_file() {
         return Err(PackageError::NotAFile);
     }
     std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(flags)
         .open(path)
-        .map_err(unreadable)
+        .map_err(PackageError::from)
 }
 
 /// Opens `path` for its reading, elsewhere: its handle is checked after.
 #[cfg(not(any(unix, windows)))]
 fn open_file(path: &Path, _follow: bool) -> Result<File, PackageError> {
-    File::open(path).map_err(unreadable)
-}
-
-/// The refusal of an error of the system.
-fn unreadable(error: io::Error) -> PackageError {
-    PackageError::Unreadable { kind: error.kind() }
+    File::open(path).map_err(PackageError::from)
 }
 
 impl PackageBytes {
@@ -154,12 +150,12 @@ impl PackageBytes {
         } else {
             std::fs::symlink_metadata(path)
         };
-        if !named.map_err(unreadable)?.is_file() {
+        if !named?.is_file() {
             return Err(PackageError::NotAFile);
         }
         let file = open_file(path, follow)?;
         // The decision is taken on the handle opened: the path may name another thing since.
-        let metadata = file.metadata().map_err(unreadable)?;
+        let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(PackageError::NotAFile);
         }
@@ -175,9 +171,7 @@ impl PackageBytes {
             max_bytes,
         })?;
         let mut bytes = AlignedVec::<PACKAGE_ALIGNMENT>::with_capacity(capacity);
-        let read = bytes
-            .extend_from_reader(&mut file.take(length))
-            .map_err(unreadable)?;
+        let read = bytes.extend_from_reader(&mut file.take(length))?;
         if read != capacity {
             return Err(PackageError::Unreadable {
                 kind: io::ErrorKind::UnexpectedEof,
@@ -202,6 +196,12 @@ impl PackageBytes {
     /// the whole, when it is not, and then its reading hashes it in one pass.
     pub fn hash_parts(&self, part_bytes: usize) -> Vec<Range<usize>> {
         content_parts(self.archived_form().len(), part_bytes)
+    }
+
+    /// Whether it is hashed in two parts at least under `part_bytes` (`hash_parts`), without
+    /// cutting it.
+    pub fn is_hashed_in_parts(&self, part_bytes: usize) -> bool {
+        content_is_parted(self.archived_form().len(), part_bytes)
     }
 
     /// The value of `part`, one of `hash_parts`: off the image, on any thread. `None` for a range
@@ -567,6 +567,13 @@ pub enum PackageError {
         /// The version this engine reads.
         expected: u32,
     },
+}
+
+/// The refusal of an error of the system: unreadable, with its kind.
+impl From<io::Error> for PackageError {
+    fn from(error: io::Error) -> Self {
+        Self::Unreadable { kind: error.kind() }
+    }
 }
 
 impl HasErrorCode for PackageError {

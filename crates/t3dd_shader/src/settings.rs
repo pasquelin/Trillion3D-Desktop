@@ -243,7 +243,7 @@ pub struct ShaderPackageSettings {
     /// The size of the parts a package longer than it is hashed in, each by a work of the
     /// background of its own, then joined: the same hash as one pass, on as many workers. Rounded
     /// down to a power of two of 1 KiB.
-    #[reflect(range(65_536..=1_073_741_824), unit = "bytes")]
+    #[reflect(range(131_072..=1_073_741_824), unit = "bytes")]
     #[setting(default = 4_194_304, machine = none,
               origin = "to_measure: not measured yet; a bench of the reading of a package confirms it (below 128 KiB the hashing in parallel is slower than one pass)",
               sources = "project, platform", writer = author)]

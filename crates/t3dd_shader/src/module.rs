@@ -489,7 +489,6 @@ struct Hashing {
     /// The value of each part, as its work ends.
     values: Vec<Option<ContentPart>>,
     path: PathBuf,
-    reading: Reading,
 }
 
 /// The traits of the works of the module: a reading of a file blocks, a building does not.
@@ -589,9 +588,7 @@ impl Running {
             match self.opener.spawn_background(Box::new(hash), traits(false)) {
                 Ok(ticket) => self.pacing.hashes.push(ticket),
                 Err(_) => {
-                    for ticket in self.pacing.hashes.drain(..) {
-                        let _ = self.opener.cancel_background(ticket);
-                    }
+                    self.cancel_hashes();
                     return self.lost(state, work.reading, false);
                 }
             }
@@ -601,8 +598,14 @@ impl Running {
             part_bytes: work.part_bytes,
             values: vec![None; parts.len()],
             path: work.path,
-            reading: work.reading,
         });
+    }
+
+    /// Cancels the hashing of every part in flight.
+    fn cancel_hashes(&mut self) {
+        for ticket in self.pacing.hashes.drain(..) {
+            let _ = self.opener.cancel_background(ticket);
+        }
     }
 
     /// Takes the end of the hashing of a part: its value kept; once every part is hashed, the
@@ -617,11 +620,10 @@ impl Running {
             _ => false,
         };
         if !kept {
-            for ticket in self.pacing.hashes.drain(..) {
-                let _ = self.opener.cancel_background(ticket);
-            }
-            if let Some(hashing) = self.hashing.take() {
-                self.lost(state, hashing.reading, false);
+            self.cancel_hashes();
+            // The reading in flight is the one hashed: no other is posted while it is hashed.
+            if self.hashing.take().is_some() {
+                self.lost(state, self.reading, false);
             }
             return;
         }
@@ -641,11 +643,11 @@ impl Running {
                     .then_some(bytes)
             });
         let Some(bytes) = joined else {
-            return self.lost(state, hashing.reading, false);
+            return self.lost(state, self.reading, false);
         };
         let work = ReadWork {
             path: hashing.path,
-            reading: hashing.reading,
+            reading: self.reading,
             layouts: state.system.layouts(),
             max_bytes: state.settings.package.max_bytes,
             part_bytes: hashing.part_bytes,
@@ -653,11 +655,8 @@ impl Running {
             outcome: None,
         };
         match self.opener.spawn_background(Box::new(work), traits(false)) {
-            Ok(ticket) => {
-                self.pacing.reading = Some(ticket);
-                self.reading = hashing.reading;
-            }
-            Err(_) => self.lost(state, hashing.reading, false),
+            Ok(ticket) => self.pacing.reading = Some(ticket),
+            Err(_) => self.lost(state, self.reading, false),
         }
     }
 
@@ -920,7 +919,7 @@ impl ReadWork {
             Reading::Restore(_) => PackageBytes::read_file(&self.path, self.max_bytes),
         };
         self.outcome = Some(match bytes {
-            Ok(bytes) if bytes.hash_parts(self.part_bytes).len() > 1 => {
+            Ok(bytes) if bytes.is_hashed_in_parts(self.part_bytes) => {
                 ReadOutcome::Hash(Box::new(bytes))
             }
             read => self.checked(read.map_err(ShaderError::from)),
@@ -945,9 +944,7 @@ impl ReadWork {
                 files.sort();
                 ReadOutcome::Listed(files)
             }
-            Err(error) => ReadOutcome::Read(Err(ShaderError::from(PackageError::Unreadable {
-                kind: error.kind(),
-            }))),
+            Err(error) => ReadOutcome::Read(Err(ShaderError::from(PackageError::from(error)))),
         }
     }
 

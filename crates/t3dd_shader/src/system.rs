@@ -372,19 +372,6 @@ enum BytesFor {
     Refused,
 }
 
-/// What becomes of a creation parked, at a point of service.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ParkedEnd {
-    /// It still waits.
-    Waits,
-    /// Its recipe is gone, or its pipeline was made meanwhile: nothing to create.
-    Gone,
-    /// Its bytes will never come back: it is not created.
-    Refused,
-    /// Its bytes are back: it is created now.
-    Create,
-}
-
 /// How a creation stands with the gate of loading.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum GateEntry {
@@ -1074,9 +1061,7 @@ impl ShaderSystem {
 
     /// Parks `parked` until the bytes of `packages` are read again, each asked once.
     fn park(&mut self, parked: Parked, packages: [Option<PackageId>; 2]) {
-        for package in packages.into_iter().flatten() {
-            self.ask_reread(package);
-        }
+        self.ask_rereads(packages);
         if !self.parked.contains(&parked) {
             self.parked.push(parked);
         }
@@ -1087,24 +1072,13 @@ impl ShaderSystem {
     fn serve_parked(&mut self, device: &GpuDevice) {
         let mut at = 0;
         while let Some(parked) = self.parked.get(at).copied() {
-            let end = if self.recipe(parked.recipe).is_none()
-                || self.by_key.contains_key(&(parked.recipe, parked.variant))
-            {
-                ParkedEnd::Gone
-            } else {
-                match self.bytes_for(parked.recipe) {
-                    BytesFor::Held => ParkedEnd::Create,
-                    BytesFor::Refused => ParkedEnd::Refused,
-                    // A reading again lost is asked again.
-                    BytesFor::ReadAgain(packages) => {
-                        for package in packages.into_iter().flatten() {
-                            self.ask_reread(package);
-                        }
-                        ParkedEnd::Waits
-                    }
-                }
-            };
-            if end == ParkedEnd::Waits {
+            // `None`: its recipe is gone, or its pipeline was made meanwhile; nothing to create.
+            let bytes = (self.recipe(parked.recipe).is_some()
+                && !self.by_key.contains_key(&(parked.recipe, parked.variant)))
+            .then(|| self.bytes_for(parked.recipe));
+            if let Some(BytesFor::ReadAgain(packages)) = bytes {
+                // It still waits; a reading again lost is asked again.
+                self.ask_rereads(packages);
                 at += 1;
                 continue;
             }
@@ -1113,16 +1087,22 @@ impl ShaderSystem {
                 self.queued
                     .remove(&queue_key(parked.recipe, parked.variant));
             }
-            match end {
-                ParkedEnd::Create => {
+            match bytes {
+                Some(BytesFor::Held) => {
                     let gate = GateEntry::of(parked.counted, parked.need == Need::ForLoad);
                     let _ = self.create(device, parked.recipe, parked.variant, parked.need, gate);
                 }
-                ParkedEnd::Gone | ParkedEnd::Refused if parked.counted => {
-                    self.gate.leave(end == ParkedEnd::Refused);
-                }
+                // Gone, or its bytes will never come back: it is not created.
+                _ if parked.counted => self.gate.leave(bytes == Some(BytesFor::Refused)),
                 _ => {}
             }
+        }
+    }
+
+    /// Asks each of `packages` read again, once ([`Self::ask_reread`]).
+    fn ask_rereads(&mut self, packages: [Option<PackageId>; 2]) {
+        for package in packages.into_iter().flatten() {
+            self.ask_reread(package);
         }
     }
 

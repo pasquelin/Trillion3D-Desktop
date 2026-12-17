@@ -1,7 +1,7 @@
 //! The tests of the module that need no host: its declarations, its works of the background run
 //! by hand, and its point of service at rest.
 
-use t3dd_base::test_support::{allocations_of, handle_at};
+use t3dd_base::test_support::{TestFolder, allocations_of, handle_at};
 use t3dd_gpu::PipelineId;
 use t3dd_gpu::conformance::open_reference;
 use t3dd_module::ModuleDefinition;
@@ -120,19 +120,15 @@ fn a_folder_lists_its_files_only() {
 /// parts, a hash joined that its check refused.
 #[test]
 fn a_long_package_is_hashed_in_parts() {
-    let folder = std::env::temp_dir().join(format!("t3dd_shader_hash_{}", std::process::id()));
-    let file = folder.join(format!("long.{PACKAGE_EXTENSION}"));
-    let Ok(()) = std::fs::create_dir_all(&folder) else {
-        panic!("a folder of the test");
-    };
+    let folder = TestFolder::new("t3dd_shader_hash");
+    let file = folder.path().join(format!("long.{PACKAGE_EXTENSION}"));
     let written = std::fs::write(&file, package_sized([3; 32], 9_000).as_slice());
+    assert!(written.is_ok(), "a file of the test");
     let mut work = ReadWork {
         part_bytes: 1_024,
         ..reading(file.clone())
     };
     work.run();
-    let _ = std::fs::remove_dir_all(&folder);
-    assert!(written.is_ok(), "a file of the test");
     let Some(ReadOutcome::Hash(bytes)) = work.outcome.take() else {
         panic!("a long package is hashed in parts");
     };
@@ -172,15 +168,12 @@ fn a_long_package_is_hashed_in_parts() {
 #[test]
 fn a_folder_not_listed_is_unreadable() {
     use std::os::unix::fs::PermissionsExt;
-    let folder = std::env::temp_dir().join(format!("t3dd_shader_shut_{}", std::process::id()));
-    let Ok(()) = std::fs::create_dir_all(&folder) else {
-        panic!("a folder of the test");
-    };
-    let shut = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000));
-    let mut work = reading(folder.clone());
+    let folder = TestFolder::new("t3dd_shader_shut");
+    let shut = std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o000));
+    let mut work = reading(folder.path().to_path_buf());
     work.run();
-    let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
-    let _ = std::fs::remove_dir_all(&folder);
+    // Opened again before the folder of the test removes itself.
+    let _ = std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o755));
     assert!(shut.is_ok());
     assert!(matches!(
         work.outcome,
