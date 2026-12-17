@@ -12,9 +12,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, allocations_of, held_until};
 
 use super::common::{
-    Bench, Heard, Holding, ask, behind, closed, commands, grace_service, head_of, history,
-    long_grace_ms, open_thread, past, place, prepared_host_with, present, result, scheduler, serve,
-    serve_until_with, serve_with, short_grace_ms, until, values, world,
+    Bench, Heard, Holding, ask, behind, grace_service, head_of, history, long_grace_ms,
+    open_thread, past, place, present, result, serve, serve_until_with, serve_with, short_grace_ms,
+    until, values,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -700,47 +700,40 @@ static P_SECOND: PresentModule = present("second_stop", &[], &SECOND);
 /// reserved for one thread.
 #[test]
 fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let second_go = SECOND_SEEN.let_go();
-    let first_go = FIRST_SEEN.let_go();
-    let commands = commands()?;
     let one_thread = ModuleHostValues {
         max_dedicated_threads: 1,
         ..values()
     };
-    let mut host = prepared_host_with(
-        &[&P_FIRST, &P_SECOND],
-        true,
-        &scheduler,
-        &commands,
-        one_thread,
-    )?;
+    let mut bench = Bench::prepared_with(&[&P_FIRST, &P_SECOND], true, one_thread)?;
+    let second_go = SECOND_SEEN.let_go();
+    let first_go = FIRST_SEEN.let_go();
     let mut service = service(long_grace_ms()?)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "second_stop",
         ModuleState::On
     ));
-    ask(&host, "first_stop", false, 91)?;
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    ask(&bench.host, "first_stop", false, 91)?;
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).stopped,
+        1
+    );
     drop(first_go);
     // Ended as the host reads it, its watch still in the list: the body counts its end before
     // it returns.
     assert!(until(|| FIRST_SEEN.last_finished()));
-    ask(&host, "second_stop", false, 92)?;
+    ask(&bench.host, "second_stop", false, 92)?;
     let mut report = ServeReport::default();
     let counted = allocations_of!(|| {
-        report = serve_with(&mut host, &mut ctx, &mut service);
+        report = serve_with(&mut bench.host, &mut ctx, &mut service);
     });
     assert_eq!(report.stopped, 1, "{report:?}");
     assert_eq!(counted, 0);
     drop(second_go);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 

@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock};
 
 use super::common::{
     Bench, Gate, Log, Witness, ask, board_registry, call, closed, command_settings, host_facts,
-    prepare_and_attach, prepared_host, present, result, scheduler, serve, serve_until,
-    switch_and_serve, values, witness, world,
+    prepare_and_attach, present, result, scheduler, serve, serve_until, switch_and_serve, values,
+    witness, world,
 };
 use t3dd_base::test_support::Outcome;
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
@@ -591,7 +591,6 @@ static P_GATED: PresentModule = present("gated", &[], &GATED);
 /// state gone.
 #[test]
 fn gate_says_off_only_after_the_state_is_gone() -> Outcome {
-    let scheduler = scheduler()?;
     let settings = command_settings();
     let mut builder = RegistryBuilder::new(&[], &settings, host_facts());
     builder.add_set(&GATED_SET)?;
@@ -600,22 +599,21 @@ fn gate_says_off_only_after_the_state_is_gone() -> Outcome {
         .set(Arc::clone(&commands))
         .map_err(|_| "the registry of the gate is set once")?;
     assert_eq!(commands.module_on("gated"), Some(true), "born up");
-    let mut host = prepared_host(&[&P_GATED], false, &scheduler, &commands)?;
+    let mut bench = Bench::prepared_by(&[&P_GATED], false, commands)?;
     assert_eq!(
-        commands.module_on("gated"),
+        bench.commands.module_on("gated"),
         Some(false),
         "a module taken and not installed is off at the gate"
     );
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    switch_and_serve(&mut host, &mut ctx, "gated", true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    switch_and_serve(&mut bench.host, &mut ctx, "gated", true)?;
     assert_eq!(
         GATED_AT_INSTALL.load(Ordering::Relaxed),
         GATE_OFF,
         "off while it is installed"
     );
-    assert_eq!(commands.module_on("gated"), Some(true));
-    switch_and_serve(&mut host, &mut ctx, "gated", false)?;
+    assert_eq!(bench.commands.module_on("gated"), Some(true));
+    switch_and_serve(&mut bench.host, &mut ctx, "gated", false)?;
     assert_eq!(
         GATED_REMOVED.load(Ordering::Relaxed),
         1,
@@ -626,9 +624,7 @@ fn gate_says_off_only_after_the_state_is_gone() -> Outcome {
         GATE_ON,
         "on while its state goes"
     );
-    assert_eq!(commands.module_on("gated"), Some(false));
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(bench.commands.module_on("gated"), Some(false));
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }

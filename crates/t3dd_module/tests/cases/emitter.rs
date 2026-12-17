@@ -9,8 +9,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
-    Bench, Heard, Inert, closed, command_settings, host_facts, install_launch, prepared_host,
-    present, scheduler, switch_and_serve, world,
+    Bench, Heard, Inert, command_settings, host_facts, install_launch, present, switch_and_serve,
 };
 use t3dd_base::{EngineError, ErrorCode, ModuleName, NO_MODULES, TrackId};
 use t3dd_command::{
@@ -137,13 +136,10 @@ static P_RUNNING: PresentModule = present("emits", &[], &RUNNING);
 /// heard allocates nothing: the queue of the topic is made when it is listened to.
 #[test]
 fn a_running_module_emits_its_topic() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = registry()?;
-    let mut host = prepared_host(&[&P_RUNNING], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
+    let mut bench = Bench::prepared_by(&[&P_RUNNING], true, registry()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    let mut heard = Heard::of(&bench.commands, &[PLUGGED.name])?;
     let emitter = emitter_of(&RUNNING_KEPT, 0)?;
     shared(&emitter);
     let clone = emitter.clone();
@@ -153,12 +149,10 @@ fn a_running_module_emits_its_topic() -> Outcome {
     });
     assert_eq!(recorded, (true, true));
     assert_eq!(counted, 0, "an emission heard allocated");
-    assert_eq!(plugged(&mut heard, &commands)?, [7, 8]);
+    assert_eq!(plugged(&mut heard, &bench.commands)?, [7, 8]);
     drop((emitter, clone));
     clear(&RUNNING_KEPT);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -170,30 +164,25 @@ static P_DEAD: PresentModule = present("emits", &[], &DEAD);
 /// again and after; the emitter of the next life emits.
 #[test]
 fn an_emitter_of_a_dead_life_emits_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = registry()?;
-    let mut host = prepared_host(&[&P_DEAD], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
+    let mut bench = Bench::prepared_by(&[&P_DEAD], true, registry()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    let mut heard = Heard::of(&bench.commands, &[PLUGGED.name])?;
     let first = emitter_of(&DEAD_KEPT, 0)?;
     assert!(first.emit(payload(1)));
-    switch_and_serve(&mut host, &mut ctx, "emits", false)?;
+    switch_and_serve(&mut bench.host, &mut ctx, "emits", false)?;
     assert!(!first.emit(payload(2)), "a stopped life emitted");
-    switch_and_serve(&mut host, &mut ctx, "emits", true)?;
+    switch_and_serve(&mut bench.host, &mut ctx, "emits", true)?;
     let second = emitter_of(&DEAD_KEPT, 1)?;
     assert!(
         !first.emit(payload(3)),
         "a life before emitted in the next one"
     );
     assert!(second.emit(payload(4)));
-    assert_eq!(plugged(&mut heard, &commands)?, [1, 4]);
+    assert_eq!(plugged(&mut heard, &bench.commands)?, [1, 4]);
     drop((first, second));
     clear(&DEAD_KEPT);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -243,10 +232,8 @@ static P_ELSEWHERE: PresentModule = present("elsewhere", &[], &ELSEWHERE);
 /// its own.
 #[test]
 fn a_topic_of_another_module_is_refused() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = registry()?;
-    let host = prepared_host(&[&P_ELSEWHERE, &P_ASKER], true, &scheduler, &commands)?;
-    assert!(commands.topic(ELSEWHERE_PLUGGED.name).is_some());
+    let bench = Bench::prepared_by(&[&P_ELSEWHERE, &P_ASKER], true, registry()?)?;
+    assert!(bench.commands.topic(ELSEWHERE_PLUGGED.name).is_some());
     let asked = ASKED
         .locked()
         .take()
@@ -259,9 +246,7 @@ fn a_topic_of_another_module_is_refused() -> Outcome {
             true
         )
     );
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -319,12 +304,9 @@ const EMISSIONS: u64 = 1_000;
 /// record nothing — the load of the life, then the load of the listeners.
 #[test]
 fn emitting_unheard_allocates_and_records_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = registry()?;
-    let mut host = prepared_host(&[&P_UNHEARD], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared_by(&[&P_UNHEARD], true, registry()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let emitter = emitter_of(&UNHEARD_KEPT, 0)?;
     let mut recorded = false;
     let counted = allocations_of!(|| {
@@ -336,8 +318,6 @@ fn emitting_unheard_allocates_and_records_nothing() -> Outcome {
     assert_eq!(counted, 0);
     drop(emitter);
     clear(&UNHEARD_KEPT);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

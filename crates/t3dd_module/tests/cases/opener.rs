@@ -9,8 +9,8 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, held_until};
 
 use super::common::{
-    Bench, Inert, KeptOpener, ask, commands, install_launch, prepared_host_on, present, scheduler,
-    scheduler_with, serve, switch_and_serve, until,
+    Bench, Inert, KeptOpener, ask, install_launch, present, scheduler_with, serve,
+    switch_and_serve, until,
 };
 use super::service_due::DueSeen;
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
@@ -298,11 +298,9 @@ static P_TIMED: PresentModule = present("timed", &[], &TIMED);
 /// read on it falls between two read on the clock of the engine around it.
 #[test]
 fn a_module_clock_reads_the_engine_clock() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
+    let bench = Bench::prepared(&[&P_TIMED], true)?;
     // The clock of the engine: the registry's, as in the facade.
-    let engine = commands.clock();
-    let _host = prepared_host_on(&[&P_TIMED], true, &scheduler, &commands, engine)?;
+    let engine = bench.commands.clock();
     let kept = TIMED_CLOCK.locked().ok_or("the module kept no clock")?;
     let before = engine.now();
     let read = kept.now();
@@ -311,7 +309,7 @@ fn a_module_clock_reads_the_engine_clock() -> Outcome {
         before <= read && read <= after,
         "{before:?} {read:?} {after:?}"
     );
-    scheduler.stop();
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 

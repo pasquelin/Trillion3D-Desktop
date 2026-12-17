@@ -692,54 +692,18 @@ pub fn prepared_host(
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
 ) -> Result<ModuleHost, EngineError> {
-    host_of(
-        present,
-        all_on,
-        scheduler,
-        commands,
-        values(),
-        commands.clock(),
-    )
+    prepared_host_with(present, all_on, scheduler, commands, values())
 }
 
 /// The host of `prepared_host`, running with `values`.
-pub fn prepared_host_with(
+fn prepared_host_with(
     present: &[&'static PresentModule],
     all_on: bool,
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
     values: ModuleHostValues,
 ) -> Result<ModuleHost, EngineError> {
-    host_of(
-        present,
-        all_on,
-        scheduler,
-        commands,
-        values,
-        commands.clock(),
-    )
-}
-
-/// The host of `prepared_host`, on the clock of the engine `clock`.
-pub fn prepared_host_on(
-    present: &[&'static PresentModule],
-    all_on: bool,
-    scheduler: &Scheduler,
-    commands: &Arc<Registry>,
-    clock: MonotonicClock,
-) -> Result<ModuleHost, EngineError> {
-    host_of(present, all_on, scheduler, commands, values(), clock)
-}
-
-/// The host of `prepared_host`, running with `values` on the clock of the engine `clock`.
-fn host_of(
-    present: &[&'static PresentModule],
-    all_on: bool,
-    scheduler: &Scheduler,
-    commands: &Arc<Registry>,
-    values: ModuleHostValues,
-    clock: MonotonicClock,
-) -> Result<ModuleHost, EngineError> {
+    let clock = commands.clock();
     let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
     prepare_and_attach(&mut host, all_on, scheduler, commands, clock)?;
     Ok(host)
@@ -1472,7 +1436,8 @@ pub fn declaring(
 /// A host of a test on its own scheduler, with its world and the registry of its commands: said
 /// (`said`, `said_off`), its board published with the commands `module.*` (`said_host`) so that
 /// its events are said; or prepared on the registry of the tests without a command (`prepared`),
-/// its world reading the sets of a settings service (`launched`, `installed`).
+/// its world reading the sets of a settings service (`launched`, `installed`); or prepared on the
+/// registry given (`prepared_by`), or running with the values given (`prepared_with`).
 /// Each takes the scheduler of the tests; its form ending in `_on` (`said_on`, `said_off_on`,
 /// `prepared_on`) takes the scheduler given instead. The test serves it through
 /// `ServiceContext::main(&mut bench.world)`. Its fields are dropped in their order when a test
@@ -1541,8 +1506,37 @@ impl Bench {
         all_on: bool,
         scheduler: Scheduler,
     ) -> Outcome<Self> {
-        let commands = commands()?;
-        let host = prepared_host(present, all_on, &scheduler, &commands)?;
+        Self::prepared_of(present, all_on, scheduler, commands()?, values())
+    }
+
+    /// The bench of `prepared`, its host prepared on the registry `commands` and on its clock.
+    pub fn prepared_by(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        commands: Arc<Registry>,
+    ) -> Outcome<Self> {
+        Self::prepared_of(present, all_on, scheduler()?, commands, values())
+    }
+
+    /// The bench of `prepared`, its host running with `values`.
+    pub fn prepared_with(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        values: ModuleHostValues,
+    ) -> Outcome<Self> {
+        Self::prepared_of(present, all_on, scheduler()?, commands()?, values)
+    }
+
+    /// The bench of `present` on `scheduler`, its host prepared on the registry `commands` and on
+    /// its clock, running with `values`: every module asked on under `all_on`, none otherwise.
+    fn prepared_of(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        scheduler: Scheduler,
+        commands: Arc<Registry>,
+        values: ModuleHostValues,
+    ) -> Outcome<Self> {
+        let host = prepared_host_with(present, all_on, &scheduler, &commands, values)?;
         Ok(Self {
             scheduler,
             host,

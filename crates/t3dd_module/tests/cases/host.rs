@@ -684,31 +684,28 @@ fn a_withheld_capability_is_absent() -> Outcome {
 /// withheld; written by node S3 at each installation and each stop.
 #[test]
 fn capabilities_follow_the_installed_modules() -> Outcome {
-    let scheduler = scheduler()?;
     let settings = command_settings();
     let host_kind = t3dd_command::HostFacts {
         capabilities: Capabilities::WINDOW,
         ..host_facts()
     };
     let commands = Arc::new(RegistryBuilder::new(NO_MODULES, &settings, host_kind).freeze()?);
-    let mut host = prepared_host(&[&P_WITHHOLDING], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
-    switch_and_serve(&mut host, &mut ctx, "withholding", true)?;
+    let mut bench = Bench::prepared_by(&[&P_WITHHOLDING], false, commands)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert_eq!(bench.commands.capabilities(), Capabilities::WINDOW);
+    switch_and_serve(&mut bench.host, &mut ctx, "withholding", true)?;
     // `gpu` withheld by its installation: `audio_device` alone joins the kind of host.
     assert_eq!(
-        commands.capabilities(),
+        bench.commands.capabilities(),
         Capabilities::WINDOW.with(Capabilities::AUDIO_DEVICE)
     );
-    switch_and_serve(&mut host, &mut ctx, "withholding", false)?;
-    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
+    switch_and_serve(&mut bench.host, &mut ctx, "withholding", false)?;
+    assert_eq!(bench.commands.capabilities(), Capabilities::WINDOW);
     // Switched on again, then the stop of the host: what the module gave goes with it.
-    switch_and_serve(&mut host, &mut ctx, "withholding", true)?;
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    assert_eq!(commands.capabilities(), Capabilities::WINDOW);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    switch_and_serve(&mut bench.host, &mut ctx, "withholding", true)?;
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert_eq!(bench.commands.capabilities(), Capabilities::WINDOW);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
