@@ -69,9 +69,8 @@ fn pass_tape(
 /// A list on `device` declaring `tapes`, each with the mark of its head.
 fn list_of(device: &GpuDevice, tapes: &[(&CommandTape, PassKinds)]) -> BatchList {
     let mut list = BatchList::with_places(1, 0).declaring(PLACES);
-    let handles = device.handles();
     for (tape, head) in tapes {
-        declare_tape(list.declared_mut(), tape, &handles, *head, &device.verify)
+        declare_tape(list.declared_mut(), tape, *head, device)
             .unwrap_or_else(|_| panic!("an entry of room"));
     }
     list
@@ -350,13 +349,7 @@ fn declared_entry_full_refuses_its_image() {
         uses: 1,
         cuts: 1,
     });
-    let declared = declare_tape(
-        list.declared_mut(),
-        &tape,
-        &device.handles(),
-        PassKinds::NONE,
-        &device.verify,
-    );
+    let declared = declare_tape(list.declared_mut(), &tape, PassKinds::NONE, &device);
     assert!(declared.is_err());
     assert_eq!(
         crate::verify::entry::declared_entry_places(&DeviceOptions::default())
@@ -602,8 +595,10 @@ fn facts_are_read_at_creation_without_the_table() {
 
 /// Three buffers of one heap: the third overlaps the first and not the second. Accessed after
 /// both without a cut `Alias`, it is said, though the second was accessed last; behind its cut,
-/// nothing more is said. Fault seen failing: only the object accessed last in the heap
-/// compared, nothing is said.
+/// nothing more is said. Made out of the order of their offsets, the list of the heap is kept
+/// sorted by offset, its walk stopped past the range. Faults seen failing: only the object
+/// accessed last in the heap compared, nothing is said; the third put at the head of its list,
+/// the walk stops at the second, past its range, and the first is never read.
 #[test]
 fn an_alias_is_judged_against_every_overlapping_object() {
     let device = tracked_device();
@@ -792,4 +787,82 @@ fn a_background_entry_full_is_refused() {
 #[test]
 fn a_case_of_subresource_holds_eight_bytes() {
     assert_eq!(size_of::<Subresource>(), 8);
+}
+
+/// A judgement refused while another queue held the state, given back between the refusal and
+/// the mark, is not lost: the mark, then a full fence, then a second try that finds the state
+/// free, and the mark read by whoever gives it back. Fault seen failing: the second try taken
+/// out, the judgement answers `gpu.queue_busy` though the state is free.
+#[test]
+fn a_judgement_refused_once_tries_again_behind_its_mark() {
+    let device = tracked_device();
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let list = list_of(&device, &[(&write, PassKinds::NONE)]);
+    device.verify.refuse_next_borrow();
+    let judged = device.verify.judge(device.queues(), &list);
+    assert!(matches!(judged, Ok(Some(_))), "{:?}", judged.as_ref().err());
+    drop(judged);
+    assert!(device.verify.take_contended(), "the mark read once");
+    assert!(!device.verify.take_contended());
+}
+
+/// The cut at the head of a tape holds back, for each mark, the stages whose sorts the mark
+/// holds: the table computed at compilation equals the reading of every stage it replaces.
+/// Fault seen failing: the table indexed by a mark shifted by one, the stages of another sort
+/// are held back.
+#[test]
+fn the_head_cut_holds_the_stages_of_its_sorts() {
+    for bits in 1..(1_u8 << PassKinds::BITS) {
+        let mark = PassKinds::of_bits(bits);
+        let stages = (0..u32::BITS)
+            .map(|bit| StageMask(1 << bit))
+            .filter(|stage| StageMask::ALL.intersects(*stage))
+            .filter(|stage| PassKinds::of_stages(*stage).intersects(mark))
+            .fold(StageMask::NONE, StageMask::with);
+        assert!(
+            matches!(
+                crate::verify::entry::head_cut(mark),
+                Some(SyncCut::Stages { before: StageMask::ALL, after, .. }) if after == stages
+            ),
+            "{mark:?}"
+        );
+    }
+    assert_eq!(crate::verify::entry::head_cut(PassKinds::NONE), None);
+}
+
+/// A declared entry found full says the setting that sizes the part full: its passes, the
+/// number of tapes of an image for a list and `gpu.validate.background_passes` for a
+/// background submission; its accesses and its cuts, `gpu.validate.declared_per_pass`; one
+/// refusal, `gpu.table_full`. Fault seen failing: one setting named for every part, the
+/// accesses of a list name the tapes of an image.
+#[test]
+fn an_entry_full_names_the_setting_of_its_part() {
+    use crate::backend::submit::{DeclaredEntry, EntryFull};
+    use crate::verify::entry::{BACKGROUND_ENTRY, LIST_ENTRY, entry_full};
+    let entry = DeclaredEntry::with_places(PLACES);
+    let named = |full, kind| match entry_full(full, &entry, kind) {
+        GpuError::TableFull {
+            setting, capacity, ..
+        } => (setting, capacity),
+        other => panic!("not a table full: {other:?}"),
+    };
+    let per_pass = crate::GpuValidateSettings::DECLARED_PER_PASS_NAME;
+    assert_eq!(
+        named(EntryFull::Passes, LIST_ENTRY),
+        (
+            crate::settings::tape::GpuTapeSettings::TAPES_PER_IMAGE_NAME,
+            8
+        )
+    );
+    assert_eq!(
+        named(EntryFull::Passes, BACKGROUND_ENTRY),
+        (crate::GpuValidateSettings::BACKGROUND_PASSES_NAME, 8)
+    );
+    assert_eq!(named(EntryFull::Uses, LIST_ENTRY), (per_pass, 16));
+    assert_eq!(named(EntryFull::Cuts, BACKGROUND_ENTRY), (per_pass, 24));
+    assert_eq!(
+        entry_full(EntryFull::Uses, &entry, LIST_ENTRY).code(),
+        codes::TABLE_FULL
+    );
 }

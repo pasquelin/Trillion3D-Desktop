@@ -278,6 +278,11 @@ impl DeviceBackend for ReferenceDevice {
         // The reference never waits by slices: its waits are woken by the queues they await.
     }
 
+    fn has_layouts(&self) -> bool {
+        // The reference holds no layout: an image is read as written.
+        false
+    }
+
     fn verify_package(
         &self,
         table: &[u8],

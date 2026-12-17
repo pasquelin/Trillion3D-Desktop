@@ -191,6 +191,19 @@ pub trait DeviceBackend:
         false
     }
 
+    /// Whether it judges the declared accesses of each submission itself, its check on
+    /// (`gpu.validate.declared_accesses`, `docs/design/gpu.md` §3.9): the strict verifier then
+    /// does not judge a missing cut again. `false` for a realization without that check.
+    fn judges_declared_accesses(&self) -> bool {
+        false
+    }
+
+    /// Whether its API has layouts of images: `false` where a layout mismatch is invisible to
+    /// the API (Metal, the reference), which the strict verifier then refuses (§3.9).
+    fn has_layouts(&self) -> bool {
+        true
+    }
+
     /// Verifies the signed table of a package of shaders by the boundary (§3.14, F8): the
     /// signature under the key of the build, then the table read; the package it gives carries
     /// the proof of the boundary, which `create_pipeline` reads back. No native call; off the

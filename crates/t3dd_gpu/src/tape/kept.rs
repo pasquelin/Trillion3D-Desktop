@@ -722,7 +722,7 @@ impl GpuDevice {
         if !self.verify.declares() {
             return DeclaredEntry::default();
         }
-        declared_entry_of(tape, &self.handles(), &self.verify)
+        declared_entry_of(tape, self)
     }
 
     /// The declared entry of the kept form of the part `index`, read under the guard of a borrow,

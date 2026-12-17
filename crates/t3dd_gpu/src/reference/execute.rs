@@ -1683,17 +1683,20 @@ impl ReferenceDevice {
         Ok((native, shape))
     }
 
-    /// The native range of a buffer and its shape, checked inside it.
+    /// The native range of a buffer and its shape, checked inside it, then against the
+    /// declaration of its pass for `wanted`.
     fn native_range(
         &self,
         handles: &HandleTable<'_>,
         (word, offset, bytes): (HandleWord, u64, u64),
+        (declared, wanted): (&PassDeclaration, Wanted),
     ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native(handles, word)?;
         if shape.sort != Sort::Buffer {
             return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
         }
         check_inside(offset, bytes, shape.bytes)?;
+        declared.check(word, native.index, wanted)?;
         Ok((native, shape))
     }
 
@@ -1702,16 +1705,25 @@ impl ReferenceDevice {
     /// the rows inside the range, their start and their step on a texel; then the steps of the
     /// limits of its profile (`docs/design/gpu.md` amendment 29 line 2), as a realization checks
     /// them, at the same rank: the offset on the step of the copy `way`, the rows on the step of
-    /// the rows.
+    /// the rows. Checked against the declaration of its pass: read towards a texture, written
+    /// from one.
     fn native_rows(
         &self,
         handles: &HandleTable<'_>,
-        rows: Rows,
+        (rows, declared): (Rows, &PassDeclaration),
         extent: [u32; EXTENT_AXES],
         texel: u64,
         way: TexelWay,
     ) -> Result<(HandleWord, Shape), SkippedCommand> {
-        let (native, shape) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
+        let wanted = match way {
+            TexelWay::ToTexture => Wanted::Read,
+            TexelWay::FromTexture => Wanted::Write,
+        };
+        let (native, shape) = self.native_range(
+            handles,
+            (rows.buffer, rows.offset, rows.bytes),
+            (declared, wanted),
+        )?;
         check_rows_hold(
             (rows.offset, rows.bytes, u64::from(rows.row_bytes)),
             (extent, texel),
@@ -1732,17 +1744,20 @@ impl ReferenceDevice {
         Ok((native, shape))
     }
 
-    /// The native place `place` checked to hold `extent` texels.
+    /// The native place `place` checked to hold `extent` texels, then against the declaration
+    /// of its pass for `wanted`.
     fn native_place(
         &self,
         handles: &HandleTable<'_>,
         place: Place,
         extent: [u32; EXTENT_AXES],
+        (declared, wanted): (&PassDeclaration, Wanted),
     ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native(handles, place.texture)?;
         if !shape.holds(place.place, extent) {
             return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
         }
+        declared.check(place.texture, native.index, wanted)?;
         Ok((native, shape))
     }
 
@@ -1766,13 +1781,13 @@ impl ReferenceDevice {
                 let from = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let to = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let to_offset = words.wide();
-                let (source, from_shape) = self.native_range(handles, from)?;
-                let (target, to_shape) = self.native_range(handles, (to, to_offset, from.2))?;
+                let (source, from_shape) =
+                    self.native_range(handles, from, (declared, Wanted::Read))?;
+                let (target, to_shape) =
+                    self.native_range(handles, (to, to_offset, from.2), (declared, Wanted::Write))?;
                 copy_usages(Some(&from_shape), Some(&to_shape))?;
                 // Both ranges are inside the buffer: their ends do not overflow.
                 check_apart(source == target && ranges_overlap(from.1, to_offset, from.2))?;
-                declared.check(from.0, source.index, Wanted::Read)?;
-                declared.check(to, target.index, Wanted::Write)?;
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
                 sink.handle(source);
@@ -1785,9 +1800,9 @@ impl ReferenceDevice {
             Opcode::FillBuffer => {
                 let range = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let value = words.word();
-                let (target, shape) = self.native_range(handles, range)?;
+                let (target, shape) =
+                    self.native_range(handles, range, (declared, Wanted::Write))?;
                 check_fill(range.1, range.2, shape.copies_into())?;
-                declared.check(range.0, target.index, Wanted::Write)?;
                 #[cfg(test)]
                 if self.execution.fills_by_bytes.load(Ordering::SeqCst)
                     && value.rotate_left(u8::BITS) != value
@@ -1819,42 +1834,42 @@ impl ReferenceDevice {
                 let mut sink = Recorded(out);
                 match copy {
                     TexelCopy::BufferToTexture(from, to) => {
-                        let (target, shape) = self.native_place(handles, to, extent)?;
+                        let (target, shape) =
+                            self.native_place(handles, to, extent, (declared, Wanted::Write))?;
                         let (source, rows_shape) = self.native_rows(
                             handles,
-                            from,
+                            (from, declared),
                             extent,
                             shape.texel(),
                             TexelWay::ToTexture,
                         )?;
                         copy_usages(Some(&rows_shape), Some(&shape))?;
-                        declared.check(from.buffer, source.index, Wanted::Read)?;
-                        declared.check(to.texture, target.index, Wanted::Write)?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::BufferToTexture.word());
                         rows(&mut sink, source, from);
                         sink.place(target, to.place);
                     }
                     TexelCopy::TextureToBuffer(from, to) => {
-                        let (source, shape) = self.native_place(handles, from, extent)?;
+                        let (source, shape) =
+                            self.native_place(handles, from, extent, (declared, Wanted::Read))?;
                         let (target, rows_shape) = self.native_rows(
                             handles,
-                            to,
+                            (to, declared),
                             extent,
                             shape.texel(),
                             TexelWay::FromTexture,
                         )?;
                         copy_usages(Some(&shape), Some(&rows_shape))?;
-                        declared.check(from.texture, source.index, Wanted::Read)?;
-                        declared.check(to.buffer, target.index, Wanted::Write)?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToBuffer.word());
                         sink.place(source, from.place);
                         rows(&mut sink, target, to);
                     }
                     TexelCopy::TextureToTexture(from, to) => {
-                        let (source, from_shape) = self.native_place(handles, from, extent)?;
-                        let (target, to_shape) = self.native_place(handles, to, extent)?;
+                        let (source, from_shape) =
+                            self.native_place(handles, from, extent, (declared, Wanted::Read))?;
+                        let (target, to_shape) =
+                            self.native_place(handles, to, extent, (declared, Wanted::Write))?;
                         if from_shape.format != to_shape.format {
                             return Err(faulty_command(COPY_ACROSS_FORMATS));
                         }
@@ -1862,8 +1877,6 @@ impl ReferenceDevice {
                         check_apart(
                             source == target && places_overlap(from.place, to.place, extent),
                         )?;
-                        declared.check(from.texture, source.index, Wanted::Read)?;
-                        declared.check(to.texture, target.index, Wanted::Write)?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToTexture.word());
                         sink.place(source, from.place);
@@ -1881,8 +1894,10 @@ impl ReferenceDevice {
                 let count = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let max_count = words.word();
                 let stride = words.word();
-                let (args_native, args_shape) = self.native_range(handles, args)?;
-                let (count_native, count_shape) = self.native_range(handles, count)?;
+                let (args_native, args_shape) =
+                    self.native_range(handles, args, (declared, Wanted::Read))?;
+                let (count_native, count_shape) =
+                    self.native_range(handles, count, (declared, Wanted::Read))?;
                 if !args_shape.read_indirect() {
                     return Err(misused_command(
                         "indirect arguments in a buffer without indirect",
@@ -1906,8 +1921,6 @@ impl ReferenceDevice {
                 if args.2 < needed || count.2 < INDIRECT_ALIGN {
                     return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
-                declared.check(args.0, args_native.index, Wanted::Read)?;
-                declared.check(count.0, count_native.index, Wanted::Read)?;
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
                 sink.span(args_native, args.1, args.2);
@@ -2090,10 +2103,10 @@ impl ReferenceDevice {
         let (source, bytes) = match kind {
             ReadKind::Buffer => {
                 let range = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
-                let (native, shape) = self.native_range(handles, range)?;
+                let (native, shape) =
+                    self.native_range(handles, range, (declared, Wanted::Read))?;
                 // Its target, a case made for this use alone, is not checked.
                 copy_usages(Some(&shape), None)?;
-                declared.check(range.0, native.index, Wanted::Read)?;
                 (
                     (native, [0; PLACE_FIELDS], range.1, [0; EXTENT_AXES], 0, 0),
                     range.2,
@@ -2104,12 +2117,12 @@ impl ReferenceDevice {
                 let extent = [words.word(), words.word()];
                 let format = TextureFormat::from_word(words.word());
                 let row_bytes = words.wide();
-                let (native, shape) = self.native_place(handles, place, extent)?;
+                let (native, shape) =
+                    self.native_place(handles, place, extent, (declared, Wanted::Read))?;
                 copy_usages(Some(&shape), None)?;
                 if format != Some(shape.format) {
                     return Err(faulty_command(READ_OF_ANOTHER_FORMAT));
                 }
-                declared.check(place.texture, native.index, Wanted::Read)?;
                 let row = u64::from(extent[0]) * shape.texel();
                 // The step a multiple of the texel and of the step of the rows of its profile,
                 // with the rows and before the case, as for the copies of rows: a defense the

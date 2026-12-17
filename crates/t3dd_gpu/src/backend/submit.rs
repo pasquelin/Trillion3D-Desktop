@@ -161,6 +161,9 @@ pub struct DeclaredUse {
     pub object: DeviceObject,
     /// Its native object, as the handle table resolved it.
     pub slot: NativeSlot,
+    /// The word the boundary of the realization names it by, resolved once at the filling
+    /// (`ObjectBackend::boundary_word`); 0 where the boundary judges nothing.
+    pub boundary: u64,
     /// The stages that touch it.
     pub stages: StageMask,
     /// The accesses they make.
@@ -256,9 +259,17 @@ impl<'a> DeclaredView<'a> {
     }
 }
 
-/// A declared entry full: what its filling refuses its image by (`gpu.table_full`).
+/// The part of a declared entry found full: what its filling refuses its image or its submission
+/// by (`gpu.table_full`), the setting that sizes that part named.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct EntryFull;
+pub(crate) enum EntryFull {
+    /// Its passes.
+    Passes,
+    /// Its accesses.
+    Uses,
+    /// Its cuts.
+    Cuts,
+}
 
 impl DeclaredEntry {
     /// An entry of `places`, reserved now: off the frame.
@@ -291,7 +302,7 @@ impl DeclaredEntry {
     /// `EntryFull` when its passes are full: nothing added.
     pub(crate) fn open_pass(&mut self, pass: u32, queue: QueueRole) -> Result<(), EntryFull> {
         if self.passes.len() >= self.passes.capacity() {
-            return Err(EntryFull);
+            return Err(EntryFull::Passes);
         }
         self.passes.push(DeclaredPass {
             pass,
@@ -309,10 +320,10 @@ impl DeclaredEntry {
     /// `EntryFull` when its accesses are full, or no pass is open.
     pub(crate) fn add_use(&mut self, used: DeclaredUse) -> Result<(), EntryFull> {
         let Some(pass) = self.passes.last_mut() else {
-            return Err(EntryFull);
+            return Err(EntryFull::Passes);
         };
         if self.uses.len() >= self.uses.capacity() {
-            return Err(EntryFull);
+            return Err(EntryFull::Uses);
         }
         self.uses.push(used);
         pass.accesses += 1;
@@ -326,10 +337,10 @@ impl DeclaredEntry {
     /// `EntryFull` when its cuts are full, or no pass is open.
     pub(crate) fn add_cut(&mut self, cut: SyncCut) -> Result<(), EntryFull> {
         let Some(pass) = self.passes.last_mut() else {
-            return Err(EntryFull);
+            return Err(EntryFull::Passes);
         };
         if self.cuts.len() >= self.cuts.capacity() {
-            return Err(EntryFull);
+            return Err(EntryFull::Cuts);
         }
         self.cuts.push(cut);
         pass.cuts += 1;
@@ -355,11 +366,14 @@ impl DeclaredEntry {
     ///
     /// `EntryFull` when they do not hold whole: nothing added.
     pub(crate) fn append(&mut self, other: &Self) -> Result<(), EntryFull> {
-        if self.passes.len() + other.passes.len() > self.passes.capacity()
-            || self.uses.len() + other.uses.len() > self.uses.capacity()
-            || self.cuts.len() + other.cuts.len() > self.cuts.capacity()
-        {
-            return Err(EntryFull);
+        if self.passes.len() + other.passes.len() > self.passes.capacity() {
+            return Err(EntryFull::Passes);
+        }
+        if self.uses.len() + other.uses.len() > self.uses.capacity() {
+            return Err(EntryFull::Uses);
+        }
+        if self.cuts.len() + other.cuts.len() > self.cuts.capacity() {
+            return Err(EntryFull::Cuts);
         }
         self.passes.extend_from_slice(&other.passes);
         self.uses.extend_from_slice(&other.uses);
@@ -367,14 +381,13 @@ impl DeclaredEntry {
         Ok(())
     }
 
-    /// The places of its accesses: what a refusal of it full names.
-    pub(crate) fn places_of_uses(&self) -> usize {
-        self.uses.capacity()
-    }
-
-    /// The places of its passes: what a refusal of the entry of a background submission names.
-    pub(crate) fn places_of_passes(&self) -> usize {
-        self.passes.capacity()
+    /// Its places: what a refusal of it full names.
+    pub(crate) fn places(&self) -> EntryPlaces {
+        EntryPlaces {
+            passes: self.passes.capacity(),
+            uses: self.uses.capacity(),
+            cuts: self.cuts.capacity(),
+        }
     }
 
     /// Gives each wait left at zero the value `value_of` reads for its queue waited for: the

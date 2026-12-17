@@ -5,8 +5,6 @@
 //! whether the validation of the API is asked. A device reads them at its opening. Each default
 //! and each bound is written once, here.
 
-use core::num::NonZeroU32;
-
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
 
@@ -149,13 +147,12 @@ impl GpuValidateSettings {
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` outside its range.
-    pub(crate) fn max_subresources(&self) -> Result<NonZeroU32, GpuError> {
-        let cases = within(
+    pub(crate) fn max_subresources(&self) -> Result<u32, GpuError> {
+        within(
             Self::MAX_SUBRESOURCES,
             Self::MAX_SUBRESOURCES_RANGE,
             self.max_subresources,
-        )?;
-        Ok(NonZeroU32::new(cases).unwrap_or(NonZeroU32::MIN))
+        )
     }
 
     /// The accesses per pass of a declared entry, checked against their range.
@@ -163,13 +160,12 @@ impl GpuValidateSettings {
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` outside its range.
-    pub(crate) fn declared_per_pass(&self) -> Result<NonZeroU32, GpuError> {
-        let accesses = within(
+    pub(crate) fn declared_per_pass(&self) -> Result<u32, GpuError> {
+        within(
             Self::DECLARED_PER_PASS,
             Self::DECLARED_PER_PASS_RANGE,
             self.declared_per_pass,
-        )?;
-        Ok(NonZeroU32::new(accesses).unwrap_or(NonZeroU32::MIN))
+        )
     }
 
     /// The passes of the entry of a case of ticket, checked against their range.
@@ -177,13 +173,12 @@ impl GpuValidateSettings {
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` outside its range.
-    pub(crate) fn background_passes(&self) -> Result<NonZeroU32, GpuError> {
-        let passes = within(
+    pub(crate) fn background_passes(&self) -> Result<u32, GpuError> {
+        within(
             Self::BACKGROUND_PASSES,
             Self::BACKGROUND_PASSES_RANGE,
             self.background_passes,
-        )?;
-        Ok(NonZeroU32::new(passes).unwrap_or(NonZeroU32::MIN))
+        )
     }
 
     /// The places of the ring of the faults, checked against their range.
@@ -191,9 +186,8 @@ impl GpuValidateSettings {
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` outside its range.
-    pub(crate) fn error_ring(&self) -> Result<NonZeroU32, GpuError> {
-        let places = within(Self::ERROR_RING, Self::ERROR_RING_RANGE, self.error_ring)?;
-        Ok(NonZeroU32::new(places).unwrap_or(NonZeroU32::MIN))
+    pub(crate) fn error_ring(&self) -> Result<u32, GpuError> {
+        within(Self::ERROR_RING, Self::ERROR_RING_RANGE, self.error_ring)
     }
 
     /// Whether anything reads a declared entry: the check of the boundary or the verifier.
@@ -225,13 +219,10 @@ mod tests {
     #[test]
     fn the_sizes_of_the_verifier_are_checked_against_their_ranges() {
         let settings = GpuValidateSettings::default();
-        assert_eq!(
-            settings.max_subresources().map(NonZeroU32::get),
-            Ok(262_144)
-        );
-        assert_eq!(settings.declared_per_pass().map(NonZeroU32::get), Ok(8));
-        assert_eq!(settings.error_ring().map(NonZeroU32::get), Ok(256));
-        assert_eq!(settings.background_passes().map(NonZeroU32::get), Ok(64));
+        assert_eq!(settings.max_subresources(), Ok(262_144));
+        assert_eq!(settings.declared_per_pass(), Ok(8));
+        assert_eq!(settings.error_ring(), Ok(256));
+        assert_eq!(settings.background_passes(), Ok(64));
         let past = GpuValidateSettings {
             declared_per_pass: 0,
             background_passes: 0,

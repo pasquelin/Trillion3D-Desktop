@@ -68,10 +68,9 @@ use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
-use crate::settings::validate::GpuValidateSettings;
 use crate::tape::cut::PassKinds;
 use crate::tape::recorder::CommandTape;
-use crate::verify::entry::declare_tape;
+use crate::verify::entry::{BACKGROUND_ENTRY, LIST_ENTRY, declare_tape, entry_full};
 use crate::watch::image_thread;
 
 /// The node that submits the batches of an image (§3.11), exclusive, after the encoding. It
@@ -681,24 +680,22 @@ impl GpuDevice {
         let Some(tapes) = work.lent() else {
             return true;
         };
-        let handles = self.handles();
+        let mut full = None;
         let declared = work.blocks.write(block, |case| {
             case.each_tape(self, &tapes, &mut |tape, head| {
-                declare_tape(entry, tape, &handles, head, &self.verify).is_ok()
+                full = declare_tape(entry, tape, head, self).err();
+                full.is_none()
             })
         });
-        if !matches!(declared, Ok(true)) {
-            journal!(
-                warn,
-                GPU_CHANNEL,
-                "{}: the declared entry of a list is full at {} accesses; raise {}",
-                codes::TABLE_FULL,
-                t3dd_base::saturated_u32(entry.places_of_uses()),
-                GpuValidateSettings::DECLARED_PER_PASS_NAME
-            );
-            return false;
+        match (declared, full) {
+            (Ok(true), _) => true,
+            (_, Some(full)) => {
+                entry_full(full, entry, LIST_ENTRY);
+                false
+            }
+            // The block not found: refused all the same, never judged in part.
+            (_, None) => false,
         }
-        true
     }
 
     /// Writes into the entry of `list` its waits by logical queue (`docs/design/gpu.md`
@@ -786,9 +783,15 @@ impl GpuDevice {
             if list.declared_mut().reserved() {
                 let appended = self
                     .kept_entry_of(note.part)
-                    .is_some_and(|entry| list.declared_mut().append(&entry).is_ok());
-                if !appended {
-                    work.refuse(codes::TABLE_FULL);
+                    .map(|entry| list.declared_mut().append(&entry));
+                match appended {
+                    Some(Ok(())) => {}
+                    Some(Err(full)) => {
+                        entry_full(full, list.declared_mut(), LIST_ENTRY);
+                        work.refuse(codes::TABLE_FULL);
+                    }
+                    // Never: a kept form is made with its entry whenever an entry is read.
+                    None => work.refuse(codes::TABLE_FULL),
                 }
             }
         }
@@ -1592,24 +1595,10 @@ impl GpuDevice {
             return Ok(());
         }
         entry.clear();
-        let handles = self.handles();
         for (rank, tape) in (0_u32..).zip(tapes) {
             let head = cuts.after_of(rank).unwrap_or(PassKinds::NONE);
-            if declare_tape(&mut entry, tape, &handles, head, &self.verify).is_err() {
-                let passes = t3dd_base::saturated_u32(entry.places_of_passes());
-                journal!(
-                    warn,
-                    GPU_CHANNEL,
-                    "{}: the declared entry of a background submission of {} passes is full; raise {}",
-                    codes::TABLE_FULL,
-                    passes,
-                    GpuValidateSettings::BACKGROUND_PASSES_NAME
-                );
-                return Err(GpuError::TableFull {
-                    table: "declared entry of a background submission",
-                    capacity: passes,
-                    setting: GpuValidateSettings::BACKGROUND_PASSES_NAME,
-                });
+            if let Err(full) = declare_tape(&mut entry, tape, head, self) {
+                return Err(entry_full(full, &entry, BACKGROUND_ENTRY));
             }
         }
         let queues = self.queues();

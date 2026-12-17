@@ -1,18 +1,22 @@
 //! The filling of the declared entry of a list from a tape (`docs/design/gpu.md` §3.9,
 //! amendment 77 lines 3 and 5): one writing, for the image and the background.
 
+use t3dd_journal::journal;
+
 use crate::backend::DeviceOptions;
 use crate::backend::submit::{DeclaredEntry, DeclaredUse, EntryFull, EntryPlaces};
-use crate::handle_table::{HandleTable, Resolved};
+use crate::device::GpuDevice;
+use crate::handle_table::Resolved;
 use crate::memory::kinds::DeviceObject;
-use crate::model::error::GpuError;
+use crate::model::error::{GpuError, codes};
+use crate::module::GPU_CHANNEL;
 use crate::retire::widen;
 use crate::settings::memory::within;
 use crate::settings::tape::GpuTapeSettings;
+use crate::settings::validate::GpuValidateSettings;
 use crate::tape::cut::{AccessMask, PassKinds, StageMask, SyncCut, command_kinds, read_cuts};
 use crate::tape::format::{HandleKind, HandleWord, Opcode};
 use crate::tape::recorder::CommandTape;
-use crate::verify::replay::Verifier;
 
 /// The places of the declared entry of a list of a device opened with `options`: none when
 /// nothing reads it (`gpu.validate.declared_accesses` and `gpu.validate.tracking` off); else a
@@ -34,7 +38,7 @@ pub fn declared_entry_places(options: &DeviceOptions) -> Result<EntryPlaces, Gpu
         tapes.tape.tapes_per_image,
     )?;
     let growth = tapes.sizes()?.growth_factor;
-    let per_pass = options.validate.declared_per_pass()?.get();
+    let per_pass = options.validate.declared_per_pass()?;
     Ok(places(
         per_image.saturating_mul(growth),
         per_image.saturating_mul(per_pass),
@@ -54,10 +58,10 @@ pub(crate) fn background_entry_places(options: &DeviceOptions) -> Result<EntryPl
     if !validate.declares() {
         return Ok(EntryPlaces::default());
     }
-    let passes = validate.background_passes()?.get();
+    let passes = validate.background_passes()?;
     Ok(places(
         passes,
-        passes.saturating_mul(validate.declared_per_pass()?.get()),
+        passes.saturating_mul(validate.declared_per_pass()?),
     ))
 }
 
@@ -76,11 +80,7 @@ fn places(passes: u32, uses: u32) -> EntryPlaces {
 /// once at the service point (`docs/design/gpu.md` amendment 77 line 5 (b)). Its accesses and
 /// the cuts of its border, without a cut at its head: a mark of the plan on a kept tape moves on
 /// to the next tape encoded, as its encoding does.
-pub(crate) fn declared_entry_of(
-    tape: &CommandTape,
-    handles: &HandleTable<'_>,
-    verifier: &Verifier,
-) -> DeclaredEntry {
+pub(crate) fn declared_entry_of(tape: &CommandTape, device: &GpuDevice) -> DeclaredEntry {
     let uses = tape.accesses().count();
     let cuts = border_cuts(tape).count();
     let mut entry = DeclaredEntry::with_places(EntryPlaces {
@@ -89,7 +89,7 @@ pub(crate) fn declared_entry_of(
         cuts,
     });
     // Sized to the tape: never full.
-    let _ = declare_tape(&mut entry, tape, handles, PassKinds::NONE, verifier);
+    let _ = declare_tape(&mut entry, tape, PassKinds::NONE, device);
     entry
 }
 
@@ -114,6 +114,84 @@ fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
         .flat_map(|(_, words)| read_cuts(words))
 }
 
+/// The stages a cut at the head of a tape holds back, by the bits of the sorts of its mark: the
+/// stages whose sorts the mark holds, computed once, at compilation, from the table of the stages
+/// (`PassKinds::of_stages`).
+const HEAD_STAGES: [StageMask; 1 << PassKinds::BITS] = {
+    let mut table = [StageMask::NONE; 1 << PassKinds::BITS];
+    // Widened only: a set of sorts holds in a byte.
+    let mut kinds: u8 = 0;
+    while (kinds as usize) < table.len() {
+        let mark = PassKinds::of_bits(kinds);
+        let mut stages = StageMask::NONE;
+        let mut bit = 0;
+        while bit < u32::BITS {
+            let stage = StageMask(1 << bit);
+            if StageMask::ALL.intersects(stage) && PassKinds::of_stages(stage).intersects(mark) {
+                stages = stages.with(stage);
+            }
+            bit += 1;
+        }
+        table[kinds as usize] = stages;
+        kinds += 1;
+    }
+    table
+};
+
+/// What a declared entry is, for its refusal once full: the table it names, and the setting that
+/// sizes its passes (its accesses and its cuts follow `gpu.validate.declared_per_pass`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EntryKind {
+    table: &'static str,
+    passes_setting: &'static str,
+}
+
+/// The entry of a list of an image, its kept forms included.
+pub(crate) const LIST_ENTRY: EntryKind = EntryKind {
+    table: "declared entry of a list",
+    passes_setting: GpuTapeSettings::TAPES_PER_IMAGE_NAME,
+};
+
+/// The entry of a background submission, in its case of ticket.
+pub(crate) const BACKGROUND_ENTRY: EntryKind = EntryKind {
+    table: "declared entry of a background submission",
+    passes_setting: GpuValidateSettings::BACKGROUND_PASSES_NAME,
+};
+
+/// The refusal of `entry`, of the kind `kind`, found `full`: said once in the journal, with the
+/// setting that sizes the part full (`gpu.table_full`); the one writing of it.
+pub(crate) fn entry_full(full: EntryFull, entry: &DeclaredEntry, kind: EntryKind) -> GpuError {
+    let (capacity, part, setting) = match full {
+        EntryFull::Passes => (entry.places().passes, "passes", kind.passes_setting),
+        EntryFull::Uses => (
+            entry.places().uses,
+            "accesses",
+            GpuValidateSettings::DECLARED_PER_PASS_NAME,
+        ),
+        EntryFull::Cuts => (
+            entry.places().cuts,
+            "cuts",
+            GpuValidateSettings::DECLARED_PER_PASS_NAME,
+        ),
+    };
+    let capacity = t3dd_base::saturated_u32(capacity);
+    journal!(
+        warn,
+        GPU_CHANNEL,
+        "{}: the {} is full at {} {}; raise {}",
+        codes::TABLE_FULL,
+        kind.table,
+        capacity,
+        part,
+        setting
+    );
+    GpuError::TableFull {
+        table: kind.table,
+        capacity,
+        setting,
+    }
+}
+
 /// The cut at the head of a tape the plan marked towards `after` (`HeadCuts::after_of`), as the
 /// boundary writes it: every stage and every access before, the stages of the sorts of the mark
 /// after. `None` for a mark of no sort.
@@ -121,15 +199,12 @@ pub(crate) fn head_cut(after: PassKinds) -> Option<SyncCut> {
     if after == PassKinds::NONE {
         return None;
     }
-    // The stages whose sorts the mark holds back.
-    let stages = (0..u32::BITS)
-        .map(|bit| StageMask(1 << bit))
-        .filter(|stage| StageMask::ALL.intersects(*stage))
-        .filter(|stage| PassKinds::of_stages(*stage).intersects(after))
-        .fold(StageMask::NONE, StageMask::with);
     Some(SyncCut::Stages {
         before: StageMask::ALL,
-        after: stages,
+        after: HEAD_STAGES
+            .get(usize::from(after.bits()))
+            .copied()
+            .unwrap_or(StageMask::ALL),
         before_access: AccessMask::ALL,
         after_access: AccessMask::ALL,
     })
@@ -147,10 +222,10 @@ pub(crate) fn head_cut(after: PassKinds) -> Option<SyncCut> {
 pub(crate) fn declare_tape(
     entry: &mut DeclaredEntry,
     tape: &CommandTape,
-    handles: &HandleTable<'_>,
     head: PassKinds,
-    verifier: &Verifier,
+    device: &GpuDevice,
 ) -> Result<(), EntryFull> {
+    let (handles, verifier, boundary) = (device.handles(), &device.verify, device.backend_ref());
     let header = tape.header();
     entry.open_pass(header.pass, header.queue)?;
     for access in tape.accesses() {
@@ -162,6 +237,7 @@ pub(crate) fn declare_tape(
             Resolved::Live(slot) => entry.add_use(DeclaredUse {
                 object: access.resource,
                 slot,
+                boundary: boundary.boundary_word(slot),
                 stages: access.stages,
                 accesses: access.accesses,
                 writes: access.writes,

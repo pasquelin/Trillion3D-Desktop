@@ -83,9 +83,9 @@ pub(crate) struct MetalDevice {
     pub(crate) main_queue: NativeQueue,
     /// The native queues of the boundary, by the rank the layer gives them.
     pub(crate) queues: Box<[bridge::NativeQueue]>,
-    /// The rank of the native queue under each logical queue, by its rank: what the declared
-    /// entry of a submission is translated by (`gpu-L5`).
-    pub(crate) logical_natives: [u32; QueueRole::COUNT],
+    /// The native queue under each logical queue: what the declared entry of a submission is
+    /// translated by (`gpu-L5`).
+    pub(crate) queue_map: t3dd_gpu::QueueMap,
     /// The sizes of its tables, which a refusal of a full one names.
     pub(crate) sizes: ObjectSizes,
     /// The places of a native queue for its pools, `gpu.pools.max_per_queue`.
@@ -101,6 +101,9 @@ pub(crate) struct MetalDevice {
     /// Whether the process was launched with the layer of validation of Metal, read once at the
     /// opening (`gpu.validate.api`, amendment 77 line 12).
     pub(crate) api_validation: bool,
+    /// Whether its boundary judges the declared accesses of each submission
+    /// (`gpu.validate.declared_accesses`), its records reserved at the opening.
+    pub(crate) access_check: bool,
 }
 
 /// Fixed (platform): the variable of the environment that turns on the layer of validation of
@@ -162,6 +165,15 @@ impl DeviceBackend for MetalDevice {
 
     fn api_validation(&self) -> bool {
         self.api_validation
+    }
+
+    fn judges_declared_accesses(&self) -> bool {
+        self.access_check
+    }
+
+    fn has_layouts(&self) -> bool {
+        // Metal keeps the layouts of its images itself.
+        false
     }
 
     fn drives_display(&self, display: t3dd_base::DisplayKey) -> Option<bool> {
@@ -325,7 +337,7 @@ pub(crate) fn open(
         }),
         main_queue: map.native(QueueRole::Main),
         queues,
-        logical_natives: QueueRole::ALL.map(|role| map.native(role).0),
+        queue_map: map,
         sizes,
         pools_per_queue: pools.max_per_queue,
         max_texture_side: profile.limits.max_texture_2d_side,
@@ -336,6 +348,7 @@ pub(crate) fn open(
         },
         registry,
         api_validation: metal_validation_in_force(),
+        access_check: options.validate.declared_accesses,
     })
 }
 
@@ -458,17 +471,7 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         // the boundary names the slot of the resource, which only it reads; the encoding, which
         // knows the handle, names it in the command it skips.
         B::AccessUndeclared { .. } => GpuError::AccessUndeclared { resource: None },
-        B::CutMissing { pass, access, last } => GpuError::CutMissing {
-            pass,
-            access,
-            last: t3dd_gpu::LastAccess {
-                queue: last.queue,
-                value: last.value,
-                stages: last.stages,
-                access: last.access,
-                write: last.write,
-            },
-        },
+        B::CutMissing { pass, access, last } => GpuError::CutMissing { pass, access, last },
         B::AccessRecordsFull { capacity } => GpuError::AccessRecordsFull { capacity },
         // The seal of the artifacts and the stencil and the samples not made yet, of the boundary
         // (`docs/design/gpu.md` amendment 62): no call of this realization meets them before

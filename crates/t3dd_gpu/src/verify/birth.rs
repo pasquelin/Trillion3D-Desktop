@@ -22,6 +22,13 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
+    /// The facts of no object.
+    pub(crate) const NONE: Self = Self {
+        mips: 0,
+        layers: 0,
+        placed: None,
+    };
+
     /// The facts of a resource of `bytes` bytes, `mips` levels and `layers` layers, as its
     /// making `made` gave its backing: placed in a heap, its heap and its range; else none.
     pub(crate) fn of<N>(
@@ -65,15 +72,11 @@ pub(crate) struct Births {
 }
 
 impl Births {
-    /// The facts of `buffers` buffers and `textures` textures; none when `tracking` is off.
-    pub(crate) fn new(tracking: bool, buffers: u32, textures: u32) -> Self {
-        let slots = |count: u32| -> Box<[Birth]> {
-            if tracking {
-                (0..count).map(|_| Birth::default()).collect()
-            } else {
-                Box::default()
-            }
-        };
+    /// The facts of `buffers` buffers and `textures` textures: none for a verifier that does not
+    /// track, which reserves none.
+    pub(crate) fn new(buffers: usize, textures: usize) -> Self {
+        let slots =
+            |count: usize| -> Box<[Birth]> { (0..count).map(|_| Birth::default()).collect() };
         Self {
             buffers: slots(buffers),
             textures: slots(textures),

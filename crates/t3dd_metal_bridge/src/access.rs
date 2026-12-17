@@ -61,7 +61,7 @@ use t3dd_alloc::{zeroed_atomics_u32, zeroed_atomics_u64};
 use t3dd_base::{high_half, low_half, word_of_halves};
 use t3dd_collections::RankStock;
 
-pub use t3dd_gpu_words::{AccessMask, QueueRole, StageMask};
+pub use t3dd_gpu_words::{AccessMask, LastAccess, QueueRole, StageMask};
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -88,23 +88,6 @@ pub struct AccessEntry {
     /// The accesses.
     pub access: AccessMask,
     /// Whether the pass writes it.
-    pub write: bool,
-}
-
-/// The last access of a resource a declared access was not ordered after, as its record holds it:
-/// what `gpu.cut_missing` names beside the access declared (§3.9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LastAccess {
-    /// The logical queue of its pass.
-    pub queue: QueueRole,
-    /// The value its submission signaled; `PENDING` (`u64::MAX`) for an access of the very
-    /// submission being judged, whose value is not known yet (no wait reaches it).
-    pub value: u64,
-    /// Its stages: of the writer, or the stages read on that queue since it.
-    pub stages: StageMask,
-    /// Its accesses (none for reads, which the record keeps by their stages).
-    pub access: AccessMask,
-    /// Whether it wrote.
     pub write: bool,
 }
 

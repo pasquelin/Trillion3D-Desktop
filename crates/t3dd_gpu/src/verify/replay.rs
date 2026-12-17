@@ -3,18 +3,17 @@
 //! state reserved at the opening, one writer at a time, never a lock nor an allocation.
 
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode, RawHandle};
 use t3dd_journal::journal;
 
-use crate::backend::DeviceOptions;
 use crate::backend::submit::{BatchList, DeclaredUse, DeclaredView, DeclaredWait};
+use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::memory::kinds::DeviceObject;
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
-use crate::model::identity::GpuApiLevel;
 use crate::module::GPU_CHANNEL;
 use crate::queue::{QueueMap, QueueRole};
 use crate::retire::widen;
@@ -47,11 +46,8 @@ struct Tracked {
     count: u32,
     /// The size class of its run of cases.
     class: u8,
-    /// Its levels and layers.
-    mips: u32,
-    layers: u32,
-    /// Its heap, by rank, its offset and its bytes, when placed.
-    placed: Option<(u32, u64, u64)>,
+    /// What its creation wrote of it: its levels and layers, its heap and its range.
+    facts: Facts,
     /// The moment of its last access, by the clock of the verifier; 0 before any: an object
     /// of a heap accessed after another that overlaps it took its memory last.
     claimed: u64,
@@ -70,9 +66,7 @@ impl Tracked {
         first: NO_CASE,
         count: 0,
         class: 0,
-        mips: 0,
-        layers: 0,
-        placed: None,
+        facts: Facts::NONE,
         claimed: 0,
         writer: None,
         readers: [None; QueueRole::COUNT],
@@ -99,8 +93,9 @@ enum Undo {
 struct TrackState {
     buffers: Vec<Tracked>,
     textures: Vec<Tracked>,
-    /// Per heap, by rank, the first of the objects placed in it the verifier tracks: a node,
-    /// the rank of a buffer, or the count of buffers plus the rank of a texture.
+    /// Per heap, by rank, the first of the objects placed in it the verifier tracks, the list
+    /// kept in the order of their offsets: a node, the rank of a buffer, or the count of buffers
+    /// plus the rank of a texture.
     heads: Vec<u32>,
     /// Per node, the one before and the one after it in the list of its heap.
     links: Vec<(u32, u32)>,
@@ -211,6 +206,10 @@ pub(crate) struct Verifier {
     refuses_layout: bool,
     /// A judgement refused while the state was taken: whoever gives it back rereads the queues.
     contended: AtomicBool,
+    /// For the tests: the next borrow of the state is refused once, as if another queue gave
+    /// it back between the refusal and the mark.
+    #[cfg(test)]
+    refuse_next_borrow: AtomicBool,
     state: AtomicRefCell<TrackState>,
     /// The facts of each object, written at its creation.
     births: Births,
@@ -220,69 +219,55 @@ pub(crate) struct Verifier {
 }
 
 impl Verifier {
-    /// The verifier of a device opened with `options`, of `sizes`, speaking `api`: nothing
-    /// reserved when `gpu.validate.tracking` is off.
+    /// The verifier of a device opened with `options`, of `sizes`, on the realization
+    /// `backend`, which says whether it judges the declared accesses itself, whether its API has
+    /// layouts and whether the validation of its API is in force: nothing reserved when
+    /// `gpu.validate.tracking` is off.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a size of the verifier outside its range.
-    /// `api_active` says whether the realization runs with the validation of its API.
     pub(crate) fn new(
         options: &DeviceOptions,
         sizes: &ObjectSizes,
-        (api, api_active): (GpuApiLevel, bool),
+        backend: &dyn DeviceBackend,
     ) -> Result<Self, GpuError> {
         let validate = &options.validate;
+        let api_active = backend.api_validation();
         say_at_opening(validate.declared_accesses, validate.api, api_active);
         let tracking = validate.tracking;
-        let boundary_judges =
-            matches!(api, GpuApiLevel::Metal4 | GpuApiLevel::Metal3) && validate.declared_accesses;
+        // Every reservation of the verifier, written once: nothing when it does not track.
+        let reserved = |count: usize| if tracking { count } else { 0 };
         let (cases, ring, undo) = if tracking {
-            let per_pass = validate.declared_per_pass()?.get();
             (
-                validate.max_subresources()?.get(),
-                validate.error_ring()?.get(),
+                validate.max_subresources()?,
+                validate.error_ring()?,
                 // A change per access and per cut of an image of one pass per tape, and room.
                 widen(options.tapes.tape.tapes_per_image)
-                    .saturating_mul(widen(per_pass).saturating_mul(4)),
+                    .saturating_mul(widen(validate.declared_per_pass()?).saturating_mul(4)),
             )
         } else {
             (0, 0, 0)
         };
-        let objects = |count: u32| {
-            if tracking {
-                vec![Tracked::UNSEEN; widen(count)]
-            } else {
-                Vec::new()
-            }
-        };
+        let (buffers, textures) = (
+            reserved(widen(sizes.max_buffers)),
+            reserved(widen(sizes.max_textures)),
+        );
         Ok(Self {
             declared_accesses: validate.declared_accesses,
             tracking,
             api: validate.api,
             api_active,
-            refuses_missing: !boundary_judges,
-            refuses_layout: matches!(
-                api,
-                GpuApiLevel::Metal4 | GpuApiLevel::Metal3 | GpuApiLevel::Reference
-            ),
+            refuses_missing: !backend.judges_declared_accesses(),
+            refuses_layout: !backend.has_layouts(),
             contended: AtomicBool::new(false),
+            #[cfg(test)]
+            refuse_next_borrow: AtomicBool::new(false),
             state: AtomicRefCell::new(TrackState {
-                buffers: objects(sizes.max_buffers),
-                textures: objects(sizes.max_textures),
-                heads: if tracking {
-                    vec![NO_CASE; widen(sizes.max_heaps)]
-                } else {
-                    Vec::new()
-                },
-                links: if tracking {
-                    vec![
-                        (NO_CASE, NO_CASE);
-                        widen(sizes.max_buffers).saturating_add(widen(sizes.max_textures))
-                    ]
-                } else {
-                    Vec::new()
-                },
+                buffers: vec![Tracked::UNSEEN; buffers],
+                textures: vec![Tracked::UNSEEN; textures],
+                heads: vec![NO_CASE; reserved(widen(sizes.max_heaps))],
+                links: vec![(NO_CASE, NO_CASE); buffers.saturating_add(textures)],
                 clock: 0,
                 cases: Vec::with_capacity(widen(cases)),
                 free: [NO_CASE; CLASSES],
@@ -290,7 +275,7 @@ impl Verifier {
                 undo: Vec::with_capacity(undo),
                 lost_undo: 0,
             }),
-            births: Births::new(tracking, sizes.max_buffers, sizes.max_textures),
+            births: Births::new(buffers, textures),
             faults: AtomicRefCell::new(FaultRing {
                 faults: Vec::with_capacity(widen(ring)),
                 next: 0,
@@ -335,9 +320,18 @@ impl Verifier {
         if !self.tracking || view.is_empty() {
             return Ok(None);
         }
-        let Ok(state) = self.state.try_borrow_mut() else {
-            self.contended.store(true, Ordering::SeqCst);
-            return Err(GpuError::QueueBusy);
+        let state = match self.borrow_state() {
+            Some(state) => state,
+            None => {
+                // The mark, then a second try behind a full fence: whoever gives the state
+                // back passes its own fence before it reads the mark (`take_contended`), so of
+                // the two one sees the other: either the second try finds the state free, or
+                // the giver reads the mark and rereads the queues. A store followed by a load
+                // of another place needs both fences (a store-load barrier).
+                self.contended.store(true, Ordering::Relaxed);
+                fence(Ordering::SeqCst);
+                self.borrow_state().ok_or(GpuError::QueueBusy)?
+            }
         };
         let mut judged = Judged {
             verifier: self,
@@ -356,11 +350,33 @@ impl Verifier {
         self.births.write(object, facts);
     }
 
-    /// Whether a judgement was refused while the state was taken, the mark cleared.
+    /// The state, when no other queue holds it.
+    fn borrow_state(&self) -> Option<AtomicRefMut<'_, TrackState>> {
+        #[cfg(test)]
+        if self.refuse_next_borrow.swap(false, Ordering::Relaxed) {
+            return None;
+        }
+        self.state.try_borrow_mut().ok()
+    }
+
+    /// Whether a judgement was refused while the state was taken, the mark cleared: called by
+    /// whoever gave the state back, after it did. Nothing when the verifier does not track.
     pub(crate) fn take_contended(&self) -> bool {
-        // A read first, of the same order as the mark: the line shared by every submitting
-        // thread is written only when a judgement was refused, never while the verifier is off.
-        self.contended.load(Ordering::SeqCst) && self.contended.swap(false, Ordering::SeqCst)
+        if !self.tracking {
+            return false;
+        }
+        // The other half of the handshake of `judge`: the state given back (a release of the
+        // borrow), then a full fence, then the mark read.
+        fence(Ordering::SeqCst);
+        // A read first: the line shared by every submitting thread is written only when a
+        // judgement was refused.
+        self.contended.load(Ordering::Relaxed) && self.contended.swap(false, Ordering::Relaxed)
+    }
+
+    /// For the tests: the next borrow of the state is refused once.
+    #[cfg(test)]
+    pub(crate) fn refuse_next_borrow(&self) {
+        self.refuse_next_borrow.store(true, Ordering::Relaxed);
     }
 
     /// Keeps the fault `error` in the ring, said once per fingerprint in the journal.
@@ -568,24 +584,15 @@ impl Judged<'_> {
                         to,
                     } => self.change_layout(pass.pass, texture, range, (from, to))?,
                     SyncCut::Discard { texture } => {
-                        if let Some((index, tracked)) = self.tracked(DeviceObject::Texture(texture))
-                        {
-                            self.log_object(true, index, tracked);
-                            if let Some(tracked) = self.state.textures.get_mut(widen(index)) {
-                                tracked.produced = false;
-                            }
+                        if let Some(seat) = self.seat(DeviceObject::Texture(texture)) {
+                            self.change(seat, |tracked| tracked.produced = false);
                         }
                     }
                     SyncCut::Stages { .. } | SyncCut::Alias { .. } | SyncCut::Handoff { .. } => {}
                 }
             }
-            let border = Border {
-                queues,
-                waits: view.waits,
-                cuts,
-                pass: pass.pass,
-                queue: pass.queue,
-            };
+            // Its cuts read once for the pass, every access judged against what they join.
+            let border = Border::of(queues, view.waits, cuts, (pass.pass, pass.queue));
             for (rank, used) in (0_u32..).zip(uses) {
                 self.judge_use(&border, rank, used)?;
             }
@@ -597,22 +604,24 @@ impl Judged<'_> {
     }
 
     /// Judges the access `used`, of rank `rank` in the pass of `border`, against the state
-    /// before its pass, its border cuts and the waits of the list.
+    /// before its pass, its border cuts and the waits of the list: the object read once, in
+    /// place.
     fn judge_use(
         &mut self,
         border: &Border<'_>,
         rank: u32,
         used: &DeclaredUse,
     ) -> Result<(), GpuError> {
-        let (pass, queue, cuts) = (border.pass, border.queue, border.cuts);
-        let Some((_, tracked)) = self.tracked(used.object) else {
+        let (pass, queue) = (border.pass, border.queue);
+        let Some(seat) = self.seat(used.object) else {
+            return Ok(());
+        };
+        let Some(tracked) = self.held(seat) else {
             return Ok(());
         };
         let verifier = self.verifier;
-        if !cuts
-            .iter()
-            .any(|cut| matches!(cut, SyncCut::Alias { after, .. } if *after == used.object))
-            && let Some(other) = self.alias_live(used.object, &tracked)
+        if !border.names(|cut| matches!(cut, SyncCut::Alias { after, .. } if *after == used.object))
+            && let Some(other) = self.alias_live(used.object, tracked)
         {
             verifier.say(&GpuError::AliasStillLive {
                 pass,
@@ -628,7 +637,7 @@ impl Judged<'_> {
         }
         if let Some(writer) = tracked.writer
             && writer.queue != queue
-            && !cuts.iter().any(|cut| {
+            && !border.names(|cut| {
                 matches!(cut, SyncCut::Handoff { object, to, .. }
                     if *object == used.object && *to == queue)
             })
@@ -643,9 +652,8 @@ impl Judged<'_> {
         if !verifier.refuses_missing {
             return Ok(());
         }
-        let ordered = |last: &LastAccess| border.orders(used, last);
         if let Some(writer) = tracked.writer
-            && !ordered(&writer)
+            && !border.orders(used, &writer)
         {
             return Err(GpuError::CutMissing {
                 pass,
@@ -665,7 +673,7 @@ impl Judged<'_> {
                     access: read.accesses,
                     write: false,
                 };
-                if !ordered(&last) {
+                if !border.orders(used, &last) {
                     return Err(GpuError::CutMissing {
                         pass,
                         access: rank,
@@ -679,43 +687,42 @@ impl Judged<'_> {
 
     /// Writes the access `used` of a pass on `queue` into the state, its value pending.
     fn apply(&mut self, queue: QueueRole, used: &DeclaredUse) {
-        let Some((index, before)) = self.tracked(used.object) else {
+        let Some(seat) = self.seat(used.object) else {
             return;
         };
-        let texture = matches!(used.object, DeviceObject::Texture(_));
-        self.log_object(texture, index, before);
-        let state = &mut *self.state;
+        let placed = self
+            .held(seat)
+            .is_some_and(|tracked| tracked.facts.placed.is_some());
         // The clock is never undone: a moment skipped orders nothing differently.
-        let claimed = if before.placed.is_some() {
-            state.clock += 1;
-            state.clock
+        let claimed = if placed {
+            self.state.clock += 1;
+            self.state.clock
         } else {
             0
         };
-        let Some(tracked) = state.table_mut(texture).get_mut(widen(index)) else {
-            return;
-        };
-        tracked.claimed = claimed;
-        if used.writes {
-            tracked.writer = Some(LastAccess {
-                queue,
-                value: LastAccess::PENDING,
-                stages: used.stages,
-                access: used.accesses,
-                write: true,
-            });
-            tracked.readers = [None; QueueRole::COUNT];
-            tracked.produced = true;
-        } else if let Some(read) = tracked.readers.get_mut(queue.rank()) {
-            let (stages, accesses) = read.map_or((StageMask::NONE, AccessMask::NONE), |read| {
-                (read.stages, read.accesses)
-            });
-            *read = Some(Read {
-                stages: stages.with(used.stages),
-                accesses: accesses.with(used.accesses),
-                value: LastAccess::PENDING,
-            });
-        }
+        self.change(seat, |tracked| {
+            tracked.claimed = claimed;
+            if used.writes {
+                tracked.writer = Some(LastAccess {
+                    queue,
+                    value: LastAccess::PENDING,
+                    stages: used.stages,
+                    access: used.accesses,
+                    write: true,
+                });
+                tracked.readers = [None; QueueRole::COUNT];
+                tracked.produced = true;
+            } else if let Some(read) = tracked.readers.get_mut(queue.rank()) {
+                let (stages, accesses) = read.map_or((StageMask::NONE, AccessMask::NONE), |read| {
+                    (read.stages, read.accesses)
+                });
+                *read = Some(Read {
+                    stages: stages.with(used.stages),
+                    accesses: accesses.with(used.accesses),
+                    value: LastAccess::PENDING,
+                });
+            }
+        });
     }
 
     /// Changes the layout of the subresources of `range` of `texture` from `from` to `to`.
@@ -726,28 +733,32 @@ impl Judged<'_> {
         range: crate::tape::cut::SubresourceRange,
         (from, to): (Layout, Layout),
     ) -> Result<(), GpuError> {
-        let Some((_, tracked)) = self.tracked(DeviceObject::Texture(texture)) else {
+        let Some(seat) = self.seat(DeviceObject::Texture(texture)) else {
             return Ok(());
         };
-        if tracked.first == NO_CASE {
+        let Some(&Tracked {
+            first,
+            count,
+            facts: Facts { mips, layers, .. },
+            ..
+        }) = self.held(seat)
+        else {
+            return Ok(());
+        };
+        if first == NO_CASE {
             return Ok(());
         }
         // A texture tracked whole: its layouts per subresource are not judged.
-        let whole = tracked.count == 1 && tracked.mips.saturating_mul(tracked.layers) > 1;
-        let mips = range.first_mip..range.first_mip.saturating_add(range.mips).min(tracked.mips);
-        for mip in mips {
-            let layers = range.first_layer
-                ..range
-                    .first_layer
-                    .saturating_add(range.layers)
-                    .min(tracked.layers);
-            for layer in layers {
+        let whole = count == 1 && mips.saturating_mul(layers) > 1;
+        let mip_range = range.first_mip..range.first_mip.saturating_add(range.mips).min(mips);
+        for mip in mip_range {
+            let layer_range =
+                range.first_layer..range.first_layer.saturating_add(range.layers).min(layers);
+            for layer in layer_range {
                 let case = if whole {
-                    tracked.first
+                    first
                 } else {
-                    tracked
-                        .first
-                        .saturating_add(mip.saturating_mul(tracked.layers).saturating_add(layer))
+                    first.saturating_add(mip.saturating_mul(layers).saturating_add(layer))
                 };
                 let Some(before) = self.state.cases.get(widen(case)).copied() else {
                     continue;
@@ -768,59 +779,87 @@ impl Judged<'_> {
         Ok(())
     }
 
-    /// What the verifier holds of `object`, its rank in its table: read again from the table of
-    /// objects when its slot holds another generation, its cases taken then. `None` for neither
-    /// a buffer nor a texture, or a slot out of the table.
-    fn tracked(&mut self, object: DeviceObject) -> Option<(u32, Tracked)> {
+    /// Where the verifier holds `object`: read again from the facts its creation wrote when its
+    /// slot holds another generation, its cases taken then. Nothing copied: the object is read
+    /// in place (`held`). `None` for neither a buffer nor a texture, a slot out of the table, or
+    /// an object gone.
+    fn seat(&mut self, object: DeviceObject) -> Option<Seat> {
         let (texture, raw) = buffer_or_texture(object)?;
-        let index = raw.index();
+        let seat = Seat {
+            texture,
+            index: raw.index(),
+        };
         let generation = raw.generation().get();
-        let known = self.state.table(texture).get(widen(index)).copied()?;
+        let known = self.held(seat)?;
         if known.generation == generation {
-            return Some((index, known));
+            return Some(seat);
         }
+        let (first, class, placed) = (known.first, known.class, known.facts.placed);
         // Read once per generation of its slot, from the facts its creation wrote, without a
         // lock (amendment 79 line 3); an object gone is not tracked.
         let facts = self.verifier.births.read(object)?;
-        self.free_run(known);
-        let node = self.node(texture, index);
-        if let Some((heap, ..)) = known.placed {
+        self.free_run(first, class);
+        let node = self.node(seat);
+        if let Some((heap, ..)) = placed {
             self.unlink(heap, node);
         }
         let mut fresh = Tracked {
             generation,
+            facts: Facts {
+                mips: facts.mips.max(1),
+                layers: facts.layers.max(1),
+                placed: facts.placed,
+            },
             ..Tracked::UNSEEN
         };
         if texture {
-            fresh.mips = facts.mips.max(1);
-            fresh.layers = facts.layers.max(1);
             self.take_run(&mut fresh);
         }
-        fresh.placed = facts.placed;
-        if let Some((heap, ..)) = facts.placed {
-            self.link(heap, node);
+        if let Some((heap, offset, _)) = facts.placed {
+            self.link(heap, node, offset);
         }
-        *self.state.table_mut(texture).get_mut(widen(index))? = fresh;
-        Some((index, fresh))
+        *self.state.table_mut(texture).get_mut(widen(seat.index))? = fresh;
+        Some(seat)
     }
 
-    /// The node of the object of rank `index` in the lists of the heaps.
-    fn node(&self, texture: bool, index: u32) -> u32 {
-        if texture {
-            t3dd_base::saturated_u32(self.state.buffers.len()).saturating_add(index)
+    /// What the verifier holds at `seat`, read in place.
+    fn held(&self, seat: Seat) -> Option<&Tracked> {
+        self.state.table(seat.texture).get(widen(seat.index))
+    }
+
+    /// Changes what the verifier holds at `seat` by `change`, its state before noted for the
+    /// undoing.
+    fn change(&mut self, seat: Seat, change: impl FnOnce(&mut Tracked)) {
+        let Some(before) = self.held(seat).copied() else {
+            return;
+        };
+        self.log(Undo::Object(seat.texture, seat.index, before));
+        if let Some(tracked) = self
+            .state
+            .table_mut(seat.texture)
+            .get_mut(widen(seat.index))
+        {
+            change(tracked);
+        }
+    }
+
+    /// The node of the object at `seat` in the lists of the heaps.
+    fn node(&self, seat: Seat) -> u32 {
+        if seat.texture {
+            t3dd_base::saturated_u32(self.state.buffers.len()).saturating_add(seat.index)
         } else {
-            index
+            seat.index
         }
     }
 
-    /// What the verifier holds of the node `node`, and the object it names.
-    fn of_node(&self, node: u32) -> Option<(DeviceObject, Tracked)> {
+    /// What the verifier holds of the node `node`, read in place, and the object it names.
+    fn of_node(&self, node: u32) -> Option<(DeviceObject, &Tracked)> {
         let buffers = t3dd_base::saturated_u32(self.state.buffers.len());
         let (texture, index) = match node.checked_sub(buffers) {
             Some(index) => (true, index),
             None => (false, node),
         };
-        let tracked = self.state.table(texture).get(widen(index)).copied()?;
+        let tracked = self.state.table(texture).get(widen(index))?;
         let raw = RawHandle::new(index, NonZeroU32::new(tracked.generation)?);
         let object = if texture {
             DeviceObject::Texture(TextureId::from_raw(raw))
@@ -830,19 +869,39 @@ impl Judged<'_> {
         Some((object, tracked))
     }
 
-    /// Puts `node` at the head of the list of the heap `heap`.
-    fn link(&mut self, heap: u32, node: u32) {
-        let state = &mut *self.state;
-        let Some(head) = state.heads.get_mut(widen(heap)) else {
+    /// The offset in its heap of the object of the node `node`; the end of the heap for none.
+    fn offset_of(&self, node: u32) -> u64 {
+        self.of_node(node)
+            .and_then(|(_, tracked)| tracked.facts.placed)
+            .map_or(u64::MAX, |(_, offset, _)| offset)
+    }
+
+    /// Puts `node`, placed at `offset`, in the list of the heap `heap`, at its place in the
+    /// order of the offsets: the list walked once, at the first sight of the object.
+    fn link(&mut self, heap: u32, node: u32, offset: u64) {
+        let Some(&head) = self.state.heads.get(widen(heap)) else {
             return;
         };
-        let next = *head;
-        *head = node;
-        if let Some(links) = state.links.get_mut(widen(node)) {
-            *links = (NO_CASE, next);
+        let (mut before, mut after) = (NO_CASE, head);
+        while after != NO_CASE && self.offset_of(after) < offset {
+            before = after;
+            after = self
+                .state
+                .links
+                .get(widen(after))
+                .map_or(NO_CASE, |links| links.1);
         }
-        if let Some(links) = state.links.get_mut(widen(next)) {
+        let state = &mut *self.state;
+        if let Some(links) = state.links.get_mut(widen(node)) {
+            *links = (before, after);
+        }
+        if let Some(links) = state.links.get_mut(widen(after)) {
             links.0 = node;
+        }
+        if let Some(links) = state.links.get_mut(widen(before)) {
+            links.1 = node;
+        } else if let Some(head) = state.heads.get_mut(widen(heap)) {
+            *head = node;
         }
     }
 
@@ -868,18 +927,22 @@ impl Judged<'_> {
     }
 
     /// Another object of the heap of `tracked`, `object`, that overlaps its range and took its
-    /// memory after its last access (amendment 79 line 4): every object of the heap the
-    /// verifier tracks is read, its list walked; `None` for an object not placed, or alone.
+    /// memory after its last access (amendment 79 line 4). The list of the heap is kept in the
+    /// order of the offsets: the walk stops at the first object that begins past the end of the
+    /// range. `None` for an object not placed, or alone.
     fn alias_live(&self, object: DeviceObject, tracked: &Tracked) -> Option<DeviceObject> {
-        let (heap, offset, bytes) = tracked.placed?;
+        let (heap, offset, bytes) = tracked.facts.placed?;
+        let end = offset.saturating_add(bytes);
         let mut node = self.state.heads.get(widen(heap)).copied()?;
         while node != NO_CASE {
-            if let Some((other, held)) = self.of_node(node)
-                && other != object
+            let (other, held) = self.of_node(node)?;
+            let (_, other_offset, other_bytes) = held.facts.placed?;
+            if other_offset >= end {
+                return None;
+            }
+            if other != object
                 && held.claimed > tracked.claimed
-                && let Some((_, other_offset, other_bytes)) = held.placed
                 && offset < other_offset.saturating_add(other_bytes)
-                && other_offset < offset.saturating_add(bytes)
             {
                 return Some(other);
             }
@@ -896,7 +959,7 @@ impl Judged<'_> {
     /// list of its class or the end of the reserve; else one case, the texture tracked whole;
     /// else none.
     fn take_run(&mut self, tracked: &mut Tracked) {
-        let wanted = tracked.mips.saturating_mul(tracked.layers);
+        let wanted = tracked.facts.mips.saturating_mul(tracked.facts.layers);
         for (count, coarse) in [(wanted, false), (1, true)] {
             let class = count.next_power_of_two();
             let rank = class.trailing_zeros();
@@ -940,24 +1003,19 @@ impl Judged<'_> {
         }
     }
 
-    /// Gives the run of `tracked` back to the free list of its class.
-    fn free_run(&mut self, tracked: Tracked) {
-        if tracked.first == NO_CASE {
+    /// Gives the run of cases from `first`, of the size class `class`, back to its free list.
+    fn free_run(&mut self, first: u32, class: u8) {
+        if first == NO_CASE {
             return;
         }
         let state = &mut *self.state;
-        let Some(head) = state.free.get_mut(usize::from(tracked.class)) else {
+        let Some(head) = state.free.get_mut(usize::from(class)) else {
             return;
         };
-        if let Some(case) = state.cases.get_mut(widen(tracked.first)) {
+        if let Some(case) = state.cases.get_mut(widen(first)) {
             case.next = *head;
-            *head = tracked.first;
+            *head = first;
         }
-    }
-
-    /// Notes the state of an object before a change.
-    fn log_object(&mut self, texture: bool, index: u32, before: Tracked) {
-        self.log(Undo::Object(texture, index, before));
     }
 
     /// Notes a change, or counts it lost when the log is full.
@@ -994,45 +1052,111 @@ impl Drop for Judged<'_> {
     }
 }
 
-/// The border of a pass being judged: its name, its logical queue, its cuts, and the waits of
-/// its list.
+/// The border of a pass being judged: its name, its logical queue, its cuts, read once for the
+/// pass, and the waits of its list.
 struct Border<'a> {
     queues: &'a QueueMap,
     waits: &'a [DeclaredWait],
     cuts: &'a [SyncCut],
     pass: u32,
     queue: QueueRole,
+    /// The cuts of stages it holds.
+    stage_cuts: u32,
+    /// The stages they join, waited for and waiting: exact for one cut, a bound for more.
+    joined: (StageMask, StageMask),
+    /// Whether it holds a cut that names a resource (`Layout`, `Alias`, `Handoff`).
+    named: bool,
 }
 
-impl Border<'_> {
+impl<'a> Border<'a> {
+    /// The border of the pass `pass` on `queue`, of `cuts`, in a list of `waits`: its cuts read
+    /// once.
+    fn of(
+        queues: &'a QueueMap,
+        waits: &'a [DeclaredWait],
+        cuts: &'a [SyncCut],
+        (pass, queue): (u32, QueueRole),
+    ) -> Self {
+        let mut border = Self {
+            queues,
+            waits,
+            cuts,
+            pass,
+            queue,
+            stage_cuts: 0,
+            joined: (StageMask::NONE, StageMask::NONE),
+            named: false,
+        };
+        for cut in cuts {
+            match *cut {
+                SyncCut::Stages { before, after, .. } => {
+                    border.stage_cuts += 1;
+                    border.joined = (border.joined.0.with(before), border.joined.1.with(after));
+                }
+                SyncCut::Layout { .. } | SyncCut::Alias { .. } | SyncCut::Handoff { .. } => {
+                    border.named = true;
+                }
+                SyncCut::Discard { .. } => {}
+            }
+        }
+        border
+    }
+
+    /// Whether one of its cuts that name a resource is `matches`: no cut read when it holds none.
+    fn names(&self, matches: impl Fn(&SyncCut) -> bool) -> bool {
+        self.named && self.cuts.iter().any(matches)
+    }
+
+    /// Whether one of its cuts of stages orders `before` before `after`: what they join answers
+    /// alone for one cut, and refuses alone for more; the cuts are read only when the join
+    /// covers and they are several.
+    fn staged(&self, before: StageMask, after: StageMask) -> bool {
+        let (joined_before, joined_after) = self.joined;
+        if self.stage_cuts == 0 || !joined_before.contains(before) || !joined_after.contains(after)
+        {
+            return false;
+        }
+        self.stage_cuts == 1
+            || self.cuts.iter().any(|cut| {
+                matches!(*cut, SyncCut::Stages { before: waited, after: waiting, .. }
+                    if waited.contains(before) && waiting.contains(after))
+            })
+    }
+
     /// Whether the access `used` of the pass is ordered after `last`: on the same logical
     /// queue, by a cut of its border; on another, by a wait of the list on that queue at its
     /// value or folded on the same native queue, then, folded, by a cut of its border too.
     fn orders(&self, used: &DeclaredUse, last: &LastAccess) -> bool {
-        let (queues, waits, cuts, queue) = (self.queues, self.waits, self.cuts, self.queue);
         let cut = || {
-            cuts.iter().any(|cut| match *cut {
-                SyncCut::Stages { before, after, .. } => {
-                    before.contains(last.stages) && after.contains(used.stages)
-                }
-                SyncCut::Layout { texture, .. } => used.object == DeviceObject::Texture(texture),
-                SyncCut::Alias { after, .. } => after == used.object,
-                SyncCut::Handoff { object, .. } => object == used.object,
-                SyncCut::Discard { .. } => false,
-            })
+            self.staged(last.stages, used.stages)
+                || self.names(|cut| match *cut {
+                    SyncCut::Layout { texture, .. } => {
+                        used.object == DeviceObject::Texture(texture)
+                    }
+                    SyncCut::Alias { after, .. } => after == used.object,
+                    SyncCut::Handoff { object, .. } => object == used.object,
+                    SyncCut::Stages { .. } | SyncCut::Discard { .. } => false,
+                })
         };
-        if last.queue == queue {
+        if last.queue == self.queue {
             return cut();
         }
-        let folded = queues.native(last.queue) == queues.native(queue);
-        let waited = waits.iter().any(|wait| {
-            wait.on == queue
+        let folded = self.queues.native(last.queue) == self.queues.native(self.queue);
+        let waited = self.waits.iter().any(|wait| {
+            wait.on == self.queue
                 && wait.of == last.queue
                 && (wait.value == DeclaredWait::SAME_QUEUE
                     || (last.value != LastAccess::PENDING && wait.value >= last.value))
         });
         waited && (!folded || cut())
     }
+}
+
+/// Where the verifier holds an object: its table and its rank in it.
+#[derive(Clone, Copy, Debug)]
+struct Seat {
+    texture: bool,
+    index: u32,
 }
 
 #[cfg(test)]

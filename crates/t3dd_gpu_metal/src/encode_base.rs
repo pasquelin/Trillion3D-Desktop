@@ -1497,11 +1497,12 @@ impl MetalDevice {
                 return Err(too_many);
             }
             for used in uses {
-                let slot = match self.objects().find(used.slot) {
-                    Found::Live(held) => held.as_deref().and_then(Native::bridge_slot),
-                    Found::OtherDevice | Found::Stale => None,
-                }
-                .ok_or(GpuError::StaleHandle { object: "resource" })?;
+                // Its word resolved once, at the filling of the entry: the boundary reads the
+                // object again by its generation as it judges.
+                let slot = self
+                    .bridge()
+                    .slot_of_packed(used.boundary)
+                    .ok_or(GpuError::StaleHandle { object: "resource" })?;
                 out.accesses.push(bridge::AccessEntry {
                     resource: slot,
                     stages: used.stages,
@@ -1548,8 +1549,7 @@ impl MetalDevice {
 
     /// The first logical queue the native queue of `role` serves.
     fn served_first(&self, role: QueueRole) -> QueueRole {
-        self.first_on(self.logical_natives[role.rank()])
-            .unwrap_or(role)
+        self.first_on(self.queue_map.native(role).0).unwrap_or(role)
     }
 
     /// The first logical queue the native queue of rank `native` serves; `None` for a rank no
@@ -1557,7 +1557,7 @@ impl MetalDevice {
     fn first_on(&self, native: u32) -> Option<QueueRole> {
         QueueRole::ALL
             .into_iter()
-            .find(|role| self.logical_natives[role.rank()] == native)
+            .find(|role| self.queue_map.native(*role).0 == native)
     }
 
     /// The body of `submit`, with the scratch of its queue held.
