@@ -34,9 +34,8 @@ module `gpu`.
   interface and its place there); one the package does not read refuses the declaration
   (`shader.package_refused`).
 - **A failure is never missed by the gate, and counted once.** A creation of the loading that
-  finds its pipeline made already (shared by its key, asked again, admitted with a shape, or
-  waiting for bytes read again) is waited for while it is pending, and its failure is counted once
-  per pipeline. After the loading, a request or a shape enters nothing, and a package loaded
+  finds its pipeline made already (shared by its key, asked again, or admitted with a shape) is
+  waited for while it is pending, and its failure is counted once per pipeline. After the loading, a request or a shape enters nothing, and a package loaded
   then only declares its recipes: it creates nothing (`shader.package.load` creates no pipeline);
   only `shader.prepare.run` queues an inventory then, outside the gate.
 
