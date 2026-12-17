@@ -773,8 +773,7 @@ impl Resolution {
     /// The name of the object at `index`, from its origin.
     pub fn name<'s>(&self, index: u32, sources: &'s dyn CompositionSources) -> Option<&'s str> {
         let entry = self.objects.get(index as usize)?;
-        let document = sources.document(*self.documents.get(entry.document as usize)?)?;
-        document.name(entry.origin)
+        self.document_of(entry, sources).ok()?.name(entry.origin)
     }
 
     /// Calls `each` with the types of the components of the object at `index`: those of its
@@ -1479,26 +1478,8 @@ mod tests {
 
     use super::*;
     use crate::compose::{ResolveContext, ResolveLimits, Resolver, ValueScratch};
-    use crate::document::DocumentRead;
-    use crate::format::{ReadReport, RecordReader};
     use crate::migrate::MigrationRegistry;
-    use crate::test_support::Shelf;
-
-    fn open(text: &str, types: &FrozenTypes, migrations: &MigrationRegistry) -> Outcome<Document> {
-        let context = DocumentRead {
-            types,
-            migrations,
-            limits: crate::document::DocumentLimits::default(),
-        };
-        let mut document = Document::new();
-        document.read(
-            text,
-            &context,
-            &mut RecordReader::new(),
-            &mut ReadReport::new(),
-        )?;
-        Ok(document)
-    }
+    use crate::test_support::{Shelf, open_document};
 
     /// A source closed after the resolution is said not found, by the reading of the types
     /// of the whole resolution and by the one of a single object alike.
@@ -1511,8 +1492,8 @@ mod tests {
         let source_key = DocumentKey(StableId::from_parts(0xaa, 1));
         let level_key = DocumentKey(StableId::from_parts(0xbb, 1));
         let both = Shelf(vec![
-            open(source, &types, &migrations)?,
-            open(level, &types, &migrations)?,
+            open_document(source, &types, &migrations)?.0,
+            open_document(level, &types, &migrations)?.0,
         ]);
         let context = ResolveContext {
             sources: &both,
@@ -1533,7 +1514,7 @@ mod tests {
             .ok_or("an object of the source")?;
         resolution.each_component(from_source, &both, &mut scratch, &mut |_| {})?;
         // The source closed: only the level is left.
-        let level_only = Shelf(vec![open(level, &types, &migrations)?]);
+        let level_only = Shelf(vec![open_document(level, &types, &migrations)?.0]);
         assert_eq!(
             resolution.types_used(&level_only, &mut scratch, &mut used),
             Err(ComposeError::DocumentNotFound(source_key))
