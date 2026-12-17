@@ -271,6 +271,38 @@ pub(crate) enum EndingSlot {
 }
 
 impl<'a> CallSite<'a> {
+    /// The site of a call that is lent nothing: no source, no gestures, no history, no files,
+    /// no case for a job it starts, nothing prepared, no state of the holder and no table of
+    /// held answers; not a dry run, and no end to note. Each caller sets what it lends over it.
+    #[inline]
+    pub(crate) fn plain(
+        registry: &'a Registry,
+        track: TrackId,
+        tick: TickIndex,
+        warnings: &'a mut Warnings,
+        invocation: crate::ids::InvocationId,
+        grants: crate::endpoint::Grants,
+    ) -> Self {
+        Self {
+            registry,
+            track,
+            tick,
+            warnings,
+            source: None,
+            gestures: None,
+            steps: None,
+            files: None,
+            invocation,
+            spawned: None,
+            dry_run: false,
+            prepared: None,
+            grants,
+            ending: EndingSlot::Closed,
+            owner_state: None,
+            hold: None,
+        }
+    }
+
     /// The files (docs/design/commandes.md §3.18.7). In a job, through the log of this
     /// handler; on a thread of a frame there are none: the call goes on as a job, where the
     /// handler runs again from its start. A handler therefore reaches its files before it

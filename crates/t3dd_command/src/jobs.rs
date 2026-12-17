@@ -1720,14 +1720,47 @@ pub struct Checkpoint {
 impl Registry {
     /// Starts the job of a call: `pending` and its id, or, when nothing runs jobs, a failure.
     pub(crate) fn start_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
-        // Written before the place is taken: the code of the command's type may panic, and a
-        // place reserved is never held by a local alone meanwhile.
-        let args_json = self.checkpoint_args(envelope, decl);
-        match self.reserve_job(envelope.track) {
-            // Refused, the envelope says why.
-            Ok(place) => self.launch_reserved(envelope, decl, place, args_json),
-            Err(error) => envelope.fail(error),
+        let Some(ready) = self.reserve_ready_job(envelope, decl) else {
+            return;
+        };
+        if let Err(refused) = self.launch_ready(ready) {
+            envelope.status = Status::Failed;
+            envelope.job = None;
+            envelope.error = Some(refused.error);
         }
+    }
+
+    /// Readies the job of `envelope` in a place taken now, not started (`ready_job`): its
+    /// arguments in JSON written first, before the place is taken, since the code of the
+    /// command's type may panic and a place reserved is never held by a local alone meanwhile.
+    /// No place, or nothing to run it, `None`, and the envelope says why.
+    fn reserve_ready_job(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+    ) -> Option<ReadyJob> {
+        let args_json = self.checkpoint_args(envelope, decl);
+        let place = match self.reserve_job(envelope.track) {
+            Ok(place) => place,
+            Err(error) => {
+                envelope.fail(error);
+                return None;
+            }
+        };
+        self.ready_job(envelope, decl, place, args_json)
+    }
+
+    /// Starts the place of a job readied, which makes it visible (`running`), not spawned: its
+    /// task. The place not reserved any more, what the job's own envelope took goes back to
+    /// `envelope`, failed `internal`, and `None`.
+    fn start_ready_job(&self, envelope: &mut Envelope, ready: ReadyJob) -> Option<JobTask> {
+        let ReadyJob { place, task } = ready;
+        if self.jobs.start_reserved(place).is_none() {
+            take_back(envelope, task.envelope);
+            envelope.fail(crate::gate::internal());
+            return None;
+        }
+        Some(task)
     }
 
     /// The arguments of the job of `envelope` in JSON, for its checkpoints only: written by
@@ -1763,25 +1796,6 @@ impl Registry {
     /// Gives a place taken and never started back.
     pub(crate) fn free_reserved_place(&self, place: ReservedPlace) {
         self.jobs.give_back(place);
-    }
-
-    /// Starts the job of `envelope` in the place taken before. With nothing to run it, or
-    /// refused by the runner, the place goes back free and the envelope says why.
-    fn launch_reserved(
-        &self,
-        envelope: &mut Envelope,
-        decl: &'static CommandDecl,
-        place: ReservedPlace,
-        args_json: Vec<u8>,
-    ) {
-        let Some(ready) = self.ready_job(envelope, decl, place, args_json) else {
-            return;
-        };
-        if let Err(refused) = self.launch_ready(ready) {
-            envelope.status = Status::Failed;
-            envelope.job = None;
-            envelope.error = Some(refused.error);
-        }
     }
 
     /// Readies the job of `envelope` in the place taken before, without starting it: the
@@ -1880,24 +1894,11 @@ impl Registry {
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
     ) -> Option<ReadyPrepared> {
-        // Written before the place is taken, as for any job.
-        let args_json = self.checkpoint_args(envelope, decl);
-        let place = match self.reserve_job(envelope.track) {
-            Ok(place) => place,
-            Err(error) => {
-                envelope.fail(error);
-                return None;
-            }
-        };
-        let ReadyJob { place, mut task } = self.ready_job(envelope, decl, place, args_json)?;
+        let ready = self.reserve_ready_job(envelope, decl)?;
+        let mut task = self.start_ready_job(envelope, ready)?;
         // Node S2 applies the call at its preparation, in this pass: its end is not applied
         // again.
         task.envelope.recorded = true;
-        if self.jobs.start_reserved(place).is_none() {
-            take_back(envelope, task.envelope);
-            envelope.fail(crate::gate::internal());
-            return None;
-        }
         Some(ReadyPrepared(task))
     }
 
@@ -1998,10 +1999,7 @@ impl Registry {
         // A job paused that runs again, whoever took it up (a resume, or a wake that came
         // between the pause and the resume): `job.resumed` once, by the change of state.
         self.resumed(slot, &task.control);
-        let (Some(args), Some(mut result)) =
-            (task.envelope.args.take(), task.envelope.result.take())
-        else {
-            task.envelope.fail(crate::gate::internal());
+        let Some((args, mut result)) = task.envelope.take_call_parts() else {
             return self.close_job(slot, task, JobState::Failed);
         };
         slot.forget_storage_wake();
@@ -2448,25 +2446,21 @@ impl Registry {
             }
             entry => {
                 let site = CallSite {
-                    registry: self,
-                    track,
-                    tick: t3dd_base::TickIndex(0),
-                    warnings,
-                    source: None,
-                    gestures: None,
-                    steps: None,
                     files: Some(&mut *task.control.storage),
-                    invocation,
                     // What the handler keeps of the job it starts (the mark of a point, a folder
                     // adopted, where a resume stands) stays in the job's own envelope, for the
                     // next run of the call and for its end, even through a panic.
                     spawned: Some(&mut task.envelope.spawned),
                     dry_run: task.envelope.dry_run,
                     prepared: task.envelope.prepared.as_deref_mut(),
-                    grants: task.envelope.grants,
-                    ending: crate::context::EndingSlot::Closed,
-                    owner_state: None,
-                    hold: None,
+                    ..CallSite::plain(
+                        self,
+                        track,
+                        t3dd_base::TickIndex(0),
+                        warnings,
+                        invocation,
+                        task.envelope.grants,
+                    )
                 };
                 let applied = match entry {
                     Entry::Persist(handler) => {
@@ -2536,6 +2530,28 @@ impl Registry {
         JobPoll::Parked
     }
 
+    /// The end of a job whose track is gone, or closed or born again at its place since the job
+    /// started: it is never applied to another generation; the job fails `unknown_track`, its
+    /// place given back, its end said.
+    fn fail_gone_track(
+        &self,
+        slot: &JobSlot,
+        decl: &'static CommandDecl,
+        mut envelope: Box<Envelope>,
+        control: JobControl,
+        priority: JobPriority,
+    ) -> JobPoll {
+        envelope.fail(crate::gate::unknown_track(envelope.track));
+        let task = JobTask {
+            decl,
+            envelope,
+            control,
+            priority,
+        };
+        self.finish_job(slot, task, JobState::Failed);
+        JobPoll::Done
+    }
+
     /// The end of a job whose command applies it at a boundary: its envelope goes, with
     /// what the job made, into the queue of its track as an internal continuation; the job
     /// is finished only once applied. The global queue full, the end goes to the list of the
@@ -2562,15 +2578,7 @@ impl Registry {
             (None, TrackId::MAIN)
         } else {
             let Some(inbound) = self.track(envelope.track) else {
-                envelope.fail(crate::gate::unknown_track(envelope.track));
-                let task = JobTask {
-                    decl,
-                    envelope,
-                    control,
-                    priority,
-                };
-                self.finish_job(slot, task, JobState::Failed);
-                return JobPoll::Done;
+                return self.fail_gone_track(slot, decl, envelope, control, priority);
             };
             (Some(inbound), envelope.track)
         };
@@ -2604,16 +2612,8 @@ impl Registry {
             // The table of its track closed, or born again at its place, since the job started:
             // its end is never applied to another generation; the job fails, its place given
             // back, its end said.
-            Err(crate::boundary::Deposit::Gone(mut envelope)) => {
-                envelope.fail(crate::gate::unknown_track(envelope.track));
-                let task = JobTask {
-                    decl,
-                    envelope,
-                    control,
-                    priority,
-                };
-                self.finish_job(slot, task, JobState::Failed);
-                JobPoll::Done
+            Err(crate::boundary::Deposit::Gone(envelope)) => {
+                self.fail_gone_track(slot, decl, envelope, control, priority)
             }
             Err(crate::boundary::Deposit::Full(mut envelope)) => {
                 // The global queue full: the end joins the list of the ends of the workers,
@@ -2728,20 +2728,8 @@ impl Registry {
         decl: &'static CommandDecl,
     ) -> Option<ContinuedJob> {
         self.fresh_for_job(envelope, decl);
-        let args_json = self.checkpoint_args(envelope, decl);
-        let place = match self.reserve_job(envelope.track) {
-            Ok(place) => place,
-            Err(error) => {
-                envelope.fail(error);
-                return None;
-            }
-        };
-        let ReadyJob { place, task } = self.ready_job(envelope, decl, place, args_json)?;
-        if self.jobs.start_reserved(place).is_none() {
-            take_back(envelope, task.envelope);
-            envelope.fail(crate::gate::internal());
-            return None;
-        }
+        let ready = self.reserve_ready_job(envelope, decl)?;
+        let task = self.start_ready_job(envelope, ready)?;
         Some(ContinuedJob {
             task: Some(task),
             refused: std::sync::Arc::clone(&self.refused),
