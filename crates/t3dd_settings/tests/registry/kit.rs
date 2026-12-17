@@ -10,8 +10,8 @@ use t3dd_reflect::{
 };
 use t3dd_settings::{
     DefaultRule, FactView, FieldIndex, GroupName, KeyedSetting, KindMismatch, MachineRule,
-    PublishTarget, SettingList, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
-    SettingsBuilder, SettingsError, SettingsPublisher, codes,
+    SettingList, SettingSetDecl, SettingSetValue, SettingType, SettingValue, SettingsBuilder,
+    SettingsError, SettingsPublisher, codes,
 };
 
 use crate::sets::base;
@@ -337,12 +337,7 @@ fn a_setting_per_key_resolves_key_by_key() {
         vec![set("kit.level.render", SettingValue::Unsigned(1))],
         0,
     );
-    let Some(mut version) = version else {
-        panic!("a change is published");
-    };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::MAIN)) else {
-        panic!("the world has a buffer");
-    };
+    let mut delta = main_delta(version);
     world.apply_delta(&mut delta);
     let Some(copy) = world.get(&KIT_SET) else {
         panic!("a copy of the kit");

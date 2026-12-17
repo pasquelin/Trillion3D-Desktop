@@ -810,7 +810,7 @@ fn small_count_written(host: &mut Host) -> Outcome<FileWritten> {
         r#"{"platform":"small","name":"calls.count","value":"3"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    Ok(set.result_as::<FileWritten>().ok_or("the files")?.clone())
+    Ok(set.result_as::<FileWritten>().cloned().ok_or("the files")?)
 }
 
 /// The selectors `setting.selector.list` gives.
@@ -818,8 +818,8 @@ fn selectors(host: &mut Host) -> Outcome<SelectorList> {
     let list = host.run(SelectorListCommand::NAME, "{}");
     Ok(list
         .result_as::<SelectorList>()
-        .ok_or("the selectors")?
-        .clone())
+        .cloned()
+        .ok_or("the selectors")?)
 }
 
 /// The row of the selector `name` in `list`; `missing` says its absence.

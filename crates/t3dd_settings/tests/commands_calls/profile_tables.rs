@@ -155,8 +155,7 @@ fn a_profile_clear_removes_from_its_table_under_either_name() -> Outcome {
 /// taken in the order the file names its selector tables, not in the order of its lines.
 #[test]
 fn a_profile_written_twice_is_edited_where_the_reader_reads_it() -> Outcome {
-    high_edited_in_place(BOTH)?;
-    Ok(())
+    high_edited_in_place(BOTH)
 }
 
 /// `setting.profile.remove` removes the profile under every name the file holds it by: no table

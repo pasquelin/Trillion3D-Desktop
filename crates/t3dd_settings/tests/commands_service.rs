@@ -205,9 +205,7 @@ fn one_pass_one_version() {
         panic!("the write is done");
     };
     numbers.push(ratio.version);
-    let Some(mut version) = registry.close_pass(&mut out) else {
-        panic!("the pass gives a version");
-    };
+    let mut version = closed_version(&mut registry, &mut out);
     // Every write of the pass announces the number of its one version.
     assert!(
         numbers
