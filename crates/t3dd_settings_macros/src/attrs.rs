@@ -538,10 +538,7 @@ impl SetAttrs {
     /// Reads the attributes of a set.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
-        for attr in attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident(SET_ATTRIBUTE))
-        {
+        for attr in attributes_named(attrs, SET_ATTRIBUTE) {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("domain") {
                     set_once(&mut read.domain, text_value(&meta)?, &meta)
@@ -569,10 +566,7 @@ impl SettingAttrs {
     /// Reads the attributes of a setting.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
-        for attr in attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident(SETTING_ATTRIBUTE))
-        {
+        for attr in attributes_named(attrs, SETTING_ATTRIBUTE) {
             read.written_at.get_or_insert(attr.span());
             attr.parse_nested_meta(|meta| read.key(&meta))?;
         }
@@ -648,10 +642,7 @@ impl ReflectFieldAttrs {
     /// is passed over too, without a word: the reflection refuses it, once.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
-        for attr in attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident(REFLECT_ATTRIBUTE))
-        {
+        for attr in attributes_named(attrs, REFLECT_ATTRIBUTE) {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("rename") {
                     // Read on a copy, taken only when it is `= "…"`.
@@ -703,10 +694,41 @@ fn bound_exprs(meta: &ParseNestedMeta) -> syn::Result<Option<BoundExprs>> {
     })
 }
 
+/// The attributes of `attrs` written `#[name(…)]`, in their order.
+pub(crate) fn attributes_named<'a>(
+    attrs: &'a [Attribute],
+    name: &'a str,
+) -> impl Iterator<Item = &'a Attribute> {
+    attrs.iter().filter(move |attr| attr.path().is_ident(name))
+}
+
 /// Whether an item has a description: a `///` comment with a word in it.
 pub(crate) fn has_description(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
         .filter_map(doc_line)
         .any(|line| !line.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::{Attribute, parse_quote};
+
+    use super::{SETTING_ATTRIBUTE, attributes_named};
+
+    #[test]
+    fn only_the_attributes_of_the_name_are_read_in_their_order() {
+        let attrs: Vec<Attribute> = vec![
+            parse_quote!(#[doc = " A line."]),
+            parse_quote!(#[setting(default = 1)]),
+            parse_quote!(#[reflect(rename = "other")]),
+            parse_quote!(#[setting(group = "first")]),
+            parse_quote!(#[settings::setting(name = "path")]),
+        ];
+        // Each attribute found, by its place among them all.
+        let named: Vec<_> = attributes_named(&attrs, SETTING_ATTRIBUTE)
+            .filter_map(|found| attrs.iter().position(|attr| core::ptr::eq(attr, found)))
+            .collect();
+        assert_eq!(named, [1, 3]);
+    }
 }
