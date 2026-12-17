@@ -3397,7 +3397,15 @@ fn place_dense(
                     keeps_switch: decl.toggle,
                     companion: None,
                 };
-                move_entity(cells, change, graph, entity, location, target, moved, None)?;
+                move_entity(
+                    cells,
+                    change,
+                    graph,
+                    (entity, location),
+                    target,
+                    moved,
+                    None,
+                )?;
                 return Ok(Placed::Kept);
             }
         }
@@ -3439,7 +3447,15 @@ fn place_dense(
             keeps_switch: false,
             companion: companion_staged,
         };
-        move_entity(cells, change, graph, entity, location, target, moved, None)
+        move_entity(
+            cells,
+            change,
+            graph,
+            (entity, location),
+            target,
+            moved,
+            None,
+        )
     };
     let added = add();
     if added.is_err()
@@ -3540,7 +3556,13 @@ fn remove_dense(
         companion: None,
     };
     move_entity(
-        cells, change, &graph, entity, location, target, moved, dropped,
+        cells,
+        change,
+        &graph,
+        (entity, location),
+        target,
+        moved,
+        dropped,
     )
 }
 
@@ -3557,8 +3579,7 @@ fn move_entity(
     cells: &WorldCells,
     change: &mut Change<'_>,
     graph: &ArchetypeGraph,
-    entity: EntityHandle,
-    location: Location,
+    (entity, location): (EntityHandle, Location),
     target: Target,
     moved_list: &mut MovedEntities,
     dropped: Option<&mut dyn RowTarget>,
