@@ -361,4 +361,12 @@ pub trait ObjectBackend: Send + Sync {
     /// epoch reached where it keeps epochs. A few atomic loads, without allocation, off the
     /// image: `gpu.status` reads it when it is called.
     fn native_table(&self) -> NativeTableReading;
+
+    /// The word its boundary names the live object `slot` by in a declared entry, resolved once,
+    /// when the entry is filled (`docs/design/gpu.md` amendment 79): the boundary reads the
+    /// object again by its generation as it judges, so a word of an object gone since is refused
+    /// there. 0 for a realization whose boundary judges nothing, or an object it has no word for.
+    fn boundary_word(&self, _slot: NativeSlot) -> u64 {
+        0
+    }
 }

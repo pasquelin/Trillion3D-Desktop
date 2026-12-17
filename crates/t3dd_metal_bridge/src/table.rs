@@ -236,9 +236,10 @@ impl NativeSlot {
         self.device
     }
 
-    /// The rank and the generation in one word, the generation in the high half.
+    /// The rank and the generation in one word, the generation in the high half: what a slot is
+    /// named by where a word is kept, read back by `BridgeDevice::slot_of_packed`.
     #[inline]
-    pub(crate) fn packed(self) -> u64 {
+    pub fn packed(self) -> u64 {
         t3dd_base::word_of_pair([self.generation, self.rank])
     }
 }
