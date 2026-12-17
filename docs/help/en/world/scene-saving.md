@@ -48,9 +48,9 @@ and in a browser.
   path.
 - **No file yet.** A document never saved and given no path is refused: save it under a path
   with `scene.save_as`.
-- **A save already under way.** While a save under another path that the session follows is
-  under way, another save of the same document is refused, and such a save is refused while
-  any other save of the document runs (`scene.save_under_way`): wait for `scene.saved`.
+- **A save already under way.** One save of a document runs at a time: another save of the
+  same document is refused until the first ends (`scene.save_under_way`) — wait for
+  `scene.saved`.
 
 ## A file changed by another tool
 
@@ -77,9 +77,9 @@ other, without a clash. The original file is not touched.
 By default the session goes on with the copy: the open document takes the new identities and
 the new path. The switch happens at a boundary of the edit track and costs only what you
 changed since the save began, whatever the size of the document. With `switch` off, the copy is
-written and the session stays on the original file. If the document was read again or replaced while the copy was
-written, the copy is written but not followed: the session stays on its file, and
-`scene.save_not_followed` says so — open the copy to work on it.
+written and the session stays on the original file. If the document was replaced whole while
+the copy was written, the copy is written but not followed: the session stays on its file,
+and `scene.save_not_followed` says so — open the copy to work on it.
 
 Names and comments are written as you wrote them: an identity quoted in a comment or a name is
 not renewed.
@@ -124,8 +124,9 @@ open document:
 - it is refused while the document has unsaved changes (`scene.unsaved_changes`): save them,
   or drop them first — nothing is lost by accident;
 - it is refused while a save under another path that the session follows is under way
-  (`scene.save_under_way`): the end of that save would put the copy over what was read; wait
-  for `scene.saved`, then reload;
+  (`scene.save_under_way`): the end of that save would put the copy over what was read; and a
+  reload that ends while any save of the document runs is not applied. Wait for
+  `scene.saved`, then reload;
 - when the files still hold what was read or written last, nothing happens, and your history
   stays;
 - for a document in shards, each shard file is only compared first; the document is read again

@@ -50,7 +50,18 @@ impl SaveSnapshot {
     /// Begins the snapshot of `document`: its header, the blocks kept outside any object and
     /// the comments that end it are copied now, its objects by `copy_pages`.
     pub fn begin(document: &Document, settings: &SceneSaveSettings) -> Self {
-        let mut copy = Document::new();
+        Self::begin_in(document, settings, None)
+    }
+
+    /// As `begin`, the copy filling `room` — a document a former save released, emptied off
+    /// the thread of the frame (`Released::into_room`) — instead of a new one: its buffers
+    /// keep their room, and the copy allocates only past it.
+    pub fn begin_in(
+        document: &Document,
+        settings: &SceneSaveSettings,
+        room: Option<SnapshotRoom>,
+    ) -> Self {
+        let mut copy = room.map_or_else(Document::new, |room| *room.0);
         copy.compact_dead_factor = document.compact_dead_factor;
         copy.revision = document.revision;
         copy.generation = document.generation;
@@ -811,16 +822,29 @@ impl Document {
 
     /// Puts `read` (a document read again from its file, or from a kept copy) in the place of
     /// this one, at the boundary: its revision follows this one's, so that what was said of
-    /// the revisions before stays true, and the bound of its compaction stays. The new
-    /// revision.
-    pub fn replace_with(&mut self, read: Document) -> Revision {
-        let revision = self.revision;
-        let factor = self.compact_dead_factor;
-        *self = read;
-        self.revision = revision;
-        self.compact_dead_factor = factor;
+    /// the revisions before stays true, and the bound of its compaction stays, as its buffers.
+    /// The new revision, and the document replaced, whole: nothing of it is freed here, for
+    /// the caller to drop it off the thread of the frame.
+    pub fn replace_with(&mut self, read: Document) -> (Revision, Box<Document>) {
+        let mut old = Box::new(core::mem::replace(self, read));
+        self.revision = old.revision;
+        self.compact_dead_factor = old.compact_dead_factor;
         self.generation = fresh_generation();
-        self.advance_revision()
+        core::mem::swap(&mut self.work, &mut old.work);
+        (self.advance_revision(), old)
+    }
+
+    /// Reserves the buffers the end of a save under another path that the session follows
+    /// takes (`take_renewed`): a bit for each record for the ancestors climbed, a place for each
+    /// record among the neighbours; at the start of the save, never at its end, in a frame.
+    pub(crate) fn reserve_for_take(&mut self) {
+        let records = self.records.len();
+        if self.work.climbed.capacity() < records {
+            self.work.climbed = BitSet::with_capacity(records);
+        }
+        self.work
+            .kin
+            .reserve(records.saturating_sub(self.work.kin.len()));
     }
 
     /// Forgets the blocks as their file had them of the objects removed or touched since the
@@ -851,6 +875,25 @@ pub struct Renewed {
     revision: u64,
     /// The copy, renewed; `None` before its job hands it over, and once taken.
     copy: Option<Box<Document>>,
+}
+
+/// A document emptied for the copy of a next save to fill (`SaveSnapshot::begin_in`): its
+/// buffers keep their room. Emptying it frees its values: done by `emptied`, off the thread of
+/// the frame.
+pub struct SnapshotRoom(Box<Document>);
+
+impl SnapshotRoom {
+    /// Empties `document` (`Document::clear`), keeping the room of its buffers: in a job.
+    pub fn emptied(mut document: Box<Document>) -> Self {
+        document.clear();
+        Self(document)
+    }
+}
+
+impl core::fmt::Debug for SnapshotRoom {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SnapshotRoom")
+    }
 }
 
 /// What `Document::take_renewed` did.
@@ -1219,7 +1262,7 @@ mod tests {
         let mut document = opened(TWO)?;
         document.compact_dead_factor = 7;
         let revision = document.revision();
-        let after = document.replace_with(opened(TWO)?);
+        let (after, _) = document.replace_with(opened(TWO)?);
         assert!(after > revision);
         assert_eq!(document.compact_dead_factor, 7);
         Ok(())
@@ -1291,6 +1334,7 @@ mod tests {
         let mut ids = IdSource::new(SessionSeed(seed), 1)?;
         let options = SaveOptions {
             overwrite: false,
+            room: None,
             save_as: Some(SaveAs {
                 path,
                 key: DocumentKey(ids.next()),
@@ -1348,6 +1392,30 @@ mod tests {
         Ok(())
     }
 
+    /// The buffers of the end of a followed save are reserved at its start, never at its end
+    /// in a frame — a bit and a place for each record —, and a reload keeps them with the other
+    /// buffers of the document.
+    #[test]
+    fn the_buffers_of_the_take_are_reserved_at_the_start() -> Outcome {
+        let types = things()?;
+        let mut document = opened(TWO)?;
+        assert_eq!(document.work.climbed.capacity(), 0);
+        let mut state = crate::save::SavedState::default();
+        let _renewed = followed_copy(&mut document, &mut state, &types, 13)?;
+        let records = document.records.len();
+        assert!(document.work.climbed.capacity() >= records);
+        assert!(document.work.kin.capacity() >= records);
+        let (climbed, kin) = (
+            document.work.climbed.capacity(),
+            document.work.kin.capacity(),
+        );
+        let (_, replaced) = document.replace_with(opened(TWO)?);
+        drop(replaced);
+        assert_eq!(document.work.climbed.capacity(), climbed);
+        assert_eq!(document.work.kin.capacity(), kin);
+        Ok(())
+    }
+
     /// A followed save that ends without its copy taken stops the note of the changes; the next
     /// one notes only the changes made since its own start.
     #[test]
@@ -1399,6 +1467,7 @@ mod tests {
             let mut ids = IdSource::new(SessionSeed(5), 1)?;
             let options = SaveOptions {
                 overwrite: false,
+                room: None,
                 save_as: Some(SaveAs {
                     path: path.clone(),
                     key: DocumentKey(ids.next()),

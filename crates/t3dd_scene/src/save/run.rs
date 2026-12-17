@@ -21,7 +21,10 @@ use t3dd_command::persist::{FileWrite, StorageCalls, StoragePath, WrittenFiles};
 use t3dd_command::{CommandError, JobCtx, PersistCtx, Revision};
 use t3dd_ecs::FrozenTypes;
 
-use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot, Taken};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot, SnapshotRoom, Taken};
 use crate::index::DocumentIndex;
 use crate::save::error::SaveError;
 use crate::save::files::{OnDisk, SaveFile, check_path_length, check_unchanged, on_disk};
@@ -61,9 +64,9 @@ pub struct SavedState {
     hash: Option<ContentHash>,
     /// For a document in shards, each shard as read or written last.
     shards: Vec<ShardStamp>,
-    /// The save of the document under way, from `begin_save` to its end (`record`,
-    /// `save_ended`).
-    under_way: Option<UnderWay>,
+    /// The save of the document under way, from `begin_save` to its end: `record`,
+    /// `save_ended`, or the drop of its token (`SaveToken`), wherever the save went.
+    under_way: Option<SaveMark>,
 }
 
 /// The kind of a save under way.
@@ -73,6 +76,34 @@ enum UnderWay {
     Plain,
     /// A save under another path that the session follows.
     Followed,
+}
+
+/// A save under way, as `SavedState` knows it: its kind, and whether its token was dropped.
+#[derive(Clone, Debug)]
+struct SaveMark {
+    kind: UnderWay,
+    ended: Arc<AtomicBool>,
+}
+
+impl PartialEq for SaveMark {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && Arc::ptr_eq(&self.ended, &other.ended)
+    }
+}
+
+impl Eq for SaveMark {}
+
+/// The token of a save under way, held by its run (`SaveRun`), then its job (`SaveWork`), then
+/// what the job gave (`Saved`) until `SavedState::record`: dropped anywhere — a run given up,
+/// a job refused, an error passed up, an event never recorded —, it ends the save, so that a
+/// save under way is never left set.
+#[derive(Debug)]
+pub(crate) struct SaveToken(Arc<AtomicBool>);
+
+impl Drop for SaveToken {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 impl SavedState {
@@ -165,23 +196,37 @@ impl SavedState {
         saved: &mut Saved,
         document: &mut Document,
         types: &FrozenTypes,
-    ) -> Result<bool, SaveError> {
+    ) -> Recorded {
         self.under_way = None;
-        if saved.followed {
-            if let Some(renewed) = &mut saved.renewed {
-                let taken = document
-                    .take_renewed(renewed, types)
-                    .inspect_err(|_| document.stop_watch())?;
-                match taken {
-                    Taken::Taken(old) => saved.released = Some(Released(old)),
-                    Taken::Replaced(copy) => {
-                        saved.released = Some(Released(copy));
-                        document.stop_watch();
-                        return Err(SaveError::NotFollowed(saved.file.path.clone()));
-                    }
-                    Taken::Nothing => {}
+        drop(saved.token.take());
+        let mut released = None;
+        if saved.followed
+            && let Some(mut renewed) = saved.renewed.take()
+        {
+            let taken = document
+                .take_renewed(&mut renewed, types)
+                .inspect_err(|_| document.stop_watch());
+            let refused = match taken {
+                Ok(Taken::Taken(old)) => {
+                    released = Some(Released::of(old, Some(renewed)));
+                    None
                 }
+                Ok(Taken::Replaced(copy)) => {
+                    released = Some(Released::of(copy, Some(renewed)));
+                    document.stop_watch();
+                    Some(SaveError::NotFollowed(saved.file.path.clone()))
+                }
+                Ok(Taken::Nothing) => None,
+                Err(error) => Some(error.into()),
+            };
+            if let Some(refused) = refused {
+                return Recorded {
+                    outcome: Err(refused),
+                    released,
+                };
             }
+        }
+        if saved.followed {
             apply_path_hints(document, &saved.hints);
             self.revision = Some(saved.revision);
             self.path = Some(saved.file.path.clone());
@@ -189,23 +234,50 @@ impl SavedState {
             self.shards.clone_from(&saved.shards);
         }
         document.purge_origins();
-        Ok(self.is_clean(document))
+        Recorded {
+            outcome: Ok(self.is_clean(document)),
+            released,
+        }
     }
 
     /// Ends a save without `record`: refused by its job, or dropped. The host calls it on any
     /// end of a save that is not recorded, so that the next save, or a reload, is not refused
     /// for it, and the document stops noting its changes for a copy that will never come.
     pub fn save_ended(&mut self, document: &mut Document) {
-        if self.under_way.take() == Some(UnderWay::Followed) {
+        if self.under_way.take().map(|mark| mark.kind) == Some(UnderWay::Followed) {
             document.stop_watch();
         }
+    }
+
+    /// The kind of the save under way, if one is: none once its token is dropped.
+    fn current(&self) -> Option<UnderWay> {
+        self.under_way
+            .as_ref()
+            .filter(|mark| !mark.ended.load(Ordering::Acquire))
+            .map(|mark| mark.kind)
     }
 
     /// Whether a save under another path that the session follows is under way: a reload, or
     /// another save, is refused until it ends.
     pub fn follows_a_save(&self) -> bool {
-        self.under_way == Some(UnderWay::Followed)
+        self.current() == Some(UnderWay::Followed)
     }
+
+    /// Whether a save of the document is under way, of any kind: another save is refused.
+    pub fn saves(&self) -> bool {
+        self.current().is_some()
+    }
+}
+
+/// What `SavedState::record` gives: whether the document is clean, or why the session does not
+/// follow the copy; and the document the session no longer needs, if any, for the host to
+/// drop off the thread of the frame — never kept in the event `scene.saved`.
+#[derive(Debug)]
+pub struct Recorded {
+    /// Whether the document is now clean; refused when the session does not follow the copy.
+    pub outcome: Result<bool, SaveError>,
+    /// The document the copy replaced (or the copy not taken), with the identities it gave.
+    pub released: Option<Released>,
 }
 
 /// How a save goes.
@@ -216,6 +288,9 @@ pub struct SaveOptions {
     pub overwrite: bool,
     /// `scene.save_as`: the path of the copy, and whether the session follows it (`switch`).
     pub save_as: Option<SaveAs>,
+    /// The room a former save released, emptied off the frame (`Released::into_room`): the
+    /// copy of this save fills it instead of a new document.
+    pub room: Option<SnapshotRoom>,
 }
 
 /// A save under another path (`scene.save_as`, docs/design/scene.md §3.13): a copy with an
@@ -248,17 +323,23 @@ pub enum SaveBegin {
 pub fn begin_save(
     document: &mut Document,
     saved: &mut SavedState,
-    options: SaveOptions,
+    mut options: SaveOptions,
     settings: &SceneSaveSettings,
 ) -> Result<SaveBegin, SaveError> {
     let followed = options
         .save_as
         .as_ref()
         .is_some_and(|save_as| save_as.switch);
-    // One save at a time when the session is to follow one: a save under another path
-    // followed renews the identities of the document, which no other save may cross.
-    if saved.follows_a_save() || (followed && saved.under_way.is_some()) {
+    // One save of a document at a time: two plain saves would race for its file, and a save
+    // under another path followed renews identities no other save may cross.
+    if saved.saves() {
         return Err(SaveError::SaveUnderWay);
+    }
+    // A followed save whose token was dropped noted the changes for nothing: no more.
+    if let Some(mark) = saved.under_way.take()
+        && mark.kind == UnderWay::Followed
+    {
+        document.stop_watch();
     }
     let clean = saved.is_clean(document);
     if options.save_as.is_none() && clean {
@@ -288,14 +369,21 @@ pub fn begin_save(
             saved.revision = Some(revision);
         }
         document.restart_watch();
+        document.reserve_for_take();
     }
-    saved.under_way = Some(if followed {
-        UnderWay::Followed
-    } else {
-        UnderWay::Plain
+    let ended = Arc::new(AtomicBool::new(false));
+    saved.under_way = Some(SaveMark {
+        kind: if followed {
+            UnderWay::Followed
+        } else {
+            UnderWay::Plain
+        },
+        ended: Arc::clone(&ended),
     });
+    let room = options.room.take();
     Ok(SaveBegin::Begun(Box::new(SaveRun {
-        snapshot: SaveSnapshot::begin(document, settings),
+        token: Some(SaveToken(ended)),
+        snapshot: SaveSnapshot::begin_in(document, settings, room),
         settings: settings.clone(),
         work: Some(WorkPlan {
             key,
@@ -321,6 +409,8 @@ struct WorkPlan {
 
 /// A save whose snapshot is being taken.
 pub struct SaveRun {
+    /// Ends the save when dropped, with the run, unless handed to its job (`take_work`).
+    token: Option<SaveToken>,
     snapshot: SaveSnapshot,
     settings: SceneSaveSettings,
     work: Option<WorkPlan>,
@@ -366,6 +456,7 @@ impl SaveRun {
         let copy = self.snapshot.finish()?;
         let plan = self.work.take()?;
         Some(SaveWork {
+            token: self.token.take(),
             copy,
             revision,
             plan,
@@ -404,6 +495,8 @@ impl SaveStorage for JobCtx<'_> {
 
 /// The work of a save off the frame: owned, in a job of the service family.
 pub struct SaveWork {
+    /// Ends the save when dropped, unless handed to what the job gives.
+    token: Option<SaveToken>,
     copy: Document,
     revision: Revision,
     plan: WorkPlan,
@@ -462,7 +555,7 @@ impl SaveWork {
             written: wrote.written,
             followed,
             renewed,
-            released: None,
+            token: self.token,
             oversized: wrote.oversized,
         })
     }
@@ -624,16 +717,32 @@ fn oversized(files: &[SaveFile<'_>], warn_bytes: u64) -> Vec<(StoragePath, u64)>
         .collect()
 }
 
-/// A document the session no longer needs once a save is recorded — the one a followed copy
-/// replaced, or a copy not taken —, whole: the host drops it off the thread of the frame, in a
-/// job of the service family, so that its millions of buffers are never freed in a frame.
-pub struct Released(Box<Document>);
+/// A document the session no longer needs — the one a followed copy replaced, a copy not
+/// taken, the one a reload replaced or the one it read and could not apply —, whole, with the
+/// identities a renewal gave: the host drops it off the thread of the frame, in a job of the
+/// service family, so that its millions of buffers are never freed in a frame; or empties it
+/// there as the room of the next copy (`into_room`, `SaveOptions::room`).
+pub struct Released {
+    document: Box<Document>,
+    renewed: Option<Renewed>,
+}
 
 impl Released {
-    /// The document, for the job that drops it — or keeps it, emptied, as the room of a next
-    /// copy.
+    /// `document`, and the identities `renewed` gave, released together.
+    pub(crate) fn of(document: Box<Document>, renewed: Option<Renewed>) -> Self {
+        Self { document, renewed }
+    }
+
+    /// The document, for the job that drops it.
     pub fn into_document(self) -> Document {
-        *self.0
+        *self.document
+    }
+
+    /// The document emptied, its buffers kept, as the room the copy of a next save fills
+    /// (`SaveOptions::room`): the emptying frees its values, so it runs in the job.
+    pub fn into_room(self) -> SnapshotRoom {
+        drop(self.renewed);
+        SnapshotRoom::emptied(self.document)
     }
 }
 
@@ -668,9 +777,9 @@ pub struct Saved {
     /// gave, and the copy renewed, which the open document takes at the boundary
     /// (`SavedState::record`).
     pub renewed: Option<Renewed>,
-    /// Once recorded, the document the session no longer needs, to drop off the thread of the
-    /// frame (`SavedState::record`).
-    pub released: Option<Released>,
+    /// Ends the save when dropped: taken by `SavedState::record`, so that an event kept after it
+    /// holds no save under way.
+    token: Option<SaveToken>,
     /// The files written larger than `scene.file.shard_warn_bytes`, and their size: a warning,
     /// the files written all the same (a document to lay out in shards, or in more shards).
     pub oversized: Vec<(StoragePath, u64)>,

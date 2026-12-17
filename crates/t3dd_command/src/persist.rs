@@ -840,12 +840,7 @@ impl<'a> StorageCalls<'a> {
     /// The name of the batch of this handler: the token of the process and its number, so
     /// that two processes, or one relaunched after a cut, never take the same.
     pub(crate) fn batch_name(&mut self) -> String {
-        format!(
-            "b{:0width$x}-{}",
-            process_token(),
-            self.batch_number(),
-            width = TOKEN_DIGITS
-        )
+        batch_name_of(process_token(), self.batch_number())
     }
 }
 
@@ -983,6 +978,18 @@ const COPIES_FOLDER: &str = "copies";
 const TEMP_SUFFIX: &str = "t3dd-writing";
 /// The suffix of a resume record.
 const RECORD_SUFFIX: &str = "record";
+
+/// The name of a batch: the token of its process and its number (`b<token>-<number>`).
+fn batch_name_of(token: u128, number: u64) -> String {
+    format!("b{token:0width$x}-{number}", width = TOKEN_DIGITS)
+}
+
+/// The name of the temporary of the file named `file` in the batch `batch`, written beside it
+/// (`.<file>.<batch>.t3dd-writing`): the one writing of that name, which
+/// `TEMPORARY_NAME_EXTRA_BYTES` measures.
+fn temporary_name(file: &str, batch: &str) -> String {
+    format!(".{file}.{batch}.{TEMP_SUFFIX}")
+}
 
 /// Whether `name` is the name of a temporary of a write (`.<file>.<batch>.t3dd-writing`).
 pub(crate) fn is_temporary(name: &str) -> bool {
@@ -1721,7 +1728,7 @@ pub fn replace_files(
     // 1. Temporaries, locked until the end of the batch.
     let mut lines = Vec::with_capacity(files.len());
     for file in files {
-        let temp_name = format!(".{}.{batch}.{TEMP_SUFFIX}", file.path.file_name());
+        let temp_name = temporary_name(file.path.file_name(), &batch);
         let temp = file
             .path
             .sibling(&temp_name)
@@ -1845,11 +1852,7 @@ pub(crate) fn write_without_copy(
             return Err(io(error));
         }
     }
-    let temp_name = format!(
-        ".{}.{}.{TEMP_SUFFIX}",
-        file.path.file_name(),
-        storage.batch_name()
-    );
+    let temp_name = temporary_name(file.path.file_name(), &storage.batch_name());
     let temp = file
         .path
         .sibling(&temp_name)
@@ -2978,10 +2981,9 @@ mod tests {
     /// file, of the longest batch name, and a kept copy of the highest number, from every root.
     #[test]
     fn the_room_a_write_adds_to_a_path_is_its_longest() -> Outcome {
-        let batch = format!("b{:0width$x}-{}", u128::MAX, u64::MAX, width = TOKEN_DIGITS);
-        // The name of the file itself left out: only what the temporary adds to it.
-        let temporary = format!("..{batch}.{TEMP_SUFFIX}");
-        assert_eq!(temporary.len(), TEMPORARY_NAME_EXTRA_BYTES);
+        // The longest batch, the name of the file itself left out: what the temporary adds.
+        let batch = batch_name_of(u128::MAX, u64::MAX);
+        assert_eq!(temporary_name("", &batch).len(), TEMPORARY_NAME_EXTRA_BYTES);
         let longest = StorageRoot::ALL
             .into_iter()
             .map(|root| -> Outcome<usize> {

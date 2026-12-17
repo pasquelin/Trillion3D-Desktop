@@ -35,14 +35,14 @@ pub mod codes {
     );
 
     t3dd_base::error_code!(
-        /// A save under another path that the session follows is under way for the document:
-        /// another save, or a reload, is refused until it ends (`scene.saved`).
+        /// A save of the document is under way: another save is refused until it ends
+        /// (`scene.saved`), and so is a reload while it runs.
         pub SAVE_UNDER_WAY = "scene.save_under_way"
     );
 
     t3dd_base::error_code!(
         /// A save under another path that the session was to follow ended after the document
-        /// was read again or replaced whole: the copy is written, the session stays on its file.
+        /// was replaced whole: the copy is written, the session stays on its file.
         pub SAVE_NOT_FOLLOWED = "scene.save_not_followed"
     );
 
@@ -91,12 +91,12 @@ pub enum SaveError {
         /// Whether the bound is that of one name of the path (else of the whole path).
         name: bool,
     },
-    /// `scene.save_under_way`: a save, or a reload, while a save under another path that the
-    /// session follows is under way; or a save under another path followed while another save
-    /// of the document is under way.
+    /// `scene.save_under_way`: a save while another save of the document is under way, of any
+    /// kind; a reload while a save under another path that the session follows is under way, or
+    /// the end of a reload while any save is.
     SaveUnderWay,
     /// `scene.save_not_followed`: the copy written at this path is not followed — the document
-    /// was read again or replaced whole while it was written.
+    /// was replaced whole while it was written.
     NotFollowed(StoragePath),
     /// `scene.parse_failed`: a file read again holds no UTF-8 text.
     NotText {
@@ -216,16 +216,15 @@ impl fmt::Display for SaveError {
             Self::SaveUnderWay => {
                 t3dd_base::write_code_head(f, self.code())?;
                 f.write_str(
-                    "a save of this document is under way, under another path that the session \
-                     follows, or alongside the save under another path asked: wait for its end \
-                     (scene.saved), then save or read the document again",
+                    "a save of this document is under way: wait for its end (scene.saved), then \
+                     save or read the document again",
                 )
             }
             Self::NotFollowed(path) => {
                 t3dd_base::write_code_head(f, self.code())?;
                 write!(
                     f,
-                    "the copy is written at {}, but the document was read again while it was \
+                    "the copy is written at {}, but the document was replaced whole while it was \
                      written: the session stays on its file; open the copy to work on it",
                     path.to_text()
                 )

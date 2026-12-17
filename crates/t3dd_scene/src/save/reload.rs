@@ -16,7 +16,7 @@ use crate::document::{Document, DocumentKey, DocumentRead};
 use crate::format::{ReadReport, RecordReader};
 use crate::save::error::SaveError;
 use crate::save::files::into_text;
-use crate::save::run::{FileStamp, SaveStorage, SavedState};
+use crate::save::run::{FileStamp, Released, SaveStorage, SavedState};
 use crate::save::serialize::SaveLimits;
 use crate::save::shards::{ShardStamp, read_shards, shard_count_in};
 
@@ -207,24 +207,48 @@ impl ReloadedDocument {
     /// it is saved, and every shard is to be written. What the reading met. Refused
     /// (`scene.unsaved_changes`), nothing replaced, when `document` changed since the reload
     /// began — an edit, or a save under another path that gave it another file or another
-    /// identity: the edit is kept, and a new reload says it.
-    pub fn apply(
-        self,
-        document: &mut Document,
-        saved: &mut SavedState,
-    ) -> Result<ReadReport, SaveError> {
-        if document.revision() != self.begun.revision
+    /// identity: the edit is kept, and a new reload says it; refused too while a save of the
+    /// document is under way (`scene.save_under_way`).
+    ///
+    /// Nothing is freed here: the document replaced, or the one read when refused, comes back
+    /// in `ReloadApplied::released`, for the host to drop off the thread of the frame.
+    pub fn apply(self, document: &mut Document, saved: &mut SavedState) -> ReloadApplied {
+        let refused = if saved.saves() {
+            Some(SaveError::SaveUnderWay)
+        } else if document.revision() != self.begun.revision
             || document.key() != self.begun.key
             || saved.path() != Some(&self.file.path)
         {
-            return Err(SaveError::UnsavedChanges);
+            Some(SaveError::UnsavedChanges)
+        } else {
+            None
+        };
+        if let Some(refused) = refused {
+            return ReloadApplied {
+                outcome: Err(refused),
+                released: Released::of(Box::new(self.document), None),
+            };
         }
-        document.replace_with(self.document);
+        let (_, old) = document.replace_with(self.document);
         saved.restart(
             (!self.from_backup).then(|| document.revision()),
             self.file,
             self.shards,
         );
-        Ok(self.report)
+        ReloadApplied {
+            outcome: Ok(self.report),
+            released: Released::of(old, None),
+        }
     }
+}
+
+/// What `ReloadedDocument::apply` gives: what the reading met, or why the document read was not
+/// put in place; and the document the session no longer needs — the one replaced, or the one
+/// read when refused — for the host to drop off the thread of the frame.
+#[derive(Debug)]
+pub struct ReloadApplied {
+    /// What the reading met; refused when nothing was replaced.
+    pub outcome: Result<ReadReport, SaveError>,
+    /// The document the session no longer needs.
+    pub released: Released,
 }
