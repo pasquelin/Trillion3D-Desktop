@@ -193,8 +193,9 @@ struct PrepReglagesFormats {
     /// The build of each variant of the measured program, by its name, as a line that runs again
     /// from the root: built for the host and at the level read in the build.
     replays: Replays,
-    /// The level the minimal program is built at (F5, F6).
-    floor_cpu: String,
+    /// The level the minimal program is built at (F5, F6): the floor of the host's target in
+    /// the root's configuration, none when it has none (the target's default), written `null`.
+    floor_cpu: Option<String>,
     sizes: Value,
     loads: Value,
 }
@@ -692,15 +693,9 @@ impl Bench for PrepReglagesFormats {
         let config = copy.join(REPOSITORY_CARGO_CONFIG);
         let config = std::fs::read_to_string(&config).map_err(bench_runner::failed_on(&config))?;
         // The level the minimal program is built at: the floor of the host in the root's
-        // configuration, which its copy takes.
-        self.floor_cpu = bench_runner::floor_cpu(&config, &cpu.host)
-            .ok_or_else(|| {
-                Stop::Failed(format!(
-                    "{REPOSITORY_CARGO_CONFIG}: no target-cpu for {}",
-                    cpu.host
-                ))
-            })?
-            .to_owned();
+        // configuration, which its copy takes; none for a host it does not name, which then
+        // builds at its target's default.
+        self.floor_cpu = bench_runner::floor_cpu(&config, &cpu.host).map(str::to_owned);
         let copied_toolchain = text_in(&copy, "rustc", &["-vV"]).map_err(Stop::Failed)?;
         if copied_toolchain != cpu.version {
             return Err(Stop::Failed(format!(
