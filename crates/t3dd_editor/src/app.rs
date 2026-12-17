@@ -14381,9 +14381,7 @@ mod tests {
     /// The view of the opening, at 1440 by 900 at 2 pixels a point, the world still: what an
     /// image shows of it, the camera `camera`.
     fn view_key(camera: space::Camera) -> ViewKey {
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let zones =
-            crate::editor::arrange((2880, 1800), 2.0, &editor, crate::editor::Sizes::opening());
+        let (_, _, zones) = crate::test_kit::opening_layout(2.0);
         ViewKey {
             camera,
             grid_step: crate::theme::chart().grid_step,
@@ -14862,9 +14860,7 @@ mod tests {
     #[test]
     fn a_press_in_a_panel_gives_its_part_the_focus_one_in_the_document_takes_it_and_a_rail_keeps_it()
      {
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let zones =
-            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
+        let (_, _, zones) = crate::test_kit::opening_layout(1.0);
         let Some(tree) = zones.right_top else {
             panic!("the tree at the opening");
         };
@@ -14882,9 +14878,7 @@ mod tests {
     /// the letters of the tools wait for a press in the view.
     #[test]
     fn delete_plays_after_a_press_in_the_properties_and_not_after_one_in_the_file_browser() {
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let zones =
-            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
+        let (editor, _, zones) = crate::test_kit::opening_layout(1.0);
         let in_zone = |panel: PanelId| {
             let zone = editor.kept().layout.zone(panel);
             let Some(rect) = zones.of(zone) else {
@@ -14934,9 +14928,7 @@ mod tests {
     #[test]
     fn the_bubble_of_the_settings_sits_at_their_left_a_rail_s_at_its_side_another_under_it() {
         // `01-en-tete.md`: the bubble of the wheel at the left of the button.
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let zones =
-            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
+        let (_, _, zones) = crate::test_kit::opening_layout(1.0);
         let header = Rect::new(1406, 6, 28, 28);
         let settings = Hit::Act(Action::Settings(true));
         assert_eq!(
@@ -15015,9 +15007,7 @@ mod tests {
     #[test]
     fn a_hover_painted_again_by_parts_allocates_nothing() {
         let scale = 2.0;
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-        let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
+        let (editor, size, zones) = crate::test_kit::opening_layout(scale);
         let Some(zone) = zones.left else {
             panic!("the palette has its zone at the opening");
         };

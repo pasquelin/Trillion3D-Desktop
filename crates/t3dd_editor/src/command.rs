@@ -8299,9 +8299,7 @@ mod tests {
             code_of((&mut host, &mut session), "editor.entity.create", "{}"),
             None
         );
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the entity made is chosen");
-        };
+        let entity = chosen(&session);
         let args = entity_args(entity);
         let hold = format!(
             r#"{{"field": "axis_held.1", "value": "true", "entity_index": {}, "entity_generation": {}}}"#,

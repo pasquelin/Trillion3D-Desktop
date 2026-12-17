@@ -1387,6 +1387,7 @@ mod tests {
 
     /// The menu of the views of `tools` opened by a click on its button, laid as `state` holds:
     /// that button.
+    // It reads an aid of the tests of the controls, held only with the debug assertions.
     #[cfg(debug_assertions)]
     fn open_views_menu(
         tools: &mut ViewTools,

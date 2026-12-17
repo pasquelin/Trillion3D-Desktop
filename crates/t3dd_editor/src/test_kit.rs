@@ -97,7 +97,7 @@ pub(crate) fn played(
 pub(crate) fn chosen(session: &crate::session::Session) -> t3dd_ecs::EntityHandle {
     match session.editor.kept().chosen {
         Some(entity) => entity,
-        None => panic!("the box made is chosen"),
+        None => panic!("the entity made is chosen"),
     }
 }
 
@@ -143,12 +143,21 @@ pub(crate) struct OpeningFrame {
     inputs: crate::ui::Inputs,
 }
 
+/// The editor at its opening laid at `scale` pixels a point in a window of 1440 by 900 points:
+/// the editor, the size of the window in pixels, its zones.
+pub(crate) fn opening_layout(
+    scale: f64,
+) -> (crate::session::Editor, (u32, u32), crate::editor::Zones) {
+    let editor = crate::session::Editor::new(crate::history::DEPTH);
+    let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+    let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
+    (editor, size, zones)
+}
+
 impl OpeningFrame {
     /// The editor at its opening and what paints its frame, at `scale` pixels a point.
     pub(crate) fn new(scale: f64) -> Self {
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
-        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-        let zones = crate::editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
+        let (editor, size, zones) = opening_layout(scale);
         let mut inputs = crate::ui::Inputs::new();
         inputs.look = look(scale);
         Self {
