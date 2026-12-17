@@ -137,6 +137,22 @@ impl TrackState {
             ..Self::EMPTY
         }
     }
+
+    /// Every slot unseen again, in place, as `reserved` makes it: nothing given back, nothing
+    /// reserved. Off the frame: what the lists did while the verifier did not judge is unknown.
+    fn reset(&mut self) {
+        self.buffers.fill(Tracked::UNSEEN);
+        self.textures.fill(Tracked::UNSEEN);
+        self.heads.fill(NO_CASE);
+        self.links.fill((NO_CASE, NO_CASE));
+        self.clock = 0;
+        self.cases.clear();
+        self.free = [NO_CASE; CLASSES];
+        self.coarse = 0;
+        self.undo_objects.clear();
+        self.undo_cases.clear();
+        self.lost_undo = 0;
+    }
 }
 
 /// What the verifier reserves when it tracks, read once at the opening, whether it tracks then
@@ -149,16 +165,23 @@ struct TrackSizes {
     cases: usize,
     /// The changes of objects a list may make: one per access, and one per cut (a `Discard`).
     undo_objects: usize,
-    /// The changes of cases a list may make: `UNDO_CASES_PER_CUT` per cut.
+    /// The changes of cases a list may make: `undo_cases_per_cut` per cut.
     undo_cases: usize,
     ring: usize,
 }
 
-/// Fixed (structure): the cases of subresources the log keeps per cut of a list, a cut `Layout`
-/// changing one case per subresource of its range: the levels of a 2D texture of the largest
-/// side the layer admits (a side of 32 768 texels, 16 levels). A range of more (an array, a
-/// cube) counts the rest in `lost_undo`, never refused; a case is 12 bytes in the log.
-const UNDO_CASES_PER_CUT: usize = 16;
+/// The cases of subresources the log keeps per cut of a list, a cut `Layout` changing one case
+/// per subresource of its range: the levels of a 2D texture of the longest side `max_side` the
+/// device admits (`GpuLimits::max_texture_2d_side`; 32 768 texels, 16 levels). A range of more
+/// (an array, a cube) counts the rest in `lost_undo`, never refused; a case is 12 bytes in the
+/// log.
+fn undo_cases_per_cut(max_side: u32) -> usize {
+    widen(
+        max_side
+            .checked_ilog2()
+            .map_or(1, |power| power.saturating_add(1)),
+    )
+}
 
 impl TrackState {
     /// The table of the textures when `texture`, else of the buffers.
@@ -377,10 +400,11 @@ impl Published {
 }
 
 impl Verifier {
-    /// The verifier of a device opened with `options`, of `sizes`, on the realization
-    /// `backend`, which says whether it judges the declared accesses itself, whether its API has
-    /// layouts and whether the validation of its API is in force: nothing reserved when
-    /// `gpu.validate.tracking` is off.
+    /// The verifier of a device opened with `options`, of `sizes`, whose 2D textures have
+    /// `max_texture_side` texels at most on a side, on the realization `backend`, which says
+    /// whether it judges the declared accesses itself, whether its API has layouts and whether
+    /// the validation of its API is in force: nothing reserved when `gpu.validate.tracking` is
+    /// off.
     ///
     /// # Errors
     ///
@@ -388,6 +412,7 @@ impl Verifier {
     pub(crate) fn new(
         options: &DeviceOptions,
         sizes: &ObjectSizes,
+        max_texture_side: u32,
         backend: &dyn DeviceBackend,
     ) -> Result<Self, GpuError> {
         let validate = &options.validate;
@@ -410,7 +435,7 @@ impl Verifier {
             heaps: widen(sizes.max_heaps),
             cases: widen(validate.max_subresources()?),
             undo_objects: uses.saturating_add(cuts),
-            undo_cases: cuts.saturating_mul(UNDO_CASES_PER_CUT),
+            undo_cases: cuts.saturating_mul(undo_cases_per_cut(max_texture_side)),
             ring: widen(validate.error_ring()?),
         };
         let (state, births, ring) = if tracking {
@@ -472,28 +497,43 @@ impl Verifier {
     /// At a service point, off the frame: turns the verifier on as `gpu.validate.tracking`
     /// asks, its state and the facts of the objects reserved first, every object unseen (what
     /// it did not see is unknown, never refused); or gives them back once it is off and no
-    /// judgement holds them. Three loads when nothing changed.
-    pub(crate) fn serve(&self) {
+    /// judgement holds them. The ring of the faults is kept either way: `gpu.validate.status`
+    /// still says what was found. Three loads when nothing changed.
+    ///
+    /// Whether the queues must be reread (`GpuDevice::reread_every_queue`): a judgement was
+    /// refused while the state it gave back was held, and nobody else would read its mark, the
+    /// verifier no longer reserved for `take_contended`.
+    #[must_use]
+    pub(crate) fn serve(&self) -> bool {
         let wanted = self.wanted.load(Ordering::Relaxed);
         let reserved = self.reserved.load(Ordering::Relaxed);
-        if wanted == reserved && wanted == self.tracking.load(Ordering::Relaxed) {
-            return;
+        let tracking = self.tracking.load(Ordering::Relaxed);
+        if wanted == reserved && wanted == tracking {
+            return false;
         }
         if !wanted {
+            // Off, even when a service point turned it on after the change was carried.
+            self.tracking.store(false, Ordering::Release);
             // A judgement in flight keeps the state: given back at a later service point.
-            if let Ok(mut state) = self.state.try_borrow_mut()
-                && self.births.reserve(0, 0)
             {
+                let Ok(mut state) = self.state.try_borrow_mut() else {
+                    return false;
+                };
+                if !self.births.reserve(0, 0) {
+                    return false;
+                }
                 *state = TrackState::EMPTY;
                 self.published.publish(&state);
                 self.reserved.store(false, Ordering::Relaxed);
-                journal!(
-                    info,
-                    GPU_CHANNEL,
-                    "the strict verifier is off: its state given back"
-                );
             }
-            return;
+            journal!(
+                info,
+                GPU_CHANNEL,
+                "the strict verifier is off: its state given back"
+            );
+            // The state given back above, the marks read after: `take_contended` reads them no
+            // more, the verifier no longer reserved.
+            return self.take_marks();
         }
         if !self.entries {
             if !self.said_no_entries.swap(true, Ordering::Relaxed) {
@@ -503,20 +543,31 @@ impl Verifier {
                     "gpu.validate.tracking asked while the lists carry no declared entry (gpu.validate.declared_accesses off at the opening): the verifier judges from the next opening of the device"
                 );
             }
-            return;
+            return false;
         }
-        if !reserved {
+        {
+            // Each part taken before any is changed: one held (a judgement still in flight, a
+            // status reading the ring), nothing changes and the next service point tries again.
             let Ok(mut state) = self.state.try_borrow_mut() else {
-                return;
+                return false;
             };
+            let Ok(mut ring) = self.faults.try_borrow_mut() else {
+                return false;
+            };
+            // The facts written before are dropped with the rest: an object made before it is
+            // on is unknown, its layouts changed meanwhile by lists it did not judge.
             if !self.births.reserve(self.sizes.buffers, self.sizes.textures) {
-                return;
+                return false;
             }
-            *state = TrackState::reserved(&self.sizes);
+            // Turned on again, every object unseen whatever was reserved: the lists that ran
+            // while it did not judge changed what it held.
+            if reserved {
+                state.reset();
+            } else {
+                *state = TrackState::reserved(&self.sizes);
+            }
             self.published.publish(&state);
-            if let Ok(mut ring) = self.faults.try_borrow_mut()
-                && ring.places == 0
-            {
+            if ring.places == 0 {
                 // The faults kept before, none: the counts go on.
                 *ring = FaultRing::with_places(self.sizes.ring, (ring.found, ring.mark));
             }
@@ -529,6 +580,7 @@ impl Verifier {
             GPU_CHANNEL,
             "the strict verifier judges from now: an object it did not see made is unknown to it"
         );
+        false
     }
 
     /// Says that the pass `pass` declares `object`, destroyed already (`gpu.retired_still_declared`).
@@ -629,9 +681,17 @@ impl Verifier {
     /// out; the marks of the judgements still trying stay, each withdrawn by its own judgement.
     /// `false` when the verifier does not track.
     pub(crate) fn take_contended(&self) -> bool {
+        // Not reserved, the service point that gave the state back read the marks (`serve`).
         if !self.reserved.load(Ordering::Relaxed) {
             return false;
         }
+        self.take_marks()
+    }
+
+    /// Reads the marks of the judgements that found the state taken, after the state was given
+    /// back: whether the queues must be reread. The refusals taken out, never a mark of a
+    /// judgement still trying: it withdraws its own, and a word cleared whole would let it wrap.
+    fn take_marks(&self) -> bool {
         // The other half of the handshake of `judge`: the state given back (a release of the
         // borrow), then a full fence, then the mark read.
         fence(Ordering::SeqCst);

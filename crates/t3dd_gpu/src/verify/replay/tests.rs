@@ -1148,7 +1148,7 @@ fn tracking_turned_on_while_running_judges_from_the_next_service_point() {
     assert!(!status(&device).tracking);
     device.verify.want_tracking(true);
     assert!(!status(&device).tracking, "taken at the service point");
-    device.verify.serve();
+    assert!(!device.verify.serve(), "nothing to reread");
     assert!(status(&device).tracking);
     assert!(status(&device).capacity > 0, "its state reserved");
     judge(&device, &unordered(before), Some(1))
@@ -1162,8 +1162,181 @@ fn tracking_turned_on_while_running_judges_from_the_next_service_point() {
     assert!(!status(&device).tracking, "off at once");
     judge(&device, &unordered(after), Some(3))
         .unwrap_or_else(|error| panic!("nothing judged once off: {error}"));
-    device.verify.serve();
+    assert!(!device.verify.serve(), "nothing to reread");
     assert_eq!(status(&device).capacity, 0, "its state given back");
+}
+
+/// `gpu.validate.tracking` turned off then on again before a service point gave its state back:
+/// the lists that ran meanwhile, never judged, changed what it held; turned on, every object is
+/// unseen again and an object made before is unknown, never refused. A texture moved from
+/// `ShaderRead` to `CopySource` and a buffer whose write a cut ordered, both while it did not
+/// judge: a list from `CopySource` that reads the buffer without a cut goes. Faults seen
+/// failing: the state kept as it was reserved, the list is refused (`gpu.layout_mismatch`); the
+/// state reset but the facts of the objects kept, it is refused too, the texture fresh in
+/// `Undefined`.
+#[test]
+fn tracking_turned_on_again_forgets_what_it_did_not_judge() {
+    let device = tracked_device();
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let layout = |from, to| SyncCut::Layout {
+        texture,
+        range: SubresourceRange::FIRST_LEVEL,
+        from,
+        to,
+    };
+    let read_texture = DeclaredAccess {
+        resource: DeviceObject::Texture(texture),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_READ,
+        writes: false,
+    };
+    let first = pass_tape(
+        &device,
+        1,
+        &[copy_access(target, true), read_texture],
+        &[layout(Layout::Undefined, Layout::ShaderRead)],
+        scratch,
+    );
+    judge(
+        &device,
+        &list_of(&device, &[(&first, PassKinds::NONE)]),
+        Some(1),
+    )
+    .unwrap_or_else(|error| panic!("the first list: {error}"));
+    device.verify.want_tracking(false);
+    let unjudged = pass_tape(
+        &device,
+        2,
+        &[copy_access(target, false), read_texture],
+        &[COPY_CUT, layout(Layout::ShaderRead, Layout::CopySource)],
+        scratch,
+    );
+    judge(
+        &device,
+        &list_of(&device, &[(&unjudged, PassKinds::NONE)]),
+        Some(2),
+    )
+    .unwrap_or_else(|error| panic!("nothing judged once off: {error}"));
+    device.verify.want_tracking(true);
+    assert!(!device.verify.serve(), "nothing to reread");
+    assert!(
+        device
+            .verify
+            .status(false, &mut |_| {})
+            .is_ok_and(|status| status.tracking)
+    );
+    let after = pass_tape(
+        &device,
+        3,
+        &[copy_access(target, false), read_texture],
+        &[layout(Layout::CopySource, Layout::ShaderRead)],
+        scratch,
+    );
+    judge(
+        &device,
+        &list_of(&device, &[(&after, PassKinds::NONE)]),
+        Some(3),
+    )
+    .unwrap_or_else(|error| panic!("no fault of a stale state: {error}"));
+    // The texture is read before anything wrote it, said by the first list alone.
+    let found = faults(&device);
+    assert!(
+        !found
+            .iter()
+            .any(|code| [codes::LAYOUT_MISMATCH, codes::CUT_MISSING].contains(code)),
+        "{found:?}"
+    );
+}
+
+/// The service point that gives the state back reads the marks of the judgements refused while
+/// it was held: `take_contended` no longer reads them once the verifier is not reserved, and a
+/// list deposited behind would wait for nobody. Fault seen failing: the marks left in the word,
+/// the service point answers that nothing is to reread.
+#[test]
+fn giving_the_state_back_rereads_for_a_judgement_refused() {
+    let device = tracked_device();
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let list = list_of(&device, &[(&write, PassKinds::NONE)]);
+    device.verify.refuse_borrows(2);
+    assert_eq!(
+        device.verify.judge(device.queues(), &list).err(),
+        Some(GpuError::QueueBusy)
+    );
+    device.verify.want_tracking(false);
+    assert!(
+        device.verify.serve(),
+        "the refusal read by the service point"
+    );
+    assert_eq!(device.verify.contended.load(Ordering::Relaxed), 0);
+    assert!(
+        !device.verify.take_contended(),
+        "not reserved: nothing to read"
+    );
+}
+
+/// Turned on while a command reads the ring of the faults, the verifier reserves nothing and
+/// tries again at the next service point: never reserved with a ring of no place, which would
+/// keep no fault until the next opening. Fault seen failing: the borrow of the ring refused
+/// and passed, the verifier reserved and its ring empty for good.
+#[test]
+fn tracking_waits_for_the_ring_read_by_a_command() {
+    let mut options = DeviceOptions::default();
+    options.validate.tracking = false;
+    let device = device(&options);
+    device.verify.want_tracking(true);
+    let read = device
+        .verify
+        .faults
+        .try_borrow()
+        .unwrap_or_else(|_| panic!("the ring free"));
+    assert!(!device.verify.serve());
+    assert!(
+        !device.verify.reserved.load(Ordering::Relaxed),
+        "nothing reserved"
+    );
+    assert!(!device.verify.tracks());
+    drop(read);
+    assert!(!device.verify.serve());
+    assert!(device.verify.tracks());
+    assert!(
+        device
+            .verify
+            .faults
+            .try_borrow()
+            .is_ok_and(|ring| ring.places > 0),
+        "its ring reserved"
+    );
+}
+
+/// A service point that finds `gpu.validate.tracking` off turns the verifier off, even when a
+/// service point turned it on after the change was carried: never a verifier that judges with
+/// its state given back. Its ring is kept: the status still says what it found. Fault seen
+/// failing: the store left out, the verifier still says it judges, its state empty.
+#[test]
+fn a_service_point_turns_the_verifier_off() {
+    let device = tracked_device();
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    let refused = judge(
+        &device,
+        &list_of(
+            &device,
+            &[(&write, PassKinds::NONE), (&read, PassKinds::NONE)],
+        ),
+        Some(1),
+    );
+    assert!(matches!(refused, Err(GpuError::CutMissing { .. })));
+    // The change carried, then a service point that read the old wish turned it on again.
+    device.verify.wanted.store(false, Ordering::Relaxed);
+    assert!(device.verify.tracks());
+    assert!(!device.verify.serve());
+    assert!(!device.verify.tracks(), "off");
+    assert_eq!(faults(&device), [codes::CUT_MISSING], "its ring kept");
 }
 
 /// The ring of the faults finds a fingerprint kept by its table: a fault found again is counted
@@ -1199,4 +1372,31 @@ fn the_ring_of_faults_finds_a_fingerprint_in_its_table() {
     assert!(ring.keep(fault(0)));
     assert_eq!(ring.index.len(), PLACES, "one entry per fault kept");
     assert_eq!(ring.index.capacity(), index_room, "never grown");
+}
+
+/// The log of the cases keeps, per cut, the levels of the largest 2D texture the device admits,
+/// read from its limits: 16 for a side of 32 768 texels, one for a side of one texel (or none),
+/// 32 for the reference, which admits any side. Fault seen failing: a count written for one
+/// machine, a device of longer sides loses its changes of the levels beyond.
+#[test]
+fn the_log_of_the_cases_follows_the_largest_texture() {
+    /// Fixed (test): the longest side of a 2D texture under Metal on the machine of measure.
+    const SIDE: u32 = 32_768;
+    assert_eq!(undo_cases_per_cut(SIDE), 16);
+    assert_eq!(undo_cases_per_cut(SIDE - 1), 15);
+    assert_eq!(undo_cases_per_cut(1), 1);
+    assert_eq!(undo_cases_per_cut(0), 1);
+    let device = tracked_device();
+    let options = DeviceOptions::default();
+    let cuts = crate::verify::entry::declared_entry_places(&options)
+        .and_then(|image| {
+            crate::verify::entry::background_entry_places(&options)
+                .map(|background| image.cuts.max(background.cuts))
+        })
+        .unwrap_or_else(|error| panic!("the places: {error}"));
+    assert_eq!(
+        device.verify.sizes.undo_cases,
+        cuts.saturating_mul(undo_cases_per_cut(u32::MAX))
+    );
+    assert_eq!(undo_cases_per_cut(u32::MAX), 32);
 }

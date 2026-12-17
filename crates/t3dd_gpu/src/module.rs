@@ -1045,7 +1045,10 @@ impl RunningModule for Running {
         // wait for it: they find the reservoir grown.
         device.serve_tapes();
         // The verifier turned on or off as `gpu.validate.tracking` asks: three loads otherwise.
-        device.verify.serve();
+        // Its state given back, a list refused while it was held waits behind: read again.
+        if device.verify.serve() {
+            device.reread_every_queue();
+        }
         live.objects.serve(device, state.as_mut());
         live.pipelines.serve(device);
         if let Some(state) = &mut state

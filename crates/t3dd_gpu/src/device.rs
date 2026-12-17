@@ -142,8 +142,12 @@ impl GpuDevice {
             ),
             in_flight,
         );
-        let verify =
-            crate::verify::replay::Verifier::new(options, &objects.sizes, backend.as_ref())?;
+        let verify = crate::verify::replay::Verifier::new(
+            options,
+            &objects.sizes,
+            info.profile.limits.max_texture_2d_side,
+            backend.as_ref(),
+        )?;
         // A handle armed per native queue and per image in flight: the rhythm of the images.
         let wakes = NonZeroUsize::new(widen(natives).saturating_mul(widen(in_flight)))
             .unwrap_or(NonZeroUsize::MIN);

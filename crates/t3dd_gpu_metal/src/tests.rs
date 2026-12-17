@@ -3023,8 +3023,8 @@ fn tracked_folded(api: t3dd_gpu::MetalApi) -> DeviceOptions {
 /// the compute queue in this image. The plan marks its head and declares the wait on the folded
 /// queue (`SAME_QUEUE`): the verifier counts the cut at the head as the cut of its border and
 /// the wait as the order of the two logical queues, and the boundary accepts it: the image is
-/// submitted. Fault seen failing: the cut at the head left out of the entry, the image is
-/// refused.
+/// submitted; the wait forgotten, the image is refused. Fault seen failing: the cut at the head
+/// left out of the entry, the image is refused.
 #[test]
 fn metal_verifier_counts_the_head_cut_of_a_folded_wait() {
     for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
@@ -3113,14 +3113,16 @@ fn metal_verifier_counts_the_head_cut_of_a_folded_wait() {
             submitted_on_main(&device) > before
         };
         assert!(run(true), "{api:?}: the wait and its cut at the head go");
+        assert!(!run(false), "{api:?}: the wait forgotten, refused");
     }
 }
 
 /// `verifier_refuses_a_wrong_layout_on_metal` on the card, Metal 4 and Metal 3, the verifier on:
 /// a pass whose cut moves a texture from a layout it does not have is refused before any native
 /// call (`gpu.layout_mismatch`, Metal having no layouts to say it), nothing submitted; from the
-/// layout it has, the image is submitted. Fault seen failing: the mismatch only said on Metal,
-/// the wrong layout is submitted.
+/// layout it has, the image is submitted. Every access of the pass declared, the fill of its
+/// buffer too, so that the refusal is that of the layout, kept in the ring of the faults. Fault
+/// seen failing: the mismatch only said on Metal, the wrong layout is submitted.
 #[test]
 fn metal_verifier_refuses_a_wrong_layout() {
     for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
@@ -3155,12 +3157,22 @@ fn metal_verifier_refuses_a_wrong_layout() {
         );
         let mut images = images(&device);
         let mut run = |rank: u32, from: t3dd_gpu::Layout| {
-            let accesses = [t3dd_gpu::DeclaredAccess {
-                resource: DeviceObject::Texture(texture),
-                stages: StageMask::COPY,
-                accesses: AccessMask::COPY_READ,
-                writes: false,
-            }];
+            // The fill of the scratch buffer declared too: the image refused for its layout
+            // alone, never for an access its pass forgot.
+            let accesses = [
+                t3dd_gpu::DeclaredAccess {
+                    resource: DeviceObject::Texture(texture),
+                    stages: StageMask::COPY,
+                    accesses: AccessMask::COPY_READ,
+                    writes: false,
+                },
+                t3dd_gpu::DeclaredAccess {
+                    resource: DeviceObject::Buffer(scratch),
+                    stages: StageMask::COPY,
+                    accesses: AccessMask::COPY_WRITE,
+                    writes: true,
+                },
+            ];
             let header = PassHeader {
                 accesses: &accesses,
                 ..PassHeader::main(rank, PassRegion::without())
@@ -3198,6 +3210,11 @@ fn metal_verifier_refuses_a_wrong_layout() {
         assert!(
             !run(1, t3dd_gpu::Layout::ColorTarget),
             "{api:?}: a layout it does not have is refused"
+        );
+        assert_eq!(
+            t3dd_gpu::test_support::verifier_fault_codes(&device),
+            Ok(vec![t3dd_gpu::codes::LAYOUT_MISMATCH]),
+            "{api:?}: refused for its layout"
         );
         assert!(
             run(2, t3dd_gpu::Layout::Undefined),
