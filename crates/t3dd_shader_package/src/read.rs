@@ -68,7 +68,7 @@ pub struct HashPart {
     range: Range<usize>,
     rank: usize,
     part_bytes: usize,
-    source: (u64, usize),
+    source: u64,
 }
 
 /// The value of one part, made only by `PackageBytes::hash_part`: what `PackageBytes::join_hash`
@@ -78,7 +78,7 @@ pub struct HashedPart {
     value: ContentPart,
     rank: usize,
     part_bytes: usize,
-    source: (u64, usize),
+    source: u64,
 }
 
 impl HashedPart {
@@ -231,10 +231,10 @@ impl PackageBytes {
             .unwrap_or_default()
     }
 
-    /// What names these bytes to their parts: their number and their length. A part and its
-    /// value carry it, so that no value of other bytes joins with them.
-    fn source(&self) -> (u64, usize) {
-        (self.token, self.bytes.len())
+    /// What names these bytes to their parts: their number, drawn once and never again. A part
+    /// and its value carry it, so that no value of other bytes joins with them.
+    fn source(&self) -> u64 {
+        self.token
     }
 
     /// The parts its archived form is hashed in, each on a worker of its own, when it is longer

@@ -67,25 +67,15 @@ pub enum Need {
     OnDemand,
 }
 
-/// Fixed (format): every need, in the order of their rank (`Need::rank`).
-pub const NEEDS: [Need; 4] = [
-    Need::ForLoad,
-    Need::Ahead,
-    Need::Reconfigure,
-    Need::OnDemand,
-];
+// `Need::ALL`, every need, and `Need::rank`, its place there: the index of its counters.
+t3dd_base::define_choice_table!(Need {
+    ForLoad,
+    Ahead,
+    Reconfigure,
+    OnDemand
+});
 
 impl Need {
-    /// Its rank among [`NEEDS`]: the index of its counters.
-    pub const fn rank(self) -> usize {
-        match self {
-            Self::ForLoad => 0,
-            Self::Ahead => 1,
-            Self::Reconfigure => 2,
-            Self::OnDemand => 3,
-        }
-    }
-
     /// Its word, as the commands say it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -107,6 +97,13 @@ pub enum PipelineQuality {
     /// The neutral matter of its family and pass.
     Neutral,
 }
+
+// `PipelineQuality::ALL`, every quality, and `PipelineQuality::rank`, its place there.
+t3dd_base::define_choice_table!(PipelineQuality {
+    Specialized,
+    Branching,
+    Neutral
+});
 
 impl PipelineQuality {
     /// Its word, as the commands say it.

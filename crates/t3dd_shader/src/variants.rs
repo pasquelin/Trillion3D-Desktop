@@ -19,6 +19,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use t3dd_alloc::CacheAligned;
 use t3dd_base::mix;
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::PipelineId;
@@ -82,10 +83,12 @@ pub struct Unforeseen {
 pub struct UnforeseenQueue {
     queue: BoundedQueue<Unforeseen>,
     dropped: AtomicU64,
-    /// The lookups answered by a fallback (the variant with branches or the neutral matter).
-    fallbacks: AtomicU64,
-    /// The lookups answered by nothing ready: each a pass skipped with its group.
-    skipped: AtomicU64,
+    /// The lookups answered by a fallback (the variant with branches or the neutral matter): alone
+    /// on its line, written by every thread that draws.
+    fallbacks: CacheAligned<AtomicU64>,
+    /// The lookups answered by nothing ready: each a pass skipped with its group; alone on its
+    /// line too.
+    skipped: CacheAligned<AtomicU64>,
 }
 
 impl UnforeseenQueue {
@@ -94,8 +97,8 @@ impl UnforeseenQueue {
         Arc::new(Self {
             queue: BoundedQueue::new(slots),
             dropped: AtomicU64::new(0),
-            fallbacks: AtomicU64::new(0),
-            skipped: AtomicU64::new(0),
+            fallbacks: CacheAligned(AtomicU64::new(0)),
+            skipped: CacheAligned(AtomicU64::new(0)),
         })
     }
 
@@ -209,6 +212,32 @@ impl VariantTable {
     /// combination the table does not hold is deposited as unforeseen while the capture is on.
     /// No allocation, no lock.
     pub fn get(&self, recipe: RecipeId, values: AxisValues) -> Option<Resolved> {
+        let (answer, held) = self.chain(recipe, values)?;
+        if answer.is_some_and(|resolved| resolved.quality == PipelineQuality::Specialized) {
+            return answer;
+        }
+        if !held && self.snapshot.capture {
+            self.unforeseen.deposit(Unforeseen { recipe, values });
+        }
+        // Counted on a miss only, one relaxed add: no lock, no allocation.
+        let counter = if answer.is_some() {
+            &*self.unforeseen.fallbacks
+        } else {
+            &*self.unforeseen.skipped
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        answer
+    }
+
+    /// What [`Self::get`] answers for `values` of `recipe`, read only: nothing deposited, nothing
+    /// counted (`shader.fallback.list`).
+    pub(crate) fn resolve(&self, recipe: RecipeId, values: AxisValues) -> Option<Resolved> {
+        self.chain(recipe, values).and_then(|(answer, _)| answer)
+    }
+
+    /// The chain of fallback for `values` of `recipe`: the answer, and whether the table holds
+    /// that combination; `None` for a recipe gone.
+    fn chain(&self, recipe: RecipeId, values: AxisValues) -> Option<(Option<Resolved>, bool)> {
         let snapshot = &*self.snapshot;
         let raw = recipe.raw();
         let row = usize::try_from(raw.index())
@@ -219,10 +248,7 @@ impl VariantTable {
         if let Some(resolved) =
             found.and_then(|candidate| candidate.when_ready(PipelineQuality::Specialized))
         {
-            return Some(resolved);
-        }
-        if found.is_none() && snapshot.capture {
-            self.unforeseen.deposit(Unforeseen { recipe, values });
+            return Some((Some(resolved), true));
         }
         let branching = || {
             row.branching
@@ -237,14 +263,7 @@ impl VariantTable {
             UnforeseenFallback::Neutral => neutral(),
             UnforeseenFallback::Skip => None,
         };
-        // Counted on a miss only, one relaxed add: no lock, no allocation.
-        let counter = if answer.is_some() {
-            &self.unforeseen.fallbacks
-        } else {
-            &self.unforeseen.skipped
-        };
-        counter.fetch_add(1, Ordering::Relaxed);
-        answer
+        Some((answer, found.is_some()))
     }
 
     /// Fills `out` for a list of pipelines the card chooses from: each slot the best ready

@@ -966,13 +966,15 @@ impl RunningModule for Running {
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let _zone = t3dd_profiling::cpu_zone!("shader.serve");
         let now = self.clock.now().0;
-        let device = Self::device(ctx);
+        // One lookup of the device: the module's handle kept for the commands, a strong one here.
         let weak = t3dd_gpu::module_device(ctx.world);
+        let device = weak.as_ref().and_then(Weak::upgrade);
         let Ok(mut state) = ctx.world.resource_mut::<ShaderState>() else {
             return;
         };
         state.device = weak;
-        for package in core::mem::take(&mut state.unloaded) {
+        // Drained in place: the list keeps its room for the next unloading.
+        for package in state.unloaded.drain(..) {
             let raw = package.raw();
             let _ = self.emitters.unloaded.emit([
                 u64::from(raw.index()),

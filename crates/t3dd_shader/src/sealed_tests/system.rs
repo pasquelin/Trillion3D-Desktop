@@ -268,7 +268,7 @@ fn the_neutral_matter_of_another_package_stays() {
         );
         assert_eq!(
             system.unload_package(neutral),
-            Err(ShaderError::PackageInUse { owners: 1 })
+            Err(ShaderError::PackageInUse { holders: 1 })
         );
         assert_eq!(system.unload_package(drawn), Ok(()));
         assert_eq!(system.unload_package(neutral), Ok(()));
@@ -391,7 +391,7 @@ fn another_neutral_matter_takes_over() {
         // The first took over: it now holds the fallback of the drawn recipe.
         assert_eq!(
             system.unload_package(first),
-            Err(ShaderError::PackageInUse { owners: 1 })
+            Err(ShaderError::PackageInUse { holders: 1 })
         );
     });
 }

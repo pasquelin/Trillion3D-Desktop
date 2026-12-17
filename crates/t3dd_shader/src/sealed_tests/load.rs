@@ -484,7 +484,7 @@ fn package_in_use_is_not_unloaded() {
         };
         assert_eq!(
             system.unload_package(package),
-            Err(crate::ShaderError::PackageInUse { owners: 1 })
+            Err(crate::ShaderError::PackageInUse { holders: 1 })
         );
         let Ok((owners, recipes)) = system.package_holders(package) else {
             panic!("the package is loaded");

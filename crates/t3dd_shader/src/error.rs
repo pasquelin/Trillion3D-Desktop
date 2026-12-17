@@ -84,10 +84,11 @@ pub enum ShaderError {
         /// The rank of the structure in it.
         structure: u32,
     },
-    /// `shader.package_in_use`, with the owners still holding its pipelines.
+    /// `shader.package_in_use`, with what still holds it.
     PackageInUse {
-        /// How many owners still hold one.
-        owners: u32,
+        /// How many hold it: owners of its pipelines, and recipes of other packages that draw
+        /// with a neutral matter only it holds.
+        holders: u32,
     },
     /// `shader.package_refused`, naming the part.
     PackageRefused {
@@ -149,9 +150,10 @@ impl fmt::Display for ShaderError {
                 f,
                 "structure {structure} of interface {interface} has another layout than the one compiled in the game"
             ),
-            Self::PackageInUse { owners } => {
-                write!(f, "{owners} owners still hold pipelines of the package")
-            }
+            Self::PackageInUse { holders } => write!(
+                f,
+                "{holders} owners of its pipelines or recipes drawing with its neutral matter still hold the package"
+            ),
             Self::PackageRefused { part } => write!(f, "the package was refused: {part}"),
             Self::Package(error) => fmt::Display::fmt(error, f),
             Self::WaitOfflineRefused => {

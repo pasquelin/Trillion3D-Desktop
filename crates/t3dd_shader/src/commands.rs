@@ -8,7 +8,7 @@ use t3dd_base::HasErrorCode as _;
 use t3dd_command::CommandError;
 
 use crate::error::ShaderError;
-use crate::recipe::{NEEDS, PackageId, PipelineQuality, RecipeId};
+use crate::recipe::{PackageId, RecipeId};
 
 /// Fixed (format): the longest text of an identifier, `<slot>v<generation>`.
 pub(crate) const ID_BYTES: u32 = 24;
@@ -111,21 +111,11 @@ pub(crate) use set::{
 
 /// The bytes of `bytes` in lower hexadecimal digits.
 fn hex_of(bytes: &[u8]) -> String {
-    use core::fmt::Write as _;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        // Writing into a `String` does not fail.
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
+    let mut text = vec![0_u8; bytes.len() * t3dd_base::HEX_DIGITS_PER_BYTE];
+    t3dd_base::write_hex(bytes, &mut text);
+    // Hexadecimal digits are ASCII: the text is always valid.
+    String::from_utf8(text).unwrap_or_default()
 }
-
-/// Fixed (format): the qualities of a pipeline `shader.pipeline.list` filters by, by their words.
-const QUALITIES: [PipelineQuality; 3] = [
-    PipelineQuality::Specialized,
-    PipelineQuality::Branching,
-    PipelineQuality::Neutral,
-];
 
 /// The one of `known` whose word (`word_of`) is `word`; refused when it is none of them
 /// (`command.invalid_arguments`, naming `field`).
@@ -164,8 +154,8 @@ mod set {
     };
 
     use super::{
-        ID_BYTES, NAME_BYTES, NEEDS, PATH_BYTES, QUALITIES, hex_of, id_text, in_use, known_word,
-        package_of, raw_of, recipe_of, refusal, unknown_package,
+        ID_BYTES, NAME_BYTES, PATH_BYTES, hex_of, id_text, in_use, known_word, package_of, raw_of,
+        recipe_of, refusal, unknown_package,
     };
     use crate::codes::{
         FILE_EXISTS, PACKAGE_IN_USE, SCOPE_BLOCKED, UNKNOWN_PACKAGE, UNKNOWN_PIPELINE,
@@ -175,6 +165,7 @@ mod set {
     use crate::module::ShaderState;
     use crate::recipe::{Need, PipelineQuality};
     use crate::settings::LIST_LIMIT_HIGHEST;
+    use crate::system::MadeState;
 
     /// The arguments of `shader.pipeline.list`.
     #[t3dd_command::command_args]
@@ -315,12 +306,10 @@ mod set {
         ctx.with_module_state::<ShaderState, _>(|state| {
             let system = &state.system;
             // The pipelines counted in one pass, by quality then by need.
-            let mut qualities = [0_usize; QUALITIES.len()];
-            let mut needs = [0_usize; NEEDS.len()];
+            let mut qualities = [0_usize; PipelineQuality::ALL.len()];
+            let mut needs = [0_usize; Need::ALL.len()];
             for line in system.pipelines() {
-                if let Some(rank) = QUALITIES.iter().position(|quality| *quality == line.quality) {
-                    qualities[rank] += 1;
-                }
+                qualities[line.quality.rank()] += 1;
                 needs[line.need.rank()] += 1;
             }
             let [specialized, branching, neutral] = qualities.map(t3dd_base::saturated_u32);
@@ -410,10 +399,10 @@ mod set {
         let quality = known_word(
             "quality",
             args.quality.as_deref(),
-            &QUALITIES,
+            &PipelineQuality::ALL,
             PipelineQuality::as_str,
         )?;
-        let need = known_word("need", args.need.as_deref(), &NEEDS, Need::as_str)?;
+        let need = known_word("need", args.need.as_deref(), &Need::ALL, Need::as_str)?;
         let from = usize::try_from(args.cursor).unwrap_or(usize::MAX);
         ctx.with_module_state::<ShaderState, _>(|state| {
             let limit = match args.limit {
@@ -421,15 +410,10 @@ mod set {
                 asked => asked,
             };
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            let mut kept = state
-                .system
-                .pipelines()
-                .enumerate()
-                .skip(from)
-                .filter(|(_, line)| {
-                    quality.is_none_or(|quality| quality == line.quality)
-                        && need.is_none_or(|need| need == line.need)
-                });
+            let mut kept = state.system.pipelines_from(from).filter(|(_, line)| {
+                quality.is_none_or(|quality| quality == line.quality)
+                    && need.is_none_or(|need| need == line.need)
+            });
             let pipelines = kept
                 .by_ref()
                 .take(limit)
@@ -556,15 +540,11 @@ mod set {
             };
             if let Some(device) = state.device() {
                 use t3dd_base::HasErrorCode as _;
-                let (now, error) = match device.pipeline_state(pipeline) {
-                    t3dd_gpu::PipelineState::Pending => ("pending", String::new()),
-                    t3dd_gpu::PipelineState::Ready => ("ready", String::new()),
-                    t3dd_gpu::PipelineState::Failed { error } => {
-                        ("failed", error.code().as_str().to_owned())
-                    }
-                };
-                now.clone_into(&mut detail.state);
-                detail.error = error;
+                let now = device.pipeline_state(pipeline);
+                MadeState::of(&now).as_str().clone_into(&mut detail.state);
+                if let t3dd_gpu::PipelineState::Failed { error } = now {
+                    error.code().as_str().clone_into(&mut detail.error);
+                }
                 if let Ok(targets) = device.pipeline_targets(pipeline) {
                     detail.targets = format!("{targets:?}");
                 }
@@ -579,7 +559,7 @@ mod set {
                             stages: u32::from(field.stages.0),
                         })
                         .collect();
-                    detail.layouts = reads.layouts.iter().map(|hash| hex_of(&hash.0)).collect();
+                    detail.layouts = reads.layouts.iter().map(ToString::to_string).collect();
                 }
                 if let Ok(fallbacks) = device.pipeline_fallbacks(pipeline) {
                     let text = |id: Option<t3dd_gpu::PipelineId>| {
@@ -1228,7 +1208,16 @@ mod set {
                 .map(|(name, values, uses)| FallbackEntry {
                     recipe: t3dd_collections::name_text(name).to_owned(),
                     values: values.0,
-                    level: state.system.fallback_level(name, values).to_owned(),
+                    level: state
+                        .system
+                        .recipe_of_name(name)
+                        .map_or("gone", |recipe| {
+                            state
+                                .table
+                                .resolve(recipe, values)
+                                .map_or("skipped", |resolved| resolved.quality.as_str())
+                        })
+                        .to_owned(),
                     uses,
                 })
                 .collect(),
@@ -1452,7 +1441,7 @@ mod set {
                 tables_built: counts.tables_built,
                 deposits_lost: queue.dropped(),
                 deduplicated: counts.deduplicated,
-                per_need: NEEDS
+                per_need: Need::ALL
                     .iter()
                     .zip(counts.per_need)
                     .map(|(need, counted)| NeedStats {
