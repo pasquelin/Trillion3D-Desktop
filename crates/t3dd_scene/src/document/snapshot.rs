@@ -516,7 +516,9 @@ impl Document {
     /// Nothing is freed here: the document replaced comes back whole, for the caller to drop
     /// off the thread of the frame (`Take::Taken`). Refused, the copy given back the same way,
     /// when the content of the document was replaced whole since the copy (`Take::Replaced`:
-    /// read again, cleared); nothing done when the copy was already taken.
+    /// read again, cleared); nothing done when the copy was already taken. When taking again
+    /// the objects changed fails, the document is as it was and the copy comes back the same
+    /// way (`Take::Failed`).
     pub(crate) fn take_renewed(&mut self, renewed: &mut Renewed, types: &FrozenTypes) -> Take {
         let Some(copy) = renewed.copy.take() else {
             return Take::Nothing;
@@ -529,10 +531,7 @@ impl Document {
         core::mem::swap(self, &mut *old);
         self.revision = old.revision;
         self.compact_dead_factor = old.compact_dead_factor;
-        core::mem::swap(&mut self.free, &mut old.free);
-        core::mem::swap(&mut self.work, &mut old.work);
-        #[cfg(test)]
-        core::mem::swap(&mut self.steps, &mut old.steps);
+        self.exchange_session(&mut old);
         let mut changed = core::mem::take(&mut old.watch.places);
         if old.watch.from.is_none_or(|from| from > renewed.revision) {
             // No note from the copy on: every record is read for its revision.
@@ -574,7 +573,7 @@ impl Document {
         }
         self.first_root = old.first_root;
         let mut places = core::mem::take(&mut self.work.id_places);
-        let taken_again = self.take_again(&old, (types, &renewed.ids), &changed, &mut places);
+        let taken_again = self.take_again(&old, types, &renewed.ids, &changed, &mut places);
         self.work.id_places = places;
         if let Err(error) = taken_again {
             // The copy holds a part of the changes: the open document goes back in place as it
@@ -582,10 +581,7 @@ impl Document {
             old.watch.places = changed;
             self.work.kin = kin;
             self.work.climbed = climbed;
-            core::mem::swap(&mut self.work, &mut old.work);
-            core::mem::swap(&mut self.free, &mut old.free);
-            #[cfg(test)]
-            core::mem::swap(&mut self.steps, &mut old.steps);
+            self.exchange_session(&mut old);
             core::mem::swap(self, &mut *old);
             return Take::Failed(error, old);
         }
@@ -603,10 +599,6 @@ impl Document {
                 record.generation = now.generation;
             }
         }
-        // The blocks the copy kept as read for the places taken again are dead room now.
-        for &at in &changed {
-            self.origins.note_left(at);
-        }
         // The buffers keep their room for the next save watched.
         changed.clear();
         self.watch.places = changed;
@@ -616,25 +608,38 @@ impl Document {
         Take::Taken(old)
     }
 
+    /// Exchanges with `other` what stays with the session through a take: its free places and
+    /// its buffers (and, in the tests, its count of steps). Called on the way in and, a take
+    /// failed, on the way back.
+    fn exchange_session(&mut self, other: &mut Self) {
+        core::mem::swap(&mut self.free, &mut other.free);
+        core::mem::swap(&mut self.work, &mut other.work);
+        #[cfg(test)]
+        core::mem::swap(&mut self.steps, &mut other.steps);
+    }
+
     /// Takes again from `old` the objects of the places `changed`, their identities renewed by
     /// `renewed`: every place emptied first, then filled — an object taken again at a place where
     /// the copy held another object of the document (a subtree removed and given back swaps
-    /// their places) never meets that one still in the index. The part of `take_renewed` that
-    /// may fail; `places` is a buffer.
+    /// their places) never meets that one still in the index; the blocks the copy kept as read
+    /// for a place emptied are dead room from then (`MigratedOrigins::note_left`). The part of
+    /// `take_renewed` that may fail; `places` is a buffer.
     fn take_again(
         &mut self,
         old: &Document,
-        (types, renewed): (&FrozenTypes, &FastMap<StableId, StableId>),
+        types: &FrozenTypes,
+        renewed: &FastMap<StableId, StableId>,
         changed: &[u32],
         places: &mut Vec<IdPlace>,
     ) -> Result<(), DocumentError> {
         for &at in changed {
             self.step();
-            if self
-                .records
-                .get(at as usize)
-                .is_some_and(|record| record.has(flag::LIVE))
+            if let Some(record) = self.records.get(at as usize).copied()
+                && record.has(flag::LIVE)
             {
+                if record.revision == AS_READ {
+                    self.origins.note_left(at);
+                }
                 self.drop_components(at)?;
                 self.drop_record_room(at);
             }
@@ -907,24 +912,12 @@ impl Document {
     }
 
     /// Forgets the blocks as their file had them of the objects removed or touched since the
-    /// reading: what a save does once written (`SavedState::record`). Only the objects noted
-    /// when they left the reading are walked (`MigratedOrigins::note_left`), their room counted
-    /// dead — the writer already passes over them, their record no longer as read —; the arena
-    /// is built again, whole, only when its dead room passes the factor of compaction, as the
-    /// texts of the document are: a cost that follows what changed, not what was migrated.
+    /// reading: what a save does once written (`SavedState::record`). Their room was counted
+    /// dead when they left the reading (`MigratedOrigins::note_left`) — the writer already
+    /// passes over them, their record no longer as read —; the arena is built again, whole,
+    /// only when its dead room passes the factor of compaction, as the texts of the document
+    /// are: nothing walked otherwise, a cost that follows what changed, not what was migrated.
     pub(crate) fn purge_origins(&mut self) {
-        let mut left = core::mem::take(&mut self.origins.left);
-        for &at in &left {
-            self.step();
-            self.origins.dead += self
-                .origins
-                .of_record(at)
-                .iter()
-                .map(|origin| (origin.text.1 - origin.text.0) as usize)
-                .sum::<usize>();
-        }
-        left.clear();
-        self.origins.left = left;
         let factor = usize::try_from(self.compact_dead_factor).unwrap_or(usize::MAX);
         if !self.origins.wasteful(factor) {
             return;
@@ -1060,18 +1053,16 @@ struct Origin {
 /// file had it (`scene.save.migrate = touched`, docs/design/scene.md §3.18): the writer writes
 /// it again while its object is not touched since the reading. One arena of text and one list
 /// sorted by object, beside the texts of the document: none of its ranges moves when the
-/// document compacts. After a save, `retain` forgets the objects removed or touched since; the
-/// arena is built again only when its dead room passes the factor of compaction, as the texts
-/// of the document are. A document at the version of its code keeps nothing here.
+/// document compacts. The room of an object removed or touched is counted dead when it leaves
+/// the reading (`note_left`); after a save, the arena is built again, without them, only when
+/// its dead room passes the factor of compaction, as the texts of the document are. A document
+/// at the version of its code keeps nothing here.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MigratedOrigins {
     origins: Vec<Origin>,
     texts: String,
     /// The bytes of `texts` no origin holds any more.
     dead: usize,
-    /// The records that left the reading — touched or removed — since the last purge, each
-    /// once: their blocks are dead room.
-    left: Vec<u32>,
 }
 
 impl MigratedOrigins {
@@ -1124,11 +1115,14 @@ impl MigratedOrigins {
     }
 
     /// Notes that the record `at` left the reading (touched, removed): its blocks, if it has
-    /// any, are dead room at the next purge. Nothing when nothing is kept.
+    /// any, are dead room from now, counted at once — one search of the sorted list, nothing
+    /// kept to walk at the purge.
     pub(crate) fn note_left(&mut self, at: u32) {
-        if !self.origins.is_empty() {
-            self.left.push(at);
-        }
+        self.dead += self
+            .of_record(at)
+            .iter()
+            .map(|origin| (origin.text.1 - origin.text.0) as usize)
+            .sum::<usize>();
     }
 
     /// Whether the arena passes `factor` times its live room
@@ -1141,7 +1135,8 @@ impl MigratedOrigins {
     /// Keeps only those of the records `keep` says, and builds the arena again.
     fn rebuild(&mut self, keep: impl Fn(u32) -> bool) {
         self.origins.retain(|origin| keep(origin.at));
-        let old = core::mem::take(&mut self.texts);
+        let live = self.texts.len().saturating_sub(self.dead);
+        let old = core::mem::replace(&mut self.texts, String::with_capacity(live));
         // Already sorted: each goes at the end.
         for origin in &mut self.origins {
             let start = to_u32(self.texts.len());
@@ -1158,7 +1153,6 @@ impl MigratedOrigins {
         self.origins.clear();
         self.texts.clear();
         self.dead = 0;
-        self.left.clear();
     }
 }
 
@@ -1359,10 +1353,11 @@ mod tests {
         Ok(())
     }
 
-    /// The purge at the end of a save walks the objects that left the reading, not every block
-    /// the reading migrated: one object touched among many costs one step.
+    /// The room of an object that leaves the reading is counted when it leaves, by one search:
+    /// the purge at the end of a save walks no block the reading migrated while the dead room
+    /// stays under the factor of compaction.
     #[test]
-    fn the_purge_walks_only_the_objects_that_left_the_reading() -> Outcome {
+    fn the_purge_walks_nothing_the_reading_migrated() -> Outcome {
         let mut document = opened(TWO)?;
         let key = document.links.first().ok_or("a value")?.key;
         for at in 0..2 {
@@ -1374,9 +1369,10 @@ mod tests {
         }
         document.advance_revision();
         document.touch(1);
+        assert_eq!(document.origins.dead * 2, document.origins.texts.len());
         let before = document.steps.get();
         document.purge_origins();
-        assert_eq!(document.steps.get() - before, 1);
+        assert_eq!(document.steps.get(), before);
         Ok(())
     }
 
