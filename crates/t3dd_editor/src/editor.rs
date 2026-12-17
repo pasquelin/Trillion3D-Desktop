@@ -427,6 +427,11 @@ mod tests {
     const WEB_WINDOW: (u32, u32) = (1440, 900);
 
     /// The zones of `editor` in the web editor's window, at one pixel to the point.
+    /// A window of `size` logical points at `scale`, in pixels.
+    fn scaled(size: (f64, f64), scale: f64) -> (u32, u32) {
+        ((size.0 * scale) as u32, (size.1 * scale) as u32)
+    }
+
     fn arranged(editor: &Editor, sizes: Sizes) -> Zones {
         arrange(WEB_WINDOW, 1.0, editor, sizes)
     }
@@ -476,18 +481,14 @@ mod tests {
     #[test]
     fn the_zones_fit_at_every_size_tried_and_the_document_is_the_largest() {
         let editor = Editor::new(crate::history::DEPTH);
+        const LARGEST: (f64, f64) = (1600.0, 1000.0);
         for scale in [1.0, 2.0] {
-            for (width, height) in [
-                (1600.0, 1000.0),
-                (640.0, 400.0),
-                (777.0, 555.0),
-                (160.0, 100.0),
-            ] {
-                let size = ((width * scale) as u32, (height * scale) as u32);
+            for logical in [LARGEST, (640.0, 400.0), (777.0, 555.0), (160.0, 100.0)] {
+                let size = scaled(logical, scale);
                 let zones = arrange(size, scale, &editor, Sizes::opening());
                 assert_eq!(zones.check(size.0, size.1), Ok(()), "{size:?}");
             }
-            let size = ((1600.0 * scale) as u32, (1000.0 * scale) as u32);
+            let size = scaled(LARGEST, scale);
             let zones = arrange(size, scale, &editor, Sizes::opening());
             let (Some(palette), Some(tree), Some(low)) =
                 (zones.left, zones.right_top, zones.low_start)
@@ -599,10 +600,7 @@ mod tests {
     fn the_panels_the_rails_and_the_document_start_right_under_the_band_of_the_header() {
         let editor = Editor::new(crate::history::DEPTH);
         for scale in [1.0, 2.0] {
-            let size = (
-                (f64::from(WEB_WINDOW.0) * scale) as u32,
-                (f64::from(WEB_WINDOW.1) * scale) as u32,
-            );
+            let size = scaled((f64::from(WEB_WINDOW.0), f64::from(WEB_WINDOW.1)), scale);
             let zones = arrange(size, scale, &editor, Sizes::opening());
             let under = zones.header.bottom();
             // The band of the header is the head of the main window, whole.
@@ -622,16 +620,18 @@ mod tests {
     #[test]
     fn a_closed_panel_gives_its_room() {
         let mut editor = Editor::new(crate::history::DEPTH);
+        let twice =
+            |editor: &Editor| arrange(scaled((1600.0, 1000.0), 2.0), 2.0, editor, Sizes::opening());
         editor.kept_mut(Writ::for_tests()).panels[PanelId::Palette.rank()] = false;
         editor.kept_mut(Writ::for_tests()).panels[PanelId::Files.rank()] = false;
-        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::opening());
+        let zones = twice(&editor);
         assert_eq!(zones.left, None);
         assert_eq!(zones.low_start, None);
         assert_eq!(zones.document.x, zones.left_rail.right());
         let padding = px(theme::chart().columns_padding, 2.0);
         assert_eq!(zones.document.bottom(), zones.status.y - padding);
         editor.kept_mut(Writ::for_tests()).panels[PanelId::SceneTree.rank()] = false;
-        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::opening());
+        let zones = twice(&editor);
         assert_eq!(zones.right_top, None);
         assert_eq!(
             zones.right_bottom.map(|rect| rect.h),
