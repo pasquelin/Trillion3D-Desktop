@@ -69,3 +69,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [058.md](058.md) | 17 | Amendement 58, « Les mots répétés de l'outillage écrits une fois : xtask/src/words.rs » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [059.md](059.md) | 20 | Amendement 59, « Les pièces que chaque expansion écrit pareil, une fois dans t3dd_macro_support » — validé par le mainteneur le 2026-12-16 (questionnaire). (2026-12-16 ; lot doublons-62) |
 | [060.md](060.md) | 12 | Amendement 60, « Les aides des essais des crates de macros, écrites une fois dans `t3dd_macro_support` » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
+| [062.md](062.md) | 16 | Amendement 62, « Les attributs d'un même nom, lus à un seul endroit de `t3dd_macro_support` » — à valider par le mainteneur. (2026-12-17 ; lot doublons-117) |
