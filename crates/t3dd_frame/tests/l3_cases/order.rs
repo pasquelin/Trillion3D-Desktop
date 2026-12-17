@@ -6,6 +6,7 @@
 
 use core::num::NonZeroU32;
 
+use t3dd_base::ErrorCode;
 use t3dd_base::test_support::name_key;
 use t3dd_ecs::{EcsError, Query, system};
 use t3dd_frame::family::{Families, FamilyCadence, StepQuota, codes as family_codes};
@@ -111,6 +112,21 @@ fn place(graph: &StepGraph, name: &str, nth: usize) -> usize {
         .map_or_else(|| panic!("{name} #{nth}"), |(at, _)| at)
 }
 
+/// Asserts that the graph of `systems` is refused by `code`, its message naming each of
+/// `named`; `why` says the case.
+#[track_caller]
+fn assert_refused_naming(systems: &[StepSystem], code: ErrorCode, named: &[&str], why: &str) {
+    let Err(error) = try_assemble(systems) else {
+        panic!("{why}");
+    };
+    assert_eq!(error.code, code, "{why}");
+    let text = error.to_string();
+    assert!(
+        named.iter().all(|name| text.contains(name)),
+        "{why}: {text}"
+    );
+}
+
 /// Whether the node at `at` runs after the node at `first` by an edge of its own.
 fn follows(graph: &StepGraph, at: usize, first: usize) -> bool {
     graph.spec().nodes.get(at).is_some_and(|node| {
@@ -162,7 +178,7 @@ fn system_splitting_a_family_is_refused() {
     within(|| {
         // `x` after `sa`, `sc` after `x`: `x` would sit between two members of one block. The
         // family is named whatever the order of the declarations.
-        for systems in [
+        for (case, systems) in [
             [
                 StepSystem::core(&SA),
                 StepSystem::core(&X),
@@ -178,16 +194,15 @@ fn system_splitting_a_family_is_refused() {
                 StepSystem::core(&X),
                 StepSystem::core(&SA),
             ],
-        ] {
-            let refused = try_assemble(&systems);
-            let Err(error) = refused else {
-                panic!("a system between two members of a family of passes is refused");
-            };
-            assert_eq!(error.code, codes::ORDER_CYCLE);
-            let text = error.to_string();
-            assert!(
-                text.contains("trial_order") && text.contains("trial.x"),
-                "{text}"
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_refused_naming(
+                &systems,
+                codes::ORDER_CYCLE,
+                &["trial_order", "trial.x"],
+                &format!("a system between two members of a family of passes is refused ({case})"),
             );
         }
     });
@@ -223,15 +238,11 @@ fn unknown_phase_named_before_order() {
 #[test]
 fn family_across_phases_refused() {
     within(|| {
-        let refused = try_assemble(&[StepSystem::core(&SS), StepSystem::core(&SR)]);
-        let Err(error) = refused else {
-            panic!("a family of passes over two phases is refused");
-        };
-        assert_eq!(error.code, family_codes::FAMILY_ACROSS_PHASES);
-        let text = error.to_string();
-        assert!(
-            text.contains("trial_split") && text.contains("trial.ss"),
-            "{text}"
+        assert_refused_naming(
+            &[StepSystem::core(&SS), StepSystem::core(&SR)],
+            family_codes::FAMILY_ACROSS_PHASES,
+            &["trial_split", "trial.ss"],
+            "a family of passes over two phases is refused",
         );
     });
 }
@@ -392,13 +403,12 @@ fn order_to_a_module_of_a_contradicted_phase_is_refused() {
                 ["react", "simulate"],
             ),
         ] {
-            let Err(error) = try_assemble(&systems) else {
-                panic!("{system}: a constraint the order of the phases contradicts is refused");
-            };
-            assert_eq!(error.code, codes::ORDER_CYCLE);
-            let text = error.to_string();
-            let said = [system, "trial_body", phases[0], phases[1]];
-            assert!(said.iter().all(|name| text.contains(name)), "{text}");
+            assert_refused_naming(
+                &systems,
+                codes::ORDER_CYCLE,
+                &[system, "trial_body", phases[0], phases[1]],
+                &format!("{system}: a constraint the order of the phases contradicts is refused"),
+            );
         }
     });
 }
@@ -410,15 +420,14 @@ fn system_ordered_against_its_own_module_is_refused() {
             vec![StepSystem::core(&BODY_INWARD)],
             vec![StepSystem::core(&BODY_A), StepSystem::core(&BODY_INWARD)],
         ] {
-            let refused = try_assemble(&systems);
-            let Err(error) = refused else {
-                panic!("a system ordered against its own module is refused");
-            };
-            assert_eq!(error.code, codes::ORDER_CYCLE);
-            let text = error.to_string();
-            assert!(
-                text.contains("trial_body.body_inward") && text.contains("own module trial_body"),
-                "{text}"
+            assert_refused_naming(
+                &systems,
+                codes::ORDER_CYCLE,
+                &["trial_body.body_inward", "own module trial_body"],
+                &format!(
+                    "a system ordered against its own module is refused ({} systems)",
+                    systems.len()
+                ),
             );
         }
     });
@@ -450,16 +459,16 @@ fn order_to_a_module_contradicted_on_two_phases_names_the_nearest() {
     within(|| {
         // After a module whose systems run in `react` and in `publish`, from `simulate`: the
         // message names `react`, the nearest.
-        let Err(error) = try_assemble(&[
-            StepSystem::core(&AFTER_BODY),
-            StepSystem::core(&BODY_LATE),
-            StepSystem::core(&BODY_PUBLISHED),
-        ]) else {
-            panic!("a constraint the order of the phases contradicts is refused");
-        };
-        assert_eq!(error.code, codes::ORDER_CYCLE);
-        let text = error.to_string();
-        assert!(text.contains("(the nearest: react)"), "{text}");
+        assert_refused_naming(
+            &[
+                StepSystem::core(&AFTER_BODY),
+                StepSystem::core(&BODY_LATE),
+                StepSystem::core(&BODY_PUBLISHED),
+            ],
+            codes::ORDER_CYCLE,
+            &["(the nearest: react)"],
+            "a constraint the order of the phases contradicts is refused",
+        );
     });
 }
 
@@ -491,18 +500,15 @@ fn order_through_a_module_splitting_a_family_is_refused() {
     within(|| {
         // `solid`, of the module `trial_solid`, and `sa` are one block, the family of two
         // passes `trial_order`: after the module and before `sa`, `wedge` would sit inside it.
-        let Err(error) = try_assemble(&[
-            StepSystem::core(&SOLID),
-            StepSystem::core(&SA),
-            StepSystem::core(&WEDGE),
-        ]) else {
-            panic!("a system between two members of a family of passes is refused");
-        };
-        assert_eq!(error.code, codes::ORDER_CYCLE);
-        let text = error.to_string();
-        assert!(
-            text.contains("trial_order") && text.contains("trial.wedge"),
-            "{text}"
+        assert_refused_naming(
+            &[
+                StepSystem::core(&SOLID),
+                StepSystem::core(&SA),
+                StepSystem::core(&WEDGE),
+            ],
+            codes::ORDER_CYCLE,
+            &["trial_order", "trial.wedge"],
+            "a system between two members of a family of passes is refused",
         );
     });
 }
