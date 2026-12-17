@@ -82,6 +82,19 @@ pub fn start_without_workers(
     Scheduler::start_with(&SchedulerConfig::for_tests(0, 0), topology, threads)
 }
 
+/// A scheduler of `config` without any thread of its own, on one core of one level: the thread
+/// of the test does the work. Panics when it does not start. The tests of the crate only.
+#[cfg(test)]
+pub(crate) fn threadless_on_one_core(config: &SchedulerConfig) -> Scheduler {
+    let Ok(topology) = CpuTopology::given_one_level(1) else {
+        panic!("no topology");
+    };
+    match Scheduler::start_with(config, &topology, Box::new(crate::threads::NoThreads)) {
+        Ok(scheduler) => scheduler,
+        Err(error) => panic!("no scheduler: {error}"),
+    }
+}
+
 /// Starts `job`, a job in steps, as the job of a command of `priority`: in a place of the jobs
 /// of the commands, its steps blocking as those of a store that answers at once. What the steps
 /// of a command declared `interactive` do to the scheduler (`ordonnanceur.md` amendment 42),
