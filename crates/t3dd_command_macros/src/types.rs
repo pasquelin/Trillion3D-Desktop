@@ -12,7 +12,7 @@ use syn::{Data, DeriveInput, LitStr};
 
 use crate::attrs::{REFUSED_KEYS, SKIP_KEY, reflect_keys};
 use crate::set::{MACRO_SUPPORT, reflect_crate};
-use t3dd_macro_support::{Refusals, check_at};
+use t3dd_macro_support::{Refusals, attributes_named, check_at};
 
 /// What the type is to its command.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,7 +44,7 @@ impl Role {
 /// Whether `attrs` derive `Reflect` already.
 fn derives_reflect(attrs: &[syn::Attribute]) -> syn::Result<Option<Span>> {
     let mut found = None;
-    for attr in attrs.iter().filter(|attr| attr.path().is_ident("derive")) {
+    for attr in attributes_named(attrs, "derive") {
         attr.parse_nested_meta(|meta| {
             if meta
                 .path

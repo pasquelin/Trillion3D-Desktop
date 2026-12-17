@@ -10,8 +10,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Ident, LitStr, Path, Token, token};
 use t3dd_macro_support::{
-    GIVEN_TWICE, TextOrPath, Words, doc_line, flag_at, known_word, pass_over, set_once, text_value,
-    word_named, word_of, word_value,
+    GIVEN_TWICE, TextOrPath, Words, attributes_named, doc_line, flag_at, known_word, pass_over,
+    set_once, text_value, word_named, word_of, word_value,
 };
 
 /// The attribute of a set.
@@ -694,41 +694,10 @@ fn bound_exprs(meta: &ParseNestedMeta) -> syn::Result<Option<BoundExprs>> {
     })
 }
 
-/// The attributes of `attrs` written `#[name(…)]`, in their order.
-pub(crate) fn attributes_named<'a>(
-    attrs: &'a [Attribute],
-    name: &'a str,
-) -> impl Iterator<Item = &'a Attribute> {
-    attrs.iter().filter(move |attr| attr.path().is_ident(name))
-}
-
 /// Whether an item has a description: a `///` comment with a word in it.
 pub(crate) fn has_description(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
         .filter_map(doc_line)
         .any(|line| !line.trim().is_empty())
-}
-
-#[cfg(test)]
-mod tests {
-    use syn::{Attribute, parse_quote};
-
-    use super::{SETTING_ATTRIBUTE, attributes_named};
-
-    #[test]
-    fn only_the_attributes_of_the_name_are_read_in_their_order() {
-        let attrs: Vec<Attribute> = vec![
-            parse_quote!(#[doc = " A line."]),
-            parse_quote!(#[setting(default = 1)]),
-            parse_quote!(#[reflect(rename = "other")]),
-            parse_quote!(#[setting(group = "first")]),
-            parse_quote!(#[settings::setting(name = "path")]),
-        ];
-        // Each attribute found, by its place among them all.
-        let named: Vec<_> = attributes_named(&attrs, SETTING_ATTRIBUTE)
-            .filter_map(|found| attrs.iter().position(|attr| core::ptr::eq(attr, found)))
-            .collect();
-        assert_eq!(named, [1, 3]);
-    }
 }

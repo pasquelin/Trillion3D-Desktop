@@ -1,6 +1,6 @@
 //! What the crates of procedural macros share to read their attributes: a key given once, a
-//! key without value, a word among a list, a key of another attribute passed over, and the
-//! `///` lines of an item; with one message for each fault of the author, whatever the macro.
+//! key without value, a word among a list, a key of another attribute passed over, the
+//! attributes of one name and the `///` lines of an item; with one message for each fault of the author, whatever the macro.
 //! And the few pieces every expansion writes alike: a value read as a text, a name given as a
 //! text or as the path of its constant, a local name, a check at compile time, an optional value,
 //! and the refusals gathered so that one compilation names them all.
@@ -160,6 +160,15 @@ pub fn pass_over(meta: &ParseNestedMeta) -> syn::Result<()> {
         meta.input.parse::<TokenTree>()?;
     }
     Ok(())
+}
+
+/// The attributes of `attrs` written `#[name(…)]`, in their order: a name of one word, never a
+/// path.
+pub fn attributes_named<'a>(
+    attrs: &'a [Attribute],
+    name: &'a str,
+) -> impl Iterator<Item = &'a Attribute> {
+    attrs.iter().filter(move |attr| attr.path().is_ident(name))
 }
 
 /// The text of a `#[doc = "…"]` attribute, as written: a `///` line keeps the space that

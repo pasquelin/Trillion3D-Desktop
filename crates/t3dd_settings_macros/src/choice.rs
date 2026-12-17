@@ -19,9 +19,8 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Fields};
 
-use crate::attrs::attributes_named;
 use crate::expand::settings_crate;
-use t3dd_macro_support::local;
+use t3dd_macro_support::{attributes_named, local};
 
 /// Writes the `SettingType` of a closed choice.
 pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
