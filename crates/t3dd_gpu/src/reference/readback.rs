@@ -735,7 +735,10 @@ mod tests {
         let (copy, ticket) = read_tape(device, &ring, buffer);
         let (batch, report) = encoded(device, &[&copy]);
         assert_eq!(report.commands, 1, "the read is encoded: {report:?}");
-        let value = submitted(device, batch).unwrap_or_else(|error| panic!("{error}"));
+        let value = match submitted(device, batch) {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        };
         Submitted {
             buffer,
             ring,
