@@ -445,15 +445,7 @@ mod tests {
 
     #[test]
     fn refuses_the_refused_and_the_reserved_crates() {
-        let dependency = |name: &str, kind| Dependency {
-            name: name.to_owned(),
-            rename: None,
-            kind,
-            optional: false,
-            features: Vec::new(),
-            default_features: true,
-            target: None,
-        };
+        let dependency = |name: &str, kind| Dependency::of_test(name, kind, &[]);
         let member =
             |name: &str, dependencies| Package::of_test(name, PathBuf::new(), &[], dependencies);
         let packages = [
