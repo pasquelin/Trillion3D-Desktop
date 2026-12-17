@@ -1239,12 +1239,10 @@ mod tests {
         Ok(())
     }
 
-    /// Opens a step of two nodes past `cursor` and enters its first node; the step opened.
-    fn open_at_first_node(
-        world: &mut World,
-        cursor: WorldVersion,
-    ) -> Result<VersionRange, EcsError> {
-        let step = VersionRange::after(cursor, 2);
+    /// Opens a step of two nodes past the world's version and enters its first node; the step
+    /// opened.
+    fn open_at_first_node(world: &mut World) -> Result<VersionRange, EcsError> {
+        let step = VersionRange::after(world.version(), 2);
         world.open_step(step, next_test_time(world))?;
         world.enter_node(step.start)?;
         Ok(step)
@@ -1260,7 +1258,7 @@ mod tests {
         let mut world = test_world(crate::TypeRegistry::new())?;
         let cursor = world.version();
         // A step of births alone.
-        let step = open_at_first_node(&mut world, cursor)?;
+        let step = open_at_first_node(&mut world)?;
         for _ in 0..100 {
             world.create_now(&mut Nothing)?;
         }
@@ -1304,7 +1302,7 @@ mod tests {
         use crate::test_support::{Nothing, close_step, test_world};
         let mut world = test_world(crate::TypeRegistry::new())?;
         let cursor = world.version();
-        let step = open_at_first_node(&mut world, cursor)?;
+        let step = open_at_first_node(&mut world)?;
         close_step(&mut world, step);
         let nothing = RemovalsAfter::NONE;
         {
