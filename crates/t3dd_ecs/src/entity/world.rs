@@ -1265,6 +1265,10 @@ impl World {
         self.give_moves(&mut observers);
         observers.append(&mut self.observers);
         self.observers = observers;
+        // The values the graveyards took in the change and in what its observers changed,
+        // judged once, at its end (docs/design/ecs.md amendment 82, draft).
+        #[cfg(feature = "rollback")]
+        self.judge_graves();
     }
 
     /// Gives the observers that ask the entities that changed place in a change that writes no
@@ -2102,7 +2106,7 @@ impl World {
         let graph = cells.archetypes()?;
         let arrival = graph.get(archetype)?;
         let columns = arrival.columns();
-        if columns.iter().any(|&key| !source.holds(key)) {
+        if columns.iter().any(|&key| !source.holds(cells, key)) {
             return Err(EcsError::NoComponent);
         }
         let group = match arrival.group_key() {
@@ -2113,7 +2117,9 @@ impl World {
                     .ops()
                     .group_of
                     .ok_or(EcsError::WrongType)?;
-                source.group(key, group_of).ok_or(EcsError::NoComponent)?
+                source
+                    .group(cells, key, group_of)
+                    .ok_or(EcsError::NoComponent)?
             }
             None => 0,
         };
@@ -2121,7 +2127,7 @@ impl World {
         let row = change.allocate_row(archetype, columns, group, entity)?;
         change.touch(arrival.by_name());
         for &key in columns {
-            source.push(&mut change, key, archetype, row)?;
+            source.push(cells, &mut change, key, archetype, row)?;
         }
         let location = Location { archetype, row };
         cells
@@ -2129,7 +2135,7 @@ impl World {
             .revive_held(entity.raw().index(), location)?;
         for &key in cells.keyed_keys.iter() {
             let mut store = cells.keyed(key)?.exclusive()?;
-            if source.give_keyed(key, entity, &mut **store)? {
+            if source.give_keyed(cells, key, entity, &mut **store)? {
                 change.touch(&[key]);
             }
         }

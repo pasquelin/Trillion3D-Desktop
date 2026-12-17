@@ -177,9 +177,12 @@ impl World {
                 if let Some(raised) = need.needed.get_mut(slot) {
                     *raised = 0;
                 }
-                let Some(grave) = self.cells.grave(key) else {
+                if !state.graves.has(key) {
                     continue;
-                };
+                }
+                // A store with a graveyard whose place is borrowed elsewhere: refused, never
+                // passed over.
+                let grave = self.cells.grave(key).ok_or(EcsError::Busy)?;
                 let Some(passed) = need.passed.get_mut(slot) else {
                     continue;
                 };
@@ -336,26 +339,17 @@ impl World {
         let Some(death) = self.rollback.deaths.remove(at) else {
             return Ok(false);
         };
-        // The graveyards of the columns it comes back into, taken out of their cells while it
-        // comes back, then put back whatever the outcome.
-        let mut slots = mem::take(&mut self.rollback.grave_slots);
-        let taken = self.take_graves_of(death.item.archetype, &mut slots);
         let mut switches = mem::take(&mut self.rollback.revived_switches);
         switches.clear();
-        let revived = taken.and_then(|()| {
-            let mut source = GraveValues {
-                slots: &mut slots,
-                entity,
-                label,
-                switches: &mut switches,
-            };
-            self.revive(entity, death.item.archetype, &mut source, records)
-        });
-        let put = self.put_graves(&mut slots);
-        self.rollback.grave_slots = slots;
-        let given = revived
-            .and(put)
-            .and_then(|()| self.give_back_switches(entity, &switches));
+        let mut source = GraveValues {
+            entity,
+            label,
+            switches: &mut switches,
+        };
+        // The graveyards read where they are; what they gave back is counted at the end of
+        // the step undone (`undo_down_to`).
+        let revived = self.revive(entity, death.item.archetype, &mut source, records);
+        let given = revived.and_then(|()| self.give_back_switches(entity, &switches));
         switches.clear();
         self.rollback.revived_switches = switches;
         given.map(|()| true)
@@ -411,7 +405,7 @@ impl World {
             return Ok(true);
         }
         // The graveyard of the type, taken out of its cell while the value goes back.
-        let Some(mut slot) = self.cells.take_grave(key)? else {
+        let Some(mut slot) = self.cells.take_grave(key, self.hooks.any_sink)? else {
             return Ok(false);
         };
         let given = (|| {
@@ -549,47 +543,5 @@ impl NeedRoom {
             }
             *count = count.saturating_add(1);
         }
-    }
-}
-
-impl World {
-    /// Takes the graveyards of the columns of `archetype`, and of the keyed stores, out of their
-    /// cells into `slots`.
-    fn take_graves_of(
-        &mut self,
-        archetype: crate::registry::ArchetypeId,
-        slots: &mut Vec<(crate::registry::ComponentKey, crate::storage::SinkSlot)>,
-    ) -> Result<(), EcsError> {
-        slots.clear();
-        let graph = self.cells.archetypes()?;
-        for &key in graph.get(archetype)?.columns() {
-            if let Some(slot) = self.cells.take_grave(key)? {
-                slots.push((key, slot));
-            }
-        }
-        for &key in self.rollback.graves.keyed() {
-            if let Some(slot) = self.cells.take_grave(key)? {
-                slots.push((key, slot));
-            }
-        }
-        Ok(())
-    }
-
-    /// Puts the graveyards of `slots` back in their cells, what they gave back counted.
-    fn put_graves(
-        &mut self,
-        slots: &mut Vec<(crate::registry::ComponentKey, crate::storage::SinkSlot)>,
-    ) -> Result<(), EcsError> {
-        let mut put = Ok(());
-        for (key, mut slot) in slots.drain(..) {
-            if let Some(grave) = slot.sink.grave_mut() {
-                self.rollback.graves.account(grave);
-            }
-            let back = self.cells.put_grave(key, slot);
-            if put.is_ok() {
-                put = back;
-            }
-        }
-        put
     }
 }

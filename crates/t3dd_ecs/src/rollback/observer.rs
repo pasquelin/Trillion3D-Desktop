@@ -19,8 +19,7 @@ use crate::entity::observer::{
     AppliedFrom, BatchOrigin, StructureKind, StructureObserver, StructureRecord,
 };
 use crate::entity::world::{World, index_of};
-use crate::registry::ArchetypeId;
-use crate::registry::error::EcsError;
+use crate::registry::{ArchetypeId, ComponentKey};
 
 /// The observer of the structure of the going back: it holds nothing; the state is the world's.
 pub(crate) struct RollbackObserver;
@@ -38,42 +37,70 @@ impl World {
         let mut deaths = mem::take(&mut self.rollback.deaths_seen);
         deaths.clear();
         deaths.append(&mut self.hooks.deaths);
-        self.rollback.following = self.rollback.following.saturating_add(1);
         if self.rollback.active && !self.rollback.restoring {
             self.follow_records(records, from, &deaths);
-        }
-        self.rollback.following = self.rollback.following.saturating_sub(1);
-        // The values the graveyards took in the application, judged once: those of the
-        // entities it does not follow leave; only the outermost call judges them for good (a
-        // nested call sees part of them only).
-        if self.rollback.active {
-            let _judged = self.judge_graves(self.rollback.following == 0);
-        }
-        for &(entity, _) in &deaths {
-            self.rollback.drop_here.remove(index_of(entity));
-        }
-        for record in records {
-            self.rollback.drop_here.remove(index_of(record.entity()));
         }
         deaths.clear();
         self.rollback.deaths_seen = deaths;
     }
 
-    /// Judges the values each graveyard took since its last judgement (`GraveRows::judge`),
-    /// with the entities of `RollbackState::drop_here`, and counts what they hold.
-    fn judge_graves(&mut self, done: bool) -> Result<(), EcsError> {
-        let graves = &mut self.rollback.graves;
-        let drop = &self.rollback.drop_here;
-        for at in 0..graves.keys().len() {
-            let Some(&key) = graves.keys().get(at) else {
+    /// The graveyard of `key` took values in the change: judged at its end.
+    fn judge_later(&mut self, key: ComponentKey) {
+        let state = &mut self.rollback;
+        if state.graves.has(key) && !state.judging.contains(key.index()) {
+            state.judging.insert(key.index());
+            state.to_judge.push(key);
+        }
+    }
+
+    /// Notes `index` in `set` (`drop_here` or `drop_rebuilt`), to clear after the judgement.
+    fn note_drop(&mut self, index: usize, rebuilt: bool) {
+        let state = &mut self.rollback;
+        let set = if rebuilt {
+            &mut state.drop_rebuilt
+        } else {
+            &mut state.drop_here
+        };
+        if !set.contains(index) {
+            set.insert(index);
+            state.dropped.push(index);
+        }
+    }
+
+    /// Judges, at the end of a change (`notify`, once its observers and what they changed are
+    /// over), the values the graveyards that took some in it took (`GraveRows::judge`): those
+    /// of the entities it does not follow leave, and those of a type rebuilt by its keeper that
+    /// an entity lost. Nothing when no graveyard took a value; a graveyard borrowed elsewhere
+    /// is passed over, judged with the next change.
+    pub(crate) fn judge_graves(&mut self) {
+        if self.rollback.to_judge.is_empty() {
+            return;
+        }
+        let state = &mut self.rollback;
+        let (here, rebuilt) = (&state.drop_here, &state.drop_rebuilt);
+        for &key in &state.to_judge {
+            let Ok(Some(mut grave)) = self.cells.grave_mut(key) else {
                 continue;
             };
-            if let Some(mut grave) = self.cells.grave_mut(key)? {
-                grave.judge(drop, done);
-                graves.account(&mut *grave);
+            let derived = self.cells.types.decl(key).is_ok_and(|decl| {
+                matches!(decl.role, crate::registry::decl::Role::Derived) && !decl.predicted
+            });
+            if derived {
+                grave.judge(&|index| here.contains(index) || rebuilt.contains(index));
+            } else {
+                grave.judge(&|index| here.contains(index));
             }
+            state.graves.account(&mut *grave);
+            state.judging.remove(key.index());
         }
-        Ok(())
+        // A graveyard passed over stays to judge.
+        let judging = &state.judging;
+        state.to_judge.retain(|key| judging.contains(key.index()));
+        for &index in &state.dropped {
+            state.drop_here.remove(index);
+            state.drop_rebuilt.remove(index);
+        }
+        state.dropped.clear();
     }
 
     /// `follow_application`, the deaths of the application taken.
@@ -95,6 +122,24 @@ impl World {
         // and switches are in the graveyard); otherwise given back at once, and their values
         // dropped from the graveyard.
         for &(entity, archetype) in deaths {
+            // Each graveyard of its columns took a value, and a keyed store may have.
+            if let Ok(graph) = self.cells.archetypes()
+                && let Ok(left) = graph.get(archetype)
+            {
+                let columns = left.columns();
+                for &key in columns {
+                    let state = &mut self.rollback;
+                    if state.graves.has(key) && !state.judging.contains(key.index()) {
+                        state.judging.insert(key.index());
+                        state.to_judge.push(key);
+                    }
+                }
+            }
+            for at in 0..self.rollback.graves.keyed().len() {
+                if let Some(&key) = self.rollback.graves.keyed().get(at) {
+                    self.judge_later(key);
+                }
+            }
             let followed = if marked {
                 self.marked_followed(index_of(entity))
             } else {
@@ -107,8 +152,8 @@ impl World {
                     item: Death { entity, archetype },
                 });
             } else {
-                // Its values leave the graveyard at the judgement of the application.
-                self.rollback.drop_here.insert(index_of(entity));
+                // Its values leave the graveyard at the judgement of the change.
+                self.note_drop(index_of(entity), false);
                 // Held by the graveyard alone, which no longer wants it.
                 let _given = self.release_index(entity.raw().index());
             }
@@ -149,13 +194,23 @@ impl World {
                 // A type rebuilt from others and not predicted (the links and the depth of the
                 // hierarchy) is given back by its keeper, from what the going back gives back:
                 // never taken off nor given again by a record.
-                StructureKind::Add | StructureKind::Remove if self.rebuilt(record) => {}
+                // Its value, taken by the graveyard, is never given back: it leaves.
+                StructureKind::Remove if self.rebuilt(record) => {
+                    if let Some(key) = record.key() {
+                        self.judge_later(key);
+                    }
+                    self.note_drop(index, true);
+                }
+                StructureKind::Add if self.rebuilt(record) => {}
                 StructureKind::Add => {
                     if followed {
                         self.keep_record(*record);
                     }
                 }
                 StructureKind::Remove => {
+                    if let Some(key) = record.key() {
+                        self.judge_later(key);
+                    }
                     if let Some(key) = record.key()
                         && let Some(Some(photo)) = self.cells.rollback.photos.get(key.index())
                         && let Some(mut photo) = photo.try_mut(&self.cells.rollback.bytes)
@@ -167,7 +222,7 @@ impl World {
                     } else {
                         // Not followed in this application: every value it left with in it
                         // leaves the graveyard at the judgement.
-                        self.rollback.drop_here.insert(index);
+                        self.note_drop(index, false);
                     }
                 }
                 StructureKind::Destroy => {

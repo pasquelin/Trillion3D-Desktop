@@ -15,7 +15,6 @@ use core::any::Any;
 use std::collections::VecDeque;
 
 use atomic_refcell::{AtomicRef, AtomicRefMut};
-use t3dd_collections::BitSet;
 use t3dd_reflect::Reflected;
 
 use crate::deferred::{IndexFate, RemovedRowSink};
@@ -54,11 +53,9 @@ pub(crate) trait GraveRows: RemovedRowSink {
     fn count_label(&self, label: u64, passed: &mut usize) -> u32;
     /// Closes the open values under `label`.
     fn settle(&mut self, label: u64);
-    /// Judges the values taken since the last judgement: one of an entity whose index is in
-    /// `drop` (an entity the going back does not follow in the application judged) goes. With
-    /// `done`, they are judged for good; otherwise (a call nested in an application) the
-    /// application judges them again.
-    fn judge(&mut self, drop: &BitSet, done: bool);
+    /// Judges the values taken since the last judgement: one of an entity whose index `drop`
+    /// says (an entity the going back does not follow in the change judged) goes.
+    fn judge(&mut self, drop: &dyn Fn(usize) -> bool);
     /// The bytes the values kept and their room hold, each less what was said at the last
     /// call (wrapping): what the counters of the world add.
     fn account(&mut self) -> (u64, u64);
@@ -243,17 +240,15 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
         self.top = self.kept.len();
     }
 
-    fn judge(&mut self, drop: &BitSet, done: bool) {
+    fn judge(&mut self, drop: &dyn Fn(usize) -> bool) {
         let from = self.judged.min(self.kept.len());
         for kept in self.kept.range_mut(from..) {
-            if kept.value.is_some() && drop.contains(index_of(kept.entity)) {
+            if kept.value.is_some() && drop(index_of(kept.entity)) {
                 kept.value = None;
                 self.live = self.live.saturating_sub(1);
             }
         }
-        if done {
-            self.judged = self.kept.len();
-        }
+        self.judged = self.kept.len();
     }
 
     fn account(&mut self) -> (u64, u64) {
@@ -402,7 +397,17 @@ impl WorldCells {
 
     /// Takes the slot of the graveyard of `key` out of its cell, for a going back that changes
     /// the world while it reads it; `put_grave` puts it back. None for a store without one.
-    pub(crate) fn take_grave(&self, key: ComponentKey) -> Result<Option<SinkSlot>, EcsError> {
+    /// Called only while a going back runs, when no change hands a row to a sink (`World::
+    /// rollback_to` turns the sinks off for it).
+    pub(crate) fn take_grave(
+        &self,
+        key: ComponentKey,
+        any_sink: bool,
+    ) -> Result<Option<SinkSlot>, EcsError> {
+        debug_assert!(
+            !any_sink,
+            "a graveyard taken out while a change may need it"
+        );
         let Some(cell) = self.deferred.sinks.get(key.index()) else {
             return Ok(None);
         };

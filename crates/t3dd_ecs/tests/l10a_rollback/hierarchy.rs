@@ -9,7 +9,8 @@ use t3dd_base::test_support::Outcome;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::rollback::RollbackScope;
 use t3dd_ecs::spatial::{
-    ChildPlace, GlobalPlacement, PROPAGATE, ParentLink, Placement, SPATIAL_TYPES,
+    ChildPlace, GlobalPlacement, HierarchyDepth, HierarchyLinks, PROPAGATE, ParentLink, Placement,
+    SPATIAL_TYPES,
 };
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentFilter, ComponentSet, EcsError, EntityHandle,
@@ -18,7 +19,7 @@ use t3dd_ecs::{
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
 
-use crate::support::{REWIND, open_window, read, step};
+use crate::support::{REWIND, Tag, open_window, read, step};
 
 /// A placement at `position`, turned by `turn` and scaled by `scale`.
 fn placement(position: [f64; 3], turn: f32, scale: [f32; 3]) -> Placement {
@@ -350,5 +351,62 @@ fn out_of_fingerprints_refused_on_kept_or_compared_state() -> Outcome {
     types.declare(&SPATIAL_TYPES);
     types.freeze()?;
     assert!(!t3dd_ecs::spatial::HierarchyLinks::DECL.fingerprinted);
+    Ok(())
+}
+
+/// The values the graveyard of the type of `decl` keeps under the step 2.
+fn kept_at_two(world: &World, decl: &ComponentDecl) -> Outcome<u32> {
+    let key = world.types().key_of_decl(decl).ok_or("a type")?;
+    Ok(t3dd_ecs::test_support::grave_values(world, key, 2))
+}
+
+#[test]
+fn an_unfollowed_parent_destroyed_with_a_child_leaves_nothing() -> Outcome {
+    let mut world = tree_world()?;
+    // The scope `marked`, no switch on: nothing is followed.
+    open_window(&mut world, 16, RollbackScope::Marked)?;
+    let child = spawn(&mut world, placement([1.0, 0.0, 0.0], 0.0, [1.0; 3]), None)?;
+    tick(&mut world, 1, |_| Ok(()))?;
+    // A parent born in the step, the child attached under it, the parent destroyed: its
+    // keeper detaches the child while the destruction is told (a change inside the change),
+    // which notes the death; the change is judged once, at its end.
+    tick(&mut world, 2, |world| {
+        let parent = world.create_now(&mut ReflectedValues(&[(Tag::DECL, &Tag(5))]))?;
+        world.set_parent_now(child, Some(parent), ChildPlace::Last)?;
+        world.destroy_now(parent)
+    })?;
+    for decl in [
+        Tag::DECL,
+        ParentLink::DECL,
+        HierarchyLinks::DECL,
+        HierarchyDepth::DECL,
+    ] {
+        assert_eq!(kept_at_two(&world, decl)?, 0, "{decl:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn lost_links_of_the_hierarchy_leave_the_graveyard() -> Outcome {
+    let mut world = tree_world()?;
+    open_window(&mut world, 16, RollbackScope::All)?;
+    let parent = spawn(&mut world, placement([0.0, 1.0, 0.0], 0.0, [1.0; 3]), None)?;
+    let child = spawn(
+        &mut world,
+        placement([1.0, 0.0, 0.0], 0.0, [1.0; 3]),
+        Some(parent),
+    )?;
+    tick(&mut world, 1, |_| Ok(()))?;
+    // Both followed; the child detached: the links and the depth the keeper rebuilds leave
+    // the graveyard (never given back), the link the child lost stays.
+    tick(&mut world, 2, |world| {
+        world.set_parent_now(child, None, ChildPlace::Last)
+    })?;
+    assert_eq!(kept_at_two(&world, HierarchyLinks::DECL)?, 0);
+    assert_eq!(kept_at_two(&world, HierarchyDepth::DECL)?, 0);
+    assert_eq!(kept_at_two(&world, ParentLink::DECL)?, 1);
+    // The going back is exact all the same.
+    world.rollback_to(TickIndex(1))?;
+    assert_eq!(world.parent_of(child)?, Some(parent));
     Ok(())
 }

@@ -49,7 +49,7 @@ pub use settings::{
 
 use crate::entity::EntityHandle;
 use crate::entity::observer::StructureRecord;
-use crate::entity::world::{World, index_of};
+use crate::entity::world::{World, WorldCells, index_of};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -319,12 +319,17 @@ impl Drop for PhotoMut<'_> {
     fn drop(&mut self) {
         let (kept, room) = (self.photo.segment_bytes(), self.photo.room_bytes());
         // Wrapping: the counters hold the sum of the photos, which never goes under zero.
-        self.bytes
-            .kept
-            .fetch_add(kept.wrapping_sub(self.before.0), Ordering::AcqRel);
-        self.bytes
-            .room
-            .fetch_add(room.wrapping_sub(self.before.1), Ordering::AcqRel);
+        // Plain counters, read by the exclusive code once the nodes are over: no order needed.
+        if kept != self.before.0 {
+            self.bytes
+                .kept
+                .fetch_add(kept.wrapping_sub(self.before.0), Ordering::Relaxed);
+        }
+        if room != self.before.1 {
+            self.bytes
+                .room
+                .fetch_add(room.wrapping_sub(self.before.1), Ordering::Relaxed);
+        }
     }
 }
 
@@ -482,13 +487,19 @@ pub(crate) struct RollbackState {
     pub(crate) restoring: bool,
     /// The deaths of one application, taken from the hooks, their room kept.
     pub(crate) deaths_seen: Vec<(EntityHandle, ArchetypeId)>,
-    /// The graveyards taken out of their cells while an entity comes back, their room kept.
-    pub(crate) grave_slots: Vec<(ComponentKey, crate::storage::SinkSlot)>,
-    /// The indexes of the entities an application does not follow, whose values taken in it
-    /// leave the graveyard (`GraveRows::judge`); empty between two applications.
+    /// The indexes of the entities a change does not follow (its application and what its
+    /// observers changed), whose values taken in it leave the graveyard at its judgement
+    /// (`World::judge_graves`); empty between two changes.
     pub(crate) drop_here: BitSet,
-    /// How deep the observer is in nested applications: only the outermost judges for good.
-    pub(crate) following: u32,
+    /// The indexes of the entities that lost a type rebuilt by its keeper in the change: its
+    /// value leaves that graveyard (never given back), whether they are followed or not.
+    pub(crate) drop_rebuilt: BitSet,
+    /// The indexes set in `drop_here` and `drop_rebuilt`, to clear them one by one.
+    pub(crate) dropped: Vec<usize>,
+    /// The graveyards that took values in the change, judged at its end, and their marks by
+    /// key.
+    pub(crate) to_judge: Vec<ComponentKey>,
+    pub(crate) judging: BitSet,
     /// The switches of the rows of an entity brought back, by type, their room kept.
     pub(crate) revived_switches: Vec<(ComponentKey, bool)>,
     /// The values each type is to give back for a step undone, by key, their room kept
@@ -518,15 +529,22 @@ pub(crate) struct RollbackState {
 }
 
 /// Where a going back finds the values an entity comes back with (`World::revive`): the
-/// graveyard of each store, the values of the step being undone.
+/// graveyard of each store, the values of the step being undone; each reads the cells of the
+/// world it comes back into.
 pub(crate) trait ReviveSource {
     /// Whether a value of the type of `key` is kept for the entity.
-    fn holds(&self, key: ComponentKey) -> bool;
+    fn holds(&self, cells: &WorldCells, key: ComponentKey) -> bool;
     /// The group value of the value of the group key `key`.
-    fn group(&self, key: ComponentKey, group_of: crate::registry::decl::GroupOf) -> Option<u128>;
+    fn group(
+        &self,
+        cells: &WorldCells,
+        key: ComponentKey,
+        group_of: crate::registry::decl::GroupOf,
+    ) -> Option<u128>;
     /// Moves the value of `key` into the row `row` of `archetype`.
     fn push(
         &mut self,
+        cells: &WorldCells,
         change: &mut Change<'_>,
         key: ComponentKey,
         archetype: ArchetypeId,
@@ -535,6 +553,7 @@ pub(crate) trait ReviveSource {
     /// Moves the value of the keyed type `key`, if one is kept, into `store`; whether it did.
     fn give_keyed(
         &mut self,
+        cells: &WorldCells,
         key: ComponentKey,
         entity: EntityHandle,
         store: &mut dyn crate::entity::keyed::KeyedColumn,
@@ -548,6 +567,8 @@ pub(crate) trait ReviveSource {
 pub(crate) struct Graves {
     /// The keys of the stores with a graveyard.
     keys: Vec<ComponentKey>,
+    /// The same keys, by index: whether a store has one.
+    has: BitSet,
     /// Those of them that are keyed stores, out of the archetypes.
     keyed: Vec<ComponentKey>,
     /// The bytes the values kept hold, by their count.
@@ -567,6 +588,11 @@ impl Graves {
         &self.keyed
     }
 
+    /// Whether the store of `key` has a graveyard.
+    pub(crate) fn has(&self, key: ComponentKey) -> bool {
+        self.has.contains(key.index())
+    }
+
     /// Adds what `grave` changed since it last said it.
     pub(crate) fn account(&mut self, grave: &mut dyn GraveRows) {
         let (kept, room) = grave.account();
@@ -575,55 +601,50 @@ impl Graves {
     }
 }
 
-/// The values of one entity in the graveyard under one label: the slots of the graveyards of
-/// the columns of the archetype it comes back into, taken out of their cells while it comes
-/// back (`WorldCells::take_grave`); the switches of the rows given back, noted as they go.
+/// The values of one entity in the graveyard under one label, each read in the graveyard of
+/// its store where it is (`WorldCells::grave`); the switches of the rows given back, noted as
+/// they go.
 struct GraveValues<'g> {
-    slots: &'g mut Vec<(ComponentKey, crate::storage::SinkSlot)>,
     entity: EntityHandle,
     label: u64,
     switches: &'g mut Vec<(ComponentKey, bool)>,
 }
 
 impl GraveValues<'_> {
-    /// The graveyard of `key`, to read.
-    fn grave(&self, key: ComponentKey) -> Option<&dyn GraveRows> {
-        let (_, slot) = self.slots.iter().find(|(of, _)| *of == key)?;
-        slot.sink.grave()
-    }
-
-    /// The graveyard of `key`, to change.
-    fn grave_mut(&mut self, key: ComponentKey) -> Option<&mut (dyn GraveRows + 'static)> {
-        let (_, slot) = self.slots.iter_mut().find(|(of, _)| *of == key)?;
-        slot.sink.grave_mut()
-    }
-
     /// The place of the value of the entity in the graveyard of `key`.
-    fn find(&self, key: ComponentKey) -> Option<usize> {
-        self.grave(key)?.find(self.entity, self.label)
+    fn find(&self, cells: &WorldCells, key: ComponentKey) -> Option<usize> {
+        cells.grave(key)?.find(self.entity, self.label)
     }
 }
 
 impl ReviveSource for GraveValues<'_> {
-    fn holds(&self, key: ComponentKey) -> bool {
-        self.find(key).is_some()
+    fn holds(&self, cells: &WorldCells, key: ComponentKey) -> bool {
+        self.find(cells, key).is_some()
     }
 
-    fn group(&self, key: ComponentKey, group_of: crate::registry::decl::GroupOf) -> Option<u128> {
-        let at = self.find(key)?;
-        self.grave(key)?.group(at, group_of)
+    fn group(
+        &self,
+        cells: &WorldCells,
+        key: ComponentKey,
+        group_of: crate::registry::decl::GroupOf,
+    ) -> Option<u128> {
+        let grave = cells.grave(key)?;
+        let at = grave.find(self.entity, self.label)?;
+        grave.group(at, group_of)
     }
 
     fn push(
         &mut self,
+        cells: &WorldCells,
         change: &mut Change<'_>,
         key: ComponentKey,
         archetype: ArchetypeId,
         row: Row,
     ) -> Result<(), EcsError> {
-        let (entity, label) = (self.entity, self.label);
-        let grave = self.grave_mut(key).ok_or(EcsError::NoComponent)?;
-        let at = grave.find(entity, label).ok_or(EcsError::NoComponent)?;
+        let mut grave = cells.grave_mut(key)?.ok_or(EcsError::NoComponent)?;
+        let at = grave
+            .find(self.entity, self.label)
+            .ok_or(EcsError::NoComponent)?;
         let switch = grave.switch_at(at);
         grave.push_into(at, change, key, archetype, row)?;
         if let Some(on) = switch {
@@ -634,15 +655,16 @@ impl ReviveSource for GraveValues<'_> {
 
     fn give_keyed(
         &mut self,
+        cells: &WorldCells,
         key: ComponentKey,
         entity: EntityHandle,
         store: &mut dyn crate::entity::keyed::KeyedColumn,
     ) -> Result<bool, EcsError> {
-        let label = self.label;
-        let Some(grave) = self.grave_mut(key) else {
+        // Borrowed only when the store has a graveyard and a value for the entity.
+        let Some(mut grave) = cells.grave_mut(key)? else {
             return Ok(false);
         };
-        let Some(at) = grave.find(entity, label) else {
+        let Some(at) = grave.find(entity, self.label) else {
             return Ok(false);
         };
         grave.give_keyed(at, entity, store)?;
@@ -745,8 +767,14 @@ impl World {
         let tick = self.cells.run_versions.tick().0;
         let state = &mut self.rollback;
         state.predicted_keys = predicted;
+        let mut has = mem::take(&mut state.graves.has);
+        has.clear();
+        for key in &graves {
+            has.insert(key.index());
+        }
         state.graves = Graves {
             keys: graves,
+            has,
             keyed,
             kept: 0,
             room: 0,
@@ -810,9 +838,12 @@ impl World {
         keys.clear();
         let mut keyed = mem::take(&mut self.rollback.graves.keyed);
         keyed.clear();
+        let mut has = mem::take(&mut self.rollback.graves.has);
+        has.clear();
         // The room of the list kept for the next opening; the graveyards gone with their slots.
         self.rollback.graves = Graves {
             keys,
+            has,
             keyed,
             kept: 0,
             room: 0,
@@ -915,7 +946,7 @@ impl World {
 
     /// The bytes the photos, the graveyard and the records hold, by their room.
     pub(crate) fn rollback_bytes(&self) -> u64 {
-        let photos = self.cells.rollback.bytes.room.load(Ordering::Acquire);
+        let photos = self.cells.rollback.bytes.room.load(Ordering::Relaxed);
         let graves = self.rollback.graves.room;
         let resources: u64 = self
             .rollback
@@ -949,7 +980,7 @@ impl World {
     /// The bytes the segments, the graveyard and the records hold by their count: what the part
     /// of the bound of the memory is compared with.
     pub(crate) fn rollback_kept_bytes(&self) -> u64 {
-        let photos = self.cells.rollback.bytes.kept.load(Ordering::Acquire);
+        let photos = self.cells.rollback.bytes.kept.load(Ordering::Relaxed);
         let graves = self.rollback.graves.kept;
         let resources: u64 = self
             .rollback
