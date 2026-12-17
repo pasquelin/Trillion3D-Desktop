@@ -31,9 +31,9 @@ the blend an output stage plays when the way it shows the steps changes:
 `frame.interpolation.blend_span_ms` (67 ms by default) is a duration, which
 `frame.interpolation.blend_ticks`, left empty, turns into steps of the track — 8 steps at 120
 steps per second, 4 at 60, 16 at 240. Write a number of steps in `blend_ticks` only to fix it
-whatever the rate. Both are read by each output stage once the stage reads its settings; until
-then each setting is shown and checked, in an editor or a host that runs no loop, but a host that
-runs the loop does not carry them: it carries only the settings something reads there.
+whatever the rate. Both are registered, shown and checked by every host, the one that runs the
+loop included; an output stage reads them from the work that gives stages their cadence of
+images onward, and until then a value written changes nothing on screen.
 
 **Changing the rate while the game plays.** `frame.sim.rate_hz`, written for a track or for
 all, waits for the next service point of each track: there its clock is reloaded, and the first

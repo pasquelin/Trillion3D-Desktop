@@ -143,3 +143,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [112.md](112.md) | 15 | Amendement 112, « La piste d'un appel, lue par un gestionnaire en lecture et par un plan » — brouillon, à valider par l'agent qui conduit (DEC-233). (2026-12-16 ; lot frame-L6b) |
 | [118.md](118.md) | 15 | Amendement 118, « Le pas de l'action datée la plus proche, lu sans parcours » — brouillon, à valider par l'agent qui conduit (DEC-233). (2026-12-17 ; lot frame-L6b) |
 | [119.md](119.md) | 15 | Amendement 119, « Un message construit, admis pour la fin d'un appel gardé, sur un worker, hors d'un pas » — brouillon, à valider par l'agent qui conduit (DEC-233). (2026-12-17 ; lot frame-L6b) |
+| [120.md](120.md) | 12 | Amendement 120, « Ce que la boucle de frame lit du socle : les arguments d'une attente dans sa réponse, les rangs d'un pas, l'appel gardé » — brouillon, à valider par l'agent qui conduit (DEC-233). (2026-12-17 ; lot frame-L6b) |

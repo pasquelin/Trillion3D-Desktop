@@ -86,9 +86,9 @@ pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), Setting
 /// its world, one of the scope `output` by each stage, one of the scope `global` by the conductor
 /// or by the host (`docs/design/frame.md` amendment 14 point 119 (b), amendment 20 points 204 and
 /// 208). The list `declare_sets_to_run` inscribes, read by the facade's test after it. Today it
-/// is every set, never a second list written: each has its reader, but for two that stay in it
-/// until a decision of the work (`frame.md` amendment 69 point 6) because the window of settings
-/// of the editor shows them through its host, `FrameInterpolationBlendSettings` (no stage plays a
+/// is every set, never a second list written: each has its reader, but for two kept in it, as
+/// decided, option (a) (`frame.md` amendment 69 point 6), because the window of settings of the
+/// editor shows them through its host and their readers come with their work, `FrameInterpolationBlendSettings` (no stage plays a
 /// blend before the wiring of the cadence) and `FramePublishProbeSettings` (no probe of the copies
 /// runs before its work).
 pub static SETS_TO_RUN: &[&SettingSetDecl] = SETTING_SETS;
