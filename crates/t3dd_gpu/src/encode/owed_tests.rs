@@ -16,13 +16,13 @@ use super::tests::{
 };
 use super::*;
 use crate::backend::submit::SubmitBackend;
-use crate::memory::kinds::{TextureDesc, TextureUsage};
+use crate::memory::kinds::TextureUsage;
 use crate::memory::upload_ring::BackgroundRegion;
 use crate::model::handles::BufferId;
 use crate::model::handles::TextureId;
 use crate::readback::{ReadSource, ReadbackRing};
+use crate::retire::tests::every_queue_native;
 use crate::retire::tests::{device, reference};
-use crate::retire::tests::{every_queue_native, texture_desc};
 use crate::submit::BackgroundSubmit;
 use crate::tape::cut::{AccessMask, StageMask, SyncCut};
 use crate::tape::format::BufferRange;
@@ -123,15 +123,13 @@ fn one_tape_a_block(parts: u32) -> (Arc<GpuDevice>, TestImages) {
 /// A texture of 4 × 4 texels of `rgba8_unorm` on `device`, a target of render passes and a
 /// source and a target of copies.
 fn target(device: &GpuDevice) -> TextureId {
-    let desc = TextureDesc {
-        usage: TextureUsage::RENDER_TARGET
+    crate::commands::read::tests::texture_of(
+        device,
+        [4, 4],
+        TextureUsage::RENDER_TARGET
             .with(TextureUsage::COPY_SOURCE)
             .with(TextureUsage::COPY_DESTINATION),
-        ..texture_desc(4)
-    };
-    device
-        .create_texture(&desc, None)
-        .unwrap_or_else(|error| panic!("a texture: {error}"))
+    )
 }
 
 /// A render pass on `role` into `texture`, loaded as `load` says, then what `record` writes.
