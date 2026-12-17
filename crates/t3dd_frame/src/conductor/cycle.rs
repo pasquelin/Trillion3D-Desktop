@@ -1339,12 +1339,17 @@ enum StepsLaunch {
 /// scheduler; one rule for the three kinds of lots. Without either, at the next wake.
 #[inline]
 fn retry_at(now: Nanos, step: Option<NanoDuration>, period: Option<NanoDuration>) -> Retry {
-    let wait = match (step, period) {
-        (Some(step), Some(period)) => step.min(period),
-        (Some(wait), None) | (None, Some(wait)) => wait,
-        (None, None) => return Retry::OnWake,
-    };
-    Retry::At(now.saturating_add(wait))
+    retry_wait(step, period).map_or(Retry::OnWake, |wait| Retry::At(now.saturating_add(wait)))
+}
+
+/// The wait of `retry_at`: the shortest of `step` and of `period`; none without either.
+#[inline]
+fn retry_wait(step: Option<NanoDuration>, period: Option<NanoDuration>) -> Option<NanoDuration> {
+    match (step, period) {
+        (Some(step), Some(period)) => Some(step.min(period)),
+        (Some(wait), None) | (None, Some(wait)) => Some(wait),
+        (None, None) => None,
+    }
 }
 
 /// The wait before the next lot of service after `failures` lots of service failed in a row:
@@ -5521,19 +5526,17 @@ impl FrameConductor {
             self.rest.moved(before, sim.state);
             // Its next lot of service waits, longer at each failure in a row: never at each
             // cycle, never given up (`frame.md` amendment 69 point 18).
-            let first = first.or_else(|| {
-                let step = some_duration(sim.clock.step().duration_ns);
-                match retry_at(now, step, period) {
-                    Retry::At(at) => Some(at.saturating_since(now)),
-                    Retry::OnWake => None,
-                }
-            });
-            let first = first.unwrap_or(most).min(most);
+            let first = first
+                .or_else(|| retry_wait(some_duration(sim.clock.step().duration_ns), period))
+                .unwrap_or(most);
+            // The wait before this failure: none at the first of a row.
+            let before = (entry.service_failures != 0)
+                .then(|| fail_wait_after(first, most, entry.service_failures));
             entry.service_failures = entry.service_failures.saturating_add(1);
             let failures = entry.service_failures;
             let wait = fail_wait_after(first, most, failures);
             entry.fail_wait = Some(now.saturating_add(wait));
-            if failures == 1 || wait > fail_wait_after(first, most, failures - 1) {
+            if before.is_none_or(|before| wait > before) {
                 t3dd_journal::journal!(
                     warn,
                     crate::CHANNEL,
@@ -6573,6 +6576,10 @@ impl FrameConductor {
                 .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
             let retry = retries && !retry_at.is_some_and(|retry| retry.holds(now));
             let wants = costs_stale || history_stale || asks || retry;
+            // After a lot of service that failed, none leaves before its wait, whatever asks
+            // for it, but the values of tracks removed, which the registry must let go: nothing
+            // is held back nor counted for a lot that does not leave.
+            let backed_off = fail_wait.is_some_and(|at| at > now);
             let mut reasons = ServiceReasons::default();
             let wanted = if is_main {
                 let due = self.service_due.is_some_and(|due| due <= now);
@@ -6584,10 +6591,11 @@ impl FrameConductor {
                     .is_some_and(|load| !load.entries.is_empty());
                 // Tracks removed whose values the registry still holds: node S2 takes them out.
                 let removed = !self.removed.is_empty();
-                let other = !demand.is_empty() || wants || due || refused || removed;
+                let other =
+                    (!backed_off && (!demand.is_empty() || wants || due || refused)) || removed;
                 // Looked at only when no other reason launches the lot, and said in the journal
                 // only when it is the one reason.
-                let returns_half = !other && self.returns_over_half_at_home();
+                let returns_half = !other && !backed_off && self.returns_over_half_at_home();
                 let asked = other || returns_half;
                 let held = asked && self.main_held_back(out_before, &mut held_back);
                 if held {
@@ -6608,16 +6616,11 @@ impl FrameConductor {
                 }
                 asked && !held
             } else {
-                !demand.is_empty() || wants
+                !backed_off && (!demand.is_empty() || wants)
             };
             // A point of service is between two lots of steps (§3.8): after a lot of service,
             // the steps due go first, and what remains is served after them. The steps wait
             // at most the budget of one lot of service, whatever asks for the next.
-            // After a lot of service that failed, none leaves before its wait, whatever asks
-            // for it, but the values of tracks removed, which the registry must let go.
-            let backed_off =
-                fail_wait.is_some_and(|at| at > now) && !(is_main && !self.removed.is_empty());
-            let wanted = wanted && !backed_off;
             if wanted && home.served_last {
                 match self.launch_steps(track, now, master_image, home, report) {
                     // Left, or refused for a full queue (a lot of service would be too): the

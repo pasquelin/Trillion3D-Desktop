@@ -139,12 +139,12 @@ impl QuotaHistory {
     /// a family whose quota never changes stays in the window. One comparison per step.
     #[inline]
     pub(crate) fn open(&mut self, tick: TickIndex) {
-        // Within the window: nothing. Past it, or before its start (a track that went back,
-        // a replay), every family is written again.
+        // Within the window, `at - steps <= tick < at`, in one comparison: nothing. Past it,
+        // or before its start (a track that went back, a replay), every family is written again.
         let steps = u64::try_from(self.steps.get()).unwrap_or(u64::MAX);
         if self
             .again_at
-            .is_some_and(|at| tick.0 < at && tick.0 >= at.saturating_sub(steps))
+            .is_some_and(|at| at.wrapping_sub(tick.0).wrapping_sub(1) < steps)
         {
             return;
         }

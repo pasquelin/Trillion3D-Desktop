@@ -314,7 +314,7 @@ impl FrameConductor {
             self.steps_end(track, Some(at));
             let member = MemberFact {
                 track,
-                paused_at: self.next_of(track),
+                paused_at: at,
                 waited,
             };
             if let Some(finish) = ended.and_then(|ended| ended.stalled(member)) {
@@ -975,8 +975,7 @@ impl FrameConductor {
                 .get(place)
                 .is_some_and(|hold| matches!(hold.kind, HoldKind::Stepping { .. }));
             if alive && stepping {
-                let ended = self.planned_end(member);
-                self.steps_end(member, Some(ended));
+                self.steps_end_planned(member);
             }
             let mut gone = InlineVec::<Receipt, HOLD_RECEIPTS>::default();
             if let Some(hold) = self.holds.get_mut(place) {
@@ -1011,8 +1010,7 @@ impl FrameConductor {
         let stepping = matches!(hold.kind, HoldKind::Stepping { .. });
         for member in hold.members.iter() {
             if stepping {
-                let ended = self.planned_end(*member);
-                self.steps_end(*member, Some(ended));
+                self.steps_end_planned(*member);
             }
             if let Some(held) = self.member(*member) {
                 held.held = false;
@@ -1079,22 +1077,16 @@ impl FrameConductor {
     /// The first step `track` has not planned: the end of the plan of a lot in flight; else its
     /// next step, an asleep track woken first, its slept steps counted (point 151).
     fn first_unplanned(&mut self, track: TrackId, now: Nanos) -> TickIndex {
-        if let Some(end) = entry_in(&mut self.entries, track)
-            .and_then(|entry| entry.flight.as_ref().map(|flight| flight.plan.end()))
+        let in_flight =
+            entry_in(&mut self.entries, track).is_some_and(|entry| entry.flight.is_some());
+        if !in_flight
+            && let Some(sim) = self.tracks.get_mut(track)
+            && matches!(sim.state, TrackState::Asleep { .. })
         {
-            return end;
-        }
-        let Some(sim) = self.tracks.get_mut(track) else {
-            return TickIndex(0);
-        };
-        if matches!(sim.state, TrackState::Asleep { .. }) {
             self.rest.wake(sim, now);
             self.touched.track(track);
         }
-        match sim.state {
-            TrackState::Paused { at } => at,
-            _ => sim.clock.next_tick(),
-        }
+        self.planned_end(track)
     }
 
     /// `track` paused or played again at `now`, the count of the tracks awake following.
@@ -1275,6 +1267,13 @@ impl FrameConductor {
         entry_in(&mut self.entries, track)
             .and_then(|entry| entry.flight.as_ref().map(|flight| flight.plan.end()))
             .unwrap_or_else(|| self.next_of(track))
+    }
+
+    /// The steps of a control `track` played end at its first step not planned
+    /// (`planned_end`), kept for the board (`TrackHold::ended`).
+    fn steps_end_planned(&mut self, track: TrackId) {
+        let at = self.planned_end(track);
+        self.steps_end(track, Some(at));
     }
 
     /// The steps of a control `track` played end at `at`, its next step then, kept for the
