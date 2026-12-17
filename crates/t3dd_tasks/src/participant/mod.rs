@@ -1572,10 +1572,7 @@ mod class_tests {
             move || {
                 let (_, lowered) = take_class_said(&shared, usize::MAX, ThreadClass::Economy);
                 assert!(!lowered, "the class lowered was taken");
-                shared
-                    .class_test
-                    .refuse_above
-                    .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
+                refuse_above_economy(&shared);
                 let (_, refused) = take_class_said(&shared, usize::MAX, ThreadClass::Critical);
                 assert!(refused, "the raise was refused");
                 assert_ne!(
@@ -1615,6 +1612,40 @@ mod class_tests {
         shared.class_test.refusals.load(Ordering::Acquire)
     }
 
+    /// Makes `shared`'s hook refuse every pose of a class above `economy`.
+    fn refuse_above_economy(shared: &Shared) {
+        shared
+            .class_test
+            .refuse_above
+            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
+    }
+
+    /// The system lets every class again, the hook lifted, and `config` changes a class — that
+    /// of the frame, which moves the epoch of the classes —, applied to `scheduler`.
+    fn lift_and_change_a_class(
+        scheduler: &Scheduler,
+        config: &mut SchedulerConfig,
+        topology: &CpuTopology,
+    ) -> Result<(), TaskError> {
+        scheduler
+            .shared
+            .class_test
+            .refuse_above
+            .store(0, Ordering::Release);
+        config.frame_class = ThreadClass::Prompt;
+        scheduler.apply(config, topology).map(drop)
+    }
+
+    /// The state of the thread listed under `name`, if it is listed.
+    fn state_of(shared: &Shared, name: &str) -> Option<ThreadState> {
+        shared
+            .threads
+            .list()
+            .into_iter()
+            .find(|record| record.name == name)
+            .map(|record| record.state)
+    }
+
     /// The record of the thread listed in place `place`.
     fn record_at(shared: &Shared, place: usize) -> Option<crate::threads::ThreadRecord> {
         shared
@@ -1644,10 +1675,7 @@ mod class_tests {
         config.timekeeper_class = ThreadClass::Economy;
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        shared
-            .class_test
-            .refuse_above
-            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
+        refuse_above_economy(shared);
         // A class changed — that of the service, lowered —: the worker of frame poses its class
         // again, refused as Linux refuses it at the start.
         config.service_class = Some(ThreadClass::Idle);
@@ -1761,10 +1789,7 @@ mod class_tests {
         config.timekeeper_class = ThreadClass::Standard;
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        shared
-            .class_test
-            .refuse_above
-            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
+        refuse_above_economy(shared);
         let before = told(shared);
         let timekeeper = || {
             shared
@@ -1786,9 +1811,7 @@ mod class_tests {
         // The system lets it now, the hook lifted; a class changed elsewhere — that of the frame,
         // which moves the epoch with no worker of frame, never that of the service, whose worker
         // the system would pose `idle` —: it poses its class again, taken by the system.
-        shared.class_test.refuse_above.store(0, Ordering::Release);
-        config.frame_class = ThreadClass::Prompt;
-        scheduler.apply(&config, &topology)?;
+        lift_and_change_a_class(&scheduler, &mut config, &topology)?;
         assert!(
             until(|| timekeeper().is_some_and(|record| record.state == ThreadState::Ok)),
             "the timekeeper posed its class refused again"
@@ -1808,18 +1831,8 @@ mod class_tests {
         config.conductor_class = ThreadClass::Prompt;
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        shared
-            .class_test
-            .refuse_above
-            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
-        let mine = || {
-            shared
-                .threads
-                .list()
-                .into_iter()
-                .find(|record| record.name == "test.attached")
-                .map(|record| record.state)
-        };
+        refuse_above_economy(shared);
+        let mine = || state_of(shared, "test.attached");
         let scheduler = &scheduler;
         let topology = &topology;
         let mine = &mine;
@@ -1831,9 +1844,7 @@ mod class_tests {
                         crate::threads::CoreOccupancy::Sleeping,
                     )?;
                     assert_eq!(mine(), Some(ThreadState::Refused));
-                    shared.class_test.refuse_above.store(0, Ordering::Release);
-                    config.frame_class = ThreadClass::Prompt;
-                    scheduler.apply(&config, topology)?;
+                    lift_and_change_a_class(scheduler, &mut config, topology)?;
                     let _pumped = me.pump(NanoDuration::from_millis(1))?;
                     assert_eq!(
                         mine(),
@@ -1856,18 +1867,8 @@ mod class_tests {
         let mut config = SchedulerConfig::for_tests(1, 0);
         let scheduler = Scheduler::start(&config, &topology)?;
         let shared = &scheduler.shared;
-        shared
-            .class_test
-            .refuse_above
-            .store(ThreadClass::Economy.priority() + 1, Ordering::Release);
-        let mine = || {
-            shared
-                .threads
-                .list()
-                .into_iter()
-                .find(|record| record.name == "main")
-                .map(|record| record.state)
-        };
+        refuse_above_economy(shared);
+        let mine = || state_of(shared, "main");
         let scheduler = &scheduler;
         let topology = &topology;
         let mine = &mine;
@@ -1883,9 +1884,7 @@ mod class_tests {
                     )?;
                     assert_eq!(mine(), Some(ThreadState::Refused));
                     let _pumped = me.pump(NanoDuration::from_millis(1))?;
-                    shared.class_test.refuse_above.store(0, Ordering::Release);
-                    config.frame_class = ThreadClass::Prompt;
-                    scheduler.apply(&config, topology)?;
+                    lift_and_change_a_class(scheduler, &mut config, topology)?;
                     let _pumped = me.pump(NanoDuration::from_millis(1))?;
                     assert_eq!(
                         mine(),
