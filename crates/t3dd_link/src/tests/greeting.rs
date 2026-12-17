@@ -229,13 +229,11 @@ fn a_connection_takes_its_number_from_the_registry() -> Outcome {
         .take_source_number()
         .ok_or("the registry gives a number")?;
     let served = serve_with(Arc::clone(&registry), LinkSettings::default(), |_| {})?;
-    let mut first = served.raw()?;
-    send_raw(&mut first, &hello(&served.token))?;
+    let mut first = served.raw_greeted()?;
     let (number, resumed) = welcomed(&mut first)?;
     assert!(!resumed);
     assert_eq!(number, before + 1, "the next number of the registry");
-    let mut second = served.raw()?;
-    send_raw(&mut second, &hello(&served.token))?;
+    let mut second = served.raw_greeted()?;
     assert_eq!(welcomed(&mut second)?.0, number + 1);
     let after = registry
         .take_source_number()

@@ -132,12 +132,37 @@ impl Served {
     fn raw(&self) -> Outcome<UnixStream> {
         raw(&self.announcement)
     }
+
+    /// A raw socket to the host that sent its greeting.
+    fn raw_greeted(&self) -> Outcome<UnixStream> {
+        self.raw_greeted_then(|_| {})
+    }
+
+    /// A raw socket to the host that sent its greeting, then the calls `calls` writes after it,
+    /// in one write.
+    fn raw_greeted_then(&self, calls: impl FnOnce(&mut Vec<u8>)) -> Outcome<UnixStream> {
+        raw_greeted_then(&self.announcement, &self.token, calls)
+    }
 }
 
 impl Drop for Served {
     fn drop(&mut self) {
         let _stopped = self.stop();
     }
+}
+
+/// A raw socket to the host of `announcement` that sent its greeting of `token`, then the calls
+/// `calls` writes after it, in one write.
+fn raw_greeted_then(
+    announcement: &HostAnnouncement,
+    token: &SessionToken,
+    calls: impl FnOnce(&mut Vec<u8>),
+) -> Outcome<UnixStream> {
+    let mut raw = raw(announcement)?;
+    let mut sent = hello(token);
+    calls(&mut sent);
+    send_raw(&mut raw, &sent)?;
+    Ok(raw)
 }
 
 /// A raw socket to the host of `announcement`, its reads bounded.
@@ -312,11 +337,7 @@ impl Stepped {
     /// A raw socket to the endpoint that sent its greeting, then the calls `calls` writes after
     /// it, in one write.
     fn raw_greeted_then(&self, calls: impl FnOnce(&mut Vec<u8>)) -> Outcome<UnixStream> {
-        let mut raw = self.raw()?;
-        let mut sent = hello(&self.token);
-        calls(&mut sent);
-        send_raw(&mut raw, &sent)?;
-        Ok(raw)
+        raw_greeted_then(self.endpoint.announcement(), &self.token, calls)
     }
 
     /// The announcement its endpoint wrote, read from its file.
@@ -776,9 +797,8 @@ fn assert_done(envelope: &str) {
     assert!(envelope.contains("\"status\":\"done\""), "{envelope}");
 }
 
-/// What the refusal `message` says: the call it names, and its text; the test fails when it is
+/// What the refusal `message` says: the call it names, and its text; an error when it is
 /// not a refusal of `code`.
-#[track_caller]
 fn refused_with(message: &[u8], code: &str) -> Outcome<(Option<u64>, String)> {
     match wire::read_to_client(message)? {
         ToClient::Refused {
@@ -786,7 +806,7 @@ fn refused_with(message: &[u8], code: &str) -> Outcome<(Option<u64>, String)> {
             code: said,
             message,
         } if said == code => Ok((id, message)),
-        other => panic!("not a refusal {code}: {other:?}"),
+        other => Err(format!("not a refusal {code}: {other:?}").into()),
     }
 }
 
@@ -1059,17 +1079,16 @@ fn a_long_wait_holds_no_call_behind_it() -> Outcome {
     let served = serve(LinkSettings::default())?;
     // A call that waits, then a quick one, in one write: both read in the same turn, so that
     // the order of the answers never hangs on how long the machine takes between them.
-    let mut raw = served.raw()?;
-    let mut messages = hello(&served.token);
     let (waiting, quick) = (1, 2);
-    push_call(
-        &mut messages,
-        waiting,
-        "event.read",
-        r#"{"topics":["job.finished"],"wait_ms":20}"#,
-    );
-    push_call(&mut messages, quick, "command.status", "{}");
-    send_raw(&mut raw, &messages)?;
+    let mut raw = served.raw_greeted_then(|messages| {
+        push_call(
+            messages,
+            waiting,
+            "event.read",
+            r#"{"topics":["job.finished"],"wait_ms":20}"#,
+        );
+        push_call(messages, quick, "command.status", "{}");
+    })?;
     welcomed(&mut raw)?;
     let first = read_raw(&mut raw)?;
     assert!(matches!(
@@ -1141,8 +1160,7 @@ fn malformed_messages_are_refused_and_the_host_goes_on() -> Outcome {
     let (id, _) = refused_then_ended(&mut raw, "command.invalid_arguments")?;
     assert_eq!(id, Some(3));
     // Greeted, each malformed message is refused by its code, and the connection goes on.
-    let mut raw = served.raw()?;
-    send_raw(&mut raw, &hello(&served.token))?;
+    let mut raw = served.raw_greeted()?;
     welcomed(&mut raw)?;
     let mut bad = Vec::new();
     for body in [
@@ -1371,10 +1389,9 @@ fn a_size_of_buffer_below_the_least_is_refused() {
 #[test]
 fn a_client_that_ends_its_input_still_gets_its_answers() -> Outcome {
     let served = serve(LinkSettings::default())?;
-    let mut raw = served.raw()?;
-    let mut messages = hello(&served.token);
-    push_call(&mut messages, 5, "command.status", "{}");
-    send_raw(&mut raw, &messages)?;
+    let mut raw = served.raw_greeted_then(|messages| {
+        push_call(messages, 5, "command.status", "{}");
+    })?;
     raw.shutdown(std::net::Shutdown::Write)?;
     welcomed(&mut raw)?;
     assert!(matches!(

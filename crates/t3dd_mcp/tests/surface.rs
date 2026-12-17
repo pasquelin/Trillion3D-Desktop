@@ -843,7 +843,7 @@ fn http_of_the_plan_b() -> Outcome {
     // A call: prepared, the host called without the server, finished.
     let info = br#"{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                     "params": {"name": "session.info", "arguments": {}}}"#;
-    let HttpStep::Call(call) = answer_http(&mut server, &exchange("POST", None, info)) else {
+    let HttpStep::Call(call) = answer_http(&mut server, &post(info)) else {
         return Err("a call to serve without the server".into());
     };
     let reply = answered_http(finish_http(&mut server, call.call_host()), &mut server);
