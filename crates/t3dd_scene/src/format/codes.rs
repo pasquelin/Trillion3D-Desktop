@@ -46,7 +46,7 @@ t3dd_base::error_codes! {
 
 #[cfg(test)]
 mod tests {
-    /// Every code list of the crate, side by side.
+    /// Every code list of the crate, side by side: a new `error_codes!` list joins it.
     const LISTS: [&[&t3dd_base::ErrorCode]; 8] = [
         crate::compose::codes::ALL,
         crate::diff::codes::ALL,
