@@ -1613,7 +1613,8 @@ impl ShaderSystem {
     }
 
     /// Whether a creation asked for `need` enters the gate: asked for the loading, while it lasts.
-    /// Nothing enters it after the loading.
+    /// No request enters it after the loading; only `shader.prepare.run` queues an inventory
+    /// into it then ([`Self::prepare_run`], a host of development).
     fn enters_gate(&self, need: Need) -> bool {
         need == Need::ForLoad && !self.loading_done
     }

@@ -34,11 +34,16 @@ pub(crate) fn config() -> ShaderConfig {
 }
 
 pub(crate) fn system() -> ShaderSystem {
+    system_of(config())
+}
+
+/// [`system`] configured by `config`.
+pub(crate) fn system_of(config: ShaderConfig) -> ShaderSystem {
     let Ok(account) = t3dd_alloc::declare_account("shader.test") else {
         panic!("an account of the tests");
     };
     ShaderSystem::new(
-        config(),
+        config,
         &LAYOUTS,
         account,
         UnforeseenQueue::new(NonZeroUsize::MIN.saturating_add(15)),
@@ -332,19 +337,10 @@ fn prepare_run_refused_after_the_loading_of_a_shipped_game() {
         refused.map_err(|error| error.code()),
         Err(crate::codes::PREPARE_AFTER_LOAD)
     );
-    let Ok(account) = t3dd_alloc::declare_account("shader.test_development") else {
-        panic!("an account of the tests");
-    };
-    let mut development = ShaderSystem::new(
-        ShaderConfig {
-            development: true,
-            ..config()
-        },
-        &LAYOUTS,
-        account,
-        UnforeseenQueue::new(NonZeroUsize::MIN.saturating_add(15)),
-        t3dd_base::MonotonicClock::start(),
-    );
+    let mut development = system_of(ShaderConfig {
+        development: true,
+        ..config()
+    });
     development.mark_loading_done();
     assert_eq!(development.prepare_run(), Ok(0));
 }

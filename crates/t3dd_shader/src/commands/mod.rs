@@ -155,6 +155,7 @@ mod set {
         NoArgs, ObserveCtx, Plan, Prepared, StoragePath, StorageRoot,
     };
 
+    use super::words::{FixedText, TargetsText, fixed_text, source_word, targets_text};
     use super::{
         ID_BYTES, NAME_BYTES, PATH_BYTES, hex_of, id_text, in_use, known_word, package_of, raw_of,
         recipe_of, refusal, unknown_package,
@@ -483,9 +484,9 @@ mod set {
         /// The bytes of its block of pushed data.
         pub push_bytes: u32,
         /// The state it fixes, as filled.
-        pub fixed: super::words::FixedText,
+        pub fixed: FixedText,
         /// The targets it writes, read from the layer.
-        pub targets: super::words::TargetsText,
+        pub targets: TargetsText,
         /// The fields of the indices of resources it reads, read from the layer (its reflection).
         pub reads: Vec<ReadFieldText>,
         /// The hashes of the layouts of the structures it reads by index, from the layer.
@@ -539,7 +540,7 @@ mod set {
                     .collect(),
                 constants: t3dd_base::saturated_u32(filled.constants),
                 push_bytes: filled.push_bytes,
-                fixed: super::words::fixed_text(&filled.fixed),
+                fixed: fixed_text(&filled.fixed),
                 creation_us: filled.took_us,
                 ..PipelineDetail::default()
             };
@@ -551,14 +552,14 @@ mod set {
                     error.code().as_str().clone_into(&mut detail.error);
                 }
                 if let Ok(targets) = device.pipeline_targets(pipeline) {
-                    detail.targets = super::words::targets_text(&targets);
+                    detail.targets = targets_text(&targets);
                 }
                 if let Ok(reads) = device.pipeline_reads(pipeline) {
                     detail.reads = reads
                         .fields
                         .iter()
                         .map(|field| {
-                            let (source, structure) = super::words::source_word(field.source);
+                            let (source, structure) = source_word(field.source);
                             ReadFieldText {
                                 source: source.to_owned(),
                                 structure,
@@ -930,7 +931,7 @@ mod set {
     ) -> Result<Plan, CommandError> {
         scope_checked(&args.scope)?;
         Ok(Plan {
-            summary: "every entry of the inventory not yet made would be queued and created at the points of service".to_owned(),
+            summary: "every entry of the inventory not yet made would be queued and created at the points of service; refused after the loading of a shipped game (shader.prepare_after_load)".to_owned(),
             ..Plan::default()
         })
     }
@@ -1421,7 +1422,7 @@ mod set {
 
     /// The counters of each need, in the order of `Need::ALL`: what `shader.stats.read` and
     /// `shader.prepare.status` say.
-    pub(crate) fn need_stats(counts: &crate::system::ShaderCounts) -> Vec<NeedStats> {
+    fn need_stats(counts: &crate::system::ShaderCounts) -> Vec<NeedStats> {
         Need::ALL
             .iter()
             .zip(counts.per_need)

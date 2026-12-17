@@ -6,7 +6,7 @@ use t3dd_gpu::{CompareOp, CullMode, FieldSource, FillMode, FixedState, FrontFace
 use t3dd_gpu_words::PrimitiveKind;
 
 /// The word of `cull`.
-pub(super) const fn cull_word(cull: CullMode) -> &'static str {
+const fn cull_word(cull: CullMode) -> &'static str {
     match cull {
         CullMode::None => "none",
         CullMode::Front => "front",
@@ -15,7 +15,7 @@ pub(super) const fn cull_word(cull: CullMode) -> &'static str {
 }
 
 /// The word of `front`.
-pub(super) const fn front_word(front: FrontFace) -> &'static str {
+const fn front_word(front: FrontFace) -> &'static str {
     match front {
         FrontFace::CounterClockwise => "counter_clockwise",
         FrontFace::Clockwise => "clockwise",
@@ -23,7 +23,7 @@ pub(super) const fn front_word(front: FrontFace) -> &'static str {
 }
 
 /// The word of `fill`.
-pub(super) const fn fill_word(fill: FillMode) -> &'static str {
+const fn fill_word(fill: FillMode) -> &'static str {
     match fill {
         FillMode::Solid => "solid",
         FillMode::Lines => "lines",
@@ -31,7 +31,7 @@ pub(super) const fn fill_word(fill: FillMode) -> &'static str {
 }
 
 /// The word of `compare`.
-pub(super) const fn compare_word(compare: CompareOp) -> &'static str {
+const fn compare_word(compare: CompareOp) -> &'static str {
     match compare {
         CompareOp::Never => "never",
         CompareOp::Less => "less",
@@ -45,7 +45,7 @@ pub(super) const fn compare_word(compare: CompareOp) -> &'static str {
 }
 
 /// The word of `topology`.
-pub(super) const fn topology_word(topology: PrimitiveKind) -> &'static str {
+const fn topology_word(topology: PrimitiveKind) -> &'static str {
     match topology {
         PrimitiveKind::Points => "points",
         PrimitiveKind::Lines => "lines",
@@ -112,8 +112,7 @@ pub(super) fn fixed_text(fixed: &FixedState) -> FixedText {
         depth_clamp: fixed.raster.depth_clamp,
         depth_compare: fixed
             .depth
-            .map(|depth| compare_word(depth.compare))
-            .unwrap_or_default()
+            .map_or("", |depth| compare_word(depth.compare))
             .to_owned(),
         depth_write: fixed.depth.is_some_and(|depth| depth.write),
         stencil: fixed.stencil.is_some(),
@@ -162,10 +161,7 @@ pub(super) fn targets_text(targets: &TargetShape) -> TargetsText {
                 .flatten()
                 .map(|format| format.as_str().to_owned())
                 .collect(),
-            depth: depth
-                .map(|format| format.as_str())
-                .unwrap_or_default()
-                .to_owned(),
+            depth: depth.map_or("", |format| format.as_str()).to_owned(),
         },
     }
 }
