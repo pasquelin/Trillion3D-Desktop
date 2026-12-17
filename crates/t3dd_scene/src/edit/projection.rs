@@ -116,8 +116,8 @@ pub struct Projected {
 impl Projection {
     /// Copies into the buffer what `marks` say of `document`, then forgets the marks. A
     /// value is copied as the document holds it now: two marks of one component cost one copy
-    /// when they follow each other. A copy refused empties the buffer and keeps every mark:
-    /// nothing reached the world, the next fill takes them all again.
+    /// when they follow each other. A copy refused empties the buffer and sets its mark
+    /// aside, the others kept: nothing reached the world, the next fill takes them again.
     pub(crate) fn fill(
         &mut self,
         document: &Document,
@@ -129,26 +129,33 @@ impl Projection {
                 marks.clear();
                 Ok(())
             }
-            Err(error) => {
+            Err((rank, error)) => {
+                // The mark refused is set aside: the same document would refuse it again, and
+                // every later edit with it; the others are followed at the next edit.
+                if rank < marks.len() {
+                    marks.remove(rank);
+                }
                 self.clear();
                 Err(error)
             }
         }
     }
 
-    /// `fill`, the marks left as they are.
+    /// `fill`, the marks left as they are; a refusal comes back with the rank of its mark.
     fn fill_from(
         &mut self,
         document: &Document,
         types: &FrozenTypes,
         marks: &[Mark],
-    ) -> Result<(), EditError> {
+    ) -> Result<(), (usize, EditError)> {
         self.document = document.key();
-        for &mark in marks {
+        for (rank, &mark) in marks.iter().enumerate() {
             let (object, what) = match mark {
-                Mark::Component { object, component } => {
-                    (object, self.copy(document, types, object, component)?)
-                }
+                Mark::Component { object, component } => (
+                    object,
+                    self.copy(document, types, object, component)
+                        .map_err(|error| (rank, error))?,
+                ),
                 Mark::Name(object) => (object, What::Name),
                 Mark::Parent(object) => {
                     let parent = document
@@ -369,4 +376,60 @@ pub(crate) fn column_for<'c>(
 /// of a document writes too).
 fn projects(types: &FrozenTypes, key: ComponentKey) -> bool {
     types.decl(key).is_ok_and(written_by_projection)
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::Outcome;
+    use t3dd_base::{IdSource, SessionSeed};
+    use t3dd_ecs::test_support::types_of;
+    use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role, TypeRegistry};
+
+    use super::*;
+    use crate::document::{DocumentKey, Replaced};
+
+    /// A value of one number, authored.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.weight")]
+    struct Weight {
+        grams: u32,
+    }
+
+    impl Component for Weight {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Weight>().with_role(Role::Authored);
+    }
+
+    static WEIGHTS: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Weight::DECL],
+    };
+
+    #[test]
+    fn a_mark_always_refused_is_set_aside() -> Outcome {
+        let types = types_of(&[&WEIGHTS])?;
+        let key = types.key_of::<Weight>().ok_or("a weight")?;
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let mut ids = IdSource::new(SessionSeed(46), 1)?;
+        let object = ids.next();
+        let mut order = String::new();
+        document.order_key_for(None, None, &mut order)?;
+        let slot = document.insert_object(object, None, None, None, &order)?;
+        document.set_component(slot, &types, &Weight::default(), &mut Replaced::default())?;
+        // Types that know nothing of the component: its copy is refused at each fill.
+        let unknown = TypeRegistry::new().freeze()?;
+        let mut marks = vec![
+            Mark::Component {
+                object,
+                component: key,
+            },
+            Mark::Name(object),
+        ];
+        let mut projection = Projection::default();
+        assert!(projection.fill(&document, &unknown, &mut marks).is_err());
+        assert_eq!(marks, vec![Mark::Name(object)]);
+        projection.fill(&document, &unknown, &mut marks)?;
+        assert!(marks.is_empty());
+        Ok(())
+    }
 }

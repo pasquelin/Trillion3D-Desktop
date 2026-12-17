@@ -62,16 +62,20 @@ pub fn edit_in_track(
         return Err(EditError::IdentitiesUsedUp.to_command());
     }
     let mut ids = ctx.ids().split(count);
-    let (applied, revision) = with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
-        let edited = edited(documents, document)?;
-        let mut projection = edited.take_projection();
-        let mut changes = core::mem::take(&mut projection.changes);
-        let applied = edited.apply_planned(edit, label, gesture, &mut ids, &mut changes);
-        projection.changes = changes;
-        edited.put_projection(projection);
-        Ok((applied?, edited.document().revision()))
-    })?
-    .map_err(EditError::to_command)?;
+    let (applied, revision, followed) =
+        with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
+            let edited = edited(documents, document)?;
+            let mut projection = edited.take_projection();
+            let mut changes = core::mem::take(&mut projection.changes);
+            let applied = edited.apply_planned(edit, label, gesture, &mut ids, &mut changes);
+            projection.changes = changes;
+            edited.put_projection(projection);
+            Ok((applied?, edited.document().revision(), edited.followed()))
+        })?
+        .map_err(EditError::to_command)?;
+    // The same value written again, out of a gesture, nothing left to follow: the world is
+    // not walked (a value sent at each frame costs no projection).
+    let quiet = matches!(applied, Applied::Unchanged) && gesture.is_none() && followed;
     // The step first: whatever the world then meets, the change can be undone.
     let step = match Applied::into_entry(applied) {
         Some(entry) => {
@@ -84,7 +88,11 @@ pub fn edit_in_track(
         }
         None => None,
     };
-    let projected = follow(ctx, document)?;
+    let projected = if quiet {
+        Projected::default()
+    } else {
+        follow(ctx, document)?
+    };
     Ok(EditDone {
         revision,
         step,

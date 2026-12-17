@@ -43,6 +43,12 @@ pub mod codes {
         pub IDENTITIES_USED_UP = "scene.identities_used_up"
     );
 
+    t3dd_base::error_code!(
+        /// An edit, an undo or a redo refused midway whose giving back was refused too: the
+        /// document is as far as it got, its revision moved; the history drops the step.
+        pub HALF_DONE = "scene.edit_half_done"
+    );
+
     /// Every code of the edits.
     pub static ALL: &[&ErrorCode] = &[
         &OBJECT_NOT_FOUND,
@@ -51,6 +57,7 @@ pub mod codes {
         &VALUE_REFUSED,
         &STEP_LOST,
         &IDENTITIES_USED_UP,
+        &HALF_DONE,
     ];
 }
 
@@ -81,6 +88,8 @@ pub enum EditError {
     /// `scene.object_not_found`: the document holds no such occurrence of an identity held
     /// more than once.
     NoSuchOccurrence(StableId, u32),
+    /// `scene.edit_half_done`: a change refused midway, then its giving back refused too.
+    HalfDone,
     /// A refusal of the document, with its own code.
     Document(DocumentError),
 }
@@ -112,6 +121,7 @@ impl HasErrorCode for EditError {
             Self::ValueRefused(_) => codes::VALUE_REFUSED,
             Self::StepLost => codes::STEP_LOST,
             Self::IdentitiesUsedUp => codes::IDENTITIES_USED_UP,
+            Self::HalfDone => codes::HALF_DONE,
             Self::WrongTrack => crate::project::codes::WRONG_TRACK,
             Self::NotAnInstance(_) => crate::compose::codes::NOT_AN_INSTANCE,
             Self::CompositionCycle(_) | Self::IncludesItself(_) => {
@@ -167,6 +177,10 @@ impl EditError {
                 id = id, occurrence = occurrence;
                 hint_command = "scene.object.list"
             ),
+            Self::HalfDone => t3dd_base::message!(
+                "the change was refused midway and could not be given back: the document is as far as it got";
+                hint_command = "history.list"
+            ),
             Self::Document(_) => t3dd_base::message!("the document refused the change"),
         };
         CommandError::new(code, message)
@@ -203,6 +217,9 @@ impl fmt::Display for EditError {
             Self::NoSuchOccurrence(id, occurrence) => write!(
                 f,
                 "the document holds no occurrence {occurrence} of the identity {id} held more than once"
+            ),
+            Self::HalfDone => f.write_str(
+                "the change was refused midway and could not be given back: the document is as far as it got",
             ),
             Self::Document(error) => write!(f, "{error}"),
         }

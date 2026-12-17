@@ -16,7 +16,7 @@ use t3dd_scene::migrate::MigrationRegistry;
 
 use super::documents::open_document;
 use super::written::written;
-use super::{Bench, CRATE, CRATE_2, FLOOR, LAMP, ROOM, move_to, types};
+use super::{BOUNDS, Bench, CRATE, CRATE_2, FLOOR, LAMP, ROOM, move_to, types};
 
 /// Applies `edit`, then checks that its undo gives `before` back and its redo the bytes it
 /// made; those bytes.
@@ -321,5 +321,51 @@ fn coming_back_to_the_file_undoes_and_redoes() -> Outcome {
     // Nothing differs any more: no step.
     let again = RefCell::new(open_document(&file_text, &bench.types, &MigrationRegistry::new())?.0);
     assert!(!bench.call(&Edit::RevertTo { file: &again }, StepGroup::Call)?);
+    Ok(())
+}
+
+#[test]
+fn new_identities_follow_a_reference_of_a_value_and_the_target_of_a_track() -> Outcome {
+    // The second crate points at the first; the floor has a track of the first's mass.
+    let crate_id = CRATE.to_string();
+    let text = ROOM
+        .replacen(
+            "[object.\"test.crate@2\"]\nlabel = \"New crate\"",
+            &format!(
+                "[object.\"test.pointer@1\"]\ntarget = \"{crate_id}\"\n\n[object.\"test.crate@2\"]\nlabel = \"New crate\""
+            ),
+            1,
+        )
+        .replacen(
+            "scale = [20.0, 1.0, 20.0]\n",
+            &format!(
+                "scale = [20.0, 1.0, 20.0]\n\n[[object.track]]\ntarget = \"{crate_id}\"\ncomponent = \"test.crate@2\"\nfield = \"mass\"\ncurve = {{ kind = \"linear\", rate = \"30000/1001\", keys = [{{ t = 0, v = 0.0 }}, {{ t = 1001, v = 1.0 }}] }}\n"
+            ),
+            1,
+        );
+    let types = std::sync::Arc::new(types()?);
+    let (document, _) = open_document(&text, &types, &MigrationRegistry::new())?;
+    let mut bench = Bench::of(document, types, BOUNDS)?;
+    let before = bench.text()?;
+    assert_eq!(
+        before.matches(&format!("target = \"{crate_id}\"")).count(),
+        2
+    );
+    let edit = Edit::SetIdentity {
+        scope: IdentityScope::Document,
+    };
+    let written = undone_and_redone(&mut bench, &edit)?;
+    let document = bench.edited()?.document();
+    let renamed = document
+        .children(document.children(None).next())
+        .find(|&slot| document.name(slot) == Some("Crate"))
+        .and_then(|slot| document.id(slot))
+        .ok_or("the first crate")?;
+    assert!(!written.contains(&crate_id), "{written}");
+    assert_eq!(
+        written.matches(&format!("target = \"{renamed}\"")).count(),
+        2,
+        "{written}"
+    );
     Ok(())
 }

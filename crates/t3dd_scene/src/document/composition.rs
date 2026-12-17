@@ -258,10 +258,12 @@ impl Document {
         Ok(())
     }
 
-    /// Gives `slot` the override of `target`, `component` and `field` that `change` says, in
-    /// place of the one of the same three and the same kind it had: a new parent and a removal
-    /// of one target live side by side, as a value and an addition do. Its keys of before go,
-    /// whole, into `replaced`. Texts are written as given: `change` holds canonical TOML.
+    /// Gives `slot` the override of `target`, `component` and `field` that `change` says. Every
+    /// override of `slot` of the same three (a missing component or field read as empty) that
+    /// holds an entry of the same kind goes, whole; those of another kind stay beside the new
+    /// one (a new parent and a removal of one target, a value and an addition), and the new
+    /// one is written last. Its keys of before go, whole, into `replaced`. Texts are written as
+    /// given: `change` holds canonical TOML.
     pub fn set_override(
         &mut self,
         slot: ObjectSlot,

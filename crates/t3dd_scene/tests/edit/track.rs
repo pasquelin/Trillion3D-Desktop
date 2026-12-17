@@ -20,20 +20,19 @@ use t3dd_ecs::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{FrozenTypes, TypeRegistry, World};
 use t3dd_reflect::value_as;
-use t3dd_scene::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
 use t3dd_scene::document::DocumentKey;
 use t3dd_scene::edit::EditedDocument;
 use t3dd_scene::load::LoadReport;
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::project::{
-    BatchFill, FillInputs, FillOrder, FilledProjection, PlanOptions, PreparedProjection,
-    ProjectionError, ProjectionFinished, ProjectionMode, ProjectionOptions, ProjectionPlan,
-    ProjectionSources, SCENE_RESOURCES, SceneService, TrackWork, apply_pending, deposit, has_work,
-    install,
+    BatchFill, FillInputs, FillOrder, FilledProjection, ProjectionError, ProjectionFinished,
+    ProjectionMode, ProjectionOptions, SCENE_RESOURCES, SceneService, TrackWork, apply_pending,
+    deposit, has_work, install,
 };
 use t3dd_scene::settings::{SceneEditSettings, SceneLoadSettingSets};
 
 use super::documents::open_document;
+use super::prepared::prepared;
 use super::{CRATE, CRATE_2, Crate, EDIT_TYPES, ROOM};
 
 /// The arguments of the edit of the tests: a crate, the document it lies in, its mass.
@@ -114,6 +113,8 @@ struct Track {
     documents: OpenDocuments,
     reads: BoundaryReads,
     players: PlayerTable,
+    /// How many times the documents were reached to be changed.
+    documents_reached: usize,
 }
 
 impl WorldRead for Track {
@@ -139,6 +140,7 @@ impl WorldRead for Track {
 impl WorldAccess for Track {
     fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
         let resource: &mut dyn Any = if id == TypeId::of::<OpenDocuments>() {
+            self.documents_reached += 1;
             &mut self.documents
         } else if id == TypeId::of::<BoundaryReads>() {
             &mut self.reads
@@ -226,53 +228,13 @@ fn world_types() -> Outcome<FrozenTypes> {
 fn projected_room(types: &FrozenTypes) -> Outcome<World> {
     let mut world = World::new(types, &test_rules())?;
     install(&mut world)?;
-    let migrations = MigrationRegistry::new();
-    let (document, _) = open_document(ROOM, types, &migrations)?;
-    let key = document.key().ok_or("a document with an identity")?;
-    let sources = ProjectionSources::new(document);
-    let mut resolution = Resolution::new();
-    Resolver::new().resolve(
-        key,
-        &ResolveContext {
-            sources: &sources,
-            types,
-            migrations: &migrations,
-            limits: ResolveLimits::default(),
-            expanded: &[],
-        },
-        &mut resolution,
-    )?;
     let options = ProjectionOptions::from_settings(
         &SceneLoadSettingSets::default(),
         ProjectionMode::Edit,
         (false, false),
     );
-    let mut plan = ProjectionPlan::new();
-    plan.prepare(
-        &resolution,
-        &sources,
-        types,
-        PlanOptions {
-            identities: options.identities,
-            roots: None,
-            projected: None,
-        },
-    )?;
-    deposit(
-        &mut world,
-        TrackWork::Prepared(Box::new(PreparedProjection {
-            document: key,
-            sources: Arc::new(sources),
-            resolution,
-            plan,
-            types: Arc::new(types.clone()),
-            options,
-            roots: Vec::new(),
-            projected: None,
-            revision: None,
-            report: LoadReport::default(),
-        })),
-    )?;
+    let room = prepared(ROOM, &world, options)?;
+    deposit(&mut world, TrackWork::Prepared(room))?;
     let filler = Filler::default();
     for _ in 0..PASSAGES_MOST {
         let back: Vec<TrackWork> = filler.0.locked().drain(..).collect();
@@ -329,6 +291,7 @@ impl Bench {
                 documents,
                 reads: BoundaryReads::new(&commands),
                 players,
+                documents_reached: 0,
             },
             commands,
             history: HistoryStore::new(super::BOUNDS),
@@ -416,5 +379,22 @@ fn an_edit_of_a_document_edited_elsewhere_is_refused() -> Outcome {
     let error = refused.error.ok_or("a refusal")?;
     assert_eq!(error.0.code.as_str(), "scene.wrong_track");
     assert_eq!(bench.world_mass(CRATE)?, 2.0);
+    Ok(())
+}
+
+#[test]
+fn the_same_value_again_walks_no_projection() -> Outcome {
+    let mut bench = Bench::open()?;
+    let weigh = r#"{"document": 1, "second": false, "mass": 7.5}"#;
+    let weighed = bench.call("test.crate.mass.set", weigh)?;
+    assert_eq!(weighed.status, Status::Done, "{:?}", weighed.error);
+    // The same mass again, out of a gesture, nothing left to follow: the plan and the write
+    // reach the document, the world does not follow.
+    bench.track.documents_reached = 0;
+    let again = bench.call("test.crate.mass.set", weigh)?;
+    assert_eq!(again.status, Status::Done, "{:?}", again.error);
+    assert!(again.undo.is_none(), "no step");
+    assert_eq!(bench.track.documents_reached, 2);
+    assert_eq!(bench.world_mass(CRATE)?, 7.5);
     Ok(())
 }

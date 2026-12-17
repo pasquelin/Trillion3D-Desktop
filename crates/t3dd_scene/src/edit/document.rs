@@ -28,12 +28,14 @@ use crate::edit::step::{
 };
 use crate::settings::SceneEditSettings;
 
-/// The refusal `error` of an edit, once its rollback is done: what the caller learns, whatever
-/// the rollback `undone` met.
+/// The refusal `error` of an edit, once its rollback `undone` is done: the refusal when the
+/// rollback gave everything back; `HalfDone` when it was refused too, the document as far as it
+/// got (never a refusal said as if nothing had changed).
 fn rolled_back<T>(error: impl Into<EditError>, undone: Result<T, EditError>) -> EditError {
-    // The rollback is best effort: the refusal is what the caller can act on.
-    let _ = undone;
-    error.into()
+    match undone {
+        Ok(_) => error.into(),
+        Err(_) => EditError::HalfDone,
+    }
 }
 
 /// What the redo of one change needs: the state of the document when its step was undone.
@@ -220,7 +222,10 @@ impl EditedDocument {
         // An edit that changes nothing, or is refused, leaves the revision where it was.
         let revision = self.document.revision;
         let applied = self.run(edit, label, gesture, ids, changes);
-        if !matches!(applied, Ok(Applied::Step(_) | Applied::GestureGoesOn)) {
+        if !matches!(
+            applied,
+            Ok(Applied::Step(_) | Applied::GestureGoesOn) | Err(EditError::HalfDone)
+        ) {
             self.document.revision = revision;
         }
         applied
@@ -768,12 +773,55 @@ impl EditedDocument {
     /// Gives back, the last first, what `parts` changed: the rollback of an edit refused
     /// midway, done to the end whatever one of them meets. `error`, the refusal, comes back.
     fn roll_back(&mut self, parts: &[Before], error: EditError) -> EditError {
+        let mut whole = true;
         for before in parts.iter().rev() {
-            if let Ok(Some(after)) = self.undo_change(before) {
-                self.spend(after);
+            match self.undo_change(before) {
+                Ok(Some(after)) => self.spend(after),
+                Ok(None) => {}
+                Err(_) => whole = false,
             }
         }
-        error
+        if whole { error } else { EditError::HalfDone }
+    }
+
+    /// Refuses, before anything changes, what moving `slot` back under `parent` (`None`: a root),
+    /// or taking it away from there, would refuse: a parent read only, the object's or the new
+    /// one, or a new parent under the object.
+    fn movable_back(&self, slot: ObjectSlot, parent: Option<ObjectSlot>) -> Result<(), EditError> {
+        let document = &self.document;
+        let read_only = |at: Option<ObjectSlot>| at.is_some_and(|at| document.is_read_only(at));
+        if read_only(document.parent(slot)) || read_only(parent) {
+            return Err(DocumentError::ReadOnly.into());
+        }
+        let mut above = parent;
+        while let Some(at) = above {
+            if at == slot {
+                return Err(DocumentError::Cycle.into());
+            }
+            above = document.parent(at);
+        }
+        Ok(())
+    }
+
+    /// Refuses, before anything changes, what taking the subtree of `slot` away would refuse:
+    /// its parent, or an object of the subtree, read only. Walked only on the undo of a
+    /// creation, never in a frame.
+    fn removable(&self, slot: ObjectSlot) -> Result<(), EditError> {
+        let document = &self.document;
+        if document
+            .parent(slot)
+            .is_some_and(|parent| document.is_read_only(parent))
+        {
+            return Err(DocumentError::ReadOnly.into());
+        }
+        let mut stack = vec![slot];
+        while let Some(at) = stack.pop() {
+            if document.is_read_only(at) {
+                return Err(DocumentError::ReadOnly.into());
+            }
+            stack.extend(document.children(Some(at)));
+        }
+        Ok(())
     }
 
     /// Gives the siblings of `renewed`, and `first` before them, their order keys of before.
@@ -1031,6 +1079,12 @@ impl EditedDocument {
         core::mem::take(&mut self.projection)
     }
 
+    /// Whether the world has nothing of the document left to follow: no change marked since
+    /// it last did.
+    pub(crate) fn followed(&self) -> bool {
+        self.marks.is_empty()
+    }
+
     /// Copies into `projection` what changed since the world last followed.
     pub(crate) fn fill_projection(&mut self, projection: &mut Projection) -> Result<(), EditError> {
         projection.fill(&self.document, &self.types, &mut self.marks)
@@ -1065,11 +1119,17 @@ impl EditedDocument {
                     }
                 }
                 Err(error) => {
-                    // The ones undone, from the first after it, are done again.
+                    // The ones undone, from the first after it, are done again; one refused
+                    // leaves the document half undone, its revision moved: said apart.
+                    let mut whole = true;
                     for again in changes.iter().skip(rank + 1) {
-                        if self.redo_change(step.number, again).is_ok() {
-                            self.mark_before(again, false);
+                        match self.redo_change(step.number, again) {
+                            Ok(()) => self.mark_before(again, false),
+                            Err(_) => whole = false,
                         }
+                    }
+                    if !whole {
+                        return Err(EditError::HalfDone);
                     }
                     self.document.revision = revision;
                     return Err(error);
@@ -1094,16 +1154,23 @@ impl EditedDocument {
         let changes = step.changes();
         for (rank, before) in changes.iter().enumerate() {
             if let Err(error) = self.redo_change(step.number, before) {
+                let mut whole = true;
                 for again in changes.iter().take(rank).rev() {
-                    if let Ok(after) = self.undo_change(again) {
-                        self.mark_before(again, true);
-                        if let Some(after) = after {
-                            self.redo.push(Redo {
-                                step: step.number,
-                                after,
-                            });
+                    match self.undo_change(again) {
+                        Ok(after) => {
+                            self.mark_before(again, true);
+                            if let Some(after) = after {
+                                self.redo.push(Redo {
+                                    step: step.number,
+                                    after,
+                                });
+                            }
                         }
+                        Err(_) => whole = false,
                     }
+                }
+                if !whole {
+                    return Err(EditError::HalfDone);
                 }
                 self.document.revision = revision;
                 return Err(error);
@@ -1173,16 +1240,27 @@ impl EditedDocument {
                 // No new key is made, none checked against the alphabet: they were the file's.
                 let slot = writable(&self.document, *object)?;
                 let (parent, after) = self.slots_of(*old)?;
+                // What `set_parent` refuses without the keys, checked before they change: the
+                // old and the new parent writable, the old parent not under the object.
+                self.movable_back(slot, parent)?;
                 self.give_back_keys(Some((slot, old_order)), renewed)?;
-                self.document.set_parent(slot, parent, after)?;
+                if self.document.set_parent(slot, parent, after).is_err() {
+                    // The keys are given back, the object not: half undone.
+                    return Err(EditError::HalfDone);
+                }
                 Ok(None)
             }
             Before::Created {
                 object, renewed, ..
             } => {
                 let slot = writable(&self.document, *object)?;
+                // What the removal refuses, checked before the keys change: its parent and its
+                // whole subtree writable.
+                self.removable(slot)?;
                 self.give_back_keys(None, renewed)?;
-                let removed = self.remove_kept(slot)?;
+                let Ok(removed) = self.remove_kept(slot) else {
+                    return Err(EditError::HalfDone);
+                };
                 Ok(Some(After::Subtree(Box::new(removed))))
             }
             Before::Added { tops, renewed, .. } => {
@@ -1460,5 +1538,59 @@ impl DocumentAccess for EditedDocument {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::Outcome;
+    use t3dd_base::{IdSource, SessionSeed};
+
+    use super::*;
+
+    #[test]
+    fn a_rollback_refused_is_said_apart() {
+        let refused = rolled_back(DocumentError::Cycle, Err::<(), _>(EditError::StepLost));
+        assert!(matches!(refused, EditError::HalfDone));
+        let whole = rolled_back(DocumentError::Cycle, Ok(()));
+        assert!(matches!(whole, EditError::Document(DocumentError::Cycle)));
+    }
+
+    #[test]
+    fn an_undo_refused_by_its_move_changes_no_key() -> Outcome {
+        let types = Arc::new(t3dd_ecs::TypeRegistry::new().freeze()?);
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let mut ids = IdSource::new(SessionSeed(45), 1)?;
+        let (moved, child) = (ids.next(), ids.next());
+        let mut key = String::new();
+        document.order_key_for(None, None, &mut key)?;
+        let slot = document.insert_object(moved, None, None, None, &key)?;
+        document.order_key_for(Some(slot), None, &mut key)?;
+        document.insert_object(child, Some(slot), None, None, &key)?;
+        // Another key among the roots, one the object could take.
+        let mut old_order = String::new();
+        document.order_key_for(None, Some(slot), &mut old_order)?;
+        let mut edited = EditedDocument::new(document, types, &SceneEditSettings::default());
+        let before = edited.document().order(slot).map(String::from);
+        // Back under its own child: refused, and refused before its key changes.
+        let back = Before::Place {
+            object: moved,
+            old: Place {
+                parent: Some(child),
+                after: None,
+            },
+            old_order: old_order.into(),
+            new: Place {
+                parent: None,
+                after: None,
+            },
+            renewed: Renewed::default(),
+        };
+        assert!(matches!(
+            edited.undo_change(&back),
+            Err(EditError::Document(DocumentError::Cycle))
+        ));
+        assert_eq!(edited.document().order(slot).map(String::from), before);
+        Ok(())
     }
 }

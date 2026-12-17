@@ -11,6 +11,8 @@
 mod documents;
 #[path = "common/placement.rs"]
 mod placement;
+#[path = "common/prepared.rs"]
+mod prepared;
 #[path = "common/written.rs"]
 mod written;
 
@@ -114,6 +116,18 @@ struct Lamp {
     power: f32,
 }
 
+/// A value that names another object.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.pointer")]
+struct Pointer {
+    target: Option<RawHandle>,
+}
+
+impl Component for Pointer {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Pointer>().with_role(Role::Authored);
+}
+
 impl Component for Crate {
     const DECL: &'static ComponentDecl =
         &ComponentDecl::of_cloneable::<Crate>().with_role(Role::Authored);
@@ -126,7 +140,7 @@ impl Component for Lamp {
 
 static EDIT_TYPES: ComponentSet = ComponentSet {
     module: "test",
-    components: &[Crate::DECL, Lamp::DECL, Placement::DECL],
+    components: &[Crate::DECL, Lamp::DECL, Placement::DECL, Pointer::DECL],
 };
 
 /// The component types of the tests, frozen.

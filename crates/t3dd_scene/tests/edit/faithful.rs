@@ -211,3 +211,25 @@ fn the_history_counts_what_a_step_holds() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_move_after_itself_under_another_parent_is_refused() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let at = revision(&mut bench)?;
+    // Right after itself, under its own parent: where it is, no step.
+    let stays = Edit::Move {
+        object: LAMP,
+        parent: None,
+        after: Some(LAMP),
+    };
+    assert!(!bench.call(&stays, StepGroup::Call)?);
+    // Under the floor, after itself: it is no child of the floor, refused.
+    let elsewhere = Edit::Move {
+        object: LAMP,
+        parent: Some(FLOOR),
+        after: Some(LAMP),
+    };
+    assert!(bench.call(&elsewhere, StepGroup::Call).is_err());
+    assert_eq!(revision(&mut bench)?, at);
+    Ok(())
+}

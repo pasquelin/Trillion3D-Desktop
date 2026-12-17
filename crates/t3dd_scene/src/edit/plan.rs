@@ -104,12 +104,17 @@ pub fn plan(
             after,
         } => {
             let slot = writable(document, object)?;
-            // Right after itself: where it is.
-            if after == Some(object) {
-                return Ok(());
-            }
             // The old parent and the new one both change.
             let old = document.parent(slot);
+            // Right after itself, under the parent it has: where it is. Under another parent,
+            // it is no sibling there: refused below.
+            let same_parent = match parent {
+                Some(parent) => old.and_then(|old| document.id(old)) == Some(parent),
+                None => old.is_none(),
+            };
+            if after == Some(object) && same_parent {
+                return Ok(());
+            }
             if let Some(old) = old
                 && document.is_read_only(old)
             {

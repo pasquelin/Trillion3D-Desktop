@@ -291,6 +291,17 @@ impl<T> OneOrMore<T> {
         }
     }
 
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    /// Keeps the first `len` items (never fewer than one); a list moved to the heap stays there.
+    fn truncate(&mut self, len: usize) {
+        if let Self::More(more) = self {
+            more.truncate(len.max(1));
+        }
+    }
+
     /// Adds `item`; the first second item moves the list to the heap.
     fn push(&mut self, item: T) {
         match self {
@@ -390,14 +401,12 @@ impl UndoEntry for SceneStep {
         }
         // New fields of the same gesture: their old values join the step, all or none. The
         // document made `next` only from changes a gesture joins, so each copies.
-        let mut copies = Vec::with_capacity(next.changes().len());
+        let kept = self.changes.len();
         for change in next.changes() {
             let Some(copy) = change.duplicate() else {
+                self.changes.truncate(kept);
                 return false;
             };
-            copies.push(copy);
-        }
-        for copy in copies {
             self.changes.push(copy);
         }
         for key in next.keys() {
