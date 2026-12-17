@@ -649,6 +649,14 @@ mod tests {
         )
     }
 
+    /// Each file found, with the module it belongs to.
+    fn files_and_modules(found: &[FileFound]) -> Vec<(&str, &str)> {
+        found
+            .iter()
+            .map(|found| (found.file.as_str(), found.module.as_str()))
+            .collect()
+    }
+
     #[test]
     fn a_file_of_aids_in_a_build_is_found() -> Result<()> {
         let text = "/w/target/release/editor: /w/crates/a/src/lib.rs \
@@ -693,12 +701,8 @@ mod tests {
                      /x/test_support/w/crates/a/src/probe/built.rs \
                      /x/test_support/w/my\\ folder/src/probe/built.rs\n";
         let found = files(under, root)?;
-        let named: Vec<(&str, &str)> = found
-            .iter()
-            .map(|found| (found.file.as_str(), found.module.as_str()))
-            .collect();
         assert_eq!(
-            named,
+            files_and_modules(&found),
             [
                 ("crates/a/src/test_support.rs", "test_support"),
                 ("crates/a/build/test_support.rs", "test_support"),
@@ -727,12 +731,8 @@ mod tests {
             "/w",
             &[Path::new("/apart/target"), Path::new("/elsewhere/build")],
         )?;
-        let named: Vec<(&str, &str)> = found
-            .iter()
-            .map(|found| (found.file.as_str(), found.module.as_str()))
-            .collect();
         assert_eq!(
-            named,
+            files_and_modules(&found),
             [(
                 "/elsewhere/build/release/build/a/1/out/test_support.rs",
                 "test_support"
