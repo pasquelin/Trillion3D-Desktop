@@ -195,15 +195,6 @@ pub(crate) struct ShaderPrepareSettings {
               origin = "reasoning: (§9): 2,000 pipelines at 50 ms take about 6 s on sixteen workers; 10 s says an abnormal gate on an ordinary machine",
               sources = "project, user", writer = author)]
     pub warn_after_ms: u32,
-
-    /// How often the module reads the state of its creations in flight, while it has some: until
-    /// the layer wakes the module at the end of a creation (`gpu` amendment 78, lot
-    /// `gpu-pipelines-vie`), which makes it unneeded.
-    #[reflect(range(1..=1_000), unit = "ms")]
-    #[setting(default = 10, machine = none,
-              origin = "reasoning: (amendment 3 point 15): a creation takes from 1 to 50 ms; reading every 10 ms ends the gate at most 10 ms late, at the cost of one reading of a few counters",
-              sources = "project, user", writer = author)]
-    pub poll_ms: u32,
 }
 
 /// The settings `shader.inventory.*`.

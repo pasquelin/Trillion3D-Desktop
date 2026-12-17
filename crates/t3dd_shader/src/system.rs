@@ -16,9 +16,9 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::{MonotonicClock, NS_PER_US};
 use t3dd_collections::{ContentHash, FastMap, FastSet, NameId};
 use t3dd_gpu::{
-    ConstantValue, FixedState, GpuDevice, PieceUse, PipelineDesc, PipelineFallbacks, PipelineId,
-    PipelineKey, PipelineKind, PipelineReads, PipelineSort, PipelineState, SealedArtifact,
-    StageEntry, TargetShape, VerifiedPackage,
+    ConstantValue, DeviceId, FixedState, GpuDevice, GpuError, PieceUse, PipelineDesc,
+    PipelineFallbacks, PipelineId, PipelineKey, PipelineKind, PipelineReads, PipelineSort,
+    PipelineState, SealedArtifact, StageEntry, TargetShape, VerifiedPackage,
 };
 use t3dd_shader_package::format::{
     ArchivedPipelineSortRecord, ArchivedReach, GROUP_AXES, PackageApi, STAGES_PER_PIPELINE, Stage,
@@ -478,6 +478,16 @@ pub struct ShaderSystem {
     later_keys: FastSet<u64>,
     queued: FastSet<u64>,
     in_flight: Vec<usize>,
+    /// The device served, by its number in the module `gpu`: its state is the one this system
+    /// holds (tables, gate, cases known, owners).
+    served: Option<DeviceId>,
+    /// The pipelines the module forgot (their package unloaded) that the layer has not taken back
+    /// yet: one still pending, or one a held pipeline falls back on (`gpu.pipeline_in_use`), is
+    /// given back at a later point of service.
+    forgotten: Vec<PipelineId>,
+    /// A giving back is owed at the next point of service: pipelines forgotten since, or the
+    /// queue of the retirements of the layer was full.
+    give_back_due: bool,
     /// The neutral matters of each slot (family, pass), in the order of their loadings, kept with
     /// the declarations and the unloadings: a creation finds the last one loaded without walking
     /// the recipes, and one unloaded leaves its place to the one before.
@@ -660,6 +670,9 @@ impl ShaderSystem {
             later_keys: FastSet::default(),
             queued: FastSet::default(),
             in_flight: Vec::new(),
+            served: None,
+            forgotten: Vec::new(),
+            give_back_due: false,
             neutrals: FastMap::default(),
             loads: 0,
             gate: LoadGate::new(),
@@ -731,9 +744,44 @@ impl ShaderSystem {
         self.config
     }
 
-    /// The gate of loading, for the façade.
-    pub fn load_gate(&self) -> LoadGate {
+    /// The gate of loading of `device`, for the façade: for a device the module does not serve, a
+    /// gate that waits for nothing, as nothing of that device is prepared.
+    pub fn load_gate(&self, device: DeviceId) -> LoadGate {
+        if self.served == Some(device) {
+            self.gate.clone()
+        } else {
+            LoadGate::new()
+        }
+    }
+
+    /// The gate of loading of the device served.
+    pub(crate) fn gate(&self) -> LoadGate {
         self.gate.clone()
+    }
+
+    /// The device the module serves, by its number (`gpu.md` amendment 78 line 4): set by the
+    /// first point of service or the first request that reaches one; one device at a time until
+    /// several GPUs are served (lot `gpu-L9`).
+    pub(crate) fn served(&self) -> Option<DeviceId> {
+        self.served
+    }
+
+    /// Notes the device the point of service reached.
+    pub(crate) fn serve_device(&mut self, device: DeviceId) {
+        self.served = Some(device);
+    }
+
+    /// Whether `device` is the device served, the first device named being taken as it.
+    ///
+    /// # Errors
+    ///
+    /// `shader.no_device` for another device.
+    fn on_device(&mut self, device: DeviceId) -> Result<(), ShaderError> {
+        if *self.served.get_or_insert(device) == device {
+            Ok(())
+        } else {
+            Err(ShaderError::NoDevice)
+        }
     }
 
     /// Whether the loading was said done.
@@ -900,8 +948,10 @@ impl ShaderSystem {
     /// another package draws with a neutral matter it holds that no other loaded package can take
     /// over (each such recipe counted as an owner, `shader.package_in_use`): its fallback would go
     /// with it. Its creations waiting in the queue of
-    /// the gate leave it, as ended without failure. Its pipelines are forgotten by the module; the
-    /// layer keeps them until its device closes, as it destroys no pipeline yet.
+    /// the gate leave it, as ended without failure. Its pipelines are forgotten by the module and
+    /// given back to the layer at the next point of service (`GpuDevice::release_pipeline`), one
+    /// still pending once it ends; the layer gives their native objects back after the last
+    /// submission that may bind them.
     ///
     /// # Errors
     ///
@@ -1040,6 +1090,7 @@ impl ShaderSystem {
     fn forget_made(&mut self, gone: impl Fn(RecipeId) -> bool) {
         let gate = &self.gate;
         let per_need = &mut self.counts.per_need;
+        let forgotten = &mut self.forgotten;
         self.made.retain_mut(|made| {
             made.aliases.retain(|(recipe, _)| !gone(*recipe));
             if !gone(made.recipe) {
@@ -1059,9 +1110,73 @@ impl ShaderSystem {
                     gate.leave(false);
                 }
             }
+            forgotten.push(made.pipeline);
             false
         });
+        self.give_back_due |= !self.forgotten.is_empty();
         self.reindex();
+    }
+
+    /// Gives back to the layer the pipelines forgotten, in passes until one gives nothing back,
+    /// so that a pipeline that falls back on another goes first; one still pending, or one a held
+    /// pipeline falls back on, stays for a later point of service. Off the image.
+    fn give_back_forgotten(&mut self, device: &GpuDevice) {
+        self.give_back_due = false;
+        let mut full = false;
+        loop {
+            let before = self.forgotten.len();
+            self.forgotten
+                .retain(|pipeline| match device.release_pipeline(*pipeline) {
+                    Err(GpuError::PipelineInUse { .. }) => true,
+                    Err(GpuError::RetireFull { .. }) => {
+                        full = true;
+                        true
+                    }
+                    // Given back, gone already, or refused for good by the realization.
+                    _ => false,
+                });
+            if self.forgotten.is_empty() || self.forgotten.len() == before || full {
+                break;
+            }
+        }
+        // The queue of the retirements full: tried again at the next point of service.
+        self.give_back_due = full;
+    }
+
+    /// Gives back to the layer the pipelines no content asks any more (`shader.trim`): each made
+    /// one without an owner, its creation ended, that the layer takes back (one a held pipeline
+    /// falls back on stays), in passes so that a pipeline that falls back on another goes first;
+    /// the fallbacks of a recipe (its variant with branches, its neutral matter) stay while it is
+    /// loaded. The pipelines given back are forgotten, and the table built again. How many were
+    /// given back. Off the image.
+    pub(crate) fn trim(&mut self, device: &GpuDevice) -> u32 {
+        let mut given: FastSet<PipelineId> = FastSet::default();
+        loop {
+            let before = given.len();
+            for made in &self.made {
+                let unowned = made.owners == 0
+                    && made.state != MadeState::Pending
+                    && made.quality == PipelineQuality::Specialized
+                    && !given.contains(&made.pipeline);
+                if unowned
+                    && matches!(
+                        device.release_pipeline(made.pipeline),
+                        Ok(()) | Err(GpuError::StaleHandle { .. })
+                    )
+                {
+                    given.insert(made.pipeline);
+                }
+            }
+            if given.len() == before {
+                break;
+            }
+        }
+        if !given.is_empty() {
+            self.made.retain(|made| !given.contains(&made.pipeline));
+            self.reindex();
+            self.changed = true;
+        }
+        t3dd_base::saturated_u32(given.len())
     }
 
     /// The maps from a key and from a pipeline to the rank of its record, made again.
@@ -1797,6 +1912,7 @@ impl ShaderSystem {
         need: Need,
         owner: OwnerKey,
     ) -> Result<Resolved, ShaderError> {
+        self.on_device(device.id())?;
         let decl = self.recipe(recipe).ok_or(ShaderError::UnknownRecipe)?;
         let branching = decl.branching;
         let (variant, quality) = match decl
@@ -2173,9 +2289,11 @@ impl ShaderSystem {
     /// `shader.unknown_pipeline`: nothing is admitted.
     pub fn admit_shape(
         &mut self,
+        device: DeviceId,
         pipelines: &[PipelineId],
         owner: OwnerKey,
     ) -> Result<(), ShaderError> {
+        self.on_device(device)?;
         let ranks = pipelines
             .iter()
             .map(|pipeline| self.by_pipeline.get(pipeline).copied())
@@ -2192,9 +2310,13 @@ impl ShaderSystem {
         Ok(())
     }
 
-    /// Releases every pipeline `owner` holds. They stay resident (Q-10): giving one back would
-    /// create it again after the loading.
-    pub fn release(&mut self, owner: OwnerKey) -> u32 {
+    /// Releases every pipeline `owner` holds on `device`: none on a device the module does not
+    /// serve. They stay resident (Q-10): giving one back would create it again after the loading;
+    /// `shader.trim` gives back those no content asks.
+    pub fn release(&mut self, device: DeviceId, owner: OwnerKey) -> u32 {
+        if self.served != Some(device) {
+            return 0;
+        }
         let Some(held) = self.owners.remove(&owner) else {
             return 0;
         };
@@ -2206,52 +2328,57 @@ impl ShaderSystem {
         t3dd_base::saturated_u32(held.len())
     }
 
-    /// The pipelines no owner holds (`shader.trim`): what would be given back.
+    /// The pipelines no owner holds (`shader.trim`): what may be given back.
     pub(crate) fn unowned(&self) -> u32 {
         t3dd_base::saturated_u32(self.made.iter().filter(|made| made.owners == 0).count())
     }
 
-    /// One point of service: reads the ends of the creations in flight, hands the gate as many
-    /// creations from its queue as `shader.prepare.in_flight` allows, and empties the deposits
-    /// of unforeseen cases into the capture. Whether the table of the variants must be built
-    /// again.
-    pub(crate) fn serve(&mut self, device: &GpuDevice) -> (bool, Drained) {
+    /// One point of service: reads the ends of the creations that `ended` names (the layer gives
+    /// them at each end, `gpu.md` amendment 78 line 1), or of every creation in flight when
+    /// `reread` (ends lost to a full ring, or the first watch of the device); gives back to the
+    /// layer the pipelines forgotten that wait to be; hands the gate as many creations from its
+    /// queue as `shader.prepare.in_flight` allows, and empties the deposits of unforeseen cases
+    /// into the capture. Whether the table of the variants must be built again.
+    pub(crate) fn serve(
+        &mut self,
+        device: &GpuDevice,
+        ended: &[PipelineId],
+        reread: bool,
+    ) -> (bool, Drained) {
         let _zone = t3dd_profiling::cpu_zone!("shader.serve");
+        let mut ends = Ends {
+            device,
+            counts: &mut self.counts,
+            durations: &mut self.durations,
+            gate: &self.gate,
+            changed: &mut self.changed,
+            now: self.clock.now().0,
+        };
         // In place: no buffer per point of service.
         let made = &mut self.made;
-        let counts = &mut self.counts;
-        let durations = &mut self.durations;
-        let gate = &self.gate;
-        let changed = &mut self.changed;
-        let now = self.clock.now().0;
-        self.in_flight.retain(|rank| {
-            let Some(made) = made.get_mut(*rank) else {
-                return false;
-            };
-            let need = &mut counts.per_need[made.need.rank()];
-            let state = match device.pipeline_state(made.pipeline) {
-                PipelineState::Pending => return true,
-                PipelineState::Ready => {
-                    counts.ready += 1;
-                    need.ready += 1;
-                    MadeState::Ready
+        if reread {
+            self.in_flight
+                .retain(|rank| made.get_mut(*rank).is_some_and(|made| !ends.read(made)));
+        } else if !ended.is_empty() {
+            for pipeline in ended {
+                if let Some(made) = self
+                    .by_pipeline
+                    .get(pipeline)
+                    .and_then(|rank| made.get_mut(*rank))
+                    .filter(|made| made.state == MadeState::Pending)
+                {
+                    ends.read(made);
                 }
-                PipelineState::Failed { .. } => {
-                    counts.failed += 1;
-                    need.failed += 1;
-                    MadeState::Failed
-                }
-            };
-            let took = now.saturating_sub(made.asked_ns) / NS_PER_US;
-            made.took_us = Some(took);
-            durations.record(took);
-            made.state = state;
-            if made.in_gate {
-                gate.leave(state == MadeState::Failed);
             }
-            *changed = true;
-            false
-        });
+            self.in_flight.retain(|rank| {
+                made.get(*rank)
+                    .is_some_and(|made| made.state == MadeState::Pending)
+            });
+        }
+        // An end may free a pipeline to give back: one pending, or a fallback.
+        if self.give_back_due || !ended.is_empty() || reread {
+            self.give_back_forgotten(device);
+        }
         // The pause suspends the creations outside the gate only: those of the gate go on.
         self.serve_parked(device);
         let limit = self.in_flight_limit();
@@ -2442,6 +2569,46 @@ impl ShaderSystem {
             t3dd_base::saturated_u32(self.queue.len().saturating_add(self.later.len())),
             t3dd_base::saturated_u32(self.in_flight.len()),
         )
+    }
+}
+
+/// What reads the end of a creation at a point of service: the device, and what an end changes.
+struct Ends<'a> {
+    device: &'a GpuDevice,
+    counts: &'a mut ShaderCounts,
+    durations: &'a mut Durations,
+    gate: &'a LoadGate,
+    changed: &'a mut bool,
+    now: u64,
+}
+
+impl Ends<'_> {
+    /// Reads the state of the creation of `made` on the device: whether it ended, its end then
+    /// counted, timed and taken out of the gate.
+    fn read(&mut self, made: &mut Made) -> bool {
+        let need = &mut self.counts.per_need[made.need.rank()];
+        let state = match self.device.pipeline_state(made.pipeline) {
+            PipelineState::Pending => return false,
+            PipelineState::Ready => {
+                self.counts.ready += 1;
+                need.ready += 1;
+                MadeState::Ready
+            }
+            PipelineState::Failed { .. } => {
+                self.counts.failed += 1;
+                need.failed += 1;
+                MadeState::Failed
+            }
+        };
+        let took = self.now.saturating_sub(made.asked_ns) / NS_PER_US;
+        made.took_us = Some(took);
+        self.durations.record(took);
+        made.state = state;
+        if made.in_gate {
+            self.gate.leave(state == MadeState::Failed);
+        }
+        *self.changed = true;
+        true
     }
 }
 

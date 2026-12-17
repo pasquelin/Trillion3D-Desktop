@@ -714,6 +714,16 @@ impl EndWatchers {
         PipelineEnds { inbox }
     }
 
+    /// Wakes every watcher whose last `take` was not followed by a wake yet, no end told: what the
+    /// end of the loading does, so that a module reads it at once (`GpuDevice::loading_done`).
+    pub(crate) fn wake_all(&self) {
+        for inbox in self.watchers().iter().filter_map(Weak::upgrade) {
+            if !inbox.woken.swap(true, Ordering::SeqCst) {
+                inbox.wake.wake();
+            }
+        }
+    }
+
     /// Tells every watcher that the creation of `id` ended, and wakes it when its last `take` was
     /// not followed by a wake yet. On the worker that
     /// ended it, off the image.

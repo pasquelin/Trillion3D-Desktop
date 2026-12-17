@@ -142,11 +142,11 @@ fn unknown_pipeline_in_a_shape_is_refused() {
     let mut system = system();
     let foreign = PipelineId::from_raw(handle_at(7));
     assert_eq!(
-        system.admit_shape(&[foreign], OwnerKey(42)),
+        system.admit_shape(DeviceId(0), &[foreign], OwnerKey(42)),
         Err(ShaderError::UnknownPipeline { owner: 42 })
     );
-    assert_eq!(system.admit_shape(&[], OwnerKey(42)), Ok(()));
-    assert_eq!(system.load_gate().pending(), 0);
+    assert_eq!(system.admit_shape(DeviceId(0), &[], OwnerKey(42)), Ok(()));
+    assert_eq!(system.gate().pending(), 0);
 }
 
 /// `wait_offline_refused_on_real_time_clock`: `wait_offline` under a clock of real time is

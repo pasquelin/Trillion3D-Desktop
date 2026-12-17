@@ -864,7 +864,10 @@ fn released_pipeline_waits_for_its_last_submission() {
     let value = realization.simulate_submission(main);
     assert_eq!(device.release_pipeline(id), Ok(()));
     let stale = GpuError::StaleHandle { object: "pipeline" };
-    assert_eq!(device.pipeline_state(id), PipelineState::Failed { error: stale });
+    assert_eq!(
+        device.pipeline_state(id),
+        PipelineState::Failed { error: stale }
+    );
     assert_eq!(recorded(&device, id), Err(stale));
     assert_eq!(device.release_pipeline(id), Err(stale));
     assert_eq!(device.pipeline_counts().released, 1);
@@ -886,7 +889,10 @@ fn released_pipeline_waits_for_its_last_submission() {
     assert_ne!(again, id);
     run_all(&device);
     assert_eq!(device.pipeline_state(again), PipelineState::Ready);
-    assert_eq!(device.pipeline_state(id), PipelineState::Failed { error: stale });
+    assert_eq!(
+        device.pipeline_state(id),
+        PipelineState::Failed { error: stale }
+    );
 }
 
 /// `pipeline_used_as_fallback_is_not_released` (amendment 78 line 2): a pipeline a held pipeline
@@ -946,13 +952,21 @@ fn pipeline_used_as_fallback_is_not_released() {
 }
 
 /// `loading_done_read_by_a_module` (amendment 78 line 3): the end of the loading the host says is
-/// read by a module, one load, from the moment it is said.
+/// read by a module, one load, from the moment it is said; the watchers of the ends are woken by
+/// it, so that a module reads it at once. Fault seen failing: a module that learns the end of the
+/// loading only at an unrelated point of service.
 #[test]
 fn loading_done_read_by_a_module() {
     let device = device();
+    let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
     assert!(!device.loading_done());
+    assert!(!ends.woken());
     device.mark_loading_done();
     assert!(device.loading_done());
+    assert!(ends.woken());
+    let mut ended = Vec::new();
+    assert!(!ends.take(&mut ended));
+    assert!(ended.is_empty());
 }
 
 /// A request never waits for the lock of the shared bytes: held by another thread, its bytes are

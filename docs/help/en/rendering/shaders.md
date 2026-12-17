@@ -70,7 +70,7 @@ module `gpu`.
 | `shader.package.load` | reads a package, or every package of a folder (its regular files only), in the background |
 | `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot; the refusal names those owners and recipes |
 | `shader.stats.read` | the counters of the module: per need, pipelines asked of the layer, ready, failed (a variant that shares a pipeline by its key counts as deduplicated, not asked); created after the loading (read from the layer); unforeseen cases and uses in fallback; passes skipped; deposits lost; durations of creation (median, 99th centile, longest); progress of the gate |
-| `shader.trim` | counts the pipelines no content asks |
+| `shader.trim` | gives back to the layer the specialized pipelines no content asks (the fallbacks of a loaded recipe and a pipeline another one falls back on stay); the layer gives their native objects back after the last submission that may bind them |
 
 Events: `shader.package_loaded`, `shader.package_refused` (the number of its code, which never
 changes: a new code takes the next free number), `shader.package_unloaded`,
@@ -94,7 +94,6 @@ closing; the loading goes on). Each is said at a point of service of the module.
 | `shader.prepare.in_flight` | empty: `shader.prepare.in_flight_per_core` times the allowed cores | the creations handed to the layer at once; an entry waits until its fallbacks still to create fit with it |
 | `shader.prepare.in_flight_per_core` | 2 (not measured yet) | the creations in flight per allowed core when `shader.prepare.in_flight` is empty: one running and one waiting (1 to 16) |
 | `shader.prepare.warn_after_ms` | 10,000 | how long the gate may stay closed before it is said (`shader.gate_late`) |
-| `shader.prepare.poll_ms` | 10 | how often the creations in flight are read, while one is |
 | `shader.inventory.capture` | empty: on in development, off in a shipped game | whether the unforeseen cases are captured |
 | `shader.package.dir` | empty: the output of the preparation of the project, once a module is given the folder of its project; until then empty reads nothing at the opening | the folder the packages are read from at the opening |
 | `shader.package.keep_bytes` | empty: given back only when nothing can create after the gate (a shipped game, the policy in force `never`, no reloading) | whether the bytes of the artifacts stay after the gate; a creation that finds them given back reads its package again in the background, once at a time |
@@ -117,13 +116,13 @@ closing; the loading goes on). Each is said at a point of service of the module.
 
 - Only the scope `build` of `shader.prepare.run` is written; `reconfigure` comes with the
   creations ahead and of reconfiguration.
-- The layer destroys no pipeline yet: `shader.trim` counts, it gives nothing back, and an
-  unloaded package's pipelines stay with the layer until its device closes.
 - `fast_link` behaves as `never` until the pieces by API exist.
-- The ends of the creations are read by the point of service while one is in flight, every
-  `shader.prepare.poll_ms`, until the layer wakes the module at each end.
-- One device per module: the argument `device?` of the commands comes with the identifier of a
-  device in the layer.
+- One device served at a time, until several GPUs: the argument `device?` of the commands (the
+  number of the device in the module `gpu`, as `gpu.status` says it) names that device, any other
+  is refused (`shader.no_device`); the gate and the table of another device wait for nothing and
+  hold nothing.
+- The end of the loading is the layer's (`GpuDevice::mark_loading_done`, said by the host): until
+  the host says it, the module stays in its loading.
 - `shader.package.dir` empty reads nothing at the opening, and `shader.package.load` takes a path
   of the system, until a module is given the folder of its project.
 - `shader.prepare.in_flight` empty is `shader.prepare.in_flight_per_core` (2) times the allowed
@@ -140,8 +139,10 @@ closing; the loading goes on). Each is said at a point of service of the module.
 `crates/t3dd_shader_package/` (the format, its checked reading); `crates/t3dd_shader/src/`
 (`system.rs`, `variants.rs`, `gate.rs`, `order.rs`, `known.rs`, `durations.rs`, `module.rs`,
 `commands/mod.rs`, `settings/mod.rs`). What leaves the crate: `ShaderSystem` (`request`,
-`admit_shape`, `release`, `load_gate`, `unload_package`, `declare`), `ShaderState` (its `system`
-and its published `table`), `VariantTable` (`get`, `fill_list`) and `ListFill`, `LoadGate`
+`admit_shape`, `release`, `load_gate`, `unload_package`, `declare`; each names its device, a
+`t3dd_gpu::DeviceId`, `request` by the device it creates on), `ShaderState` (its `system`, its
+published `table` and `variant_table` of a device), `VariantTable` (`get`, `fill_list`) and
+`ListFill`, `LoadGate`
 (`pending`, `failed`), `RecipeDecl`, `ShaderError`, the handles and words of the recipes
 (`RecipeId`, `PackageId`, `OwnerKey`, `AxisValues`, `AxisKind`, `Need`, `PipelineQuality`,
 `Resolved`), the module (`MODULE`, `MODULE_NAME`, `ShaderModule`) and its settings

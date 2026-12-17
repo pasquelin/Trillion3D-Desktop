@@ -36,8 +36,7 @@ use crate::commands::status::{GpuState, module_device};
 use crate::encode::tests::{blocks_of, buffer, fill_word, kept_copy_word, words};
 use crate::encode::{ImageTape, NativeEncodeTask};
 use crate::image_gate::{
-    DeviceId,
-    ImageAccess, ImageTapesOutcome, ImageTapesSlot, LendTapesTask, TakeBackTapesTask,
+    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesSlot, LendTapesTask, TakeBackTapesTask,
 };
 use crate::queue::QueueRole;
 use crate::retire::tests::{DEVICE_ENDED, EndLog, SYSTEM_ENDED, device, ends_noted_in};

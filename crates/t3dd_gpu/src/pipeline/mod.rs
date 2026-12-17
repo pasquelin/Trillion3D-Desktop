@@ -1209,13 +1209,15 @@ impl GpuDevice {
     }
 
     /// Says the loading ended (C-3): every pipeline asked from now on counts in
-    /// `created_after_load`. Called by the host once the scene is ready; the cache of the driver
-    /// is written then, by a work of the background. Once: a second call does nothing.
+    /// `created_after_load`. Called by the host once the scene is ready; the watchers of the ends
+    /// are woken, so that a module reads it at once (`loading_done`); the cache of the driver is
+    /// written then, by a work of the background. Once: a second call does nothing.
     pub fn mark_loading_done(&self) {
         let shared = &self.pipelines.shared;
         if shared.table.loading_done.swap(true, Ordering::AcqRel) {
             return;
         }
+        shared.ends.wake_all();
         // Written once the creations asked before are made: now if none waits, else at the end
         // of the last work that makes them (`after_work`, node S3).
         shared.cache.after_loading.store(true, Ordering::Release);

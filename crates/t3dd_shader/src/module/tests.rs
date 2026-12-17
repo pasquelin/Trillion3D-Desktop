@@ -224,7 +224,7 @@ fn a_folder_not_listed_is_unreadable() {
     ));
 }
 
-/// The pace of a module of the default settings, its period 10 ms, its warning 10 s.
+/// The pace of a module of the default settings, its warning 10 s.
 fn pacing() -> Pacing<u32> {
     Pacing::new(&ShaderSettings::default())
 }
@@ -232,47 +232,34 @@ fn pacing() -> Pacing<u32> {
 /// Fixed (format): a moment of the clock of the tests, far from its start.
 const NOW: u64 = 7_000_000_000;
 
-/// The due of service is a moment of the clock: now plus the period while a creation is in flight,
-/// none at rest. Fault seen failing: a constant due, 10 ms after the start of the clock, always
-/// past, which served the module at every image.
+/// The due of service is a moment of the clock, set only to say a gate closed too long: never a
+/// period, a creation in flight or not (its end asks the service itself, `gpu.md` amendment 78
+/// line 1). Fault seen failing: a due at every point of service while a creation runs, which
+/// polled the creations.
 #[test]
 fn the_due_follows_the_clock() {
     let mut pacing = pacing();
-    let _ = pacing.end_of_service(NOW, true, true, None);
-    assert_eq!(pacing.due, Some(NOW + 10 * NS_PER_MS));
-    let _ = pacing.end_of_service(NOW, true, false, None);
+    let _ = pacing.end_of_service(NOW, None);
+    assert_eq!(pacing.due, None);
+    let _ = pacing.end_of_service(NOW, Some(1));
+    assert_eq!(
+        pacing.due,
+        Some(NOW + u64::from(ShaderSettings::default().prepare.warn_after_ms) * NS_PER_MS)
+    );
+    let _ = pacing.end_of_service(NOW, None);
     assert_eq!(pacing.due, None);
 }
 
-/// The loading ends without any package asked, once the gate is open; with a reading in flight or
-/// a package asked, not before. Fault seen failing: no `shader.package.dir`, no end of the
-/// loading ever, and the policy `never` creating during the game.
-#[test]
-fn the_loading_ends_without_a_package() {
-    let mut pacing = pacing();
-    assert!(!pacing.end_of_service(NOW, false, false, None).loading_done);
-    pacing.reading = Some(1);
-    assert!(!pacing.end_of_service(NOW, true, false, None).loading_done);
-    let _ = pacing.ended(1, true);
-    assert!(
-        !pacing
-            .end_of_service(NOW, true, false, Some(1))
-            .loading_done
-    );
-    assert!(pacing.end_of_service(NOW, true, false, None).loading_done);
-    assert!(!pacing.end_of_service(NOW, true, false, None).loading_done);
-}
-
-/// A building of the table that could not be posted, or that was lost, is owed and posted again:
-/// the module wants a point of service for it. Fault seen failing: the change taken at the failed
+/// A building of the table that could not be posted, or that was lost, is owed and posted again
+/// at the next post: no due of service for it. Fault seen failing: the change taken at the failed
 /// post and never built.
 #[test]
 fn a_lost_table_is_built_again() {
     let mut pacing = pacing();
     assert!(pacing.table_wanted(true));
     pacing.table_posted(None);
-    let _ = pacing.end_of_service(NOW, true, false, None);
-    assert_eq!(pacing.due, Some(NOW + 10 * NS_PER_MS));
+    let _ = pacing.end_of_service(NOW, None);
+    assert_eq!(pacing.due, None);
     assert!(pacing.table_wanted(false));
     pacing.table_posted(Some(4));
     assert!(!pacing.table_wanted(true));
@@ -300,29 +287,17 @@ fn a_lost_reading_is_said() {
 fn a_gate_closed_too_long_is_said() {
     let mut pacing = pacing();
     let warn = 10_000 * NS_PER_MS;
-    assert_eq!(
-        pacing.end_of_service(NOW, true, false, Some(1)).late_ms,
-        None
-    );
+    assert_eq!(pacing.end_of_service(NOW, Some(1)).late_ms, None);
     assert_eq!(pacing.due, Some(NOW + warn));
     assert_eq!(
-        pacing
-            .end_of_service(NOW + warn, true, false, Some(1))
-            .late_ms,
+        pacing.end_of_service(NOW + warn, Some(1)).late_ms,
         Some(10_000)
     );
+    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(1)).late_ms, None);
+    let _ = pacing.end_of_service(NOW + 2 * warn, None);
+    let _ = pacing.end_of_service(NOW + 3 * warn, Some(2));
     assert_eq!(
-        pacing
-            .end_of_service(NOW + 2 * warn, true, false, Some(1))
-            .late_ms,
-        None
-    );
-    let _ = pacing.end_of_service(NOW + 2 * warn, true, false, None);
-    let _ = pacing.end_of_service(NOW + 3 * warn, true, false, Some(2));
-    assert_eq!(
-        pacing
-            .end_of_service(NOW + 4 * warn, true, false, Some(2))
-            .late_ms,
+        pacing.end_of_service(NOW + 4 * warn, Some(2)).late_ms,
         Some(10_000)
     );
 }
@@ -334,24 +309,15 @@ fn a_gate_closed_too_long_is_said() {
 fn a_gate_closed_again_unseen_is_said_again() {
     let mut pacing = pacing();
     let warn = 10_000 * NS_PER_MS;
-    let _ = pacing.end_of_service(NOW, true, false, Some(1));
+    let _ = pacing.end_of_service(NOW, Some(1));
     assert_eq!(
-        pacing
-            .end_of_service(NOW + warn, true, false, Some(1))
-            .late_ms,
+        pacing.end_of_service(NOW + warn, Some(1)).late_ms,
         Some(10_000)
     );
-    assert_eq!(
-        pacing
-            .end_of_service(NOW + 2 * warn, true, false, Some(2))
-            .late_ms,
-        None
-    );
+    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(2)).late_ms, None);
     assert_eq!(pacing.due, Some(NOW + 3 * warn));
     assert_eq!(
-        pacing
-            .end_of_service(NOW + 3 * warn, true, false, Some(2))
-            .late_ms,
+        pacing.end_of_service(NOW + 3 * warn, Some(2)).late_ms,
         Some(10_000)
     );
 }
@@ -420,10 +386,10 @@ fn idle_shader_module_does_nothing_per_image() {
         panic!("the reference device");
     };
     let mut system = system();
-    let _ = system.serve(&device);
+    let _ = system.serve(&device, &[], false);
     let mut served = (true, crate::known::Drained::default());
     let counted = allocations_of!(|| {
-        served = system.serve(&device);
+        served = system.serve(&device, &[], false);
     });
     assert_eq!(counted, 0);
     assert!(!served.0);
