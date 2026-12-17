@@ -1839,18 +1839,14 @@ impl<'a> ReflectReader<'a> {
                 _ => return self.fail(event, span, 0, mismatch),
             };
             // The variant changes now; a tuple refused at its end puts it back.
-            let undo = if switching {
-                match self.select_with_undo(&owner, peel, desc, current, rank) {
-                    Ok(undo) => undo.of_frame(owner, peel),
-                    Err(error) => {
-                        if let Shape::Table { seen_at, .. } = opened {
-                            self.stacks.seen.truncate(seen_at);
-                        }
-                        return self.fail(event, span, 0, bare(error));
+            let undo = match self.select_with_undo(&owner, peel, desc, current, rank) {
+                Ok(undo) => undo.of_frame(owner, peel),
+                Err(error) => {
+                    if let Shape::Table { seen_at, .. } = opened {
+                        self.stacks.seen.truncate(seen_at);
                     }
+                    return self.fail(event, span, 0, bare(error));
                 }
-            } else {
-                Undo::Nothing
             };
             self.open(opened, 0, span, undo);
             return Ok(());
@@ -1875,13 +1871,9 @@ impl<'a> ReflectReader<'a> {
             self.pop_steps(1);
             return result;
         }
-        let undo = if switching {
-            match self.select_with_undo(&owner, peel, desc, current, rank) {
-                Ok(undo) => undo,
-                Err(error) => return self.fail(event, span, 0, bare(error)),
-            }
-        } else {
-            VariantUndo::Nothing
+        let undo = match self.select_with_undo(&owner, peel, desc, current, rank) {
+            Ok(undo) => undo,
+            Err(error) => return self.fail(event, span, 0, bare(error)),
         };
         self.push_step(0);
         // The value puts the variant back if refused, at once or at the end of its frame:
@@ -1892,8 +1884,9 @@ impl<'a> ReflectReader<'a> {
     }
 
     /// Makes `rank` the current variant of the enumeration at `owner`, whose variant is
-    /// `current`, after a copy of it to put it back: that copy, or the error of the change,
-    /// the copy then kept for the next value of its type.
+    /// `current`, after a copy of it to put it back: that copy, nothing when `rank` already
+    /// is the current variant, or the error of the change, the copy then kept for the next
+    /// value of its type.
     fn select_with_undo(
         &mut self,
         owner: &FieldPath,
@@ -1902,6 +1895,9 @@ impl<'a> ReflectReader<'a> {
         current: Option<usize>,
         rank: usize,
     ) -> Result<VariantUndo, ReflectError> {
+        if current == Some(rank) {
+            return Ok(VariantUndo::Nothing);
+        }
         let undo = self.variant_snapshot(owner, peel, desc, current);
         match self
             .target_at(owner, peel)

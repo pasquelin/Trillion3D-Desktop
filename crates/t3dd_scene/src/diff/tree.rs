@@ -464,22 +464,14 @@ impl TreeWalk {
             side.key_tables(tree, tables_of(rank, tree));
         }
         let mut cursors = [0_usize; MAX_SIDES];
-        loop {
-            // The least table under the cursors, and the trees that hold it.
-            let mut tables = [None; MAX_SIDES];
-            let Some((first, low)) = take_least(
-                trees,
-                &mut cursors,
-                |rank, at| self.table_at(rank, at),
-                Keyed::compare,
-                |rank, tree, keyed| {
-                    if let Some(slot) = tables.get_mut(rank) {
-                        *slot = tables_of(rank, tree).get(keyed.table as usize).copied();
-                    }
-                },
-            ) else {
-                break;
-            };
+        // The least table under the cursors, and the trees that hold it.
+        while let Some((first, low, tables)) = take_least(
+            trees,
+            &mut cursors,
+            |rank, at| self.table_at(rank, at),
+            Keyed::compare,
+            |rank, tree, keyed| tables_of(rank, tree).get(keyed.table as usize).copied(),
+        ) {
             let mut sides = TableSides {
                 place,
                 address: TableAddress {
@@ -521,21 +513,13 @@ impl TreeWalk {
             side.key_entries(tree, found.as_ref());
         }
         let mut cursors = [0_usize; MAX_SIDES];
-        loop {
-            let mut entries = [None; MAX_SIDES];
-            let Some((first, low)) = take_least(
-                trees,
-                &mut cursors,
-                |rank, at| self.entry_at(rank, at),
-                compare_entries,
-                |rank, tree, keyed| {
-                    if let Some(slot) = entries.get_mut(rank) {
-                        *slot = tree.entries.get(keyed.entry as usize).copied();
-                    }
-                },
-            ) else {
-                break;
-            };
+        while let Some((first, low, entries)) = take_least(
+            trees,
+            &mut cursors,
+            |rank, at| self.entry_at(rank, at),
+            compare_entries,
+            |_, tree, keyed| tree.entries.get(keyed.entry as usize).copied(),
+        ) {
             let sides = EntrySides {
                 key: low.key.of(trees_text(trees, first)),
                 entries,
@@ -557,16 +541,16 @@ fn trees_text<'t>(trees: &[&'t SourceTree], rank: usize) -> &'t str {
 
 /// One step of the merge of the sorted sides: the least item under the
 /// `cursors` (`at` reads the item `at` of a side, `compare` orders two items
-/// with their texts), the first side that holds it, and `take` called for each
-/// side that holds it, whose cursor then moves past it; `None` once every side
-/// is spent.
-fn take_least<'t, K: Copy>(
+/// with their texts), the first side that holds it, and what `take` gives for
+/// each side that holds it, whose cursor then moves past it; `None` once every
+/// side is spent.
+fn take_least<'t, K: Copy, T: Copy>(
     trees: &[&'t SourceTree],
     cursors: &mut [usize; MAX_SIDES],
     at: impl Fn(usize, usize) -> Option<K>,
     compare: impl Fn(&K, &str, &K, &str) -> Ordering,
-    mut take: impl FnMut(usize, &'t SourceTree, K),
-) -> Option<(usize, K)> {
+    take: impl Fn(usize, &'t SourceTree, K) -> Option<T>,
+) -> Option<(usize, K, [Option<T>; MAX_SIDES])> {
     let mut least: Option<(usize, K)> = None;
     for (rank, (tree, &cursor)) in trees.iter().zip(cursors.iter()).enumerate() {
         let Some(item) = at(rank, cursor) else {
@@ -581,16 +565,22 @@ fn take_least<'t, K: Copy>(
     }
     let (first, low) = least?;
     let first_text = trees_text(trees, first);
-    for (rank, (tree, cursor)) in trees.iter().zip(cursors.iter_mut()).enumerate() {
+    let mut taken = [None; MAX_SIDES];
+    for (rank, ((tree, cursor), slot)) in trees
+        .iter()
+        .zip(cursors.iter_mut())
+        .zip(&mut taken)
+        .enumerate()
+    {
         let Some(item) = at(rank, *cursor) else {
             continue;
         };
         if compare(&item, &tree.text, &low, first_text).is_eq() {
-            take(rank, tree, item);
+            *slot = take(rank, tree, item);
             *cursor += 1;
         }
     }
-    Some((first, low))
+    Some((first, low, taken))
 }
 
 /// The order of two entries: by key, then by rank among the entries of that key.
