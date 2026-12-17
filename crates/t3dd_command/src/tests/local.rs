@@ -807,11 +807,8 @@ fn an_envelope_of_another_source_is_dropped() -> Outcome {
 
 #[test]
 fn export_script_replays_a_gesture_written_in_place() -> Outcome {
-    let registry = local_registry(&local_settings(SMALL_RING * 64, 8))?;
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING * 64, 8)?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = keeping_source(&registry);
-    let mut answers = KeptAnswers::default();
     let mut args = drag(0);
     for round in 0..100 {
         args.steps = round % 7 - 3;

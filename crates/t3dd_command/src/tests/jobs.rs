@@ -3233,14 +3233,7 @@ fn a_resume_clears_its_point_in_a_pass_of_its_own() -> Outcome {
     let (storage, registry, runner) = life(Answers::AtOnce)?;
     // A point of `ck.points.generate` left at its stage 1: its folder this registry's own,
     // no folder adopted to give back.
-    let first = registry
-        .call(
-            &mut interface(),
-            CallRequest::json("ck.points.generate", "{\"value\":2}"),
-        )
-        .ready()
-        .and_then(|envelope| envelope.job)
-        .ok_or("a job")?;
+    let first = ask_job(&registry, "ck.points.generate", "{\"value\":2}")?;
     runner.run_once(&registry);
     registry.cancel_job(first)?;
     let _ = settle(&registry, &runner, &storage);
