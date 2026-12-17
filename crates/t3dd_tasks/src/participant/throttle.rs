@@ -1228,7 +1228,7 @@ mod measure_tests {
     use crate::participant::test_waits::until;
     use crate::participant::{Count, Scheduler, SchedulerConfig, TaskError, ThrottleConfig};
     use crate::queue::Band;
-    use crate::threads::{NativeThreads, NoThreads, ThreadProvider};
+    use crate::threads::{NativeThreads, ThreadProvider};
 
     /// Fixed (test): the length of a measure of the tests that has one.
     const MEASURE_LENGTH: NanoDuration = NanoDuration(5_000_000);
@@ -1244,17 +1244,18 @@ mod measure_tests {
     /// given to the measure itself, after the start: a window of no length, or longer than
     /// its setting admits, is no configuration the scheduler takes, and these tests judge
     /// the measure alone.
-    fn two_levels(window: NanoDuration) -> Result<Scheduler, TaskError> {
-        let topology = CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
-        let scheduler =
-            Scheduler::start_with(&SchedulerConfig::default(), &topology, Box::new(NoThreads))?;
+    fn two_levels(window: NanoDuration) -> Scheduler {
+        let scheduler = crate::test_support::threadless_on(
+            &SchedulerConfig::default(),
+            &t3dd_topology::test_support::levels_machine(&[("Performance", 2), ("Efficiency", 2)]),
+        );
         scheduler
             .shared
             .throttle
             .settings
             .locked()
             .level_calibration = window;
-        Ok(scheduler)
+        scheduler
     }
 
     /// A measure of no length, asked of real workers, ends at once and leaves none of them
@@ -1289,7 +1290,7 @@ mod measure_tests {
     #[test]
     fn a_measure_with_nobody_or_no_time_closes_at_once() -> Result<(), TaskError> {
         for (window, wanted) in [(MEASURE_LENGTH, 0), (NanoDuration(0), 2)] {
-            let scheduler = two_levels(window)?;
+            let scheduler = two_levels(window);
             let shared = &scheduler.shared;
             let throttle = &shared.throttle;
             assert!(throttle.launch_measure(shared, wanted));
@@ -1306,7 +1307,7 @@ mod measure_tests {
     /// its deadline past, with an empty reading; past it, nobody keeps from sleeping for it.
     #[test]
     fn a_measure_nobody_joins_is_closed_past_its_deadline() -> Result<(), TaskError> {
-        let scheduler = two_levels(MEASURE_LENGTH)?;
+        let scheduler = two_levels(MEASURE_LENGTH);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         assert!(throttle.launch_measure(shared, 2));
@@ -1335,7 +1336,7 @@ mod measure_tests {
     /// close taking only the number it found.
     #[test]
     fn a_new_measure_is_never_closed_as_the_old_one() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(60_000_000_000))?;
+        let scheduler = two_levels(NanoDuration(60_000_000_000));
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
@@ -1387,7 +1388,7 @@ mod measure_tests {
     /// the start or the stop, which nobody waits on now.
     #[test]
     fn a_cut_measure_closes_without_allocating_or_waiting() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(60_000_000_000))?;
+        let scheduler = two_levels(NanoDuration(60_000_000_000));
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         assert!(throttle.launch_measure(shared, 2));
@@ -1426,7 +1427,7 @@ mod measure_tests {
     /// point 1).
     #[test]
     fn while_the_start_reads_no_worker_closes_the_measure() -> Result<(), TaskError> {
-        let scheduler = two_levels(MEASURE_LENGTH)?;
+        let scheduler = two_levels(MEASURE_LENGTH);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         throttle.start_reads(true);
@@ -1447,7 +1448,7 @@ mod measure_tests {
     /// start one window past the deadline at most: the start closes the measure without it.
     #[test]
     fn a_participant_kept_off_the_cores_does_not_hold_the_start() -> Result<(), TaskError> {
-        let scheduler = two_levels(MEASURE_LENGTH)?;
+        let scheduler = two_levels(MEASURE_LENGTH);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         throttle.start_reads(true);
@@ -1526,7 +1527,7 @@ mod measure_tests {
     /// given.
     #[test]
     fn a_measure_asked_again_is_said_pending() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(0))?;
+        let scheduler = two_levels(NanoDuration(0));
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         assert!(

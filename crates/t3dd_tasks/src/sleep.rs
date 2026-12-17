@@ -1400,7 +1400,7 @@ mod rule_tests {
 
     /// A scheduler without threads whose places are played by hand: four places of
     /// workers (0 to 3), then the attached ones; the frame family said to have workers.
-    fn by_hand() -> Result<Scheduler, TaskError> {
+    fn by_hand() -> Scheduler {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         let scheduler = crate::test_support::threadless_on(
@@ -1408,7 +1408,7 @@ mod rule_tests {
             &one_level_machine(t3dd_topology::test_support::TEST_CORES),
         );
         scheduler.shared.tunables.wanted[Family::Frame.rank()].store(2, Ordering::Relaxed);
-        Ok(scheduler)
+        scheduler
     }
 
     /// Plays the end of a search by hand: `sleeper` asleep in `family`, the participant of place
@@ -1445,7 +1445,7 @@ mod rule_tests {
     /// The one that leaves, the last searcher, with `shelf` and `bands` work waiting, and a
     /// frame worker (place 1) and an attached participant (place 5) asleep: who is woken.
     fn leaving_wakes(shelf: bool, bands: bool) -> Result<(bool, bool), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         if shelf {
             waiting_on(shared, Shelf::DeferredForFrame)?;
@@ -1484,7 +1484,7 @@ mod rule_tests {
     /// only as the last searcher; it never wakes another attached participant.
     #[test]
     fn sleeping_passes_the_wake_for_the_shelf_only() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         waiting_on(shared, Shelf::Band(Band::Frame))?;
         // Bands only: work it takes itself; nobody woken.
@@ -1526,7 +1526,7 @@ mod rule_tests {
     /// the one woken as searching; nobody asleep, it gives its count back.
     #[test]
     fn wake_worker_starts_where_told_and_wakes_workers_only() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         let sleepers = &shared.sleep.sleepers[Family::Frame.rank()];
         for place in [0, 2, 5] {
@@ -1550,7 +1550,7 @@ mod rule_tests {
     /// (amendment 21 point 7): one that leaves, the last searcher, wakes another asleep.
     #[test]
     fn leaving_wakes_an_attached_for_the_shelf_without_service_workers() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.tunables.wanted[Family::Service.rank()].store(0, Ordering::Relaxed);
         waiting_on(shared, Shelf::DeferredForFrame)?;
@@ -1566,7 +1566,7 @@ mod rule_tests {
     /// another asleep.
     #[test]
     fn leaving_wakes_the_service_for_the_shelf_of_steps() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared
             .tunables
@@ -1583,7 +1583,7 @@ mod rule_tests {
     /// The chain, played by hand: the last searcher that found work wakes a sleeper.
     #[test]
     fn found_by_the_last_searcher_wakes_a_sleeper() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         assert!(
             last_searcher_wakes(shared, Family::Frame, 1, 0, StopSearch::Found),
@@ -1601,7 +1601,7 @@ mod rule_tests {
     /// a worker of service asleep, to keep it.
     #[test]
     fn leaving_with_a_deadline_wakes_a_keeper() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.sleep.store_deadline(Some((
             t3dd_base::Nanos(u64::MAX - 1),
@@ -1619,7 +1619,7 @@ mod rule_tests {
     /// work wakes nobody: the deadline is kept already.
     #[test]
     fn leaving_with_a_keeper_in_place_wakes_nobody() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.sleep.store_deadline(Some((
             t3dd_base::Nanos(u64::MAX - 1),
@@ -1638,7 +1638,7 @@ mod rule_tests {
     /// with no keeper in place wakes a worker of service asleep (amendment 22 point 1).
     #[test]
     fn only_the_returning_keeper_poses_a_deadline_quietly() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         let at = Some((
             t3dd_base::Nanos(u64::MAX - 1),
@@ -1673,7 +1673,7 @@ mod rule_tests {
     /// wake to it — wakes another asleep (amendment 11 point 2).
     #[test]
     fn leaving_wakes_the_service_for_frame_work_it_helps_with() -> Result<(), TaskError> {
-        let scheduler = by_hand()?;
+        let scheduler = by_hand();
         let shared = &scheduler.shared;
         shared.tunables.service_helps.store(true, Ordering::Relaxed);
         shared
