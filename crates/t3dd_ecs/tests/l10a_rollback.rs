@@ -156,6 +156,116 @@ fn rollback_allocates_nothing() -> Outcome {
 }
 
 #[test]
+fn structure_rollback_allocates_nothing() -> Outcome {
+    let mut world = rewind_world()?;
+    open_window(&mut world, 8, RollbackScope::All)?;
+    let tag = world.types().key_of::<Tag>().ok_or("tag")?;
+    let speed = world.types().key_of::<Speed>().ok_or("speed")?;
+    let mut kept = Vec::with_capacity(32);
+    step(&mut world, 1, |world| {
+        for at in 0..32_i64 {
+            kept.push(world.create_now(&mut ReflectedValues(&[
+                (Speed::DECL, &Speed(at)),
+                (Tag::DECL, &Tag(1)),
+            ]))?);
+        }
+        Ok(())
+    })?;
+    let mut born = Vec::with_capacity(16);
+    // Rounds of births, deaths, additions and removals of entities followed, then a going
+    // back: the first rounds warm the room (the graveyard, the records, the shadows); the last
+    // allocates nothing, neither the changes followed (the observer, the graveyard), nor the
+    // photo, nor the going back (an entity brought back, a birth undone, a component taken off
+    // or given back).
+    let mut last = (u64::MAX, u64::MAX, u64::MAX);
+    for _round in 0..4 {
+        born.clear();
+        let mut changes = 0;
+        let mut photos = 0;
+        step(&mut world, 2, |world| {
+            let mut done = Ok(());
+            changes += allocations_of!(|| {
+                done = (|| {
+                    for at in 0..16_i64 {
+                        born.push(world.create_now(&mut ReflectedValues(&[
+                            (Speed::DECL, &Speed(at)),
+                            (Tag::DECL, &Tag(2)),
+                        ]))?);
+                    }
+                    for entity in &kept[..8] {
+                        world.insert_now(*entity, Load([1; 4]))?;
+                    }
+                    for entity in &kept[8..16] {
+                        world.remove_now(*entity, tag)?;
+                    }
+                    Ok(())
+                })();
+            });
+            done
+        })?;
+        photos += support::last_photo_allocations();
+        step(&mut world, 3, |world| {
+            let mut done = Ok(());
+            changes += allocations_of!(|| {
+                done = (|| {
+                    for entity in kept[16..24].iter().chain(&born[..8]) {
+                        world.destroy_now(*entity)?;
+                    }
+                    for entity in &kept[24..28] {
+                        world.remove_now(*entity, speed)?;
+                    }
+                    Ok(())
+                })();
+            });
+            done
+        })?;
+        photos += support::last_photo_allocations();
+        let mut restored = Ok(());
+        let restore = allocations_of!(|| {
+            restored = world.rollback_to(TickIndex(1)).map(|_| ());
+        });
+        restored?;
+        last = (changes, photos, restore);
+    }
+    assert_eq!(last, (0, 0, 0));
+    // The going back is exact all the same.
+    for (at, entity) in kept.iter().enumerate() {
+        assert_eq!(
+            read::<Speed>(&world, *entity)?,
+            Some(Speed(i64::try_from(at)?))
+        );
+        assert_eq!(read::<Tag>(&world, *entity)?, Some(Tag(1)));
+        assert_eq!(read::<Load>(&world, *entity)?, None);
+    }
+    assert!(born.iter().all(|entity| !world.contains(*entity)));
+    Ok(())
+}
+
+#[test]
+fn unfollowed_deaths_leave_the_floor_where_it_is() -> Outcome {
+    let mut world = rewind_world()?;
+    open_window(&mut world, 16, RollbackScope::All)?;
+    // A bound that holds the steps of the resources and nothing more: the values of the
+    // effects kept for nothing (five steps of 64 values) would pass it and raise the floor.
+    world.set_rollback_share(256)?;
+    for tick in 1..6_u64 {
+        step(&mut world, tick, |world| {
+            // Local effects: no type `predicted`, born and dead in the step, never followed.
+            for _ in 0..64 {
+                let effect = world.create_now(&mut ReflectedValues(&[(Tag::DECL, &Tag(3))]))?;
+                world.destroy_now(effect)?;
+            }
+            Ok(())
+        })?;
+    }
+    let status = world.rollback_status();
+    assert_eq!(status.floor_reason, FloorReason::Start);
+    assert_eq!(status.given_back, 0);
+    world.rollback_to(TickIndex(0))?;
+    Ok(())
+}
+
+#[test]
 fn players_rollback_allocates_nothing() -> Outcome {
     let mut world = rewind_world()?;
     let limits =

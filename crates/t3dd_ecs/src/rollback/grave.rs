@@ -1,5 +1,6 @@
 //! The graveyard (docs/design/ecs.md §3.17.2, amendment 75 points 4, 5 and 14): when the window
-//! is open, every store, of columns or keyed, has a sink of removed rows (`GraveSink`) that keeps
+//! is open, every store, of columns or keyed, has a sink of removed rows (its graveyard, owned by
+//! the slot of the sink of the store, `SlotSink::Grave`, never shared) that keeps
 //! each value an entity leaves the world with, whatever the path, in the order it left, and holds
 //! the index of a destroyed entity, so that the entity can come back with its handle. Each value
 //! is kept typed (`grave_for::<T>`, made for every type with its declaration), moved and never
@@ -12,25 +13,27 @@
 
 use core::any::Any;
 use std::collections::VecDeque;
-use std::sync::Arc;
 
-use atomic_refcell::AtomicRefCell;
+use atomic_refcell::{AtomicRef, AtomicRefMut};
+use t3dd_collections::BitSet;
 use t3dd_reflect::Reflected;
 
 use crate::deferred::{IndexFate, RemovedRowSink};
 use crate::entity::EntityHandle;
 use crate::entity::keyed::KeyedColumn;
+use crate::entity::world::{WorldCells, index_of};
 use crate::registry::decl::{BundleValue, GroupOf};
 use crate::registry::detached::{DetachedColumn, DetachedVec, detached_moved_for};
 use crate::registry::error::EcsError;
 use crate::registry::{ArchetypeId, ComponentKey};
-use crate::storage::{Change, Row};
+use crate::storage::{Change, Row, SinkSlot, SlotSink};
 
 /// Fixed (format): the label of a value not yet closed by the photo of its step.
 pub(crate) const OPEN: u64 = u64::MAX;
 
-/// The values one type kept by the graveyard, behind a trait.
-pub(crate) trait GraveRows: Send + Sync {
+/// The values one type kept by the graveyard, behind a trait: the sink of removed rows of its
+/// store (`take_row` keeps the row, `on_destroy` holds the index).
+pub(crate) trait GraveRows: RemovedRowSink {
     /// Keeps the row `at` of `from` (a detached column of the type), the value `entity` leaves
     /// with, open; `from` keeps its other rows.
     fn take(
@@ -51,8 +54,14 @@ pub(crate) trait GraveRows: Send + Sync {
     fn count_label(&self, label: u64, passed: &mut usize) -> u32;
     /// Closes the open values under `label`.
     fn settle(&mut self, label: u64);
-    /// Drops the open values of `entity`: an entity the going back does not follow.
-    fn drop_open(&mut self, entity: EntityHandle);
+    /// Judges the values taken since the last judgement: one of an entity whose index is in
+    /// `drop` (an entity the going back does not follow in the application judged) goes. With
+    /// `done`, they are judged for good; otherwise (a call nested in an application) the
+    /// application judges them again.
+    fn judge(&mut self, drop: &BitSet, done: bool);
+    /// The bytes the values kept and their room hold, each less what was said at the last
+    /// call (wrapping): what the counters of the world add.
+    fn account(&mut self) -> (u64, u64);
     /// The place of the newest value of `entity` kept under `label` and not given back yet: the
     /// newest value not given back first, so that values given back from the newest are each
     /// found at once.
@@ -86,10 +95,6 @@ pub(crate) trait GraveRows: Send + Sync {
     fn pop_label(&mut self, label: u64);
     /// Drops the values of the labels at or under `floor`.
     fn drop_through(&mut self, floor: u64);
-    /// The bytes the values kept hold, by their count.
-    fn kept_bytes(&self) -> u64;
-    /// The bytes their room holds.
-    fn room_bytes(&self) -> u64;
 }
 
 /// The graveyard of `T`, made for every type with its declaration.
@@ -97,6 +102,9 @@ pub(crate) fn grave_for<T: Reflected>() -> Box<dyn GraveRows> {
     Box::new(TypedGrave::<T> {
         kept: VecDeque::new(),
         top: 0,
+        judged: 0,
+        live: 0,
+        said: (0, 0),
         scratch: detached_moved_for::<T>(),
     })
 }
@@ -115,6 +123,12 @@ struct TypedGrave<T> {
     kept: VecDeque<Kept<T>>,
     /// Every value at or past this place is given back (or dropped): `find` starts below it.
     top: usize,
+    /// The values before this place are judged (`judge`).
+    judged: usize,
+    /// The values kept and not given back nor dropped.
+    live: usize,
+    /// The bytes said at the last `account`: the values kept, their room.
+    said: (u64, u64),
     /// The column of one row of `T` a value goes back through.
     scratch: Box<dyn DetachedColumn>,
 }
@@ -127,6 +141,7 @@ impl<T: Reflected> TypedGrave<T> {
             .get_mut(at)
             .and_then(|kept| kept.value.take())
             .ok_or(EcsError::NoComponent)?;
+        self.live = self.live.saturating_sub(1);
         // The values given back at the top leave it.
         while self.top > 0
             && self
@@ -170,6 +185,7 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
             switch: None,
         });
         self.top = self.kept.len();
+        self.live = self.live.saturating_add(1);
         Ok(())
     }
 
@@ -203,23 +219,50 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
     }
 
     fn settle(&mut self, label: u64) {
-        for kept in self.kept.iter_mut().rev() {
-            if kept.label != OPEN {
-                break;
+        // The open values, the newest ones: those dropped by a judgement leave for good, the
+        // others close under `label`, in their order.
+        let open = self
+            .kept
+            .iter()
+            .rev()
+            .take_while(|kept| kept.label == OPEN)
+            .count();
+        let start = self.kept.len() - open;
+        let mut to = start;
+        for from in start..self.kept.len() {
+            if self.kept.get(from).is_some_and(|kept| kept.value.is_some()) {
+                self.kept.swap(to, from);
+                if let Some(kept) = self.kept.get_mut(to) {
+                    kept.label = label;
+                }
+                to += 1;
             }
-            kept.label = label;
+        }
+        self.kept.truncate(to);
+        self.judged = self.kept.len();
+        self.top = self.kept.len();
+    }
+
+    fn judge(&mut self, drop: &BitSet, done: bool) {
+        let from = self.judged.min(self.kept.len());
+        for kept in self.kept.range_mut(from..) {
+            if kept.value.is_some() && drop.contains(index_of(kept.entity)) {
+                kept.value = None;
+                self.live = self.live.saturating_sub(1);
+            }
+        }
+        if done {
+            self.judged = self.kept.len();
         }
     }
 
-    fn drop_open(&mut self, entity: EntityHandle) {
-        for kept in self.kept.iter_mut().rev() {
-            if kept.label != OPEN {
-                break;
-            }
-            if kept.entity == entity {
-                kept.value = None;
-            }
-        }
+    fn account(&mut self) -> (u64, u64) {
+        let now = (
+            bytes_of::<Kept<T>>(self.live),
+            bytes_of::<Kept<T>>(self.kept.capacity()),
+        );
+        let said = core::mem::replace(&mut self.said, now);
+        (now.0.wrapping_sub(said.0), now.1.wrapping_sub(said.1))
     }
 
     fn find(&self, entity: EntityHandle, label: u64) -> Option<usize> {
@@ -279,9 +322,16 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
 
     fn pop_label(&mut self, label: u64) {
         while self.kept.back().is_some_and(|kept| kept.label == label) {
-            self.kept.pop_back();
+            if self
+                .kept
+                .pop_back()
+                .is_some_and(|kept| kept.value.is_some())
+            {
+                self.live = self.live.saturating_sub(1);
+            }
         }
         self.top = self.top.min(self.kept.len());
+        self.judged = self.judged.min(self.kept.len());
     }
 
     fn drop_through(&mut self, floor: u64) {
@@ -290,49 +340,90 @@ impl<T: Reflected> GraveRows for TypedGrave<T> {
             .front()
             .is_some_and(|kept| kept.label != OPEN && kept.label <= floor)
         {
-            self.kept.pop_front();
+            if self
+                .kept
+                .pop_front()
+                .is_some_and(|kept| kept.value.is_some())
+            {
+                self.live = self.live.saturating_sub(1);
+            }
             self.top = self.top.saturating_sub(1);
+            self.judged = self.judged.saturating_sub(1);
         }
     }
-
-    fn kept_bytes(&self) -> u64 {
-        u64::try_from(self.kept.len().saturating_mul(size_of::<Kept<T>>())).unwrap_or(u64::MAX)
-    }
-
-    fn room_bytes(&self) -> u64 {
-        u64::try_from(self.kept.capacity().saturating_mul(size_of::<Kept<T>>())).unwrap_or(u64::MAX)
-    }
 }
 
-/// The graveyard of one store, shared by the rollback and the sink the store hands its rows to:
-/// the sink writes it in the node of its store, the rollback reads it at its exclusive nodes,
-/// never both at once. Not a datum of the game: a list of the engine, behind an `Arc` so that
-/// the sink, boxed in the cells of the world, and the state of the rollback reach the same.
-pub(crate) type GraveCell = Arc<AtomicRefCell<Box<dyn GraveRows>>>;
-
-/// The sink of removed rows of one store that keeps them in its graveyard, and holds the index
-/// of every entity destroyed: the rollback gives back those it does not follow, and those whose
-/// step passed under the floor.
-pub(crate) struct GraveSink {
-    pub(crate) grave: GraveCell,
+/// The bytes of `count` values of `K`.
+fn bytes_of<K>(count: usize) -> u64 {
+    u64::try_from(count.saturating_mul(size_of::<K>())).unwrap_or(u64::MAX)
 }
 
-impl RemovedRowSink for GraveSink {
+impl<T: Reflected> RemovedRowSink for TypedGrave<T> {
     fn take_row(&mut self, entity: EntityHandle, row: &mut dyn DetachedColumn, at: u32) {
-        // Borrowed elsewhere only by a defect of order: the value is lost, the going back then
+        // A row of another type only by a defect: the value is lost, the going back then
         // finds no value and refuses to bring the entity back, never a wrong one.
-        if let Ok(mut grave) = self.grave.try_borrow_mut() {
-            let _kept = grave.take(entity, row, at);
-        }
+        let _kept = self.take(entity, row, at);
     }
 
     fn take_switch(&mut self, entity: EntityHandle, on: bool) {
-        if let Ok(mut grave) = self.grave.try_borrow_mut() {
-            grave.note_switch(entity, on);
-        }
+        self.note_switch(entity, on);
     }
 
     fn on_destroy(&mut self, _entity: EntityHandle) -> IndexFate {
         IndexFate::Hold
+    }
+}
+
+impl WorldCells {
+    /// The graveyard of the store of `key`, to read: none for a store without one, or whose
+    /// slot is borrowed elsewhere.
+    pub(crate) fn grave(
+        &self,
+        key: ComponentKey,
+    ) -> Option<AtomicRef<'_, dyn GraveRows + 'static>> {
+        let slot = self.deferred.sinks.get(key.index())?.try_borrow().ok()?;
+        AtomicRef::filter_map(slot, |slot| slot.as_ref()?.sink.grave())
+    }
+
+    /// The graveyard of the store of `key`, to change: none for a store without one; `Busy`
+    /// when its slot is borrowed elsewhere.
+    pub(crate) fn grave_mut(
+        &self,
+        key: ComponentKey,
+    ) -> Result<Option<AtomicRefMut<'_, dyn GraveRows + 'static>>, EcsError> {
+        let Some(cell) = self.deferred.sinks.get(key.index()) else {
+            return Ok(None);
+        };
+        let slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        Ok(AtomicRefMut::filter_map(slot, |slot| {
+            slot.as_mut()?.sink.grave_mut()
+        }))
+    }
+
+    /// Takes the slot of the graveyard of `key` out of its cell, for a going back that changes
+    /// the world while it reads it; `put_grave` puts it back. None for a store without one.
+    pub(crate) fn take_grave(&self, key: ComponentKey) -> Result<Option<SinkSlot>, EcsError> {
+        let Some(cell) = self.deferred.sinks.get(key.index()) else {
+            return Ok(None);
+        };
+        let mut slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        if !slot
+            .as_ref()
+            .is_some_and(|slot| matches!(slot.sink, SlotSink::Grave(_)))
+        {
+            return Ok(None);
+        }
+        Ok(slot.take())
+    }
+
+    /// Puts the slot `slot` of `key` back in its cell.
+    pub(crate) fn put_grave(&self, key: ComponentKey, slot: SinkSlot) -> Result<(), EcsError> {
+        let cell = self
+            .deferred
+            .sinks
+            .get(key.index())
+            .ok_or(EcsError::UnknownType)?;
+        *cell.try_borrow_mut().map_err(|_| EcsError::Busy)? = Some(slot);
+        Ok(())
     }
 }

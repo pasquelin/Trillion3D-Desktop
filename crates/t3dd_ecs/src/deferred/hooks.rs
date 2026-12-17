@@ -189,7 +189,7 @@ impl SinkTarget<'_> {
         let mut fate = IndexFate::Free;
         for &key in columns {
             if let Some((_, slot)) = self.taken.iter_mut().find(|(taken, _)| *taken == key) {
-                if slot.sink.on_destroy(entity) == IndexFate::Hold {
+                if slot.sink.as_sink().on_destroy(entity) == IndexFate::Hold {
                     fate = IndexFate::Hold;
                 }
                 continue;
@@ -199,7 +199,7 @@ impl SinkTarget<'_> {
             };
             let mut slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
             if let Some(slot) = slot.as_mut()
-                && slot.sink.on_destroy(entity) == IndexFate::Hold
+                && slot.sink.as_sink().on_destroy(entity) == IndexFate::Hold
             {
                 fate = IndexFate::Hold;
             }
@@ -271,9 +271,9 @@ impl SinkTarget<'_> {
     pub(crate) fn deliver(&mut self, entity: EntityHandle) {
         for (key, slot) in self.taken.iter_mut() {
             if !slot.scratch.is_empty() {
-                slot.sink.take_row(entity, &mut *slot.scratch, 0);
+                slot.sink.as_sink().take_row(entity, &mut *slot.scratch, 0);
                 if let Some(&(_, on)) = self.switch_of.iter().find(|(of, _)| of == key) {
-                    slot.sink.take_switch(entity, on);
+                    slot.sink.as_sink().take_switch(entity, on);
                 }
                 slot.scratch.clear();
             }
@@ -376,7 +376,7 @@ impl World {
         if self.rollback.active {
             return Err(EcsError::RollbackSinkWindowOpen);
         }
-        self.plug_sink(store, sink)
+        self.plug_sink(store, sink.map(crate::storage::SlotSink::Host))
     }
 
     /// `set_removed_row_sink`, without the refusal of an open window: the graveyard plugs and
@@ -385,7 +385,7 @@ impl World {
     pub(crate) fn plug_sink(
         &mut self,
         store: ComponentKey,
-        sink: Option<Box<dyn RemovedRowSink>>,
+        sink: Option<crate::storage::SlotSink>,
     ) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);

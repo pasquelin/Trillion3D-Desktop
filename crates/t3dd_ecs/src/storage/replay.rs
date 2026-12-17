@@ -324,14 +324,55 @@ pub(crate) fn set_entity(
 /// A sink of removed rows and the detached column it reads them in: the slot of one store.
 pub(crate) struct SinkSlot {
     /// The sink.
-    pub(crate) sink: Box<dyn RemovedRowSink>,
+    pub(crate) sink: SlotSink,
     /// The column of one row it reads each row in, of the type of the store.
     pub(crate) scratch: Box<dyn DetachedColumn>,
+}
+
+/// The sink of a slot: one a host plugged, or the graveyard of the going back, owned by the
+/// slot of its store alone (docs/design/ecs.md amendment 82, draft).
+pub(crate) enum SlotSink {
+    /// A sink of a host (`World::set_removed_row_sink`).
+    Host(Box<dyn RemovedRowSink>),
+    /// The graveyard of the store, while the window of the going back is open.
+    #[cfg(feature = "rollback")]
+    Grave(Box<dyn crate::rollback::grave::GraveRows>),
 }
 
 impl SinkSlot {
     /// The sink and its column, as a replay hands them.
     pub(crate) fn parts(&mut self) -> SinkParts<'_> {
-        (&mut *self.sink, &mut *self.scratch)
+        (self.sink.as_sink(), &mut *self.scratch)
+    }
+}
+
+impl SlotSink {
+    /// The sink, whichever it is.
+    pub(crate) fn as_sink(&mut self) -> &mut dyn RemovedRowSink {
+        match self {
+            Self::Host(sink) => &mut **sink,
+            #[cfg(feature = "rollback")]
+            Self::Grave(grave) => &mut **grave,
+        }
+    }
+
+    /// The graveyard, when the sink is one.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn grave(&self) -> Option<&(dyn crate::rollback::grave::GraveRows + 'static)> {
+        match self {
+            Self::Grave(grave) => Some(&**grave),
+            Self::Host(_) => None,
+        }
+    }
+
+    /// The graveyard, when the sink is one, to change.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn grave_mut(
+        &mut self,
+    ) -> Option<&mut (dyn crate::rollback::grave::GraveRows + 'static)> {
+        match self {
+            Self::Grave(grave) => Some(&mut **grave),
+            Self::Host(_) => None,
+        }
     }
 }

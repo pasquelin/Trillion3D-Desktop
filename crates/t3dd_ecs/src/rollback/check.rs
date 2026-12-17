@@ -49,19 +49,6 @@ pub enum RollbackScopeRefusal {
     },
 }
 
-impl RollbackScopeRefusal {
-    /// The stable name of the system in cause.
-    pub const fn system(&self) -> &'static str {
-        match self {
-            Self::UnpredictedWriter { system, .. }
-            | Self::UnpredictedStructureUnsaid { system }
-            | Self::PredictedWritesOther { system, .. }
-            | Self::PredictedStructureUnsaid { system }
-            | Self::PredictedBirthUnfollowed { system } => system,
-        }
-    }
-}
-
 /// Checks the systems `systems`, built on the types `types`, against the rule of the scope
 /// `all`; the first system that breaks it, in their order, is said. Nothing allocated but the
 /// lists of the types each writes, made once per call.

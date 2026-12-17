@@ -18,7 +18,7 @@ use t3dd_ecs::rollback::{EcsRollbackSettings, RollbackScope};
 use t3dd_ecs::{Component, ReflectedValues, World};
 use t3dd_settings::SettingValue;
 
-use crate::support::{Speed, open_window, open_window_with, rewind_world, step};
+use crate::support::{Speed, open_window, open_window_on, open_window_with, rewind_world, step};
 
 /// A registry of the sets of commands a host inscribes: the core's, then the world's.
 fn world_registry() -> Outcome<Registry> {
@@ -196,5 +196,70 @@ fn rollback_settings_shown_in_editor() -> Outcome {
         small.rollback_status().share_bytes,
         t3dd_ecs::rollback::ROLLBACK_BYTES_LEAST
     );
+    Ok(())
+}
+
+/// Fixed (structure): the memory allowed to the process the machine of the test says, 16 GiB.
+const ALLOWED_BYTES: u64 = 16 << 30;
+
+/// The bound of the memory `max_bytes` derives, for a world whose set `ecs.rollback` holds
+/// `values` besides a window, on a machine that allows `ALLOWED_BYTES`.
+fn derived_max_bytes(values: &[(&'static str, SettingValue)]) -> Outcome<u64> {
+    let mut written = vec![(
+        EcsRollbackSettings::WINDOW_TICKS_NAME,
+        SettingValue::Unsigned(4),
+    )];
+    written.extend_from_slice(values);
+    let mut world = rewind_world()?;
+    let facts = t3dd_settings::FactSet::new().with(
+        t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES,
+        t3dd_settings::FactValue::Unsigned(ALLOWED_BYTES),
+    );
+    open_window_on(&mut world, &written, facts, RollbackScope::All)?;
+    Ok(world.rollback_rules()?.max_bytes)
+}
+
+#[test]
+fn the_rule_of_the_bound_reads_its_three_settings() -> Outcome {
+    let least = t3dd_ecs::rollback::ROLLBACK_BYTES_LEAST;
+    let most = t3dd_ecs::rollback::ROLLBACK_BYTES_MOST;
+    // A floor and a cap that meet: the bound is theirs, whatever the share.
+    let pinned = least.saturating_mul(3);
+    assert_eq!(
+        derived_max_bytes(&[
+            (
+                EcsRollbackSettings::DERIVED_FLOOR_BYTES_NAME,
+                SettingValue::Unsigned(pinned),
+            ),
+            (
+                EcsRollbackSettings::DERIVED_CAP_BYTES_NAME,
+                SettingValue::Unsigned(pinned),
+            ),
+        ])?,
+        pinned
+    );
+    // Between the widest floor and cap, the share moves the bound: a greater share, a greater
+    // bound.
+    let open = |fraction: f64| {
+        [
+            (
+                EcsRollbackSettings::MEMORY_FRACTION_NAME,
+                SettingValue::Float(fraction),
+            ),
+            (
+                EcsRollbackSettings::DERIVED_FLOOR_BYTES_NAME,
+                SettingValue::Unsigned(least),
+            ),
+            (
+                EcsRollbackSettings::DERIVED_CAP_BYTES_NAME,
+                SettingValue::Unsigned(most),
+            ),
+        ]
+    };
+    // A share of 1/16: the bound is a sixteenth of the memory allowed.
+    let share = 0.0625;
+    assert_eq!(derived_max_bytes(&open(share))?, ALLOWED_BYTES / 16);
+    let small = derived_max_bytes(&open(0.000_015_258_789_062_5))?;
+    assert!(small < derived_max_bytes(&open(share))?);
     Ok(())
 }

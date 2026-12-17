@@ -731,7 +731,7 @@ fn take_keyed(
     slot.scratch.clear();
     let had = store.take_into(entity, &mut *slot.scratch)?;
     if had {
-        slot.sink.take_row(entity, &mut *slot.scratch, 0);
+        slot.sink.as_sink().take_row(entity, &mut *slot.scratch, 0);
     }
     slot.scratch.clear();
     Ok(had)

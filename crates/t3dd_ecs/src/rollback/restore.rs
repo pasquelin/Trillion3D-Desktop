@@ -177,15 +177,13 @@ impl World {
                 if let Some(raised) = need.needed.get_mut(slot) {
                     *raised = 0;
                 }
-                let Some(grave) = state.graves.of(key) else {
+                let Some(grave) = self.cells.grave(key) else {
                     continue;
                 };
                 let Some(passed) = need.passed.get_mut(slot) else {
                     continue;
                 };
-                let kept = grave
-                    .try_borrow()
-                    .map_or(0, |grave| grave.count_label(label, passed));
+                let kept = grave.count_label(label, passed);
                 if kept < count {
                     return Err(EcsError::RollbackTooOld {
                         floor: TickIndex(label),
@@ -213,8 +211,15 @@ impl World {
                 .switches
                 .saturating_add(self.undo_switches(label, target)?);
             report.resources = report.resources.saturating_add(self.undo_resources(label)?);
-            for (_, grave) in self.rollback.graves.iter() {
-                grave.exclusive()?.pop_label(label);
+            let graves = &mut self.rollback.graves;
+            for at in 0..graves.keys().len() {
+                let Some(&key) = graves.keys().get(at) else {
+                    continue;
+                };
+                if let Some(mut grave) = self.cells.grave_mut(key)? {
+                    grave.pop_label(label);
+                    graves.account(&mut *grave);
+                }
             }
             // A death of the step no record brought back (none kept by a defect): its index
             // given back, so that the label is spent and the walk goes on.
@@ -284,7 +289,9 @@ impl World {
                 (StructureKind::Add, Some(key)) => {
                     if self.has(entity, key).unwrap_or(false) {
                         if let Some(Some(photo)) = self.cells.rollback.photos.get(key.index()) {
-                            photo.exclusive()?.forget(index_of(entity));
+                            photo
+                                .exclusive(&self.cells.rollback.bytes)?
+                                .forget(index_of(entity));
                         }
                         self.withdraw_component(entity, key, records)?;
                         report.additions_undone = report.additions_undone.saturating_add(1);
@@ -305,7 +312,7 @@ impl World {
     fn forget_photos(&self, entity: EntityHandle) -> Result<(), EcsError> {
         let index = index_of(entity);
         for photo in self.cells.rollback.photos.iter().flatten() {
-            photo.exclusive()?.forget(index);
+            photo.exclusive(&self.cells.rollback.bytes)?.forget(index);
         }
         Ok(())
     }
@@ -329,18 +336,26 @@ impl World {
         let Some(death) = self.rollback.deaths.remove(at) else {
             return Ok(false);
         };
-        let graves = mem::take(&mut self.rollback.graves);
+        // The graveyards of the columns it comes back into, taken out of their cells while it
+        // comes back, then put back whatever the outcome.
+        let mut slots = mem::take(&mut self.rollback.grave_slots);
+        let taken = self.take_graves_of(death.item.archetype, &mut slots);
         let mut switches = mem::take(&mut self.rollback.revived_switches);
         switches.clear();
-        let mut source = GraveValues {
-            graves: &graves,
-            entity,
-            label,
-            switches: &mut switches,
-        };
-        let revived = self.revive(entity, death.item.archetype, &mut source, records);
-        self.rollback.graves = graves;
-        let given = revived.and_then(|()| self.give_back_switches(entity, &switches));
+        let revived = taken.and_then(|()| {
+            let mut source = GraveValues {
+                slots: &mut slots,
+                entity,
+                label,
+                switches: &mut switches,
+            };
+            self.revive(entity, death.item.archetype, &mut source, records)
+        });
+        let put = self.put_graves(&mut slots);
+        self.rollback.grave_slots = slots;
+        let given = revived
+            .and(put)
+            .and_then(|()| self.give_back_switches(entity, &switches));
         switches.clear();
         self.rollback.revived_switches = switches;
         given.map(|()| true)
@@ -395,12 +410,14 @@ impl World {
             self.restore_component(entity, key, BundleValue::Reflected(&false), records)?;
             return Ok(true);
         }
-        let graves = mem::take(&mut self.rollback.graves);
+        // The graveyard of the type, taken out of its cell while the value goes back.
+        let Some(mut slot) = self.cells.take_grave(key)? else {
+            return Ok(false);
+        };
         let given = (|| {
-            let Some(grave) = graves.of(key) else {
+            let Some(grave) = slot.sink.grave_mut() else {
                 return Ok(None);
             };
-            let mut grave = grave.exclusive()?;
             let Some(at) = grave.find(entity, label) else {
                 return Ok(None);
             };
@@ -411,9 +428,10 @@ impl World {
                 outcome = self.restore_component(entity, key, value, records);
                 Ok(())
             })?;
+            self.rollback.graves.account(grave);
             outcome.map(|()| Some(switch))
         })();
-        self.rollback.graves = graves;
+        self.cells.put_grave(key, slot)?;
         let Some(switch) = given? else {
             return Ok(false);
         };
@@ -449,7 +467,11 @@ impl World {
                 toggle: decl.toggle,
                 version: self.version,
             };
-            given = given.saturating_add(photo.exclusive()?.undo(&cx, label, records)?);
+            given = given.saturating_add(
+                photo
+                    .exclusive(&cells.rollback.bytes)?
+                    .undo(&cx, label, records)?,
+            );
         }
         Ok(given)
     }
@@ -527,5 +549,47 @@ impl NeedRoom {
             }
             *count = count.saturating_add(1);
         }
+    }
+}
+
+impl World {
+    /// Takes the graveyards of the columns of `archetype`, and of the keyed stores, out of their
+    /// cells into `slots`.
+    fn take_graves_of(
+        &mut self,
+        archetype: crate::registry::ArchetypeId,
+        slots: &mut Vec<(crate::registry::ComponentKey, crate::storage::SinkSlot)>,
+    ) -> Result<(), EcsError> {
+        slots.clear();
+        let graph = self.cells.archetypes()?;
+        for &key in graph.get(archetype)?.columns() {
+            if let Some(slot) = self.cells.take_grave(key)? {
+                slots.push((key, slot));
+            }
+        }
+        for &key in self.rollback.graves.keyed() {
+            if let Some(slot) = self.cells.take_grave(key)? {
+                slots.push((key, slot));
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the graveyards of `slots` back in their cells, what they gave back counted.
+    fn put_graves(
+        &mut self,
+        slots: &mut Vec<(crate::registry::ComponentKey, crate::storage::SinkSlot)>,
+    ) -> Result<(), EcsError> {
+        let mut put = Ok(());
+        for (key, mut slot) in slots.drain(..) {
+            if let Some(grave) = slot.sink.grave_mut() {
+                self.rollback.graves.account(grave);
+            }
+            let back = self.cells.put_grave(key, slot);
+            if put.is_ok() {
+                put = back;
+            }
+        }
+        put
     }
 }

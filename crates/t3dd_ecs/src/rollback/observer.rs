@@ -20,6 +20,7 @@ use crate::entity::observer::{
 };
 use crate::entity::world::{World, index_of};
 use crate::registry::ArchetypeId;
+use crate::registry::error::EcsError;
 
 /// The observer of the structure of the going back: it holds nothing; the state is the world's.
 pub(crate) struct RollbackObserver;
@@ -37,11 +38,42 @@ impl World {
         let mut deaths = mem::take(&mut self.rollback.deaths_seen);
         deaths.clear();
         deaths.append(&mut self.hooks.deaths);
+        self.rollback.following = self.rollback.following.saturating_add(1);
         if self.rollback.active && !self.rollback.restoring {
             self.follow_records(records, from, &deaths);
         }
+        self.rollback.following = self.rollback.following.saturating_sub(1);
+        // The values the graveyards took in the application, judged once: those of the
+        // entities it does not follow leave; only the outermost call judges them for good (a
+        // nested call sees part of them only).
+        if self.rollback.active {
+            let _judged = self.judge_graves(self.rollback.following == 0);
+        }
+        for &(entity, _) in &deaths {
+            self.rollback.drop_here.remove(index_of(entity));
+        }
+        for record in records {
+            self.rollback.drop_here.remove(index_of(record.entity()));
+        }
         deaths.clear();
         self.rollback.deaths_seen = deaths;
+    }
+
+    /// Judges the values each graveyard took since its last judgement (`GraveRows::judge`),
+    /// with the entities of `RollbackState::drop_here`, and counts what they hold.
+    fn judge_graves(&mut self, done: bool) -> Result<(), EcsError> {
+        let graves = &mut self.rollback.graves;
+        let drop = &self.rollback.drop_here;
+        for at in 0..graves.keys().len() {
+            let Some(&key) = graves.keys().get(at) else {
+                continue;
+            };
+            if let Some(mut grave) = self.cells.grave_mut(key)? {
+                grave.judge(drop, done);
+                graves.account(&mut *grave);
+            }
+        }
+        Ok(())
     }
 
     /// `follow_application`, the deaths of the application taken.
@@ -75,11 +107,8 @@ impl World {
                     item: Death { entity, archetype },
                 });
             } else {
-                for (_, grave) in self.rollback.graves.iter() {
-                    if let Ok(mut grave) = grave.try_borrow_mut() {
-                        grave.drop_open(entity);
-                    }
-                }
+                // Its values leave the graveyard at the judgement of the application.
+                self.rollback.drop_here.insert(index_of(entity));
                 // Held by the graveyard alone, which no longer wants it.
                 let _given = self.release_index(entity.raw().index());
             }
@@ -129,17 +158,16 @@ impl World {
                 StructureKind::Remove => {
                     if let Some(key) = record.key()
                         && let Some(Some(photo)) = self.cells.rollback.photos.get(key.index())
-                        && let Ok(mut photo) = photo.try_borrow_mut()
+                        && let Some(mut photo) = photo.try_mut(&self.cells.rollback.bytes)
                     {
                         photo.left(entity, followed);
                     }
                     if followed {
                         self.keep_record(*record);
-                    } else if let Some(grave) =
-                        record.key().and_then(|key| self.rollback.graves.of(key))
-                        && let Ok(mut grave) = grave.try_borrow_mut()
-                    {
-                        grave.drop_open(entity);
+                    } else {
+                        // Not followed in this application: every value it left with in it
+                        // leaves the graveyard at the judgement.
+                        self.rollback.drop_here.insert(index);
                     }
                 }
                 StructureKind::Destroy => {
@@ -158,7 +186,7 @@ impl World {
                             })
                         };
                     for photo in self.cells.rollback.photos.iter().flatten() {
-                        if let Ok(mut photo) = photo.try_borrow_mut() {
+                        if let Some(mut photo) = photo.try_mut(&self.cells.rollback.bytes) {
                             photo.left(entity, kept);
                         }
                     }

@@ -5,17 +5,24 @@ earlier step and play the steps again: a client that corrects what it predicted,
 rewind while you test it. A world that does not predict — a solo game, a server, the world that
 holds the authority — keeps nothing and pays nothing.
 
-This needs the option `rollback` of the crate `t3dd_ecs`, which the network module turns on.
-Without it, none of this code is in your build.
+This needs the option `rollback` of the crate `t3dd_ecs`. No network module turns it on yet:
+a build asks for it itself, as the example `p1-simulation` does with its option
+`multiplayer-test`. Without it, none of this code is in your build.
 
 ## Turning it on
 
 The window, the count of steps a world keeps, is the setting `ecs.rollback.window_ticks` of its
-track. Left to `auto`, it is 0: the world keeps nothing. A track that turns predicting writes it
-for itself (`frame.resim.enable`): ⌈`command.play.max_lead_ms` × `frame.sim.rate_hz` ÷ 1 000⌉
-steps, 30 steps at 120 steps per second for 250 ms. The track then calls
-`World::set_rollback_scope`, which opens the window from the world as it is: that state is the
-first floor.
+track. Left to `auto`, it is 0: the world keeps nothing. `World::set_rollback_scope` opens the
+window from the world as it is, at the steps the setting says: that state is the first floor.
+
+Coming with the replay of a track (not there yet): a track that turns predicting
+(`frame.resim.enable`) will write the window for itself, ⌈`command.play.max_lead_ms` ×
+`frame.sim.rate_hz` ÷ 1 000⌉ steps (30 steps at 120 steps per second for 250 ms), then call
+`World::set_rollback_scope`. Until then, set the window and call it yourself.
+
+A going back asked of a world whose window is 0 is refused (`ecs.rollback_off`): set
+`ecs.rollback.window_ticks` above 0 for its track, then call `World::set_rollback_scope` to
+open the window.
 
 ## What is followed
 
@@ -120,8 +127,12 @@ step it went back to, and the changes it made.
 
 A step where no followed row changed costs one read per type `predicted`. Otherwise the photo
 walks only the rows marked as written in the step, one node per type in parallel at the end of
-the step, and keeps their old values; going back costs what the steps it undoes changed. Once the
-first steps have made room, neither the photo nor a going back allocates.
+the step, and keeps their old values; the end of a step also looks once at the graveyard of each
+store. The bytes kept are counted as they change, never summed again: the bound of the memory
+costs nothing to check. The values of an entity the going back does not follow (a local effect
+born and dead in a step) leave the graveyard at the end of the change that took them. Going back
+costs what the steps it undoes changed. Once the first steps have made room, neither the photo,
+nor the changes followed, nor a going back allocates.
 
 Going back in a track — the clock, the actions played again, the effects — is described on the
 page of the frame.

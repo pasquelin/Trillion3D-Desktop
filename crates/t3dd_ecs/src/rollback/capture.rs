@@ -221,7 +221,7 @@ impl WorldCells {
             followed: marked.map(|_| &*followed),
             version,
         };
-        photo.exclusive()?.capture(&cx, label)
+        photo.exclusive(&self.rollback.bytes)?.capture(&cx, label)
     }
 }
 
@@ -266,8 +266,14 @@ impl World {
             state.dead_open.remove(index_of(death.item.entity));
         }
         close_open(&mut state.deaths, label);
-        for (_, grave) in state.graves.iter() {
-            grave.exclusive()?.settle(label);
+        for at in 0..state.graves.keys().len() {
+            let Some(&key) = state.graves.keys().get(at) else {
+                continue;
+            };
+            if let Some(mut grave) = self.cells.grave_mut(key)? {
+                grave.settle(label);
+                state.graves.account(&mut *grave);
+            }
         }
         if let Some(owner) = state.service_pending.take()
             && label >= state.floor
@@ -352,11 +358,20 @@ impl World {
                 self.cells.rollback.followed.exclusive()?.remove(index);
             }
         }
-        for (_, grave) in self.rollback.graves.iter() {
-            grave.exclusive()?.drop_through(floor);
+        let graves = &mut self.rollback.graves;
+        for at in 0..graves.keys().len() {
+            let Some(&key) = graves.keys().get(at) else {
+                continue;
+            };
+            if let Some(mut grave) = self.cells.grave_mut(key)? {
+                grave.drop_through(floor);
+                graves.account(&mut *grave);
+            }
         }
         for photo in self.cells.rollback.photos.iter().flatten() {
-            photo.exclusive()?.drop_through(floor);
+            photo
+                .exclusive(&self.cells.rollback.bytes)?
+                .drop_through(floor);
         }
         for resource in &mut self.rollback.resources {
             resource.drop_through(floor);

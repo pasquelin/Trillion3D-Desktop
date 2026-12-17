@@ -171,10 +171,20 @@ pub fn open_window_with(
     values: &[(&'static str, SettingValue)],
     scope: RollbackScope,
 ) -> Outcome {
+    open_window_on(world, values, FactSet::new(), scope)
+}
+
+/// `open_window_with`, on a machine that says `facts`.
+pub fn open_window_on(
+    world: &mut World,
+    values: &[(&'static str, SettingValue)],
+    facts: FactSet,
+    scope: RollbackScope,
+) -> Outcome {
     let mut registry = registry_of_sets(
         HostKind::Game,
         &[("ecs", EcsRollbackSettings::DECL)],
-        FactSet::new(),
+        facts,
         Some(values),
     )?;
     let copies = registry.track_born(TrackId::MAIN, None, None);
