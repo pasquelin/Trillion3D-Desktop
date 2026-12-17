@@ -389,12 +389,18 @@ fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_
     );
 }
 
+/// A point 10 into the value in hexadecimal of a field of a color at (10, 10), a control high: past
+/// its swatch and the gap after it, at 20 down. Written from the chart, never read from the field.
+fn hex_point(look: &Look) -> (f32, f32) {
+    ((10 + look.swatch.0 + look.gap + 10) as f32, 20.0)
+}
+
 #[test]
 fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_before() {
     let (look, text) = look_and_text();
     let rect = Rect::new(10, 10, 220, look.control);
     let before = rgb(0x33, 0x36, 0x3b);
-    let hex_point = ((10 + look.swatch.0 + look.gap + 10) as f32, 20.0);
+    let hex_point = hex_point(&look);
     for ending in [Event::Key(Key::Escape, NONE), Event::Text("1")] {
         let mut field = ColorField::new(before, None);
         let mut play = |event| field.event_field(event, rect, &look, &text);
@@ -420,10 +426,9 @@ fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_and_the_picker_keeps_i
     let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(rgb(40, 80, 160), None);
-    let swatch = field.parts(&look, rect).0;
-    for event in click(Rect::middle(swatch)) {
-        field.event_field(event, rect, &look, &text);
-    }
+    press(&mut field, swatch_of(&look, rect), |field, event| {
+        field.event_field(event, rect, &look, &text)
+    });
     let window = picker_window(&look);
     let size = window.0;
     let middle = ((size.0 / 2) as f32, (look.gap + 40) as f32);
@@ -473,7 +478,7 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
             .collect()
     };
     // The value in hexadecimal, clicked, typed and validated.
-    let hex_point = ((10 + look.swatch.0 + look.gap + 10) as f32, 20.0);
+    let hex_point = hex_point(&look);
     let [down, up, all, typed] = typed_over(hex_point, "#ff8000");
     let intents = play(
         &mut field,

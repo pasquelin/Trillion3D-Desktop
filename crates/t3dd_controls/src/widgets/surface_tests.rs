@@ -4,7 +4,8 @@
 //! opening.
 
 use super::test_kit::{
-    NONE, canvas, click, drag, list_line_middle, list_line_y, look_and_text, picker_window, text,
+    NONE, canvas, click, drag, list_line_middle, list_line_y, look_and_text, picker_window, press,
+    swatch_of, text,
 };
 use super::window::Grip;
 use super::{
@@ -489,8 +490,7 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
     let (look, text) = look_and_text();
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
-    let swatch = field.parts(&look, rect).0;
-    let [down, up] = click(Rect::middle(swatch));
+    let [down, up] = click(Rect::middle(swatch_of(&look, rect)));
     field.event_field(down, rect, &look, &text);
     assert_eq!(
         field.event_field(up, rect, &look, &text),
@@ -565,12 +565,12 @@ fn a_picker_opened_again_allocates_nothing() {
     let rect = Rect::new(20, 20, 200, look.control);
     let mut own = canvas(400, 400);
     let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
-    let swatch = Rect::middle(field.parts(&look, rect).0);
+    let swatch = swatch_of(&look, rect);
     let content = picker_window(&look);
     let mut open_draw_close = |field: &mut ColorField| {
-        for event in click(swatch) {
-            field.event_field(event, rect, &look, &text);
-        }
+        press(field, swatch, |field, event| {
+            field.event_field(event, rect, &look, &text)
+        });
         field.event_window_seen(Event::Move((10.0, 10.0), NONE), (&text, &look), content);
         field.draw_window(&mut own, (&text, &look), content);
         field.event_window(Event::Key(Key::Escape, NONE), (&text, &look), content);

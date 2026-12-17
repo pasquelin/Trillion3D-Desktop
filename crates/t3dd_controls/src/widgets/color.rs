@@ -333,7 +333,7 @@ impl ColorField {
 
     /// The parts of the field at `rect`: the swatch, the value in hexadecimal, the reset. The
     /// swatch alone takes the whole of it, its value nowhere.
-    pub(super) fn parts(&self, look: &Look, rect: Rect) -> (Rect, Rect, Option<Rect>) {
+    fn parts(&self, look: &Look, rect: Rect) -> (Rect, Rect, Option<Rect>) {
         if self.swatch_only {
             return (rect, Rect::new(rect.right(), rect.y, 0, rect.h), None);
         }
@@ -1038,7 +1038,7 @@ fn from_hsv([hue, saturation, value]: [f32; HSV_PARTS]) -> Pixel {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_kit;
+    use super::super::test_kit::{self, press};
     use super::*;
 
     /// The window of the picker laid with `text` and `look`: its picker, and its size with the
@@ -1051,17 +1051,6 @@ mod tests {
             ColorField::window_parts((text, look), frame, words).0,
             window,
         )
-    }
-
-    /// A click in the middle of `part`, each of its events given to `play`.
-    fn press<R>(
-        field: &mut ColorField,
-        part: Rect,
-        mut play: impl FnMut(&mut ColorField, Event<'static>) -> R,
-    ) {
-        for event in test_kit::click(Rect::middle(part)) {
-            play(field, event);
-        }
     }
 
     /// A click in the middle of `part`, all its text chosen, then `value` typed over it, each

@@ -584,17 +584,12 @@ fn the_name_of_a_new_document_has_its_name_above_and_its_extension_after_the_fie
         "its extension after"
     );
     // What is typed goes to the name; the extension is never part of it.
-    for event in click(Rect::middle(parts.field)) {
+    let [down, up, all, typed] = typed_over(Rect::middle(parts.field), "Or");
+    for event in [down, up, all] {
         name.event(event, (&text, &look), rect, ".mtlx");
     }
-    name.event(
-        Event::Key(Key::Letter('a'), COMMAND),
-        (&text, &look),
-        rect,
-        ".mtlx",
-    );
     assert_eq!(
-        name.event(Event::Text("Or"), (&text, &look), rect, ".mtlx"),
+        name.event(typed, (&text, &look), rect, ".mtlx"),
         Intent::Edited
     );
     assert_eq!(name.field.text(), "Or");

@@ -72,6 +72,26 @@ pub(super) fn picker_window(
     (super::color::ColorField::window_size(look), PICKER_WORDS)
 }
 
+/// The swatch of a field of a color at `rect`, where the chart lays it: at its start, as wide as a
+/// swatch of the look, as high as the field. Written from the chart, never read from the field: a
+/// test that clicks there checks where the field puts its swatch.
+#[cfg(test)]
+pub(super) fn swatch_of(look: &super::Look, rect: super::Rect) -> super::Rect {
+    super::Rect::new(rect.x, rect.y, look.swatch.0, rect.h)
+}
+
+/// A click in the middle of `part`, each of its events given to `play` with `target`.
+#[cfg(test)]
+pub(super) fn press<T, R>(
+    target: &mut T,
+    part: super::Rect,
+    mut play: impl FnMut(&mut T, Event<'static>) -> R,
+) {
+    for event in click(super::Rect::middle(part)) {
+        play(target, event);
+    }
+}
+
 /// The text at `scale` made with `values`.
 pub fn text_with(scale: f64, values: &crate::settings::TextValues) -> Text {
     let mut text = Text::load(None, values);
