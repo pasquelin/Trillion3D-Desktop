@@ -15,12 +15,13 @@ mod sets;
 mod types;
 mod writes;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
+use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos, TrackId};
 use t3dd_settings::{
-    DeclIndex, EntryValue, FactSet, FileEntry, FileError, FileLayer, FilePosition,
-    ParsedSettingsFile, PreparedSource, Refusal, ReplyOutcome, SettingKey, SettingValue,
-    SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion, Source,
-    SourceSnapshot, VersionOut, WriteOutcome, WriteRequest, prepare_source,
+    DeclIndex, EntryValue, FactSet, FileEntry, FileError, FileLayer, FilePosition, FreezeReport,
+    ParsedSettingsFile, PreparedSource, PublishTarget, Refusal, ReplyOutcome, SettingKey,
+    SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion,
+    Source, SourceSnapshot, TrackDelta, VersionOut, WriteOutcome, WriteRequest, codes,
+    prepare_source,
 };
 
 /// A builder of a development host with every test set.
@@ -41,11 +42,30 @@ pub fn builder(profile: HostProfile) -> SettingsBuilder {
 }
 
 /// Freezes, or fails the test.
+#[track_caller]
 pub fn freeze(builder: SettingsBuilder) -> SettingsRegistry {
+    frozen(builder).0
+}
+
+/// Freezes, with the report of the freeze, or fails the test.
+#[track_caller]
+pub fn frozen(builder: SettingsBuilder) -> (SettingsRegistry, FreezeReport) {
     match builder.freeze() {
-        Ok((registry, _)) => registry,
+        Ok(frozen) => frozen,
         Err(error) => panic!("the registry freezes: {error}"),
     }
+}
+
+/// Freezes; the judgment refuses one line of the file `path`, the line `line`, at its first
+/// column.
+#[track_caller]
+pub fn frozen_refusing(builder: SettingsBuilder, (path, line): (&str, u32)) -> SettingsRegistry {
+    let (registry, report) = frozen(builder);
+    assert_eq!(
+        refusals(&report.file_errors),
+        [(String::from(path), codes::INVALID_COMBINATION, line, 1)]
+    );
+    registry
 }
 
 /// A registry of a development host with every test set, and `facts`.
@@ -253,7 +273,7 @@ pub fn swap_held(
 pub fn noted_refusals(out: &VersionOut) -> Vec<&str> {
     out.notes
         .iter()
-        .filter(|note| note.code == t3dd_settings::codes::INVALID_COMBINATION)
+        .filter(|note| note.code == codes::INVALID_COMBINATION)
         .map(|note| &*note.message)
         .collect()
 }
@@ -354,6 +374,18 @@ pub fn write(
 }
 
 pub use t3dd_settings::test_support::effective_value as value;
+
+/// The buffer `version`, a version published, carries for the world `main`.
+#[track_caller]
+pub fn main_delta(version: Option<SettingsVersion>) -> TrackDelta {
+    let Some(mut version) = version else {
+        panic!("a version");
+    };
+    let Some(delta) = version.take_delta(PublishTarget::Track(TrackId::MAIN)) else {
+        panic!("a buffer for the world");
+    };
+    delta
+}
 
 /// The value of `name` in the world `world`.
 pub fn in_world(registry: &SettingsRegistry, name: &str, world: &str) -> SettingValue {

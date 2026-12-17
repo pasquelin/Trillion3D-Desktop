@@ -49,12 +49,7 @@ fn rate_setting_round_trips_exactly() {
         SettingValue::Rate(film)
     );
     // A world receives it exactly.
-    let Some(mut version) = version else {
-        panic!("a version");
-    };
-    let Some(mut delta) = version.take_delta(t3dd_settings::PublishTarget::Track(track)) else {
-        panic!("a buffer for the world");
-    };
+    let mut delta = crate::main_delta(version);
     copies.apply_delta(&mut delta);
     let Some(copy) = copies.get(&FRAME_SET) else {
         panic!("a copy of the frame");

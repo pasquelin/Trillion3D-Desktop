@@ -15,7 +15,7 @@ use t3dd_settings::{
 };
 
 use crate::sets::base;
-use crate::{builder, file, freeze, key, run, set, value, write};
+use crate::{builder, file, freeze, key, main_delta, run, set, value, write};
 use t3dd_base::test_support::name_key;
 use t3dd_settings::test_support::frees_counted;
 
@@ -510,12 +510,7 @@ fn an_optional_color_space_a_project_names_is_written_and_applied() {
     assert_eq!(value(&registry, "kit.space"), studio);
     let (_, version, _) = run(&mut registry, vec![set("kit.space", named("stage"))], 0);
     assert_eq!(value(&registry, "kit.space"), named("stage"));
-    let Some(mut version) = version else {
-        panic!("a version");
-    };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::MAIN)) else {
-        panic!("a buffer for the world");
-    };
+    let mut delta = main_delta(version);
     // The first buffer (the studio) was never applied: this one carries the stage. Step 1c
     // frees nothing.
     let counted = allocation_counter::measure(|| world.apply_delta(&mut delta));
@@ -531,12 +526,7 @@ fn an_optional_color_space_a_project_names_is_written_and_applied() {
         vec![set("kit.space", SettingValue::Empty)],
         0,
     );
-    let Some(mut version) = version else {
-        panic!("a version");
-    };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::MAIN)) else {
-        panic!("a buffer for the world");
-    };
+    let mut delta = main_delta(version);
     let counted = allocation_counter::measure(|| world.apply_delta(&mut delta));
     assert_eq!((counted.count_total, counted.count_current), (0, 0));
 }

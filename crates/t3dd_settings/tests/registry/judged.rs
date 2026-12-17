@@ -13,13 +13,14 @@ use t3dd_settings::{
     Address, CombinationError, DeclIndex, FieldIndex, FileLayer, GroupName, ParsedSettingsFile,
     ProfileDef, ReplyOutcome, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingValue,
     Settings, SettingsBuilder, SettingsEntry, SettingsRegistry, Source, SourceSet, SourceSnapshot,
-    codes, prepare_source,
+    VersionOut, codes, prepare_source,
 };
 
 use crate::sets::{base, settings_set};
 use crate::{
-    builder, file, file_at, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
-    refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
+    builder, file, file_at, file_origin, freeze, frozen, frozen_refusing, in_world, key,
+    noted_refusals, position, prepared, refusals, run, set, swap_errors, swap_held, swap_in,
+    swap_refused, under, value,
 };
 use t3dd_base::test_support::name_key;
 use t3dd_settings::test_support::{interned, memory_facts, user_profile};
@@ -182,9 +183,7 @@ fn a_coherent_file_in_the_unfavourable_order_passes() {
     ];
     let mut start = judged_builder();
     start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE, &lines));
-    let Ok((mut registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (mut registry, report) = frozen(start);
     assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
     let lower = [
         (SLOWDOWN, SettingValue::Float(2.0)),
@@ -212,9 +211,7 @@ fn a_line_the_session_masks_judges_nothing() {
         argument: 0,
     }]);
     start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE, &lines));
-    let Ok((mut registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (mut registry, report) = frozen(start);
     assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(3.0));
     // Read again while the registry runs, under a value of the session written then.
@@ -289,9 +286,7 @@ fn a_profile_not_chosen_keeps_its_coherent_values() {
     ];
     let mut start = judged_builder();
     start.add_source_file(parsed);
-    let Ok((mut registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (mut registry, report) = frozen(start);
     let refused: Vec<&str> = report
         .notes
         .iter()
@@ -613,13 +608,7 @@ fn faulty_lines_against_the_order_of_keys() {
     for (layer, path) in [PROJECT, (FileLayer::User, "settings.json")] {
         let mut start = rule_builder();
         start.add_source_file(file(rule_names(), layer, path, &lines));
-        let Ok((mut registry, report)) = start.freeze() else {
-            panic!("the registry freezes");
-        };
-        assert_eq!(
-            refusals(&report.file_errors),
-            [(String::from(path), codes::INVALID_COMBINATION, 2, 1)]
-        );
+        let mut registry = frozen_refusing(start, (path, 2));
         assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
         assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.2));
         let mut held = SourceSnapshot::default();
@@ -679,9 +668,7 @@ fn only_a_named_line_goes() {
         PROJECT_FILE,
         &[("flawed.other", SettingValue::Unsigned(3))],
     ));
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (registry, report) = frozen(start);
     assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
     assert_eq!(value(&registry, "flawed.other"), SettingValue::Unsigned(3));
     assert!(
@@ -716,16 +703,17 @@ fn an_incoherent_project_leaves_a_right_player_line() {
         "settings.json",
         &[("trio.mid", SettingValue::Unsigned(16))],
     ));
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
-    assert_eq!(
-        refusals(&report.file_errors),
-        [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1)]
-    );
-    assert_eq!(value(&registry, "trio.mid"), SettingValue::Unsigned(16));
-    assert_eq!(value(&registry, "trio.low"), SettingValue::Unsigned(6));
-    assert_eq!(value(&registry, "trio.high"), SettingValue::Unsigned(8));
+    let registry = frozen_refusing(start, (PROJECT_FILE, 2));
+    assert_right_player_line(&registry);
+}
+
+/// The trio after a project that breaks it by itself: the player's middle of 16 stays, the
+/// project's low bound of 6 too, and its high bound of 5 leaves (8).
+#[track_caller]
+fn assert_right_player_line(registry: &SettingsRegistry) {
+    assert_eq!(value(registry, "trio.mid"), SettingValue::Unsigned(16));
+    assert_eq!(value(registry, "trio.low"), SettingValue::Unsigned(6));
+    assert_eq!(value(registry, "trio.high"), SettingValue::Unsigned(8));
 }
 
 /// A project that orders the platforms `order`.
@@ -903,9 +891,7 @@ fn platforms_judged_by_their_strength_not_their_names() {
         Vec::new(),
         &[(RELEASE, SettingValue::Float(3.0))],
     ));
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (registry, report) = frozen(start);
     assert_eq!(
         refusals(&report.file_errors),
         [(
@@ -972,9 +958,7 @@ fn a_selector_posed_in_the_same_source() {
     let mut start = rule_builder();
     start.add_source_file(levels());
     start.add_source_file(file(rule_names(), FileLayer::Project, PROJECT_FILE, &lines));
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (registry, report) = frozen(start);
     assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(4.0));
     assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
@@ -1166,28 +1150,14 @@ fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
         swap_project(&mut registry, &[(RELEASE, SettingValue::Float(3.0))]),
         []
     );
-    let (replies, _, out) = run(&mut registry, vec![clear_session(SLOWDOWN)], 0);
-    let [ReplyOutcome::Cleared(Ok(cleared))] = &replies[..] else {
-        panic!("the clear answers: {replies:?}");
-    };
-    assert_eq!(
-        refusals(&cleared.refused),
-        [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 1, 1)]
-    );
+    let out = clear_refusing_the_project(&mut registry, SLOWDOWN);
     assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
     assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
     // The project poses a low bound of 4 under `ultra`; the session then chooses `high`, whose
     // high bound is 1.5: the choice is the cause and is refused (point 47 (a), (b)); `ultra`
     // stays, and so do the project's low bound and `ultra`'s high bound.
-    let mut start = rule_builder();
-    start.add_source_file(levels());
-    let mut registry = freeze(start);
-    run(
-        &mut registry,
-        vec![set("render.level", SettingValue::Name(interned("ultra")))],
-        0,
-    );
+    let mut registry = ultra_chosen();
     let mut held = SourceSnapshot::default();
     assert_eq!(
         swap_after(
@@ -1212,12 +1182,7 @@ fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
          the profile high"
     );
     assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
-    assert_eq!(
-        value(&registry, "render.level"),
-        SettingValue::Name(interned("ultra"))
-    );
-    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(4.0));
-    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
+    assert_ultra_kept(&registry);
     // The values of `high` stayed in the book: the project read again without its low bound,
     // the choice passes and gives them.
     assert_eq!(swap_after(&mut registry, &mut held, PROJECT, &[]), []);
@@ -1239,6 +1204,46 @@ fn clear_session(name: &str) -> SettingsEntry {
         what: t3dd_settings::ClearWhat::One(t3dd_settings::SettingTarget::Name(Box::from(name))),
         source: Source::Session,
     })
+}
+
+/// Clears `name` in the session: the clear answers, and the first line of the project leaves,
+/// said in its answer. What the version carries.
+#[track_caller]
+fn clear_refusing_the_project(registry: &mut SettingsRegistry, name: &str) -> VersionOut {
+    let (replies, _, out) = run(registry, vec![clear_session(name)], 0);
+    let [ReplyOutcome::Cleared(Ok(cleared))] = &replies[..] else {
+        panic!("the clear answers: {replies:?}");
+    };
+    assert_eq!(
+        refusals(&cleared.refused),
+        [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 1, 1)]
+    );
+    out
+}
+
+/// A registry with the levels, `ultra` chosen in the session.
+#[track_caller]
+fn ultra_chosen() -> SettingsRegistry {
+    let mut start = rule_builder();
+    start.add_source_file(levels());
+    let mut registry = freeze(start);
+    run(
+        &mut registry,
+        vec![set("render.level", SettingValue::Name(interned("ultra")))],
+        0,
+    );
+    registry
+}
+
+/// `ultra` stays, and so do the project's low bound of 4 and `ultra`'s high bound of 6.
+#[track_caller]
+fn assert_ultra_kept(registry: &SettingsRegistry) {
+    assert_eq!(
+        value(registry, "render.level"),
+        SettingValue::Name(interned("ultra"))
+    );
+    assert_eq!(value(registry, "pair.low"), SettingValue::Float(4.0));
+    assert_eq!(value(registry, "pair.high"), SettingValue::Float(6.0));
 }
 
 #[test]
@@ -1305,12 +1310,7 @@ fn a_selector_a_file_brings_leaves_and_the_former_profile_stays() {
         swap_refused(&swap_held(&mut registry, &mut held, parsed)),
         [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 1, 3)]
     );
-    assert_eq!(
-        value(&registry, "render.level"),
-        SettingValue::Name(interned("ultra"))
-    );
-    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(4.0));
-    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
+    assert_ultra_kept(&registry);
 }
 
 #[test]
@@ -1318,38 +1318,18 @@ fn without_a_selector_that_arrives_the_general_rule_holds() {
     // The session holds `ultra`, the project a low bound of 4; the session cleared, `high`
     // comes back by default: no selector arrives, and the line of the project leaves, said in
     // the answer of the clear (point 47 (a), (c)).
-    let mut start = rule_builder();
-    start.add_source_file(levels());
-    let mut registry = freeze(start);
-    run(
-        &mut registry,
-        vec![set("render.level", SettingValue::Name(interned("ultra")))],
-        0,
-    );
+    let mut registry = ultra_chosen();
     let mut held = SourceSnapshot::default();
     let low = [("pair.low", SettingValue::Float(4.0))];
     assert_eq!(swap_after(&mut registry, &mut held, PROJECT, &low), []);
-    let (replies, _, _) = run(&mut registry, vec![clear_session("render.level")], 0);
-    let [ReplyOutcome::Cleared(Ok(cleared))] = &replies[..] else {
-        panic!("the clear answers: {replies:?}");
-    };
-    assert_eq!(
-        refusals(&cleared.refused),
-        [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 1, 1)]
-    );
+    clear_refusing_the_project(&mut registry, "render.level");
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(1.0));
     assert_eq!(value(&registry, "pair.high"), SettingValue::Float(1.5));
     // The same at the freeze, the profile of the default chosen.
     let mut start = rule_builder();
     start.add_source_file(levels());
     start.add_source_file(file(rule_names(), FileLayer::Project, PROJECT_FILE, &low));
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
-    assert_eq!(
-        refusals(&report.file_errors),
-        [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 1, 1)]
-    );
+    let registry = frozen_refusing(start, (PROJECT_FILE, 1));
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(1.0));
 }
 
@@ -1411,9 +1391,7 @@ fn a_value_of_a_profile_refused_at_the_freeze_names_the_file_of_its_profile() {
         PROJECT_FILE,
         &[("pair.low", SettingValue::Float(7.0))],
     ));
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (registry, report) = frozen(start);
     assert_eq!(
         refusals(&report.file_errors),
         [
@@ -1533,9 +1511,7 @@ fn an_incoherent_project_read_while_running_leaves_a_right_player_line() {
         ),
         [(codes::INVALID_COMBINATION, 2)]
     );
-    assert_eq!(value(&registry, "trio.mid"), SettingValue::Unsigned(16));
-    assert_eq!(value(&registry, "trio.low"), SettingValue::Unsigned(6));
-    assert_eq!(value(&registry, "trio.high"), SettingValue::Unsigned(8));
+    assert_right_player_line(&registry);
 }
 
 #[test]

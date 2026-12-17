@@ -877,18 +877,11 @@ fn a_script_calling_command_call_by_itself_is_refused_before_it_runs() -> Outcom
 #[test]
 fn a_confirmed_script_grants_the_class_of_a_command_called_by_name() -> Outcome {
     let mut host = host();
-    let mut caller = mcp();
     let run = script(&[called(
         UserSetCommand::NAME,
         json!({"name": COUNT, "value": "5"}),
     )]);
-    let replayed = confirmed_run(&mut host, &mut caller, &run)?;
-    assert_eq!(report(&replayed)?.status, "done", "{replayed:?}");
-    assert_eq!(
-        host.commands.confirmations_time_left(),
-        None,
-        "no second person asked"
-    );
+    replayed_alone(&mut host, &run)?;
     assert_eq!(held_in(&mut host, COUNT, "user")?.as_deref(), Some("5"));
     Ok(())
 }
@@ -896,7 +889,6 @@ fn a_confirmed_script_grants_the_class_of_a_command_called_by_name() -> Outcome 
 #[test]
 fn a_confirmed_script_grants_the_classes_its_nested_script_asks() -> Outcome {
     let mut host = host();
-    let mut caller = mcp();
     let run = script(&[
         (SetCommand::NAME, json!({"name": COUNT, "value": "7"})),
         (
@@ -907,15 +899,24 @@ fn a_confirmed_script_grants_the_classes_its_nested_script_asks() -> Outcome {
             )])}),
         ),
     ]);
-    let replayed = confirmed_run(&mut host, &mut caller, &run)?;
+    replayed_alone(&mut host, &run)?;
+    assert_eq!(held_in(&mut host, COUNT, "session")?.as_deref(), Some("7"));
+    assert_eq!(held_in(&mut host, COUNT, "user")?.as_deref(), Some("5"));
+    Ok(())
+}
+
+/// `script.run` of `run` asked of a person by a caller at the defaults of MCP, approved and
+/// played: it ends done, and no second person was asked.
+#[track_caller]
+fn replayed_alone(host: &mut Host, run: &str) -> Outcome {
+    let mut caller = mcp();
+    let replayed = confirmed_run(host, &mut caller, run)?;
     assert_eq!(report(&replayed)?.status, "done", "{replayed:?}");
     assert_eq!(
         host.commands.confirmations_time_left(),
         None,
         "no second person asked"
     );
-    assert_eq!(held_in(&mut host, COUNT, "session")?.as_deref(), Some("7"));
-    assert_eq!(held_in(&mut host, COUNT, "user")?.as_deref(), Some("5"));
     Ok(())
 }
 
@@ -982,6 +983,34 @@ fn decided(host: &mut Host, name: &str, token: &str) -> Envelope {
     host.run(name, &json!({ "token": token }).to_string())
 }
 
+/// The request `token` decided by `verdict`, `confirmation.approve` or `confirmation.reject`,
+/// then the host settled: the report the replay `invocation` ends with.
+#[track_caller]
+fn decided_replay(
+    host: &mut Host,
+    invocation: InvocationId,
+    verdict: &str,
+    token: &str,
+) -> Outcome<ScriptReport> {
+    let decision = decided(host, verdict, token);
+    assert_eq!(decision.error_code(), None, "{decision:?}");
+    host.settle();
+    report(&host.answer(invocation))
+}
+
+/// The replay of a script that reads [`title_file`] in its middle, asked of a person by
+/// `caller`, approved and paused on that reading: its invocation, its job and the token of the
+/// request the reading waits on.
+fn paused_on_the_reading(
+    host: &mut Host,
+    caller: &mut CallSource,
+) -> Outcome<(InvocationId, String, String)> {
+    let run = reading_in_the_middle(title_file(host)?);
+    let (invocation, job) = paused_run(host, caller, &run)?;
+    let (token, _) = request_of(host, &job)?;
+    Ok((invocation, job, token))
+}
+
 /// A file of the project that sets the title, and the arguments of `script.run` that read it.
 fn title_file(host: &Host) -> Outcome<Value> {
     let file = script_at_path(
@@ -1042,10 +1071,7 @@ fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
     assert_eq!(held_in(&mut host, COUNT, "session")?.as_deref(), Some("7"));
     // The person confirms the reading too: the replay takes it again and goes on.
     let (token, _) = request_of(&mut host, &job)?;
-    let approved = decided(&mut host, "confirmation.approve", &token);
-    assert_eq!(approved.error_code(), None, "{approved:?}");
-    host.settle();
-    let replayed = report(&host.answer(invocation))?;
+    let replayed = decided_replay(&mut host, invocation, "confirmation.approve", &token)?;
     // The line of the reading answers with the end of its job (docs/design/commandes.md,
     // amendment 94 point 8 (a)): that job refuses the line of the file, which nobody saw, and
     // the replay stops there.
@@ -1122,10 +1148,7 @@ fn a_replay_waits_for_a_person_then_goes_on() -> Outcome {
         "nothing after the reading played"
     );
     let (token, _) = request_of(&mut host, &job)?;
-    let approved = decided(&mut host, "confirmation.approve", &token);
-    assert_eq!(approved.error_code(), None, "{approved:?}");
-    host.settle();
-    let replayed = report(&host.answer(invocation))?;
+    let replayed = decided_replay(&mut host, invocation, "confirmation.approve", &token)?;
     assert_eq!(replayed.status, "done", "{replayed:?}");
     assert_eq!(value(&mut host, "calls.title")?, "\"second\"");
     assert_eq!(value(&mut host, "calls.night")?, "true");
@@ -1137,14 +1160,9 @@ fn a_refused_line_ends_a_paused_replay() -> Outcome {
     // Refused, the replay stopping at the first failure: it stops there.
     let mut host = host();
     let night = value(&mut host, "calls.night")?;
-    let run = reading_in_the_middle(title_file(&host)?);
     let mut caller = mcp();
-    let (invocation, job) = paused_run(&mut host, &mut caller, &run)?;
-    let (token, _) = request_of(&mut host, &job)?;
-    let refused = decided(&mut host, "confirmation.reject", &token);
-    assert_eq!(refused.error_code(), None, "{refused:?}");
-    host.settle();
-    let replayed = report(&host.answer(invocation))?;
+    let (invocation, _, token) = paused_on_the_reading(&mut host, &mut caller)?;
+    let replayed = decided_replay(&mut host, invocation, "confirmation.reject", &token)?;
     assert_eq!(replayed.status, "stopped", "{replayed:?}");
     assert_eq!(replayed.stopped, codes::CANCELLED.as_str(), "{replayed:?}");
     assert_eq!(value(&mut host, "calls.night")?, night, "never played");
@@ -1156,10 +1174,7 @@ fn a_refused_line_ends_a_paused_replay() -> Outcome {
     whole["stop_on_error"] = json!(false);
     let (invocation, job) = paused_run(&mut host, &mut caller, &whole.to_string())?;
     let (token, _) = request_of(&mut host, &job)?;
-    let refused = decided(&mut host, "confirmation.reject", &token);
-    assert_eq!(refused.error_code(), None, "{refused:?}");
-    host.settle();
-    let replayed = report(&host.answer(invocation))?;
+    let replayed = decided_replay(&mut host, invocation, "confirmation.reject", &token)?;
     assert_eq!(replayed.status, "done", "{replayed:?}");
     let failed = line_of(&replayed, "failed")?;
     assert_eq!(
@@ -1232,10 +1247,8 @@ impl Resolutions {
 fn the_end_of_a_replay_frees_its_places() -> Outcome {
     let mut host = host();
     let mut resolutions = Resolutions::watch(&host)?;
-    let run = reading_in_the_middle(title_file(&host)?);
     let mut caller = mcp();
-    let (_, job) = paused_run(&mut host, &mut caller, &run)?;
-    let (token, _) = request_of(&mut host, &job)?;
+    let (_, job, token) = paused_on_the_reading(&mut host, &mut caller)?;
     // One place in the table, the replay's.
     host.apply_command_settings(|settings| {
         settings.confirmation_max_pending =
@@ -1264,9 +1277,7 @@ fn the_end_of_a_replay_frees_its_places() -> Outcome {
 
     // A replay approved: no endpoint counts its call; cancelled before its next step, the
     // table keeps nothing of it.
-    let run = reading_in_the_middle(title_file(&host)?);
-    let (_, job) = paused_run(&mut host, &mut caller, &run)?;
-    let (token, _) = request_of(&mut host, &job)?;
+    let (_, job, token) = paused_on_the_reading(&mut host, &mut caller)?;
     let approved = decided(&mut host, "confirmation.approve", &token);
     assert_eq!(approved.error_code(), None, "{approved:?}");
     assert_eq!(host.commands.approved_calls_to_take(), 0);
@@ -1287,10 +1298,8 @@ fn a_cancelled_replay_refuses_a_late_approval() -> Outcome {
     let mut host = host();
     let mut resolutions = Resolutions::watch(&host)?;
     let night = value(&mut host, "calls.night")?;
-    let run = reading_in_the_middle(title_file(&host)?);
     let mut caller = mcp();
-    let (_, job) = paused_run(&mut host, &mut caller, &run)?;
-    let (token, _) = request_of(&mut host, &job)?;
+    let (_, job, token) = paused_on_the_reading(&mut host, &mut caller)?;
     // Cancelled, before its last step: it waits for no one, and an approval is refused.
     let cancelled = on_job(&mut host, JOB_CANCEL, &job)?;
     assert_eq!(cancelled["result"]["stopped"], true, "{cancelled}");
@@ -1347,10 +1356,12 @@ fn an_approval_serves_its_own_replay_only() -> Outcome {
     host.settle();
     assert_eq!(requests(&mut host)?, core::slice::from_ref(&second_token));
     // The second approved goes on to its end.
-    let approved = decided(&mut host, "confirmation.approve", &second_token);
-    assert_eq!(approved.error_code(), None, "{approved:?}");
-    host.settle();
-    let replayed = report(&host.answer(second_invocation))?;
+    let replayed = decided_replay(
+        &mut host,
+        second_invocation,
+        "confirmation.approve",
+        &second_token,
+    )?;
     assert_eq!(replayed.status, "done", "{replayed:?}");
     assert_eq!(value(&mut host, "calls.night")?, "true");
     Ok(())
