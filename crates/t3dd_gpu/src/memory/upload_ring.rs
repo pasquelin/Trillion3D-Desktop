@@ -1430,6 +1430,22 @@ mod tests {
         past
     }
 
+    /// Fixed (test): a budget so large that it never holds a growth back.
+    const OPEN_BUDGET: u64 = u64::MAX >> 8;
+
+    /// The device `open` makes on `budget`, the budget set open first, its objects and its
+    /// upload ring served once.
+    fn budgeted_ring(
+        budget: &'static AtomicU64,
+        open: impl FnOnce(&'static AtomicU64) -> GpuDevice,
+    ) -> GpuDevice {
+        budget.store(OPEN_BUDGET, Ordering::SeqCst);
+        let device = open(budget);
+        device.serve_objects();
+        device.serve_upload_ring(false);
+        device
+    }
+
     /// Sets the budget `budget` reads so that `room` bytes are left under the critical
     /// threshold of `device`, as its next service point reads it.
     fn leave_room(device: &GpuDevice, budget: &AtomicU64, room: u64) {
@@ -1449,10 +1465,8 @@ mod tests {
     fn a_growth_stays_under_the_budget() {
         use crate::retire::tests::device_with_budget;
 
-        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
-        let device = device_with_budget(&BUDGET);
-        device.serve_objects();
-        device.serve_upload_ring(false);
+        static BUDGET: AtomicU64 = AtomicU64::new(OPEN_BUDGET);
+        let device = budgeted_ring(&BUDGET, device_with_budget);
         let ring = device.upload_ring();
         let set = ring.region_bytes();
         let regions = ring.region_count();
@@ -1484,15 +1498,12 @@ mod tests {
 
         /// Fixed (test): the page the footprints of the device are rounded up to.
         const PAGE: u64 = 1 << 16;
-        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
+        static BUDGET: AtomicU64 = AtomicU64::new(OPEN_BUDGET);
         // Room for regions twice as large and a part of a page: the room shared by the regions
         // makes a buffer one page too large once rounded up; the room rounded down to the page,
         // regions twice as large hold, whatever part of a page is left, and nothing larger.
         for past_pages in [PAGE / 4, 3 * PAGE / 4] {
-            BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
-            let device = device_with_budget_in_pages(&BUDGET, PAGE);
-            device.serve_objects();
-            device.serve_upload_ring(false);
+            let device = budgeted_ring(&BUDGET, |budget| device_with_budget_in_pages(budget, PAGE));
             let ring = device.upload_ring();
             let set = ring.region_bytes();
             let regions = ring.region_count();
@@ -1513,10 +1524,8 @@ mod tests {
         use crate::module::tests::journal_lines_after;
         use crate::retire::tests::device_with_budget;
 
-        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
-        let device = device_with_budget(&BUDGET);
-        device.serve_objects();
-        device.serve_upload_ring(false);
+        static BUDGET: AtomicU64 = AtomicU64::new(OPEN_BUDGET);
+        let device = budgeted_ring(&BUDGET, device_with_budget);
         let ring = device.upload_ring();
         let set = ring.region_bytes();
         let regions = ring.region_count();
@@ -1548,14 +1557,11 @@ mod tests {
     fn a_held_growth_forgets_its_demand() {
         use crate::retire::tests::{device_with_budget, reference};
 
-        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
+        static BUDGET: AtomicU64 = AtomicU64::new(OPEN_BUDGET);
         // The refusal in a background region, opened again at once; then in an image region
         // sealed at a value the card does not reach, which stays sealed.
         for sealed in [false, true] {
-            BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
-            let device = device_with_budget(&BUDGET);
-            device.serve_objects();
-            device.serve_upload_ring(false);
+            let device = budgeted_ring(&BUDGET, device_with_budget);
             let ring = device.upload_ring();
             let set = ring.region_bytes();
             if sealed {
@@ -1584,7 +1590,7 @@ mod tests {
             );
             // The budget open again, no upload refused since, the region maybe still sealed:
             // the ring does not grow.
-            BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
+            BUDGET.store(OPEN_BUDGET, Ordering::SeqCst);
             device.serve_objects();
             device.serve_upload_ring(false);
             assert_eq!(
@@ -1601,10 +1607,8 @@ mod tests {
         use crate::module::tests::journal_lines_after;
         use crate::retire::tests::device_with_budget;
 
-        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
-        let device = device_with_budget(&BUDGET);
-        device.serve_objects();
-        device.serve_upload_ring(false);
+        static BUDGET: AtomicU64 = AtomicU64::new(OPEN_BUDGET);
+        let device = budgeted_ring(&BUDGET, device_with_budget);
         let ring = device.upload_ring();
         let set = ring.region_bytes();
         let align = device.upload_align();
@@ -1630,7 +1634,7 @@ mod tests {
         held();
         assert_eq!((ring.growth_held(), ring.region_bytes()), (1, grown));
         // A return to the size of its setting ends the run: the next held growth is said again.
-        BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
+        BUDGET.store(OPEN_BUDGET, Ordering::SeqCst);
         device.serve_objects();
         device.serve_upload_ring(true);
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
