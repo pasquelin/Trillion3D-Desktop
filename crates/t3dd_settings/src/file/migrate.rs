@@ -127,22 +127,14 @@ pub fn migrate_player_file(
     let mut report = MigrationReport::default();
     let mut out = String::from("{\n  \"format\": ");
     json_string(FORMAT, &mut out);
-    for key in document.members(0) {
-        let key_token = document.tokens[key];
-        let Some(value) = document.tokens.get(key + 1) else {
-            continue;
-        };
-        let name = document.text(&key_token);
-        if key_token.duplicate {
+    for member in document.entries(0) {
+        let value = member.value;
+        let name = document.text(member.key);
+        if member.key.duplicate {
             // Written twice: what it holds is reported, never lost in silence.
             if matches!(name, VALUES | SELECT) && value.kind == JsonKind::Object {
-                for entry in document.members(key + 1) {
-                    if let Some(entry_value) = document.tokens.get(entry + 1) {
-                        report.drop_entry(
-                            document.text(&document.tokens[entry]),
-                            slice(entry_value.span),
-                        );
-                    }
+                for entry in document.entries(member.value_at) {
+                    report.drop_entry(document.text(entry.key), slice(entry.value.span));
                 }
             } else {
                 report.drop_entry(name, slice(value.span));
@@ -167,14 +159,10 @@ pub fn migrate_player_file(
         out.push('{');
         let mut seen = Vec::new();
         let mut first = true;
-        for entry in document.members(key + 1) {
-            let entry_token = document.tokens[entry];
-            let Some(entry_value) = document.tokens.get(entry + 1) else {
-                continue;
-            };
-            let written = slice(entry_value.span);
-            let entry_name = document.text(&entry_token);
-            let kept = if entry_token.duplicate {
+        for entry in document.entries(member.value_at) {
+            let written = slice(entry.value.span);
+            let entry_name = document.text(entry.key);
+            let kept = if entry.key.duplicate {
                 None
             } else {
                 report.record(index, entry_name, &mut seen)

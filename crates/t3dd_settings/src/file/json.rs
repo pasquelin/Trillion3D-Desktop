@@ -57,6 +57,17 @@ pub(crate) struct JsonDocument {
     texts: String,
 }
 
+/// One member of an object: its key, its value and the index of its value.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct JsonEntry<'d> {
+    /// The key token.
+    pub(crate) key: &'d JsonToken,
+    /// The value token.
+    pub(crate) value: &'d JsonToken,
+    /// The index of the value token, where its own members start.
+    pub(crate) value_at: usize,
+}
+
 /// A text that is not JSON: where, and why.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct JsonSyntaxError {
@@ -90,6 +101,17 @@ impl JsonDocument {
             next: index + 1,
             end,
         }
+    }
+
+    /// The members of the object at `index`, each with its key and its value read.
+    pub(crate) fn entries(&self, index: usize) -> impl Iterator<Item = JsonEntry<'_>> {
+        self.members(index).filter_map(|key| {
+            Some(JsonEntry {
+                key: self.tokens.get(key)?,
+                value: self.tokens.get(key + 1)?,
+                value_at: key + 1,
+            })
+        })
     }
 
     /// Gives the events of the value at `index` to `out`, in order: what the reader of the
