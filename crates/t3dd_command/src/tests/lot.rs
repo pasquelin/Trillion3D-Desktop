@@ -75,41 +75,6 @@ pub(super) fn run_until_answered(
     (None, turns)
 }
 
-/// What `session.export_script` gives back to `source` for `args`.
-pub(super) fn exported_with(
-    registry: &Registry,
-    source: &mut CallSource,
-    args: &str,
-) -> Outcome<crate::scripts::ExportResult> {
-    let envelope = called_at_once(registry, source, "session.export_script", args)?;
-    Ok(envelope
-        .result_as::<crate::scripts::ExportResult>()
-        .cloned()
-        .ok_or_else(|| format!("no script: {envelope:?}"))?)
-}
-
-/// The script `session.export_script` gives back to `source`, with no argument.
-pub(super) fn exported_script(registry: &Registry, source: &mut CallSource) -> Outcome<String> {
-    Ok(exported_with(registry, source, "{}")?.script)
-}
-
-/// Runs `script` by `script.run` as soon as it can (`asap`), checked pending, then jobs and
-/// steps at most `rounds` times until its report: the report.
-pub(super) fn run_script_asap(
-    registry: &Registry,
-    runner: &HeldJobs,
-    track: &mut Track,
-    source: &mut CallSource,
-    script: &str,
-    rounds: usize,
-) -> Outcome<Box<Envelope>> {
-    let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
-    let pending = called_at_once(registry, source, "script.run", &args)?;
-    assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    let (report, _) = run_until_answered(registry, runner, track, pending.invocation, rounds);
-    Ok(report.ok_or("a report")?)
-}
-
 // --- Batches ---------------------------------------------------------------------------
 
 #[test]
@@ -179,16 +144,12 @@ fn batch_checks_each_step_against_the_caller() -> Outcome {
     let registry = registry()?;
     let _track = Track::open(&registry, TrackId::MAIN)?;
     let mut reader = reader();
-    let refused = registry
-        .call(
-            &mut reader,
-            CallRequest::json(
-                RUN_BATCH,
-                r#"{"steps":[{"name":"demo.set","args":{"value":1}}]}"#,
-            ),
-        )
-        .ready()
-        .ok_or("refused now")?;
+    let refused = called_at_once(
+        &registry,
+        &mut reader,
+        RUN_BATCH,
+        r#"{"steps":[{"name":"demo.set","args":{"value":1}}]}"#,
+    )?;
     assert_eq!(refused.error_code(), Some(codes::PERMISSION_DENIED));
     let accepted = registry.call(
         &mut reader,
@@ -206,26 +167,21 @@ fn batch_checks_each_step_against_the_caller() -> Outcome {
 fn command_call_runs_the_named_command() -> Outcome {
     let registry = registry()?;
     let mut source = interface();
-    let envelope = registry
-        .call(
-            &mut source,
-            CallRequest::json(
-                CALL_BY_NAME,
-                r#"{"name":"command.list","args":{"domain":"job"}}"#,
-            ),
-        )
-        .ready()
-        .ok_or("now")?;
+    let envelope = called_at_once(
+        &registry,
+        &mut source,
+        CALL_BY_NAME,
+        r#"{"name":"command.list","args":{"domain":"job"}}"#,
+    )?;
     assert_eq!(envelope.status, Status::Done);
     assert_eq!(envelope.command, registry.find(COMMAND_LIST));
     let mut reader = reader();
-    let refused = registry
-        .call(
-            &mut reader,
-            CallRequest::json(CALL_BY_NAME, r#"{"name":"demo.set","args":{"value":1}}"#),
-        )
-        .ready()
-        .ok_or("refused now")?;
+    let refused = called_at_once(
+        &registry,
+        &mut reader,
+        CALL_BY_NAME,
+        r#"{"name":"demo.set","args":{"value":1}}"#,
+    )?;
     assert_eq!(refused.error_code(), Some(codes::PERMISSION_DENIED));
     Ok(())
 }
@@ -350,13 +306,12 @@ fn capacities_of_zero_never_raised_to_one_place() -> Outcome {
             .is_none()
     );
     // The command says the true reason: the ring, with its key and its range.
-    let refused = registry
-        .call(
-            &mut interface(),
-            CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":["job.paused"]}"#),
-        )
-        .ready()
-        .ok_or("at once")?;
+    let refused = called_at_once(
+        &registry,
+        &mut interface(),
+        EVENT_SUBSCRIBE,
+        r#"{"topics":["job.paused"]}"#,
+    )?;
     assert_eq!(
         refused.error_code(),
         Some(codes::UNAVAILABLE),
@@ -530,19 +485,15 @@ fn script_validate_reads_its_path_in_a_job() -> Outcome {
         .map_err(|error| error.cause)?;
     let mut source = interface();
     // Neither a script nor a path: refused at once.
-    let refused = registry
-        .call(&mut source, CallRequest::json("script.validate", "{}"))
-        .ready()
-        .ok_or("now")?;
+    let refused = called_at_once(&registry, &mut source, "script.validate", "{}")?;
     assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
     // A path: the file is read in a job, never on the caller's thread.
-    let asked = registry
-        .call(
-            &mut source,
-            CallRequest::json("script.validate", r#"{"path":"project:check.t3dds"}"#),
-        )
-        .ready()
-        .ok_or("now")?;
+    let asked = called_at_once(
+        &registry,
+        &mut source,
+        "script.validate",
+        r#"{"path":"project:check.t3dds"}"#,
+    )?;
     assert_eq!(asked.status, Status::Pending, "{asked:?}");
     while runner.run_once(&registry) > 0 {}
     let answers = drain(&registry);
@@ -580,13 +531,12 @@ fn script_validate_reads_a_path_only_as_script_run_does() -> Outcome {
     );
     // A file of the project: refused to an observer, as `script.run` refuses it.
     for name in ["script.validate", "script.run"] {
-        let refused = registry
-            .call(
-                &mut observer,
-                CallRequest::json(name, r#"{"path":"project:check.t3dds"}"#),
-            )
-            .ready()
-            .ok_or("now")?;
+        let refused = called_at_once(
+            &registry,
+            &mut observer,
+            name,
+            r#"{"path":"project:check.t3dds"}"#,
+        )?;
         assert_eq!(
             refused.error_code(),
             Some(codes::PERMISSION_DENIED),
@@ -595,10 +545,7 @@ fn script_validate_reads_a_path_only_as_script_run_does() -> Outcome {
     }
     // The same script given whole: checked for an observer, as before.
     let args = r#"{"script":"{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n"}"#;
-    let checked = registry
-        .call(&mut observer, CallRequest::json("script.validate", args))
-        .ready()
-        .ok_or("now")?;
+    let checked = called_at_once(&registry, &mut observer, "script.validate", args)?;
     assert_eq!(checked.status, Status::Done, "{checked:?}");
     Ok(())
 }
@@ -616,13 +563,12 @@ fn export_script_writes_its_path_through_a_job() -> Outcome {
         &mut source,
         CallRequest::json("demo.set", r#"{"value":3}"#),
     )?;
-    let exported = registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", r#"{"path":"project:calls.t3dds"}"#),
-        )
-        .ready()
-        .ok_or("now")?;
+    let exported = called_at_once(
+        &registry,
+        &mut source,
+        "session.export_script",
+        r#"{"path":"project:calls.t3dds"}"#,
+    )?;
     // The call answers `pending` with its job; the job answers under its own invocation.
     assert_eq!(exported.status, Status::Pending, "{exported:?}");
     let job = exported
@@ -773,10 +719,7 @@ fn job_end_applied_at_its_boundary() -> Outcome {
     let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
-    let pending = registry
-        .call(&mut source, CallRequest::json("gi.run", "{}"))
-        .ready()
-        .ok_or("now")?;
+    let pending = called_at_once(&registry, &mut source, "gi.run", "{}")?;
     let job = pending.job.ok_or("a job")?;
     runner.run_once(&registry);
     // The task is over; the job is not: its end waits for the boundary, too late to cancel.
@@ -784,13 +727,12 @@ fn job_end_applied_at_its_boundary() -> Outcome {
         registry.job_info(job).map(|info| info.state),
         Some(JobState::Finishing)
     );
-    let cancel = registry
-        .call(
-            &mut source,
-            CallRequest::json(JOB_CANCEL, &format!("{{\"id\":\"{job}\"}}")),
-        )
-        .ready()
-        .ok_or("now")?;
+    let cancel = called_at_once(
+        &registry,
+        &mut source,
+        JOB_CANCEL,
+        &format!("{{\"id\":\"{job}\"}}"),
+    )?;
     let report = cancel
         .result_as::<crate::commands::JobReport>()
         .ok_or("a report")?;
@@ -967,7 +909,7 @@ fn history_and_job_events_are_emitted() -> Outcome {
     small.history_max_steps = 1;
     let registry = registry_with(&small, host(true), |_| Ok(()))?;
     let runner = held_jobs(&registry);
-    let wanted = topics(
+    let (wanted, mut sorter, mut track) = subscribed_rig(
         &registry,
         &[
             "history.changed",
@@ -976,12 +918,6 @@ fn history_and_job_events_are_emitted() -> Outcome {
             "job.finished",
         ],
     )?;
-    registry
-        .subscribe(SourceId::live(1), &wanted)
-        .ok_or("subscribed")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    open_doc(&mut track, 0)?;
     let mut source = interface();
     for value in [1, 2] {
         call_on_track(
@@ -1054,15 +990,9 @@ fn job_max_running_bounds_the_jobs() -> Outcome {
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
     let _runner = held_jobs(&registry);
     let mut source = interface();
-    let first = registry
-        .call(&mut source, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .ok_or("now")?;
+    let first = called_at_once(&registry, &mut source, "demo.run", "{}")?;
     assert_eq!(first.status, Status::Pending);
-    let second = registry
-        .call(&mut source, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .ok_or("now")?;
+    let second = called_at_once(&registry, &mut source, "demo.run", "{}")?;
     assert_eq!(second.error_code(), Some(codes::BUSY));
     Ok(())
 }
@@ -1125,10 +1055,7 @@ fn every_outcome_has_declared_code() -> Outcome {
         ("job.status", "{\"id\":\"9v9\"}"),
         ("history.undo", "{\"document\":\"9v9\"}"),
     ] {
-        let envelope = registry
-            .call(&mut source, CallRequest::json(name, args))
-            .ready()
-            .ok_or("now")?;
+        let envelope = called_at_once(&registry, &mut source, name, args)?;
         let code = envelope.error_code().ok_or("a code")?;
         assert!(
             codes::GENERAL.contains(&&code)
@@ -1158,10 +1085,7 @@ fn every_outcome_has_declared_code() -> Outcome {
         code.as_str()
     );
     // A name no command has: the code of the gate, declared once for all.
-    let unknown = registry
-        .call(&mut source, CallRequest::json("demo.nothing", "{}"))
-        .ready()
-        .ok_or("now")?;
+    let unknown = called_at_once(&registry, &mut source, "demo.nothing", "{}")?;
     assert_eq!(unknown.error_code(), Some(codes::UNKNOWN_COMMAND));
     Ok(())
 }
@@ -1310,26 +1234,23 @@ fn unconvertible_value_refused() -> Outcome {
     let mut source = interface();
     // Read from JSON: a fraction, an integer past the range of its field, a text.
     for value in ["1.5", "9223372036854775808", "\"x\""] {
-        let refused = registry
-            .call(
-                &mut source,
-                CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
-            )
-            .ready()
-            .ok_or("now")?;
+        let refused = called_at_once(
+            &registry,
+            &mut source,
+            "demo.set",
+            &format!("{{\"value\":{value}}}"),
+        )?;
         assert_eq!(
             refused.error_code(),
             Some(codes::INVALID_ARGUMENTS),
             "{value}"
         );
     }
-    let refused = registry
-        .call(
-            &mut source,
-            CallRequest::value("demo.set", Box::new(WideArgs { seed: 1, small: 2 })),
-        )
-        .ready()
-        .ok_or("now")?;
+    let refused = request_at_once(
+        &registry,
+        &mut source,
+        CallRequest::value("demo.set", Box::new(WideArgs { seed: 1, small: 2 })),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
     Ok(())
 }
@@ -1398,18 +1319,15 @@ fn job_wait_returns_running() -> Outcome {
     let registry = registry()?;
     let _runner = held_jobs(&registry);
     let mut source = interface();
-    let job = registry
-        .call(&mut source, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .and_then(|envelope| envelope.job)
+    let job = called_at_once(&registry, &mut source, "demo.run", "{}")?
+        .job
         .ok_or("a job")?;
-    let answer = registry
-        .call(
-            &mut source,
-            CallRequest::json(JOB_WAIT, &format!("{{\"id\":\"{job}\",\"wait_ms\":0}}")),
-        )
-        .ready()
-        .ok_or("now")?;
+    let answer = called_at_once(
+        &registry,
+        &mut source,
+        JOB_WAIT,
+        &format!("{{\"id\":\"{job}\",\"wait_ms\":0}}"),
+    )?;
     // A bounded wait is not a failure: it answers the state, to call again.
     assert_eq!(answer.status, Status::Done);
     assert_eq!(
@@ -1436,13 +1354,12 @@ fn catalog_cache_by_fingerprint() -> Outcome {
     })?;
     assert_ne!(first.fingerprint(), other.fingerprint());
     let mut source = interface();
-    let answer = first
-        .call(
-            &mut source,
-            CallRequest::json("command.get_catalog", "{\"fingerprint_only\":true}"),
-        )
-        .ready()
-        .ok_or("now")?;
+    let answer = called_at_once(
+        &first,
+        &mut source,
+        "command.get_catalog",
+        "{\"fingerprint_only\":true}",
+    )?;
     assert!(
         answer
             .to_json(&first)
@@ -1451,19 +1368,20 @@ fn catalog_cache_by_fingerprint() -> Outcome {
     Ok(())
 }
 
-/// The topic `gesture.closed` read by a subscription, a sorter of the events, and the main
-/// track with its document at 0.
-fn gesture_closed_rig(
+/// The topics `names` read by a subscription, a sorter of the events, and the main track with
+/// its document at 0.
+fn subscribed_rig(
     registry: &Registry,
+    names: &[&str],
 ) -> Outcome<(Vec<TopicId>, crate::events::EventSorter, Track)> {
-    let closed = topics(registry, &["gesture.closed"])?;
+    let wanted = topics(registry, names)?;
     registry
-        .subscribe(SourceId::live(1), &closed)
+        .subscribe(SourceId::live(1), &wanted)
         .ok_or("subscribed")?;
     let sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut track = Track::open(registry, TrackId::MAIN)?;
     open_doc(&mut track, 0)?;
-    Ok((closed, sorter, track))
+    Ok((wanted, sorter, track))
 }
 
 #[test]
@@ -1471,7 +1389,7 @@ fn gesture_expires() -> Outcome {
     let mut short = settings();
     short.gesture_max_duration_ms = 1;
     let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
-    let (closed, mut sorter, mut track) = gesture_closed_rig(&registry)?;
+    let (closed, mut sorter, mut track) = subscribed_rig(&registry, &["gesture.closed"])?;
     let mut source = interface();
     call_on_track(
         &registry,
@@ -1659,10 +1577,8 @@ fn global_marked() -> Outcome<GlobalMarked> {
 /// Starts the global job `gi.export` and runs it to its end, deposited for node S2.
 fn end_a_global_job(registry: &Registry, runner: &HeldJobs) -> Outcome {
     let mut source = interface();
-    registry
-        .call(&mut source, CallRequest::json("gi.export", "{}"))
-        .ready()
-        .and_then(|envelope| envelope.job)
+    called_at_once(registry, &mut source, "gi.export", "{}")?
+        .job
         .ok_or("a job")?;
     while runner.run_once(registry) > 0 {}
     Ok(())
@@ -1834,10 +1750,7 @@ fn command_status_counts() -> Outcome {
     for _ in 0..17 {
         registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":1}"));
     }
-    let status = registry
-        .call(&mut source, CallRequest::json("command.status", "{}"))
-        .ready()
-        .ok_or("now")?;
+    let status = called_at_once(&registry, &mut source, "command.status", "{}")?;
     let json: serde_json::Value = serde_json::from_str(&status.to_json(&registry))?;
     assert_eq!(json["result"]["busy_refusals"], "1", "{json}");
     Ok(())
@@ -1876,13 +1789,7 @@ fn greying_follows_reason() -> Outcome {
         builder.add_set(&PROBE_SET).map(|_| ())
     })?;
     let mut source = interface();
-    let listed = registry
-        .call(
-            &mut source,
-            CallRequest::json(COMMAND_LIST, "{\"domain\":\"gi\"}"),
-        )
-        .ready()
-        .ok_or("now")?;
+    let listed = called_at_once(&registry, &mut source, COMMAND_LIST, "{\"domain\":\"gi\"}")?;
     let page = listed
         .result_as::<crate::commands::ListResult>()
         .ok_or("a page")?;
@@ -1892,10 +1799,7 @@ fn greying_follows_reason() -> Outcome {
         .find(|entry| entry.name == "gi.get")
         .ok_or("listed")?;
     assert!(!entry.available);
-    let refused = registry
-        .call(&mut source, CallRequest::json("gi.get", "{}"))
-        .ready()
-        .ok_or("now")?;
+    let refused = called_at_once(&registry, &mut source, "gi.get", "{}")?;
     let error = refused.error.as_ref().ok_or("refused")?;
     assert_eq!(
         entry.reason,
@@ -1923,10 +1827,7 @@ fn nested_args_are_objects_never_texts() -> Outcome {
             r#"{"steps":[{"name":"command.list","args":"{}"}]}"#,
         ),
     ] {
-        let refused = registry
-            .call(&mut source, CallRequest::json(name, args))
-            .ready()
-            .ok_or("refused now")?;
+        let refused = called_at_once(&registry, &mut source, name, args)?;
         assert_eq!(
             refused.error_code(),
             Some(codes::INVALID_ARGUMENTS),
@@ -1976,10 +1877,7 @@ fn recorded_script_sleeps_until_its_next_line() -> Outcome {
     let script = recorded_script(&registry, &mut track, &mut source)?;
     track.world.value = 0;
     let args = serde_json::json!({"script": script, "timing": "recorded"}).to_string();
-    let pending = registry
-        .call(&mut source, CallRequest::json("script.run", &args))
-        .ready()
-        .ok_or("now")?;
+    let pending = called_at_once(&registry, &mut source, "script.run", &args)?;
     // Step by step: the first line applied, the value stays 3 for the gap the record
     // kept before the second line.
     let mut values = Vec::new();
@@ -2036,10 +1934,8 @@ fn cancelled_script_closes_its_inbox() -> Outcome {
     let mut source = interface();
     let script = recorded_script(&registry, &mut track, &mut source)?;
     let args = serde_json::json!({"script": script, "timing": "recorded"}).to_string();
-    let job = registry
-        .call(&mut source, CallRequest::json("script.run", &args))
-        .ready()
-        .and_then(|envelope| envelope.job)
+    let job = called_at_once(&registry, &mut source, "script.run", &args)?
+        .job
         .ok_or("a job")?;
     runner.run_once(&registry);
     assert_eq!(registry.scripts.open_count(), 1);
@@ -2064,10 +1960,8 @@ fn global_job_end_applied_in_the_service_lot() -> Outcome {
     let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
-    let job = registry
-        .call(&mut source, CallRequest::json("gi.export", "{}"))
-        .ready()
-        .and_then(|envelope| envelope.job)
+    let job = called_at_once(&registry, &mut source, "gi.export", "{}")?
+        .job
         .ok_or("a job")?;
     runner.run_once(&registry);
     assert_eq!(
@@ -2113,11 +2007,10 @@ fn job_list_filters_by_state_and_pages() -> Outcome {
     }
     let list = |args: &str| -> Outcome<crate::commands::JobList> {
         let mut source = interface();
-        registry
-            .call(&mut source, CallRequest::json("job.list", args))
-            .ready()
-            .and_then(|envelope| envelope.result_as::<crate::commands::JobList>().cloned())
-            .ok_or_else(|| "a list".into())
+        Ok(called_at_once(&registry, &mut source, "job.list", args)?
+            .result_as::<crate::commands::JobList>()
+            .cloned()
+            .ok_or("a list")?)
     };
     let first = list("{}")?;
     assert_eq!((first.jobs.len(), first.next_cursor), (1, 1));
@@ -2154,10 +2047,7 @@ fn gesture_open_joins_the_edits_of_its_caller() -> Outcome {
         .map(|list| list.opened)
         .ok_or("a gesture")?;
     // `gesture.list` reads at once what node 1 published: the gesture, its document.
-    let listed = registry
-        .call(&mut source, CallRequest::json("gesture.list", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let listed = called_at_once(&registry, &mut source, "gesture.list", "{}")?;
     let lines = listed
         .result_as::<crate::commands::GestureList>()
         .map(|list| list.gestures.clone())
@@ -2311,15 +2201,17 @@ fn history_and_calls_read_by_pages() -> Outcome {
     assert_eq!((rest.steps.len(), rest.next_cursor), (1, 0));
     assert_ne!(first.steps[0].step, rest.steps[0].step);
     // The record of the calls, a page at a time, read in place.
-    let calls = |source: &mut CallSource, args: &str| {
-        registry
-            .call(source, CallRequest::json("session.list_calls", args))
-            .ready()
-            .and_then(|envelope| envelope.result_as::<crate::commands::CallList>().cloned())
+    let calls = |source: &mut CallSource, args: &str| -> Outcome<crate::commands::CallList> {
+        Ok(
+            called_at_once(&registry, source, "session.list_calls", args)?
+                .result_as::<crate::commands::CallList>()
+                .cloned()
+                .ok_or("a page")?,
+        )
     };
-    let first = calls(&mut source, r#"{"limit":2}"#).ok_or("a page")?;
+    let first = calls(&mut source, r#"{"limit":2}"#)?;
     assert_eq!(first.calls.len(), 2);
-    let rest = calls(&mut source, &format!("{{\"from\":{}}}", first.next)).ok_or("a page")?;
+    let rest = calls(&mut source, &format!("{{\"from\":{}}}", first.next))?;
     assert!(!rest.calls.is_empty());
     assert_ne!(first.calls[0].invocation, rest.calls[0].invocation);
     assert_eq!(rest.missed, 0);
@@ -2328,8 +2220,7 @@ fn history_and_calls_read_by_pages() -> Outcome {
     let mut paged = Vec::new();
     let mut from = 0;
     loop {
-        let page =
-            calls(&mut source, &format!("{{\"from\":{from},\"limit\":1}}")).ok_or("a page")?;
+        let page = calls(&mut source, &format!("{{\"from\":{from},\"limit\":1}}"))?;
         if page.calls.is_empty() {
             break;
         }
@@ -2373,13 +2264,7 @@ fn write_resumed_emitted() -> Outcome {
         )?;
     }
     let mut source = interface();
-    let pending = registry
-        .call(
-            &mut source,
-            CallRequest::json("persist.pending.resume", "{}"),
-        )
-        .ready()
-        .ok_or("now")?;
+    let pending = called_at_once(&registry, &mut source, "persist.pending.resume", "{}")?;
     let (answer, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 8);
     assert_eq!(answer.map(|answer| answer.status), Some(Status::Done));
     registry.sort_events(&mut sorter);
@@ -2456,13 +2341,12 @@ fn event_wait_bounded_by_its_setting() -> Outcome {
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let mut source = interface();
     // A wait bounded to nothing answers at once, never left pending.
-    let read = registry
-        .call(
-            &mut source,
-            CallRequest::json(EVENT_READ, r#"{"topics":["job.finished"],"wait_ms":1000}"#),
-        )
-        .ready()
-        .ok_or("at once")?;
+    let read = called_at_once(
+        &registry,
+        &mut source,
+        EVENT_READ,
+        r#"{"topics":["job.finished"],"wait_ms":1000}"#,
+    )?;
     assert_eq!(read.status, Status::Done, "{read:?}");
     assert!(source.waits.is_empty());
     Ok(())
@@ -2490,13 +2374,12 @@ fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
         (AuthorKind::Agent, 1),
         false,
     );
-    let pending = registry
-        .call(
-            &mut writer,
-            CallRequest::json("script.run", r#"{"path":"project:replay.jsonl"}"#),
-        )
-        .ready()
-        .ok_or("now")?;
+    let pending = called_at_once(
+        &registry,
+        &mut writer,
+        "script.run",
+        r#"{"path":"project:replay.jsonl"}"#,
+    )?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     let (refused, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 8);
     assert_eq!(
@@ -2506,13 +2389,12 @@ fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
     assert_eq!(track.world.value, 0);
     // A person granted every class replays it.
     let mut person = interface();
-    let pending = registry
-        .call(
-            &mut person,
-            CallRequest::json("script.run", r#"{"path":"project:replay.jsonl"}"#),
-        )
-        .ready()
-        .ok_or("now")?;
+    let pending = called_at_once(
+        &registry,
+        &mut person,
+        "script.run",
+        r#"{"path":"project:replay.jsonl"}"#,
+    )?;
     let (done, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
     assert_eq!(done.map(|answer| answer.status), Some(Status::Done));
     assert_eq!(track.world.value, 1);
@@ -2537,14 +2419,9 @@ fn no_record_of_a_track_at_a_capacity_of_zero() -> Outcome {
     track.step(&registry);
     assert_eq!(track.world.value, 1, "the call applied");
     assert!(registry.calls(TrackId::MAIN).is_empty());
-    let listed = registry
-        .call(&mut source, CallRequest::json("session.list_calls", "{}"))
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::commands::CallList>()
-                .map(|list| list.calls.len())
-        })
+    let listed = called_at_once(&registry, &mut source, "session.list_calls", "{}")?
+        .result_as::<crate::commands::CallList>()
+        .map(|list| list.calls.len())
         .ok_or("a list")?;
     assert_eq!(listed, 0);
     let exported = exported_with(&registry, &mut source, "{}")?;
@@ -2894,7 +2771,7 @@ fn script_switching_a_module_on_then_calling_it_runs() -> Outcome {
 #[test]
 fn end_of_a_gesture_command_closes_it_beside_an_explicit_gesture() -> Outcome {
     let registry = registry()?;
-    let (closed, mut sorter, mut track) = gesture_closed_rig(&registry)?;
+    let (closed, mut sorter, mut track) = subscribed_rig(&registry, &["gesture.closed"])?;
     let mut source = interface();
     // A drag begins (its own gesture), then the caller opens an explicit one.
     call_on_track(
@@ -3088,10 +2965,7 @@ fn checkpoint_resume_on_a_slow_storage_starts_one_job_and_answers_once() -> Outc
     let registry = registry_on(&storage)?;
     let runner = held_jobs(&registry);
     let mut source = interface();
-    let started = registry
-        .call(&mut source, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .ok_or("pending now")?;
+    let started = called_at_once(&registry, &mut source, "demo.run", "{}")?;
     let job = started.job.ok_or("a job")?;
     runner.run_once(&registry);
     registry.cancel_job(job)?;
@@ -3118,13 +2992,12 @@ fn checkpoint_resume_on_a_slow_storage_starts_one_job_and_answers_once() -> Outc
     let before = renders(&registry);
     // Every operation of storage answers later: the call runs again after each answer.
     storage.answer_later(true);
-    let asked = registry
-        .call(
-            &mut source,
-            CallRequest::json("job.resume", &format!("{{\"id\":\"{path}\"}}")),
-        )
-        .ready()
-        .ok_or("now")?;
+    let asked = called_at_once(
+        &registry,
+        &mut source,
+        "job.resume",
+        &format!("{{\"id\":\"{path}\"}}"),
+    )?;
     assert_eq!(asked.status, Status::Pending, "{asked:?}");
     let mut answers = Vec::new();
     for _ in 0..64 {

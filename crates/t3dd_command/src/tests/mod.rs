@@ -1134,6 +1134,15 @@ pub(crate) fn count_service_wakes(
 /// The arguments of `event.subscribe` for the topic `job.finished` alone.
 pub(crate) const FINISHED_TOPICS: &str = r#"{"topics":["job.finished"]}"#;
 
+/// The answer of `request`, called by `source` and answered at once.
+pub(crate) fn request_at_once(
+    registry: &Registry,
+    source: &mut CallSource,
+    request: crate::gate::CallRequest<'_>,
+) -> Outcome<Box<Envelope>> {
+    Ok(registry.call(source, request).ready().ok_or("at once")?)
+}
+
 /// The answer of `name` with `args`, called by `source` and answered at once.
 pub(crate) fn called_at_once(
     registry: &Registry,
@@ -1141,10 +1150,7 @@ pub(crate) fn called_at_once(
     name: &str,
     args: &str,
 ) -> Outcome<Box<Envelope>> {
-    Ok(registry
-        .call(source, crate::gate::CallRequest::json(name, args))
-        .ready()
-        .ok_or("at once")?)
+    request_at_once(registry, source, crate::gate::CallRequest::json(name, args))
 }
 
 /// Subscribes `source` to `topics` (the arguments of `event.subscribe`) by a call, answered at
@@ -1161,4 +1167,43 @@ pub(crate) fn subscribe_by_call(
         "{subscribed:?}"
     );
     Ok(())
+}
+
+/// What `session.export_script` gives back to `source` for `args`.
+pub(crate) fn exported_with(
+    registry: &Registry,
+    source: &mut CallSource,
+    args: &str,
+) -> Outcome<crate::scripts::ExportResult> {
+    let envelope = called_at_once(registry, source, "session.export_script", args)?;
+    Ok(envelope
+        .result_as::<crate::scripts::ExportResult>()
+        .cloned()
+        .ok_or_else(|| format!("no script: {envelope:?}"))?)
+}
+
+/// The script `session.export_script` gives back to `source`, with no argument.
+pub(crate) fn exported_script(registry: &Registry, source: &mut CallSource) -> Outcome<String> {
+    Ok(exported_with(registry, source, "{}")?.script)
+}
+
+/// Runs `script` by `script.run` as soon as it can (`asap`), checked pending, then jobs and
+/// steps at most `rounds` times until its report: the report.
+pub(crate) fn run_script_asap(
+    registry: &Registry,
+    runner: &HeldJobs,
+    track: &mut Track,
+    source: &mut CallSource,
+    script: &str,
+    rounds: usize,
+) -> Outcome<Box<Envelope>> {
+    let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
+    let pending = called_at_once(registry, source, "script.run", &args)?;
+    assert_eq!(
+        pending.status,
+        crate::envelope::Status::Pending,
+        "{pending:?}"
+    );
+    let (report, _) = lot::run_until_answered(registry, runner, track, pending.invocation, rounds);
+    Ok(report.ok_or("a report")?)
 }

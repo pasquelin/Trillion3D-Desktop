@@ -291,10 +291,7 @@ fn confirmation_requested_and_resolved_emitted() -> Outcome {
     );
     let mut person = interface();
     for (word, approve) in [(1, "confirmation.approve"), (0, "confirmation.reject")] {
-        let asked = registry
-            .call(&mut agent, CallRequest::json("demo.remove", "{}"))
-            .ready()
-            .ok_or("at once")?;
+        let asked = called_at_once(&registry, &mut agent, "demo.remove", "{}")?;
         assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
         let token = registry
             .confirmations
@@ -445,17 +442,14 @@ fn last_given_back_to_event_read_is_accepted() -> Outcome {
     }
     registry.sort_events(&mut sorter);
     let read = |source: &mut CallSource, after: u64| {
-        registry
-            .call(
-                source,
-                CallRequest::json(
-                    EVENT_READ,
-                    &format!("{{\"topics\":[\"job.finished\"],\"after\":{after}}}"),
-                ),
-            )
-            .ready()
+        called_at_once(
+            &registry,
+            source,
+            EVENT_READ,
+            &format!("{{\"topics\":[\"job.finished\"],\"after\":{after}}}"),
+        )
     };
-    let first = read(&mut source, 0).ok_or("at once")?;
+    let first = read(&mut source, 0)?;
     let page = first
         .result_as::<crate::commands::EventPage>()
         .cloned()
@@ -464,7 +458,7 @@ fn last_given_back_to_event_read_is_accepted() -> Outcome {
     // The number given back is a JSON number in its range: read again, it is accepted.
     let json: serde_json::Value = serde_json::from_str(&first.to_json(&registry))?;
     assert!(json["result"]["last"].is_u64(), "{json}");
-    let again = read(&mut source, page.last).ok_or("at once")?;
+    let again = read(&mut source, page.last)?;
     assert_eq!(again.status, Status::Done, "{again:?}");
     assert_eq!(
         again
@@ -495,15 +489,14 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
     }
     registry.sort_events(&mut sorter);
     let read = |source: &mut CallSource, after: u64, wait: u32| {
-        registry.call(
+        called_at_once(
+            &registry,
             source,
-            CallRequest::json(
-                EVENT_READ,
-                &format!("{{\"topics\":[\"job.finished\"],\"after\":{after},\"wait_ms\":{wait}}}"),
-            ),
+            EVENT_READ,
+            &format!("{{\"topics\":[\"job.finished\"],\"after\":{after},\"wait_ms\":{wait}}}"),
         )
     };
-    let first = read(&mut source, 0, 0).ready().ok_or("at once")?;
+    let first = read(&mut source, 0, 0)?;
     let page = first
         .result_as::<crate::commands::EventPage>()
         .cloned()
@@ -517,9 +510,7 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
     assert_eq!(page.events.len(), 63);
     // Read again from where it stopped, with a wait: the loss is not told again, and
     // nothing new wakes it.
-    let waiting = read(&mut source, page.last, 1000)
-        .ready()
-        .ok_or("at once")?;
+    let waiting = read(&mut source, page.last, 1000)?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
     assert!(registry.service_waits(&mut source).is_empty());
     // An event comes: the wait answers it, alone, without the old gap.
@@ -604,10 +595,7 @@ fn end_of_a_connection_takes_its_confirmations_away_approved_ones_too() -> Outco
         )
     };
     let park = |agent: &mut CallSource| -> Outcome {
-        let asked = registry
-            .call(agent, CallRequest::json("demo.remove", "{}"))
-            .ready()
-            .ok_or("at once")?;
+        let asked = called_at_once(&registry, agent, "demo.remove", "{}")?;
         assert_eq!(
             asked.error_code(),
             Some(codes::NEEDS_CONFIRMATION),
@@ -626,16 +614,12 @@ fn end_of_a_connection_takes_its_confirmations_away_approved_ones_too() -> Outco
         .map(|parked| parked.token)
         .ok_or("parked")?;
     let mut person = interface();
-    let approved = registry
-        .call(
-            &mut person,
-            CallRequest::json(
-                "confirmation.approve",
-                &format!("{{\"token\":\"{token:x}\"}}"),
-            ),
-        )
-        .ready()
-        .ok_or("at once")?;
+    let approved = called_at_once(
+        &registry,
+        &mut person,
+        "confirmation.approve",
+        &format!("{{\"token\":\"{token:x}\"}}"),
+    )?;
     assert_eq!(approved.status, Status::Done, "{approved:?}");
     assert_eq!(registry.confirmations.count(0), 1);
     // The connection ends: both places are free again.
@@ -680,19 +664,17 @@ fn a_mark_of_losses_pushed_out_of_the_ring_is_never_an_event_lost() -> Outcome {
 #[test]
 fn event_read_newest_gives_the_last_events() -> Outcome {
     let registry = registry()?;
-    let finished = topic(&registry, "job.finished")?;
+    let (finished, mut sorter) = finished_and_sorter(&registry)?;
     let progress = topic(&registry, "job.progress")?;
-    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut source = interface();
     for topics in [FINISHED_TOPICS, r#"{"topics":["job.progress"]}"#] {
         subscribe_by_call(&registry, &mut source, topics)?;
     }
-    let page_of = |source: &mut CallSource, args: &str| {
-        registry
-            .call(source, CallRequest::json(EVENT_READ, args))
-            .ready()
-            .and_then(|envelope| envelope.result_as::<crate::commands::EventPage>().cloned())
-            .ok_or("a page")
+    let page_of = |source: &mut CallSource, args: &str| -> Outcome<crate::commands::EventPage> {
+        Ok(called_at_once(&registry, source, EVENT_READ, args)?
+            .result_as::<crate::commands::EventPage>()
+            .cloned()
+            .ok_or("a page")?)
     };
     // No event yet: an empty page, at the level 0.
     let empty = page_of(&mut source, r#"{"topics":["job.finished"],"newest":true}"#)?;
@@ -726,13 +708,12 @@ fn event_read_newest_gives_the_last_events() -> Outcome {
     let ticks: Vec<u64> = one.events.iter().map(|event| event.tick).collect();
     assert_eq!(ticks, [2, 4, 6, 8]);
     // Never with a subscription.
-    let refused = registry
-        .call(
-            &mut source,
-            CallRequest::json(EVENT_READ, r#"{"subscription":1,"newest":true}"#),
-        )
-        .ready()
-        .ok_or("at once")?;
+    let refused = called_at_once(
+        &registry,
+        &mut source,
+        EVENT_READ,
+        r#"{"subscription":1,"newest":true}"#,
+    )?;
     assert_eq!(
         refused.error_code(),
         Some(codes::INVALID_ARGUMENTS),
@@ -952,13 +933,11 @@ fn a_subscription_of_no_topic_is_refused() -> Outcome {
     );
     assert!(agent.subscriptions.is_empty());
     // Its dry run refuses it alike.
-    let planned = registry
-        .call(
-            &mut agent,
-            CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":[]}"#).dry_run(),
-        )
-        .ready()
-        .ok_or("at once")?;
+    let planned = request_at_once(
+        &registry,
+        &mut agent,
+        CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":[]}"#).dry_run(),
+    )?;
     assert_eq!(
         planned.error_code(),
         Some(codes::INVALID_ARGUMENTS),

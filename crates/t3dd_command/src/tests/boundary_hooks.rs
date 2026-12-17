@@ -802,10 +802,7 @@ fn reported_pass(
 /// field published.
 fn room_on_the_page(registry: &Registry) -> Outcome<u64> {
     let mut source = interface();
-    let page = registry
-        .call(&mut source, CallRequest::json("command.status", "{}"))
-        .ready()
-        .ok_or("read at once")?;
+    let page = called_at_once(registry, &mut source, "command.status", "{}")?;
     let page: serde_json::Value = serde_json::from_str(&page.to_json(registry))?;
     // A number of 64 bits travels as text.
     Ok(page

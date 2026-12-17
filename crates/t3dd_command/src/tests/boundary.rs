@@ -108,13 +108,7 @@ fn outbound_full_keeps_envelopes() -> Outcome {
     values.outbound_capacity = 16;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = interface();
-    for value in 1..=40 {
-        let _ = registry.call(
-            &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
-        );
-    }
+    queue_main_sets(&registry, 40);
     track.step(&registry);
     assert_eq!(track.commands.waiting(), 24);
     let mut delivered = drain(&registry).len();
@@ -365,13 +359,7 @@ fn budget_defers_and_keeps_order() -> Outcome {
         budget_permille: 1,
         ..BoundaryBudget::with_defaults(1)
     };
-    let mut source = interface();
-    for value in 1..=5 {
-        let _ = registry.call(
-            &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
-        );
-    }
+    queue_main_sets(&registry, 5);
     let report = track.step(&registry);
     assert_eq!(report.applied, 1);
     assert_eq!(report.deferred_by_budget, 4);
