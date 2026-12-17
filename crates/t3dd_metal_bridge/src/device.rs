@@ -5495,10 +5495,8 @@ pub(crate) mod tests {
             return;
         };
         let device = &opened.device;
-        let queue = device.queue(0).must();
-        let mut pool = device.create_pool(queue).must();
+        let (queue, pool, batch) = image_batch(device);
         let place = pool.place_index().must();
-        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let held = batch.hold_on_gpu(device);
         let Sent { value, spent } = send(device, batch, &[]);
         let watched = spent.watch();
@@ -5708,10 +5706,8 @@ pub(crate) mod tests {
         };
         let opened = open(adapter, &short).must();
         let device = &opened.device;
-        let queue = device.queue(0).must();
+        let (_, mut pool, batch) = image_batch(device);
         let in_flight = device.pool_home().in_flight_parts();
-        let mut pool = device.create_pool(queue).must();
-        let batch = device.open_batch(&mut pool, BatchKind::Image).must();
         let held = batch.hold_on_gpu(device);
         pool.recycle(send(device, batch, &[]).spent).must();
         assert!(kept_by(|| drop(opened)) > 0, "the device kept nothing");
@@ -5739,10 +5735,8 @@ pub(crate) mod tests {
             return;
         };
         let device = &opened.device;
-        let queue = device.queue(0).must();
-        let mut pool = device.create_pool(queue).must();
+        let (queue, pool, orphan) = image_batch(device);
         let place = pool.place_index().must();
-        let orphan = device.open_batch(&mut pool, BatchKind::Image).must();
         drop(pool);
         let other = device.create_pool(queue).must();
         assert_ne!(
