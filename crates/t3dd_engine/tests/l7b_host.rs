@@ -409,9 +409,7 @@ fn the_foundation_commands_answer_in_every_host() {
     foundation_answers(&lent, "a host with a conductor");
     assert!(answer(&lent, EngineStopCommand::NAME, "{}").is_none());
     drop(lent);
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let run = ran(&mut engine);
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     assert!(engine.stop().stop.is_some());
 }
@@ -798,9 +796,7 @@ fn answers_of_a_run(
         ),
         CallTicket::Queued(_)
     ));
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let run = ran(&mut engine);
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     while let Some(envelope) = registry.take_outbound() {
         if let Some((rank, _)) = waiting
@@ -1010,9 +1006,68 @@ fn a_stop_wait_not_in_milliseconds_is_refused() {
     }
 }
 
-/// Fixed (test): the pause between two requests of the service of the module that reads the rules
-/// of its world.
-const RULED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
+/// What the run of `engine` gave, once it ended without failing.
+fn ran(engine: &mut t3dd_engine::Engine) -> t3dd_engine::ExitReport {
+    engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)))
+}
+
+/// Fixed (test): the pause between two requests of the service of a module a test asks until it is
+/// done (`run_until_asked`).
+const ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// Stops the engine of its registry when dropped, unless the module `done` speaks for is done: the
+/// thread that asks its service ends the run whatever ends it, a panic included.
+struct StopOnDrop {
+    commands: Arc<Registry>,
+    done: &'static AtomicBool,
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if !self.done.swap(true, Ordering::Relaxed) {
+            let _stop = self.commands.call(
+                &mut interface_person(),
+                CallRequest::json(EngineStopCommand::NAME, "{}"),
+            );
+        }
+    }
+}
+
+/// Runs `engine` while a thread asks the service of the module whose requester is kept in
+/// `requester`, until the module says it is done in `done`, or the patience of the thread is spent:
+/// then the thread stops the engine itself. The run ended as asked, the thread joined, `lent`
+/// dropped, then the engine stopped. `done` is raised as this returns or falls, a test that fails
+/// included, so that the thread ends.
+fn run_until_asked(
+    mut engine: t3dd_engine::Engine,
+    lent: Arc<Registry>,
+    requester: &Mutex<Option<t3dd_module::ServiceRequester>>,
+    done: &'static AtomicBool,
+) {
+    let requester = requester
+        .locked()
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    let _done = Lift::releasing(done);
+    let commands = Arc::clone(&lent);
+    let asker = std::thread::spawn(move || {
+        let stopper = StopOnDrop { commands, done };
+        let mut patience = Patience::new();
+        while !done.load(Ordering::Relaxed) && !patience.spent(&stopper.commands) {
+            requester.request();
+            std::thread::sleep(ASK_EVERY);
+        }
+    });
+    let run = ran(&mut engine);
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    if asker.join().is_err() {
+        panic!("the thread that asks the service ends");
+    }
+    drop(lent);
+    let _report = engine.stop();
+}
 
 /// Fixed (test): the share of a step a batch of a service may take, as the tests write it.
 const RULED_FRACTION: f64 = 0.5;
@@ -1027,22 +1082,6 @@ static RULED_SAW: AtomicBool = AtomicBool::new(false);
 /// Whether the module that reads the rules of its world is done: it saw the share written, or
 /// the thread that asks its service gave up; that thread stops then.
 static RULED_DONE: AtomicBool = AtomicBool::new(false);
-
-/// Stops the engine of its registry when dropped, unless the module that reads the rules of its
-/// world is done: the thread that asks its service ends the run whatever ends it, a panic
-/// included.
-struct RuledStopOnDrop(Arc<Registry>);
-
-impl Drop for RuledStopOnDrop {
-    fn drop(&mut self) {
-        if !RULED_DONE.swap(true, Ordering::Relaxed) {
-            let _stop = self.0.call(
-                &mut interface_person(),
-                CallRequest::json(EngineStopCommand::NAME, "{}"),
-            );
-        }
-    }
-}
 
 /// What asks the service of the module that reads the rules of its world.
 static RULED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
@@ -1130,11 +1169,7 @@ fn ecs_rules_reach_every_world() {
     RULED_SERVES.store(0, Ordering::Relaxed);
     RULED_SAW.store(false, Ordering::Relaxed);
     RULED_DONE.store(false, Ordering::Relaxed);
-    let (mut engine, lent) = started_with(builder(&project, &[]), &RULED_LIST);
-    let requester = RULED_REQUESTER
-        .locked()
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
+    let (engine, lent) = started_with(builder(&project, &[]), &RULED_LIST);
     let _written = lent.call(
         &mut interface_person(),
         CallRequest::json(
@@ -1144,27 +1179,7 @@ fn ecs_rules_reach_every_world() {
     );
     // The service of the module asked until it is done, or the patience of the thread spent:
     // then the thread stops the engine itself, the share never seen.
-    // Says the module that reads the rules of its world done as it falls, a test that fails
-    // included, so that the thread that asks its service ends.
-    let _done = Lift::releasing(&RULED_DONE);
-    let commands = Arc::clone(&lent);
-    let asker = std::thread::spawn(move || {
-        let stopper = RuledStopOnDrop(commands);
-        let mut patience = Patience::new();
-        while !RULED_DONE.load(Ordering::Relaxed) && !patience.spent(&stopper.0) {
-            requester.request();
-            std::thread::sleep(RULED_ASK_EVERY);
-        }
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    if asker.join().is_err() {
-        panic!("the thread that asks the service ends");
-    }
-    drop(lent);
-    let _report = engine.stop();
+    run_until_asked(engine, lent, &RULED_REQUESTER, &RULED_DONE);
     assert!(
         RULED_SAW.load(Ordering::Relaxed),
         "the share written reached the world in {} services",
@@ -1331,9 +1346,7 @@ fn run_driven<T: Send + 'static>(
         );
         found
     });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let run = ran(&mut engine);
     let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
     drop(LENT.locked().take());
     (found, run, engine)
@@ -3725,9 +3738,7 @@ fn run_to_a_stop_on_panic(
             }
         }
     });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let run = ran(&mut engine);
     let _ended = ended.send(());
     assert!(watch.join().is_ok());
     drop(lent);
@@ -3799,9 +3810,6 @@ static PLACED_SERVES: AtomicU32 = AtomicU32::new(0);
 /// What asks the service of the module that places one.
 static PLACED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
 
-/// Fixed (test): the pause between two requests of the service of the module that places one.
-const PLACED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
-
 /// The placement the entity of the module that places one is born with.
 fn placed_at() -> t3dd_ecs::spatial::Placement {
     t3dd_ecs::spatial::Placement {
@@ -3822,21 +3830,6 @@ fn moved_to() -> t3dd_ecs::spatial::Placement {
 /// Whether the module that places one moved its entity.
 static PLACED_MOVED: AtomicBool = AtomicBool::new(false);
 
-/// Stops the engine of its registry when dropped, unless the module that places one is done:
-/// the thread that asks its service ends the run whatever ends it, a panic included.
-struct PlacedStopOnDrop(Arc<Registry>);
-
-impl Drop for PlacedStopOnDrop {
-    fn drop(&mut self) {
-        if !PLACED_DONE.swap(true, Ordering::Relaxed) {
-            let _stop = self.0.call(
-                &mut interface_person(),
-                CallRequest::json(EngineStopCommand::NAME, "{}"),
-            );
-        }
-    }
-}
-
 /// A module of the tests that places an entity in the world of the main track at its
 /// installation, then, at each service, reads its global placement; once a step computed it, it
 /// stops the engine.
@@ -3854,8 +3847,7 @@ impl ModuleDefinition for Placer {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *PLACED_REQUESTER.locked() = Some(context.opener().service_requester());
-        *LENT.locked() = Some(context.shared_commands());
+        keep_requester(context, &PLACED_REQUESTER);
         Ok(Box::new(PlacerRunning {
             commands: context.shared_commands(),
         }))
@@ -3951,37 +3943,13 @@ fn a_host_world_publishes_its_first_step() {
     PLACED_SERVES.store(0, Ordering::Relaxed);
     let opened = journal_mark();
     // The main track never sleeps: it steps at its rate whatever its world holds.
-    let (mut engine, lent) = started_with(
+    let (engine, lent) = started_with(
         builder(&project, &["--set=frame.idle.sleep=false"]),
         &PLACER_LIST,
     );
-    let requester = PLACED_REQUESTER
-        .locked()
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
     // The service of the module asked until it is done, or the patience of the thread spent:
     // then the thread stops the engine itself, the entity never seen placed.
-    // Says the module that places one done as it falls, a test that fails included, so that
-    // the thread that asks its service ends.
-    let _done = Lift::releasing(&PLACED_DONE);
-    let commands = Arc::clone(&lent);
-    let asker = std::thread::spawn(move || {
-        let stopper = PlacedStopOnDrop(commands);
-        let mut patience = Patience::new();
-        while !PLACED_DONE.load(Ordering::Relaxed) && !patience.spent(&stopper.0) {
-            requester.request();
-            std::thread::sleep(PLACED_ASK_EVERY);
-        }
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    if asker.join().is_err() {
-        panic!("the thread that asks the service ends");
-    }
-    drop(lent);
-    let _report = engine.stop();
+    run_until_asked(engine, lent, &PLACED_REQUESTER, &PLACED_DONE);
     assert!(
         PLACED_SEEN.load(Ordering::Relaxed),
         "the global placement computed by a step, in {} services",
