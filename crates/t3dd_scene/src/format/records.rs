@@ -1921,17 +1921,19 @@ impl RecordReader {
         let mut from_file = !component.migrated && !*stepped;
         if migrate && component.version < desc.version {
             // The text of the block before its steps, kept by the block it is when its steps
-            // fail: with every comment, as its file had it, only when the sink keeps it and no
-            // step of the object ran; otherwise as a kept block is.
-            let origin = if from_file && *keep_origins {
-                let origin = origin_text(file, values, node, walk, texts);
-                if let Some(found) = components.get_mut(rank) {
-                    found.origin = origin;
-                }
-                origin
+            // fail: with every comment, as its file had it, while no step of the object ran;
+            // otherwise as a kept block is. Given to the sink only when it keeps it.
+            let origin = if from_file {
+                origin_text(file, values, node, walk, texts)
             } else {
                 table_text(file, values, node, walk, texts)
             };
+            if from_file
+                && *keep_origins
+                && let Some(found) = components.get_mut(rank)
+            {
+                found.origin = origin;
+            }
             from_file = false;
             let mut block = BlockValue::new(values, node);
             let migrated = context.migrations.migrate_block(

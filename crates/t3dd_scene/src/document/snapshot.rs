@@ -44,9 +44,6 @@ pub struct SaveSnapshot {
     page_objects: u32,
     /// The first record not yet copied.
     next: u32,
-    /// The free records at the moment of the save, sorted: one given since to an object made
-    /// after stays free in the snapshot, whatever the revision of that object.
-    free: Vec<u32>,
 }
 
 impl SaveSnapshot {
@@ -68,14 +65,11 @@ impl SaveSnapshot {
             let range = moved(&document.texts, comment, &mut copy.texts);
             copy.tail.push(range);
         }
-        let mut free = document.free.clone();
-        free.sort_unstable();
         Self {
             copy,
             length: to_u32(document.records.len()),
             page_objects: settings.snapshot_page_objects.max(1),
             next: 0,
-            free,
         }
     }
 
@@ -116,7 +110,42 @@ impl SaveSnapshot {
         types: &FrozenTypes,
         slot: ObjectSlot,
     ) -> Result<(), DocumentError> {
-        let at = slot.raw().index();
+        self.copy_page_of(document, types, slot.raw().index())
+    }
+
+    /// Before an edit makes `count` objects: copies the pages of the free places they will take
+    /// (the last `count` of the free list, which an object made takes from its end), if they
+    /// are not yet. A place free at the moment of the save so stays free in the snapshot,
+    /// whatever the revision of the object made there; nothing is kept at the start of the save
+    /// for it, nor walked on the thread of a frame.
+    pub fn before_insert(
+        &mut self,
+        document: &Document,
+        types: &FrozenTypes,
+        count: u32,
+    ) -> Result<(), DocumentError> {
+        let free = &document.free;
+        let taken = free.get(free.len().saturating_sub(count as usize)..);
+        let highest = taken
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|&at| at < self.length)
+            .max();
+        match highest {
+            Some(at) => self.copy_page_of(document, types, at),
+            None => Ok(()),
+        }
+    }
+
+    /// Copies the pages up to the page of the record `at`, if they are not yet; nothing for a
+    /// record made after the save began.
+    fn copy_page_of(
+        &mut self,
+        document: &Document,
+        types: &FrozenTypes,
+        at: u32,
+    ) -> Result<(), DocumentError> {
         if at < self.next || at >= self.length {
             return Ok(());
         }
@@ -150,8 +179,7 @@ impl SaveSnapshot {
         end: u32,
     ) -> Result<(), DocumentError> {
         while self.next < end {
-            let free = self.free.binary_search(&self.next).is_ok();
-            copy_record(document, types, (self.next, free), &mut self.copy)?;
+            copy_record(document, types, self.next, &mut self.copy)?;
             self.next += 1;
         }
         Ok(())
@@ -348,10 +376,16 @@ impl Document {
             key,
             ids: FastMap::default(),
             revision: self.revision,
+            copied: vec![0; self.records.len().div_ceil(WORD_BITS)],
             places: Vec::new(),
         };
-        for record in self.records.iter().filter(|record| record.has(flag::LIVE)) {
-            renewed.ids.insert(record.id, ids.next());
+        for (at, record) in self.records.iter().enumerate() {
+            if record.has(flag::LIVE) {
+                renewed.ids.insert(record.id, ids.next());
+                if let Some(word) = renewed.copied.get_mut(at / WORD_BITS) {
+                    *word |= 1 << (at % WORD_BITS);
+                }
+            }
         }
         let mut places = Vec::new();
         for at in 0..to_u32(self.records.len()) {
@@ -429,8 +463,11 @@ impl Document {
             if !record.has(flag::LIVE) {
                 continue;
             }
-            let applied = record.revision <= renewed.revision
-                && places.iter().all(|place| self.renumber_at(place, ids));
+            // Intact since the copy: a live object of the copy, and no change since — every
+            // change after the copy carries a revision at least that of the copy, so a change
+            // made at that very revision is taken as one too.
+            let intact = renewed.was_copied(at) && record.revision < renewed.revision;
+            let applied = intact && places.iter().all(|place| self.renumber_at(place, ids));
             if !applied {
                 again.clear();
                 self.id_places(at, ids, &mut again);
@@ -647,9 +684,12 @@ pub struct Renewed {
     /// The identity of the copy.
     pub key: DocumentKey,
     ids: FastMap<StableId, StableId>,
-    /// The revision of the document the copy was taken at: an object of a later revision
-    /// changed since, and its texts are searched again.
+    /// The revision of the document the copy was taken at: an object of that revision or a
+    /// later one may have changed since, and its texts are searched again.
     revision: u64,
+    /// Whether each record was a live object of the copy, a bit per record: a place free in
+    /// the copy has no place of identity, and an object made there is searched again.
+    copied: Vec<u64>,
     /// Where each identity written as text lies in the copy, by object, in their order.
     places: Vec<IdPlace>,
 }
@@ -659,7 +699,18 @@ impl Renewed {
     pub fn of(&self, id: StableId) -> Option<StableId> {
         self.ids.get(&id).copied()
     }
+
+    /// Whether the record `at` was a live object of the copy.
+    fn was_copied(&self, at: u32) -> bool {
+        let at = at as usize;
+        self.copied
+            .get(at / WORD_BITS)
+            .is_some_and(|word| word >> (at % WORD_BITS) & 1 == 1)
+    }
 }
+
+/// Fixed (structure): the bits of a word of `Renewed::copied`.
+const WORD_BITS: usize = u64::BITS as usize;
 
 /// A block as its file had it: its object, its type, its version, and its text in the arena,
 /// its comments in it.
@@ -772,12 +823,13 @@ impl MigratedOrigins {
 }
 
 /// Copies the record `at` of `from` to the end of the records of `to`, at the same place: a free
-/// slot stays free (`free`: it was at the moment of the save), a live object takes its texts,
-/// its values and its auxiliary record.
+/// slot stays free, a live object takes its texts, its values and its auxiliary record. A place
+/// free at the moment of the save is still free here: an edit that makes an object copies its
+/// page first (`SaveSnapshot::before_insert`).
 fn copy_record(
     from: &Document,
     types: &FrozenTypes,
-    (at, free): (u32, bool),
+    at: u32,
     to: &mut Document,
 ) -> Result<(), DocumentError> {
     let Some(&record) = from.records.get(at as usize) else {
@@ -789,9 +841,7 @@ fn copy_record(
     copy.aux = NONE;
     copy.name = TextRange::default();
     copy.order = TextRange::default();
-    // A slot free at the moment of the save, given since to an object made after: free in
-    // the snapshot.
-    if !record.has(flag::LIVE) || free {
+    if !record.has(flag::LIVE) {
         copy.flags &= !flag::LIVE;
         to.records.push(copy);
         return Ok(());

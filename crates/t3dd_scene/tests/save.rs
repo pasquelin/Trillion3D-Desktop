@@ -30,7 +30,7 @@ use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Ro
 use t3dd_scene::diff::{Validation, Validator, codes as diff_codes};
 use t3dd_scene::document::{
     Document, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, InstanceLink,
-    KeysReplaced, Removed, Replaced,
+    KeysReplaced, OverrideEdit, Removed, Replaced,
 };
 use t3dd_scene::format::syntax::{SourceTree, TreeWriter, shard_of};
 use t3dd_scene::format::{ReadReport, RecordReader};
@@ -198,6 +198,25 @@ fn snapshot_is_the_state_at_the_save() -> Outcome {
     let copy = snapshot.finish().ok_or("the snapshot was not done")?;
     assert_eq!(written(&copy)?, text);
     assert_ne!(written(&document)?, text);
+    Ok(())
+}
+
+/// The start of a snapshot keeps nothing of the free places of the document: no copy of them on
+/// the thread of a frame, however many there are.
+#[test]
+fn a_snapshot_begins_without_the_free_places() -> Outcome {
+    let types = types()?;
+    let mut document = open(&crates(10), &types)?;
+    let settings = paged(64);
+    let counted =
+        |document: &Document| allocations_of!(|| drop(SaveSnapshot::begin(document, &settings)));
+    let without = counted(&document);
+    let slots: Vec<_> = document.slots().skip(1).collect();
+    document.advance_revision();
+    for slot in slots {
+        document.remove_subtree(slot, &types, &mut Removed::default())?;
+    }
+    assert_eq!(counted(&document), without);
     Ok(())
 }
 
@@ -794,7 +813,7 @@ fn reload_to_end(
     let migrations = MigrationRegistry::new();
     let context = read_context(types, &migrations);
     match work
-        .run(&mut InMemory { storage }, &context)
+        .run(&mut InMemory { storage }, (&context, limits()))
         .map_err(Box::new)?
     {
         Reloaded::Unchanged => Ok(false),
@@ -961,14 +980,28 @@ fn a_document_in_shards_reads_back() -> Outcome {
     let header_bytes = bytes_at(&storage, &header)?;
     assert_eq!(shard_count_in(&header_bytes), Some(shards));
     let (mut text, mut files) = (Vec::new(), Vec::new());
-    read_shards(
+    let joined = read_shards(
         &mut StorageCalls::immediate(&storage),
         &header,
         shards,
-        &header_bytes,
+        (&header_bytes, &[]),
         &mut text,
         &mut files,
     )?;
+    assert!(joined);
+    // Every file as known: hashed only, nothing put together.
+    let known = files.clone();
+    let mut again = Vec::new();
+    let joined = read_shards(
+        &mut StorageCalls::immediate(&storage),
+        &header,
+        shards,
+        (&header_bytes, &known),
+        &mut again,
+        &mut files,
+    )?;
+    assert!(!joined);
+    assert!(again.is_empty());
     let read = open(core::str::from_utf8(&text)?, &types)?;
     assert_eq!(written(&read)?, written(&document)?);
     assert_eq!(
@@ -1401,6 +1434,85 @@ fn save_as_renews_the_identities_of_the_texts_not_those_of_names_nor_comments() 
     Ok(())
 }
 
+/// A save under another path the session follows renews, in the open document, an identity
+/// written since the copy: by an object made in a place free in the copy, and at a new place
+/// of an object the copy held, both at the revision of the copy.
+#[test]
+fn save_as_renews_an_identity_written_since_the_copy() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/named.scene.toml")?;
+    let other = project_path("scenes/named-copy.scene.toml")?;
+    put(&storage, &path, NAMED.as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let old = StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?;
+    let third = document
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000003")?)
+        .ok_or("the third")?;
+    document.advance_revision();
+    document.remove_subtree(third, &types, &mut Removed::default())?;
+    state.record(
+        &save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?,
+        &mut document,
+    );
+    let mut ids = IdSource::new(SessionSeed(29), 1)?;
+    let options = SaveOptions {
+        overwrite: false,
+        save_as: Some(SaveAs {
+            path: other.clone(),
+            key: DocumentKey(ids.next()),
+            ids: ids.split(16),
+            switch: true,
+        }),
+    };
+    let settings = SceneSaveSettings::default();
+    let SaveBegin::Begun(mut run) = begin_save(&document, &state, options, &settings)? else {
+        return Err("a save under another path is begun".into());
+    };
+    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
+    let work = run.take_work().ok_or("the work")?;
+    // At the revision of the copy: an object made in the free place, and a new override of the
+    // second, each naming the first.
+    let first = document.find(old).ok_or("the first")?;
+    let second = document
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000002")?)
+        .ok_or("the second")?;
+    let made = StableId::parse("1f2c4a1b7e3d5f60-00000000000000ff")?;
+    let slot = document.insert_object(made, Some(first), None, Some("Made"), "a0")?;
+    assert_eq!(slot.raw().index(), third.raw().index());
+    let target = old.to_string();
+    for at in [slot, second] {
+        document.set_override(
+            at,
+            &target,
+            Some("test.crate@2"),
+            Some("label"),
+            OverrideEdit::Value("\"named\""),
+            &mut KeysReplaced::default(),
+        )?;
+    }
+    let saved = work.run(
+        &mut SaveSerializer::new(),
+        limits(),
+        &mut InMemory { storage: &storage },
+    )?;
+    let new = saved
+        .renewed
+        .as_ref()
+        .and_then(|renewed| renewed.of(old))
+        .ok_or("the first renewed")?;
+    state.record(&saved, &mut document);
+    let text = written(&document)?;
+    assert_eq!(
+        text.matches(&format!("target = \"{new}\"")).count(),
+        2,
+        "{text}"
+    );
+    // Only the name and the comment of the second cite the old identity.
+    assert_eq!(text.matches(&target).count(), 2, "{text}");
+    Ok(())
+}
+
 /// A shelf: an instance of a board, and a variant whose overrides name the board through it.
 const SHELF: &str = r#"format = "t3dd.scene.v1"
 id = "bbbb000000000000-0000000000000001"
@@ -1448,10 +1560,11 @@ fn snapshot_leaves_out_an_object_made_in_a_free_place() -> Outcome {
     let removed = written(&document)?;
     assert_ne!(removed, before);
     let mut snapshot = SaveSnapshot::begin(&document, &paged(64));
-    // Made at the revision of the snapshot: the place is told free by the free places of the
-    // moment of the save, never by a revision.
+    // Made at the revision of the snapshot: its page is copied before the place is taken, never
+    // told by a revision.
     let made = StableId::parse("1f2c4a1b7e3d5f60-00000000000000ff")?;
     let first = document.slots().next().ok_or("the first crate")?;
+    snapshot.before_insert(&document, &types, 1)?;
     let slot = document.insert_object(made, Some(first), None, Some("Made"), "a0")?;
     assert_eq!(slot.raw().index(), third.raw().index());
     snapshot.copy_pages(&document, &types, &mut || false)?;
@@ -1528,7 +1641,10 @@ fn the_canonical_check_follows_the_migration_of_the_save() -> Outcome {
     let mut out = Validation::new();
     validator.validate_text(&text, &context, true, &mut out)?;
     assert_eq!(out.remarks().of(diff_codes::NOT_CANONICAL).count(), 0);
-    validator.migrate_all(true);
+    validator.follow_save(SaveLimits {
+        migrate_all: true,
+        ..limits()
+    });
     validator.validate_text(&text, &context, true, &mut out)?;
     assert!(out.remarks().of(diff_codes::NOT_CANONICAL).count() > 0);
     Ok(())
@@ -1557,6 +1673,53 @@ fn a_reading_under_migrate_all_keeps_no_block_as_its_file_had_it() -> Outcome {
     let mut serializer = SaveSerializer::new();
     let (touched, _) = serializer.serialize(&document, limits())?;
     assert!(!touched.contains("test.crate@1"), "{touched}");
+    Ok(())
+}
+
+/// A step of a lamp that doubles its watts: it fails on watts that are no number.
+static LAMP_WATTS_DOUBLED: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+    "test.lamp": 1 => 2, "the watts doubled are the power",
+        ops: [
+            ScaleNumber { field: "watts", factor: 2.0 },
+            RenameField { from: "watts", to: "power" },
+        ],
+        fixture: ("watts = 1.0", "power = 2.0");
+};
+
+/// A block of several tables whose steps fail is kept as its file had it — its comments, its
+/// tables under their own headers — even when the reading keeps no block for the save
+/// (`scene.save.migrate = all`).
+#[test]
+fn a_failed_block_of_several_tables_keeps_its_comments_under_migrate_all() -> Outcome {
+    let types = types()?;
+    let mut migrations = MigrationRegistry::new();
+    migrations.declare(LAMP_WATTS_DOUBLED)?;
+    // The step doubles `watts`, which is no number here: it fails.
+    let text = "format = \"t3dd.scene.v1\"\nid = \"0aa0aa0aa0aa0aa0-0000000000000004\"\n\n\
+                [[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Lamp\"\n\n\
+                # the old lamp\n[object.\"test.lamp@1\"] # before the power\nwatts = \"bright\" # in watts\n\
+                \n[object.\"test.lamp@1\".light]\nintensity = 3.0\n";
+    let all = SaveLimits {
+        migrate_all: true,
+        ..limits()
+    };
+    let context = DocumentRead {
+        limits: all.reading(DocumentLimits::default()),
+        ..read_context(&types, &migrations)
+    };
+    let mut document = Document::new();
+    let mut report = ReadReport::new();
+    document.read(text, &context, &mut RecordReader::new(), &mut report)?;
+    assert_eq!(report.migrated, 0);
+    let again = written(&document)?;
+    for kept in [
+        "# the old lamp",
+        "# before the power",
+        "# in watts",
+        "[object.\"test.lamp@1\".light]",
+    ] {
+        assert!(again.contains(kept), "{kept}: {again}");
+    }
     Ok(())
 }
 
@@ -1703,7 +1866,9 @@ fn a_reload_refuses_an_edit_made_while_it_read() -> Outcome {
     let work = begin_reload(&document, &state, ReloadOptions::default())?;
     let migrations = MigrationRegistry::new();
     let context = read_context(&types, &migrations);
-    let Reloaded::Read(read) = work.run(&mut InMemory { storage: &storage }, &context)? else {
+    let Reloaded::Read(read) =
+        work.run(&mut InMemory { storage: &storage }, (&context, limits()))?
+    else {
         return Err("a changed file is read again".into());
     };
     let first = document.slots().next().ok_or("an object")?;
@@ -1735,7 +1900,9 @@ fn a_reload_refuses_a_save_under_another_path_made_while_it_read() -> Outcome {
     let work = begin_reload(&document, &state, ReloadOptions::default())?;
     let migrations = MigrationRegistry::new();
     let context = read_context(&types, &migrations);
-    let Reloaded::Read(read) = work.run(&mut InMemory { storage: &storage }, &context)? else {
+    let Reloaded::Read(read) =
+        work.run(&mut InMemory { storage: &storage }, (&context, limits()))?
+    else {
         return Err("a changed file is read again".into());
     };
     let mut ids = IdSource::new(SessionSeed(21), 1)?;

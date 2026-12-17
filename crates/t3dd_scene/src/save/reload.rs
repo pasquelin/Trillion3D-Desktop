@@ -16,6 +16,7 @@ use crate::document::{Document, DocumentKey, DocumentRead};
 use crate::format::{ParseProblem, ReadReport, RecordReader, SceneError, SourceSpot};
 use crate::save::error::SaveError;
 use crate::save::run::{FileStamp, SaveStorage, SavedState};
+use crate::save::serialize::SaveLimits;
 use crate::save::shards::{ShardStamp, read_shards, shard_count_in};
 
 /// How a reload goes.
@@ -96,11 +97,12 @@ pub fn begin_reload(
 }
 
 impl ReloadWork {
-    /// Reads the document again, in a job, with `context`.
+    /// Reads the document again, in a job, with `context`, its bounds those of a reading of a
+    /// document these saves write (`SaveLimits::reading`).
     pub fn run(
         &self,
         storage: &mut dyn SaveStorage,
-        context: &DocumentRead<'_>,
+        (context, limits): (&DocumentRead<'_>, SaveLimits),
     ) -> Result<Reloaded, SaveError> {
         let mut files = storage.files()?;
         // The interrupted write of the file is not asked: a reload does not say it.
@@ -112,16 +114,19 @@ impl ReloadWork {
                 let mut shards = Vec::new();
                 let text = match shard_count_in(&current) {
                     Some(count) => {
+                        // The shards hashed first: put together only when one differs.
+                        let known: &[Option<ContentHash>] =
+                            if unchanged { &self.shards } else { &[] };
                         let mut text = Vec::new();
-                        read_shards(
+                        let header = (current.as_slice(), known);
+                        if !read_shards(
                             &mut files,
                             &self.path,
                             count,
-                            &current,
+                            header,
                             &mut text,
                             &mut shards,
-                        )?;
-                        if unchanged && shards == self.shards {
+                        )? {
                             return Ok(Reloaded::Unchanged);
                         }
                         text
@@ -149,7 +154,12 @@ impl ReloadWork {
         })?;
         let mut document = Document::new();
         let mut report = ReadReport::new();
-        document.read(text, context, &mut RecordReader::new(), &mut report)?;
+        let context = DocumentRead {
+            types: context.types,
+            migrations: context.migrations,
+            limits: limits.reading(context.limits),
+        };
+        document.read(text, &context, &mut RecordReader::new(), &mut report)?;
         let mut stamps = Vec::new();
         if !from_backup {
             ShardStamp::of_files(&document, &shards, &mut stamps);

@@ -31,6 +31,7 @@ use crate::format::syntax::position::{LineCursor, spot_at};
 use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
 use crate::format::syntax::{SourceTree, last_block_start};
 use crate::format::{ReadReport, RecordReader, Remark, Remarks, SceneError, SourceSpot};
+use crate::save::SaveLimits;
 
 /// The codes of the validation.
 pub mod codes {
@@ -254,9 +255,10 @@ pub struct Validator {
     writer: DocumentWriter,
     rewritten: String,
     conflicts: ConflictPlaces,
-    /// `scene.save.migrate = all` (`SaveLimits::migrate_all`): the reading keeps no text of a
-    /// migrated block, the writer writes every block at the version of the code.
-    migrate_all: bool,
+    /// The limits of the saves the check follows (`scene.save.migrate`): under `all`, the
+    /// reading keeps no text of a migrated block, the writer writes every block at the version
+    /// of the code.
+    save: SaveLimits,
 }
 
 /// Where the conflicts of a merge of a file lie, found by the reader of TOML: its buffers
@@ -309,14 +311,14 @@ impl Validator {
         Self::default()
     }
 
-    /// `scene.save.migrate`, for the check of the canonical text: `true` (`all`) says a block
-    /// at an old version not canonical, as a save would write it at the version of the code;
-    /// `false` (`touched`, the default) takes it as canonical, as a save writes it again as it
-    /// is while its object is not touched. The reading follows: under `all`, it keeps no text
-    /// of a migrated block.
-    pub fn migrate_all(&mut self, all: bool) {
-        self.migrate_all = all;
-        self.writer.migrate_all(all);
+    /// The limits of the saves `limits` (`scene.save.migrate`), for the check of the canonical
+    /// text: under `all`, a block at an old version is not canonical, as a save would write it
+    /// at the version of the code; under `touched` (the default) it is, as a save writes it
+    /// again as it is while its object is not touched. The reading follows, by
+    /// `SaveLimits::reading`: under `all`, it keeps no text of a migrated block.
+    pub fn follow_save(&mut self, limits: SaveLimits) {
+        self.save = limits;
+        self.writer.migrate_all(limits.migrate_all);
     }
 
     /// Reads the scene file `text` into `out` (emptied first): the remarks of its reading,
@@ -336,7 +338,7 @@ impl Validator {
         let context = DocumentRead {
             types: context.types,
             migrations: context.migrations,
-            limits: context.limits.keeping_origins(!self.migrate_all),
+            limits: self.save.reading(context.limits),
         };
         self.document
             .read(text, &context, &mut self.reader, &mut self.report)?;

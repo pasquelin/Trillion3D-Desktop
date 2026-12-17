@@ -28,6 +28,13 @@ pub struct SaveLimits {
     pub migrate_all: bool,
 }
 
+impl Default for SaveLimits {
+    /// The limits of the declared defaults.
+    fn default() -> Self {
+        Self::from_settings(&SceneSaveSettingSets::default())
+    }
+}
+
 impl SaveLimits {
     /// The limits the settings give.
     pub fn from_settings(settings: &SceneSaveSettingSets) -> Self {
@@ -59,9 +66,10 @@ pub struct SaveSerializer {
     shards: Vec<String>,
     /// The types on the stack of the walk of `may_hold_list`.
     walked: Vec<TypeId>,
-    /// Whether a value of each type met can hold a list past the bound `holds_bound`: walked
-    /// once per type, kept from one save to the next while the bound stays.
-    holds_list: FastMap<TypeId, bool>,
+    /// Whether a value of each type met can hold a list past the bound `holds_bound`, by the
+    /// address of its descriptor: walked once per type, kept from one save to the next while
+    /// the bound stays.
+    holds_list: FastMap<usize, bool>,
     holds_bound: u32,
     /// The records a save in shards writes, by their place.
     written: Vec<bool>,
@@ -136,7 +144,8 @@ impl SaveSerializer {
         for column in document.columns.iter().flatten() {
             let desc = column.values.desc();
             let walked = &mut self.walked;
-            let holds = *self.holds_list.entry(desc.identity).or_insert_with(|| {
+            let address = core::ptr::from_ref(desc).addr();
+            let holds = *self.holds_list.entry(address).or_insert_with(|| {
                 walked.clear();
                 may_hold_list(desc, most, walked)
             });

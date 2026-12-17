@@ -226,39 +226,84 @@ impl ShardLayout {
     }
 }
 
-/// The text of a document in `count` shards beside its header `path`, as one file, put
-/// together as its files are read: the header `header`, then the objects of each shard file, in
-/// the order of the shards, into `text`; the hash of each shard file into `files` (`None` for a
-/// shard without a file). Both emptied first. Each file is added as soon as it is read and
-/// dropped: the document is held once, never beside its parts.
+/// The text of a document in `count` shards beside its header `path`, as one file — the header
+/// `header`, then the objects of each shard file, in the order of the shards — into `text`, and
+/// the hash of each shard file into `files` (`None` for a shard without a file); both emptied
+/// first. The files are first only hashed, while each is as `known` says (the hash of each
+/// shard file as read or written last; empty: none known): when every one is, nothing is put
+/// together. At the first that differs, the files before it are read again and the text is put
+/// together from there, each file added as soon as it is read and dropped: the document is held
+/// once, never beside its parts. Whether the text was put together.
 pub fn read_shards(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     count: u32,
-    header: &[u8],
+    (header, known): (&[u8], &[Option<ContentHash>]),
     text: &mut Vec<u8>,
     files: &mut Vec<Option<ContentHash>>,
-) -> Result<(), SaveError> {
+) -> Result<bool, SaveError> {
     text.clear();
     files.clear();
-    text.extend_from_slice(header);
     let mut paths = Vec::new();
     shard_paths(path, count, &mut paths)?;
-    for at in &paths {
-        match storage.read(at) {
-            Ok(bytes) => {
-                files.push(Some(ContentHash::of(&bytes)));
-                if bytes.is_empty() {
-                    continue;
-                }
-                if !text.is_empty() && !text.ends_with(b"\n") {
-                    text.push(b'\n');
-                }
-                text.extend_from_slice(&bytes);
-            }
-            Err(error) if error.not_found => files.push(None),
-            Err(error) => return Err(error.into_command().into()),
+    let mut joined = false;
+    for (shard, at) in paths.iter().enumerate() {
+        let bytes = read_shard(storage, at)?;
+        let hash = bytes.as_deref().map(ContentHash::of);
+        files.push(hash);
+        if !joined && known.get(shard) == Some(&hash) {
+            continue;
         }
+        if !joined {
+            joined = true;
+            join_from(storage, (&paths, shard), header, text, files)?;
+        }
+        append_shard(text, bytes.as_deref());
+    }
+    if !joined && known.len() != paths.len() {
+        joined = true;
+        join_from(storage, (&paths, paths.len()), header, text, files)?;
+    }
+    Ok(joined)
+}
+
+/// The bytes of the shard file `at`; `None` when it has no file.
+fn read_shard(
+    storage: &mut StorageCalls<'_>,
+    at: &StoragePath,
+) -> Result<Option<Vec<u8>>, SaveError> {
+    match storage.read(at) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.not_found => Ok(None),
+        Err(error) => Err(error.into_command().into()),
+    }
+}
+
+/// Begins the text with `header`, then the shard files before `end` of `paths`, read again,
+/// their hash in `files` taken again.
+fn join_from(
+    storage: &mut StorageCalls<'_>,
+    (paths, end): (&[StoragePath], usize),
+    header: &[u8],
+    text: &mut Vec<u8>,
+    files: &mut [Option<ContentHash>],
+) -> Result<(), SaveError> {
+    text.extend_from_slice(header);
+    for (at, file) in paths.iter().take(end).zip(files.iter_mut()) {
+        let bytes = read_shard(storage, at)?;
+        *file = bytes.as_deref().map(ContentHash::of);
+        append_shard(text, bytes.as_deref());
     }
     Ok(())
+}
+
+/// Adds the objects of a shard file to the text, on a line of their own.
+fn append_shard(text: &mut Vec<u8>, bytes: Option<&[u8]>) {
+    let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
+        return;
+    };
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.push(b'\n');
+    }
+    text.extend_from_slice(bytes);
 }

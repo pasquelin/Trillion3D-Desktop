@@ -243,7 +243,8 @@ pub struct SaveRun {
 
 impl SaveRun {
     /// The snapshot, for the edits that run while it is taken: each calls
-    /// `SaveSnapshot::before_change` first (amendment 28 point 3).
+    /// `SaveSnapshot::before_change` first, and one that makes objects `before_insert`
+    /// (amendment 28 points 3 and 23).
     pub fn snapshot_mut(&mut self) -> &mut SaveSnapshot {
         &mut self.snapshot
     }

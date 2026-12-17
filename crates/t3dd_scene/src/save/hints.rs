@@ -137,8 +137,9 @@ fn link_entry(document: &Document, slot: ObjectSlot) -> Option<(usize, usize)> {
 }
 
 /// Writes the value of `hint` as the value of the instance link at `(node, at)` of `document`,
-/// without changing the revision of the object: a hint is no edit. The old value is dead room
-/// of the syntax, counted, and built again as its other dead room is.
+/// without changing the revision of the object: a hint is no edit. The old value stays in the
+/// text of the syntax until its next compaction, which copies only what the objects hold: it is
+/// not counted, as the dead room of the syntax counts whole objects.
 fn write_link(document: &mut Document, (node, at): (usize, usize), hint: &PathHint) {
     let syntax = &mut document.syntax;
     let start = to_u32(syntax.text.len());
@@ -158,7 +159,6 @@ fn write_link(document: &mut Document, (node, at): (usize, usize), hint: &PathHi
     if let Some(object) = syntax.objects.get_mut(node) {
         object.instance_path = path;
     }
-    document.waste.syntax += 1;
 }
 
 /// Writes, in `document`, the path `index` finds for each instance link whose hint names
@@ -221,10 +221,8 @@ pub(crate) fn refresh_path_hints(
 
 /// Writes in `document`, the open one, the path hints `refreshed` gives, by identity, as the job
 /// wrote them: an object gone, without an instance link any more, linked to another document,
-/// or whose link changed since the copy, is passed over. The dead room the old values leave is
-/// built again once it passes the factor of compaction.
+/// or whose link changed since the copy, is passed over.
 pub(crate) fn apply_path_hints(document: &mut Document, refreshed: &[PathHint]) {
-    let mut written = false;
     for hint in refreshed {
         let Some(slot) = document.find(hint.id) else {
             continue;
@@ -243,9 +241,5 @@ pub(crate) fn apply_path_hints(document: &mut Document, refreshed: &[PathHint]) 
             continue;
         };
         write_link(document, place, hint);
-        written = true;
-    }
-    if written {
-        document.compact_if_wasteful();
     }
 }
