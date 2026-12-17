@@ -56,7 +56,7 @@ use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     TapeOptions, carry_tape_setting, check_reservoir,
 };
-use crate::settings::timing::GpuTimingSettings;
+use crate::settings::timing::{GpuTimingSettings, carry_timing_setting};
 use crate::settings::validate::{GpuValidateSettings, carry_validate_setting};
 use crate::settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
@@ -808,6 +808,7 @@ impl ModuleDefinition for GpuModule {
         declared.commands(&commands::surface::SET);
         declared.commands(&commands::pipeline::SET);
         declared.commands(&commands::validate::SET);
+        declared.commands(&commands::timing::SET);
         declared.resources(&GPU_RESOURCES);
         declared.stop_wait(GpuDeviceSettings::CLOSE_WAIT_MS_NAME);
         Ok(declared)
@@ -1015,6 +1016,7 @@ impl RunningModule for Running {
             carry_surface_setting(device, values);
             carry_pipeline_setting(device, values);
             carry_validate_setting(device, values);
+            carry_timing_setting(device, values);
         }
     }
 
@@ -1049,6 +1051,8 @@ impl RunningModule for Running {
         if device.verify.serve() {
             device.reread_every_queue();
         }
+        // Before the objects too: a tool that waits for the service point reads the times.
+        device.serve_timing();
         live.objects.serve(device, state.as_mut());
         live.pipelines.serve(device);
         if let Some(state) = &mut state

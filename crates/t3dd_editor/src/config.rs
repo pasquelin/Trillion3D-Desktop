@@ -4921,12 +4921,7 @@ mod tests {
         let text = crate::test_kit::text(1.0);
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            Rect::new(0, 0, 3000, 2000),
-            Some(PageId::General),
-        );
+        let mut config = window(&session, setup, PageId::General);
         // The page scrolled a moment ago: its bar shows.
         config.scroll.tick(0);
         let scrolled = Event::Wheel((5.0, 5.0), 10.0);
@@ -5039,6 +5034,16 @@ mod tests {
         crate::test_kit::settle(session, &mut on.link);
     }
 
+    /// What waits in `config` applied as Apply does ([`play`]), then read again by the window.
+    fn apply_staged(
+        config: &mut Config,
+        (host, session, on): (&mut Host, &mut Session, &mut crate::test_kit::OnHost),
+    ) {
+        let calls = config.take_staged();
+        play((host, &mut *session, on), calls);
+        assert!(config.follow(session));
+    }
+
     /// The rank of the line named `name`.
     fn row_named(config: &Config, name: &str) -> usize {
         match config.rows.iter().position(|row| row.name == name) {
@@ -5053,13 +5058,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let bounds = Rect::new(0, 0, 3000, 2000);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            bounds,
-            Some(PageId::World),
-        );
+        let mut config = window(&session, setup, PageId::World);
         // A switch of the editor the window sets, on the page General: every section folded but
         // its own.
         let name = ReadoutSettings::PER_IMAGE_NAME;
@@ -5301,16 +5300,10 @@ mod tests {
     #[test]
     fn the_pointer_of_the_window_of_settings_is_what_the_piece_under_it_says() {
         let (_host, session, _on) = opened();
-        let mut text = crate::test_kit::loaded();
-        text.prepare(1.0);
+        let text = crate::test_kit::text(1.0);
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            Rect::new(0, 0, 3000, 2000),
-            Some(PageId::General),
-        );
+        let mut config = window(&session, setup, PageId::General);
         // Laid in its window as it opens; the pointer comes over it.
         config.resize(Rect::new(0, 0, 2000, 1500), &text, &look);
         let _ = config.event(Event::Move((1.0, 1.0), Mods::NONE), setup, &session);
@@ -5361,14 +5354,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let bounds = Rect::new(0, 0, 3000, 2000);
-        let open = |page, session: &Session| {
-            Config::open(
-                session,
-                (Language::French, &look, &text),
-                bounds,
-                Some(page),
-            )
-        };
+        let open = |page, session: &Session| window(session, (&text, &look), page);
         // Every page served by a host has the targets, under the bar of the window, at the end of
         // the line of the title of the page, which gives way to them; Global only once the host has
         // its source (reglages.md amendment 26).
@@ -5472,8 +5458,8 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let name = t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME;
-        let mut config = window(&session, setup, PageId::Project);
-        let (_, field) = shown_line(&mut config, PageId::Project, &|row| row.name == name, setup);
+        let (mut config, _, field) =
+            first_line(&session, setup, PageId::Project, &|row| row.name == name);
         let mods = Mods::default();
         let mut asked = Vec::new();
         let mut type_in = |config: &mut Config, words: &str| {
@@ -5515,8 +5501,8 @@ mod tests {
         let name = t3dd_settings::commands::FileSettings::LIST_PAGE_SIZE_NAME;
         assert_eq!(session.settings.set(name, "77"), Ok(()));
         crate::test_kit::settle(&mut session, &mut on.link);
-        let mut config = window(&session, setup, PageId::Project);
-        let (index, _) = shown_line(&mut config, PageId::Project, &|row| row.name == name, setup);
+        let (mut config, index, _) =
+            first_line(&session, setup, PageId::Project, &|row| row.name == name);
         assert_eq!(config.rows[index].kept.back, Some(Level::Trial));
         let Some(rect) = config
             .visible
@@ -5576,8 +5562,8 @@ mod tests {
             panic!("{name} is a line of example");
         };
         assert_eq!(session.samples.set(rank, "0.02"), Ok(()));
-        let mut config = window(&session, setup, PageId::Physics);
-        let (index, _) = shown_line(&mut config, PageId::Physics, &|row| row.name == name, setup);
+        let (mut config, index, _) =
+            first_line(&session, setup, PageId::Physics, &|row| row.name == name);
         let Control::Number(_, spec) = &config.rows[index].control else {
             panic!("{name} is a number");
         };
@@ -5624,8 +5610,7 @@ mod tests {
                 panic!("{line} is a line of example");
             };
             assert_eq!(session.samples.set(rank, value), Ok(()));
-            let mut config = window(&session, setup, page);
-            let (index, _) = shown_line(&mut config, page, &|row| row.name == line, setup);
+            let (mut config, index, _) = first_line(&session, setup, page, &|row| row.name == line);
             let Some(rect) = config
                 .visible
                 .iter()
@@ -5833,9 +5818,7 @@ mod tests {
         );
         assert!(config.search.is_editing());
         // A page of numbers: Tab types in the next one.
-        let mut config = window(&session, setup, PageId::Physics);
-        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
-        let (first, field) = shown_line(&mut config, PageId::Physics, &is_number, setup);
+        let (mut config, first, field) = first_line(&session, setup, PageId::Physics, &is_number);
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         assert_eq!(config.focus, Some(Focus::Row(first)));
         let _ = config.event(tab, setup, &session);
@@ -6236,9 +6219,10 @@ mod tests {
         assert!(config.items.contains(&Item::Row(size)), "found by its name");
     }
 
-    /// A setting the editor does not read (the GPU, the input, the link, MCP: inscribed for their
-    /// declarations alone) is greyed and says why, its button that puts the default back kept; the
-    /// settings the editor reads (the text of the controls, the editor's) are not.
+    /// A setting the editor does not read (the GPU, the input, MCP: inscribed for their declarations
+    /// alone) is greyed and says why, its button that puts the default back kept; the settings the
+    /// editor reads (the text of the controls, the editor's) are not, nor do those of the link,
+    /// whose entry point the editor opens on them (`core.md` amendment 110), say they change nothing.
     #[test]
     fn a_setting_the_editor_does_not_read_is_greyed_and_says_why() {
         let (_host, session, _on) = opened();
@@ -6248,9 +6232,7 @@ mod tests {
         let fixed = Label::SetByPlatformOrScene.text(Language::French);
         let not_applied = Label::SetNotAppliedYet.text(Language::French);
         let mut said = 0;
-        for prefix in [
-            "gpu.", "input.", "link.", "mcp.", "ecs.", "frame.", "scene.",
-        ] {
+        for prefix in ["gpu.", "input.", "mcp.", "ecs.", "frame.", "scene."] {
             for row in engine_rows(&config, prefix) {
                 assert!(!row.settable(), "{} greyed", row.name);
                 let whys: &[&str] = if row.fixed {
@@ -6271,6 +6253,15 @@ mod tests {
             said > 0,
             "a setting the window writes and the editor does not read"
         );
+        assert!(engine_rows(&config, "link.").next().is_some(), "link.");
+        for row in engine_rows(&config, "link.") {
+            assert_ne!(
+                row.greyed,
+                Some(not_applied),
+                "{} is put in force",
+                row.name
+            );
+        }
         for prefix in ["controls.", "editor."] {
             assert!(engine_rows(&config, prefix).next().is_some(), "{prefix}");
             for row in engine_rows(&config, prefix) {
@@ -6296,13 +6287,7 @@ mod tests {
         let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
-        let bounds = Rect::new(0, 0, 3000, 2000);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            bounds,
-            Some(PageId::General),
-        );
+        let mut config = window(&session, (&text, &look), PageId::General);
         // Folded at first: the fifteen pages.
         assert_eq!(config.nav_pages.len(), PAGES.len());
         // The page of the rendering chosen: its groups shown under it, one level down.
@@ -6367,9 +6352,7 @@ mod tests {
             let Some(call) = Action::shortcut_of(action, slot, combination) else {
                 panic!("a place of a shortcut");
             };
-            let (name, refused) = host.play(call, false);
-            assert!(refused.is_none(), "{name} taken");
-            host.boundary(session);
+            crate::test_kit::played(&mut host, session, call);
         };
         for (action, slot, combination) in places {
             play(&mut session, action, slot, combination);
@@ -6424,12 +6407,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            Rect::new(0, 0, 3000, 2000),
-            Some(PageId::Shortcuts),
-        );
+        let mut config = window(&session, setup, PageId::Shortcuts);
         assert!(!config.capture_waits());
         assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
         assert!(config.capture_waits());
@@ -6475,12 +6453,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            Rect::new(0, 0, 3000, 2000),
-            Some(PageId::Shortcuts),
-        );
+        let mut config = window(&session, setup, PageId::Shortcuts);
         let before = config.capture_seen(Action::Undo);
         assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
         let command_i = Event::Key(Key::Letter('i'), Mods::NONE.with_command(true));
@@ -6592,12 +6565,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            Rect::new(0, 0, 3000, 2000),
-            Some(PageId::Shortcuts),
-        );
+        let mut config = window(&session, setup, PageId::Shortcuts);
         let mods = Mods::default();
         let pause = (Key::Letter('p'), mods);
         let undo = (Key::Letter('z'), Mods::NONE.with_command(true));
@@ -6673,12 +6641,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = Config::open(
-            &session,
-            (Language::French, &look, &text),
-            Rect::new(0, 0, 3000, 2000),
-            Some(PageId::Shortcuts),
-        );
+        let mut config = window(&session, setup, PageId::Shortcuts);
         let undo = (Key::Letter('z'), Mods::NONE.with_command(true));
         let delete = (Key::Delete, Mods::NONE);
         let backspace = (Key::Backspace, Mods::NONE);
@@ -6799,6 +6762,29 @@ mod tests {
         )
     }
 
+    /// The window of the settings open on `page` ([`window`]) and its first line the view shows
+    /// whole that `pick` takes ([`shown_line`]): its rank and the rectangle of its control.
+    fn first_line(
+        session: &Session,
+        setup: (&Text, &Look),
+        page: PageId,
+        pick: &dyn Fn(&Row) -> bool,
+    ) -> (Config, usize, Rect) {
+        let mut config = window(session, setup, page);
+        let (index, rect) = shown_line(&mut config, page, pick, setup);
+        (config, index, rect)
+    }
+
+    /// Whether `row` is a line of a number the window sets.
+    fn is_number(row: &Row) -> bool {
+        row.settable() && matches!(row.control, Control::Number(..))
+    }
+
+    /// Whether `row` is a line of a text the window sets.
+    fn is_text(row: &Row) -> bool {
+        row.settable() && matches!(row.control, Control::Text(_))
+    }
+
     /// The slider of the size of the text has the bounds of the setting of the scale and moves by
     /// the step the registry holds, followed once it changes.
     #[test]
@@ -6846,9 +6832,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = window(&session, setup, PageId::Project);
-        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
-        let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
+        let (mut config, index, field) = first_line(&session, setup, PageId::Project, &is_text);
         let away = Rect::middle(config.layout.title);
         // Clicked in, then away: nothing changed, nothing waits.
         let _ = click(&mut config, Rect::middle(field), setup, &session);
@@ -6894,9 +6878,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = window(&session, setup, PageId::Project);
-        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
-        let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
+        let (mut config, index, field) = first_line(&session, setup, PageId::Project, &is_text);
         let escape = Event::Key(Key::Escape, Mods::NONE);
         let name = config.rows[index].name.to_string();
         // From nothing waiting, typed then given up: nothing allocated, nothing waits after.
@@ -6912,9 +6894,7 @@ mod tests {
         // line read once Escape ended it.
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("p"), setup, &session);
-        let calls = config.take_staged();
-        play((&mut host, &mut session, &mut on), calls);
-        assert!(config.follow(&session));
+        apply_staged(&mut config, (&mut host, &mut session, &mut on));
         assert_eq!(config.skipped, Some(index), "the line edited skipped");
         let counted = allocation_counter::measure(|| {
             let _ = config.event(Event::Text("q"), setup, &session);
@@ -6963,9 +6943,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = window(&session, setup, PageId::Project);
-        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
-        let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
+        let (mut config, index, field) = first_line(&session, setup, PageId::Project, &is_text);
         let name = config.rows[index].name.to_string();
         // A text typed from nothing waiting, applied while typed.
         let _ = click(&mut config, Rect::middle(field), setup, &session);
@@ -6995,9 +6973,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = window(&session, setup, PageId::General);
-        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
-        let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
+        let (mut config, index, field) = first_line(&session, setup, PageId::General, &is_number);
         let away = Rect::middle(config.layout.title);
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = click(&mut config, away, setup, &session);
@@ -7061,9 +7037,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = window(&session, setup, PageId::General);
-        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
-        let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
+        let (mut config, index, field) = first_line(&session, setup, PageId::General, &is_number);
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         assert!(config.row_edited(index));
         // Its window made low enough for its page to scroll, then scrolled by the wheel to an end
@@ -7236,7 +7210,6 @@ mod tests {
         assert_eq!(config.close(setup), ConfigIntent::Close, "nothing waits");
         // A text typed, its field edited still: closing (the button of the system) ends the
         // edit, the text waiting, and asks.
-        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
         let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("abc"), setup, &session);
@@ -7403,9 +7376,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         // A number clicked in, written by the terminal meanwhile, then left as it was.
-        let mut config = window(&session, setup, PageId::General);
-        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
-        let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
+        let (mut config, index, field) = first_line(&session, setup, PageId::General, &is_number);
         let Control::Number(number, spec) = &config.rows[index].control else {
             panic!("a number");
         };
@@ -7427,9 +7398,7 @@ mod tests {
         };
         assert_eq!(number.value(), wanted, "the number written shows");
         // A text typed, written by the terminal meanwhile, then given up by Escape.
-        let mut config = window(&session, setup, PageId::Project);
-        let is_text = |row: &Row| row.settable() && matches!(row.control, Control::Text(_));
-        let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
+        let (mut config, index, field) = first_line(&session, setup, PageId::Project, &is_text);
         let name = config.rows[index].name.to_string();
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("abc"), setup, &session);
@@ -7643,9 +7612,7 @@ mod tests {
             // A drag; then Apply or Cancel in the window; a drag again, given up in the picker.
             drag_in_picker(&mut config, index, 0.5, setup, &session);
             if ends_by_apply {
-                let calls = config.take_staged();
-                play((&mut host, &mut session, &mut on), calls);
-                assert!(config.follow(&session));
+                apply_staged(&mut config, (&mut host, &mut session, &mut on));
             } else {
                 config.cancel(&session);
             }
@@ -7671,9 +7638,7 @@ mod tests {
         let (index, swatch) = colour_line(&mut config, setup);
         let enter = Event::Key(Key::Enter, Mods::NONE);
         let mut apply = |config: &mut Config, session: &mut Session| {
-            let calls = config.take_staged();
-            play((&mut host, session, &mut on), calls);
-            assert!(config.follow(session));
+            apply_staged(config, (&mut host, session, &mut on));
         };
         // A colour a drag reaches, kept from the picker and applied: the session holds it.
         let _ = click(&mut config, Rect::middle(swatch), setup, &session);
@@ -7709,9 +7674,7 @@ mod tests {
         // colour kept, which waits for nothing.
         let _ = click(&mut config, Rect::middle(swatch), setup, &session);
         drag_in_picker(&mut config, index, 0.3, setup, &session);
-        let calls = config.take_staged();
-        play((&mut host, &mut session, &mut on), calls);
-        assert!(config.follow(&session));
+        apply_staged(&mut config, (&mut host, &mut session, &mut on));
         let enter = Event::Key(Key::Enter, Mods::NONE);
         to_picker(&mut config, index, enter, setup, &session);
         assert!(!config.colours_open().any(|open| open == index), "closed");
@@ -7733,9 +7696,7 @@ mod tests {
         let (index, swatch) = colour_line(&mut config, setup);
         let escape = Event::Key(Key::Escape, Mods::NONE);
         let mut apply = |config: &mut Config, session: &mut Session| {
-            let calls = config.take_staged();
-            play((&mut host, session, &mut on), calls);
-            assert!(config.follow(session));
+            apply_staged(config, (&mut host, session, &mut on));
         };
         let enter = Event::Key(Key::Enter, Mods::NONE);
         for back_to_where_it_opened in [false, true] {
@@ -7921,6 +7882,47 @@ mod tests {
             panic!("{name} is seen");
         };
         (index, config.line_at(index, rect))
+    }
+
+    /// The line of `editor.key_turn` seen on the page of the general settings of `config`: its
+    /// rank, the rail of its slider and the room of its field.
+    fn key_turn_slider(config: &mut Config, setup: (&Text, &Look)) -> (usize, Rect, Rect) {
+        let turn = EditorSettings::KEY_TURN_NAME;
+        let (index, line) = seen_line(config, PageId::General, turn, setup);
+        let control = config.own_control(index, line.row);
+        let look = setup.1;
+        let field = measured_field(&config.rows[index], look);
+        let (rail, room) = SliderField::parts(look, control, field);
+        (index, rail, room)
+    }
+
+    /// The window of the settings open on the page of the physics, the box of its first number
+    /// pressed and given the keys: the window and the rank of that line.
+    fn pressed_number(session: &Session, setup: (&Text, &Look)) -> (Config, usize) {
+        let (mut config, first, field) = first_line(session, setup, PageId::Physics, &is_number);
+        let _ = config.event(
+            Event::Down(Rect::middle(field), Mods::default()),
+            setup,
+            session,
+        );
+        config.focus = Some(Focus::Row(first));
+        (config, first)
+    }
+
+    /// The value the box of the number of the line `index` of `config` shows.
+    fn number_value(config: &Config, index: usize) -> f64 {
+        match &config.rows[index].control {
+            Control::Number(field, _) => field.value(),
+            other => panic!("a number: {other:?}"),
+        }
+    }
+
+    /// The value the field of the slider of the line `index` of `config` shows.
+    fn slider_field_value(config: &Config, index: usize) -> f64 {
+        match &config.rows[index].control {
+            Control::SliderField(pair, _) => pair.field.value(),
+            other => panic!("a slider and its field: {other:?}"),
+        }
     }
 
     /// The first line of the engine whose declaration `pick` takes, with its key.
@@ -8212,11 +8214,7 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let turn = EditorSettings::KEY_TURN_NAME;
-        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
-        let control = config.own_control(index, line.row);
-        let (rail, _) =
-            SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
+        let (index, rail, _) = key_turn_slider(&mut config, setup);
         let at = (rail.x as f32 + rail.w as f32 / 3.0, rail.centre().1 as f32);
         let _ = config.event(Event::Down(at, Mods::default()), setup, &session);
         assert!(pointer_gesture(&config.rows[index].control), "dragged");
@@ -8251,11 +8249,7 @@ mod tests {
         // A window low enough for its page to scroll, made before the press (a window laid again
         // ends a gesture).
         config.resize(Rect::new(0, 0, 3000, LOW_WINDOW), &text, &look);
-        let turn = EditorSettings::KEY_TURN_NAME;
-        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
-        let control = config.own_control(index, line.row);
-        let (rail, _) =
-            SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
+        let (index, rail, _) = key_turn_slider(&mut config, setup);
         let at = (rail.x as f32 + rail.w as f32 / 3.0, rail.centre().1 as f32);
         let _ = config.event(Event::Down(at, Mods::default()), setup, &session);
         assert!(pointer_gesture(&config.rows[index].control), "dragged");
@@ -8279,15 +8273,7 @@ mod tests {
             "the drag ended"
         );
         // A box of a number pressed, the keys its own: it ends when the window loses them.
-        let mut config = window(&session, setup, PageId::Physics);
-        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
-        let (first, field) = shown_line(&mut config, PageId::Physics, &is_number, setup);
-        let _ = config.event(
-            Event::Down(Rect::middle(field), Mods::default()),
-            setup,
-            &session,
-        );
-        config.focus = Some(Focus::Row(first));
+        let (mut config, first) = pressed_number(&session, setup);
         assert!(pointer_gesture(&config.rows[first].control), "pressed");
         // A reading of the session came under the press: it skipped the line.
         config.skipped = Some(first);
@@ -8313,17 +8299,12 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         // A box of a number of example: a line before the schema of the host comes.
-        let mut config = window(&session, setup, PageId::Physics);
-        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
-        let (index, field) = shown_line(&mut config, PageId::Physics, &is_number, setup);
+        let (mut config, index, field) = first_line(&session, setup, PageId::Physics, &is_number);
         let name = config.rows[index].name.to_string();
         let name = name.as_str();
         let middle = Rect::middle(field);
         let right = (middle.0 + 60.0, middle.1);
-        let value = |config: &Config| match &config.rows[row_named(config, name)].control {
-            Control::Number(field, _) => field.value(),
-            other => panic!("a number: {other:?}"),
-        };
+        let value = |config: &Config| number_value(config, row_named(config, name));
         let before = value(&config);
         let _ = config.event(Event::Down(middle, Mods::default()), setup, &session);
         let _ = config.event(Event::Move(right, Mods::default()), setup, &session);
@@ -8382,19 +8363,8 @@ mod tests {
         let text = crate::test_kit::text(1.0);
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
-        let mut config = window(&session, setup, PageId::Physics);
-        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
-        let (first, field) = shown_line(&mut config, PageId::Physics, &is_number, setup);
-        let _ = config.event(
-            Event::Down(Rect::middle(field), Mods::default()),
-            setup,
-            &session,
-        );
-        config.focus = Some(Focus::Row(first));
-        let value = |config: &Config| match &config.rows[first].control {
-            Control::Number(field, _) => field.value(),
-            other => panic!("a number: {other:?}"),
-        };
+        let (mut config, first) = pressed_number(&session, setup);
+        let value = |config: &Config| number_value(config, first);
         let (before, offset) = (value(&config), config.offset);
         let _ = config.event(Event::Key(Key::Up, Mods::NONE), setup, &session);
         assert_eq!(value(&config), before, "the value kept");
@@ -8444,10 +8414,7 @@ mod tests {
             SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
         let y = rail.centre().1 as f32;
         assert!(view.contains((rail.x as f32 + 1.0, y)), "the rail is seen");
-        let value = |config: &Config| match &config.rows[index].control {
-            Control::SliderField(pair, _) => pair.field.value(),
-            other => panic!("a slider and its field: {other:?}"),
-        };
+        let value = |config: &Config| slider_field_value(config, index);
         let before = value(&config);
         let left = (rail.x as f32 + 1.0, y);
         let right = (rail.right() as f32 - 1.0, y);
@@ -8479,11 +8446,7 @@ mod tests {
         // A window low enough for its page to scroll, made before the press (a window laid again
         // ends a gesture).
         config.resize(Rect::new(0, 0, 3000, LOW_WINDOW), &text, &look);
-        let turn = EditorSettings::KEY_TURN_NAME;
-        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
-        let control = config.own_control(index, line.row);
-        let (_, room) =
-            SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
+        let (index, _, room) = key_turn_slider(&mut config, setup);
         let _ = config.event(
             Event::Down(Rect::middle(room), Mods::default()),
             setup,
@@ -8535,15 +8498,9 @@ mod tests {
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
         let turn = EditorSettings::KEY_TURN_NAME;
-        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
-        let control = config.own_control(index, line.row);
-        let (rail, _) =
-            SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
+        let (index, rail, _) = key_turn_slider(&mut config, setup);
         let at = (rail.x as f32 + rail.w as f32 / 2.0, rail.centre().1 as f32);
-        let value = |config: &Config| match &config.rows[index].control {
-            Control::SliderField(pair, _) => pair.field.value(),
-            other => panic!("a slider and its field: {other:?}"),
-        };
+        let value = |config: &Config| slider_field_value(config, index);
         // Where the thumb stands before the drag: where the drag ends, brought back.
         let start = value(&config);
         let Control::SliderField(_, spec) = &config.rows[index].control else {
@@ -8593,10 +8550,7 @@ mod tests {
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
         let turn = EditorSettings::KEY_TURN_NAME;
-        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
-        let control = config.own_control(index, line.row);
-        let field = measured_field(&config.rows[index], &look);
-        let (rail, room) = SliderField::parts(&look, control, field);
+        let (index, rail, room) = key_turn_slider(&mut config, setup);
         let Control::SliderField(_, spec) = &config.rows[index].control else {
             panic!("{turn} is a slider and its field");
         };

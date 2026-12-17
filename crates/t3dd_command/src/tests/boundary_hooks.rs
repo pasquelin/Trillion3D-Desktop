@@ -447,7 +447,7 @@ fn send_from_systems(registry: &Registry, track: &mut Track) -> StableId {
     let tick = TickIndex(track.tick);
     let mut sink = track
         .commands
-        .sent_calls(registry, tick, track.id, &mut track.history);
+        .sent_calls(registry, tick, track.id, &mut track.history, None);
     let drawn = sink.ids().next();
     let mut moved = crate::commands::NoResult::default();
     run_sent_erased(
@@ -728,7 +728,7 @@ fn drawn_on_a_fresh_track(through_sink: bool) -> Outcome<Vec<StableId>> {
         let mut sink =
             track
                 .commands
-                .sent_calls(&registry, tick, TrackId::MAIN, &mut track.history);
+                .sent_calls(&registry, tick, TrackId::MAIN, &mut track.history, None);
         (0..3).map(|_| sink.ids().next()).collect()
     } else {
         (0..3).map(|_| track.commands.ids.next()).collect()

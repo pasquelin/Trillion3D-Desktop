@@ -9,14 +9,10 @@ use crate::l2_common::Rig;
 
 /// Puts `track` asleep from its next step, until `until` if given: gives its clock.
 pub fn put_to_sleep(rig: &mut Rig, track: TrackId, until: Option<TickIndex>) -> TrackClock {
-    match rig.conductor.tracks_mut().get_mut(track) {
-        Some(sim) => {
-            sim.state = TrackState::Asleep {
-                since: sim.clock.next_tick(),
-                until,
-            };
-            sim.clock
-        }
-        None => panic!("no track {track}"),
-    }
+    let sim = rig.sim_mut(track);
+    sim.state = TrackState::Asleep {
+        since: sim.clock.next_tick(),
+        until,
+    };
+    sim.clock
 }

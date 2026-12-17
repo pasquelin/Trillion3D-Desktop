@@ -11,6 +11,10 @@ mod components;
 mod entities;
 #[path = "l8_commands/play.rs"]
 mod play;
+#[path = "l8_commands/relation.rs"]
+mod relation;
+#[path = "l8_commands/structure.rs"]
+mod structure;
 #[path = "l8_commands/support.rs"]
 mod support;
 #[path = "common/track.rs"]

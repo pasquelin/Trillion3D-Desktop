@@ -793,20 +793,20 @@ pub struct Waiting {
     pub deadline_ns: u64,
     /// What it waits for.
     pub on: WaitOn,
-    /// A wait of events or of an end counts itself among the waits on each of its topics while
-    /// it lives, for the sorter of the events (`Registry::sort_events`): given back when it
-    /// goes, however it goes (answered, dropped, its source ended or dropped).
+    /// A wait of events, of an end or on topics counts itself among the waits on each of its
+    /// topics while it lives, for the sorter of the events (`Registry::sort_events`): given back
+    /// when it goes, however it goes (answered, dropped, its source ended or dropped).
     counted: Option<WaitCounts>,
-    /// A wait of an end also counts itself among the readers of its topics, and owes its
-    /// module the word that it ended: both given back when it goes, however it goes.
+    /// A wait of an end or on topics also counts itself among the readers of its topics, the
+    /// count `emit` reads: given back when it goes, however it goes.
+    readers: Option<std::sync::Arc<[AtomicU32]>>,
+    /// A wait of an end owes its module the word that it ended, when it goes, however it goes.
     ending: Option<EndingHold>,
 }
 
-/// What a wait of an end holds while it lives: its place among the readers of its topics, and
-/// the list where it says that it ended.
+/// What a wait of an end holds while it lives: the list where it says that it ended.
 #[derive(Debug)]
 struct EndingHold {
-    readers: std::sync::Arc<[AtomicU32]>,
     owed: std::sync::Arc<EndingsOwed>,
     /// Whether its end, owed as it goes, wakes the service: yes when it goes without the
     /// registry at hand (`CallSource::drop_wait`, a source dropped without `end_source`); no
@@ -825,13 +825,43 @@ impl Waiting {
     ) -> Self {
         let counted = match &on {
             WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
-            WaitOn::Job { .. } | WaitOn::Prepared(_) | WaitOn::Ending(_) | WaitOn::Held => None,
+            WaitOn::Job { .. }
+            | WaitOn::Prepared(_)
+            | WaitOn::Ending(_)
+            | WaitOn::Held
+            | WaitOn::Topics(_) => None,
         };
         Self {
             invocation,
             deadline_ns,
             on,
             counted,
+            readers: None,
+            ending: None,
+        }
+    }
+
+    /// The wait of `invocation` on topics, `wait`, until `deadline_ns`, registered on `registry`
+    /// in the one order of its inscription (docs/design/commandes.md, amendment 41 point 1 (b)):
+    /// counted among the readers of its topics, then among the waits of the sorter; the level
+    /// of the sorter it looked up to is read after (`TopicsWait::looked`). The condition is
+    /// judged by the caller, after.
+    fn topics(
+        registry: &Registry,
+        invocation: InvocationId,
+        deadline_ns: u64,
+        mut wait: TopicsWait,
+    ) -> Self {
+        registry.count_topic_reader(&wait.topics);
+        let readers = std::sync::Arc::clone(&registry.events.readers);
+        let counted = WaitCounts::enter(&registry.events.waited, &wait.topics);
+        wait.looked = registry.events_level_in_order();
+        Self {
+            invocation,
+            deadline_ns,
+            on: WaitOn::Topics(wait),
+            counted: Some(counted),
+            readers: Some(readers),
             ending: None,
         }
     }
@@ -849,8 +879,8 @@ impl Waiting {
             deadline_ns,
             on: WaitOn::Ending(wait),
             counted: Some(counted),
+            readers: Some(std::sync::Arc::clone(&registry.events.readers)),
             ending: Some(EndingHold {
-                readers: std::sync::Arc::clone(&registry.events.readers),
                 owed: std::sync::Arc::clone(&registry.endings_owed),
                 wakes: true,
             }),
@@ -870,20 +900,26 @@ impl Waiting {
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        match (&self.counted, &self.on) {
-            (Some(counted), WaitOn::Events { topics, .. }) => counted.leave(topics),
-            (Some(counted), WaitOn::Ending(wait)) => counted.leave(wait.topics()),
-            _ => {}
+        let topics: &[crate::events::TopicId] = match &self.on {
+            WaitOn::Events { topics, .. } => topics,
+            WaitOn::Ending(wait) => wait.topics(),
+            WaitOn::Topics(wait) => &wait.topics,
+            WaitOn::Job { .. } | WaitOn::Prepared(_) | WaitOn::Held => &[],
+        };
+        if let Some(counted) = &self.counted {
+            counted.leave(topics);
         }
-        if let (Some(hold), WaitOn::Ending(wait)) = (&self.ending, &self.on) {
-            for topic in wait.topics() {
-                if let Some(count) = hold.readers.get(usize::from(topic.0)) {
+        if let Some(readers) = &self.readers {
+            for topic in topics {
+                if let Some(count) = readers.get(usize::from(topic.0)) {
                     crate::events::release_count(count);
                 }
             }
-            if let Some(ending) = wait.decl.ending {
-                hold.owed.owe(ending, wait.ending, hold.wakes);
-            }
+        }
+        if let (Some(hold), WaitOn::Ending(wait)) = (&self.ending, &self.on)
+            && let Some(ending) = wait.decl.ending
+        {
+            hold.owed.owe(ending, wait.ending, hold.wakes);
         }
     }
 }
@@ -1011,6 +1047,55 @@ impl PartialEq for EndingWait {
 
 impl Eq for EndingWait {}
 
+/// A wait on topics with a condition of its module (`WaitOn::Topics`): its topics, copied at its
+/// inscription, the arguments and the condition, how far it looked and what it lost.
+#[derive(Clone)]
+pub struct TopicsWait {
+    /// The topics whose events the condition judges.
+    pub(crate) topics: Vec<crate::events::TopicId>,
+    /// The arguments of the condition.
+    args: crate::events::TopicWaitWords,
+    /// The condition.
+    condition: &'static dyn crate::events::TopicCondition,
+    /// The track of the call: its answer is of the same track.
+    track: TrackId,
+    /// The result the command declares: the answer of the condition is copied into a value of
+    /// it, as the answer given at once is.
+    result: &'static t3dd_reflect::TypeDesc,
+    /// How far it looked: the level of the sorter read at its inscription, then where its last
+    /// read went up to. Only what the sorter numbers past it is new to it.
+    pub(crate) looked: u64,
+    /// The events of its topics lost while it waited, told by the reads.
+    lost: u64,
+}
+
+impl core::fmt::Debug for TopicsWait {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TopicsWait")
+            .field("topics", &self.topics)
+            .field("args", &self.args)
+            .field("track", &self.track)
+            .field("looked", &self.looked)
+            .field("lost", &self.lost)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for TopicsWait {
+    /// The same topics, arguments, track and reads, of the same condition.
+    fn eq(&self, other: &Self) -> bool {
+        self.topics == other.topics
+            && self.args == other.args
+            && self.track == other.track
+            && self.looked == other.looked
+            && self.lost == other.lost
+            && core::ptr::eq(self.result, other.result)
+            && core::ptr::addr_eq(self.condition, other.condition)
+    }
+}
+
+impl Eq for TopicsWait {}
+
 /// What the gate does with a call whose end is an event, once its handler noted it.
 pub(crate) enum EndingStart {
     /// The outcome was written already: the final answer, and its result.
@@ -1089,6 +1174,10 @@ pub enum WaitOn {
     /// point 2): its end comes through the outbound queue as any envelope; this wait only says
     /// its deadline, at which it answers `pending`, unmarked, and leaves.
     Held,
+    /// A condition of a module on its topics (docs/design/commandes.md, amendment 40 point 3,
+    /// amendment 41 point 1): answered as soon as an event of its topics meets it, or as it
+    /// holds on the state after a gap, or at the deadline with what it reads, never a failure.
+    Topics(TopicsWait),
 }
 
 impl WaitOn {
@@ -1098,7 +1187,10 @@ impl WaitOn {
     pub(crate) fn answers_its_end(&self) -> bool {
         matches!(
             self,
-            Self::Events { .. } | Self::Job { report: true, .. } | Self::Ending(_)
+            Self::Events { .. }
+                | Self::Job { report: true, .. }
+                | Self::Ending(_)
+                | Self::Topics(_)
         )
     }
 }
@@ -1167,6 +1259,17 @@ pub struct PreparedWait(std::sync::Arc<PreparedWaitWord>);
 /// those (its generation, in the high half, is never 0).
 #[derive(Debug, Default)]
 struct PreparedWaitWord(AtomicU64);
+
+/// Writes the answer of a condition of a wait on topics, `answer`, into the result of its call,
+/// `out`: `done`. An answer of another type than the result the command declares is a defect of
+/// its module: `command.internal`.
+fn write_topic_answer(
+    out: &mut dyn Reflect,
+    answer: &dyn Reflect,
+) -> Result<crate::decl::Applied, CommandError> {
+    t3dd_reflect::copy_value(out, answer).map_err(|_| crate::gate::internal())?;
+    Ok(crate::decl::Applied::Done)
+}
 
 /// Fixed (structure): no job started, the deadline not passed: the word a wait starts at.
 const WAIT_PENDING: u64 = 0;
@@ -1433,6 +1536,50 @@ pub(crate) use place::ReservedPlace;
 struct ReadyJob {
     place: ReservedPlace,
     task: JobTask,
+}
+
+/// The job of a call gone on as a job at a boundary, at node 1, node 2 or node S2, visible
+/// (`running` for `job.status` and `job.wait`) and not spawned: carried by its `pending`
+/// (`Envelope::launch`), it is spawned once that `pending` enters a queue out
+/// (`Registry::launch_continued`). Let go before, with the table its `pending` waited in (a
+/// track dropped, a host that stops), it is closed all the same: it goes to the table of
+/// refusals of its registry, raises the mark of the global work and wakes the service, so that
+/// the next pass of node S2 ends it (`close_refused`), never left `running`.
+#[must_use = "a job readied is spawned after its pending is out"]
+pub(crate) struct ContinuedJob {
+    /// The job; taken by its spawn.
+    task: Option<JobTask>,
+    /// The table of refusals of its registry.
+    refused: std::sync::Arc<BoundedQueue<Box<SpawnRefused>>>,
+    /// The mark of the global work of its registry.
+    global_wake_asked: std::sync::Arc<core::sync::atomic::AtomicBool>,
+    /// The wake of the service of its registry, once its host set one.
+    service_waker: std::sync::Arc<std::sync::OnceLock<Box<dyn crate::registry::ServiceWaker>>>,
+}
+
+impl Drop for ContinuedJob {
+    fn drop(&mut self) {
+        let Some(task) = self.task.take() else {
+            return;
+        };
+        let refused = Box::new(SpawnRefused {
+            task,
+            error: CommandError::new(
+                codes::CANCELLED,
+                t3dd_base::message!(
+                    "the answer of the call was let go before it went out: its job never ran"
+                ),
+            ),
+        });
+        // A place per job: never full. The mark raised, the conductor runs the pass that ends
+        // it (`global_work` sees the table); a loop asleep is woken by the service's wake.
+        if self.refused.push(refused).is_ok()
+            && crate::registry::raise_mark(&*self.global_wake_asked)
+            && let Some(waker) = self.service_waker.get()
+        {
+            waker.wake();
+        }
+    }
 }
 
 /// The job of a prepared command readied at node S2, visible and not spawned: it is spawned
@@ -2318,6 +2465,8 @@ impl Registry {
                     prepared: task.envelope.prepared.as_deref_mut(),
                     grants: task.envelope.grants,
                     ending: crate::context::EndingSlot::Closed,
+                    owner_state: None,
+                    hold: None,
                 };
                 let applied = match entry {
                     Entry::Persist(handler) => {
@@ -2558,15 +2707,85 @@ impl Registry {
         }
     }
 
-    /// Goes on as a job with a call whose handler reached files on a thread of a frame: the
-    /// handler runs again in the job, from its start, with a fresh result.
+    /// Goes on as a job with a call whose handler reached files on the thread of its caller: the
+    /// handler runs again in the job, from its start, with a fresh result. The caller holds the
+    /// `pending` in hand, ahead of anything the job sends.
     pub(crate) fn continue_as_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
+        self.fresh_for_job(envelope, decl);
+        self.start_job(envelope, decl);
+    }
+
+    /// Readies the job of a call whose handler reached files at a boundary, at node 1, node 2
+    /// or node S2, and makes it visible at once (`running`), as `ready_prepared` does, before
+    /// its number goes out in its `pending`: a `job.wait` or `job.status` that reads that
+    /// number finds it. It is not spawned yet: `envelope` becomes its `pending`, which carries
+    /// it (`Envelope::launch`) and goes out first, by the way of any answer of its node, lock-free
+    /// (`launch_continued`), so that the end of the job, sent by its thread, can never pass it.
+    /// `None`: the job did not ready, and the envelope says why.
+    pub(crate) fn ready_continued(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+    ) -> Option<ContinuedJob> {
+        self.fresh_for_job(envelope, decl);
+        let args_json = self.checkpoint_args(envelope, decl);
+        let place = match self.reserve_job(envelope.track) {
+            Ok(place) => place,
+            Err(error) => {
+                envelope.fail(error);
+                return None;
+            }
+        };
+        let ReadyJob { place, task } = self.ready_job(envelope, decl, place, args_json)?;
+        if self.jobs.start_reserved(place).is_none() {
+            take_back(envelope, task.envelope);
+            envelope.fail(crate::gate::internal());
+            return None;
+        }
+        Some(ContinuedJob {
+            task: Some(task),
+            refused: std::sync::Arc::clone(&self.refused),
+            global_wake_asked: std::sync::Arc::clone(&self.global_wake_asked),
+            service_waker: std::sync::Arc::clone(&self.service_waker),
+        })
+    }
+
+    /// Spawns the job of a call gone on as a job at a boundary, once its `pending` entered a
+    /// queue out: the end of the job, sent by its thread, then comes after it. Refused by the
+    /// runner, the job, known since its `pending`, is closed as any job the runner refuses
+    /// (`close_refused`): it ends failed, or cancelled when the engine stops, its end recorded
+    /// and sent; off the frame, by the pass of node S2 the table of refusals asks for
+    /// (`spawn_or_refuse`), that table holding a place per job. No lock, nothing allocated.
+    pub(crate) fn launch_continued(&self, job: ContinuedJob) {
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::AFTER_PENDING_SENT);
+        let mut job = job;
+        let Some(task) = job.task.take() else {
+            return;
+        };
+        let Some(slot) = self.jobs.slot(task.control.id) else {
+            // Its place was taken and started (`ready_continued`): never missing. Were it so,
+            // its end goes out the lock-free way its `pending` went, never by `send_out`: the
+            // queue full, it is let go.
+            debug_assert!(false, "the place of a job gone on at a boundary is missing");
+            let mut end = task.envelope;
+            end.job = None;
+            end.fail(crate::gate::internal());
+            if let Err(end) = self.send_local(end) {
+                let _let_go = self.push_out(end);
+            }
+            return;
+        };
+        self.spawn_or_refuse(slot, task);
+    }
+
+    /// What a call takes before it goes on as a job: a fresh result, no warning, and, for a call
+    /// of a local source whose declaration announced no job, the place of the end of its job,
+    /// when its source has one (amendment 82 point 10).
+    fn fresh_for_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         envelope.result = decl.result.default_value.map(|make| make());
         envelope.warnings = Warnings::default();
-        // A call of a local source whose declaration announced no job: the place of the end of
-        // its job, when its source has one (amendment 82 point 10).
         self.promise_one_more(envelope, decl);
-        self.start_job(envelope, decl);
     }
 
     /// Gives back, in memory, what the case of a resume still holds: the mark of the point it
@@ -3898,23 +4117,35 @@ impl Registry {
     /// the job goes to the table of refusals: the service ends it off the frame
     /// (`service_storage`), since a wake may come from a boundary.
     fn spawn_or_fail(&self, slot: &JobSlot, task: JobTask) {
+        if self.spawn_or_refuse(slot, task) {
+            self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Gives a job known as running to the runner. Refused, the job goes to the table of
+    /// refusals, which the pass of node S2 ends off the frame (`close_refused`), asked for by the
+    /// mark of the global work (`wake_service`; `global_work` sees the table): whether it went
+    /// there. Closed on the spot instead (no runner; that table full, which never is): `false`.
+    fn spawn_or_refuse(&self, slot: &JobSlot, task: JobTask) -> bool {
         // A job exists only once a runner is set (`start_job`), and a runner is never taken
         // back: the type alone asks for this branch, which never loses a job.
         let Some(runner) = self.runner.get() else {
             let mut task = task;
             task.envelope.fail(Registry::no_runner());
             self.close_off_runner(slot, task, JobState::Failed);
-            return;
+            return false;
         };
         let Err(refused) = runner.spawn(task) else {
-            return;
+            return false;
         };
-        self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
         if let Err(refused) = self.refused.push(refused) {
             // The table holds a place per job: never full; ended at once if it were.
             let SpawnRefused { task, error } = *refused;
             self.close_refused(slot, task, error);
+            return false;
         }
+        self.wake_service();
+        true
     }
 
     /// Ends a job the runner refused. A job whose last step had begun ends as it began
@@ -4175,6 +4406,48 @@ impl Registry {
                     answered.push(envelope);
                     false
                 }
+                WaitOn::Topics(wait) => {
+                    // Nothing numbered past where it looked: it sleeps on, reading nothing.
+                    if !late && self.events_level() <= wait.looked {
+                        return true;
+                    }
+                    let (met, gap) = self.judge_topic_events(wait);
+                    // After a gap, and at the deadline, the state is judged: what it reads then
+                    // is the answer, never a failure.
+                    let found = met.or_else(|| {
+                        (gap || late)
+                            .then(|| wait.condition.holds(self, &wait.args))
+                            .flatten()
+                    });
+                    if found.is_none() && !late {
+                        return true;
+                    }
+                    let mut envelope = answer(waiting.invocation, Status::Done);
+                    envelope.track = wait.track;
+                    // The answer of the type the command declares is taken as it is; another
+                    // goes through the same copy and check as the answer given at once, an
+                    // answer of another type being a defect of its module.
+                    let given = wait.condition.answer(found, wait.lost, self);
+                    let written: Result<Box<dyn Reflect>, CommandError> =
+                        if core::ptr::eq(given.type_desc(), wait.result) {
+                            Ok(given)
+                        } else {
+                            wait.result
+                                .default_value
+                                .map(|make| make())
+                                .ok_or_else(crate::gate::internal)
+                                .and_then(|mut result| {
+                                    write_topic_answer(result.as_mut(), &*given)?;
+                                    Ok(result)
+                                })
+                        };
+                    match written {
+                        Ok(result) => envelope.result = Some(result),
+                        Err(error) => envelope.fail(error),
+                    }
+                    answered.push(envelope);
+                    false
+                }
                 // Its end comes through the outbound queue; at its deadline, `pending`.
                 WaitOn::Held => {
                     if late {
@@ -4374,6 +4647,87 @@ impl Registry {
                 return (found, lost);
             }
         }
+    }
+
+    /// Judges the events of the topics of `wait` past where it looked, up to the level of the
+    /// sorter, by its condition (`TopicCondition::met`): what the first that meets it found, and
+    /// whether events of its topics were lost meanwhile (their count added to `wait.lost`). Read
+    /// a page at a time, the pages of `event.read`, until it found or reached the level.
+    fn judge_topic_events(
+        &self,
+        wait: &mut TopicsWait,
+    ) -> (Option<crate::events::TopicWaitWords>, bool) {
+        let mut gap = false;
+        let page = usize::try_from(LiveSettings::get(&self.live.event_read_limit))
+            .unwrap_or(usize::MAX)
+            .max(1);
+        loop {
+            let read = self.read_events(&wait.topics, wait.looked, page);
+            for (_, lost) in &read.gaps {
+                gap = true;
+                wait.lost = wait.lost.saturating_add(*lost);
+            }
+            let found = read
+                .events
+                .iter()
+                .find_map(|event| wait.condition.met(self, event, &wait.args));
+            let more = read.more;
+            wait.looked = if more {
+                read.last.max(wait.looked)
+            } else {
+                read.level.max(read.last).max(wait.looked)
+            };
+            if found.is_some() || !more {
+                return (found, gap);
+            }
+        }
+    }
+
+    /// The wait on topics a handler gives (`ObserveCtx::wait_on_topics`) for the call
+    /// `invocation` on `track` (docs/design/commandes.md, amendment 40 point 3, amendment 41 point
+    /// 1). A caller that cannot wait, a wait of no length, or no source to hold it: the answer
+    /// of the state, now, in `out`. Otherwise, a source whose waits are full refuses it
+    /// (`command.busy`); else the wait is inscribed in its one order (`Waiting::topics`), and
+    /// the condition judged on the state: true, the answer now, in `out`, the wait let go;
+    /// false, the module asked to publish again (`TopicCondition::nudge`), the wait held by the
+    /// source, `pending`.
+    pub(crate) fn wait_on_topics(
+        &self,
+        source: Option<&mut crate::endpoint::CallSource>,
+        (invocation, track): (InvocationId, TrackId),
+        wait: crate::events::TopicWait<'_>,
+        out: &mut dyn Reflect,
+    ) -> Result<crate::decl::Applied, CommandError> {
+        let condition = wait.condition;
+        let (Some(deadline), Some(source)) = (self.event_wait_deadline(wait.wait_ms), source)
+        else {
+            let found = condition.holds(self, &wait.args);
+            return write_topic_answer(out, &*condition.answer(found, 0, self));
+        };
+        if !self.wait_has_room(source) {
+            return Err(self.busy(track));
+        }
+        let waiting = Waiting::topics(
+            self,
+            invocation,
+            deadline,
+            TopicsWait {
+                topics: wait.topics.to_vec(),
+                args: wait.args,
+                condition,
+                track,
+                result: out.type_desc(),
+                looked: 0,
+                lost: 0,
+            },
+        );
+        if let Some(found) = condition.holds(self, &wait.args) {
+            drop(waiting);
+            return write_topic_answer(out, &*condition.answer(Some(found), 0, self));
+        }
+        condition.nudge(self);
+        Self::hold_wait(source, waiting);
+        Ok(crate::decl::Applied::Pending)
     }
 
     /// The final answer of the end `ending` of a command of `decl`, built by its module from

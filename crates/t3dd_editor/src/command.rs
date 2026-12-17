@@ -721,124 +721,109 @@ pub struct UnbuiltList {
     pub fields: Vec<UnbuiltField>,
 }
 
+/// What the editor shows and holds now, as `editor.state.get` reads it (docs/design/editeur.md
+/// §9, « Ce que le pas 3 ajoute »): the entity chosen, the tool of the mouse, the document in
+/// front, the way the readout counts, the window of settings with its page, its search and its
+/// line.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.state", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditorState {
+    /// Whether an entity is chosen.
+    pub chosen: bool,
+    /// The index of the entity chosen; 0 when none is.
+    pub chosen_index: u32,
+    /// Its generation; 0 when none is.
+    pub chosen_generation: u32,
+    /// The tool of the mouse in the view: `move` (it moves the entity chosen) or `choose`.
+    #[reflect(trusted)]
+    pub tool: String,
+    /// The document in front, by its name; `calibrator` when the tab of the calibrator is in
+    /// front; empty for the welcome (no document open).
+    pub document: String,
+    /// Its place, as `editor.document.open` takes it: among the documents of the project, or, for
+    /// the calibrator, the place that follows them; 0, and `document` empty, for the welcome.
+    pub document_rank: u32,
+    /// How the readout of the header counts: `image` or `period`.
+    #[reflect(trusted)]
+    pub readout: String,
+    /// Whether the window of settings is open.
+    pub settings_open: bool,
+    /// The page the window of settings was last asked to show, by its name; empty when none was.
+    #[reflect(trusted)]
+    pub settings_page: String,
+    /// The words of its search last asked; empty when none were.
+    pub settings_search: String,
+    /// The line it was last asked to go to, by the name of its setting; empty when none was.
+    pub settings_line: String,
+}
+
 /// The codes the commands of the editor refuse with.
 pub(crate) mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The swarm already has the most boxes, or the fewest.
-        pub AT_BOUND = "editor.at_bound"
-    );
-    t3dd_base::error_code!(
+        pub AT_BOUND = "editor.at_bound";
         /// A world is being made: one at a time.
-        pub MAKING = "editor.making"
-    );
-    t3dd_base::error_code!(
+        pub MAKING = "editor.making";
         /// No entity is chosen.
-        pub NONE_CHOSEN = "editor.none_chosen"
-    );
-    t3dd_base::error_code!(
-        /// Nothing to undo, or to redo.
-        pub NOTHING_TO_UNDO = "editor.nothing_to_undo"
-    );
-    t3dd_base::error_code!(
-        pub NOTHING_TO_REDO = "editor.nothing_to_redo"
-    );
-    t3dd_base::error_code!(
+        pub NONE_CHOSEN = "editor.none_chosen";
+        /// Nothing to undo.
+        pub NOTHING_TO_UNDO = "editor.nothing_to_undo";
+        /// Nothing to redo.
+        pub NOTHING_TO_REDO = "editor.nothing_to_redo";
         /// The document in front keeps no history to undo or redo: the welcome, or a document
         /// the engine does not edit yet.
-        pub NO_HISTORY = "editor.no_history"
-    );
-    t3dd_base::error_code!(
+        pub NO_HISTORY = "editor.no_history";
         /// A flight of the camera given no way to go: forward, right and up all naught.
-        pub NO_WAY = "editor.no_way"
-    );
-    t3dd_base::error_code!(
+        pub NO_WAY = "editor.no_way";
         /// A move of the camera farther than `editor.camera.travel_most_m` allows now.
-        pub TOO_FAR = "editor.too_far"
-    );
-    t3dd_base::error_code!(
+        pub TOO_FAR = "editor.too_far";
         /// The entity named is gone.
-        pub GONE = "editor.gone"
-    );
-    t3dd_base::error_code!(
+        pub GONE = "editor.gone";
         /// The entity has no shape to move or colour.
-        pub NO_SHAPE = "editor.no_shape"
-    );
-
-    t3dd_base::error_code!(
+        pub NO_SHAPE = "editor.no_shape";
         /// The value does not fit the setting named.
-        pub SETTING_REFUSED = "editor.setting_refused"
-    );
-    t3dd_base::error_code!(
+        pub SETTING_REFUSED = "editor.setting_refused";
         /// No setting has the name given.
-        pub SETTING_UNKNOWN = "editor.setting_unknown"
-    );
-    t3dd_base::error_code!(
+        pub SETTING_UNKNOWN = "editor.setting_unknown";
         /// A name given is empty (spaces alone count as none), or no more names can be kept.
-        pub NO_NAME = "editor.no_name"
-    );
-    t3dd_base::error_code!(
+        pub NO_NAME = "editor.no_name";
         /// Nothing has the number given: a module, a branch of folders, a part of the scene.
-        pub UNKNOWN = "editor.unknown"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN = "editor.unknown";
         /// A panel moved to a window of its own needs a place and a size, finite, the size above
         /// zero.
-        pub BAD_FRAME = "editor.bad_frame"
-    );
-
-    t3dd_base::error_code!(
+        pub BAD_FRAME = "editor.bad_frame";
         /// The keys given write no combination a shortcut plays: none a key pressed makes, or one
         /// a row of the menus of the system keeps; or keys given with their default.
-        pub BAD_KEYS = "editor.bad_keys"
-    );
-
-    t3dd_base::error_code!(
+        pub BAD_KEYS = "editor.bad_keys";
         /// A size a handle between two zones does not take: not a number, a column narrower than
         /// `editor.chart.column_least`, a share outside `editor.chart.split_least` and
         /// `split_most`.
-        pub BAD_SIZE = "editor.bad_size"
-    );
-    t3dd_base::error_code!(
+        pub BAD_SIZE = "editor.bad_size";
         /// Nothing has the name given: a field, a page or a line of the settings, an action a
         /// key plays.
-        pub UNKNOWN_NAME = "editor.unknown_name"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_NAME = "editor.unknown_name";
         /// A list the editor keeps holds its most already: the collections of the file browser
         /// (`editor.collections_most`).
-        pub FULL = "editor.full"
-    );
-    t3dd_base::error_code!(
+        pub FULL = "editor.full";
         /// No view of the calibrator has the number given.
-        pub NO_VIEW = "editor.no_view"
-    );
-    t3dd_base::error_code!(
+        pub NO_VIEW = "editor.no_view";
         /// The layout of the calibrator asked holds fewer panes than its views in panes, or its
         /// four panes are taken.
-        pub TOO_FEW_PANES = "editor.too_few_panes"
-    );
-    t3dd_base::error_code!(
+        pub TOO_FEW_PANES = "editor.too_few_panes";
         /// A project said read that the window did not read: only the window says a folder it read
         /// is opened (`editor.project.open` with `opened`).
-        pub NOT_READ = "editor.not_read"
-    );
-    t3dd_base::error_code!(
+        pub NOT_READ = "editor.not_read";
         /// A file named as a scene does not end as one (`.scene.toml`).
-        pub NOT_A_SCENE = "editor.not_a_scene"
-    );
-    t3dd_base::error_code!(
+        pub NOT_A_SCENE = "editor.not_a_scene";
         /// The scene has no file yet: it is saved under a name (`editor.scene.save_as`).
-        pub NO_FILE = "editor.no_file"
-    );
-    t3dd_base::error_code!(
+        pub NO_FILE = "editor.no_file";
         /// The scene has changes not saved, and the call did not ask to forget them (`discard`).
-        pub UNSAVED = "editor.unsaved"
-    );
-    t3dd_base::error_code!(
+        pub UNSAVED = "editor.unsaved";
         /// A file of a scene out of the folder of the project open (`..` resolved; the thread of
         /// the files follows the links too).
-        pub OUTSIDE_PROJECT = "editor.outside_project"
-    );
+        pub OUTSIDE_PROJECT = "editor.outside_project";
+    }
 
     /// The codes a write of a line of example answers with: no such line (or a setting of the
     /// engine, written by its host), a value that does not fit.
@@ -886,8 +871,8 @@ pub mod commands {
     use t3dd_math::Vec3;
 
     use super::{
-        BranchArgs, CameraArgs, ColourArgs, DocumentArgs, EntityArgs, FilterArgs, FlyArgs,
-        FoldArgs, LayoutSizeArgs, LogFilterArgs, LookArgs, ModuleArgs, MoveArgs, NameArgs,
+        BranchArgs, CameraArgs, ColourArgs, DocumentArgs, EditorState, EntityArgs, FilterArgs,
+        FlyArgs, FoldArgs, LayoutSizeArgs, LogFilterArgs, LookArgs, ModuleArgs, MoveArgs, NameArgs,
         PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
         SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
         UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
@@ -1135,6 +1120,44 @@ pub mod commands {
         Ok(UnbuiltList {
             count: t3dd_base::saturated_u32(fields.len()),
             fields,
+        })
+    }
+
+    /// What the editor shows and holds now.
+    ///
+    /// The entity chosen, the tool of the mouse, the document in front, the way the readout
+    /// counts, the window of settings, its page, its search and its line.
+    #[command(name = "editor.state.get", effect = observe, example(args = "{}"))]
+    pub(crate) fn state_get(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<EditorState, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        let kept = session.editor.kept();
+        let (chosen_index, chosen_generation) = kept.chosen.map_or((0, 0), |entity| {
+            let args = super::entity_args(entity);
+            (args.index, args.generation)
+        });
+        let shown = kept.documents.shown();
+        let readout = crate::readout::ReadoutMode::NAMED
+            .iter()
+            .find(|(mode, _)| *mode == kept.readout)
+            .map_or("", |(_, name)| *name);
+        let view = &kept.settings_view;
+        Ok(EditorState {
+            chosen: kept.chosen.is_some(),
+            chosen_index,
+            chosen_generation,
+            tool: String::from(if kept.moving { "move" } else { "choose" }),
+            document: shown.and_then(document_name).unwrap_or_default().to_owned(),
+            document_rank: shown.map_or(0, t3dd_base::saturated_u32),
+            readout: readout.to_owned(),
+            settings_open: kept.settings_open,
+            settings_page: view.page.map_or_else(String::new, |page| {
+                crate::config::page_name(page).to_owned()
+            }),
+            settings_search: view.search.clone().unwrap_or_default(),
+            settings_line: view.name.clone().unwrap_or_default(),
         })
     }
 
@@ -2349,6 +2372,16 @@ pub mod commands {
             .and_then(|world| world.as_any().downcast_ref::<Session>())
     }
 
+    /// The name of the document at `place`: one of the project, or the calibrator past them; none
+    /// past it.
+    fn document_name(place: usize) -> Option<&'static str> {
+        match crate::sample_data::DOCUMENTS.get(place) {
+            Some((_, name)) => Some(*name),
+            None if place == crate::calibrator::CALIBRATOR_DOCUMENT => Some("calibrator"),
+            None => None,
+        }
+    }
+
     /// The refusal of a number that names nothing: `what` of `number`.
     fn unknown(what: &'static str, number: u32) -> CommandError {
         refuse(
@@ -2411,11 +2444,7 @@ pub mod commands {
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         let place = usize::try_from(args.document).unwrap_or(usize::MAX);
-        let name = match crate::sample_data::DOCUMENTS.get(place) {
-            Some((_, name)) => *name,
-            None if place == crate::calibrator::CALIBRATOR_DOCUMENT => "calibrator",
-            None => return Err(unknown("document", args.document)),
-        };
+        let name = document_name(place).ok_or_else(|| unknown("document", args.document))?;
         Ok(plan_of(format!("the document {name} opens in front")))
     }
 
@@ -6360,6 +6389,8 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::swarm::Seen;
+    use crate::test_kit::{answered, box_made, chosen, first_entity, played};
 
     /// The action of a key by the shortcuts by default.
     fn key_action(
@@ -6373,6 +6404,15 @@ mod tests {
     /// The registry and the session of the editor over the world of the opening.
     fn opened() -> (crate::session::Host, crate::session::Session) {
         crate::test_kit::opened(0)
+    }
+
+    /// The first entity of the world of `session` away from where the camera looks at the start.
+    #[track_caller]
+    fn entity_away_from_target(session: &mut crate::session::Session) -> (EntityHandle, Seen) {
+        let target = crate::space::Camera::start().target();
+        first_entity(session, "an entity away from the target", |seen| {
+            seen.at != target
+        })
     }
 
     #[test]
@@ -6495,14 +6535,8 @@ mod tests {
             t3dd_controls::widgets::Key::Letter('u'),
             t3dd_controls::widgets::Mods::NONE.with_command(true),
         );
-        let (name, refused) = host.play(
-            Action::Shortcut(undo, 0, Held::Given(Some(combination))),
-            false,
-        );
-        assert!(refused.is_none(), "{name} taken");
-        host.boundary(&mut session);
-        let status = host.answer().map(|envelope| envelope.status);
-        assert_eq!(status, Some(Status::Done));
+        let set = Action::Shortcut(undo, 0, Held::Given(Some(combination)));
+        assert_eq!(played(&mut host, &mut session, set), Some(Status::Done));
         let u = Key::Character("u".into());
         let u_place = PhysicalKey::Code(KeyCode::KeyU);
         assert_eq!(
@@ -6511,14 +6545,10 @@ mod tests {
         );
         assert_eq!(session.shortcuts.words(Action::Undo), Some("⌘U"));
         // The same again changes nothing, and says so.
-        let (name, refused) = host.play(
-            Action::Shortcut(undo, 0, Held::Given(Some(combination))),
-            false,
+        assert_eq!(
+            played(&mut host, &mut session, set),
+            Some(Status::Unchanged)
         );
-        assert!(refused.is_none(), "{name} taken");
-        host.boundary(&mut session);
-        let status = host.answer().map(|envelope| envelope.status);
-        assert_eq!(status, Some(Status::Unchanged));
         assert_eq!(
             shortcut_code((&mut host, &mut session), undo, "⌘⌘?!"),
             Some(codes::BAD_KEYS)
@@ -6972,18 +7002,9 @@ mod tests {
     #[test]
     fn hiding_an_entity_hidden_already_is_no_step_and_undoing_gives_back_what_it_was() {
         let (mut host, mut session) = opened();
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, _| {
-            first = first.or(Some(entity));
-        });
-        let (Ok(()), Some(entity)) = (walked, first) else {
-            panic!("an entity in the world");
-        };
+        let (entity, _) = first_entity(&mut session, "an entity in the world", |_| true);
         let mut play = |session: &mut crate::session::Session, action: Action| {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name} taken");
-            host.boundary(session);
-            host.answer().map(|envelope| envelope.status)
+            played(&mut host, session, action)
         };
         let shown = |session: &mut crate::session::Session| {
             session
@@ -7044,13 +7065,7 @@ mod tests {
     #[test]
     fn what_is_called_before_a_world_in_the_same_image_is_applied_before_it() {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        while host.answer().is_some() {}
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = box_made(&mut host, &mut session);
         let Some(from) = session.swarm.read(entity).map(|values| values.position.at) else {
             panic!("the box made is there");
         };
@@ -7206,9 +7221,7 @@ mod tests {
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
         assert!(rows > 1, "{rows} rows");
         session.editor.kept_mut(super::Writ::for_tests()).tree_first = 1;
-        let (_, refused) = host.play(Action::Scroll(-1e30), false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
+        played(&mut host, &mut session, Action::Scroll(-1e30));
         assert_eq!(session.editor.kept().tree_first, rows - 1);
     }
 
@@ -7230,6 +7243,37 @@ mod tests {
             let top = place == usize::from(tree);
             assert_eq!(session.editor.kept().tree_first == 0, top, "search {place}");
         }
+    }
+
+    /// The state of the editor names the document in front: one of the project, and the calibrator
+    /// when its tab is in front, as the plan of `editor.document.open` names it. Fault caught: the
+    /// calibrator in front read as no document.
+    #[test]
+    fn the_state_names_the_calibrator_in_front() {
+        let (mut host, mut session) = crate::test_kit::opened(0);
+        let document = |host: &mut crate::session::Host, session: &mut crate::session::Session| {
+            let answered = host.call_json("editor.state.get", "{}").or_else(|| {
+                host.boundary(session);
+                host.answer()
+            });
+            let Some(envelope) = answered else {
+                panic!("editor.state.get answers");
+            };
+            match envelope.result_as::<EditorState>() {
+                Some(state) => state.document.clone(),
+                None => panic!("editor.state.get gives the state: {:?}", envelope.error),
+            }
+        };
+        assert_eq!(document(&mut host, &mut session), "Main");
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.calibrator.open",
+                r#"{"name": "idle-core"}"#
+            ),
+            None
+        );
+        assert_eq!(document(&mut host, &mut session), "calibrator");
     }
 
     /// The code `name` answers the arguments `json` with, sent as a terminal sends them, once
@@ -7661,9 +7705,7 @@ mod tests {
             code_of((&mut host, &mut session), "editor.entity.create", "{}"),
             None
         );
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = chosen(&session);
         let raw = entity_args(entity);
         let held = format!(
             r#"{{"field": "axis_held.1", "value": "true", "entity_index": {}, "entity_generation": {}}}"#,
@@ -8257,9 +8299,7 @@ mod tests {
             code_of((&mut host, &mut session), "editor.entity.create", "{}"),
             None
         );
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the entity made is chosen");
-        };
+        let entity = chosen(&session);
         let args = entity_args(entity);
         let hold = format!(
             r#"{{"field": "axis_held.1", "value": "true", "entity_index": {}, "entity_generation": {}}}"#,
@@ -8471,19 +8511,13 @@ mod tests {
     #[test]
     fn every_refusal_answers_with_a_code_its_command_declares_and_the_log_has_words_for() {
         let (mut host, mut session) = opened();
-        let mut shaped = None;
-        let mut bare = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            let slot = if seen.kind.has_shape() {
-                &mut shaped
-            } else {
-                &mut bare
-            };
-            slot.get_or_insert(entity_args(entity));
+        let shaped = first_entity(&mut session, "an entity with a shape", |seen| {
+            seen.kind.has_shape()
         });
-        let (Ok(()), Some(shaped), Some(bare)) = (walked, shaped, bare) else {
-            panic!("an entity with a shape and one without");
-        };
+        let bare = first_entity(&mut session, "an entity without a shape", |seen| {
+            !seen.kind.has_shape()
+        });
+        let (shaped, bare) = (entity_args(shaped.0), entity_args(bare.0));
         let entity = |args: EntityArgs| {
             format!(
                 r#"{{"index": {}, "generation": {}}}"#,
@@ -8637,11 +8671,8 @@ mod tests {
         let french = Language::French;
         let undone = Label::CannotBeUndone.text(french);
         for (action, for_good) in [(Action::CreateBox, false), (Action::ClearHistory, true)] {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name} taken");
-            host.boundary(&mut session);
-            let Some(done) = host.answer() else {
-                panic!("{name} answers");
+            let (name, Some(done)) = answered(&mut host, &mut session, action) else {
+                panic!("{action:?} answers");
             };
             assert_eq!(done.status, Status::Done, "{name}");
             assert_eq!(host.loses_for_good(&done), for_good, "{name}");
@@ -8662,21 +8693,12 @@ mod tests {
     #[test]
     fn a_step_of_a_gesture_writes_no_line_and_a_put_back_one() {
         let (mut host, mut session) = opened();
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = box_made(&mut host, &mut session);
         let mut answer = |action: Action, making: Option<u64>| {
             session.editor.making = making;
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name} taken");
-            host.boundary(&mut session);
-            match host.answer() {
-                Some(envelope) => (name, envelope),
-                None => panic!("{name} answers"),
+            match answered(&mut host, &mut session, action) {
+                (name, Some(envelope)) => (name, envelope),
+                (name, None) => panic!("{name} answers"),
             }
         };
         let mut log = Log::new(LOG_ROOM);
@@ -8760,10 +8782,7 @@ mod tests {
     #[test]
     fn undo_and_redo_are_refused_while_the_scene_is_not_in_front_and_their_rows_greyed() {
         let (mut host, mut session) = opened();
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
+        played(&mut host, &mut session, Action::CreateBox);
         assert_eq!(session.editor.history.depths(), (1, 0));
         let editor = &session.editor;
         assert!(Action::Undo.has_work(editor) && !Action::Redo.has_work(editor));
@@ -8823,13 +8842,7 @@ mod tests {
     #[test]
     fn what_edits_the_world_is_greyed_while_one_is_being_made() {
         let (mut host, mut session) = opened();
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = box_made(&mut host, &mut session);
         session.editor.making = Some(1);
         let edits = [
             Action::MoreBoxes,
@@ -8871,19 +8884,10 @@ mod tests {
     #[test]
     fn hiding_an_entity_hidden_already_chooses_it_no_more() {
         let (mut host, mut session) = opened();
-        let (_, refused) = host.play(Action::CreateBox, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
-        };
+        let entity = box_made(&mut host, &mut session);
         assert!(session.swarm.show(entity, false), "hidden from outside");
         let steps = session.editor.history.depths();
-        let (_, refused) = host.play(Action::HideChosen, false);
-        assert!(refused.is_none());
-        host.boundary(&mut session);
-        let _ = host.answer();
+        played(&mut host, &mut session, Action::HideChosen);
         assert_eq!(session.editor.kept().chosen, None, "chosen no more");
         assert_eq!(session.editor.history.depths(), steps, "no step");
     }
@@ -8893,15 +8897,9 @@ mod tests {
     #[test]
     fn hiding_what_is_chosen_chooses_nothing_and_undoing_gives_both_back() {
         let (mut host, mut session) = opened();
+        let entity = box_made(&mut host, &mut session);
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name}");
-            host.boundary(session);
-            let _ = host.answer();
-        };
-        play(Action::CreateBox, &mut session);
-        let Some(entity) = session.editor.kept().chosen else {
-            panic!("the box made is chosen");
+            played(&mut host, session, action);
         };
         let shown = |session: &mut crate::session::Session| {
             session
@@ -8932,10 +8930,7 @@ mod tests {
         use crate::hand::{Hand, Pressed};
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, refused) = host.play(action, false);
-            assert!(refused.is_none(), "{name}");
-            host.boundary(session);
-            let _ = host.answer();
+            played(&mut host, session, action);
         };
         play(Action::CreateBox, &mut session);
         let made = session.swarm.entities();
@@ -9370,15 +9365,7 @@ mod tests {
     fn the_camera_frames_an_entity_by_its_command_and_refuses_one_gone() {
         let (mut host, mut session) = opened();
         // An entity away from where the camera looks at the start.
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.at != crate::space::Camera::start().target() && first.is_none() {
-                first = Some((entity, seen.at));
-            }
-        });
-        let (Ok(()), Some((entity, at))) = (walked, first) else {
-            panic!("an entity away from the target");
-        };
+        let (entity, Seen { at, .. }) = entity_away_from_target(&mut session);
         for (target, refused) in [(entity, false), (EntityHandle::DANGLING, true)] {
             let _ = host.play(Action::Frame(target), false);
             host.boundary(&mut session);
@@ -9398,15 +9385,9 @@ mod tests {
     #[test]
     fn the_camera_put_back_keeps_its_lens_for_a_frame_asked_after() {
         let (mut host, mut session) = opened();
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.kind.has_shape() && first.is_none() {
-                first = Some(entity);
-            }
+        let (entity, _) = first_entity(&mut session, "an entity with a shape", |seen| {
+            seen.kind.has_shape()
         });
-        let (Ok(()), Some(entity)) = (walked, first) else {
-            panic!("an entity with a shape");
-        };
         // A view twice as high as wide, a field of view of 70 degrees.
         let lensed = || {
             let mut camera = crate::space::Camera::start();
@@ -9431,15 +9412,7 @@ mod tests {
     #[test]
     fn the_camera_frames_the_entity_chosen_by_its_command_and_refuses_with_none_chosen() {
         let (mut host, mut session) = opened();
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            if seen.at != crate::space::Camera::start().target() && first.is_none() {
-                first = Some((entity, seen.at));
-            }
-        });
-        let (Ok(()), Some((entity, at))) = (walked, first) else {
-            panic!("an entity away from the target");
-        };
+        let (entity, Seen { at, .. }) = entity_away_from_target(&mut session);
         let mut frame = |session: &mut crate::session::Session| {
             let _ = host.play(Action::FrameChosen, false);
             host.boundary(session);
@@ -9459,13 +9432,8 @@ mod tests {
     #[test]
     fn an_entity_named_again_by_its_command_is_one_step_of_undo_and_an_empty_name_is_refused() {
         let (mut host, mut session) = opened();
-        let mut first = None;
-        let walked = session.swarm.visit(|entity, seen| {
-            first = first.or(Some((entity, seen.naming)));
-        });
-        let (Ok(()), Some((entity, before))) = (walked, first) else {
-            panic!("an entity in the world");
-        };
+        let (entity, Seen { naming: before, .. }) =
+            first_entity(&mut session, "an entity in the world", |_| true);
         use crate::session::Session;
         let mut play = |session: &mut Session, name: &str| {
             let args = NameArgs {

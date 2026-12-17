@@ -57,14 +57,14 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [12-01-p5-suite-exemple-examples-p2-image-d-es.md](gpu/12-01-p5-suite-exemple-examples-p2-image-d-es.md) | 38 | suite : Exemple. examples/p2-image-d-essai : ouvre l'appareil hors écran (gpu.headless = |
 | [13-01-p1-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 241 | 13. Écarts, risques, questions ouvertes … 13.3 Ce qui n'a pas pu être vérifié dans la documentation des plateformes |
 | [13-01-p2-13-4-questions-pour-le-mainteneur.md](gpu/13-01-p2-13-4-questions-pour-le-mainteneur.md) | 288 | 13.4 Questions pour le mainteneur … 13.5 Questions pour le lecteur de specs |
-| [13-02-13-6-ce-que-ce-design-demande-aux-autr.md](gpu/13-02-13-6-ce-que-ce-design-demande-aux-autr.md) | 276 | 13.6 Ce que ce design demande aux autres designs |
+| [13-02-13-6-ce-que-ce-design-demande-aux-autr.md](gpu/13-02-13-6-ce-que-ce-design-demande-aux-autr.md) | 285 | 13.6 Ce que ce design demande aux autres designs |
 | [14-01-p1-14-decoupage-en-lots.md](gpu/14-01-p1-14-decoupage-en-lots.md) | 32 | 14. Découpage en lots |
 | [14-01-p2-suite-ce-que-les-lots-emploient-de-p.md](gpu/14-01-p2-suite-ce-que-les-lots-emploient-de-p.md) | 25 | suite : Ce que les lots emploient de P1, et où c'en est le 2026-11-27. Les crates-frontière |
 | [14-01-p3-suite-lot-contenu-fichiers-possedes.md](gpu/14-01-p3-suite-lot-contenu-fichiers-possedes.md) | 9 | suite : Lot / Contenu / Fichiers possédés / Dépend de / Critère de fin / |
 | [14-01-p4-suite-metal-pont-l1-frontiere-metal.md](gpu/14-01-p4-suite-metal-pont-l1-frontiere-metal.md) | 19 | suite : metal-pont-L1 frontière Metal, premier jeu / appareil, files Metal 4 et Metal 3, événements partagés et leurs … |
 | [14-01-p5-suite-gpu-l8-diagnostic-anneau-de-ma.md](gpu/14-01-p5-suite-gpu-l8-diagnostic-anneau-de-ma.md) | 28 | suite : gpu-L8 diagnostic / anneau de marqueurs, rapport de panne, détection de blocage, politique d'appareil perdu et … |
 | [14-01-p6-suite-t3dd-gpu-kernels-n-a-pas-de-sc.md](gpu/14-01-p6-suite-t3dd-gpu-kernels-n-a-pas-de-sc.md) | 74 | suite : t3dd_gpu_kernels n'a pas de script de build (DEC-094) : ses noyaux sont compilés par |
-| [amendements/README.md](gpu/amendements/README.md) | 1920 | amendements 1-9, 10-15, 16-39, 41-74, 76-77, 79 : un fichier par amendement, une ligne chacun dans cet index (122 fichiers) |
+| [amendements/README.md](gpu/amendements/README.md) | 131 | amendements 1-9, 10-15, 16-39, 41-77, 79 : un fichier par amendement, une ligne chacun dans cet index (123 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -724,7 +724,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](gpu/amendements/README.md) | 1-9, 10-15, 16-39, 41-74, 76-77, 79 | 1920 |
+| [amendements/README.md](gpu/amendements/README.md) | 1-9, 10-15, 16-39, 41-77, 79 | 131 |
 
 ## 16. Validation
 

@@ -110,6 +110,10 @@ What the strict verifier found is read with `gpu.validate.status`: see
 | `image_gate.image_exits_abandoned` | the closings whose wait passed `gpu.device.close_wait_ms` |
 | `image_gate.image_tapes_recovered` | the lists left by a fault, emptied back to their case |
 | `image_gate.lends_refused` | the lends refused by `gpu.usage_mismatch`, two images of one device overlapping |
+| `timing.places` | the places of the history of the ranges of timing of the card now, 56 bytes each |
+| `timing.images_held` | the images that history holds now |
+| `timing.capped` | `gpu.timing.range_history_bytes` cut the history: it reaches less far back than `gpu.timing.history_ms` |
+| `timing.cuts` | the sizes of that history the ceiling cut since the device opened |
 | `devices_kept` | the devices of the process kept until its end |
 | `api_validation` | the validation of the graphics API (`gpu.validate.api`): `off` when not asked, `on` when in force, `needs_relaunch` when asked and the process was not launched with it |
 | `declared_access_check` | the check of the declared accesses at each submission (`gpu.validate.declared_accesses`): `on`, or `off` when the project turned it off |

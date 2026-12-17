@@ -127,7 +127,10 @@ fn launched_with(
     service: &mut SettingsService,
 ) -> Outcome<(ModuleHost, World, usize)> {
     let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
+    world.install_settings(
+        service.registry_mut().track_born(TrackId::MAIN, None, None),
+        service.registry().decl_index(),
+    )?;
     let mut host = prepared_host(present, false, scheduler, commands)?;
     let target = launch_target(&world, service);
     let launch = host.launch_recipe(target, service.registry().set_count())?;
@@ -752,7 +755,10 @@ const OTHER: TrackId = TrackId::from_raw(1);
 /// effective values of `service`.
 fn held_world(host: &mut ModuleHost, service: &mut SettingsService) -> Outcome<World> {
     let mut other = world()?;
-    other.install_settings(service.registry_mut().track_born(OTHER, None, None))?;
+    other.install_settings(
+        service.registry_mut().track_born(OTHER, None, None),
+        service.registry().decl_index(),
+    )?;
     host.hold_world_graph(OTHER, launch_target(&other, service))?;
     Ok(other)
 }

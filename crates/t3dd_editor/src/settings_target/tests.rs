@@ -246,6 +246,54 @@ fn changed_lines<'a>(before: &str, after: &'a str) -> Vec<&'a str> {
         .collect()
 }
 
+/// A host of its own on a project whose file of settings holds 40 for `PAGE_SIZE`, the player's
+/// file 12 for it, written by its command.
+fn under_the_player() -> Alone {
+    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
+    let user = host.call(
+        "setting.user.set",
+        &serde_json::json!({"name": PAGE_SIZE, "value": "12"}).to_string(),
+    );
+    assert_eq!(user.pointer("/status"), Some(&serde_json::json!("done")));
+    host
+}
+
+/// Serves `host` until the note of `PAGE_SIZE`, foreseen under the player's value
+/// ([`under_the_player`]), says it is masked: stopped at the answer of the dry run, the provenance
+/// it asks sent, not yet read. The key of `PAGE_SIZE`.
+fn masked_before_provenance(host: &mut Alone) -> SettingKey {
+    let key = host.key(PAGE_SIZE);
+    let link = &mut host.link;
+    assert!(host.settings.serve_until(link, |settings| {
+        matches!(settings.note(key), Some(LineNote::Masked { .. }))
+    }));
+    key
+}
+
+/// The note of the line of `key` in `host` says the player's value 12 masks it.
+fn assert_masked_by_the_player(host: &Alone, key: SettingKey) {
+    let Some(LineNote::Masked { by, value, .. }) = host.settings.note(key).cloned() else {
+        panic!("the warning stays: {:?}", host.settings.note(key));
+    };
+    assert_eq!(
+        (&*by, &*value),
+        ("user", "12"),
+        "the value that masks it said"
+    );
+}
+
+/// The window of the settings over `session`, in English, over an editor of 3000 by 2000.
+fn english_window(session: &crate::session::Session) -> crate::config::Config {
+    let text = crate::test_kit::loaded();
+    let look = crate::test_kit::look(1.0);
+    crate::config::Config::open(
+        session,
+        (crate::labels::Language::English, &look, &text),
+        crate::ui::Rect::new(0, 0, 3000, 2000),
+        None,
+    )
+}
+
 /// The target placed on a line goes to the nearest level the line takes, the stronger ones first,
 /// and says when it is not the one the target means. Fault caught: a value written at another level
 /// in silence, or a value placed weaker than asked when a stronger level takes it.
@@ -400,12 +448,7 @@ fn a_refused_step_lets_nothing_that_followed_it_go() {
 /// for a value no longer there.
 #[test]
 fn a_dry_run_answered_after_cancel_says_nothing() {
-    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
-    let user = host.call(
-        "setting.user.set",
-        &serde_json::json!({"name": PAGE_SIZE, "value": "12"}).to_string(),
-    );
-    assert_eq!(user.pointer("/status"), Some(&serde_json::json!("done")));
+    let mut host = under_the_player();
     assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
     host.settings.send_calls(&mut host.link);
     host.settings.forget_foreseen(Some(PAGE_SIZE));
@@ -876,12 +919,7 @@ fn a_session_of_settings_replays_the_same_files() {
 /// a setting without effect in silence.
 #[test]
 fn a_project_value_under_a_player_value_says_so_before() {
-    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
-    let user = host.call(
-        "setting.user.set",
-        &serde_json::json!({"name": PAGE_SIZE, "value": "12"}).to_string(),
-    );
-    assert_eq!(user.pointer("/status"), Some(&serde_json::json!("done")));
+    let mut host = under_the_player();
     let before = host.project_file();
     assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
     host.settings.send_calls(&mut host.link);
@@ -900,14 +938,7 @@ fn a_project_value_under_a_player_value_says_so_before() {
         std::mem::replace(&mut host.settings, crate::test_kit::settings()),
         0,
     );
-    let text = crate::test_kit::loaded();
-    let look = crate::test_kit::look(1.0);
-    let config = crate::config::Config::open(
-        &session,
-        (crate::labels::Language::English, &look, &text),
-        crate::ui::Rect::new(0, 0, 3000, 2000),
-        None,
-    );
+    let config = english_window(&session);
     let said = config.note_of(PAGE_SIZE);
     assert_eq!(
         said,
@@ -924,31 +955,14 @@ fn a_project_value_under_a_player_value_says_so_before() {
 /// on, the value never said, the warning never shown.
 #[test]
 fn a_value_applied_before_the_provenance_keeps_its_warning() {
-    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
-    let user = host.call(
-        "setting.user.set",
-        &serde_json::json!({"name": PAGE_SIZE, "value": "12"}).to_string(),
-    );
-    assert_eq!(user.pointer("/status"), Some(&serde_json::json!("done")));
+    let mut host = under_the_player();
     assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
     host.settings.send_calls(&mut host.link);
-    let key = host.key(PAGE_SIZE);
-    let link = &mut host.link;
-    // Stopped at the answer of the dry run: the provenance it asks is sent, not yet read.
-    assert!(host.settings.serve_until(link, |settings| {
-        matches!(settings.note(key), Some(LineNote::Masked { .. }))
-    }));
+    let key = masked_before_provenance(&mut host);
     assert_eq!(host.settings.write(PAGE_SIZE, "30"), Ok(Level::Project));
     host.settings.send_calls(&mut host.link);
     host.quiet();
-    let Some(LineNote::Masked { by, value, .. }) = host.settings.note(key).cloned() else {
-        panic!("the warning stays: {:?}", host.settings.note(key));
-    };
-    assert_eq!(
-        (&*by, &*value),
-        ("user", "12"),
-        "the value that masks it said"
-    );
+    assert_masked_by_the_player(&host, key);
 }
 
 /// « Put in the project » of a value of the trial a teammate changed since the window's own
@@ -1056,32 +1070,16 @@ fn a_target_chosen_after_another_holds_while_the_first_answers() {
 /// note kept, the warning never said.
 #[test]
 fn a_value_kept_by_ok_before_the_provenance_keeps_its_warning() {
-    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
-    let user = host.call(
-        "setting.user.set",
-        &serde_json::json!({"name": PAGE_SIZE, "value": "12"}).to_string(),
-    );
-    assert_eq!(user.pointer("/status"), Some(&serde_json::json!("done")));
+    let mut host = under_the_player();
     assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
     host.settings.send_calls(&mut host.link);
-    let key = host.key(PAGE_SIZE);
-    let link = &mut host.link;
-    assert!(host.settings.serve_until(link, |settings| {
-        matches!(settings.note(key), Some(LineNote::Masked { .. }))
-    }));
+    let key = masked_before_provenance(&mut host);
     // OK: the values applied, then the window closed.
     assert_eq!(host.settings.write(PAGE_SIZE, "30"), Ok(Level::Project));
     host.settings.forget_foreseen(None);
     host.settings.send_calls(&mut host.link);
     host.quiet();
-    let Some(LineNote::Masked { by, value, .. }) = host.settings.note(key).cloned() else {
-        panic!("the warning stays: {:?}", host.settings.note(key));
-    };
-    assert_eq!(
-        (&*by, &*value),
-        ("user", "12"),
-        "the value that masks it said"
-    );
+    assert_masked_by_the_player(&host, key);
 }
 
 /// A value the program gives (the project opened: `editor.project.path`, through the path the
@@ -1188,14 +1186,7 @@ fn an_all_projects_value_under_a_project_value_says_so_before() {
     );
     let settings = std::mem::replace(&mut host.settings, crate::test_kit::settings());
     let (_, session) = crate::test_kit::opened_on(settings, 0);
-    let text = crate::test_kit::loaded();
-    let look = crate::test_kit::look(1.0);
-    let config = crate::config::Config::open(
-        &session,
-        (crate::labels::Language::English, &look, &text),
-        crate::ui::Rect::new(0, 0, 3000, 2000),
-        None,
-    );
+    let config = english_window(&session);
     assert_eq!(
         config.note_of(STEPS),
         Some((
@@ -1234,7 +1225,10 @@ fn an_editor_preference_goes_to_all_projects_and_follows_every_project() {
         crate::engine_host::arguments(&other.project(), &[], &folder.facts()),
         (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
         &crate::engine_settings::FOLLOWED,
-        crate::engine_host::HostWake::new(),
+        (
+            crate::engine_host::HostWake::new(),
+            t3dd_engine::ProgramCommands::NONE,
+        ),
     )
     .join(TEST_WAIT_LIMIT);
     let (mut link, served) = match started {

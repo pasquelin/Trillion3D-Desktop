@@ -520,6 +520,16 @@ pub(crate) struct EngineHostSettings {
               scope = global, sources = "user, session", writer = author)]
     pub(crate) restart_wait_factor: u32,
 
+    /// How many boundaries of the main track the window plays at most at its close while calls
+    /// still wait on it (a burst of a terminal or an agent): each is held by its budget, and those
+    /// it leaves are played by the next; past the bound, what still waits is answered by the
+    /// closing of the track. Read once, at the close.
+    #[reflect(range(1..=1_024), unit = "count(boundaries)", editor(title = "Boundaries played at the close", category = "general"))]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: a burst that fills the queue of the main track is played in a few boundaries; sixty-four leave room for a slow machine and keep the close under a second at the assumed rate",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) close_boundaries: u32,
+
     /// The events of the topics the window of settings follows read at most at once: a burst
     /// longer is read in several reads of the same wake.
     #[reflect(range(1..=4_096), unit = "count(events)", editor(title = "Events read at once", category = "general"))]

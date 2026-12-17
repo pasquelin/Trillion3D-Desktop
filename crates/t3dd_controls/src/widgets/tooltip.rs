@@ -209,7 +209,7 @@ impl Tooltip {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_kit::{canvas, text};
+    use super::super::test_kit::{canvas, look_and_text, text};
     use super::*;
 
     const CONTROL: Rect = Rect::new(400, 10, 28, 28);
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn its_window_holds_its_sentence_wrapped_within_291_at_its_side_the_pointer_through() {
-        let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+        let (look, text) = look_and_text();
         let mut tip = Tooltip::new();
         tip.follow(Some(CONTROL), 0);
         tip.say(&Tip {

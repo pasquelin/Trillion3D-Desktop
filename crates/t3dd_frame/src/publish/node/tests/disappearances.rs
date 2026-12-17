@@ -478,8 +478,8 @@ fn a_world_emptied_of_placed_rows_says_every_disappearance() -> Outcome {
 fn disappearances_allocate_nothing_once_warm() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let rows = row_of(&mut world, ENTITIES)?;
-    let copies = born_with_threads(3)?;
-    world.install_settings(copies)?;
+    let (copies, settings) = born_with_threads(3)?;
+    world.install_settings(copies, settings.decl_index())?;
     let mut test = scheduler()?;
     let bound = cased(3)
         .assemble(&StepTarget::of(&world), &[])?

@@ -643,26 +643,25 @@ impl NumberField {
         rect: Rect,
     ) {
         let disabled = self.disabled;
-        let rect = self.draw_letter(canvas, (text, look), spec, rect);
-        self.field.set_style(look.value_style);
-        let edge = self.is_editing().then_some(look.text);
-        paint::field_frame(canvas, look, rect, disabled, edge);
+        let rect = self.draw_frame(canvas, (text, look), spec, rect);
         if let Some(axis) = spec.axis {
             draw_axis_band(canvas, look, rect, (axis, disabled));
         }
         self.draw_value(canvas, (text, look), spec, rect);
     }
 
-    /// Draws the letter of the axis of `spec`, if it has one, in its slot at the start of `rect`:
-    /// muted, centred, in the words of a label (the color alone names nothing). Gives the frame of
-    /// the field.
-    fn draw_letter(
-        &self,
+    /// Draws what every way of showing the field starts with: the letter of its axis, if it has
+    /// one, then the frame of the field (edged while it is typed in); sets the style its value will
+    /// be drawn in. Gives the frame.
+    fn draw_frame(
+        &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         spec: &NumberSpec,
         rect: Rect,
     ) -> Rect {
+        // The letter: muted, centred in its slot, in the words of a label (the color alone names
+        // nothing).
         if !spec.letter.is_empty() {
             let style = look.menu_style;
             let slot = look.letter_slot.0;
@@ -678,7 +677,11 @@ impl NumberField {
                 spec.letter,
             );
         }
-        spec.framed(look, rect)
+        let rect = spec.framed(look, rect);
+        self.field.set_style(look.value_style);
+        let edge = self.is_editing().then_some(look.text);
+        paint::field_frame(canvas, look, rect, self.disabled, edge);
+        rect
     }
 
     /// Draws the field at `rect` as the box of a slider: the one frame of a field and, behind its
@@ -692,10 +695,7 @@ impl NumberField {
         rect: Rect,
     ) {
         let disabled = self.disabled;
-        let rect = self.draw_letter(canvas, (text, look), spec, rect);
-        self.field.set_style(look.value_style);
-        let edge = self.is_editing().then_some(look.text);
-        paint::field_frame(canvas, look, rect, disabled, edge);
+        let rect = self.draw_frame(canvas, (text, look), spec, rect);
         if !self.is_editing() {
             let span = spec.max - spec.min;
             let share = if span > 0.0 {
