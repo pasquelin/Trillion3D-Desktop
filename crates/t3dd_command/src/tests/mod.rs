@@ -1169,7 +1169,8 @@ pub(crate) fn subscribe_by_call(
     Ok(())
 }
 
-/// What `session.export_script` gives back to `source` for `args`.
+/// What `session.export_script` gives back to `source` for `args`: a result joined means the
+/// export was done.
 pub(crate) fn exported_with(
     registry: &Registry,
     source: &mut CallSource,

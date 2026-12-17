@@ -309,13 +309,8 @@ fn an_idle_boundary_looks_up_no_reads_and_writes_no_revision() -> Outcome {
         track.step(&registry);
     });
     assert_eq!(written, 1);
-    let bound = registry
-        .call(
-            &mut source,
-            CallRequest::json("play.binding.set", "{\"player\":1}"),
-        )
-        .ready()
-        .ok_or("now")?;
+    let bound =
+        super::called_at_once(&registry, &mut source, "play.binding.set", "{\"player\":1}")?;
     assert_eq!(bound.status, Status::Done, "{bound:?}");
     idle(&mut track);
     Ok(())
@@ -380,10 +375,8 @@ fn paused_job(
     runner: &HeldJobs,
     source: &mut CallSource,
 ) -> Outcome<crate::ids::JobId> {
-    let job = registry
-        .call(source, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .and_then(|envelope| envelope.job)
+    let job = super::called_at_once(registry, source, "demo.run", "{}")?
+        .job
         .ok_or("a job")?;
     runner.run_once(registry);
     registry.pause_job(job)?;
