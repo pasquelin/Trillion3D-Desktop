@@ -44,6 +44,14 @@ fn timer_spec(
     }
 }
 
+/// A wait no test outlasts: a minute.
+const FAR: NanoDuration = NanoDuration(60_000 * MS);
+
+/// A due no test reaches: a minute from now on the clock of `scheduler`.
+fn far_due(scheduler: &Scheduler) -> Nanos {
+    scheduler.clock().now().saturating_add(FAR)
+}
+
 /// Waits until the workers sleep and stay asleep: the sleeps and wakes counted do not move
 /// for 50 ms.
 fn settled(scheduler: &Scheduler) -> bool {
@@ -418,11 +426,7 @@ fn the_table_of_the_timers_refuses_when_full() {
         let mut config = SchedulerConfig::for_tests(1, 1);
         config.timers.max_timers = 2;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        let far = scheduler
-            .clock()
-            .now()
-            .saturating_add(NanoDuration(60_000 * MS));
-        let spec = timer_spec(&PERIODIC_KIND, far, None, None);
+        let spec = timer_spec(&PERIODIC_KIND, far_due(&scheduler), None, None);
         let first = scheduler.arm_timer(spec)?;
         scheduler.arm_timer(spec)?;
         assert_eq!(
@@ -603,21 +607,13 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
 fn a_period_of_zero_is_refused() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let spec = timer_spec(
-            &PHASED_KIND,
-            scheduler
-                .clock()
-                .now()
-                .saturating_add(NanoDuration(60_000 * MS)),
-            Some(0),
-            None,
-        );
+        let spec = timer_spec(&PHASED_KIND, far_due(&scheduler), Some(0), None);
         assert_eq!(
             scheduler.arm_timer(spec).map(drop),
             Err(TaskError::TimerPeriodInvalid)
         );
         let handle = scheduler.arm_timer(TimerSpec {
-            period: Some(NanoDuration(60_000 * MS)),
+            period: Some(FAR),
             ..spec
         })?;
         assert!(!scheduler.retime_timer(handle, NanoDuration(0)));
