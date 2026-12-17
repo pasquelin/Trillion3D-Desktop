@@ -289,11 +289,13 @@ enum Fate {
     FailOther(u32, MoveFailure),
     /// It waits with the deferred object of that final identity.
     Hold(StableId),
-    /// The object not met yet on its way is walked now, its own move possible.
+    /// The object not met yet on its way, moved by the override `at`, is walked now, its own
+    /// move possible.
     Extract {
         scope: u32,
         slot: ObjectSlot,
         id: StableId,
+        at: u32,
     },
     /// It is on a cycle, which the override at that rank gives up.
     Cycle(u32),
@@ -408,8 +410,17 @@ pub struct Resolver {
 struct FateWork {
     path: Vec<u32>,
     on_path: FastSet<u32>,
+    lookup: NewParentWork,
+}
+
+/// The buffers of the search of a new parent (`Walk::above_new_parent`): the chain and the
+/// parts of the new parent, and the documents to look in among the inclusions, with those seen.
+#[derive(Debug, Default)]
+struct NewParentWork {
     chain: Vec<StableId>,
     parts: Vec<(DocumentKey, ObjectSlot, usize)>,
+    included: Vec<DocumentKey>,
+    included_seen: FastSet<DocumentKey>,
 }
 
 impl Resolver {
@@ -1518,13 +1529,13 @@ impl<'a> Walk<'_, 'a> {
             });
             return;
         }
-        // The head of the list of overrides taken, to give it back to an object that waits.
-        let (head, removed) = self.gather(id);
-        if extracting && removed {
-            // Removed: it goes with its subtree, when that subtree is walked.
-            self.resolver.pending.insert(id, head);
+        if extracting && self.pending_removal(id) {
+            // Removed: it goes with its subtree, when that subtree is walked; its overrides
+            // are left as they wait, untouched.
             return;
         }
+        // The head of the list of overrides taken, to give it back to an object that waits.
+        let (head, removed) = self.gather(id);
         if removed {
             self.resolver.removed.insert(id);
             self.resolver.hidden.push(Hidden {
@@ -1538,8 +1549,11 @@ impl<'a> Walk<'_, 'a> {
         let moved = self.moved_parent();
         if extracting {
             if !matches!(moved, Move::To(..)) {
-                // Its move cannot be made out of its subtree: it is walked there.
-                self.resolver.pending.insert(id, head);
+                // Its move cannot be made out of its subtree: it is walked there, its
+                // overrides waiting again.
+                if head != NONE {
+                    self.resolver.pending.insert(id, head);
+                }
                 return;
             }
             self.resolver.extracted.insert(id, true);
@@ -1726,6 +1740,28 @@ impl<'a> Walk<'_, 'a> {
         }))
     }
 
+    /// Whether an override waiting for the object `id`, not met yet, removes it. Reads only:
+    /// the states of its overrides are written when it is met.
+    fn pending_removal(&self, id: StableId) -> bool {
+        let Some(&head) = self.resolver.pending.get(&id) else {
+            return false;
+        };
+        let overrides = &self.out.overrides;
+        let mut next = head;
+        while let Some(entry) = overrides.get(next as usize) {
+            if entry.kind == OverrideKind::RemoveObject {
+                return true;
+            }
+            next = entry.next;
+        }
+        false
+    }
+
+    /// Whether the object `id`, at `slot` of `document`, waits deferred when it is met.
+    fn waits_deferred(&self, document: &Document, slot: ObjectSlot, id: StableId) -> bool {
+        document.load(slot) == LoadMode::Deferred && !self.resolver.expanded.contains(&id)
+    }
+
     /// The order in which the override `at` applies: the deeper instance first, a variant
     /// before its instance, then in the order met.
     fn applied_order(&self, at: u32) -> (Reverse<u32>, bool, u32) {
@@ -1875,15 +1911,30 @@ impl<'a> Walk<'_, 'a> {
                     self.hold(mover.scope, mover.slot, mover.id, mover.parent, root);
                     acted = true;
                 }
-                Fate::Extract { scope, slot, id } => {
-                    if !self.resolver.extracted.contains_key(&id) {
+                Fate::Extract {
+                    scope,
+                    slot,
+                    id,
+                    at,
+                } => match self.resolver.extracted.get(&id) {
+                    None => {
                         self.resolver.extracted.insert(id, false);
                         // Its move goes to a placed parent: the parent of the source is never
                         // taken from here (`Frame::Extracted`).
                         self.resolver.frames.push(Frame::Extracted { scope, slot });
                         acted = true;
                     }
-                }
+                    Some(false) => {
+                        // Walked out already, its move refused there: the override that leads
+                        // to it fails, never another move.
+                        acted |= self
+                            .resolver
+                            .failed_moves
+                            .insert(at, MoveFailure::Unreachable)
+                            .is_none();
+                    }
+                    Some(true) => {}
+                },
                 Fate::Cycle(at) => {
                     if !cycles.contains(&at) {
                         cycles.push(at);
@@ -1940,8 +1991,7 @@ impl<'a> Walk<'_, 'a> {
         let FateWork {
             path,
             on_path,
-            chain,
-            parts,
+            lookup: work_lookup,
         } = work;
         // The overrides of the path, the first the mover's own: a list, and a set to test.
         path.clear();
@@ -1951,19 +2001,33 @@ impl<'a> Walk<'_, 'a> {
         let mut current = mover.at;
         // The object not met yet whose override is `current`, with its scope when known.
         let mut unmet: Option<(StableId, ObjectSlot, Option<u32>)> = None;
+        // The first object not met yet on the way that will wait deferred: it stays under its
+        // parent of the source, and the mover waits with it unless what lies above says more.
+        let mut deferred: Option<StableId> = None;
         loop {
             let first = current == mover.at;
             // The new parent itself first, by its final identity, wherever it lies.
-            let known = self
+            let to = self
                 .out
                 .overrides
                 .get(current as usize)
-                .and_then(|entry| entry.parent)
-                .and_then(|to| self.known_hop(mover.id, open, to));
+                .and_then(|entry| entry.parent);
+            let known = to.and_then(|to| self.known_hop(mover.id, open, to));
             let hop = known.or_else(|| {
-                self.above_new_parent(current, chain, parts, &mut |id, document, slot, seen| {
-                    if let Some(hop) = self.known_hop(mover.id, open, id) {
+                let mut each = |id, document: &Document, slot, seen: &[StableId]| {
+                    // The new parent was judged by its identity just above.
+                    if Some(id) != to
+                        && let Some(hop) = self.known_hop(mover.id, open, id)
+                    {
                         return Some(hop);
+                    }
+                    // Not met yet: judged as the walk will judge it, deferred first.
+                    if self.waits_deferred(document, slot, id) {
+                        deferred.get_or_insert(id);
+                        return None;
+                    }
+                    if self.pending_removal(id) {
+                        return Some(Hop::Removed);
                     }
                     let at = self.pending_move(id)?;
                     // Its scope: the one of the mover whose subtree holds it.
@@ -1972,7 +2036,8 @@ impl<'a> Walk<'_, 'a> {
                         Some(self.resolver.movers.get(rank as usize)?.scope)
                     });
                     Some(Hop::Jump(at, Some((id, slot, scope))))
-                })
+                };
+                self.above_new_parent(current, work_lookup, &mut each)
             });
             let failure = match hop {
                 Some(Hop::Jump(at, object)) => {
@@ -2004,13 +2069,21 @@ impl<'a> Walk<'_, 'a> {
                     return Fate::Cycle(last);
                 }
                 Some(Hop::Held(root)) => return Fate::Hold(root),
+                Some(Hop::Removed) => MoveFailure::Removed,
+                Some(Hop::Placed) | None if deferred.is_some() => {
+                    return deferred.map_or(Fate::Wait, Fate::Hold);
+                }
                 Some(Hop::Placed) if !first => {
                     return match unmet {
-                        Some((id, slot, Some(scope))) => Fate::Extract { scope, slot, id },
+                        Some((id, slot, Some(scope))) => Fate::Extract {
+                            scope,
+                            slot,
+                            id,
+                            at: current,
+                        },
                         _ => Fate::Wait,
                     };
                 }
-                Some(Hop::Removed) => MoveFailure::Removed,
                 Some(Hop::Placed) | None => MoveFailure::Unreachable,
             };
             return if first {
@@ -2066,14 +2139,19 @@ impl<'a> Walk<'_, 'a> {
     /// identity, its document, its slot, the chain it is seen through. Each part of the chain
     /// is looked for in its document, then in the documents that document includes. The first
     /// answer comes back; `None` when none answers, or when the new parent is not in its
-    /// sources. `chain` and `parts` are buffers of the caller.
+    /// sources. `work` holds the buffers, kept by the caller.
     fn above_new_parent(
         &self,
         at: u32,
-        chain: &mut Vec<StableId>,
-        parts: &mut Vec<(DocumentKey, ObjectSlot, usize)>,
+        work: &mut NewParentWork,
         each: &mut AboveNewParent<'a, '_>,
     ) -> Option<Hop> {
+        let NewParentWork {
+            chain,
+            parts,
+            included,
+            included_seen,
+        } = work;
         let entry = self.out.overrides.get(at as usize)?;
         let owner = self.out.objects.get(entry.owner as usize)?;
         let owner_document = *self.documents.get(owner.document as usize)?;
@@ -2092,7 +2170,7 @@ impl<'a> Walk<'_, 'a> {
             let origin = StableId::parse(part).ok()?;
             let (held_by, slot) = match document.find(origin) {
                 Some(slot) => (key, slot),
-                None => self.find_included(key, origin)?,
+                None => self.find_included(key, origin, included, included_seen)?,
             };
             parts.push((held_by, slot, chain.len()));
             if names.peek().is_some() {
@@ -2116,16 +2194,19 @@ impl<'a> Walk<'_, 'a> {
     }
 
     /// The document, among those `key` includes and those they include, that holds the object
-    /// `origin`, and its slot there. Rare (a new parent named in an inclusion): its list of
-    /// documents to look in is its own.
+    /// `origin`, and its slot there: a walk of the inclusions, each document once, in `stack`
+    /// and `seen`, buffers of the caller.
     fn find_included(
         &self,
         key: DocumentKey,
         origin: StableId,
+        stack: &mut Vec<DocumentKey>,
+        seen: &mut FastSet<DocumentKey>,
     ) -> Option<(DocumentKey, ObjectSlot)> {
         let sources = self.context.sources;
-        let mut seen = FastSet::default();
-        let mut stack = vec![key];
+        stack.clear();
+        seen.clear();
+        stack.push(key);
         while let Some(from) = stack.pop() {
             let Some(document) = sources.document(from) else {
                 continue;

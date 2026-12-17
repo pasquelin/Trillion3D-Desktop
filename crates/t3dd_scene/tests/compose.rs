@@ -5561,3 +5561,97 @@ fn override_parent_to_an_object_of_an_inclusion_is_found() -> Outcome {
     assert!(resolution.find(in_room(0x11)).is_none());
     Ok(())
 }
+
+/// The furniture with a bowl and a lamp on the table (`lamp` written in the lamp's block:
+/// `load = "deferred"` or nothing), a shelf, and a chair.
+fn furniture_with_a_bowl(lamp: &str) -> String {
+    format!(
+        r#"format = "t3dd.scene.v1"
+id = "5a5a000000000000-0000000000000001"
+
+[[object]]
+id = "5a5a000000000000-0000000000000010"
+name = "Table"
+order = "a0"
+
+[[object]]
+id = "5a5a000000000000-0000000000000013"
+name = "Bowl"
+parent = "5a5a000000000000-0000000000000010"
+order = "a0"
+
+[[object]]
+id = "5a5a000000000000-0000000000000011"
+name = "Lamp"
+parent = "5a5a000000000000-0000000000000010"
+order = "a1"
+{lamp}
+[[object]]
+id = "5a5a000000000000-0000000000000012"
+name = "Shelf"
+order = "a2"
+
+[[object]]
+id = "5a5a000000000000-0000000000000014"
+name = "Chair"
+order = "a3"
+"#
+    )
+}
+
+/// The state of the `parent` override of the furniture object of origin `rank`.
+fn move_state(resolution: &Resolution, rank: u64) -> Option<OverrideState> {
+    parent_states(resolution)
+        .into_iter()
+        .find(|(target, _)| *target == in_room(rank))
+        .map(|(_, state)| state)
+}
+
+#[test]
+fn override_parent_under_an_object_that_waits_deferred_does_not_fail_a_sound_move() -> Outcome {
+    // The table moves under its lamp, deferred: the lamp stays on the table, a cycle, though
+    // the lamp moves under the shelf. The chair, moved later under the bowl of the table, is
+    // sound: the table's move fails, never the chair's.
+    let overrides = format!(
+        "{}{}{}",
+        moved(0x10, &furniture_chain(0x11)),
+        moved(0x11, &furniture_chain(0x12)),
+        moved(0x14, &furniture_chain(0x13)),
+    );
+    let mut open = Open::new()?;
+    open.open(&furniture_with_a_bowl("load = \"deferred\"\n"))?;
+    open.open(&furnished(&overrides))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    assert_eq!(move_state(&resolution, 0x14), Some(OverrideState::Applied));
+    assert_eq!(parent_in(&resolution, in_room(0x14))?, Some(in_room(0x13)));
+    assert_eq!(move_state(&resolution, 0x10), Some(OverrideState::Cycle));
+    assert!(resolution.deferred().contains(&in_room(0x11)));
+    assert!(parents_first(&resolution));
+    Ok(())
+}
+
+#[test]
+fn override_parent_under_an_object_removed_later_fails_alone() -> Outcome {
+    // The table moves under its lamp, removed, which moves under the shelf; the chair, moved
+    // later under the bowl of the table: the table's move fails, the chair goes under the bowl.
+    let overrides = format!(
+        "{}{}{}\n[[object.override]]\ntarget = \"5a5a000000000000-0000000000000011\"\nremove = true\n",
+        moved(0x10, &furniture_chain(0x11)),
+        moved(0x11, &furniture_chain(0x12)),
+        moved(0x14, &furniture_chain(0x13)),
+    );
+    let mut open = Open::new()?;
+    open.open(&furniture_with_a_bowl(""))?;
+    open.open(&furnished(&overrides))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    assert_eq!(move_state(&resolution, 0x14), Some(OverrideState::Applied));
+    assert_eq!(parent_in(&resolution, in_room(0x14))?, Some(in_room(0x13)));
+    assert_ne!(move_state(&resolution, 0x10), Some(OverrideState::Applied));
+    assert!(resolution.find(in_room(0x10)).is_some(), "the table stays");
+    assert!(
+        resolution.find(in_room(0x11)).is_none(),
+        "the lamp is removed"
+    );
+    assert!(parents_first(&resolution));
+    Ok(())
+}
