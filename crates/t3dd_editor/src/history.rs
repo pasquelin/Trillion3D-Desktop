@@ -256,6 +256,7 @@ impl History {
 
     /// An edit made by a command: it can be undone; what was undone can no longer be redone.
     pub(crate) fn record(&mut self, edit: Edit) {
+        // A depth of zero forgets every step undone, the oldest first.
         self.forget_past(Pile::Undone, 0);
         let stamp = self.new_stamp();
         self.push(Pile::Done, (stamp, edit));
