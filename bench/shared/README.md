@@ -176,6 +176,12 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   le profil `game-release` du moteur (le `release`, mais une panique qui se déroule, DEC-204),
   épinglé de même, qu'un essai tient égal à la racine (`the_pinned_game_release_is_the_engine_s`) :
   servent `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, par leur `Frame` (`pair` le donne à leurs builds).
+  `floor_cpu(configuration, cible)`, le plancher d'une cible dans `.cargo/config.toml` du dépôt
+  (`REPOSITORY_CARGO_CONFIG`) : le `target-cpu` de sa table `[target.<cible>]`, son nom entre
+  guillemets ou non, les commentaires à part, `None` quand elle n'en pose pas ; la seule lecture
+  du plancher des bancs (`prep-commandes-compilation` pour ses builds `dev`,
+  `prep-reglages-formats` pour son programme minimal, à l'hôte lu, `prep-frame-attente` dans un
+  essai).
 - **Les aides des essais des bancs** (`src/test_support.rs`, derrière deux barrières : l'option
   `test-support`, qu'un banc demande dans ses `[dev-dependencies]`, et les assertions de
   débogage, qu'aucun build d'une mesure n'a) :
@@ -184,7 +190,11 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   à sa valeur, `strip` passé quand il n'est pas épinglé, quatre clés au moins ; un profil qui
   hérite, `inherits = "release"`, est lu effectif : ses lignes sur celles qu'il hérite), que
   l'essai de chaque banc appelle sur le manifeste de son programme mesuré (`ordonnanceur` et
-  `gpu-plan` sur leur `game-release`) ; `profile_table`, les lignes d'une table de profil ; `cpu_level(hôte, niveau, arch,
+  `gpu-plan` sur leur `game-release`) ; `profile_table`, les lignes d'une table de profil ;
+  `toolchain_mismatch(nom, manifeste, chaîne)`, ce qui sépare un projet d'un banc de la chaîne
+  de la racine (son `rust-version`, le `majeur.mineur` du canal de `rust-toolchain.toml`) ou
+  d'un refus des dépendances inutiles (`unused_dependencies = "deny"` dans sa table
+  `[lints.cargo]`), `None` quand il tient les deux (`prep-pistes`, `prep-scene-formats`) ; `cpu_level(hôte, niveau, arch,
   extensions)`, un niveau fait à la main (son nom et `native` aux mêmes extensions, aucune au
   défaut, le compilateur ne connaissant que lui), `aarch64_level(niveau, extensions)` sur un hôte
   aarch64 d'Apple et `M2_FEATURES`, les extensions de ce niveau que la plupart des essais
