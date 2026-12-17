@@ -3123,6 +3123,9 @@ fn metal_verifier_counts_the_head_cut_of_a_folded_wait() {
 /// layout it has, the image is submitted. Every access of the pass declared, the fill of its
 /// buffer too, so that the refusal is that of the layout, kept in the ring of the faults. Fault
 /// seen failing: the mismatch only said on Metal, the wrong layout is submitted.
+// It reads the faults through the test aids of `t3dd_gpu`, built with the debug assertions
+// alone (the profile `bridge-alloc` has none).
+#[cfg(debug_assertions)]
 #[test]
 fn metal_verifier_refuses_a_wrong_layout() {
     for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
