@@ -64,24 +64,50 @@ fn open(host_session: (&mut Host, &mut Session), name: &str, backend: Option<&st
 /// Paints the calibrator of `session` at 1 pixel a point in a tab of 1 200 by 800 points, as the
 /// window shows it in `inputs` (followed first).
 fn painted(inputs: &mut Inputs, ui: &mut Ui, session: &Session) -> t3dd_controls::canvas::Canvas {
-    let text = crate::test_kit::text(1.0);
-    inputs.look = crate::test_kit::look(1.0);
-    let kept = &session.editor.kept().calibrator;
-    inputs
-        .calibrator
-        .follow(kept, Language::French, inputs.look.panes.1);
-    let mut canvas = sized_canvas(1200, 800);
-    ui.begin_under();
-    let mut painter = Paint {
-        canvas: &mut canvas,
-        text: &text,
-        scale: 1.0,
-        language: Language::French,
-        ui,
-        inputs,
-    };
-    paint(&mut painter, Rect::new(0, 0, 1200, 800), kept);
-    canvas
+    let mut painter = CalibratorPainter::new(inputs, session);
+    painter.draw(inputs, ui);
+    painter.canvas
+}
+
+/// What paints the calibrator as kept, at 1 pixel a point in a tab of 1 200 by 800 points, as the
+/// window shows it: the text, what is kept, the canvas painted into.
+struct CalibratorPainter {
+    text: t3dd_controls::text::Text,
+    kept: CalibratorKept,
+    canvas: t3dd_controls::canvas::Canvas,
+}
+
+impl CalibratorPainter {
+    /// The painter of the calibrator of `session` as kept now, the look of `inputs` set and
+    /// `inputs` following what is kept.
+    fn new(inputs: &mut Inputs, session: &Session) -> Self {
+        let text = crate::test_kit::text(1.0);
+        inputs.look = crate::test_kit::look(1.0);
+        let kept = session.editor.kept().calibrator.clone();
+        inputs
+            .calibrator
+            .follow(&kept, Language::French, inputs.look.panes.1);
+        Self {
+            text,
+            kept,
+            canvas: sized_canvas(1200, 800),
+        }
+    }
+
+    /// Paints the calibrator into the canvas, as the window shows it in `inputs`, its places
+    /// noted in `ui`: allocating nothing once its words are laid.
+    fn draw(&mut self, inputs: &mut Inputs, ui: &mut Ui) {
+        ui.begin_under();
+        let mut painter = Paint {
+            canvas: &mut self.canvas,
+            text: &self.text,
+            scale: 1.0,
+            language: Language::French,
+            ui,
+            inputs,
+        };
+        paint(&mut painter, Rect::new(0, 0, 1200, 800), &self.kept);
+    }
 }
 
 /// The fault: a test scene of the catalogue missing from Tools › Debug, listed twice, or under the
@@ -746,28 +772,10 @@ fn drawing_the_panes_allocates_nothing() {
     );
     assert_eq!(set.0, None);
     let (mut inputs, mut ui) = (Inputs::new(), Ui::new());
-    let text = crate::test_kit::text(1.0);
-    inputs.look = crate::test_kit::look(1.0);
-    let kept = session.editor.kept().calibrator.clone();
-    inputs
-        .calibrator
-        .follow(&kept, Language::French, inputs.look.panes.1);
-    let mut canvas = sized_canvas(1200, 800);
-    let mut draw = |inputs: &mut Inputs, ui: &mut Ui| {
-        ui.begin_under();
-        let mut painter = Paint {
-            canvas: &mut canvas,
-            text: &text,
-            scale: 1.0,
-            language: Language::French,
-            ui,
-            inputs,
-        };
-        paint(&mut painter, Rect::new(0, 0, 1200, 800), &kept);
-    };
+    let mut painter = CalibratorPainter::new(&mut inputs, &session);
     // The first drawing lays the words and the glyphs in the caches of the text.
-    draw(&mut inputs, &mut ui);
-    let counted = allocation_counter::measure(|| draw(&mut inputs, &mut ui));
+    painter.draw(&mut inputs, &mut ui);
+    let counted = allocation_counter::measure(|| painter.draw(&mut inputs, &mut ui));
     assert_eq!(counted.count_total, 0, "nothing allocated");
 }
 
@@ -779,12 +787,7 @@ fn showing_a_test_image_allocates_nothing_per_image() {
     let (mut host, mut session) = opened();
     let view = open((&mut host, &mut session), TEST_IMAGE, Some("reference"));
     let (mut inputs, mut ui) = (Inputs::new(), Ui::new());
-    let text = crate::test_kit::text(1.0);
-    inputs.look = crate::test_kit::look(1.0);
-    let kept = session.editor.kept().calibrator.clone();
-    inputs
-        .calibrator
-        .follow(&kept, Language::French, inputs.look.panes.1);
+    let mut painter = CalibratorPainter::new(&mut inputs, &session);
     let red = [255_u8, 0, 0, 255].repeat(64 * 48);
     let Some(shown) = inputs.calibrator.view_mut(view) else {
         panic!("its pane");
@@ -793,26 +796,13 @@ fn showing_a_test_image_allocates_nothing_per_image() {
         panic!("{error}");
     }
     shown.set_state(ViewState::Shown, Language::French);
-    let mut canvas = sized_canvas(1200, 800);
-    let draw = |inputs: &mut Inputs, ui: &mut Ui, canvas: &mut t3dd_controls::canvas::Canvas| {
-        ui.begin_under();
-        let mut painter = Paint {
-            canvas,
-            text: &text,
-            scale: 1.0,
-            language: Language::French,
-            ui,
-            inputs,
-        };
-        paint(&mut painter, Rect::new(0, 0, 1200, 800), &kept);
-    };
-    draw(&mut inputs, &mut ui, &mut canvas);
-    let counted = allocation_counter::measure(|| draw(&mut inputs, &mut ui, &mut canvas));
+    painter.draw(&mut inputs, &mut ui);
+    let counted = allocation_counter::measure(|| painter.draw(&mut inputs, &mut ui));
     assert_eq!(counted.count_total, 0, "nothing allocated per image");
     let room = inputs.calibrator.laid_at(view);
     let (x, y) = room.middle_px();
     assert_eq!(
-        canvas.pixel(x, y),
+        painter.canvas.pixel(x, y),
         Some(t3dd_controls::canvas::rgb(255, 0, 0)),
         "the image is drawn in its pane"
     );
@@ -1006,27 +996,9 @@ fn the_line_of_the_views_waiting_and_the_bubble_of_a_segment_allocate_nothing() 
             assert_eq!(code, None);
         }
         let (mut inputs, mut ui) = (Inputs::new(), Ui::new());
-        let text = crate::test_kit::text(1.0);
-        inputs.look = crate::test_kit::look(1.0);
+        let mut painter = CalibratorPainter::new(&mut inputs, &session);
         let look = inputs.look;
-        let kept = session.editor.kept().calibrator.clone();
-        inputs
-            .calibrator
-            .follow(&kept, Language::French, inputs.look.panes.1);
-        let mut canvas = sized_canvas(1200, 800);
-        let mut draw = |inputs: &mut Inputs, ui: &mut Ui| {
-            ui.begin_under();
-            let mut painter = Paint {
-                canvas: &mut canvas,
-                text: &text,
-                scale: 1.0,
-                language: Language::French,
-                ui,
-                inputs,
-            };
-            paint(&mut painter, Rect::new(0, 0, 1200, 800), &kept);
-        };
-        draw(&mut inputs, &mut ui);
+        painter.draw(&mut inputs, &mut ui);
         let greyed = views.len() > 2;
         let played = ui
             .rect_of(Hit::Act(Action::CalibratorToPane(views[views.len() - 1])))
@@ -1051,14 +1023,14 @@ fn the_line_of_the_views_waiting_and_the_bubble_of_a_segment_allocate_nothing() 
             &mut inputs.calibrator,
             Event::Move(third, Mods::NONE),
             (&look, run),
-            &kept,
+            &painter.kept,
         );
         assert!(
             inputs.calibrator.layout_tip(&look, run).is_some(),
             "its bubble"
         );
         let counted = allocation_counter::measure(|| {
-            draw(&mut inputs, &mut ui);
+            painter.draw(&mut inputs, &mut ui);
             let _ = inputs.calibrator.layout_tip(&look, run);
         });
         assert_eq!(counted.count_total, 0, "{names:?}: nothing allocated");

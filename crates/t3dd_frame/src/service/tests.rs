@@ -163,7 +163,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
     let mut registry = registry_of(&[(FRAME_MODULE.0, FrameReloadSettings::DECL)]);
     let track = TrackId::MAIN;
     let mut world = world(0)?;
-    world.install_settings(born(&mut registry, track, "main"))?;
+    world.install_settings(born(&mut registry, track, "main"), registry.decl_index())?;
     let service = test_settings_service(registry);
     // Before each lot: a write waits; the buffer of the version before, applied by a step,
     // waits in the list of returns.
@@ -311,7 +311,7 @@ fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
     let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
     let track = TrackId::MAIN;
     let mut world = world(0)?;
-    world.install_settings(born(&mut registry, track, "main"))?;
+    world.install_settings(born(&mut registry, track, "main"), registry.decl_index())?;
     let service = test_settings_service(registry);
     // Before the lot: a value that waits for the reload of the ring of the track, and the room
     // the conductor reserved in the list node S2 tells the waits in.
@@ -436,7 +436,7 @@ fn a_trim_keeps_the_last_need() -> Outcome {
     let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
     let track = TrackId::MAIN;
     let mut world = world(0)?;
-    world.install_settings(born(&mut registry, track, "main"))?;
+    world.install_settings(born(&mut registry, track, "main"), registry.decl_index())?;
     let service = test_settings_service(registry);
     let cases = core::cell::RefCell::new(Vec::new());
     // Before each lot: the lot trims and carries a swollen free slot; at the first, the share

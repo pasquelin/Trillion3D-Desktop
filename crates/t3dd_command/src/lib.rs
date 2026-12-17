@@ -123,10 +123,10 @@ pub use batch::{
     CallByNameArgs, RUN_BATCH, call_by_name_wait_ms,
 };
 pub use boundary::{
-    BoundaryInput, BoundaryReads, BoundaryReport, GlobalCommands, GlobalInput, ReadReport,
-    SentCalls, SentCommandSink, TrackCommands, apply_global_writes, apply_surface_writes,
-    boundary_read_count, not_sendable, play_boundary_reads, run_sent, run_sent_erased,
-    source_ended,
+    BoundaryInput, BoundaryReads, BoundaryReport, GlobalCommands, GlobalInput, HeldCall, HeldEnd,
+    HeldOutcome, ReadReport, SentCalls, SentCommandSink, TrackCommands, apply_global_writes,
+    apply_surface_writes, boundary_read_count, not_sendable, play_boundary_reads, run_sent,
+    run_sent_erased, source_ended,
 };
 pub use catalog::{
     API_LEVEL, CATALOG_FORMAT, COMMANDS_ROUTE, CORE_MODULE_LABEL, Catalog, CatalogBytes,
@@ -158,7 +158,7 @@ pub use envelope::{
 pub use error::{CommandError, RegistrationError};
 pub use events::{
     EVENT_PAYLOAD_WORDS, EventPayload, EventRecord, EventSorter, EventsRead, SubscriptionId,
-    TopicId,
+    TOPIC_WAIT_WORDS, TopicCondition, TopicId, TopicWait, TopicWaitWords,
 };
 #[cfg(feature = "federation")]
 pub use federation::{

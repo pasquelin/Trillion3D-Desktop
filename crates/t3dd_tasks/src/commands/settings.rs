@@ -3038,6 +3038,7 @@ mod tests {
             l1d_bytes: 0,
             l2_bytes: 0,
             cores_per_l2: 0,
+            frame_workers: 0,
         }
     }
 

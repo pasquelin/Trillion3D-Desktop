@@ -147,6 +147,18 @@ impl GpuTimeline {
         Some(TimestampSlot(slot))
     }
 
+    /// A zone named at run time, through the public call of the client that takes a name
+    /// with its length (`GpuContext::begin_span_alloc`): the client copies the name and its
+    /// site into one allocation of its own per zone, freed once the zone is sent. Only in the
+    /// instrumented build of development; the build that ships has no such sink.
+    #[inline]
+    pub fn begin_named_zone(&mut self, name: &str) -> Option<TimestampSlot> {
+        let slot = self.ring.begin_zone()?;
+        self.context
+            .begin_span_alloc(name, NAMED_ZONE_FUNCTION, NAMED_ZONE_FILE, 0, slot);
+        Some(TimestampSlot(slot))
+    }
+
     #[inline]
     pub fn end_zone(&mut self) -> Option<TimestampSlot> {
         let slot = self.ring.end_zone()?;
@@ -166,6 +178,12 @@ impl GpuTimeline {
         self.context.sync_gpu_time(gpu_ticks);
     }
 }
+
+/// Fixed (format): the function the profiler shows for a zone named at run time.
+const NAMED_ZONE_FUNCTION: &str = "gpu timing";
+
+/// Fixed (format): the file the profiler shows for a zone named at run time.
+const NAMED_ZONE_FILE: &str = "gpu timing";
 
 /// The label the profiler shows next to the name of a timeline.
 ///

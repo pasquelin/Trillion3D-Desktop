@@ -122,6 +122,7 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
         .chain(t3dd_engine::settings::build::BUILD_SETS.iter().copied())
         .chain(t3dd_engine::settings::command::COMMAND_SETS.iter().copied())
         .chain(t3dd_ecs::settings::inscribed_sets())
+        .chain(t3dd_ecs::settings::RELATION_SETS.iter().copied())
         .chain(t3dd_frame::SETTING_SETS.iter().copied())
         .chain([t3dd_module::ModuleStateSettings::DECL])
         .collect();
@@ -4151,7 +4152,71 @@ mod tests {
 
     /// The settings with keys of which no module the editor declares has a key yet: one line per
     /// key, none today; the first module that declares one gives it its line.
-    const KEYS_OF_NONE: [&str; 1] = ["frame.family.*.budget_permille"];
+    const KEYS_OF_NONE: [&str; 2] = [
+        "frame.family.*.budget_permille",
+        "ecs.relation.on_target_destroyed.*",
+    ];
+
+    /// The page of the settings shows one line of `ecs.relation.on_target_destroyed.*` per type of
+    /// link the modules of its host declare, the hierarchy apart, by the key of each: here a host
+    /// of an editor whose module of the tests declares two (`t3dd_engine::test_support::
+    /// WITH_BONDS`; docs/design/ecs.md amendment 52 point 4, amendment 79 point 1). Fault caught:
+    /// the lines of a type of link missing from the page, which the modules of the editor, none
+    /// of which declares a link today, cannot show.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_editor_shows_one_line_per_link_type() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let launch = t3dd_engine::HostLaunch {
+            kind: t3dd_base::HostKind::Editor,
+            profile: t3dd_base::HostProfile::Development,
+            arguments: crate::engine_host::arguments(&folder.project(), &[], &folder.facts()),
+            sets: crate::engine_host::passed_sets(),
+            program: t3dd_engine::ProgramCommands::NONE,
+        };
+        let host =
+            match t3dd_engine::start_declaring(launch, &t3dd_engine::test_support::WITH_BONDS, &[])
+            {
+                Ok(host) => host,
+                Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
+            };
+        let commands = host.commands();
+        let wake = crate::engine_host::HostWake::new();
+        let mut source = match commands.open_local_source(
+            t3dd_command::CallOrigin::Local,
+            t3dd_command::Grants::NONE.grant(t3dd_command::Effect::Observe),
+            (t3dd_command::AuthorKind::Person, 0),
+            Box::new(crate::engine_host::WindowWaker(wake)),
+        ) {
+            Ok(source) => source,
+            Err(error) => panic!("a source of calls: {error}"),
+        };
+        let read = read_schema(commands, &mut source);
+        let _closed = source.close(commands);
+        let schema = match read {
+            Ok(schema) => schema,
+            Err(why) => panic!("{why}"),
+        };
+        let mut settings = EngineSettings::of_host(FollowBox::new());
+        settings.take_schema_now(schema);
+        let (head, tail) = t3dd_settings::key_template_parts(
+            t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
+        );
+        let mut lines: Vec<&str> = settings
+            .names()
+            .filter(|name| name.starts_with(head) && name.ends_with(tail))
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(
+            lines,
+            [
+                format!("{head}bonds_tie{tail}"),
+                format!("{head}threads{tail}")
+            ],
+            "one line per type of link, by its key"
+        );
+    }
 
     /// A burst of changes of another caller that overflows the events the window follows: one
     /// return of many settings at once, on a host whose queues of events hold the least the

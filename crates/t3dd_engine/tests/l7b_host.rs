@@ -1265,27 +1265,36 @@ impl Patience {
 /// for a host that published none). A worker gone or leaving is not counted. Any other answer
 /// fails the test: a wait that could not read the rest would fall back on the clock unseen.
 fn engine_rests(registry: &Registry) -> bool {
+    let held = usize::try_from(HELD_BY_THE_TEST.load(Ordering::Acquire)).unwrap_or(usize::MAX);
+    workers_awake(registry, "service") <= held
+}
+
+/// The workers of the family `family` (`frame` or `service`) of the engine of `registry` awake,
+/// as `task.worker.list` lists them: at work, or searching — woken, a core given or not yet —;
+/// none when its scheduler is stopping or gone, which the list refuses (`task.stopping`, or
+/// `command.unavailable` for a host that published none). A worker gone or leaving is not
+/// counted. Any other answer fails the test: a wait that could not read the workers would fall
+/// back on the clock unseen.
+fn workers_awake(registry: &Registry, family: &str) -> usize {
     let list = answer(
         registry,
         TaskWorkerListCommand::NAME,
-        r#"{"family":"service"}"#,
+        &format!(r#"{{"family":"{family}"}}"#),
     )
     .unwrap_or_else(|| panic!("task.worker.list answers at once"));
     let Some(workers) = list["result"]["workers"].as_array() else {
         let code = &list["error"]["code"];
         if code == "task.stopping" || code == "command.unavailable" {
-            return true;
+            return 0;
         }
         panic!(
-            "task.worker.list lists the workers of service, or says the scheduler stopped: {list}"
+            "task.worker.list lists the workers of {family}, or says the scheduler stopped: {list}"
         );
     };
-    let awake = workers
+    workers
         .iter()
         .filter(|worker| worker["state"] == "running" || worker["state"] == "searching")
-        .count();
-    let held = usize::try_from(HELD_BY_THE_TEST.load(Ordering::Acquire)).unwrap_or(usize::MAX);
-    awake <= held
+        .count()
 }
 
 /// Waits until `holds` says true of `registry`, its patience spent at most (`Patience`); `what`
@@ -1736,13 +1745,40 @@ fn ran_counts(registry: &Registry) -> Result<(u64, u64, bool), String> {
 /// The waits of the conductor of `registry` once it rests: its main track asleep, the count of
 /// its waits ended the same for `IDLE_QUIET`.
 fn at_rest(registry: &Registry) -> Result<u64, String> {
+    rest_where(registry, |_| true)
+}
+
+/// `at_rest`, with nothing left in flight for the same `IDLE_QUIET`: no lot of the conductor of
+/// `registry` out, and no worker of the frame or of service awake (`workers_awake`). Work the
+/// conductor does not wait for — a lot of service still out while its track sleeps, the measure
+/// of the costs of the propagation the start posted on the workers of the frame, the pump of the
+/// scheduler on those of service — may end long after the conductor fell quiet on a machine
+/// under load, and launch a lot of service then: a window opened at this rest owes the engine no
+/// lot but the ones it causes.
+fn at_full_rest(registry: &Registry) -> Result<u64, String> {
+    rest_where(registry, |registry| {
+        lots_in_flight(registry) == Some(0)
+            && workers_awake(registry, "frame") == 0
+            && workers_awake(registry, "service") == 0
+    })
+}
+
+/// The lots of the conductor of `registry` in flight, as `frame.status` says them; none before
+/// its first cycle.
+fn lots_in_flight(registry: &Registry) -> Option<u64> {
+    conductor_count(registry, "in_flight").ok()
+}
+
+/// The waits of the conductor of `registry` once it rests and `quiet` holds of it: its main
+/// track asleep, the count of its waits ended the same and `quiet` true for `IDLE_QUIET`.
+fn rest_where(registry: &Registry, quiet: impl Fn(&Registry) -> bool) -> Result<u64, String> {
     let mut patience = Patience::new();
     let mut seen = u64::MAX;
     let mut since = std::time::Instant::now();
     loop {
         std::thread::sleep(DRIVER_LOOK);
         let (waits, _, asleep) = loop_counts(registry).unwrap_or((u64::MAX, 0, false));
-        if waits != seen || !asleep {
+        if waits != seen || !asleep || !quiet(registry) {
             seen = waits;
             since = std::time::Instant::now();
         } else if since.elapsed() >= IDLE_QUIET {
@@ -4152,10 +4188,16 @@ fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
 
 /// The waits of the conductor of `registry` that a wake ended, as `frame.status` says them.
 fn wakes_woken(registry: &Registry) -> Result<u64, String> {
+    conductor_count(registry, "wakes_woken")
+}
+
+/// The count `field` of the conductor of `registry`, as `frame.status` says it at the end of its
+/// last cycle.
+fn conductor_count(registry: &Registry, field: &str) -> Result<u64, String> {
     let status = answer(registry, FrameStatusCommand::NAME, "{}")
         .ok_or_else(|| String::from("frame.status waits"))?;
-    count_of(&status["result"]["conductor"]["wakes_woken"])
-        .ok_or_else(|| format!("frame.status says its wakes: {status}"))
+    count_of(&status["result"]["conductor"][field])
+        .ok_or_else(|| format!("frame.status says {field}: {status}"))
 }
 
 /// Emits one event of `topic` on `registry`, from the calling thread, out of any lot.
@@ -4178,35 +4220,85 @@ fn emitted_out_of_a_lot(registry: &Registry, topic: &str) -> Result<(), String> 
 /// for it (`core.md` amendments 65 point 12 and 66). Fault posed: the wake of an emitter of
 /// events that wakes nothing → the conductor asleep never sorts the event, and the driver's
 /// patience fails.
+///
+/// The window counts only the lots the event causes. The start leaves work the conductor does not
+/// wait for — the measure of the costs of the propagation on the workers of the frame, and the
+/// lots that hand its costs to the world —, which a machine under load may keep from a core,
+/// the conductor's own thread included, longer than any quiet a driver can wait for: a lot it
+/// owes may then leave in the window. So the engine is settled first (`settled`): an event
+/// emitted at a full rest brings the conductor to a cycle, after which nothing it owes is left —
+/// a lot such a cycle launches is owed by the start, and the rest is waited for again. The event
+/// under test is emitted only then, and its window admits no lot. The reading of the pressure of
+/// memory is off, so that a change of the machine's pressure never gives the conductor a fact to
+/// take in the window.
 #[test]
 fn an_event_emitted_out_of_a_lot_wakes_the_conductor_without_a_lot() {
     let _alone = alone();
     let project = Project::new(None);
-    let (engine, lent, _) = watched(&project, &[]);
+    let (engine, lent, _) = watched(&project, &[PRESSURE_READING_OFF]);
     driven(engine, lent, |lent| {
         let mut heard = Heard::sorted_by_the_host(lent, &["job.progress"])?;
-        // At rest: the main track asleep, the conductor waking no more.
-        let _waits = at_rest(lent)?;
-        let (lots, woken) = (main_track_count(lent, "service_lots")?, wakes_woken(lent)?);
-        emitted_out_of_a_lot(lent, "job.progress")?;
-        let mut told = 0;
-        wait_until(lent, "the event emitted out of a lot is sorted", |lent| {
-            told += heard.since(lent, 1).len();
-            told > 0
-        })?;
-        let after = main_track_count(lent, "service_lots")?;
-        if after != lots {
-            return Err(format!(
-                "the event ran {} lots of service",
-                after.saturating_sub(lots)
-            ));
-        }
-        if wakes_woken(lent)? <= woken {
-            return Err(String::from("no wake ended the wait of the conductor"));
+        settled(lent, &mut heard)?;
+        let lots = event_window(lent, &mut heard)?;
+        if lots != 0 {
+            return Err(format!("the event ran {lots} lots of service"));
         }
         Ok(())
     })
     .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// Fixed (test): the argument that turns the reading of the pressure of memory off
+/// (`memory.pressure.poll_interval_ms` at 0).
+const PRESSURE_READING_OFF: &str = "--set=memory.pressure.poll_interval_ms=0";
+
+/// Emits one event of `job.progress` on `registry` once its engine is fully at rest
+/// (`at_full_rest`), and waits until `heard` hears it sorted and the conductor wrote, at the end
+/// of a cycle after the emission, a wait a wake ended since: the lots of service of the main track
+/// launched in that window. The counts are read from a cycle the conductor ended after the wake,
+/// never from one it has not written yet: a lot launched by the cycle the wake began is never
+/// missed, and a conductor that a machine under load keeps from a core at the emission is waited
+/// for: its wake is counted by the wait it ends.
+fn event_window(registry: &Registry, heard: &mut Heard) -> Result<u64, String> {
+    let _waits = at_full_rest(registry)?;
+    let cycles = conductor_count(registry, "cycles")?;
+    let lots = main_track_count(registry, "service_lots")?;
+    let woken = wakes_woken(registry)?;
+    emitted_out_of_a_lot(registry, "job.progress")?;
+    let mut told = 0;
+    wait_until(
+        registry,
+        "the event emitted out of a lot is sorted, and a wake ended a wait of the conductor",
+        |registry| {
+            told += heard.since(registry, 1).len();
+            told > 0
+                && conductor_count(registry, "cycles").is_ok_and(|now| now > cycles)
+                && wakes_woken(registry).is_ok_and(|now| now > woken)
+        },
+    )?;
+    Ok(main_track_count(registry, "service_lots")?.saturating_sub(lots))
+}
+
+/// Fixed (test): the events `settled` emits at most. The start owes the conductor a short chain of
+/// lots of service (the measure of the costs of the propagation handed, then its costs given to
+/// the world, and what their returns bring); each event that meets one of them lets the chain go
+/// on, however late the machine runs it, and the chain ends. Past this count, the events
+/// themselves run lots.
+const SETTLING_EVENTS_MOST: u32 = 16;
+
+/// Settles the engine of `registry`: an event emitted at a full rest (`event_window`), until the
+/// cycle it brings launches no lot — the conductor then owes nothing, every lot of the start
+/// served —, `SETTLING_EVENTS_MOST` events at most.
+fn settled(registry: &Registry, heard: &mut Heard) -> Result<(), String> {
+    for _ in 0..SETTLING_EVENTS_MOST {
+        if event_window(registry, heard)? == 0 {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "the events ran lots of service: each of {SETTLING_EVENTS_MOST} events emitted at a full \
+         rest met one"
+    ))
 }
 
 /// Fixed (test): the longest interval between two passes at rest (`event.sort_interval_us`, its

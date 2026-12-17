@@ -15,10 +15,10 @@ use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
     ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, BufferUsage, CHANNELS,
-    COPY_ACROSS_FORMATS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError,
+    COPY_ACROSS_FORMATS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, EntryPlaces, GpuError,
     GpuPoolSettings, GpuReadbackSettings, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale,
     LoadAction, MemoryKind, NativeBatch, NativeQueue, NativeWait, Opcode, PASS_COMMAND_REFUSED,
-    PLACE_FIELDS, PassKinds, READ_OF_ANOTHER_FORMAT, ReadKind, ReadRingId, RenderCounts,
+    PLACE_FIELDS, PassKinds, QueueRole, READ_OF_ANOTHER_FORMAT, ReadKind, ReadRingId, RenderCounts,
     ReserveCount, Resolved, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead,
     StageMask, SubmitBackend, SyncCut, Technique, TextureFormat, TextureUsage, WaitOutcome,
     check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
@@ -82,6 +82,49 @@ struct Scratch {
     spent: Vec<bridge::SpentBatch>,
     waits: Vec<bridge::NativeWait>,
     cases: Vec<u32>,
+    /// The declared entry of the list, translated for the boundary (`docs/design/gpu.md`
+    /// amendment 77 line 7 (b)): reserved at the opening to the places of the entry of a list,
+    /// none when the boundary does not check.
+    declared: DeclaredScratch,
+}
+
+/// The flat form of the declared entry of one submission, as the boundary takes it.
+#[derive(Debug, Default)]
+struct DeclaredScratch {
+    passes: Vec<bridge::PassEntry>,
+    accesses: Vec<bridge::AccessEntry>,
+    cuts: Vec<bridge::CutEntry>,
+    waits: Vec<bridge::WaitEntry>,
+}
+
+impl DeclaredScratch {
+    /// Places for `places`, reserved now: off the image.
+    fn with_places(places: EntryPlaces) -> Self {
+        Self {
+            passes: Vec::with_capacity(places.passes),
+            accesses: Vec::with_capacity(places.uses),
+            cuts: Vec::with_capacity(places.cuts),
+            waits: Vec::with_capacity(t3dd_gpu::DECLARED_WAITS),
+        }
+    }
+
+    /// Emptied, its places kept.
+    fn clear(&mut self) {
+        self.passes.clear();
+        self.accesses.clear();
+        self.cuts.clear();
+        self.waits.clear();
+    }
+
+    /// It, as the boundary takes it.
+    fn entry(&self) -> bridge::SubmitEntry<'_> {
+        bridge::SubmitEntry {
+            passes: &self.passes,
+            accesses: &self.accesses,
+            cuts: &self.cuts,
+            waits: &self.waits,
+        }
+    }
 }
 
 /// The cases of the batches of a device and the scratch of the submission of each queue.
@@ -99,7 +142,8 @@ pub(crate) struct Batches {
 impl Batches {
     /// The cases of a device tagged `device` with `queues` native queues, each with at most
     /// `per_queue` pools alive (`gpu.pools.max_per_queue`): as many batches open. Off the image.
-    pub(crate) fn new(device: u32, queues: u32, per_queue: NonZeroU32) -> Self {
+    /// Each scratch reserves the flat form of a declared entry of `entry` places.
+    pub(crate) fn new(device: u32, queues: u32, per_queue: NonZeroU32, entry: EntryPlaces) -> Self {
         let count = queues.saturating_mul(per_queue.get()).max(1);
         let per_queue = widen(per_queue.get());
         let free = ArrayQueue::new(widen(count));
@@ -126,6 +170,7 @@ impl Batches {
                         spent: Vec::with_capacity(per_queue),
                         waits: Vec::with_capacity(waits),
                         cases: Vec::with_capacity(per_queue),
+                        declared: DeclaredScratch::with_places(entry),
                     });
                     cell
                 })
@@ -1419,6 +1464,102 @@ impl SubmitBackend for MetalDevice {
 }
 
 impl MetalDevice {
+    /// Lays the declared entry of `batches` into `out` for the boundary (`docs/design/gpu.md`
+    /// amendment 77 line 7 (b)): each access by the slot of the boundary its object holds; each
+    /// cut of stages as it is, the other sorts having no meaning under Metal; the queue of each
+    /// pass, and of each wait, the first logical queue its native queue serves, so that two
+    /// logical queues folded on one native queue are one queue to the boundary. Nothing when the
+    /// boundary does not check (no place reserved) or nothing is declared.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle` for an object gone since the filling of the entry, which the guard of
+    /// the list forbids; `gpu.invalid_description` for an entry beyond the places reserved.
+    fn translate_declared(
+        &self,
+        batches: &BatchList,
+        waits: &[NativeWait],
+        out: &mut DeclaredScratch,
+    ) -> Result<(), GpuError> {
+        out.clear();
+        let declared = batches.declared();
+        if declared.is_empty() || out.passes.capacity() == 0 {
+            return Ok(());
+        }
+        let too_many = GpuError::InvalidDescription {
+            reason: "a declared entry beyond the places of its queue",
+        };
+        for (pass, uses, cuts) in declared.each_pass() {
+            if out.passes.len() == out.passes.capacity()
+                || out.accesses.len() + uses.len() > out.accesses.capacity()
+                || out.cuts.len() + cuts.len() > out.cuts.capacity()
+            {
+                return Err(too_many);
+            }
+            for used in uses {
+                // Its word resolved once, at the filling of the entry: the boundary reads the
+                // object again by its generation as it judges.
+                let slot = self
+                    .bridge()
+                    .slot_of_packed(used.boundary)
+                    .ok_or(GpuError::StaleHandle { object: "resource" })?;
+                out.accesses.push(bridge::AccessEntry {
+                    resource: slot,
+                    stages: used.stages,
+                    access: used.accesses,
+                    write: used.writes,
+                });
+            }
+            let mut stages = 0;
+            for cut in cuts {
+                if let SyncCut::Stages {
+                    before,
+                    after,
+                    before_access,
+                    after_access,
+                } = *cut
+                {
+                    out.cuts.push(bridge::CutEntry {
+                        before,
+                        after,
+                        before_access,
+                        after_access,
+                    });
+                    stages += 1;
+                }
+            }
+            out.passes.push(bridge::PassEntry {
+                queue: self.served_first(pass.queue),
+                accesses: t3dd_base::saturated_u32(uses.len()),
+                cuts: stages,
+            });
+        }
+        for wait in waits {
+            if let Some(queue) = self.first_on(wait.queue.0)
+                && out.waits.len() < out.waits.capacity()
+            {
+                out.waits.push(bridge::WaitEntry {
+                    queue,
+                    value: wait.value,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The first logical queue the native queue of `role` serves.
+    fn served_first(&self, role: QueueRole) -> QueueRole {
+        self.first_on(self.queue_map.native(role).0).unwrap_or(role)
+    }
+
+    /// The first logical queue the native queue of rank `native` serves; `None` for a rank no
+    /// logical queue is served by.
+    fn first_on(&self, native: u32) -> Option<QueueRole> {
+        QueueRole::ALL
+            .into_iter()
+            .find(|role| self.queue_map.native(*role).0 == native)
+    }
+
     /// The body of `submit`, with the scratch of its queue held.
     fn submit_with(
         &self,
@@ -1486,10 +1627,17 @@ impl MetalDevice {
                 }
             }
         }
-        match self
-            .bridge()
-            .submit(&mut scratch.batches, &scratch.waits, &mut scratch.spent)
-        {
+        if let Err(error) = self.translate_declared(batches, waits, &mut scratch.declared) {
+            self.throw_away(scratch);
+            let _ = batches.drain();
+            return Err(error);
+        }
+        match self.bridge().submit_declared(
+            &mut scratch.batches,
+            &scratch.waits,
+            &scratch.declared.entry(),
+            &mut scratch.spent,
+        ) {
             Ok(value) => {
                 for (spent, mut pool) in scratch.spent.drain(..).zip(scratch.pools.drain(..)) {
                     self.recycle_in(&mut pool, spent);

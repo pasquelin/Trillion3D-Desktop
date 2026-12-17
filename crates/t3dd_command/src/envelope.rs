@@ -236,6 +236,17 @@ pub struct Envelope {
     /// The generation of the place of the local source these places were taken in: an answer
     /// of a generation ended is let go, never given to the next holder of the place.
     pub(crate) local_generation: u64,
+    /// The place of the table of the answers held of its track its handler took
+    /// (`CallSite::hold_answer`) and has not handed it over to yet: what the boundary gives back,
+    /// in constant time, when the call ends without holding its answer. `None` for every call
+    /// that took none.
+    pub(crate) held_place: Option<u32>,
+    /// The job of the call, when it went on as a job at a boundary, known (`running`) and not
+    /// spawned yet: spawned once this envelope, its `pending`, enters the outbound queue or the
+    /// queue of its local source (`Registry::push_out`, `Registry::send_local`,
+    /// `Registry::send_out`), never before, so that the end of the job never passes it. Never
+    /// copied, never handed over.
+    pub(crate) launch: Option<Box<crate::jobs::ContinuedJob>>,
     /// The answer of a provider outside the host, relayed (docs/design/commandes.md, amendment
     /// 87 point B7): its result, its error and its warnings, written as the provider wrote them in
     /// place of those of the host. A box: one word for any other envelope.
@@ -473,6 +484,8 @@ impl Envelope {
             kept: None,
             local_promised: 0,
             local_generation: 0,
+            held_place: None,
+            launch: None,
             #[cfg(feature = "federation")]
             relayed: None,
         }
@@ -695,6 +708,9 @@ impl Envelope {
             kept: None,
             local_promised: handed,
             local_generation: self.local_generation,
+            // The place is the call's until it is handed over: the envelope handed holds it then.
+            held_place: None,
+            launch: None,
             #[cfg(feature = "federation")]
             relayed: None,
         })
@@ -775,6 +791,8 @@ impl Envelope {
             // A copy holds no place of answer: only the call does.
             local_promised: 0,
             local_generation: 0,
+            held_place: None,
+            launch: None,
             #[cfg(feature = "federation")]
             relayed: self.relayed.clone(),
         }

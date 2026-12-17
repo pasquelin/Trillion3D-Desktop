@@ -374,7 +374,10 @@ fn spatial_rules_follow_a_settings_version() -> Outcome {
         workers: 1,
         wake_ns: 0.0,
     })?;
-    world.install_settings(registry.track_born(track, None, None))?;
+    world.install_settings(
+        registry.track_born(track, None, None),
+        registry.decl_index(),
+    )?;
     let mut roots = Vec::new();
     for tree in 0..10 {
         let root = spawn(&mut world, at(f64::from(tree), 0.0), None)?;

@@ -43,6 +43,7 @@ use crate::retire::{
 use crate::settings::memory::ObjectSizes;
 #[cfg(test)]
 use crate::test_support::OnceStep;
+use crate::verify::birth::Facts;
 
 /// Fixed (format): the account of the blocks a device makes itself, and the name each block
 /// carries.
@@ -413,6 +414,7 @@ impl GpuDevice {
                 upload_ring: false,
             }
         });
+        let placement = Facts::placement_of(&made);
         self.publish_resource(buffers, index, made, |backing, taken| BufferInfo {
             resource: ResourceInfo {
                 bytes: desc.bytes,
@@ -425,6 +427,17 @@ impl GpuDevice {
             usage: desc.usage,
         })
         .map(BufferId::from_raw)
+        .inspect(|id| {
+            // What it takes in its heap, when placed: the range the verifier compares, read
+            // only when the verifier keeps the facts.
+            self.verify.born(DeviceObject::Buffer(*id), || {
+                Facts::of(
+                    placement,
+                    || self.placed_bytes(ResourceDesc::Buffer(desc), desc.bytes),
+                    (1, 1),
+                )
+            });
+        })
     }
 
     /// Makes a texture of `desc`, as `create_buffer` makes a buffer; a view on it awaiting its
@@ -446,6 +459,7 @@ impl GpuDevice {
         let made = self.place(ResourceDesc::Texture(desc), desc.kind, at, |at| {
             CreateRequest::Texture { desc, at }
         });
+        let placement = Facts::placement_of(&made);
         let shape = TextureShape {
             width: desc.width,
             height: desc.height,
@@ -469,6 +483,15 @@ impl GpuDevice {
             )
         })
         .map(TextureId::from_raw)
+        .inspect(|id| {
+            self.verify.born(DeviceObject::Texture(*id), || {
+                Facts::of(
+                    placement,
+                    || self.placed_bytes(ResourceDesc::Texture(desc), desc.packed_bytes()),
+                    (desc.mips, desc.layers),
+                )
+            });
+        })
     }
 
     /// Publishes in the slot `index` of `slots` the resource `made` gave, kept as `info` makes
@@ -495,6 +518,14 @@ impl GpuDevice {
                 Err(error)
             }
         }
+    }
+
+    /// What `resource`, placed, takes in its heap, as the realization reads its footprint;
+    /// `packed` when it refuses to say. Off the frame, once per placed resource.
+    fn placed_bytes(&self, resource: ResourceDesc<'_>, packed: u64) -> u64 {
+        self.backend_ref()
+            .footprint(resource)
+            .map_or(packed, |footprint| footprint.bytes)
     }
 
     /// Makes the native resource `resource` of `kind`: at the placement its owner gives, of its

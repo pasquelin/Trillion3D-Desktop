@@ -61,12 +61,33 @@ fn bounds() -> HistoryBounds {
     }
 }
 
-#[test]
-fn selective_undo_blocked_until_patent_reading() -> Outcome {
-    let mut store = HistoryStore::new(bounds());
+/// A store of the bounds of these tests and one document open, of value 0: the store, the
+/// documents and that document.
+fn one_document_open() -> (HistoryStore, OpenDocuments, DocumentId) {
+    let store = HistoryStore::new(bounds());
     let mut documents = OpenDocuments::default();
     let id = document(0);
     open(&mut documents, id);
+    (store, documents, id)
+}
+
+/// One document open, its first step recorded: a call that set its value from 0 to 1.
+fn first_step_recorded() -> Outcome<(HistoryStore, OpenDocuments, DocumentId)> {
+    let (mut store, documents, id) = one_document_open();
+    store.record(
+        &scope(1, StepGroup::Call),
+        id,
+        Box::new(SetValue {
+            before: 0,
+            after: 1,
+        }),
+    )?;
+    Ok((store, documents, id))
+}
+
+#[test]
+fn selective_undo_blocked_until_patent_reading() -> Outcome {
+    let (mut store, mut documents, id) = one_document_open();
     for (seq, to) in [(1, 10), (2, 20), (3, 30)] {
         let before = set(&mut documents, id, to);
         store.record(
@@ -107,18 +128,7 @@ fn selective_undo_blocked_until_patent_reading() -> Outcome {
 
 #[test]
 fn two_calls_same_objects_two_steps() -> Outcome {
-    let mut store = HistoryStore::new(bounds());
-    let mut documents = OpenDocuments::default();
-    let id = document(0);
-    open(&mut documents, id);
-    store.record(
-        &scope(1, StepGroup::Call),
-        id,
-        Box::new(SetValue {
-            before: 0,
-            after: 1,
-        }),
-    )?;
+    let (mut store, _documents, id) = first_step_recorded()?;
     store.record(
         &scope(2, StepGroup::Call),
         id,
@@ -173,18 +183,7 @@ fn batch_two_documents_undo_together() -> Outcome {
 
 #[test]
 fn history_clear_restores() -> Outcome {
-    let mut store = HistoryStore::new(bounds());
-    let mut documents = OpenDocuments::default();
-    let id = document(0);
-    open(&mut documents, id);
-    store.record(
-        &scope(1, StepGroup::Call),
-        id,
-        Box::new(SetValue {
-            before: 0,
-            after: 1,
-        }),
-    )?;
+    let (mut store, _documents, id) = first_step_recorded()?;
     store.clear(id)?;
     assert_eq!(store.steps(id).map(|(steps, _)| steps.len()), Some(0));
     store.record(
@@ -515,10 +514,7 @@ fn a_restored_step_and_a_step_done_after_the_clear_are_both_found() -> Outcome {
 
 #[test]
 fn group_undo_refused_under_a_newer_step() -> Outcome {
-    let mut store = HistoryStore::new(bounds());
-    let mut documents = OpenDocuments::default();
-    let id = document(0);
-    open(&mut documents, id);
+    let (mut store, mut documents, id) = one_document_open();
     let group = StepGroup::Batch(BatchId(3));
     set(&mut documents, id, 5);
     store.record(
@@ -550,10 +546,7 @@ fn group_undo_refused_under_a_newer_step() -> Outcome {
 
 #[test]
 fn absorbed_drag_marks_modified_and_clear_does_not() -> Outcome {
-    let mut store = HistoryStore::new(bounds());
-    let mut documents = OpenDocuments::default();
-    let id = document(0);
-    open(&mut documents, id);
+    let (mut store, _documents, id) = one_document_open();
     let drag = StepGroup::Gesture(crate::ids::GestureId(4));
     store.record(
         &scope(1, drag),
@@ -714,10 +707,7 @@ impl crate::history::UndoEntry for Keyed {
 fn undo_under_a_gesture_that_went_on_past_it_is_refused() -> Outcome {
     let drag = StepGroup::Gesture(crate::ids::GestureId(9));
     for (agent_field, refused) in [(1, true), (2, false)] {
-        let mut store = HistoryStore::new(bounds());
-        let mut documents = OpenDocuments::default();
-        let id = document(0);
-        open(&mut documents, id);
+        let (mut store, mut documents, id) = one_document_open();
         // A person drags the field 1; an agent edits a field; the drag goes on.
         set(&mut documents, id, 1);
         store.record(&scope(1, drag), id, Keyed::on(1, 0, 1))?;
@@ -762,10 +752,7 @@ fn saved_after_the_absorbed_step_is_lost() -> Outcome {
 #[test]
 fn cascade_checks_every_step_before_undoing_the_first() -> Outcome {
     let drag = StepGroup::Gesture(crate::ids::GestureId(9));
-    let mut store = HistoryStore::new(bounds());
-    let mut documents = OpenDocuments::default();
-    let id = document(0);
-    open(&mut documents, id);
+    let (mut store, mut documents, id) = one_document_open();
     // [G, A, B, C]: a drag on the field 1; an agent's two steps on the field 1, then one on
     // the field 2; the drag goes on past them all, covering A and B.
     store.record(&scope(1, drag), id, Keyed::on(1, 0, 1))?;

@@ -131,7 +131,10 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
         None,
     )?;
     let mut world = world()?;
-    world.install_settings(registry.track_born(TrackId::MAIN, None, None))?;
+    world.install_settings(
+        registry.track_born(TrackId::MAIN, None, None),
+        registry.decl_index(),
+    )?;
     let mut host = prepared_host(&[&P_TUNED], true, &scheduler, &commands)?;
     install_launch(&mut host, &mut ServiceContext::main(&mut world))?;
     let told = TOLD.locked().clone();

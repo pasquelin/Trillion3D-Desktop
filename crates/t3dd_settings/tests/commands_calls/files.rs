@@ -7,7 +7,8 @@ use t3dd_command::Status;
 use t3dd_settings::codes;
 use t3dd_settings::commands::forms::FileWritten;
 
-use crate::host::{Host, Start, project_path, queued, value};
+use crate::host::{Host, project_path, queued, value};
+use crate::plain_hosts::project_host;
 use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::commands::commands::ProjectSetCommand;
 
@@ -17,10 +18,7 @@ const PROJECT: &str =
 
 #[test]
 fn project_set_edits_the_file_and_applies_it() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(PROJECT),
-        ..Start::default()
-    });
+    let mut host = project_host(PROJECT);
     let envelope = host.run(
         ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
@@ -46,10 +44,7 @@ fn compiler_is_home(host: &mut Host, why: &'static str) -> Outcome {
 
 #[test]
 fn author_file_command_waits_for_the_compiler() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(PROJECT),
-        ..Start::default()
-    });
+    let mut host = project_host(PROJECT);
     let first = queued(host.call(
         ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"11"}"#,
@@ -77,10 +72,7 @@ fn author_file_command_waits_for_the_compiler() -> Outcome {
 
 #[test]
 fn failed_author_file_job_gives_the_compiler_back() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(PROJECT),
-        ..Start::default()
-    });
+    let mut host = project_host(PROJECT);
     // The file on the disk became one of a newer engine: never written over.
     host.put(
         &project_path(PROJECT_FILE),
@@ -99,10 +91,7 @@ fn failed_author_file_job_gives_the_compiler_back() -> Outcome {
 
 #[test]
 fn pose_refused_after_write_says_so() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(PROJECT),
-        ..Start::default()
-    });
+    let mut host = project_host(PROJECT);
     // Prepared (checked) while texts of 4 096 bytes are admitted; its job not run yet.
     let write = queued(host.call(
         ProjectSetCommand::NAME,
@@ -164,10 +153,7 @@ fn pose_refused_after_write_says_so() -> Outcome {
 
 #[test]
 fn file_changed_on_disk_is_taken_in() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(PROJECT),
-        ..Start::default()
-    });
+    let mut host = project_host(PROJECT);
     // Changed by hand, never read again.
     let by_hand = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\"calls.title\" = \"by hand\"\n";
     host.put(&project_path(PROJECT_FILE), by_hand);
@@ -191,10 +177,7 @@ fn file_changed_on_disk_is_taken_in() -> Outcome {
 
 #[test]
 fn dry_run_of_a_file_command_writes_nothing() -> Outcome {
-    let mut host = Host::new(Start {
-        project: Some(PROJECT),
-        ..Start::default()
-    });
+    let mut host = project_host(PROJECT);
     let before = host.storage.snapshot();
     let envelope = host.run_dry(
         ProjectSetCommand::NAME,

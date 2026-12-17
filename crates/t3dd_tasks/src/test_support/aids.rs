@@ -13,11 +13,11 @@ use t3dd_topology::CpuTopology;
 
 use crate::participant::{WAITED_ROLE, WORKER_THREAD_PREFIX};
 use crate::{
-    AttachedThread, Band, BindError, BoundGraph, CompletionPort, Count, ExclusiveOutcome,
-    ExclusiveTask, Family, FrameTask, GraphSlot, GraphSpec, JobHandle, NativeThreads, NodeKind,
-    NodeSpec, PlanInput, PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig,
-    SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault, TaskKind, TaskPayload,
-    ThreadProvider, VersionBase, WorkPlan,
+    AttachedThread, Band, BindError, BoundGraph, CompiledGraph, CompletionPort, Count,
+    ExclusiveOutcome, ExclusiveTask, Family, FrameTask, GraphSlot, GraphSpec, JobHandle,
+    NativeThreads, NodeKind, NodeSpec, PlanInput, PortId, RunInput, RunOutcome, RunReport,
+    Scheduler, SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault,
+    TaskKind, TaskPayload, TaskTraits, ThreadProvider, VersionBase, WorkPlan,
 };
 
 /// Fixed (structure): the workers of frame of the scheduler of a host of the tests.
@@ -80,6 +80,24 @@ pub fn start_without_workers(
     threads: Box<dyn ThreadProvider>,
 ) -> Result<Scheduler, TaskError> {
     Scheduler::start_with(&SchedulerConfig::for_tests(0, 0), topology, threads)
+}
+
+/// A scheduler of `config` without any thread of its own, on the machine `topology`: the thread
+/// of the test does the work. Panics when it does not start. The tests of the crate only: the
+/// one writing of that start in the crate, [`start_without_workers`] kept for the threads a test
+/// gives and for the other crates.
+#[cfg(test)]
+pub(crate) fn threadless_on(config: &SchedulerConfig, topology: &CpuTopology) -> Scheduler {
+    match Scheduler::start_with(config, topology, Box::new(crate::threads::NoThreads)) {
+        Ok(scheduler) => scheduler,
+        Err(error) => panic!("no scheduler: {error}"),
+    }
+}
+
+/// [`threadless_on`] on one core of one level. The tests of the crate only.
+#[cfg(test)]
+pub(crate) fn threadless_on_one_core(config: &SchedulerConfig) -> Scheduler {
+    threadless_on(config, &t3dd_topology::test_support::one_level_machine(1))
 }
 
 /// Starts `job`, a job in steps, as the job of a command of `priority`: in a place of the jobs
@@ -368,18 +386,33 @@ pub fn exclusive_node(
     NodeSpec::new(name, module, NodeKind::Exclusive(exclusive_task(run)))
 }
 
-/// `spec` compiled on `scheduler` and bound without an input; a failure of the test, said, when
-/// either refuses.
-pub fn bound(scheduler: &Scheduler, spec: GraphSpec) -> BoundGraph {
-    let compiled = scheduler
+/// The traits of a task of the background of the frame family, no blocking work.
+pub fn frame_family() -> TaskTraits {
+    TaskTraits {
+        blocking: false,
+        family: Some(Family::Frame),
+        ..TaskTraits::default()
+    }
+}
+
+/// `spec` compiled on `scheduler`; a failure of the test, said, when it is refused.
+pub fn compiled(scheduler: &Scheduler, spec: GraphSpec) -> CompiledGraph {
+    scheduler
         .compile_graph(spec)
-        .unwrap_or_else(|error| panic!("the graph of the test compiles: {error}"));
-    compiled.bind(&mut ()).unwrap_or_else(|refused| {
-        panic!(
-            "the graph of the test binds: {} ({})",
-            refused.node, refused.error.code
-        )
-    })
+        .unwrap_or_else(|error| panic!("the graph of the test compiles: {error}"))
+}
+
+/// `spec` [`compiled`] and bound without an input; a failure of the test, said, when either
+/// refuses.
+pub fn bound(scheduler: &Scheduler, spec: GraphSpec) -> BoundGraph {
+    compiled(scheduler, spec)
+        .bind(&mut ())
+        .unwrap_or_else(|refused| {
+            panic!(
+                "the graph of the test binds: {} ({})",
+                refused.node, refused.error.code
+            )
+        })
 }
 
 /// The graph `name` of one exclusive node of the same name, of `module`, which runs `task`;
