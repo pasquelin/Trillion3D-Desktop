@@ -3,7 +3,7 @@
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::{
@@ -32,7 +32,8 @@ use super::consumers::{
 use super::errors;
 use super::hook::{LotChoice, TrackHook};
 use super::lot::{
-    ClockReload, ImageInput, MainServiceLoad, SleepRequest, SpareOwnerLists, TrackLot, reloads_for,
+    ClockReload, HistoryReserve, ImageInput, ImageRings, MainServiceLoad, SleepRequest,
+    SpareOwnerLists, TrackLot, reloads_for,
 };
 use super::mail::{RETURNS_PER_MAILBOX_SLOT, RouteEntry, SettingsReturns, reserve_total};
 use super::output::{
@@ -52,8 +53,8 @@ use crate::commands::{
 };
 use crate::commands::{StepHold, apply_order, view_of};
 use crate::history::{
-    HistoryPost, ImageHistory, ImageRecord, QuotaHistory, QuotaRecord, StepHistory, case_rank,
-    images_for, steps_for,
+    FRAME_HISTORY, HistoryPost, HistoryWaits, ImageHistory, ImageRecord, QuotaHistory, QuotaRecord,
+    StepHistory, case_rank, images_for, steps_for,
 };
 use crate::idle::{
     AwakeBy, ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes,
@@ -204,6 +205,9 @@ struct TrackEntry {
     /// The measure of the costs of the propagation its world took last: when it is not the
     /// conductor's, its next lot of service gives the world the new one.
     costs_seen: u64,
+    /// The reserve of the rings of the history its lots carry: when it is not the conductor's
+    /// (`history_generation`), its next lot of service reserves them anew.
+    history_seen: u64,
     /// Whether its graph of steps is retired, for a mode of authority its world waits for:
     /// no lot of steps leaves until the graphs of that mode are installed.
     step_retired: bool,
@@ -375,6 +379,9 @@ struct StageEntry {
     shown_at: Nanos,
     /// The writer of the history of its images; none when its place's box could not be set.
     history: Option<ImageHistory>,
+    /// The reserve of its ring of images: when it is not the conductor's, the next lot of
+    /// service of the main track reserves it anew.
+    history_seen: u64,
     /// What its image out took, noted as it left: the record of the history is ended with the
     /// load when it comes back.
     noted: ImageRecord,
@@ -696,6 +703,9 @@ struct ServiceReasons {
     retry: bool,
     /// A measure of the costs of the propagation its world had not taken.
     costs_stale: bool,
+    /// Rings of the history not of the reserve in force (`docs/design/frame.md` amendment 67
+    /// point 8).
+    history_stale: bool,
     /// Entries the full queue of the settings service refused at the lot before.
     refused: bool,
     /// A list of returns over half full at home: said only when it is the one reason, not
@@ -788,17 +798,43 @@ struct RetiredPort {
     flight: usize,
 }
 
+/// Fixed (format): the bit of the word of the requests that asks the loop to stop.
+const ASK_STOP: u32 = 1;
+/// Fixed (format): the bit of the word of the requests that asks the loop to publish its state
+/// (`frame.state_published`).
+const ASK_PUBLISH: u32 = 1 << 1;
+
 /// The request to stop a conductor's loop, from any thread.
 #[derive(Clone, Debug)]
 pub struct ConductorStop {
-    flag: Arc<AtomicBool>,
+    asks: Arc<AtomicU32>,
     wake: WakeHandle,
 }
 
 impl ConductorStop {
     /// Asks the loop to stop: it takes back every lot in flight, then returns.
     pub fn request(&self) {
-        self.flag.store(true, Ordering::Release);
+        self.asks.fetch_or(ASK_STOP, Ordering::Release);
+        self.wake.wake();
+    }
+}
+
+/// The request that the loop publish its state, from a wait whose condition was not true when
+/// it counted itself among the readers of its topics (`docs/design/frame.md` amendment 19 point
+/// 176): the next cycle says `frame.state_published` after the records of the board, which the
+/// wait judges again. Off any frame: a `fetch_or` and a wake.
+#[derive(Clone, Debug)]
+pub(crate) struct PublishRequest {
+    asks: Arc<AtomicU32>,
+    wake: WakeHandle,
+}
+
+impl PublishRequest {
+    /// Asks the next cycle to publish the state, the loop woken if it sleeps. Its `Release`
+    /// follows the count of the wait among the readers: the cycle that reads the bit
+    /// (`Acquire`) reads that count, and the event it says reaches the wait.
+    pub(crate) fn ask(&self) {
+        self.asks.fetch_or(ASK_PUBLISH, Ordering::Release);
         self.wake.wake();
     }
 }
@@ -869,6 +905,19 @@ pub struct FrameConductor {
     /// copies of the last track born or of the main track last said them: what the ring of the
     /// images of a stage added is reserved for.
     history_spans: (u32, u32),
+    /// The waits of those two values for the reload of the rings (`FRAME_HISTORY`), as the lots
+    /// of service of the main track told them (`docs/design/frame.md` amendment 67 point 8).
+    history_waits: HistoryWaits,
+    /// The reserve of the rings of the history in force: each track and each stage whose rings
+    /// are of another reserve has them reserved anew. Zero until the first reload: the copies of
+    /// a track born say `history_spans` until then.
+    history_generation: u64,
+    /// What the rings of the reserve `history_generation` are reserved for, while some are not
+    /// yet: said reloaded once none is left.
+    history_target: Option<(u32, u32)>,
+    /// The tracks, then the stages, whose rings are not of the reserve in force: none, and no
+    /// track nor stage is looked at for it.
+    history_owed: (u32, u32),
     /// Whether each cycle reads the clock again at its end, for its time: `frame.history.
     /// step_times`, as the main track last said it.
     cycle_times: bool,
@@ -974,7 +1023,12 @@ pub struct FrameConductor {
     lockstep: LockstepPhase,
     host_anchored: bool,
     last_now: Nanos,
-    stop: Arc<AtomicBool>,
+    /// The word of the requests to the loop, from any thread: stop (`ConductorStop`), publish
+    /// the state (`PublishRequest`).
+    asks: Arc<AtomicU32>,
+    /// The requests the cycle read at its start, once: what the loop of a conduct of its own
+    /// reads for the stop, and the board for the publication.
+    asked: u32,
     status: ConductorStatus,
     /// The costs of the propagation measured on this machine, as the facade gave them last:
     /// kept, so that they are completed again when the number of the frame workers changes.
@@ -1390,6 +1444,10 @@ impl FrameConductor {
                 let defaults = FrameHistorySettings::default();
                 (defaults.span_ms, defaults.image_rate_ceiling_hz)
             },
+            history_waits: HistoryWaits::default(),
+            history_generation: 0,
+            history_target: None,
+            history_owed: (0, 0),
             cycle_times: false,
             cycle_ns: None,
             touched,
@@ -1437,7 +1495,8 @@ impl FrameConductor {
             lockstep: LockstepPhase::Steps,
             host_anchored: false,
             last_now: clock.now(),
-            stop: Arc::new(AtomicBool::new(false)),
+            asks: Arc::new(AtomicU32::new(0)),
+            asked: 0,
             status: ConductorStatus::default(),
             measured: None,
             measure_new: false,
@@ -1481,6 +1540,7 @@ impl FrameConductor {
     pub fn set_status_board(&mut self, mut board: Option<Box<StatusBoard>>) {
         if let Some(board) = board.as_deref_mut() {
             board.read_lateness(self.waiter.lateness());
+            board.read_requests(self.publish_request());
             board.read_history(
                 Arc::clone(&self.history),
                 Arc::clone(&self.image_history),
@@ -1585,10 +1645,29 @@ impl FrameConductor {
         self.board.clone()
     }
 
+    /// Whether a stop is asked now, read again: between the slices of a play without a worker
+    /// of the frame, off the cycle.
+    fn stop_asked(&self) -> bool {
+        self.asks.load(Ordering::Acquire) & ASK_STOP != 0
+    }
+
+    /// Whether the cycle under way was asked to publish the state (`frame.state_published`).
+    pub(crate) fn publication_asked(&self) -> bool {
+        self.asked & ASK_PUBLISH != 0
+    }
+
+    /// The request a wait makes the loop publish its state by.
+    fn publish_request(&self) -> PublishRequest {
+        PublishRequest {
+            asks: Arc::clone(&self.asks),
+            wake: self.waiter.wake_handle(),
+        }
+    }
+
     /// The request that stops `run`.
     pub fn stop_handle(&self) -> ConductorStop {
         ConductorStop {
-            flag: Arc::clone(&self.stop),
+            asks: Arc::clone(&self.asks),
             wake: self.waiter.wake_handle(),
         }
     }
@@ -2227,27 +2306,33 @@ impl FrameConductor {
     }
 
     /// The writer of the history of the track `id`, born with `world` at `rate`: its ring holds
-    /// `frame.history.span_ms` of its steps, as the copies of its world say it, the declared
-    /// value where they hold none; its box posted once at its number. None for a number past
-    /// the table. Off the steady state: the ring is reserved here.
+    /// `frame.history.span_ms` of its steps, as the copies of its world say it until the
+    /// conductor first reloaded the rings, the declared value where they hold none, then as the
+    /// conductor reloaded them last (a copy may not hold the value said reloaded yet); its box
+    /// posted once at its number. None for a number past the table. Off the steady state: the
+    /// ring is reserved here.
     fn step_history(&mut self, id: TrackId, world: &World, rate: Rate) -> Option<StepHistory> {
         let defaults = FrameHistorySettings::default();
-        let whole = |copy: &dyn t3dd_settings::SettingSetValue,
-                     setting: t3dd_settings::SettingRef| {
-            copy.read(setting.field)
-                .as_unsigned()
-                .and_then(|value| u32::try_from(value).ok())
-        };
-        let span_ms = read_copy(world, FrameHistorySettings::DECL, |copy| {
-            whole(copy, FrameHistorySettings::SPAN_MS)
-        })
-        .unwrap_or(defaults.span_ms);
-        let ceiling = read_copy(world, FrameHistorySettings::DECL, |copy| {
-            whole(copy, FrameHistorySettings::IMAGE_RATE_CEILING_HZ)
-        })
-        .unwrap_or(defaults.image_rate_ceiling_hz);
-        // Global settings: what the ring of the images of a stage added next is reserved for.
-        self.history_spans = (span_ms, ceiling);
+        if self.history_generation == 0 {
+            let whole = |copy: &dyn t3dd_settings::SettingSetValue,
+                         setting: t3dd_settings::SettingRef| {
+                copy.read(setting.field)
+                    .as_unsigned()
+                    .and_then(|value| u32::try_from(value).ok())
+            };
+            let span_ms = read_copy(world, FrameHistorySettings::DECL, |copy| {
+                whole(copy, FrameHistorySettings::SPAN_MS)
+            })
+            .unwrap_or(defaults.span_ms);
+            let ceiling = read_copy(world, FrameHistorySettings::DECL, |copy| {
+                whole(copy, FrameHistorySettings::IMAGE_RATE_CEILING_HZ)
+            })
+            .unwrap_or(defaults.image_rate_ceiling_hz);
+            // Global settings: what the ring of the images of a stage added next is reserved
+            // for.
+            self.history_spans = (span_ms, ceiling);
+        }
+        let (span_ms, _) = self.history_spans;
         let post = self
             .history
             .get_or_set(usize::from(id.to_raw()), || Arc::new(HistoryPost::new()))?;
@@ -2268,6 +2353,22 @@ impl FrameConductor {
             history.with_quotas(QuotaHistory::new(steps, families, Arc::clone(post)));
         }
         Some(history)
+    }
+
+    /// The reserve of the rings of the history of a track (`track`) or of a stage added now:
+    /// that in force, or, while a reload of the rings is under way, the one before, counted
+    /// owed, so that the reload reserves its rings anew too.
+    fn history_seen_at_birth(&mut self, track: bool) -> u64 {
+        if self.history_target.is_none() {
+            return self.history_generation;
+        }
+        let owed = if track {
+            &mut self.history_owed.0
+        } else {
+            &mut self.history_owed.1
+        };
+        *owed = owed.saturating_add(1);
+        self.history_generation.wrapping_sub(1)
     }
 
     /// Adds a track at `place`, reserved for it, or at the first free place: its clock reads
@@ -2391,6 +2492,7 @@ impl FrameConductor {
             trimming: false,
             clock_reload: None,
             costs_seen,
+            history_seen: self.history_seen_at_birth(true),
             step_retired: false,
             step_kept: None,
             mode_wait_said: false,
@@ -2744,6 +2846,7 @@ impl FrameConductor {
             last_image: None,
             shown_at: self.present(),
             history,
+            history_seen: self.history_seen_at_birth(false),
             noted: ImageRecord::default(),
             case_changes: 0,
             case: None,
@@ -3206,11 +3309,15 @@ impl FrameConductor {
             rested_at,
             stage,
             history,
+            history_seen,
             ..
         } = entry;
         // The next stage at its place numbers the history of its images after this one's.
         if let Some(history) = &history {
             history.retire();
+        }
+        if history_seen != self.history_generation {
+            self.history_owed.1 = self.history_owed.1.saturating_sub(1);
         }
         self.held_stages = self.held_stages.saturating_sub(1);
         if rested_at.is_some() {
@@ -3476,7 +3583,8 @@ impl FrameConductor {
         let ended = cycled.and(drained).map(|()| {
             // The stop is spent once the loop ended: a run after it starts again, and a stop
             // asked before a run is kept.
-            self.stop.store(false, Ordering::Release);
+            self.asks.fetch_and(!ASK_STOP, Ordering::Release);
+            self.asked &= !ASK_STOP;
         });
         // However the loop ended, it no longer rests.
         self.leave_rest();
@@ -3491,9 +3599,15 @@ impl FrameConductor {
         scheduler: &Scheduler,
         services: &mut dyn ServiceSource,
     ) -> Result<(), FrameError> {
-        while !self.stop.load(Ordering::Acquire) {
+        // Read once before the first cycle; then what each cycle read at its start.
+        self.asked = self.asks.load(Ordering::Acquire);
+        while self.asked & ASK_STOP == 0 {
             let now = self.clock.now();
             let report = self.cycle(scheduler, services, now)?;
+            // A stop the cycle read ends the loop before it sleeps.
+            if self.asked & ASK_STOP != 0 {
+                break;
+            }
             self.sleep(scheduler, services, report.deadline)?;
         }
         Ok(())
@@ -3510,7 +3624,8 @@ impl FrameConductor {
         scheduler: &Scheduler,
         services: &mut dyn ServiceSource,
     ) -> Result<(), FrameError> {
-        self.stop.store(true, Ordering::Release);
+        self.asks.fetch_or(ASK_STOP, Ordering::Release);
+        self.asked |= ASK_STOP;
         while self.in_flight > 0 {
             let now = self.clock.now();
             self.take_back(scheduler, services, now);
@@ -3850,9 +3965,7 @@ impl FrameConductor {
             if until.is_some_and(|until| self.clock.now() >= until) {
                 return Ok(true);
             }
-            if self.stop.load(Ordering::Acquire)
-                || self.ports().any(FrameCompletionPort::has_returned)
-            {
+            if self.stop_asked() || self.ports().any(FrameCompletionPort::has_returned) {
                 return Ok(true);
             }
         }
@@ -3920,7 +4033,7 @@ impl FrameConductor {
             return Ok(true);
         }
         while self.play_alone(scheduler, None)? {
-            if self.stop.load(Ordering::Acquire) {
+            if self.stop_asked() {
                 return Ok(false);
             }
         }
@@ -3950,7 +4063,7 @@ impl FrameConductor {
     /// delays the steps.
     pub fn wakes_awaited(&self, deadline: Option<Nanos>) -> (LotKinds, Option<Nanos>) {
         let now = self.last_now;
-        if self.stop.load(Ordering::Acquire) || (self.service_held && self.in_flight > 0) {
+        if self.asked & ASK_STOP != 0 || (self.service_held && self.in_flight > 0) {
             return (LotKinds::ALL, deadline);
         }
         let mut kinds = LotKinds::NONE;
@@ -4088,6 +4201,14 @@ impl FrameConductor {
         let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
         self.status.tally.cycles += 1;
         self.last_now = now;
+        // The requests, read once: the stop, for the loop of a conduct of its own; a
+        // publication of the state, taken off the word by the cycle that finds it, for the board
+        // to say after its records. No barrier: an `Acquire` read of a word no step writes.
+        let asked = self.asks.load(Ordering::Acquire);
+        if asked & ASK_PUBLISH != 0 {
+            self.asks.fetch_and(!ASK_PUBLISH, Ordering::AcqRel);
+        }
+        self.asked = asked;
         // Before any lot leaves: a conductor that rested disarms the wake of the log, and no
         // request of an image wakes it any more.
         self.leave_rest();
@@ -4495,6 +4616,9 @@ impl FrameConductor {
         if entry.costs_seen != self.costs_measure {
             self.costs_owed = self.costs_owed.saturating_sub(1);
         }
+        if entry.history_seen != self.history_generation {
+            self.history_owed.0 = self.history_owed.0.saturating_sub(1);
+        }
         if let Some(lot) = track_lot(&mut entry.carrier) {
             // The next track born at its number numbers its history after this one.
             if let Some(history) = &lot.history {
@@ -4882,8 +5006,11 @@ impl FrameConductor {
             // Before the reload of the lot is taken: a wait it ended or changed leaves nothing
             // said reloaded with a value no longer waiting.
             self.follow_told_waits(&mut load.clock_waits);
+            self.follow_history_waits(&mut load.history_waits);
+            self.take_image_rings(&mut load.image_rings);
         }
         let reload = lot.service.clock_reload.take();
+        let history_reserve = lot.service.history_reserve.take();
         let new_ring = lot.service.new_ring.take();
         let authority = lot.service.authority_waiting.take();
         // The costs the tracks born in this lot took.
@@ -4906,6 +5033,24 @@ impl FrameConductor {
         );
         entry.flight = None;
         self.touched.track(track);
+        // Its rings of the history reserved anew by node S6, for the reserve in force. A lot that
+        // did not reach node S6 (it failed) is not sent again for it, never in a loop: the
+        // track keeps the rings it had, said in the journal.
+        if let Some(reserve) = history_reserve
+            && reserve.generation == self.history_generation
+            && entry.history_seen != reserve.generation
+        {
+            entry.history_seen = reserve.generation;
+            self.history_owed.0 = self.history_owed.0.saturating_sub(1);
+            if !reserve.done {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "the rings of the history of the track {} keep their size: its lot of service ended before node S6",
+                    track.to_raw()
+                );
+            }
+        }
         // The free slots a lot that trimmed carried are free again, before a reload of the ring
         // waits for its slots at home; its nodes of the stores absent again and the request of
         // the world let down, whether the lot ended or failed (`ecs.md` amendment 31 point 31
@@ -5103,10 +5248,88 @@ impl FrameConductor {
                 self.set_propagation_costs(costs);
             }
         }
+        self.say_history_reloaded();
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
         if let Some(lent) = group_lent {
             self.group_check_back(track, lent, verdict, failed, now);
         }
+    }
+
+    /// The waits of the settings of the rings of the history a lot of service of the main
+    /// track told (`docs/design/frame.md` amendment 67 point 8): a value that changes what the
+    /// rings are to be reserved for starts a new reserve, which every track and every stage
+    /// takes at its next lot of service, then said reloaded. A reload already said and not
+    /// pushed is taken back: the registry would put in force a value no ring holds. Nothing
+    /// when nothing was told.
+    fn follow_history_waits(&mut self, told: &mut HistoryWaits) {
+        if *told == HistoryWaits::default() {
+            return;
+        }
+        self.history_waits.follow(core::mem::take(told));
+        let target = self.history_waits.over(self.history_spans);
+        if target == self.history_target.unwrap_or(self.history_spans) {
+            return;
+        }
+        self.reloaded.retain(|said| {
+            !matches!(said, SettingsEntry::Reloaded(reloaded) if reloaded.target == FRAME_HISTORY)
+        });
+        self.history_generation = self.history_generation.wrapping_add(1);
+        self.history_target = Some(target);
+        self.history_owed = (
+            t3dd_base::saturated_u32(self.entries.iter().flatten().count()),
+            t3dd_base::saturated_u32(self.stages.iter().flatten().count()),
+        );
+        self.say_history_reloaded();
+    }
+
+    /// The rings of images node S6 of the main track reserved, handed to the stages whose ring
+    /// is not of the reserve in force; the rings they give back, and those no stage took, go
+    /// back to the lot, which drops them: no ring dropped on this thread. A test of a list when
+    /// none was reserved.
+    fn take_image_rings(&mut self, rings: &mut ImageRings) {
+        if rings.fresh.is_empty() {
+            return;
+        }
+        let generation = self.history_generation;
+        if rings.generation == generation {
+            for stage in self.stages.iter_mut().flatten() {
+                if stage.history_seen == generation {
+                    continue;
+                }
+                let Some(ring) = rings.fresh.pop() else {
+                    break;
+                };
+                let given_back = match stage.history.as_mut() {
+                    Some(history) => history.take_anew(ring),
+                    None => ring,
+                };
+                rings.retired.push(given_back);
+                stage.history_seen = generation;
+                self.history_owed.1 = self.history_owed.1.saturating_sub(1);
+            }
+        }
+        // Room for every ring reserved, kept by node S6.
+        rings.retired.append(&mut rings.fresh);
+    }
+
+    /// Once every track and every stage has its rings of the reserve in force, the values it
+    /// was made for run (`history_spans`) and the rings are said reloaded, for node S1 of the
+    /// main track to push. A test of an `Option` when no reload is under way.
+    fn say_history_reloaded(&mut self) {
+        let Some(target) = self.history_target else {
+            return;
+        };
+        if self.history_owed != (0, 0) {
+            return;
+        }
+        self.history_target = None;
+        self.history_spans = target;
+        self.history_waits = HistoryWaits::default();
+        self.reloaded.push(SettingsEntry::Reloaded(Reloaded {
+            target: FRAME_HISTORY,
+            module: None,
+            track: None,
+        }));
     }
 
     /// The settings of the wait of `change` taken: the slice of the play
@@ -5186,6 +5409,7 @@ impl FrameConductor {
             asked,
             retry,
             costs_stale,
+            history_stale,
             refused,
             returns_half,
             tracks,
@@ -5193,13 +5417,14 @@ impl FrameConductor {
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
-            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, entries refused {}, returns over half {}, tracks born or removed {}; the next ones that do nothing are counted in service_lots_idle",
+            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, rings of the history to reserve {}, entries refused {}, returns over half {}, tracks born or removed {}; the next ones that do nothing are counted in service_lots_idle",
             demand.bits(),
             due.unwrap_or("none"),
             reloaded,
             asked,
             retry,
             costs_stale,
+            history_stale,
             refused,
             returns_half,
             tracks
@@ -5864,7 +6089,7 @@ impl FrameConductor {
             // At home: no lot in flight, its input here; what the loop and its lot of steps read
             // of its entry and of its input, read in one search and one look at the input.
             // A track whose removal was accepted launches nothing more.
-            let Some((costs_seen, retry_at, home, global, checks)) =
+            let Some((costs_seen, history_seen, retry_at, home, global, checks)) =
                 entry_in(&mut self.entries, track)
                     .filter(|entry| {
                         entry.flight.is_none() && entry.carrier.is_some() && !entry.removing
@@ -5885,6 +6110,7 @@ impl FrameConductor {
                         };
                         (
                             entry.costs_seen,
+                            entry.history_seen,
                             entry.retry_at,
                             home,
                             global,
@@ -5905,6 +6131,11 @@ impl FrameConductor {
             // A measure of the costs of the propagation its world has not taken yet asks for
             // its lot of service too: one comparison, while a track has not taken it.
             let costs_stale = self.costs_owed != 0 && costs_seen != self.costs_measure;
+            // Rings of its history not of the reserve in force, or, for the main track, rings of
+            // images of the stages: one comparison, while a reload of the rings is under way.
+            let history_stale = (self.history_owed.0 != 0
+                && history_seen != self.history_generation)
+                || (is_main && self.history_owed.1 != 0);
             // A lot of service asked again for a mode of authority, or for a graph of steps kept
             // after a refused installation, goes once its retry is due, as a lot refused does:
             // never in a loop. Asked for any other reason, or by the facade, it goes all the same.
@@ -5913,7 +6144,7 @@ impl FrameConductor {
                 .lot
                 .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
             let retry = retries && !retry_at.is_some_and(|retry| retry.holds(now));
-            let wants = costs_stale || asks || retry;
+            let wants = costs_stale || history_stale || asks || retry;
             let mut reasons = ServiceReasons::default();
             let wanted = if is_main {
                 let due = self.service_due.is_some_and(|due| due <= now);
@@ -5940,6 +6171,7 @@ impl FrameConductor {
                         asked: asks,
                         retry,
                         costs_stale,
+                        history_stale,
                         refused,
                         returns_half,
                         tracks: removed || demand.contains(ServiceDemand::TRACKS),
@@ -6158,6 +6390,17 @@ impl FrameConductor {
             .flatten();
         lot.service.costs_due = costs_due;
         lot.service.clock_reload = entry.clock_reload;
+        // The rings of its history, not of the reserve in force: node S6 reserves them anew.
+        let (span_ms, ceiling) = self.history_target.unwrap_or(self.history_spans);
+        lot.service.history_reserve = (self.history_owed.0 != 0
+            && entry.history_seen != self.history_generation)
+            .then(|| self.tracks.get(track))
+            .flatten()
+            .map(|sim| HistoryReserve {
+                generation: self.history_generation,
+                steps: steps_for(span_ms, sim.clock.rate()),
+                done: false,
+            });
         // A lot that trims, where memory given back returns to the system, carries the free
         // slots of the track: node S5 gives back their room on the worker (`frame.md`
         // amendment 21 point 5); and its nodes of the trim of the stores are present, the
@@ -6168,6 +6411,17 @@ impl FrameConductor {
         }
         lot.service.bundle = Some(bundle);
         lot.service.main = main;
+        // The rings of images of the stages not of the reserve in force: node S6 of the main
+        // track reserves them anew.
+        if self.history_owed.1 != 0
+            && let Some(load) = lot.service.main.as_deref_mut()
+        {
+            load.image_rings.wanted = Some((
+                images_for(span_ms, ceiling),
+                usize::try_from(self.history_owed.1).unwrap_or(usize::MAX),
+            ));
+            load.image_rings.generation = self.history_generation;
+        }
         // The lots of the other tracks of its group and the check, lent to node S0 (`hold`).
         if let Some(lent) = group_lent {
             lot.service.group_lots = lent.lots;
@@ -8110,6 +8364,7 @@ mod tests {
     use crate::conductor::{NoServices, ParkWaiter, StageState};
     use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
+    use std::sync::atomic::AtomicBool;
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
 
     /// An open view that owes nothing and reads on computes nothing again for its track; a run

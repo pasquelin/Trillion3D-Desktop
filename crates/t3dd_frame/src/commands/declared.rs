@@ -10,10 +10,10 @@ pub use set::{
     HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult,
     IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED,
     OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK, PauseResult,
-    RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, SourceEntry, StatusArgs, StepArgs, StepResult,
-    TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED,
-    TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
-    WaitArgs, WaitResult,
+    RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SourceEntry, StatusArgs,
+    StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
+    TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
+    TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
 };
 
 pub use set::markers;
@@ -1078,6 +1078,16 @@ mod set {
     /// images_per_step, 2 steps_per_image, 3 measured, 4 follow_sim), and its changes so far.
     #[event_topic(name = "frame.cadence_changed")]
     pub type CadenceChanged;
+
+    /// The loop published its state, as a wait asked.
+    ///
+    /// Said at the end of the cycle that found the request of a wait (`frame.wait`) whose
+    /// condition was not true when it counted itself, after every record of the board of that
+    /// cycle: the wait judges the state again on it. Never said otherwise.
+    ///
+    /// Its words: `{cycle}`: the count of the cycles of the conductor.
+    #[event_topic(name = "frame.state_published")]
+    pub type StatePublished;
 
     /// The cell of control the loop lends the call, or why the call has none.
     fn cell_of<'c>(ctx: &'c mut ControlCtx<'_>) -> Result<&'c mut TrackControl, CommandError> {
@@ -2275,6 +2285,12 @@ mod set {
                 lost,
             })
         }
+
+        fn nudge(&self, registry: &t3dd_command::Registry) {
+            if let Some(reader) = published::<StatusReader>(registry) {
+                reader.ask_publication();
+            }
+        }
     }
 
     /// The field of the argument at `rank` of `frame.wait`.
@@ -2345,7 +2361,14 @@ mod set {
         };
         let registry = ctx.registry();
         let topic = |name: &str| registry.topic(name);
-        let topics: Vec<TopicId> = [TRACK_TICKED.name, TRACK_SLEPT.name, TRACK_PAUSED.name]
+        // Its own topic, and the publication of the state it asks when its condition is not
+        // true at once (`docs/design/frame.md` amendment 19 point 176): two topics at most.
+        let own = match condition {
+            WAIT_UNTIL_TICK => TRACK_TICKED.name,
+            WAIT_UNTIL_ASLEEP => TRACK_SLEPT.name,
+            _ => TRACK_PAUSED.name,
+        };
+        let topics: Vec<TopicId> = [own, STATE_PUBLISHED.name]
             .into_iter()
             .filter_map(topic)
             .collect();

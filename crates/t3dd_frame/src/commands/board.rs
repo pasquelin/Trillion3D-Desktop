@@ -26,8 +26,8 @@ use words::{Words, WordsIn, WordsOut, fixed_records, in_words};
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::{ClockSourceKind, ClockSourceState};
 use crate::conductor::{
-    ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, ViewRunState,
-    WaitMethod, WaitPrecision,
+    ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, PublishRequest,
+    ViewRunState, WaitMethod, WaitPrecision,
 };
 use crate::history::{HistoryPost, ImageRecord, QuotaRecord};
 use crate::idle::{AWAKE_NAMES_SAID, AwakeBy};
@@ -990,6 +990,9 @@ struct BoardShared {
     cycle: CycleWords,
     /// The lateness of the wakes of the conductor, given once its board is set.
     lateness: OnceLock<LatenessReader>,
+    /// The request that the loop publish its state, given once its board is set: what a wait
+    /// whose condition is not true asks by.
+    publish: OnceLock<PublishRequest>,
     tracks: ReaderTable<TrackRecord>,
     outputs: ReaderTable<OutputRecord>,
     /// The runs of the views, by track, then by stage.
@@ -1027,6 +1030,16 @@ impl StatusReader {
     /// thread; none before the board is set on a conductor.
     pub(crate) fn wait_precision(&self) -> Option<WaitPrecision> {
         self.shared.lateness.get().map(LatenessReader::precision)
+    }
+
+    /// Asks the loop to publish its state at its next cycle (`frame.state_published`), waking
+    /// it if it sleeps: what a wait whose condition is not true does once it counted itself
+    /// (`docs/design/frame.md` amendment 19 point 176). Nothing before the board is set on a
+    /// conductor.
+    pub(crate) fn ask_publication(&self) {
+        if let Some(request) = self.shared.publish.get() {
+            request.ask();
+        }
     }
 
     /// The newest record of every track that exists, in the order of their numbers, until
@@ -1149,6 +1162,7 @@ struct BoardTopics {
     source_restored: Option<TopicId>,
     master_fallback: Option<TopicId>,
     cadence_changed: Option<TopicId>,
+    state_published: Option<TopicId>,
 }
 
 /// Fixed (format): the word of a value an event does not hold (no group, no end to a sleep).
@@ -1178,27 +1192,25 @@ impl BoardTopics {
             source_restored: topic(super::CLOCK_SOURCE_RESTORED.name),
             master_fallback: topic(super::PHASE_MASTER_FALLBACK.name),
             cadence_changed: topic(super::CADENCE_CHANGED.name),
+            state_published: topic(super::STATE_PUBLISHED.name),
             registry,
         }
     }
 
     /// Emits `words` on `topic`, if the registry declares it, for the track `track` at its step
-    /// `tick`, carrying `invocation`; the barrier of the cycle first (`fenced`).
+    /// `tick`, carrying `invocation`. No barrier: a wait that is not true at once asks the loop
+    /// to publish its state (`frame.state_published`, `docs/design/frame.md` amendment 19 point
+    /// 176), which is what makes a transition it missed seen.
     fn emit(
         &self,
         topic: Option<TopicId>,
         (track, tick): (TrackId, u64),
         invocation: InvocationId,
         words: [u64; 4],
-        fenced: &mut bool,
     ) {
         let Some(topic) = topic else {
             return;
         };
-        if !*fenced {
-            std::sync::atomic::fence(Ordering::SeqCst);
-            *fenced = true;
-        }
         let [first, second, third, fourth] = words;
         let _ = self.registry.emit(
             topic,
@@ -1211,7 +1223,7 @@ impl BoardTopics {
 
     /// Says what changed of the stage `now` from the record `before`, written last: an image
     /// that failed, the case of its cadences. Two comparisons when nothing did.
-    fn say_output(&self, before: &OutputRecord, now: &OutputRecord, fenced: &mut bool) {
+    fn say_output(&self, before: &OutputRecord, now: &OutputRecord) {
         if now.case_changes != before.case_changes {
             self.emit(
                 self.cadence_changed,
@@ -1223,7 +1235,6 @@ impl BoardTopics {
                     now.case.unwrap_or(NO_WORD),
                     now.case_changes,
                 ],
-                fenced,
             );
         }
         if now.failed > before.failed {
@@ -1237,7 +1248,6 @@ impl BoardTopics {
                     now.failed,
                     0,
                 ],
-                fenced,
             );
         }
     }
@@ -1245,7 +1255,7 @@ impl BoardTopics {
     /// Says what changed of the conductor from the record `before`, written last, to `now`: a
     /// swap past its cap, the external source lost or back, the phase master fallen back. A few
     /// comparisons when nothing did.
-    fn say_conductor(&self, before: &ConductorRecord, now: &ConductorRecord, fenced: &mut bool) {
+    fn say_conductor(&self, before: &ConductorRecord, now: &ConductorRecord) {
         let at = (TrackId::MAIN, 0);
         let overran = now.tallies.main_service.swaps_overran;
         if overran > before.tallies.main_service.swaps_overran {
@@ -1254,7 +1264,6 @@ impl BoardTopics {
                 at,
                 InvocationId::NONE,
                 [overran, 0, 0, 0],
-                fenced,
             );
         }
         let kind = now
@@ -1262,13 +1271,7 @@ impl BoardTopics {
             .or(before.source)
             .map_or(NO_WORD, |source| source.kind.wide_word());
         if now.source_tally.losses > before.source_tally.losses {
-            self.emit(
-                self.source_lost,
-                at,
-                InvocationId::NONE,
-                [kind, 0, 0, 0],
-                fenced,
-            );
+            self.emit(self.source_lost, at, InvocationId::NONE, [kind, 0, 0, 0]);
         }
         if now.source_tally.restorations > before.source_tally.restorations {
             self.emit(
@@ -1276,7 +1279,6 @@ impl BoardTopics {
                 at,
                 InvocationId::NONE,
                 [kind, 0, 0, 0],
-                fenced,
             );
         }
         if now.master_fell_back && !before.master_fell_back {
@@ -1285,28 +1287,24 @@ impl BoardTopics {
                 at,
                 InvocationId::NONE,
                 [now.phase_master.map_or(NO_WORD, u64::from), 0, 0, 0],
-                fenced,
             );
         }
     }
 
     /// Says what changed on the track `id` of `conductor` from the record `before`, written
     /// last, to `now`, written just before: a step played, a state left or entered, a rate.
-    /// A full barrier before the first read of the readers of a topic in the cycle
-    /// (`fenced`), so that a wait that counted itself sees the record or hears the event. No
-    /// allocation; one atomic read for a topic nobody reads.
+    /// No allocation; one atomic read for a topic nobody reads.
     fn say(
         &self,
         conductor: &FrameConductor,
         (id, sim): (TrackId, &SimTrack),
         before: &TrackRecord,
         now: &TrackRecord,
-        fenced: &mut bool,
     ) {
         let track = u64::from(now.track);
         let next = now.progress.next_tick;
-        let mut emit = |topic: Option<TopicId>, invocation, words: [u64; 4]| {
-            self.emit(topic, (id, next), invocation, words, fenced);
+        let emit = |topic: Option<TopicId>, invocation, words: [u64; 4]| {
+            self.emit(topic, (id, next), invocation, words);
         };
         if next > before.progress.next_tick {
             emit(
@@ -1427,6 +1425,7 @@ impl StatusBoard {
             conductor: conductor.reader(),
             cycle: CycleWords::default(),
             lateness: OnceLock::new(),
+            publish: OnceLock::new(),
             tracks: ReaderTable::new(),
             outputs: ReaderTable::new(),
             views: ViewTable::new(),
@@ -1481,8 +1480,6 @@ impl StatusBoard {
             .cycle
             .store(&cycle_counts(conductor, &status, source, now, deadline));
         let marks = conductor.touched();
-        // Whether the barrier before the first event of the cycle was set.
-        let mut fenced = false;
         for at in marks.tracks.iter() {
             let Ok(raw) = u16::try_from(at) else {
                 break;
@@ -1501,7 +1498,7 @@ impl StatusBoard {
                     write_at(&mut self.tracks, &self.shared.tracks, at, record);
                     // Said once the record is written: a wait that hears it reads the state.
                     if let (Some(topics), Some(before)) = (&self.topics, before) {
-                        topics.say(conductor, (id, track), &before, &record, &mut fenced);
+                        topics.say(conductor, (id, track), &before, &record);
                     }
                     self.write_views(conductor, id, at);
                 }
@@ -1519,7 +1516,7 @@ impl StatusBoard {
                         .map(|written| written.last);
                     write_at(&mut self.outputs, &self.shared.outputs, rank, record);
                     if let (Some(topics), Some(before)) = (&self.topics, before) {
-                        topics.say_output(&before, &record, &mut fenced);
+                        topics.say_output(&before, &record);
                     }
                 }
                 // Its stage removed: said once.
@@ -1533,9 +1530,28 @@ impl StatusBoard {
             self.conductor.push(record);
             let before = self.conductor_last.replace(record);
             if let (Some(topics), Some(before)) = (&self.topics, before) {
-                topics.say_conductor(&before, &record, &mut fenced);
+                topics.say_conductor(&before, &record);
             }
         }
+        // Asked by a wait, after every record of the cycle: the event that makes it judge the
+        // state again. Never said otherwise.
+        if conductor.publication_asked()
+            && let Some(topics) = &self.topics
+        {
+            topics.emit(
+                topics.state_published,
+                (TrackId::MAIN, 0),
+                InvocationId::NONE,
+                [status.tally.cycles, 0, 0, 0],
+            );
+        }
+    }
+
+    /// Gives the board the request that the loop publish its state, when the board is set on
+    /// the conductor, off the frame.
+    pub(crate) fn read_requests(&mut self, request: PublishRequest) {
+        // Set once: the board is set on one conductor, once, and never given back.
+        let _ = self.shared.publish.set(request);
     }
 
     /// Reads the history of the tracks of the conductor through `history`, that of the images

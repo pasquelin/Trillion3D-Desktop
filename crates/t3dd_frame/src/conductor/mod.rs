@@ -44,6 +44,7 @@ pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings}
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
 pub(crate) use consumers::ConsumerListed;
 pub use consumers::{ConsumerLease, ConsumerState, LateFiller};
+pub(crate) use cycle::PublishRequest;
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
     OutputDrawing, TrackGraphs, TrackSlots, ViewRunState,

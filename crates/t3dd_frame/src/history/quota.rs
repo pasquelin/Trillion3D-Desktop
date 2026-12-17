@@ -82,6 +82,22 @@ impl QuotaHistory {
         }
     }
 
+    /// Its ring reserved anew for `steps` steps of `families` families, at least those it
+    /// followed: each family is written again at its next step, so that the new ring holds the
+    /// value in force at the start of its window. Off the steps.
+    pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize, families: usize) {
+        let families = families.max(self.written.len());
+        let counted = NonZeroUsize::new(families).unwrap_or(NonZeroUsize::MIN);
+        drop(
+            self.ring
+                .take_anew(t3dd_collections::SequencedRing::new(quotas_for(
+                    steps, counted,
+                ))),
+        );
+        self.written.clear();
+        self.written.resize(families, None);
+    }
+
     /// The box of this track leaves this ring: the next one numbers after it.
     pub(crate) fn retire(&self) {
         self.ring.retire();

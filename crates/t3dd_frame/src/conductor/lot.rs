@@ -28,7 +28,7 @@ use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
 use crate::commands::{MainServiceCounts, TrackControl};
-use crate::history::ImageShown;
+use crate::history::{HistoryWaits, ImageRecord, ImageShown};
 use crate::idle::ImagesWanted;
 use crate::interp::DisplayInstant;
 use crate::publish::{FeedReport, PublishCursor};
@@ -289,6 +289,53 @@ pub struct ServiceLoad {
     pub(crate) group_check: Option<Box<dyn GroupCheck>>,
     /// What node S0 found; none where no node S0 ran.
     pub(crate) group_verdict: Option<Result<(), FrameError>>,
+    /// The reserve anew of the rings of the history of the track the conductor asks: node S6
+    /// reserves them (`docs/design/frame.md` amendment 67 point 8).
+    pub(crate) history_reserve: Option<HistoryReserve>,
+}
+
+/// A reserve anew of the rings of the history of a track, made by node S6 of its lot of
+/// service, off the steps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct HistoryReserve {
+    /// The reserve of the conductor it is made for.
+    pub(crate) generation: u64,
+    /// The steps its ring of steps holds: `frame.history.span_ms` at the rate of the track.
+    pub(crate) steps: core::num::NonZeroUsize,
+    /// Whether node S6 made it.
+    pub(crate) done: bool,
+}
+
+/// The rings of images the lot of service of the main track reserves anew for the stages (node
+/// S6), and those the stages gave back, dropped there at the next lot: no ring is reserved nor
+/// dropped on the thread of the conductor.
+#[derive(Default)]
+pub(crate) struct ImageRings {
+    /// The reserve of the conductor they are made for.
+    pub(crate) generation: u64,
+    /// The records of each ring and how many to reserve, as the conductor asks at the launch.
+    pub(crate) wanted: Option<(core::num::NonZeroUsize, usize)>,
+    /// The rings reserved, which the conductor hands to the stages on the return.
+    pub(crate) fresh: Vec<SequencedRing<ImageRecord>>,
+    /// The rings the stages gave back: node S6 drops them, and keeps room for as many as it
+    /// reserves.
+    pub(crate) retired: Vec<SequencedRing<ImageRecord>>,
+}
+
+impl ImageRings {
+    /// Node S6: the rings given back dropped, those asked reserved. Off the steps; a test of an
+    /// `Option` when none is asked.
+    pub(crate) fn reserve(&mut self) -> bool {
+        self.retired.clear();
+        let Some((records, count)) = self.wanted.take() else {
+            return false;
+        };
+        self.fresh.clear();
+        self.fresh
+            .extend((0..count).map(|_| SequencedRing::new(records)));
+        self.retired.reserve(count);
+        true
+    }
 }
 
 /// What the clock of a track changes at its service point: the bounds
@@ -377,6 +424,12 @@ pub struct MainServiceLoad {
     /// clock that began, changed or ended in the series, as node S2 read them: the conductor
     /// follows them for the next lot of service of the track. Empty in general.
     pub(crate) clock_waits: Vec<(TrackId, ClockWaits)>,
+    /// The waits of `frame.history.span_ms` and `frame.history.image_rate_ceiling_hz` for the
+    /// reload of the rings of the history that began, changed or ended in the series, as node S2
+    /// read them: the conductor follows them.
+    pub(crate) history_waits: HistoryWaits,
+    /// The rings of images node S6 reserves anew for the stages.
+    pub(crate) image_rings: ImageRings,
     /// The tracks the conductor removed since the last lot of the main track, in exchange for its
     /// own list when the lot leaves: node S2 takes their values out of the registry of the
     /// settings (`track_removed`) before any birth, and leaves it empty (`frame.md` amendment 46).
@@ -423,6 +476,8 @@ impl MainServiceLoad {
             budget: LotBudget::default(),
             budget_step_ns: 0,
             clock_waits: Vec::with_capacity(tracks),
+            history_waits: HistoryWaits::default(),
+            image_rings: ImageRings::default(),
             removed: Vec::with_capacity(tracks),
         }
     }
@@ -495,7 +550,8 @@ pub(crate) const fn asks_service(wants_service: bool, wait_retry: bool) -> bool 
 /// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the
 /// reloads of the clock of each; a stage is never reloaded.
 pub(crate) fn reloads_for(tracks: usize) -> usize {
-    tracks.saturating_mul(CLOCK_RELOADS.len())
+    // And the rings of the history, said reloaded once for every track.
+    tracks.saturating_mul(CLOCK_RELOADS.len()).saturating_add(1)
 }
 
 /// The lists of the main service state, reserved off the frame while it is out in a lot of

@@ -11,7 +11,7 @@ use t3dd_collections::InlineVec;
 use t3dd_command::{Registry, WorldAccess, WorldRead};
 use t3dd_ecs::World;
 use t3dd_settings::PublishTarget;
-use t3dd_settings::commands::{PendingReload, SettingsService};
+use t3dd_settings::commands::{PendingCommonReload, PendingReload, SettingsService};
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use super::birth::{CompiledTrackGraphs, clear_costs, give_birth, give_costs};
@@ -19,6 +19,7 @@ use super::template::ServiceBindRefused;
 use crate::conductor::{
     ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
 };
+use crate::history::{FRAME_HISTORY, HistoryWaits};
 use crate::ring::{FrameRing, FrameSlot};
 use crate::settings::{FramePipelineSettings, FrameServiceSettings, read_copy};
 use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
@@ -190,6 +191,7 @@ impl ExclusiveTask for SettingsPublication {
             budget,
             counts,
             clock_waits,
+            history_waits,
             removed,
             ..
         } = load;
@@ -262,6 +264,7 @@ impl ExclusiveTask for SettingsPublication {
         // brought back within its bounds. None, and nothing is written.
         say_notes(service);
         take_clock_waits(service, clock_waits);
+        take_history_waits(service, history_waits);
         // A read of its own: the pass, the births and the closing of the pass took a time the
         // read of the budget cannot see.
         let ended = self.clock.now();
@@ -333,6 +336,18 @@ fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWa
             if let Some((_, held)) = waits.get_mut(at) {
                 held.tell(location, value.as_ref());
             }
+        }
+    }
+}
+
+/// The waits of `frame.history.span_ms` and `frame.history.image_rate_ceiling_hz` for the
+/// reload of the rings of the history that began, changed or ended in the series, into `waits`
+/// for the conductor: one read of an empty list when none moved.
+fn take_history_waits(service: &SettingsService, waits: &mut HistoryWaits) {
+    let index = service.registry().decl_index();
+    for PendingCommonReload { key, value } in service.pending_common_reloads(FRAME_HISTORY) {
+        if let Some(location) = index.location(*key) {
+            waits.tell(location, value.as_ref());
         }
     }
 }
@@ -542,8 +557,26 @@ impl ExclusiveTask for ServiceEnd {
         let TrackLot {
             world,
             service: served,
+            history,
             ..
         } = lot;
+        // The rings of the history reserved anew, those before dropped here, off the steps
+        // (`docs/design/frame.md` amendment 67 point 8).
+        if let Some(reserve) = served.history_reserve.as_mut() {
+            if let Some(history) = history.as_mut() {
+                let families = world
+                    .resource::<crate::family::FamilySteps>()
+                    .map_or(0, |steps| steps.family_count());
+                history.reserve_anew(reserve.steps, families);
+            }
+            reserve.done = true;
+            served.progress = served.progress.saturating_add(1);
+        }
+        if let Some(load) = served.main.as_deref_mut()
+            && load.image_rings.reserve()
+        {
+            served.progress = served.progress.saturating_add(1);
+        }
         if let Some(reload) = served.clock_reload.as_mut() {
             let before = reload.done;
             served.new_ring = take_reload(world, track, reload);

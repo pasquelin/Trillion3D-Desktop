@@ -44,7 +44,7 @@ pub(crate) const CLOCK_RELOADS: [ReloadTarget; 2] = [FRAME_SLOTS, TRACK_CLOCK];
 /// service tells, nothing changed), the value that waits, or, in what a lot of service tells
 /// only, the end of the wait.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-enum Waiting<T> {
+pub(crate) enum Waiting<T> {
     #[default]
     Nothing,
     Value(T),
@@ -61,7 +61,11 @@ impl<T: Copy + PartialEq> Waiting<T> {
     /// What a lot of service tells of the setting: the value that waits, read by `read`, when
     /// one is told (a value no setting of the build gives changes nothing), or the end of the
     /// wait.
-    fn tell(&mut self, told: Option<&SettingValue>, read: fn(&SettingValue) -> Option<T>) {
+    pub(crate) fn tell(
+        &mut self,
+        told: Option<&SettingValue>,
+        read: fn(&SettingValue) -> Option<T>,
+    ) {
         match told {
             Some(value) => {
                 if let Some(value) = read(value) {
@@ -74,7 +78,7 @@ impl<T: Copy + PartialEq> Waiting<T> {
 
     /// What `newer`, told by a later lot of service, makes of the wait kept: replaced by its
     /// value, emptied by its end, kept when it tells nothing.
-    fn follow(&mut self, newer: Self) {
+    pub(crate) fn follow(&mut self, newer: Self) {
         match newer {
             Self::Nothing => {}
             Self::Value(_) => *self = newer,
@@ -83,7 +87,7 @@ impl<T: Copy + PartialEq> Waiting<T> {
     }
 
     /// The value that waits.
-    fn value(self) -> Option<T> {
+    pub(crate) fn value(self) -> Option<T> {
         match self {
             Self::Value(value) => Some(value),
             Self::Nothing | Self::Ended => None,
@@ -216,7 +220,7 @@ fn put<T>(field: &mut T, read: Option<T>) {
 }
 
 /// A whole number of 32 bits, as a setting holds it.
-fn whole(value: &SettingValue) -> Option<u32> {
+pub(crate) fn whole(value: &SettingValue) -> Option<u32> {
     value
         .as_unsigned()
         .and_then(|value| u32::try_from(value).ok())

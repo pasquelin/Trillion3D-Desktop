@@ -2,11 +2,11 @@
 //! `frame.wait`, which waits on them (`docs/design/frame.md` amendment 14 point 133, amendment
 //! 17 points 159 and 161).
 
-use t3dd_command::SourceId;
-use t3dd_command::test_support::{listen, result_now};
+use t3dd_command::test_support::{interface_person, listen, result_now};
+use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, SourceId, Status};
 use t3dd_frame::commands::{
-    FramePauseCommand, FrameStepCommand, FrameWaitCommand, STAGE_FAILED, TRACK_PAUSED,
-    TRACK_RESUMED, TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, WaitResult,
+    FramePauseCommand, FrameStepCommand, FrameWaitCommand, STAGE_FAILED, STATE_PUBLISHED,
+    TRACK_PAUSED, TRACK_RESUMED, TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, WaitResult,
 };
 
 use super::bench::Bench;
@@ -66,6 +66,90 @@ fn the_board_says_steps_and_a_pause_with_its_call() {
         // Nothing is said while it stays paused.
         let last = ticks.last().map_or(0, |event| event.payload[2]);
         assert!(last < said.payload[1], "no step said after the pause");
+    });
+}
+
+/// What `frame.wait` answers to `args` from `source`, which may wait: a pending answer when the
+/// condition is not true at once.
+fn wait_from(bench: &Bench, source: &mut CallSource, args: &str) -> Box<Envelope> {
+    match bench
+        .status
+        .call(source, CallRequest::json(FrameWaitCommand::NAME, args))
+    {
+        CallTicket::Ready(envelope) => envelope,
+        CallTicket::Queued(_) => panic!("a wait on topics answers at once"),
+    }
+}
+
+/// A wait whose condition is not true when it counts itself asks the loop to publish its state:
+/// the next cycle says `frame.state_published` after its records, once, and the wait is judged
+/// again on it; it answers when its condition holds, at the cycle that makes it hold, never at
+/// its deadline, and never a false answer (`docs/design/frame.md` amendment 19 point 176).
+#[test]
+fn wait_never_answers_false() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("l6b.topics.published", false);
+        bench.steps_of_time(2);
+        let (topics, mut sorter) =
+            listen(&bench.status, &[STATE_PUBLISHED.name], SourceId::live(8))
+                .unwrap_or_else(|said| panic!("{said}"));
+        let mut source = interface_person();
+        let raw = track.to_raw();
+        let waiting = wait_from(
+            &bench,
+            &mut source,
+            &format!(r#"{{"track":"{raw}","ticks":3,"wait_ms":60000}}"#),
+        );
+        assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+        // The cycle after the wait says the state published, once.
+        bench.step();
+        bench.status.sort_events(&mut sorter);
+        let published = bench.status.read_events(&topics, 0, usize::MAX).events;
+        assert_eq!(
+            published.len(),
+            1,
+            "one publication asked, one said: {published:?}"
+        );
+        // Until its steps are played, no answer; then the answer, reached.
+        let mut answer = None;
+        for _ in 0..8 {
+            bench.step();
+            bench.status.sort_events(&mut sorter);
+            if let Some(answered) = bench.status.service_waits(&mut source).pop() {
+                answer = Some(answered);
+                break;
+            }
+        }
+        let answered = answer.unwrap_or_else(|| panic!("the wait answers before its deadline"));
+        assert_eq!(answered.invocation, waiting.invocation);
+        let found = answered
+            .result_as::<WaitResult>()
+            .unwrap_or_else(|| panic!("the answer of the wait: {answered:?}"));
+        assert!(found.reached, "never a false answer: {found:?}");
+        // The wait asked once: nothing more is said.
+        bench.steps_of_time(4);
+        bench.status.sort_events(&mut sorter);
+        let after = bench.status.read_events(&topics, 0, usize::MAX).events;
+        assert_eq!(after.len(), 1, "said only when asked: {after:?}");
+    });
+}
+
+/// A thousand cycles without a wait: the loop never says `frame.state_published`.
+#[test]
+fn waits_cost_the_loop_nothing_without_a_waiter() {
+    within(|| {
+        let mut bench = Bench::new();
+        let _ = bench.track("l6b.topics.no_wait", false);
+        let (topics, mut sorter) =
+            listen(&bench.status, &[STATE_PUBLISHED.name], SourceId::live(9))
+                .unwrap_or_else(|said| panic!("{said}"));
+        for _ in 0..1_000 {
+            bench.step();
+        }
+        bench.status.sort_events(&mut sorter);
+        let said = bench.status.read_events(&topics, 0, usize::MAX).events;
+        assert!(said.is_empty(), "no publication without a wait: {said:?}");
     });
 }
 

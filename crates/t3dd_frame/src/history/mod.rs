@@ -17,8 +17,10 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::{MonotonicClock, Nanos, Rate, TickIndex};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingReader, SequencedRing};
 use t3dd_ecs::World;
+use t3dd_settings::{FieldIndex, ReloadTarget, SettingSetDecl, SettingValue};
 
 use crate::clock::{RateAnchor, RealAnchor, tick_start};
+use crate::step::{Waiting, whole};
 
 mod image;
 mod quota;
@@ -30,6 +32,56 @@ pub(crate) use quota::{QuotaHistory, QuotaRecord};
 /// The writer of the history of the images of a stage, in the entry the conductor keeps of it.
 pub(crate) type ImageHistory = HistoryRing<ImageRecord>;
 use crate::settings::{FrameHistorySettings, read_copy};
+
+/// Fixed (format): the resource whose reload reserves the rings of the history anew
+/// (`frame.history.span_ms`, `frame.history.image_rate_ceiling_hz`), as their declarations
+/// name it.
+pub(crate) const FRAME_HISTORY: ReloadTarget = ReloadTarget::Resource("frame_history");
+
+/// The waits of `frame.history.span_ms` and `frame.history.image_rate_ceiling_hz` for the
+/// reload of the rings (`FRAME_HISTORY`): what node S2 of the main track reads of them in a
+/// series (`SettingsService::pending_common_reloads`), then what the conductor keeps until every
+/// ring is reserved anew and it says them reloaded. Empty, it changes nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct HistoryWaits {
+    span_ms: Waiting<u32>,
+    ceiling_hz: Waiting<u32>,
+}
+
+impl HistoryWaits {
+    /// Takes what a series told of the setting at `location` (its set and its field), when it
+    /// is one of the two: `Some` value that waits, or `None` for the end of its wait.
+    pub(crate) fn tell(
+        &mut self,
+        location: (&'static SettingSetDecl, FieldIndex),
+        told: Option<&SettingValue>,
+    ) {
+        let is = |setting: t3dd_settings::SettingRef| {
+            core::ptr::eq(setting.set, location.0) && setting.field == location.1
+        };
+        if is(FrameHistorySettings::SPAN_MS) {
+            self.span_ms.tell(told, whole);
+        } else if is(FrameHistorySettings::IMAGE_RATE_CEILING_HZ) {
+            self.ceiling_hz.tell(told, whole);
+        }
+    }
+
+    /// The waits kept, followed by what a later lot of service told (`newer`): a value told
+    /// replaces the one kept, an end told empties it.
+    pub(crate) fn follow(&mut self, newer: Self) {
+        self.span_ms.follow(newer.span_ms);
+        self.ceiling_hz.follow(newer.ceiling_hz);
+    }
+
+    /// `spans`, `(span_ms, image_rate_ceiling_hz)`, with the values that wait in place of its
+    /// own.
+    pub(crate) fn over(self, spans: (u32, u32)) -> (u32, u32) {
+        (
+            self.span_ms.value().unwrap_or(spans.0),
+            self.ceiling_hz.value().unwrap_or(spans.1),
+        )
+    }
+}
 
 /// Fixed (format): the word of a value absent from a record (an hour not noted, a step due at
 /// no real instant).
@@ -313,6 +365,18 @@ impl<R: FixedRecord> HistoryRing<R> {
             .store(self.base + self.ring.newest(), Ordering::Release);
     }
 
+    /// Takes `ring`, reserved anew, in place of its own, which it gives back: the box hands the
+    /// new one to the readers, its numbers after those of the ring before, through the queue of
+    /// one place; no lock, no allocation (`docs/design/frame.md` amendment 67 point 8).
+    pub(crate) fn take_anew(&mut self, ring: SequencedRing<R>) -> SequencedRing<R> {
+        self.base += self.ring.newest();
+        self.post.post(PostedRing {
+            reader: ring.reader(),
+            base: self.base,
+        });
+        core::mem::replace(&mut self.ring, ring)
+    }
+
     /// Writes `record`: its words and the two barriers of the ring.
     #[inline]
     pub(crate) fn push(&mut self, record: R) {
@@ -382,6 +446,16 @@ impl StepHistory {
         self.ring.retire();
         if let Some(quotas) = &self.quotas {
             quotas.retire();
+        }
+    }
+
+    /// Its rings reserved anew for `steps` steps, the rings before dropped here: node S6, in a
+    /// lot of service, off the steps (`docs/design/frame.md` amendment 67 point 8). The ring of
+    /// the quotas follows the families the world of the track holds now.
+    pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize, families: usize) {
+        drop(self.ring.take_anew(SequencedRing::new(steps)));
+        if let Some(quotas) = self.quotas.as_mut() {
+            quotas.reserve_anew(steps, families);
         }
     }
 

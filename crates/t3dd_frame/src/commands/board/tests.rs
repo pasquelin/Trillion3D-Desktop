@@ -833,14 +833,13 @@ fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
         source_tally: SourceTally::default(),
         tallies: ConductorTallies::default(),
     };
-    let mut fenced = false;
     // Nothing changed: nothing said.
-    said.say_conductor(&before, &before, &mut fenced);
+    said.say_conductor(&before, &before);
     let mut now = before;
     now.tallies.main_service.swaps_overran = 1;
     now.source_tally.losses = 1;
     now.master_fell_back = true;
-    said.say_conductor(&before, &now, &mut fenced);
+    said.say_conductor(&before, &now);
     let back = ConductorRecord {
         source_tally: SourceTally {
             losses: 1,
@@ -848,7 +847,7 @@ fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
         },
         ..now
     };
-    said.say_conductor(&now, &back, &mut fenced);
+    said.say_conductor(&now, &back);
     let output = OutputRecord {
         live: true,
         output: 2,
@@ -865,21 +864,20 @@ fn the_board_says_what_changed_of_the_conductor_and_of_a_stage() -> Outcome {
         case: None,
         period_ns: Some(16_666_667),
     };
-    said.say_output(&output, &output, &mut fenced);
+    said.say_output(&output, &output);
     said.say_output(
         &output,
         &OutputRecord {
             failed: 1,
             ..output
         },
-        &mut fenced,
     );
     let measured = OutputRecord {
         case_changes: 1,
         case: Some(3),
         ..output
     };
-    said.say_output(&output, &measured, &mut fenced);
+    said.say_output(&output, &measured);
     registry.sort_events(&mut sorter);
     let events = registry.read_events(&topics, 0, usize::MAX).events;
     let mut seen: Vec<(u16, [u64; 3])> = events
