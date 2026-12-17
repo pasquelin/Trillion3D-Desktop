@@ -88,8 +88,8 @@ fn a_link_taken_off_detaches() -> Outcome {
         placement([1.0, 0.0, 0.0], 0.0, [1.0; 3]),
         Some(root),
     )?;
-    let b = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), Some(root))?;
-    let grand = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), Some(b))?;
+    let b = spawn(&mut world, at_origin(), Some(root))?;
+    let grand = spawn(&mut world, at_origin(), Some(b))?;
     world.run(&PROPAGATE)?;
     assert_eq!(global(&mut world, a)?.position.to_array(), [11.0, 0.0, 0.0]);
     world.set_parent_now(b, None, ChildPlace::Last)?;
@@ -182,7 +182,7 @@ fn set_parent_to_a_descendant_is_refused_and_keeps_the_old_parent() -> Outcome {
 fn set_parent_to_a_dead_parent_is_refused() -> Outcome {
     let mut world = world()?;
     let line = three_of_a_line(&mut world)?;
-    let gone = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), None)?;
+    let gone = spawn(&mut world, at_origin(), None)?;
     world.destroy_now(gone)?;
     assert_eq!(
         world.set_parent_now(line[1], Some(gone), ChildPlace::Last),
@@ -197,7 +197,7 @@ fn set_parent_beside_a_dead_sibling_is_no_such_row() -> Outcome {
     let mut world = world()?;
     let line = three_of_a_line(&mut world)?;
     let [root, a, _] = line;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
+    let here = at_origin();
     let sibling = spawn(&mut world, here, Some(root))?;
     world.destroy_now(sibling)?;
     assert_eq!(
@@ -212,7 +212,7 @@ fn set_parent_beside_a_dead_sibling_is_no_such_row() -> Outcome {
 #[test]
 fn a_link_to_a_stale_parent_is_refused_by_the_keeper() -> Outcome {
     let mut world = world()?;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
+    let here = at_origin();
     let gone = spawn(&mut world, here, None)?;
     world.destroy_now(gone)?;
     let orphan = spawn(&mut world, here, Some(gone))?;
@@ -236,7 +236,7 @@ fn a_parent_changed_moves_the_subtree() -> Outcome {
         placement([0.0, 100.0, 0.0], 0.0, [1.0; 3]),
         None,
     )?;
-    let sibling = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), Some(second))?;
+    let sibling = spawn(&mut world, at_origin(), Some(second))?;
     let moved = spawn(
         &mut world,
         placement([1.0, 0.0, 0.0], 0.0, [1.0; 3]),
@@ -304,7 +304,7 @@ fn edits_rewrite_only_the_touched_links() -> Outcome {
         let here = placement([f64::from(at), 1.0, 0.0], 0.2, [1.0; 3]);
         children.push(spawn(&mut world, here, Some(root))?);
     }
-    let leaf = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), None)?;
+    let leaf = spawn(&mut world, at_origin(), None)?;
     let written = |world: &World| {
         world
             .hierarchy_status()
