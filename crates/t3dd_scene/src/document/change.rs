@@ -9,13 +9,14 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::{BaseError, FieldPath, IdSource, RawHandle, StableId};
-use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes, ReferenceJudgments};
+use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJudgments};
 use t3dd_reflect::Reflect;
 
 use crate::document::Document;
 use crate::document::compact::{WithTexts, moved};
 use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
+use crate::document::snapshot::RemovedRows;
 use crate::document::store::{
     AS_READ, CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord,
     ObjectSlot, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of,
@@ -937,22 +938,30 @@ impl Document {
         self.unlink(top);
         self.remove_descendants(parent, size);
         for &at in subtree {
-            self.drop_components(at)?;
+            self.drop_components(at, None)?;
             self.free_record(at);
         }
         Ok(())
     }
 
     /// Takes every component off the record `at`, from the last: each one taken off leaves the
-    /// others in place.
-    pub(crate) fn drop_components(&mut self, at: u32) -> Result<(), DocumentError> {
+    /// others in place. With `removed`, each value is moved there, never dropped
+    /// (`RemovedRows`).
+    pub(crate) fn drop_components(
+        &mut self,
+        at: u32,
+        mut removed: Option<&mut RemovedRows>,
+    ) -> Result<(), DocumentError> {
         while let Some(key) = self
             .records
             .get(at as usize)
             .and_then(|record| self.links_of(record).last())
             .map(|link| link.key)
         {
-            self.drop_component(at, key)?;
+            let into = removed
+                .as_deref_mut()
+                .and_then(|removed| removed.column(key));
+            self.drop_component_into(at, key, into)?;
         }
         Ok(())
     }
@@ -972,6 +981,17 @@ impl Document {
     /// Takes the component `key` off the record `at`: its row given back, the row that takes
     /// its place given to its owner.
     fn drop_component(&mut self, at: u32, key: ComponentKey) -> Result<bool, DocumentError> {
+        self.drop_component_into(at, key, None)
+    }
+
+    /// As `drop_component`, the value moved to `into` (a column of its type) when it is given,
+    /// instead of dropped.
+    fn drop_component_into(
+        &mut self,
+        at: u32,
+        key: ComponentKey,
+        into: Option<&mut dyn DetachedColumn>,
+    ) -> Result<bool, DocumentError> {
         let Some((start, end)) = self.records.get(at as usize).map(|record| record.links) else {
             return Ok(false);
         };
@@ -990,7 +1010,10 @@ impl Document {
             .and_then(Option::as_mut)
             .ok_or(DocumentError::Ecs(EcsError::NoComponent))?;
         let last = column.values.len().saturating_sub(1);
-        column.values.swap_remove(row)?;
+        match into {
+            Some(into) => column.values.swap_remove_into(row, into)?,
+            None => column.values.swap_remove(row)?,
+        }
         column.owners.swap_remove(row as usize);
         let moved_owner = (row != last)
             .then(|| column.owners.get(row as usize).copied())

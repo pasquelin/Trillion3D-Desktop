@@ -2911,7 +2911,11 @@ fn a_followed_save_fills_the_room_a_former_one_released() -> Outcome {
     let recorded = state.record(&mut saved, &mut document, &types);
     recorded.outcome?;
     // In a job: emptied, its buffers kept.
-    let room = recorded.released.ok_or("released")?.into_room();
+    let room = recorded
+        .released
+        .ok_or("released")?
+        .into_room()
+        .ok_or("a room")?;
     let settings = SceneSaveSettings::default();
     // Refused, or nothing to do: the room stays the caller's, never freed in the frame.
     let mut room = Some(room);
@@ -3136,12 +3140,122 @@ fn an_abandoned_save_gives_its_copy_back() -> Outcome {
         return Err("a save under another path is begun".into());
     };
     run.copy_at_node(&document, &types, NanoDuration(0))?;
-    let released = run.abandon().ok_or("the copy given back")?;
+    let released = run.abandon(&mut state, &mut document);
     assert!(!state.saves());
     std::thread::spawn(move || drop(released.into_document()))
         .join()
         .map_err(|_| "the drop of the copy")?;
     let options = followed_at("scenes/copy-2.scene.toml", 81)?;
     assert!(save_all(&mut document, &mut state, options, &storage, &types)?.is_some());
+    Ok(())
+}
+
+/// The frees `work` makes on this thread: the allocations it made, less those it still holds.
+fn frees_of(work: impl FnOnce()) -> Outcome<i64> {
+    let counted = ::allocation_counter::measure(work);
+    Ok(i64::try_from(counted.count_total)? - counted.count_current)
+}
+
+/// The end of a followed save frees nothing of the values the objects changed since the copy
+/// replace in it: they leave with the `Released`, moved, not dropped. Each crate holds two
+/// buffers (its label, its tags): dropped, 32 objects changed would free 64 of them; the frees
+/// of the boundary stay those of the buffers that grow, fewer than the objects changed.
+#[test]
+fn a_followed_save_frees_no_value_of_the_objects_taken_again() -> Outcome {
+    let types = types()?;
+    let mut frees = Vec::new();
+    for changes in [4_u64, 32] {
+        let storage = MemoryStorage::new();
+        let path = project_path("scenes/crates.scene.toml")?;
+        put(&storage, &path, crates(64).as_bytes())?;
+        let (mut document, mut state) = opened(&storage, &path, &types)?;
+        let options = followed_at("scenes/copy.scene.toml", 83)?;
+        let work = copied(&mut document, &mut state, options, &types)?.ok_or("the work")?;
+        for rank in 1..=changes {
+            let slot = document
+                .find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank))
+                .ok_or("a crate")?;
+            document.set_name(slot, Some("renamed"))?;
+        }
+        let mut saved = run_work(work, &storage)?;
+        let mut recorded = None;
+        frees.push(frees_of(|| {
+            recorded = Some(state.record(&mut saved, &mut document, &types));
+        })?);
+        let recorded = recorded.ok_or("recorded")?;
+        recorded.outcome?;
+        let released = recorded.released.ok_or("released")?;
+        std::thread::spawn(move || drop(released))
+            .join()
+            .map_err(|_| "the drop of what the save released")?;
+    }
+    let (few, many) = (frees.first().copied(), frees.last().copied());
+    assert!(
+        many.zip(few).is_some_and(|(many, few)| many - few < 28),
+        "{frees:?}"
+    );
+    assert!(many.is_some_and(|many| many < 32), "{frees:?}");
+    Ok(())
+}
+
+/// The arena of the blocks kept as their file had them, built again at the end of a save once
+/// most migrated objects are touched, leaves with the `Released`: the bytes freed at the
+/// boundary are the same for 16 migrated objects and for 256.
+#[test]
+fn a_save_frees_no_arena_of_the_blocks_as_read_at_the_boundary() -> Outcome {
+    let types = types()?;
+    let migrations = crate_migrations()?;
+    let mut freed = Vec::new();
+    for count in [16_u64, 256] {
+        let mut text = String::from(
+            "format = \"t3dd.scene.v1\"\nid = \"0aa0aa0aa0aa0aa0-0000000000000003\"\n",
+        );
+        for rank in 1..=count {
+            let _ = write!(
+                text,
+                "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\n\
+                 \n# the old crate {rank}\n[object.\"test.crate@1\"]\nlabel = \"c{rank}\"\n\
+                 weight = {rank}.5 # in kilograms\ntags = []\ncount = {rank}\n"
+            );
+        }
+        let storage = MemoryStorage::new();
+        let path = project_path("scenes/old.scene.toml")?;
+        put(&storage, &path, text.as_bytes())?;
+        let (mut document, _) = open_document(&text, &types, &migrations)?;
+        let mut state = SavedState::opened(
+            FileStamp {
+                path: path.clone(),
+                hash: ContentHash::of(text.as_bytes()),
+            },
+            document.revision(),
+        );
+        document.advance_revision();
+        for rank in 1..=count {
+            let slot = document
+                .find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank))
+                .ok_or("a crate")?;
+            document.set_name(slot, Some("touched"))?;
+        }
+        let mut saved = save_all(
+            &mut document,
+            &mut state,
+            SaveOptions::default(),
+            &storage,
+            &types,
+        )?
+        .ok_or("a save")?;
+        let mut recorded = None;
+        let counted = ::allocation_counter::measure(|| {
+            recorded = Some(state.record(&mut saved, &mut document, &types));
+        });
+        freed.push(i64::try_from(counted.bytes_total)? - counted.bytes_current);
+        let recorded = recorded.ok_or("recorded")?;
+        recorded.outcome?;
+        let released = recorded.released.ok_or("the old arena released")?;
+        std::thread::spawn(move || drop(released))
+            .join()
+            .map_err(|_| "the drop of the old arena")?;
+    }
+    assert_eq!(freed.first(), freed.last(), "{freed:?}");
     Ok(())
 }

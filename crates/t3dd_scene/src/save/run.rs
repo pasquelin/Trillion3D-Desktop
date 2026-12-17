@@ -24,7 +24,7 @@ use t3dd_ecs::FrozenTypes;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot, SnapshotRoom, Take};
+use crate::document::{Document, DocumentKey, Released, Renewed, SaveSnapshot, SnapshotRoom, Take};
 use crate::index::DocumentIndex;
 use crate::save::error::SaveError;
 use crate::save::files::{OnDisk, SaveFile, check_path_length, check_unchanged, on_disk};
@@ -212,7 +212,7 @@ impl SavedState {
         if saved.followed {
             if let Some(mut renewed) = saved.renewed.take() {
                 match document.take_renewed(&mut renewed, types) {
-                    Take::Taken(old) => released = Some(Released::of(old, Some(renewed))),
+                    Take::Taken(old) => released = Some(old.with_renewed(renewed)),
                     Take::Replaced(copy) => {
                         document.stop_watch();
                         return Recorded {
@@ -222,13 +222,13 @@ impl SavedState {
                     }
                     Take::Nothing => saved.renewed = Some(renewed),
                     // The document is as it was before the end of the save: its copy, part
-                    // taken, comes back; the session stays on its file.
+                    // taken, comes back with the identities it gave; the session stays on its
+                    // file.
                     Take::Failed(error, copy) => {
                         document.stop_watch();
-                        saved.renewed = Some(renewed);
                         return Recorded {
                             outcome: Err(error.into()),
-                            released: Some(Released::of(copy, None)),
+                            released: Some(copy.with_renewed(renewed)),
                         };
                     }
                 }
@@ -239,7 +239,10 @@ impl SavedState {
             self.hash = Some(saved.file.hash);
             self.shards.clone_from(&saved.shards);
         }
-        document.purge_origins();
+        // The old arena of the blocks as read, when built again, leaves with the rest.
+        if let Some(arena) = document.purge_origins() {
+            released = Some(released.unwrap_or_default().with_arena(arena));
+        }
         Recorded {
             outcome: Ok(self.is_clean(document)),
             released,
@@ -441,13 +444,23 @@ impl SaveRun {
         &mut self.snapshot
     }
 
-    /// Gives the save up before its job: the save ends (its token dropped), and its copy, whole
-    /// or in part, comes back to drop off the thread of the frame, in a job of the service
-    /// family — never freed with the run. `None` once the copy went to the job (`take_work`).
-    pub fn abandon(mut self: Box<Self>) -> Option<Released> {
-        self.snapshot
-            .take_copy()
-            .map(|copy| Released::of(copy, None))
+    /// Gives the save up before its job, at the boundary: the save ends — its token dropped,
+    /// its mark gone from `saved`, the note of the changes of a followed save stopped
+    /// (`SavedState::save_ended`) —, and the run comes back whole, its copy (whole or in part)
+    /// and what it planned, to drop off the thread of the frame, in a job of the service
+    /// family: nothing of it is freed here.
+    pub fn abandon(
+        mut self: Box<Self>,
+        saved: &mut SavedState,
+        document: &mut Document,
+    ) -> Released {
+        drop(self.token.take());
+        saved.save_ended(document);
+        let released = match self.snapshot.take_copy() {
+            Some(copy) => Released::of(copy, None),
+            None => Released::default(),
+        };
+        released.with_rest(self)
     }
 
     /// Copies pages at the boundary of the edit track, under `scene.save.snapshot_budget_fraction`
@@ -741,41 +754,6 @@ fn oversized(files: &[SaveFile<'_>], warn_bytes: u64) -> Vec<(StoragePath, u64)>
             (size > warn_bytes).then(|| (file.path.clone(), size))
         })
         .collect()
-}
-
-/// A document the session no longer needs — the one a followed copy replaced, a copy not
-/// taken, the one a reload replaced or the one it read and could not apply —, whole, with the
-/// identities a renewal gave: the host drops it off the thread of the frame, in a job of the
-/// service family, so that its millions of buffers are never freed in a frame; or empties it
-/// there as the room of the next copy (`into_room`, `begin_save_in`).
-pub struct Released {
-    document: Box<Document>,
-    renewed: Option<Renewed>,
-}
-
-impl Released {
-    /// `document`, and the identities `renewed` gave, released together.
-    pub(crate) fn of(document: Box<Document>, renewed: Option<Renewed>) -> Self {
-        Self { document, renewed }
-    }
-
-    /// The document, for the job that drops it.
-    pub fn into_document(self) -> Document {
-        *self.document
-    }
-
-    /// The document emptied, its buffers kept, as the room the copy of a next save fills
-    /// (`begin_save_in`): the emptying frees its values, so it runs in the job.
-    pub fn into_room(self) -> SnapshotRoom {
-        drop(self.renewed);
-        SnapshotRoom::emptied(self.document)
-    }
-}
-
-impl core::fmt::Debug for Released {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("Released")
-    }
 }
 
 /// What a save did: the content of the event `scene.saved {document, revision, files, bytes}`.

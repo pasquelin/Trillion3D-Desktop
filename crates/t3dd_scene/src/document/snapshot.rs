@@ -20,7 +20,7 @@
 use t3dd_base::{IdSource, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::{BitSet, FastMap};
 use t3dd_command::Revision;
-use t3dd_ecs::{ComponentKey, FrozenTypes};
+use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
 
 use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
@@ -533,7 +533,8 @@ impl Document {
         self.compact_dead_factor = old.compact_dead_factor;
         self.exchange_session(&mut old);
         let mut changed = core::mem::take(&mut old.watch.places);
-        if old.watch.from.is_none_or(|from| from > renewed.revision) {
+        let noted = old.watch.from.is_some_and(|from| from <= renewed.revision);
+        if !noted {
             // No note from the copy on: every record is read for its revision.
             changed.clear();
             for (at, record) in (0_u32..).zip(&old.records) {
@@ -573,17 +574,28 @@ impl Document {
         }
         self.first_root = old.first_root;
         let mut places = core::mem::take(&mut self.work.id_places);
-        let taken_again = self.take_again(&old, types, &renewed.ids, &changed, &mut places);
+        let mut removed = RemovedRows::default();
+        let taken_again = self.take_again(
+            &old,
+            types,
+            &renewed.ids,
+            &changed,
+            (&mut places, &mut removed),
+        );
         self.work.id_places = places;
         if let Err(error) = taken_again {
             // The copy holds a part of the changes: the open document goes back in place as it
-            // was — its notes, its free places, its buffers —, the copy comes back whole.
+            // was — its notes, its free places, its buffers —, the copy comes back whole, with
+            // the values it gave up. A list found by revision was never a note: none goes back.
+            if !noted {
+                changed.clear();
+            }
             old.watch.places = changed;
             self.work.kin = kin;
             self.work.climbed = climbed;
             self.exchange_session(&mut old);
             core::mem::swap(self, &mut *old);
-            return Take::Failed(error, old);
+            return Take::Failed(error, Released::parts(old, removed));
         }
         for &at in &kin {
             self.step();
@@ -605,7 +617,7 @@ impl Document {
         self.work.kin = kin;
         self.work.climbed = climbed;
         self.compact_if_wasteful();
-        Take::Taken(old)
+        Take::Taken(Released::parts(old, removed))
     }
 
     /// Exchanges with `other` what stays with the session through a take: its free places and
@@ -623,14 +635,15 @@ impl Document {
     /// the copy held another object of the document (a subtree removed and given back swaps
     /// their places) never meets that one still in the index; the blocks the copy kept as read
     /// for a place emptied are dead room from then (`MigratedOrigins::note_left`). The part of
-    /// `take_renewed` that may fail; `places` is a buffer.
+    /// `take_renewed` that may fail; `places` is a buffer, `removed` takes the values of the copy
+    /// that the objects taken again replace.
     fn take_again(
         &mut self,
         old: &Document,
         types: &FrozenTypes,
         renewed: &FastMap<StableId, StableId>,
         changed: &[u32],
-        places: &mut Vec<IdPlace>,
+        (places, removed): (&mut Vec<IdPlace>, &mut RemovedRows),
     ) -> Result<(), DocumentError> {
         for &at in changed {
             self.step();
@@ -640,7 +653,11 @@ impl Document {
                 if record.revision == AS_READ {
                     self.origins.note_left(at);
                 }
-                self.drop_components(at)?;
+                // The values of the copy go to `removed`, never dropped in the frame.
+                for link in self.links_of(&record) {
+                    removed.prepare(link.key, types)?;
+                }
+                self.drop_components(at, Some(removed))?;
                 self.drop_record_room(at);
             }
         }
@@ -917,18 +934,18 @@ impl Document {
     /// passes over them, their record no longer as read —; the arena is built again, whole,
     /// only when its dead room passes the factor of compaction, as the texts of the document
     /// are: nothing walked otherwise, a cost that follows what changed, not what was migrated.
-    pub(crate) fn purge_origins(&mut self) {
+    pub(crate) fn purge_origins(&mut self) -> Option<String> {
         let factor = usize::try_from(self.compact_dead_factor).unwrap_or(usize::MAX);
         if !self.origins.wasteful(factor) {
-            return;
+            return None;
         }
         let records = &self.records;
         self.steps_of(self.origins.origins.len());
-        self.origins.rebuild(|at| {
+        Some(self.origins.rebuild(|at| {
             records
                 .get(at as usize)
                 .is_some_and(|record| record.has(flag::LIVE) && record.revision == AS_READ)
-        });
+        }))
     }
 }
 
@@ -965,11 +982,119 @@ impl core::fmt::Debug for SnapshotRoom {
     }
 }
 
+/// What the session no longer needs, whole — the document a followed copy replaced, a copy not
+/// taken, the document a reload replaced, the values of a copy that objects taken again
+/// replaced, the identities a renewal gave, an arena of blocks built again, what a save given
+/// up leaves —: the host drops it off the thread of the frame, in a job of the service family,
+/// so that its buffers are never freed in a frame; or empties its document there as the room
+/// of the next copy (`into_room`, `begin_save_in`).
+#[derive(Default)]
+pub struct Released {
+    document: Option<Box<Document>>,
+    renewed: Option<Renewed>,
+    removed: RemovedRows,
+    arena: String,
+    rest: Option<Box<dyn Send>>,
+}
+
+impl Released {
+    /// `document`, and the identities `renewed` gave, released together.
+    pub(crate) fn of(document: Box<Document>, renewed: Option<Renewed>) -> Self {
+        Self {
+            document: Some(document),
+            renewed,
+            ..Self::default()
+        }
+    }
+
+    /// `document`, and the values `removed` holds.
+    pub(crate) fn parts(document: Box<Document>, removed: RemovedRows) -> Self {
+        Self {
+            document: Some(document),
+            removed,
+            ..Self::default()
+        }
+    }
+
+    /// The same, with the identities `renewed` gave.
+    pub(crate) fn with_renewed(mut self, renewed: Renewed) -> Self {
+        self.renewed = Some(renewed);
+        self
+    }
+
+    /// The same, with the old arena of the blocks as read, built again (`purge_origins`).
+    pub(crate) fn with_arena(mut self, arena: String) -> Self {
+        self.arena = arena;
+        self
+    }
+
+    /// The same, with what else is to drop: a save given up (`SaveRun::abandon`).
+    pub(crate) fn with_rest(mut self, rest: Box<dyn Send>) -> Self {
+        self.rest = Some(rest);
+        self
+    }
+
+    /// The document, for the job that drops it; the rest is dropped there.
+    pub fn into_document(self) -> Option<Document> {
+        self.document.map(|document| *document)
+    }
+
+    /// The document emptied, its buffers kept, as the room the copy of a next save fills
+    /// (`begin_save_in`): the emptying, and the drop of the rest, free their values, so it runs
+    /// in the job.
+    pub fn into_room(self) -> Option<SnapshotRoom> {
+        self.document.map(SnapshotRoom::emptied)
+    }
+}
+
+impl core::fmt::Debug for Released {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Released")
+            .field("document", &self.document.is_some())
+            .field("renewed", &self.renewed.is_some())
+            .field("removed", &self.removed.columns.iter().flatten().count())
+            .field("arena", &self.arena.capacity())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The values the objects taken again at the end of a save replace in the copy, moved here by
+/// type (`DetachedColumn::swap_remove_into`), never dropped in the frame: they leave with the
+/// `Released` of the save.
+#[derive(Default)]
+pub(crate) struct RemovedRows {
+    columns: Vec<Option<Box<dyn DetachedColumn>>>,
+}
+
+impl RemovedRows {
+    /// Makes the column of the type `key` ready, from the frozen `types`.
+    fn prepare(&mut self, key: ComponentKey, types: &FrozenTypes) -> Result<(), DocumentError> {
+        let index = usize::from(key.raw());
+        if self.columns.len() <= index {
+            self.columns.resize_with(index + 1, || None);
+        }
+        if let Some(slot) = self.columns.get_mut(index)
+            && slot.is_none()
+        {
+            *slot = Some(types.decl(key).map_err(DocumentError::Ecs)?.detached());
+        }
+        Ok(())
+    }
+
+    /// The column of the type `key`, once made ready.
+    pub(crate) fn column(&mut self, key: ComponentKey) -> Option<&mut dyn DetachedColumn> {
+        self.columns
+            .get_mut(usize::from(key.raw()))
+            .and_then(Option::as_mut)
+            .map(|column| &mut **column as &mut dyn DetachedColumn)
+    }
+}
+
 /// What `Document::take_renewed` did.
 pub(crate) enum Take {
-    /// The copy is the document now: the document it replaced, whole, to drop off the thread
-    /// of the frame.
-    Taken(Box<Document>),
+    /// The copy is the document now: the document it replaced, whole, and the values of the
+    /// copy the objects taken again replaced, to drop off the thread of the frame.
+    Taken(Released),
     /// The content of the document was replaced whole since the copy (read again, cleared):
     /// nothing taken; the copy, to drop off the thread of the frame.
     Replaced(Box<Document>),
@@ -977,7 +1102,7 @@ pub(crate) enum Take {
     Nothing,
     /// Taking the objects changed since the copy failed: the open document is as it was, the
     /// copy — part taken — comes back whole, to drop off the thread of the frame.
-    Failed(DocumentError, Box<Document>),
+    Failed(DocumentError, Released),
 }
 
 impl Renewed {
@@ -1133,7 +1258,8 @@ impl MigratedOrigins {
     }
 
     /// Keeps only those of the records `keep` says, and builds the arena again.
-    fn rebuild(&mut self, keep: impl Fn(u32) -> bool) {
+    /// The old arena comes back, for the caller to drop off the thread of the frame.
+    fn rebuild(&mut self, keep: impl Fn(u32) -> bool) -> String {
         self.origins.retain(|origin| keep(origin.at));
         let live = self.texts.len().saturating_sub(self.dead);
         let old = core::mem::replace(&mut self.texts, String::with_capacity(live));
@@ -1147,6 +1273,7 @@ impl MigratedOrigins {
             origin.text = (start, to_u32(self.texts.len()));
         }
         self.dead = 0;
+        old
     }
 
     pub(crate) fn clear(&mut self) {
@@ -1567,6 +1694,45 @@ mod tests {
             *place = column;
         }
         assert_eq!(document.len(), 2);
+        Ok(())
+    }
+
+    /// A followed save given up at the boundary stops everything it began: its mark, and the
+    /// note of the changes for a copy that will never come; its run comes back whole.
+    #[test]
+    fn an_abandoned_followed_save_stops_the_note() -> Outcome {
+        use t3dd_base::SessionSeed;
+        use t3dd_command::persist::{StoragePath, StorageRoot};
+
+        use crate::save::{SaveAs, SaveBegin, SaveOptions, SavedState, begin_save};
+
+        let mut document = opened(TWO)?;
+        let mut state = SavedState::default();
+        let mut ids = IdSource::new(SessionSeed(23), 1)?;
+        let options = SaveOptions {
+            overwrite: false,
+            save_as: Some(SaveAs {
+                path: StoragePath::new(StorageRoot::Project, "scenes/copy.scene.toml")
+                    .ok_or("a path")?,
+                key: DocumentKey(ids.next()),
+                ids: ids.split(16),
+                switch: true,
+            }),
+        };
+        let SaveBegin::Begun(run) = begin_save(
+            &mut document,
+            &mut state,
+            options,
+            &SceneSaveSettings::default(),
+        )?
+        else {
+            return Err("a save under another path is begun".into());
+        };
+        assert!(document.watch.is_on());
+        let released = run.abandon(&mut state, &mut document);
+        assert!(!document.watch.is_on());
+        assert!(!state.saves());
+        assert!(released.document.is_some() && released.rest.is_some());
         Ok(())
     }
 

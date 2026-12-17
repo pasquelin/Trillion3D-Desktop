@@ -22,15 +22,15 @@ mod run;
 mod serialize;
 mod shards;
 
-pub use crate::document::SaveSnapshot;
+pub use crate::document::{Released, SaveSnapshot};
 pub use error::{SaveError, codes};
 pub use files::{ReadSceneFile, SaveFile, check_unchanged, play_snapshot_path, read_scene_file};
 pub use reload::{
     ReloadApplied, ReloadOptions, ReloadWork, Reloaded, ReloadedDocument, begin_reload,
 };
 pub use run::{
-    FileStamp, Recorded, Released, SaveAs, SaveBegin, SaveOptions, SaveRun, SaveStorage, SaveWork,
-    Saved, SavedState, begin_save, begin_save_in, snapshot_budget,
+    FileStamp, Recorded, SaveAs, SaveBegin, SaveOptions, SaveRun, SaveStorage, SaveWork, Saved,
+    SavedState, begin_save, begin_save_in, snapshot_budget,
 };
 pub use serialize::{SaveLimits, SaveSerializer};
 pub use shards::{ShardStamp, read_shards, shard_count_in, shard_count_of, shard_path};

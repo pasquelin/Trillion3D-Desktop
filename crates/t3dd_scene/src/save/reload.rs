@@ -12,11 +12,12 @@ use t3dd_collections::ContentHash;
 use t3dd_command::Revision;
 use t3dd_command::persist::{StorageCalls, StorageError, StoragePath, copies_of};
 
+use crate::document::Released;
 use crate::document::{Document, DocumentKey, DocumentRead};
 use crate::format::{ReadReport, RecordReader};
 use crate::save::error::SaveError;
 use crate::save::files::into_text;
-use crate::save::run::{FileStamp, Released, SaveStorage, SavedState};
+use crate::save::run::{FileStamp, SaveStorage, SavedState};
 use crate::save::serialize::SaveLimits;
 use crate::save::shards::{ShardStamp, read_shards, shard_count_in};
 
