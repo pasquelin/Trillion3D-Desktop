@@ -7,11 +7,11 @@ use std::sync::{Arc, RwLock};
 use t3dd_base::test_support::Outcome;
 
 use t3dd_ecs::{
-    AppliedFrom, EcsError, EntityHandle, StructureKind, StructureObserver, StructureRecord, World,
-    WriterId,
+    AppliedFrom, ComponentKey, EcsError, EntityHandle, StructureKind, StructureObserver,
+    StructureRecord, World, WriterId,
 };
 
-use crate::apply::deferred_world;
+use crate::apply::{deferred_world, one_round};
 use crate::script::Census;
 use crate::support::{
     Bundle, CHUNK_SIZES, ChildOf, Holds, MOODY, Mood, PartOf, Remembers, WARM_ROUNDS,
@@ -46,6 +46,29 @@ impl StructureObserver for Journal {
     }
 }
 
+/// A world of chunks of the first size, one system and one lane, a journal observing it.
+fn journaled_world() -> Result<(World, Census, Vec<WriterId>, Journal), EcsError> {
+    let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
+    let journal = Journal::default();
+    world.add_structure_observer(Box::new(journal.clone()));
+    Ok((world, census, writers, journal))
+}
+
+/// The orders of the children of `parent` by the link `child_of`, in the order of its ring.
+fn child_orders(
+    world: &World,
+    child_of: ComponentKey,
+    parent: EntityHandle,
+) -> Result<Vec<u32>, EcsError> {
+    let mut orders = Vec::new();
+    world.for_each_source(child_of, parent, &mut |_, payload| {
+        if let Some(link) = t3dd_reflect::value_as::<ChildOf>(payload) {
+            orders.push(link.order);
+        }
+    })?;
+    Ok(orders)
+}
+
 /// The targets of `source` by the link `L`, in the order of its links.
 fn targets_of<L: t3dd_ecs::Component>(
     world: &World,
@@ -78,17 +101,6 @@ fn unlinked(source: EntityHandle, target: EntityHandle) -> [(StructureKind, Enti
     ]
 }
 
-/// Records `f` in one block of `writer`, then applies it.
-fn deferred(
-    world: &mut World,
-    writer: WriterId,
-    f: &mut dyn FnMut(&mut t3dd_ecs::DeferredWriter<'_>),
-) -> Result<t3dd_ecs::ApplyReport, EcsError> {
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, f)?;
-    world.write_queued_now()
-}
-
 /// `count` entities created at once.
 fn entities(world: &mut World, count: u16) -> Result<Vec<EntityHandle>, EcsError> {
     (0..count)
@@ -98,13 +110,11 @@ fn entities(world: &mut World, count: u16) -> Result<Vec<EntityHandle>, EcsError
 
 #[test]
 fn relation_cascade_destroys_once() -> Outcome {
-    let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
-    let journal = Journal::default();
-    world.add_structure_observer(Box::new(journal.clone()));
+    let (mut world, census, writers, journal) = journaled_world()?;
     let made = entities(&mut world, 5)?;
     let (a, b, c, d, keep) = (made[0], made[1], made[2], made[3], made[4]);
     // A is a part of B, B a part of A: a cycle. C and D are parts of A; D is also a child of C.
-    deferred(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.relate(a, b, PartOf);
         deferred.relate(b, a, PartOf);
         deferred.relate(c, a, PartOf);
@@ -112,7 +122,7 @@ fn relation_cascade_destroys_once() -> Outcome {
         deferred.relate(keep, d, Holds);
     })?;
     // B destroyed: A with it, then C, then D, each once; the link of the kept entity removed.
-    let report = deferred(&mut world, writers[0], &mut |deferred| {
+    let report = one_round(&mut world, writers[0], &mut |deferred| {
         deferred.destroy(b);
         // Twice in the same block: the second finds it gone.
         deferred.destroy(b);
@@ -155,7 +165,7 @@ fn destroy_deferred(
     writer: WriterId,
     doomed: &[EntityHandle],
 ) -> Result<(), EcsError> {
-    deferred(world, writer, &mut |deferred| {
+    one_round(world, writer, &mut |deferred| {
         for &entity in doomed {
             deferred.destroy(entity);
         }
@@ -180,15 +190,13 @@ fn destroy_at_once(
 /// removed, those remembered left dangling; the pairs left dangling hurt none of the others,
 /// nor a link made after them.
 fn many_targets_destroyed(destroy: &mut Destroyer<'_>) -> Outcome {
-    let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
-    let journal = Journal::default();
-    world.add_structure_observer(Box::new(journal.clone()));
+    let (mut world, _, writers, journal) = journaled_world()?;
     let made = entities(&mut world, 9)?;
     let (holder, other, third, fresh, targets) = (made[0], made[1], made[2], made[3], &made[4..]);
     let middle = targets[2];
     // The holder holds and remembers five targets; the other holds and remembers the middle
     // one, and remembers the first; the third remembers the middle one and the last.
-    deferred(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         for &target in targets {
             deferred.relate(holder, target, Holds);
             deferred.relate(holder, target, Remembers);
@@ -225,7 +233,7 @@ fn many_targets_destroyed(destroy: &mut Destroyer<'_>) -> Outcome {
     // One of its sources destroyed, then another linked to a new target: the pairs of the
     // other targets and of the other sources stay as they were.
     destroy(&mut world, writers[0], &[other])?;
-    deferred(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.relate(third, fresh, Remembers);
     })?;
     assert_eq!(targets_of::<Remembers>(&world, holder)?, remembered);
@@ -256,9 +264,7 @@ fn many_targets_destroyed(destroy: &mut Destroyer<'_>) -> Outcome {
 
 #[test]
 fn a_destruction_cleans_its_links_in_the_order_of_their_names_and_its_keyed_values() -> Outcome {
-    let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
-    let journal = Journal::default();
-    world.add_structure_observer(Box::new(journal.clone()));
+    let (mut world, _, writers, journal) = journaled_world()?;
     let moody = |world: &mut World| {
         world.create_now(&mut Bundle {
             mood: Some(Mood { level: 1.0 }),
@@ -269,7 +275,7 @@ fn a_destruction_cleans_its_links_in_the_order_of_their_names_and_its_keyed_valu
     let made = entities(&mut world, 4)?;
     let (remembered, holder, rememberer, child) = (made[0], made[1], made[2], made[3]);
     // Linked out of the order of the names of their types.
-    deferred(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.relate(rememberer, doomed, Remembers);
         deferred.relate(holder, doomed, Holds);
         deferred.relate(doomed, remembered, Remembers);
@@ -277,7 +283,7 @@ fn a_destruction_cleans_its_links_in_the_order_of_their_names_and_its_keyed_valu
         deferred.relate(child, doomed, ChildOf { order: 0 });
     })?;
     journal.take();
-    deferred(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.destroy(doomed)
     })?;
     // First the pairs it is the source of, then those that target it, each type in the order
@@ -308,7 +314,7 @@ fn three_plain() -> Result<(World, Census, WriterId, [EntityHandle; 3]), EcsErro
 #[test]
 fn a_link_the_plan_makes_after_a_destruction_is_cleaned_by_the_next() -> Outcome {
     let (mut world, census, writer, [first, target, part]) = three_plain()?;
-    deferred(&mut world, writer, &mut |deferred| {
+    one_round(&mut world, writer, &mut |deferred| {
         deferred.destroy(first);
         deferred.relate(part, target, PartOf);
         deferred.destroy(target);
@@ -321,7 +327,7 @@ fn a_link_the_plan_makes_after_a_destruction_is_cleaned_by_the_next() -> Outcome
 #[test]
 fn a_keyed_value_the_plan_gives_after_a_destruction_goes_with_its_entity() -> Outcome {
     let (mut world, _, writer, [first, target, _]) = three_plain()?;
-    deferred(&mut world, writer, &mut |deferred| {
+    one_round(&mut world, writer, &mut |deferred| {
         deferred.destroy(first);
         deferred.insert(target, Mood { level: 1.0 });
         deferred.destroy(target);
@@ -333,7 +339,7 @@ fn a_keyed_value_the_plan_gives_after_a_destruction_goes_with_its_entity() -> Ou
 #[test]
 fn a_keyed_value_created_after_a_destruction_goes_with_its_entity() -> Outcome {
     let (mut world, census, writer, [first, ..]) = three_plain()?;
-    deferred(&mut world, writer, &mut |deferred| {
+    one_round(&mut world, writer, &mut |deferred| {
         deferred.destroy(first);
         deferred.create(&mut Bundle {
             mood: Some(Mood { level: 1.0 }),
@@ -349,9 +355,9 @@ fn a_keyed_value_created_after_a_destruction_goes_with_its_entity() -> Outcome {
 #[test]
 fn a_link_made_at_once_between_two_applications_is_cleaned_by_the_next() -> Outcome {
     let (mut world, census, writer, [first, target, part]) = three_plain()?;
-    deferred(&mut world, writer, &mut |deferred| deferred.destroy(first))?;
+    one_round(&mut world, writer, &mut |deferred| deferred.destroy(first))?;
     world.relate_now(type_key::<PartOf>(&world)?, part, target, &PartOf)?;
-    deferred(&mut world, writer, &mut |deferred| deferred.destroy(target))?;
+    one_round(&mut world, writer, &mut |deferred| deferred.destroy(target))?;
     assert!(census.live().is_empty());
     Ok(())
 }
@@ -361,12 +367,12 @@ fn a_destroyed_target_follows_the_rule_of_its_link() -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     let made = entities(&mut world, 4)?;
     let (target, holder, rememberer, part) = (made[0], made[1], made[2], made[3]);
-    deferred(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.relate(holder, target, Holds);
         deferred.relate(rememberer, target, Remembers);
         deferred.relate(part, target, PartOf);
     })?;
-    let report = deferred(&mut world, writers[0], &mut |deferred| {
+    let report = one_round(&mut world, writers[0], &mut |deferred| {
         deferred.destroy(target)
     })?;
     // `remove`: the link goes; `keep_dangling`: it stays, dangling; `destroy_source`: the
@@ -408,7 +414,7 @@ fn cascade_allocates_nothing(destroy: &mut Destroyer<'_>) -> Outcome {
             *slot = world.create_now(&mut Bundle::at(2.0))?;
         }
         let [holder, rememberer, part, sub] = made;
-        deferred(world, writer, &mut |deferred| {
+        one_round(world, writer, &mut |deferred| {
             deferred.relate(holder, target, Holds);
             deferred.relate(keep, target, Holds);
             deferred.relate(rememberer, target, Remembers);
@@ -454,16 +460,13 @@ fn ordered_relation_keeps_sibling_order() -> Outcome {
     world.write_queued_now()?;
     // A child added later, between two others.
     let late = world.create_now(&mut Bundle::at(35.0))?;
-    deferred(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.relate(late, parent, ChildOf { order: 35 });
     })?;
-    let mut seen = Vec::new();
-    world.for_each_source(child_of, parent, &mut |_, payload| {
-        if let Some(link) = t3dd_reflect::value_as::<ChildOf>(payload) {
-            seen.push(link.order);
-        }
-    })?;
-    assert_eq!(seen, [10, 20, 30, 35, 40, 50, 60]);
+    assert_eq!(
+        child_orders(&world, child_of, parent)?,
+        [10, 20, 30, 35, 40, 50, 60]
+    );
     // The order of a child changed: it moves among its siblings.
     let first = {
         let mut first = EntityHandle::DANGLING;
@@ -474,16 +477,13 @@ fn ordered_relation_keeps_sibling_order() -> Outcome {
         })?;
         first
     };
-    deferred(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.relate(first, parent, ChildOf { order: 55 });
     })?;
-    seen.clear();
-    world.for_each_source(child_of, parent, &mut |_, payload| {
-        if let Some(link) = t3dd_reflect::value_as::<ChildOf>(payload) {
-            seen.push(link.order);
-        }
-    })?;
-    assert_eq!(seen, [20, 30, 35, 40, 50, 55, 60]);
+    assert_eq!(
+        child_orders(&world, child_of, parent)?,
+        [20, 30, 35, 40, 50, 55, 60]
+    );
     Ok(())
 }
 
@@ -491,7 +491,7 @@ fn ordered_relation_keeps_sibling_order() -> Outcome {
 fn a_link_to_a_pending_entity_is_made_once_it_exists() -> Outcome {
     let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     let holder = world.create_now(&mut Bundle::at(0.0))?;
-    deferred(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         let made = deferred.create(&mut Bundle::at(1.0));
         deferred.relate(holder, made, Holds);
         // And a pending entity as the source of a link.
@@ -499,24 +499,12 @@ fn a_link_to_a_pending_entity_is_made_once_it_exists() -> Outcome {
         deferred.relate(other, holder, Holds);
     })?;
     let live = census.live();
-    let mut held = Vec::new();
-    world.for_each_target(type_key::<Holds>(&world)?, holder, &mut |target, _| {
-        held.push(target)
-    })?;
-    assert_eq!(held, [live[1]]);
-    let mut holders = Vec::new();
-    world.for_each_source(type_key::<Holds>(&world)?, holder, &mut |source, _| {
-        holders.push(source)
-    })?;
-    assert_eq!(holders, [live[2]]);
-    deferred(&mut world, writers[0], &mut |deferred| {
+    assert_eq!(targets_of::<Holds>(&world, holder)?, [live[1]]);
+    assert_eq!(sources_of::<Holds>(&world, holder)?, [live[2]]);
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.unrelate::<Holds>(holder, live[1]);
     })?;
-    held.clear();
-    world.for_each_target(type_key::<Holds>(&world)?, holder, &mut |target, _| {
-        held.push(target)
-    })?;
-    assert!(held.is_empty());
+    assert!(targets_of::<Holds>(&world, holder)?.is_empty());
     Ok(())
 }
 

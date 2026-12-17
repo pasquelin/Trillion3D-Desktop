@@ -43,29 +43,40 @@ pub fn write_step(
             .map(|at| drawn(&world.random(), step, item_of(system, at)))
             .collect();
         world.begin_writes(writer, blocks)?;
+        let act_of = |at: u32| {
+            let item = item_of(system, at);
+            act(shape.mix, step, item, known, draws[at as usize])
+        };
         for block in 0..blocks {
-            let start = block * shape.rows;
-            let end = (start + shape.rows).min(shape.items);
-            let backwards = shape.backwards && block % 2 == 1;
             world.write_deferred(writer, block % shape.lanes, block, &mut |deferred| {
-                let mut write = |at: u32| {
-                    assert_eq!(deferred.at_row(at - start), Ok(()));
-                    let item = item_of(system, at);
-                    record(
-                        deferred,
-                        keys,
-                        act(shape.mix, step, item, known, draws[at as usize]),
-                    );
-                };
-                if backwards {
-                    (start..end).rev().for_each(&mut write);
-                } else {
-                    (start..end).for_each(&mut write);
-                }
+                write_block(deferred, keys, shape, block, &act_of);
             })?;
         }
     }
     Ok(())
+}
+
+/// Writes the block `block` of a step of the shape `shape` in `deferred`: each of its items at
+/// its row, the change of the item at `at` given by `act_of`, an odd block backwards when the
+/// shape says so.
+pub fn write_block(
+    deferred: &mut t3dd_ecs::DeferredWriter<'_>,
+    keys: &Keys,
+    shape: Shape,
+    block: u32,
+    act_of: &dyn Fn(u32) -> Act,
+) {
+    let start = block * shape.rows;
+    let end = (start + shape.rows).min(shape.items);
+    let mut write = |at: u32| {
+        assert_eq!(deferred.at_row(at - start), Ok(()));
+        record(deferred, keys, act_of(at));
+    };
+    if shape.backwards && block % 2 == 1 {
+        (start..end).rev().for_each(&mut write);
+    } else {
+        (start..end).for_each(&mut write);
+    }
 }
 
 /// Applies the script of the step `step` at once, item after item, as the naive model: for
@@ -275,6 +286,15 @@ fn pending_entities_take_their_handles_in_order() -> Outcome {
     Ok(())
 }
 
+/// The `x` of the places of the entities `census` holds live in `world`, in its order.
+fn live_xs(world: &World, census: &Census) -> Result<Vec<f32>, EcsError> {
+    census
+        .live()
+        .into_iter()
+        .map(|entity| reflected::<Position>(world, entity).map(|position| position.x))
+        .collect()
+}
+
 #[test]
 fn a_block_extended_below_its_highest_row_is_sorted_whole() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 1, 1)?;
@@ -293,11 +313,7 @@ fn a_block_extended_below_its_highest_row_is_sorted_whole() -> Outcome {
         deferred.create(&mut Bundle::at(3.0));
     })?;
     world.write_queued_now()?;
-    let order: Vec<f32> = census
-        .live()
-        .into_iter()
-        .map(|entity| reflected::<Position>(&world, entity).map(|position| position.x))
-        .collect::<Result<_, _>>()?;
+    let order = live_xs(&world, &census)?;
     assert_eq!(order, [1.0, 3.0, 5.0]);
     Ok(())
 }
@@ -325,11 +341,7 @@ fn a_block_written_in_two_calls_keeps_the_order_of_its_rows() -> Outcome {
     })?;
     let report = world.write_queued_now()?;
     assert_eq!((report.created, report.refused), (3, 0));
-    let order: Vec<f32> = census
-        .live()
-        .into_iter()
-        .map(|entity| reflected::<Position>(&world, entity).map(|position| position.x))
-        .collect::<Result<_, _>>()?;
+    let order = live_xs(&world, &census)?;
     assert_eq!(order, [1.0, 2.0, 3.0]);
     let made = *census.live().last().ok_or("made")?;
     assert_eq!(reflected::<Velocity>(&world, made)?, Velocity { x: 9.0 });
@@ -368,11 +380,7 @@ fn a_block_refused_leaves_nothing_in_its_lane() -> Outcome {
     })?;
     let report = world.write_queued_now()?;
     assert_eq!(report.created, 3);
-    let mut seen: Vec<f32> = census
-        .live()
-        .into_iter()
-        .map(|entity| reflected::<Position>(&world, entity).map(|position| position.x))
-        .collect::<Result<_, _>>()?;
+    let mut seen = live_xs(&world, &census)?;
     seen.sort_by(f32::total_cmp);
     assert_eq!(seen, [1.0, 2.0, 3.0]);
     Ok(())
@@ -404,13 +412,11 @@ fn a_stale_entity_is_refused_and_counted() -> Outcome {
     let writer = writers[0];
     let gone = world.create_now(&mut Bundle::at(1.0))?;
     world.destroy_now(gone)?;
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, &mut |deferred| {
+    let report = one_round(&mut world, writer, &mut |deferred| {
         deferred.insert(gone, Velocity { x: 1.0 });
         // A destruction of an entity already gone does nothing, and is no fault.
         deferred.destroy(gone);
     })?;
-    let report = world.write_queued_now()?;
     assert_eq!(report.refused, 1);
     assert_eq!(report.destroyed, 0);
     assert_eq!(world.status()?.deferred_refused, 1);
@@ -450,11 +456,14 @@ fn a_round_left_empty_closes_at_the_next_point() -> Outcome {
     assert_eq!(world.write_queued_now()?.created, 1);
     assert_eq!(census.live().len(), 1);
     // A refusal alone waits as well (a type of another build): the point counts it.
-    world.begin_writes(other, 1)?;
-    world.write_deferred(other, 0, 0, &mut |deferred| {
-        deferred.unrelate::<crate::support::Tag>(EntityHandle::DANGLING, EntityHandle::DANGLING);
-    })?;
-    assert_eq!(world.write_queued_now()?.refused, 1);
+    assert_eq!(
+        one_round(&mut world, other, &mut |deferred| {
+            deferred
+                .unrelate::<crate::support::Tag>(EntityHandle::DANGLING, EntityHandle::DANGLING);
+        })?
+        .refused,
+        1
+    );
     Ok(())
 }
 
@@ -477,11 +486,13 @@ fn abandon_step_empties_the_lanes() -> Outcome {
     let report = world.write_queued_now()?;
     assert_eq!(report.created, 0);
     assert!(census.live().is_empty());
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.create(&mut Bundle::at(2.0));
-    })?;
-    assert_eq!(world.write_queued_now()?.created, 1);
+    assert_eq!(
+        one_round(&mut world, writer, &mut |deferred| {
+            deferred.create(&mut Bundle::at(2.0));
+        })?
+        .created,
+        1
+    );
     Ok(())
 }
 
@@ -609,7 +620,7 @@ fn points_of_many_writers_allocate_nothing() -> Outcome {
 }
 
 /// One round of `writer` of one block, `write`, then its application.
-fn one_round(
+pub fn one_round(
     world: &mut World,
     writer: WriterId,
     write: &mut dyn FnMut(&mut t3dd_ecs::DeferredWriter<'_>),
