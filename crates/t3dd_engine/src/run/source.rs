@@ -1706,8 +1706,7 @@ mod tests {
                 && let Some((values, board)) = &self.third
                 && !self.third_done.swap(true, Ordering::SeqCst)
             {
-                values.put(SchedulerConfig::default());
-                board.raise(ModuleDemand::TASK_VALUES);
+                values_deposited(values, board);
             }
         }
 
@@ -1715,10 +1714,26 @@ mod tests {
             self.applied.load(Ordering::SeqCst)
         }
 
+        /// Waits until a first application ran, within the margin.
+        fn first_applied(&self) {
+            wait_until(
+                || self.applied() >= 1,
+                "an application of the values",
+                MARGIN,
+            );
+        }
+
         fn let_go(&self) {
             *self.held.locked() = false;
             self.let_go.notify_all();
         }
+    }
+
+    /// Values of `task.*` deposited in `values`, the bit that asks their application raised on
+    /// `board`, as the handler of a setting of `task.*` does.
+    fn values_deposited(values: &TaskValues, board: &t3dd_module::ModuleBoard) {
+        values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
     }
 
     /// A thread that counts its wakes: the conductor of a test.
@@ -2007,6 +2022,17 @@ mod tests {
     impl Harness {
         fn board(&self) -> Arc<t3dd_module::ModuleBoard> {
             Arc::clone(&self.services.board)
+        }
+
+        /// Values of `task.*` deposited, their application asked (`values_deposited`).
+        fn values_deposited(&self) {
+            values_deposited(&self.services.task_values, &self.services.board);
+        }
+
+        /// The application of `task.*` replaced by `trial`, then values deposited.
+        fn apply_held(&mut self, trial: &Arc<ApplyTrial>) {
+            self.services.trial.apply = Some(Arc::clone(trial));
+            self.values_deposited();
         }
 
         /// The return of a lot of the main track that did not take the host.
@@ -2826,21 +2852,13 @@ mod tests {
     #[test]
     fn task_settings_never_apply_during_stop() {
         let mut harness = harness();
-        let board = harness.board();
-        let values = Arc::clone(&harness.services.task_values);
         let trial = Arc::new(ApplyTrial {
             held: Mutex::new(true),
             ..ApplyTrial::default()
         });
-        harness.services.trial.apply = Some(Arc::clone(&trial));
-        values.put(SchedulerConfig::default());
-        board.raise(ModuleDemand::TASK_VALUES);
+        harness.apply_held(&trial);
         harness.lot_back();
-        wait_until(
-            || trial.applied() >= 1,
-            "an application of the values",
-            MARGIN,
-        );
+        trial.first_applied();
         assert_eq!(trial.applied(), 1, "an application in flight, held");
         // The stop, on its own thread: it waits for the application in flight.
         let applying = Arc::clone(&harness.services.applying);
@@ -2860,8 +2878,7 @@ mod tests {
         assert!(stopped.load(Ordering::SeqCst));
         harness.services.stop_applying(true, &mut || false);
         // Values deposited after the stop began: never applied.
-        values.put(SchedulerConfig::default());
-        board.raise(ModuleDemand::TASK_VALUES);
+        harness.values_deposited();
         harness.lot_back();
         std::thread::sleep(NO_WAKE_WAIT);
         assert_eq!(trial.applied(), 1, "nothing applied during the stop");
@@ -2984,19 +3001,12 @@ mod tests {
             third: Some((Arc::clone(&values), Arc::clone(&board))),
             ..ApplyTrial::default()
         });
-        harness.services.trial.apply = Some(Arc::clone(&trial));
-        values.put(SchedulerConfig::default());
-        board.raise(ModuleDemand::TASK_VALUES);
+        harness.apply_held(&trial);
         harness.lot_back();
-        wait_until(
-            || trial.applied() >= 1,
-            "an application of the values",
-            MARGIN,
-        );
+        trial.first_applied();
         assert_eq!(trial.applied(), 1, "the first values are applied, held");
         // The second, during the application: the return of a lot finds the state taken.
-        values.put(SchedulerConfig::default());
-        board.raise(ModuleDemand::TASK_VALUES);
+        harness.values_deposited();
         harness.lot_back();
         trial.let_go();
         wait_until(
@@ -3053,10 +3063,7 @@ mod tests {
             TEST_WAIT_LIMIT,
         );
         let trial = Arc::new(ApplyTrial::default());
-        harness.services.trial.apply = Some(Arc::clone(&trial));
-        let board = harness.board();
-        harness.services.task_values.put(SchedulerConfig::default());
-        board.raise(ModuleDemand::TASK_VALUES);
+        harness.apply_held(&trial);
         harness.lot_back();
         let _applied = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || trial.applied() >= 1);
         drop(freeing);
@@ -3112,9 +3119,7 @@ mod tests {
         let _graphs = harness.compilation_ended();
         // The values of `task.*`.
         let trial = Arc::new(ApplyTrial::default());
-        harness.services.trial.apply = Some(Arc::clone(&trial));
-        harness.services.task_values.put(SchedulerConfig::default());
-        board.raise(ModuleDemand::TASK_VALUES);
+        harness.apply_held(&trial);
         harness.services.trial.posts_refused = 1;
         harness.lot_back();
         assert!(
@@ -3123,11 +3128,7 @@ mod tests {
         );
         assert!(board.take(ModuleDemand::WORK));
         harness.lot_back();
-        wait_until(
-            || trial.applied() >= 1,
-            "an application of the values",
-            MARGIN,
-        );
+        trial.first_applied();
         assert_eq!(trial.applied(), 1, "the values applied");
     }
 
@@ -3458,6 +3459,62 @@ mod tests {
         assert_eq!(allocated, 0, "the return that posts the pump allocated");
     }
 
+    /// The topic `name` of `commands`, and what hears it: the events the host numbers.
+    fn heard_by_the_host(
+        commands: &t3dd_command::Registry,
+        name: &str,
+    ) -> (t3dd_command::TopicId, t3dd_command::test_support::Heard) {
+        let Some(topic) = commands.topic(name) else {
+            panic!("the topic is declared");
+        };
+        let heard = t3dd_command::test_support::Heard::sorted_by_the_host(commands, &[name])
+            .unwrap_or_else(|said| panic!("{said}"));
+        (topic, heard)
+    }
+
+    /// One event of `topic` emitted on `commands`, on the main track: whether it was kept.
+    fn emit_one(commands: &t3dd_command::Registry, topic: t3dd_command::TopicId) -> bool {
+        commands.emit(
+            topic,
+            TrackId::MAIN,
+            t3dd_base::TickIndex(0),
+            t3dd_command::InvocationId::NONE,
+            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+        )
+    }
+
+    /// Runs `engine` until its run ends, which must not fail.
+    fn run_to_its_end(engine: &mut super::super::LocalEngine) {
+        let _run = engine
+            .run()
+            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+    }
+
+    /// The stop of the engine of `commands` asked, as `engine.stop` asks it.
+    fn ask_stop(commands: &t3dd_command::Registry) {
+        if let Some(ask) = t3dd_command::published::<crate::engine_commands::StopAsk>(commands) {
+            let _first = ask.ask(crate::ExitCause::Asked);
+        }
+    }
+
+    impl Harness {
+        /// The sorter of the events of `commands` taken and given to the facade, as the start of
+        /// a host with a conductor gives it: the rest of the conductor it follows.
+        fn facade_sorter(
+            &mut self,
+            commands: &t3dd_command::Registry,
+        ) -> Arc<super::ConductorRest> {
+            let sorter = HostSorter::taken(commands)
+                .unwrap_or_else(|error| panic!("the sorter: {}", crate::error_text(&error)));
+            let rest = Arc::new(super::ConductorRest::new(commands.clock()));
+            self.services.events = Some(FacadeSorter {
+                sorter,
+                rest: Arc::clone(&rest),
+            });
+            rest
+        }
+    }
+
     /// The passes of the sorter each kind of sorting makes while the allocations are counted:
     /// fewer than the places of a ring (`event.ring_capacity`), so that none is let go.
     const SORTING_PASSES: usize = 4;
@@ -3470,30 +3527,11 @@ mod tests {
     fn the_passes_of_the_facade_allocate_nothing_once_the_ring_is_made() {
         let mut harness = harness();
         let commands = Arc::clone(&harness.services.recipes.commands);
-        let Some(topic) = commands.topic("job.finished") else {
-            panic!("the topic is declared");
-        };
         // Read, so that its events are kept: the test reads what the facade numbered.
-        let mut heard =
-            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.finished"])
-                .unwrap_or_else(|said| panic!("{said}"));
-        let sorter = HostSorter::taken(&commands)
-            .unwrap_or_else(|error| panic!("the sorter: {}", crate::error_text(&error)));
+        let (topic, mut heard) = heard_by_the_host(&commands, "job.finished");
         let step = commands.event_sort_interval();
-        let rest = Arc::new(super::ConductorRest::new(commands.clock()));
-        harness.services.events = Some(FacadeSorter {
-            sorter,
-            rest: Arc::clone(&rest),
-        });
-        let emit = || {
-            commands.emit(
-                topic,
-                TrackId::MAIN,
-                t3dd_base::TickIndex(0),
-                t3dd_command::InvocationId::NONE,
-                [1; t3dd_command::EVENT_PAYLOAD_WORDS],
-            )
-        };
+        let rest = harness.facade_sorter(&commands);
+        let emit = || emit_one(&commands, topic);
         // The first event makes the ring of the topic.
         assert!(emit(), "the event is emitted");
         harness.services.sort_events();
@@ -3560,12 +3598,7 @@ mod tests {
         let (mut engine, _folder) =
             engine_with("emitter-in-play", &[IN_PLAY, &longest_sort_interval()]);
         let commands = commands_of(&engine);
-        let Some(topic) = commands.topic("job.progress") else {
-            panic!("the topic is declared");
-        };
-        let mut heard =
-            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.progress"])
-                .unwrap_or_else(|said| panic!("{said}"));
+        let (topic, mut heard) = heard_by_the_host(&commands, "job.progress");
         let Some(rest) = engine
             .running
             .as_ref()
@@ -3580,28 +3613,16 @@ mod tests {
                 let began = Instant::now();
                 let mut emitted = 0;
                 while began.elapsed() < EMITTING {
-                    if commands.emit(
-                        topic,
-                        TrackId::MAIN,
-                        t3dd_base::TickIndex(0),
-                        t3dd_command::InvocationId::NONE,
-                        [1; t3dd_command::EVENT_PAYLOAD_WORDS],
-                    ) {
+                    if emit_one(&commands, topic) {
                         emitted += 1;
                     }
                     std::thread::sleep(EMIT_EVERY);
                 }
-                if let Some(ask) =
-                    t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
-                {
-                    let _first = ask.ask(crate::ExitCause::Asked);
-                }
+                ask_stop(&commands);
                 emitted
             })
         };
-        let _run = engine
-            .run()
-            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        run_to_its_end(&mut engine);
         let emitted = emitter
             .join()
             .unwrap_or_else(|_| panic!("the emitter ends"));
@@ -3646,14 +3667,7 @@ mod tests {
         let _alone = ONE_AT_A_TIME.locked();
         let (mut engine, _folder) = engine_with("played-emits", &["--set=task.service_workers=0"]);
         let commands = commands_of(&engine);
-        let Some(topic) = commands.topic("task.workers.changed") else {
-            panic!("the topic is declared");
-        };
-        let _kept = t3dd_command::test_support::Heard::sorted_by_the_host(
-            &commands,
-            &["task.workers.changed"],
-        )
-        .unwrap_or_else(|said| panic!("{said}"));
+        let (topic, _kept) = heard_by_the_host(&commands, "task.workers.changed");
         let Some((scheduler, wake)) = engine.running.as_ref().map(|running| {
             (
                 Arc::clone(&running.scheduler),
@@ -3687,13 +3701,7 @@ mod tests {
                     t3dd_tasks::Band::Service,
                     t3dd_tasks::TaskTraits::default(),
                     Box::new(move |_context| {
-                        let _emitted = emitter.emit(
-                            topic,
-                            TrackId::MAIN,
-                            t3dd_base::TickIndex(0),
-                            t3dd_command::InvocationId::NONE,
-                            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
-                        );
+                        let _emitted = emit_one(&emitter, topic);
                     }),
                 );
                 wake.wake();
@@ -3713,17 +3721,11 @@ mod tests {
                     answer
                 });
                 let waited = asked.elapsed();
-                if let Some(ask) =
-                    t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
-                {
-                    let _first = ask.ask(crate::ExitCause::Asked);
-                }
+                ask_stop(&commands);
                 (waits, answer, waited)
             })
         };
-        let _run = engine
-            .run()
-            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        run_to_its_end(&mut engine);
         let (waits, answer, waited) = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
         let _report = engine.stop();
         assert!(waits, "the read waits");
@@ -3778,12 +3780,7 @@ mod tests {
         let (mut engine, _folder) =
             engine_with("drain-events", &[IN_PLAY, "--set=task.frame_workers=1"]);
         let commands = commands_of(&engine);
-        let Some(topic) = commands.topic("job.progress") else {
-            panic!("the topic is declared");
-        };
-        let _kept =
-            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.progress"])
-                .unwrap_or_else(|said| panic!("{said}"));
+        let (topic, _kept) = heard_by_the_host(&commands, "job.progress");
         let Some(scheduler) = engine
             .running
             .as_ref()
@@ -3816,26 +3813,14 @@ mod tests {
                 while ran.load(Ordering::Acquire) {
                     if !asked && began.elapsed() >= HELD_FRAME / 4 {
                         asked = true;
-                        if let Some(ask) =
-                            t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
-                        {
-                            let _first = ask.ask(crate::ExitCause::Asked);
-                        }
+                        ask_stop(&commands);
                     }
-                    let _emitted = commands.emit(
-                        topic,
-                        TrackId::MAIN,
-                        t3dd_base::TickIndex(0),
-                        t3dd_command::InvocationId::NONE,
-                        [1; t3dd_command::EVENT_PAYLOAD_WORDS],
-                    );
+                    let _emitted = emit_one(&commands, topic);
                     std::thread::yield_now();
                 }
             })
         };
-        let _run = engine
-            .run()
-            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        run_to_its_end(&mut engine);
         ran.store(false, Ordering::Release);
         assert!(emitter.join().is_ok(), "the emitter ends");
         let report = engine.stop();
@@ -3878,12 +3863,7 @@ mod tests {
             sort_interval_argument(u64::try_from(REST_INTERVAL.as_micros()).unwrap_or(u64::MAX));
         let (mut engine, _folder) = engine_with("relentless-at-rest", &[&interval]);
         let commands = commands_of(&engine);
-        let Some(topic) = commands.topic("job.progress") else {
-            panic!("the topic is declared");
-        };
-        let _kept =
-            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.progress"])
-                .unwrap_or_else(|said| panic!("{said}"));
+        let (topic, _kept) = heard_by_the_host(&commands, "job.progress");
         let driver = {
             let commands = Arc::clone(&commands);
             std::thread::spawn(move || {
@@ -3892,27 +3872,15 @@ mod tests {
                 let before = cycles_of(&commands);
                 let began = Instant::now();
                 while began.elapsed() < RELENTLESS {
-                    let _emitted = commands.emit(
-                        topic,
-                        TrackId::MAIN,
-                        t3dd_base::TickIndex(0),
-                        t3dd_command::InvocationId::NONE,
-                        [1; t3dd_command::EVENT_PAYLOAD_WORDS],
-                    );
+                    let _emitted = emit_one(&commands, topic);
                 }
                 let cycles = cycles_of(&commands) - before;
                 let ran = began.elapsed();
-                if let Some(ask) =
-                    t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
-                {
-                    let _first = ask.ask(crate::ExitCause::Asked);
-                }
+                ask_stop(&commands);
                 (cycles, ran)
             })
         };
-        let _run = engine
-            .run()
-            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        run_to_its_end(&mut engine);
         let (cycles, ran) = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
         let _report = engine.stop();
         let intervals = u64::try_from(ran.as_micros() / REST_INTERVAL.as_micros()).unwrap_or(0);
@@ -3932,28 +3900,9 @@ mod tests {
     fn an_event_after_the_look_before_a_wait_is_served_within_the_interval() {
         let mut harness = harness();
         let commands = Arc::clone(&harness.services.recipes.commands);
-        let Some(topic) = commands.topic("job.finished") else {
-            panic!("the topic is declared");
-        };
-        let _kept =
-            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.finished"])
-                .unwrap_or_else(|said| panic!("{said}"));
-        let sorter = HostSorter::taken(&commands)
-            .unwrap_or_else(|error| panic!("the sorter: {}", crate::error_text(&error)));
-        let rest = Arc::new(super::ConductorRest::new(commands.clock()));
-        harness.services.events = Some(FacadeSorter {
-            sorter,
-            rest: Arc::clone(&rest),
-        });
-        let emit = || {
-            commands.emit(
-                topic,
-                TrackId::MAIN,
-                t3dd_base::TickIndex(0),
-                t3dd_command::InvocationId::NONE,
-                [1; t3dd_command::EVENT_PAYLOAD_WORDS],
-            )
-        };
+        let (topic, _kept) = heard_by_the_host(&commands, "job.finished");
+        let rest = harness.facade_sorter(&commands);
+        let emit = || emit_one(&commands, topic);
         // A pass at rest at the look before a wait: its interval runs from now.
         assert!(emit(), "the event is emitted");
         let Some(next) = harness.services.before_wait(None, false) else {
@@ -4234,8 +4183,7 @@ mod tests {
         harness.recipe_for(AuthorityCheck::Off);
         // The application.
         let applying = Arc::clone(&harness.services.applying);
-        harness.services.task_values.put(SchedulerConfig::default());
-        board.raise(ModuleDemand::TASK_VALUES);
+        harness.values_deposited();
         assert!(applying.begin(&board), "the state is taken");
         let job = ApplyJob {
             values: Arc::clone(&harness.services.task_values),
@@ -4281,6 +4229,46 @@ mod tests {
                 main,
                 name,
             ));
+        }
+
+        /// `births_on`, and what hears `topic` from then: the registry it hears.
+        fn births_heard(
+            &mut self,
+            topic: &str,
+        ) -> (
+            Arc<t3dd_command::Registry>,
+            t3dd_command::test_support::Heard,
+        ) {
+            self.births_on();
+            let commands = Arc::clone(&self.services.recipes.commands);
+            let heard = t3dd_command::test_support::Heard::of(&commands, &[topic])
+                .unwrap_or_else(|said| panic!("{said}"));
+            (commands, heard)
+        }
+
+        /// A birth asked under `name`, carried by the lot of the main track and placed at `place`
+        /// by node S2, the lot back without the host: the host, kept out.
+        fn carried_without_the_host(
+            &mut self,
+            name: Option<t3dd_base::NameKey>,
+            place: Option<TrackId>,
+        ) -> Option<Box<dyn core::any::Any + Send>> {
+            assert!(self.asks().ask(None, name).is_some(), "the birth is asked");
+            let mut main = self.carried();
+            if let Some(birth) = main.births.first_mut() {
+                birth.place = place;
+            }
+            let host = main.load.take();
+            self.services.give_back(main);
+            host
+        }
+
+        /// The host kept out by `carried_without_the_host`, back with a later lot of the main
+        /// track.
+        fn host_back(&mut self, host: Option<Box<dyn core::any::Any + Send>>) {
+            let mut back = ServiceBundle::new(TrackId::MAIN, ServiceDemand::NONE);
+            back.load = host;
+            self.services.give_back(back);
         }
 
         /// The asks of the births of the harness.
@@ -4375,17 +4363,10 @@ mod tests {
     #[test]
     fn a_birth_is_carried_by_the_main_lot_and_held() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
         harness.born_at_other();
         assert!(harness.holds(OTHER), "the world born is held");
-        let told: Vec<_> = heard
-            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
-            .into_iter()
-            .map(|(_, words)| words)
-            .collect();
+        let told = heard_words(&mut heard, &commands);
         assert_eq!(told, vec![[1, u64::from(OTHER.to_raw()), 0, 0, 0, 0]]);
     }
 
@@ -4405,10 +4386,7 @@ mod tests {
     #[test]
     fn a_birth_refused_is_never_held() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
         // Refused at node S2: its place stays written, never taken.
         harness.born(|birth| {
             birth.place = Some(OTHER);
@@ -4426,10 +4404,9 @@ mod tests {
                 .map(ModuleHost::worlds_held),
             Some(0)
         );
-        let told: Vec<_> = heard
-            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+        let told: Vec<_> = heard_words(&mut heard, &commands)
             .into_iter()
-            .map(|(_, words)| words[1])
+            .map(|words| words[1])
             .collect();
         assert_eq!(told, vec![u64::MAX], "said refused");
     }
@@ -4442,10 +4419,7 @@ mod tests {
     #[test]
     fn a_world_removed_holds_back_no_reloaded() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.closed"])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (commands, mut heard) = harness.births_heard("world.track.closed");
         harness.born_at_other();
         assert!(harness.holds(OTHER));
         // Removed while the host is lent: let go at the return of the lot.
@@ -4455,11 +4429,7 @@ mod tests {
         assert!(!harness.holds(OTHER), "let go once the host is home");
         // A wait of its track moves nothing: no recipe is built for it.
         assert_eq!(harness.mode_written(OTHER, AuthorityCheck::Remote, 1), 0);
-        let told: Vec<_> = heard
-            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
-            .into_iter()
-            .map(|(_, words)| words)
-            .collect();
+        let told = heard_words(&mut heard, &commands);
         assert_eq!(told, vec![[u64::from(OTHER.to_raw()), 1, 0, 0, 0, 0]]);
     }
 
@@ -4492,10 +4462,7 @@ mod tests {
     #[test]
     fn a_name_taken_is_refused() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
         let name = t3dd_base::test_support::name_key("preview");
         let _copies = harness
             .settings
@@ -4514,10 +4481,9 @@ mod tests {
         let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
         assert!(main.births.is_empty(), "no birth carried");
         harness.services.give_back(main);
-        let told: Vec<_> = heard
-            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+        let told: Vec<_> = heard_words(&mut heard, &commands)
             .into_iter()
-            .map(|(_, words)| (words[1], words[2]))
+            .map(|words| (words[1], words[2]))
             .collect();
         let taken = code_head(Some(TRACK_NAME_TAKEN));
         assert_eq!(
@@ -4545,10 +4511,7 @@ mod tests {
     #[test]
     fn births_asked_before_the_launch_are_all_answered() {
         let mut harness = harness_launched("\"task.service_class\" = \"standard\"\n", &[], false);
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
         for _ in 0..2 {
             assert!(harness.asks().ask(None, None).is_some());
         }
@@ -4570,10 +4533,7 @@ mod tests {
     #[test]
     fn a_birth_given_back_untouched_goes_again() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
         harness.born(|_untouched| {});
         assert!(
             heard_words(&mut heard, &commands).is_empty(),
@@ -4651,17 +4611,8 @@ mod tests {
     #[test]
     fn births_back_without_the_host_are_answered() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
-            .unwrap_or_else(|said| panic!("{said}"));
-        assert!(harness.asks().ask(None, None).is_some());
-        let mut main = harness.carried();
-        if let Some(birth) = main.births.first_mut() {
-            birth.place = Some(OTHER);
-        }
-        let host = main.load.take();
-        harness.services.give_back(main);
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
+        let host = harness.carried_without_the_host(None, Some(OTHER));
         assert_eq!(
             heard_words(&mut heard, &commands)
                 .into_iter()
@@ -4673,9 +4624,7 @@ mod tests {
             )]
         );
         // The host back with a later lot: nothing more is said, nothing held.
-        let mut back = ServiceBundle::new(TrackId::MAIN, ServiceDemand::NONE);
-        back.load = host;
-        harness.services.give_back(back);
+        harness.host_back(host);
         let after = heard_words(&mut heard, &commands);
         assert_eq!(after.len(), 1, "nothing more said: {after:?}");
         assert!(!harness.holds(OTHER));
@@ -4686,10 +4635,7 @@ mod tests {
     #[test]
     fn a_close_asked_twice_is_answered_once() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.closed"])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (commands, mut heard) = harness.births_heard("world.track.closed");
         let board = harness.board();
         assert!(board.ask_track_close(OTHER));
         let mut main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
@@ -4716,21 +4662,13 @@ mod tests {
     #[test]
     fn a_birth_back_untouched_without_the_host_goes_again() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
-            .unwrap_or_else(|said| panic!("{said}"));
-        assert!(harness.asks().ask(None, None).is_some());
-        let mut main = harness.carried();
-        let host = main.load.take();
-        harness.services.give_back(main);
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
+        let host = harness.carried_without_the_host(None, None);
         assert!(
             heard_words(&mut heard, &commands).is_empty(),
             "nothing said"
         );
-        let mut back = ServiceBundle::new(TrackId::MAIN, ServiceDemand::NONE);
-        back.load = host;
-        harness.services.give_back(back);
+        harness.host_back(host);
         let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
         assert_eq!(main.births.len(), 1, "the birth goes again");
         harness.services.give_back(main);
@@ -4741,21 +4679,10 @@ mod tests {
     #[test]
     fn a_name_born_without_the_host_is_taken() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (commands, mut heard) = harness.births_heard("world.track.opened");
         let name = t3dd_base::test_support::name_key("preview");
-        assert!(harness.asks().ask(None, Some(name)).is_some());
-        let mut main = harness.carried();
-        if let Some(birth) = main.births.first_mut() {
-            birth.place = Some(OTHER);
-        }
-        let host = main.load.take();
-        harness.services.give_back(main);
-        let mut back = ServiceBundle::new(TrackId::MAIN, ServiceDemand::NONE);
-        back.load = host;
-        harness.services.give_back(back);
+        let host = harness.carried_without_the_host(Some(name), Some(OTHER));
+        harness.host_back(host);
         assert!(harness.asks().ask(None, Some(name)).is_some());
         let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
         harness.services.give_back(main);
@@ -4796,10 +4723,7 @@ mod tests {
     #[test]
     fn removals_are_said_in_their_order() {
         let mut harness = harness();
-        harness.births_on();
-        let commands = Arc::clone(&harness.services.recipes.commands);
-        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.closed"])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let (commands, mut heard) = harness.births_heard("world.track.closed");
         let third = TrackId::from_raw(2);
         let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
         harness.services.track_removed(OTHER);
