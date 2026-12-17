@@ -55,6 +55,11 @@ pub(super) fn local(x: f64, turn: f32) -> Placement {
     placement([x, 1.0, -2.0], turn, [1.0, 2.0, 0.5])
 }
 
+/// The entities of `made` moved at each step of the propagation: one in seventeen.
+fn moved_of(made: &[EntityHandle]) -> Vec<EntityHandle> {
+    made.iter().step_by(17).copied().collect()
+}
+
 /// A forest of 900 entities drawn from one seed: twenty roots and the nodes under them, one in
 /// eight of them alone.
 pub(super) fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
@@ -138,7 +143,7 @@ impl PropagationRig {
         let mut world = world()?;
         let made = forest(&mut world)?;
         let share = share_of(&world)?;
-        let moved = made.iter().step_by(17).copied().collect();
+        let moved = moved_of(&made);
         Ok(Self {
             world,
             made,
@@ -1174,7 +1179,7 @@ fn run_allocations(
 fn the_node_of_the_propagation_allocates_nothing() -> Result<(), EcsError> {
     let mut world = TestWorld::new(&[&TAGS], &[], &page_rules())?;
     let made = forest(&mut world)?;
-    let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
+    let moved = moved_of(&made);
     let frame = |world: &mut TestWorld, costs, turn: u16| -> Result<u64, EcsError> {
         world.set_propagation_costs(costs)?;
         for (at, &entity) in moved.iter().enumerate() {
