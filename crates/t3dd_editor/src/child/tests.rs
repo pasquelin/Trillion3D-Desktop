@@ -57,14 +57,14 @@ fn children(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic
     (Children::new(setup, wake), woken)
 }
 
-/// The launch `(view, launch)` of `children` on `backend`, in a pane of the tests: never refused.
+/// The launch `at` (view, launch) of `children` on `backend`, in a pane of the tests: never refused.
 fn launch_at(children: &mut Children, at: (u32, u32), backend: BackendChoice) {
     assert_eq!(children.launch(at, (backend, said_bytes()), pane()), Ok(()));
 }
 
 /// The launches of `program`, writing under `folder`, whose wakes are counted; the first launch
 /// of the first view made, on the reference backend.
-fn launched(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic::AtomicU32>) {
+fn launched_once(program: PathBuf, folder: &Path) -> (Children, Arc<std::sync::atomic::AtomicU32>) {
     let (mut children, woken) = children(program, folder);
     launch_at(&mut children, (1, 1), BackendChoice::Reference);
     (children, woken)
@@ -120,7 +120,7 @@ fn the_test_image_shown_is_the_file_the_example_wrote() {
     let rgba = fixture(&file, (width, height));
     let body = format!("cp '{}' \"$2/$4\"", file.display());
     let program = script(folder.path(), "image", &body);
-    let (mut children, woken) = launched(program, folder.path());
+    let (mut children, woken) = launched_once(program, folder.path());
     let came = delivered(&mut children);
     assert!(woken.load(Ordering::Relaxed) >= 1, "the loop is woken");
     let [one] = came.as_slice() else {
@@ -184,7 +184,7 @@ fn a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on() {
         "fails",
         "echo 'the device would not open' >&2\nexit 3",
     );
-    let (mut children, _) = launched(program, folder.path());
+    let (mut children, _) = launched_once(program, folder.path());
     let came = delivered(&mut children);
     let Some(why) = came.first().and_then(|one| one.image.as_ref().err()) else {
         panic!("the launch failed");
@@ -229,7 +229,7 @@ fn closing_the_test_image_removes_its_file() {
     fixture(&file, (4, 4));
     let body = format!("cp '{}' \"$2/$4\"\nexec sleep 30", file.display());
     let program = script(folder.path(), "slow", &body);
-    let (mut children, _) = launched(program, folder.path());
+    let (mut children, _) = launched_once(program, folder.path());
     let launch = folder.path().join("images").join("1-1");
     let written = until_within(BOUND, PAUSE, &mut || launch.join(IMAGE_FILE).exists());
     assert!(written, "the program wrote its file");
