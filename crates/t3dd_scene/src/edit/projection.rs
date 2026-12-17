@@ -365,10 +365,7 @@ impl Projection {
     fn clear(&mut self) {
         self.ops.clear();
         for ((_, column), used) in self.columns.iter_mut().zip(&self.used) {
-            let window = used.saturating_mul(2).max(self.kept_rows);
-            if column.len() > window {
-                column.truncate(window);
-            }
+            column.truncate(used.saturating_mul(2).max(self.kept_rows));
         }
         self.used.fill(0);
         self.ids.clear();
@@ -381,7 +378,7 @@ impl Projection {
 
 /// The column of `columns` that holds values of the type `component`, made when there is none,
 /// with its rank.
-pub(crate) fn column_for<'c>(
+fn column_for<'c>(
     columns: &'c mut Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
     types: &FrozenTypes,
     component: ComponentKey,
@@ -400,7 +397,7 @@ pub(crate) fn column_for<'c>(
 /// Copies `value` into the row `row` of `column`, assigned over the copy kept there (its texts
 /// and lists keeping their room), or pushed as a new row when `row` is past the last: the row
 /// written.
-pub(crate) fn copy_over(
+fn copy_over(
     column: &mut dyn DetachedColumn,
     row: u32,
     value: &dyn Reflect,

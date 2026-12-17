@@ -304,7 +304,11 @@ impl EditedDocument {
         }
         // A new step drops what could be redone: the history drops those steps too.
         self.drop_redo();
-        if goes_on && matches!(parts.as_slice(), [before] if before.goes_on_over_its_key()) {
+        // Only the keys of a change a gesture joins go on without a step, each with the kind
+        // of its change: a move then a rename of the same object share a key, and the rename
+        // keeps its old name.
+        let joinable = matches!(parts.as_slice(), [before] if before.goes_on_over_its_key());
+        if goes_on && joinable {
             // The step holds the state of before already: this one is not kept.
             return Ok(Applied::GestureGoesOn);
         }
@@ -324,10 +328,6 @@ impl EditedDocument {
             [one] => OneOrMore::One([one.key]),
             more => OneOrMore::More(more.iter().map(|change| change.key).collect()),
         };
-        // Only the keys of a change a gesture joins go on without a step, each with the kind
-        // of its change: a move then a rename of the same object share a key, and the rename
-        // keeps its old name.
-        let joinable = matches!(parts.as_slice(), [before] if before.goes_on_over_its_key());
         match (gesture, joins) {
             (Some(gesture), None) => {
                 self.gesture = Some(OpenGesture {

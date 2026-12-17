@@ -21,7 +21,8 @@ use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
 use crate::document::store::{
     CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot,
-    TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of, text_in,
+    References, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of,
+    text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, renumber_held};
@@ -330,10 +331,7 @@ impl Document {
             .and_then(|()| self.put_component((at, key), types, value, &named));
         self.work.named = named;
         set?;
-        self.drop_kept(at, value.type_desc().stable_name, replaced);
-        self.drop_unknown(at, key, Within::Value, replaced);
-        self.touch(at);
-        self.compact_if_wasteful();
+        self.after_component_write(at, key, value.type_desc().stable_name, replaced);
         Ok(())
     }
 
@@ -365,21 +363,23 @@ impl Document {
         replaced.clear();
         let at = self.writable(slot)?;
         let refused = |error: ReflectError| DocumentError::Ecs(EcsError::Reflect(error));
-        let Some(row) = self
-            .records
-            .get(at as usize)
-            .and_then(|record| self.links_of(record).iter().find(|link| link.key == key))
-            .map(|link| link.row)
-        else {
+        let Some(row) = self.row_of(at, key) else {
             return Ok(false);
         };
-        let current = self
+        let column = self
             .column(key)
-            .and_then(|column| column.values.row(row))
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+        // A component assigned whole has every field assigned whole: the answer its column
+        // keeps, the type of the field walked only for one that is not.
+        let component_whole = column.values.assigns_whole();
+        let current = column
+            .values
+            .row(row)
             .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
         let held = resolve(current, field).map_err(refused)?;
         before(held).map_err(refused)?;
-        let whole = field_desc_at(current, field).filter(|desc| (desc.kind)().assigns_whole());
+        let whole = field_desc_at(current, field)
+            .filter(|desc| component_whole || (desc.kind)().assigns_whole());
         let Some(desc) = whole else {
             // Through a copy, given whole: all or nothing.
             let mut copy = types.decl(key)?.detached();
@@ -395,70 +395,85 @@ impl Document {
             return Ok(true);
         };
         check_bounds_keeping_infinities(desc, value).map_err(refused)?;
-        let holds = types.may_hold_references(key);
         let mut named = core::mem::take(&mut self.work.named);
         named.clear();
-        // The references the new value names, judged before anything changes.
-        let judged = self.read_named(holds, value, &mut named);
-        if let Err(error) = judged {
-            self.work.named = named;
-            return Err(error);
-        }
-        let written = self
+        let written = self.write_in_place(
+            (at, key, row),
+            (field, value),
+            types.may_hold_references(key),
+            &mut named,
+        );
+        self.work.named = named;
+        written?;
+        self.after_component_write(at, key, types.decl(key)?.desc.stable_name, replaced);
+        Ok(true)
+    }
+
+    /// Writes `value` into the field `field` of the row `row` of the component `key` of the
+    /// record `at`, in place (`set_field`): for a type that can hold a reference (`holds`), the
+    /// references of the value judged first, before anything changes, then those of the whole
+    /// component counted again into `named`.
+    fn write_in_place(
+        &mut self,
+        (at, key, row): (u32, ComponentKey, u32),
+        (field, value): (&FieldPath, &dyn Reflect),
+        holds: bool,
+        named: &mut Vec<StableId>,
+    ) -> Result<(), DocumentError> {
+        let refused = |error: ReflectError| DocumentError::Ecs(EcsError::Reflect(error));
+        self.read_named(holds, value, named)?;
+        let place = self
             .columns
             .get_mut(usize::from(key.raw()))
             .and_then(Option::as_mut)
             .and_then(|column| column.values.row_mut(row))
-            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))
-            .and_then(|place| {
-                let place = resolve_mut(place, field).map_err(refused)?;
-                write_field(place, value).map_err(refused)
-            });
-        if let Err(error) = written {
-            self.work.named = named;
-            return Err(error);
+            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+        write_field(resolve_mut(place, field).map_err(refused)?, value).map_err(refused)?;
+        if !holds {
+            return Ok(());
         }
-        if holds {
-            // The references of the whole component, counted again.
-            named.clear();
-            self.forget(at, key);
-            let Self {
-                references,
-                work,
-                columns,
-                ..
-            } = self;
-            let component = columns
-                .get(usize::from(key.raw()))
-                .and_then(Option::as_ref)
-                .and_then(|column| column.values.row(row));
-            let counted = match component {
-                Some(component) => each_handle_at(
-                    component,
-                    (&mut ReferenceJudgments::new(), &mut work.walk_path),
-                    &mut |handle, _| {
-                        if let Some(target) = references.id_of_handle(handle) {
-                            named.push(target);
-                        }
-                    },
-                )
-                .map_err(DocumentError::from),
-                None => Ok(()),
-            };
-            for &target in &named {
-                self.referrers.add(target, at, key);
+        // The references of the whole component, counted again.
+        named.clear();
+        self.forget(at, key);
+        let counted = match self
+            .columns
+            .get(usize::from(key.raw()))
+            .and_then(Option::as_ref)
+            .and_then(|column| column.values.row(row))
+        {
+            Some(component) => {
+                named_of(&self.references, &mut self.work.walk_path, component, named)
             }
-            self.work.named = named;
-            counted?;
-        } else {
-            self.work.named = named;
+            None => Ok(()),
+        };
+        for &target in named.iter() {
+            self.referrers.add(target, at, key);
         }
-        let name = types.decl(key)?.desc.stable_name;
+        counted
+    }
+
+    /// What follows a write of the component `key`, of the type named `name`, of the record
+    /// `at`: the blocks of the type kept as they were and the unknown fields that lay inside
+    /// the old value taken away into `replaced`; the record touched.
+    fn after_component_write(
+        &mut self,
+        at: u32,
+        key: ComponentKey,
+        name: &str,
+        replaced: &mut Replaced,
+    ) {
         self.drop_kept(at, name, replaced);
         self.drop_unknown(at, key, Within::Value, replaced);
         self.touch(at);
         self.compact_if_wasteful();
-        Ok(true)
+    }
+
+    /// The row the record `at` holds of the component `key`, if it has one.
+    fn row_of(&self, at: u32, key: ComponentKey) -> Option<u32> {
+        self.records
+            .get(at as usize)
+            .and_then(|record| self.links_of(record).iter().find(|link| link.key == key))
+            .map(|link| link.row)
     }
 
     /// Reads the references of `value`, given whole, when its type can hold one (`holds`):
@@ -473,19 +488,7 @@ impl Document {
         if !holds {
             return Ok(());
         }
-        let Self {
-            references, work, ..
-        } = self;
-        each_handle_at(
-            value,
-            (&mut ReferenceJudgments::new(), &mut work.walk_path),
-            &mut |handle, _| {
-                if let Some(target) = references.id_of_handle(handle) {
-                    named.push(target);
-                }
-            },
-        )?;
-        Ok(())
+        named_of(&self.references, &mut self.work.walk_path, value, named)
     }
 
     /// Puts `value` as the component `key` of the record `at`, in place of the one it has; the
@@ -497,12 +500,7 @@ impl Document {
         value: &dyn Reflect,
         named: &[StableId],
     ) -> Result<(), DocumentError> {
-        let existing = self
-            .records
-            .get(at as usize)
-            .and_then(|record| self.links_of(record).iter().find(|link| link.key == key))
-            .map(|link| link.row);
-        match existing {
+        match self.row_of(at, key) {
             // Over a value of the type, written in place: no value made, a text or a list
             // keeping its room (docs/design/ecs.md amendment 80); the references it names are
             // read again.
@@ -1755,6 +1753,26 @@ fn copy_within<T: Clone>(list: &mut Vec<T>, (start, end): (u32, u32)) -> (u32, u
         list.extend_from_within(start as usize..end as usize);
     }
     (from, to_u32(list.len()))
+}
+
+/// Pushes in `named` the identities the references of `value` name, once each time they are
+/// met. Fresh verdicts: this walk refuses exactly what the walks of a document would refuse.
+fn named_of(
+    references: &References,
+    walk_path: &mut String,
+    value: &dyn Reflect,
+    named: &mut Vec<StableId>,
+) -> Result<(), DocumentError> {
+    each_handle_at(
+        value,
+        (&mut ReferenceJudgments::new(), walk_path),
+        &mut |handle, _| {
+            if let Some(target) = references.id_of_handle(handle) {
+                named.push(target);
+            }
+        },
+    )?;
+    Ok(())
 }
 
 /// The description of the field at `path` of `value`, read along the value itself: the field

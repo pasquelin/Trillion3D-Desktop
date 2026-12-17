@@ -40,6 +40,9 @@ pub trait DetachedColumn: Any + Send + Sync {
     /// made): the caller makes a new value (`push_reflected`), as before. Nothing is written
     /// on a refusal.
     fn assign_reflected(&mut self, row: u32, value: &dyn Reflect) -> Result<bool, EcsError>;
+    /// Whether a value of the type is assigned whole (`TypeDesc::assigns_whole`), the answer
+    /// read once, when the column was made: then so is each of its fields.
+    fn assigns_whole(&self) -> bool;
     /// Keeps the first `len` rows, the others dropped, the room of the rows kept: what a
     /// buffer that keeps its rows from one use to the next gives back past what it needs.
     fn truncate(&mut self, len: u32);
@@ -142,6 +145,10 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
             return Ok(false);
         }
         assign_in_place(slot, value)
+    }
+
+    fn assigns_whole(&self) -> bool {
+        self.assigns_whole
     }
 
     fn truncate(&mut self, len: u32) {
