@@ -651,8 +651,8 @@ impl NumberField {
     }
 
     /// Draws what every way of showing the field starts with: the letter of its axis, if it has
-    /// one, then the frame of the field (edged while it is typed in), its value in the style of a
-    /// value. Gives the frame.
+    /// one, then the frame of the field (edged while it is typed in); sets the style its value will
+    /// be drawn in. Gives the frame.
     fn draw_frame(
         &mut self,
         canvas: &mut Canvas,

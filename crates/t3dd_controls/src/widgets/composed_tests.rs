@@ -1686,7 +1686,7 @@ fn form_rig() -> (Look, Text, (Rect, i64), Form) {
 
 /// A form of `FIELDS` with its intensity at 2.5 of 0 to 10, drawn with `look` and `text`: the
 /// form, the control of its intensity (the box of a slider) and the canvas it is drawn on.
-fn bounded_form(look: &Look, text: &Text) -> (Form, Rect, Canvas) {
+fn bounded_form(look: &Look, text: &Text, rect: (Rect, i64)) -> (Form, Rect, Canvas) {
     let mut form = Form::new(
         &FIELDS,
         &[FormValue::On(true), FormValue::Number(2.5)],
@@ -1694,7 +1694,7 @@ fn bounded_form(look: &Look, text: &Text) -> (Form, Rect, Canvas) {
     );
     let control = form_line(look, 1).control;
     let mut drawn = form_canvas();
-    form.draw(&mut drawn, (text, look), form_rect(), (&FIELDS, ""));
+    form.draw(&mut drawn, (text, look), rect, (&FIELDS, ""));
     (form, control, drawn)
 }
 
@@ -2042,7 +2042,7 @@ fn a_bounded_number_is_one_box_filled_to_its_share_typed_at_a_click_and_stepped_
     let (look, text) = look_and_text();
     let rect = form_rect();
     // Intensity at 2.5 of 0 to 10: a quarter filled.
-    let (mut form, control, drawn) = bounded_form(&look, &text);
+    let (mut form, control, drawn) = bounded_form(&look, &text, rect);
     let quarter = control.x + control.w / 4;
     let low = control.y + control.h - look.edge - 2;
     assert_eq!(
@@ -2098,7 +2098,7 @@ fn a_slider_box_written_from_right_to_left_fills_from_its_right_edge() {
     let (mut look, text) = look_and_text();
     look.right_to_left = true;
     let rect = form_rect();
-    let (mut form, control, drawn) = bounded_form(&look, &text);
+    let (mut form, control, drawn) = bounded_form(&look, &text, rect);
     let quarter = control.right() - control.w / 4;
     let low = control.y + control.h - look.edge - 2;
     assert_eq!(drawn.pixel(quarter + 4, low), Some(look.elevated), "filled");

@@ -61,7 +61,7 @@ pub(super) fn list_line_middle(look: &super::Look, width: i64, index: i64) -> (f
 /// The words of the buttons of the window of a picker of a color, in the tests: the one that
 /// keeps, the one that puts back.
 #[cfg(test)]
-pub(super) const PICKER_WORDS: super::color::PickerWords<'static> = ("Valider", "Annuler");
+const PICKER_WORDS: super::color::PickerWords<'static> = ("Valider", "Annuler");
 
 /// The window of a picker of a color laid with `look`, in the tests: its size and the words of its
 /// buttons.
