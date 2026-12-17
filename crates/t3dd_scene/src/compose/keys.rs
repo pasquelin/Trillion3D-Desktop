@@ -5,7 +5,7 @@
 
 use t3dd_base::StableId;
 
-use crate::diff::tree::{INCLUDE_DOCUMENT, INCLUDE_PATH};
+use crate::diff::tree::INCLUDE_DOCUMENT;
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
 use crate::format::syntax::{LoadMode, SourceTree, Table, TableKind};
 
@@ -28,6 +28,9 @@ pub(crate) fn is_projected_occurrence(document: &Document, slot: ObjectSlot) -> 
         .id(slot)
         .is_some_and(|id| document.find(id) == Some(slot))
 }
+
+/// The key of an inclusion that gives the path of its file, a hint.
+pub(crate) const INCLUDE_PATH: &str = "path";
 
 /// The documents the header of `tree` includes, in their order, with their path hints.
 pub(crate) fn includes(

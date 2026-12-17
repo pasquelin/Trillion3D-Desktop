@@ -8,8 +8,8 @@
 
 use t3dd_base::StableId;
 
-use crate::compose::keys::{included, includes};
-use crate::diff::tree::{INCLUDE_DOCUMENT, INCLUDE_PATH};
+use crate::compose::keys::{INCLUDE_PATH, included, includes};
+use crate::diff::tree::INCLUDE_DOCUMENT;
 use crate::document::error::DocumentError;
 use crate::document::store::{Document, DocumentKey, id_text};
 use crate::document::syntax_copy::{

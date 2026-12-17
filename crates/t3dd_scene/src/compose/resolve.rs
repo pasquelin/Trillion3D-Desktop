@@ -1979,11 +1979,7 @@ impl<'a> Walk<'_, 'a> {
     /// above it in its sources, up to the roots of the composition of its instance: its final
     /// identity, its document, its slot, the chain it is seen through. The first answer comes
     /// back; `None` when none answers, or when the new parent is not in its sources.
-    fn above_new_parent(
-        &self,
-        at: u32,
-        each: &mut dyn FnMut(StableId, &'a Document, ObjectSlot, &[StableId]) -> Option<Hop>,
-    ) -> Option<Hop> {
+    fn above_new_parent(&self, at: u32, each: &mut AboveNewParent<'a, '_>) -> Option<Hop> {
         let entry = self.out.overrides.get(at as usize)?;
         let owner = self.out.objects.get(entry.owner as usize)?;
         let owner_document = *self.documents.get(owner.document as usize)?;
@@ -2358,6 +2354,11 @@ fn sibling_key(document: &Document, slot: ObjectSlot) -> (&str, StableId) {
 fn ancestors(document: &Document, slot: ObjectSlot) -> impl Iterator<Item = ObjectSlot> + '_ {
     core::iter::successors(Some(slot), |&object| document.parent(object))
 }
+
+/// What `above_new_parent` asks of each object it meets: its final identity, its document,
+/// its slot and the chain it is seen through; the first answer ends the walk.
+type AboveNewParent<'a, 'f> =
+    dyn FnMut(StableId, &'a Document, ObjectSlot, &[StableId]) -> Option<Hop> + 'f;
 
 /// The identity the objects waiting in a scope whose chain is the first `depth` of `chain`
 /// wait for, for the object `origin` seen through `chain`: the object as the document of
