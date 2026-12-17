@@ -88,9 +88,10 @@ pub struct TrackBoundary {
     /// lot of service in the copies, in a lot of steps or of no step: true at first, so that the
     /// first lot reads it.
     budget_moved: bool,
-    /// Whether step 1c applied a version since the conductor last read `frame.run.*` in the
-    /// copies, for the main track: true at first, so that the first lot back reads them.
-    run_moved: bool,
+    /// Whether step 1c applied a version since the conductor last read the global settings it
+    /// follows in the copies of the main track (`frame.run.*`, `frame.output.phase_master`): true
+    /// at first, so that the first lot back reads them.
+    globals_moved: bool,
     /// Whether the boundary of the last step node 1 opened played a command, of a system or of
     /// a surface: what keeps the track awake at the node that closes that step.
     played: bool,
@@ -152,7 +153,7 @@ impl TrackBoundary {
             clock_reads: 0,
             reads_left: None,
             budget_moved: true,
-            run_moved: true,
+            globals_moved: true,
             played: false,
             steps: Box::new(NoDocuments),
             hook: None,
@@ -173,7 +174,7 @@ impl TrackBoundary {
     #[inline]
     pub(super) fn note_settings_applied(&mut self) {
         self.budget_moved = true;
-        self.run_moved = true;
+        self.globals_moved = true;
     }
 
     /// Whether a version was applied since the budget of a lot of service was last read, which
@@ -183,11 +184,12 @@ impl TrackBoundary {
         core::mem::take(&mut self.budget_moved)
     }
 
-    /// Whether a version was applied since the conductor last read `frame.run.*` in the copies
-    /// of the main track: one test of a flag per lot of steps of the main track.
+    /// Whether a version was applied since the conductor last read the global settings it
+    /// follows in the copies of the main track: one test of a flag per lot of steps of the main
+    /// track.
     #[inline]
-    pub(crate) fn take_run_moved(&mut self) -> bool {
-        core::mem::take(&mut self.run_moved)
+    pub(crate) fn take_globals_moved(&mut self) -> bool {
+        core::mem::take(&mut self.globals_moved)
     }
 
     /// The settings of the clock node 1 read since they were last taken; `None` when it read

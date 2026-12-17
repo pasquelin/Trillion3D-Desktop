@@ -64,7 +64,9 @@ use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::publish::{ConsumerTracks, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
-use crate::settings::{FrameHistorySettings, FrameRunSettings, OutputBoardSettings, read_copy};
+use crate::settings::{
+    FrameHistorySettings, FrameOutputSettings, FrameRunSettings, OutputBoardSettings, read_copy,
+};
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 use hold::{GroupHold, MemberHold, take_group_lent};
@@ -1032,6 +1034,9 @@ pub struct FrameConductor {
     /// `frame.run.stop_after_ticks` and `frame.run.stop_after_ms`, as the copies of the main
     /// track last said them: both 0, nothing is looked at.
     run_stop: (u64, u64),
+    /// Whether the copies of the main track named another phase master, to find again once
+    /// the lot that read it is home.
+    master_named_anew: bool,
     /// The instant of the first cycle of the run, from which `frame.run.stop_after_ms` counts.
     run_started: Option<Nanos>,
     status: ConductorStatus,
@@ -1503,6 +1508,7 @@ impl FrameConductor {
             asks: Arc::new(AtomicU32::new(0)),
             asked: 0,
             run_stop: (0, 0),
+            master_named_anew: false,
             run_started: None,
             status: ConductorStatus::default(),
             measured: None,
@@ -1714,6 +1720,42 @@ impl FrameConductor {
             self.run_stop = (
                 ticks.unwrap_or(self.run_stop.0),
                 ms.unwrap_or(self.run_stop.1),
+            );
+        }
+    }
+
+    /// `frame.output.phase_master` as the copies of `world`, the main track's, say it, after a
+    /// version was applied there: another name than the one in force is taken, and the master
+    /// is found again once the lot is home (`phase_master_moved`). A value the copies do not hold
+    /// stays.
+    fn follow_phase_master(&mut self, world: &World) {
+        // The key packed in place: no text, no heap.
+        let named = read_copy(world, FrameOutputSettings::DECL, |copy| {
+            <NameKey as t3dd_settings::SettingType>::from_value(
+                &copy.read(FrameOutputSettings::PHASE_MASTER.field),
+            )
+            .ok()
+        });
+        if let Some(name) = named
+            && name != self.settings.phase_master
+        {
+            self.settings.phase_master = name;
+            self.master_named_anew = true;
+        }
+    }
+
+    /// The phase master was named anew (`frame.md` amendment 14 point 135): it is found again,
+    /// or falls back on `main`, and each track takes its steps per image and the order of the
+    /// stages again by the reload of its ring at its next service point, as when a stage is
+    /// added. A ring the lockstep could not take is said in the journal, the ring as it was. Off
+    /// the steady state: only after a change.
+    fn phase_master_moved(&mut self, scheduler: &Scheduler) {
+        if let Err(error) = self.stages_changed(scheduler) {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the steps per image of the tracks in lockstep could not follow the phase master named anew ({}): their ring stays as it was",
+                error.code.as_str()
             );
         }
     }
@@ -4847,7 +4889,12 @@ impl FrameConductor {
                 services.run_failed(RunOwner::Track(track), back.outcome);
             }
             match lot.kind() {
-                LotKind::Step => self.step_back(track, back),
+                LotKind::Step => {
+                    self.step_back(track, back);
+                    if core::mem::take(&mut self.master_named_anew) {
+                        self.phase_master_moved(scheduler);
+                    }
+                }
                 LotKind::Service | LotKind::Image => {
                     self.service_back(scheduler, services, track, back)
                 }
@@ -4874,9 +4921,11 @@ impl FrameConductor {
         // The settings of the clock node 1 read again, at the boundary of a version that moved
         // them; the rate of the phase master is looked for only then.
         let clock = lot.boundary.take_clock();
-        // `frame.run.*`, read in the copies of the main track only after a version.
-        if is_main && lot.boundary.take_run_moved() {
+        // `frame.run.*` and the phase master, read in the copies of the main track only after a
+        // version.
+        if is_main && lot.boundary.take_globals_moved() {
             self.follow_run(&lot.world);
+            self.follow_phase_master(&lot.world);
         }
         let master = if clock.is_some() {
             self.master_rate()
