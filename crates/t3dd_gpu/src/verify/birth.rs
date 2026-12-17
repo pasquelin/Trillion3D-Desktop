@@ -86,7 +86,7 @@ pub(crate) struct Tables {
 
 impl Tables {
     /// The tables of `buffers` and `textures` slots, reserved, not yet in force
-    /// ([`Births::replace`]).
+    /// ([`Births::hold`]).
     ///
     /// # Errors
     ///

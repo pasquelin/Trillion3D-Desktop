@@ -1491,3 +1491,34 @@ fn a_refusal_while_reserved_gives_everything_back() {
         "the facts given back"
     );
 }
+
+/// Turned off and on again before a service point, its state still reserved, a judgement refused
+/// while the state was held (its list deposited behind), then the memory refused: the service
+/// point that gives the state back reads the mark and says the queues are to be reread, as when
+/// it turns the verifier off. Fault seen failing: the state given back without the marks read,
+/// `take_contended` reading them no more, the list deposited never sent.
+#[test]
+fn a_refusal_while_reserved_rereads_for_a_judgement_refused() {
+    let device = tracked_device();
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let list = list_of(&device, &[(&write, PassKinds::NONE)]);
+    device.verify.refuse_borrows(2);
+    assert_eq!(
+        device.verify.judge(device.queues(), &list).err(),
+        Some(GpuError::QueueBusy)
+    );
+    device.verify.want_tracking(false);
+    device.verify.want_tracking(true);
+    refuse_reservation_after(0);
+    assert!(
+        device.verify.serve(),
+        "the refusal read by the service point"
+    );
+    assert!(status_of(&device).refused);
+    assert_eq!(device.verify.contended.load(Ordering::Relaxed), 0);
+    assert!(
+        !device.verify.take_contended(),
+        "not reserved: nothing to read"
+    );
+}

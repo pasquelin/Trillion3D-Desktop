@@ -493,6 +493,18 @@ pub struct VerifyStatus {
     pub refused: bool,
 }
 
+/// What `Verifier::turn_on` did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TurnOn {
+    /// It judges from now.
+    On,
+    /// A part was held: nothing changed, the next service point tries again.
+    Waits,
+    /// Its memory was refused, everything given back; `reread`: the queues must be reread, a
+    /// judgement refused while the state was held.
+    Refused { reread: bool },
+}
+
 /// The strict verifier of a device.
 #[derive(Debug)]
 pub(crate) struct Verifier {
@@ -724,15 +736,21 @@ impl Verifier {
         }
         // Refused for this ask: tried again once the setting is turned off and on again, never
         // at each service point.
-        if self.refused_for(ask) || !self.turn_on(ask) {
+        if self.refused_for(ask) {
             return false;
         }
-        journal!(
-            info,
-            GPU_CHANNEL,
-            "the strict verifier judges from now: an object it did not see made is unknown to it"
-        );
-        false
+        match self.turn_on(ask) {
+            TurnOn::On => {
+                journal!(
+                    info,
+                    GPU_CHANNEL,
+                    "the strict verifier judges from now: an object it did not see made is unknown to it"
+                );
+                false
+            }
+            TurnOn::Waits => false,
+            TurnOn::Refused { reread } => reread,
+        }
     }
 
     /// Gives back the state and the facts of the objects, both held: the verifier no longer
@@ -758,18 +776,21 @@ impl Verifier {
     /// in flight, a status reading the ring, a creation writing facts), and the next service
     /// point tries again; or when its memory is refused: everything it held given back but the
     /// faults its ring kept, said in the journal and by `gpu.validate.status`, and not tried
-    /// again before `gpu.validate.tracking` is turned off and on again.
-    fn turn_on(&self, ask: u64) -> bool {
+    /// again before `gpu.validate.tracking` is turned off and on again. A verifier reserved
+    /// before gives back its state as the service point that turns it off does: the marks of the
+    /// judgements refused while `turn_on` held the state are read then, the borrows released,
+    /// since `take_contended` reads them no more.
+    fn turn_on(&self, ask: u64) -> TurnOn {
         let reserved = self.reserved.load(Ordering::Relaxed);
         {
             let Ok(mut state) = self.state.try_borrow_mut() else {
-                return false;
+                return TurnOn::Waits;
             };
             let Ok(mut ring) = self.faults.try_borrow_mut() else {
-                return false;
+                return TurnOn::Waits;
             };
             let Some(mut facts) = self.births.hold() else {
-                return false;
+                return TurnOn::Waits;
             };
             // The facts written before are dropped: an object made before it is on is unknown,
             // its layouts changed meanwhile by lists it did not judge.
@@ -799,13 +820,19 @@ impl Verifier {
                         "the strict verifier stays off, its memory refused ({}): turn gpu.validate.tracking off and on again to try again",
                         error.code().as_str()
                     );
-                    return false;
                 }
             }
         }
+        if !self.reserved.load(Ordering::Relaxed) {
+            // Refused, the state given back above and its borrow released: the marks read
+            // after, as when it is turned off; none to read for a verifier never reserved.
+            return TurnOn::Refused {
+                reread: reserved && self.take_marks(),
+            };
+        }
         // Release: a judgement that reads it on reads the state reserved above.
         self.tracking.store(true, Ordering::Release);
-        true
+        TurnOn::On
     }
 
     /// The parts `turn_on` puts in place, reserved, nothing changed yet: the state when none is
