@@ -91,6 +91,7 @@ with the paths of the code it describes, for the developers of the engine.
 | Page | What it covers |
 |------|----------------|
 | [The render graph](rendering/render-graph.md) | how each pass says what it reads and writes, the order, synchronizations and working images the graph deduces, compiled once and kept |
+| [Shaders and pipelines](rendering/shaders.md) | the module `shader`: packages read and checked once, every pipeline prepared at the loading, an unforeseen variant drawn with branches and never waited for |
 | [Building meshes into meshlets](rendering/geometry.md) | the crate `t3dd_geometry`: turn an indexed mesh into meshlets with their bounds, the parameters its caller gives |
 
 ### Editor

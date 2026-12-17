@@ -107,6 +107,8 @@ t3dd_input = { path = "../t3dd_input" }
 t3dd_link = { path = "../t3dd_link" }
 # The sets of settings of the render graph, which the window of settings shows (engine_settings.rs).
 t3dd_render_graph = { path = "../t3dd_render_graph" }
+# The sets of settings of the module of the shaders (`shader.*`), shown in the window of settings.
+t3dd_shader = { path = "../t3dd_shader" }
 # The settings of the presentation (`present.*`), shown on the page of the rendering.
 t3dd_present = { path = "../t3dd_present" }
 t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
