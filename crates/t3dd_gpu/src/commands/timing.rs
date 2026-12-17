@@ -3,6 +3,8 @@
 //! says. It reads the history of the device without lock, off the frame: the service point that
 //! writes it never waits for it.
 
+use std::collections::VecDeque;
+
 use t3dd_base::FrameIndex;
 use t3dd_collections::{FastMap, NameId};
 use t3dd_command::CommandError;
@@ -92,78 +94,133 @@ fn image_key(range: &TimedRange) -> Option<(u64, u64)> {
         .map(|image| (image.output_key(), image.number.0))
 }
 
-/// The images of `ranges`, read in one reading of the history, oldest first: the last `images`
-/// only when given, each built from those ranges alone, its time of the card the sum of its
-/// ranges of the outer depth on `main`; and the ranges outside an image, the last
-/// `outside_most`. The cut is made on the same ranges the images are built from: an image is
-/// never said with fewer ranges than the reading found.
-fn images_of(
-    ranges: &[TimedRange],
+/// The cut of `gpu.timing.get`, made as the history is read, in one reading over a fixed
+/// window: it keeps only what it answers. The images are taken in the order their first range
+/// is read, the last `images` kept (every one when `images` is absent): past them, the oldest
+/// kept is let go, and a later range of an image let go is never taken for a new one (its
+/// output numbers its images upward). Each image kept sums its ranges of the outer depth on
+/// `main`, its time of the card; the ranges outside an image keep the last `outside_most`.
+struct ImageCut {
+    /// The images asked, every one when absent.
     images: Option<usize>,
+    /// The ranges outside an image kept at most.
     outside_most: usize,
+    /// The native queue of the main queue.
     main: NativeQueue,
-) -> (Vec<set::TimingImage>, Vec<set::TimingRangeLine>) {
-    // Each image key with its place in the order first seen, oldest first.
-    let mut keys: Vec<(u64, u64)> = Vec::new();
-    let mut order: FastMap<(u64, u64), usize> = FastMap::default();
-    let mut outside_count = 0_usize;
-    for range in ranges {
-        match image_key(range) {
-            Some(key) => {
-                let next = keys.len();
-                if *order.entry(key).or_insert(next) == next {
-                    keys.push(key);
-                }
-            }
-            None => outside_count += 1,
+    /// The images kept, with their key, oldest first.
+    kept: VecDeque<((u64, u64), set::TimingImage)>,
+    /// The rank of each image kept among the images taken.
+    ranks: FastMap<(u64, u64), usize>,
+    /// The images let go: the rank of the oldest kept.
+    let_go: usize,
+    /// The highest number of an image let go, by the identity of its output.
+    let_go_numbers: FastMap<u64, u64>,
+    /// The last ranges outside an image.
+    outside: VecDeque<set::TimingRangeLine>,
+}
+
+impl ImageCut {
+    /// A cut of the last `images` and the last `outside_most` ranges outside an image, the
+    /// ranges of the outer depth on `main` timing an image; room reserved for what it keeps,
+    /// bounded by `places`, the ranges the history holds.
+    fn new(images: Option<usize>, outside_most: usize, main: NativeQueue, places: usize) -> Self {
+        let kept = images.map_or(0, |images| images.min(places));
+        Self {
+            images,
+            outside_most,
+            main,
+            kept: VecDeque::with_capacity(kept),
+            ranks: FastMap::with_capacity_and_hasher(kept, Default::default()),
+            let_go: 0,
+            let_go_numbers: FastMap::default(),
+            outside: VecDeque::with_capacity(outside_most.min(places)),
         }
     }
-    let kept_from = images.map_or(0, |images| keys.len().saturating_sub(images));
-    let mut grouped: Vec<set::TimingImage> = keys
-        .get(kept_from..)
-        .unwrap_or(&[])
-        .iter()
-        .map(|&(key, number)| {
-            let image = NumberedImage::of_key(key, FrameIndex(number));
-            set::TimingImage {
-                output: u32::from(image.output),
-                generation: image.generation,
-                image: number,
-                ..set::TimingImage::default()
-            }
-        })
-        .collect();
-    let mut outside_skip = outside_count.saturating_sub(outside_most);
-    let mut outside = Vec::with_capacity(outside_count.min(outside_most));
-    for range in ranges {
+
+    /// Takes `range`, read now.
+    fn take(&mut self, range: &TimedRange) {
         let Some(key) = image_key(range) else {
-            if outside_skip > 0 {
-                outside_skip -= 1;
-            } else if outside.len() < outside_most {
-                outside.push(line_of(range));
+            if self.outside_most == 0 {
+                return;
             }
-            continue;
+            if self.outside.len() == self.outside_most {
+                self.outside.pop_front();
+            }
+            self.outside.push_back(line_of(range));
+            return;
         };
-        let Some(image) = order
-            .get(&key)
-            .and_then(|place| place.checked_sub(kept_from))
-            .and_then(|place| grouped.get_mut(place))
+        let rank = match self.ranks.get(&key) {
+            Some(rank) => *rank,
+            None => {
+                let (output, number) = key;
+                if self
+                    .let_go_numbers
+                    .get(&output)
+                    .is_some_and(|highest| number <= *highest)
+                {
+                    return;
+                }
+                if self.images.is_some_and(|most| self.kept.len() >= most) {
+                    self.let_go_oldest();
+                }
+                let rank = self.let_go + self.kept.len();
+                let image = NumberedImage::of_key(output, FrameIndex(number));
+                self.ranks.insert(key, rank);
+                self.kept.push_back((
+                    key,
+                    set::TimingImage {
+                        output: u32::from(image.output),
+                        generation: image.generation,
+                        image: number,
+                        ..set::TimingImage::default()
+                    },
+                ));
+                rank
+            }
+        };
+        let Some((_, image)) = rank
+            .checked_sub(self.let_go)
+            .and_then(|place| self.kept.get_mut(place))
         else {
-            continue;
+            return;
         };
-        if range.depth == 0 && range.queue == main {
+        if range.depth == 0 && range.queue == self.main {
             image.gpu_ns = image.gpu_ns.saturating_add(range.nanos());
         }
         image.ranges.push(line_of(range));
     }
-    (grouped, outside)
+
+    /// Lets the oldest image kept go.
+    fn let_go_oldest(&mut self) {
+        let Some(((output, number), _)) = self.kept.pop_front() else {
+            return;
+        };
+        self.ranks.remove(&(output, number));
+        self.let_go += 1;
+        let highest = self.let_go_numbers.entry(output).or_insert(number);
+        *highest = (*highest).max(number);
+    }
+
+    /// For the tests: the images and the ranges outside an image kept now.
+    #[cfg(test)]
+    fn held(&self) -> (usize, usize, usize) {
+        (self.kept.len(), self.ranks.len(), self.outside.len())
+    }
+
+    /// The images kept, oldest first, and the ranges outside an image kept, oldest first.
+    fn finish(self) -> (Vec<set::TimingImage>, Vec<set::TimingRangeLine>) {
+        (
+            self.kept.into_iter().map(|(_, image)| image).collect(),
+            self.outside.into(),
+        )
+    }
 }
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{CommandError, ObserveCtx};
 
-    use super::{IMAGES_ARG_MAX, LABELS_ARG_MAX, images_asked, images_of, labels_asked, named};
+    use super::{IMAGES_ARG_MAX, ImageCut, LABELS_ARG_MAX, images_asked, labels_asked, named};
     use crate::commands::memory::observe_device;
     use crate::settings::timing::TimingScopes;
     use crate::timing::{TickPeriod, TimedRange};
@@ -302,18 +359,19 @@ mod set {
         observe_device(ctx, |device| {
             let images = images_asked(device, args.images)?;
             let main = device.queues().native(crate::queue::QueueRole::Main);
-            // One reading of the history, over a window fixed when it starts: the cut and the
-            // images are made from the same ranges.
-            let mut ranges: Vec<TimedRange> = Vec::new();
+            let per_image = crate::retire::widen(device.timing.ranges_per_image());
+            let places =
+                crate::retire::widen(device.timing.images_held()).saturating_mul(per_image);
+            let outside_most = images.map_or(usize::MAX, |images| images.saturating_mul(per_image));
+            // One reading of the history, over a window fixed when it starts, cut as it is
+            // read: only the images and the ranges answered are kept.
+            let mut cut = ImageCut::new(images, outside_most, main, places);
             device.read_timed_ranges(|range: TimedRange| {
                 if named(&range, labels) {
-                    ranges.push(range);
+                    cut.take(&range);
                 }
             });
-            let outside_most = images.map_or(usize::MAX, |images| {
-                images.saturating_mul(crate::retire::widen(device.timing.ranges_per_image()))
-            });
-            let (grouped, outside) = images_of(&ranges, images, outside_most, main);
+            let (grouped, outside) = cut.finish();
             let counts = device.timing_counts();
             Ok(TimingResult {
                 scopes: device.timing.scopes(),
@@ -344,10 +402,27 @@ pub(crate) use set::SET;
 mod tests {
     use t3dd_base::{FrameIndex, Nanos};
 
-    use super::{images_of, labels_asked};
+    use super::{ImageCut, labels_asked};
     use crate::backend::objects::NativeQueue;
     use crate::tape::format::TimingLabel;
     use crate::timing::{NumberedImage, TimedRange};
+
+    /// The cut of `ranges`, read in that order.
+    fn images_of(
+        ranges: &[TimedRange],
+        images: Option<usize>,
+        outside_most: usize,
+        main: NativeQueue,
+    ) -> (
+        Vec<super::set::TimingImage>,
+        Vec<super::set::TimingRangeLine>,
+    ) {
+        let mut cut = ImageCut::new(images, outside_most, main, ranges.len());
+        for range in ranges {
+            cut.take(range);
+        }
+        cut.finish()
+    }
 
     /// A range of `image` on `queue` at `depth`, from `begin` to `end`.
     fn range(
@@ -411,6 +486,40 @@ mod tests {
         assert_eq!(
             outside.iter().map(|line| line.begin_ns).collect::<Vec<_>>(),
             [30]
+        );
+    }
+
+    #[test]
+    fn the_cut_keeps_only_what_it_answers_while_it_reads() {
+        let main = NativeQueue(0);
+        let image = |number| NumberedImage {
+            output: 3,
+            generation: 1,
+            number: FrameIndex(number),
+        };
+        let mut cut = ImageCut::new(Some(2), 3, main, 1_000);
+        for number in 0..100 {
+            for (depth, begin) in [(0, 0), (1, 1), (0, 5)] {
+                cut.take(&range(Some(image(number)), 0, depth, (begin, begin + 2)));
+            }
+            cut.take(&range(None, 1, 0, (number, number + 1)));
+            let (images, keys, outside) = cut.held();
+            assert!(
+                images <= 2 && keys <= 2 && outside <= 3,
+                "{images} {keys} {outside}"
+            );
+        }
+        // A late range of an image let go: never taken for a new image.
+        cut.take(&range(Some(image(10)), 1, 0, (0, 9)));
+        let (images, outside) = cut.finish();
+        let said: Vec<_> = images
+            .iter()
+            .map(|image| (image.image, image.gpu_ns, image.ranges.len()))
+            .collect();
+        assert_eq!(said, [(98, 4, 3), (99, 4, 3)]);
+        assert_eq!(
+            outside.iter().map(|line| line.begin_ns).collect::<Vec<_>>(),
+            [97, 98, 99]
         );
     }
 

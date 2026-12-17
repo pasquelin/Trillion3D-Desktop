@@ -374,6 +374,82 @@ fn a_sample_too_wide_is_refused_and_the_calibration_before_kept() {
 }
 
 #[test]
+fn the_ring_of_the_drainer_is_read_only_when_the_node_has_no_mark() {
+    let device = device(&DeviceOptions::default());
+    let main = device.queues().native(QueueRole::Main);
+    let outer = label("gpu.test.outer");
+    device.serve_timing();
+    let rings_read = || {
+        device
+            .timing
+            .rings_read
+            .load(core::sync::atomic::Ordering::Relaxed)
+    };
+    let pair_one = |value| {
+        let mut part = device.timing.serve.borrow_mut();
+        for (mark, ticks) in [(TimestampMark::Begin(outer), 10), (TimestampMark::End, 20)] {
+            let stamp = GpuTimestamp {
+                queue: main,
+                value,
+                mark,
+                ticks,
+            };
+            device.timing.pair(&mut part, stamp, TimingScopes::Passes);
+        }
+    };
+    // The node noted the mark: its ring alone is read.
+    device.timing.note_image(main, 1_000, IMAGE);
+    let before = rings_read();
+    pair_one(1_000);
+    assert_eq!(rings_read() - before, 1);
+    // The drainer noted it: both rings are read.
+    device.timing.note_drained_image(main, 2_000, IMAGE);
+    let before = rings_read();
+    pair_one(2_000);
+    assert_eq!(rings_read() - before, 2);
+    assert_eq!(
+        ranges(&device).last().map(|range| range.image),
+        Some(Some(IMAGE))
+    );
+}
+
+#[test]
+fn a_stage_gone_gives_its_place_without_a_count() {
+    // One place of output.
+    let timing = timing_of(&GpuTimingSettings {
+        outputs: 1,
+        ..GpuTimingSettings::default()
+    })
+    .unwrap_or_else(|error| panic!("the times: {error:?}"));
+    let mut sums = [crate::timing::OutputSum::default()];
+    let taken = |image: NumberedImage, sums: &mut [crate::timing::OutputSum]| {
+        if let Some(sum) = timing.sum_of(sums, image) {
+            sum.image = Some(crate::timing::GpuImageTime {
+                image,
+                value: 0,
+                gpu_ns: 0,
+                end: t3dd_base::Nanos(0),
+            });
+        }
+    };
+    taken(IMAGE, &mut sums);
+    // The stage that took the place of the output again: no count.
+    let again = NumberedImage {
+        generation: IMAGE.generation + 1,
+        ..IMAGE
+    };
+    taken(again, &mut sums);
+    assert_eq!(timing.counts(0).outputs_replaced, 0);
+    // Another living output: counted.
+    let other = NumberedImage {
+        output: IMAGE.output + 1,
+        ..IMAGE
+    };
+    taken(other, &mut sums);
+    assert_eq!(timing.counts(0).outputs_replaced, 1);
+}
+
+#[test]
 fn the_drainer_notes_its_mark_while_the_node_writes_its_own() {
     let device = device(&DeviceOptions::default());
     let main = device.queues().native(QueueRole::Main);

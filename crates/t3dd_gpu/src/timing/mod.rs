@@ -355,8 +355,9 @@ pub struct GpuImageTime {
 pub struct TimingCounts {
     /// The calibrations done since the opening.
     pub calibrations: u64,
-    /// The calibrations left because the sample stayed wider than
-    /// `gpu.timing.calibration_max_deviation_ns`, taken again once: the calibration before kept.
+    /// The calibrations left because every sample, up to `gpu.timing.calibration_tries`, stayed
+    /// wider than `gpu.timing.calibration_max_deviation_ns`: the calibration before kept, the
+    /// next try `gpu.timing.calibration_ms` later.
     pub calibrations_refused: u64,
     /// The calibrations whose measured period drifted past `gpu.timing.drift_tolerance_ppm`:
     /// the stated period taken back.
@@ -377,10 +378,13 @@ pub struct TimingCounts {
     /// The timestamps the realization could not keep (`DeviceBackend::timestamps_lost`): the
     /// rest of their submission dropped with them.
     pub lost_by_realization: u64,
-    /// The marks of images the node of an image could not note (the marks borrowed by another
-    /// submission at once): their ranges carry no image.
+    /// The marks of images not noted because their ring was found borrowed: each ring has one
+    /// writer (the node of an image, or the drainer of one native queue), so only a writer
+    /// that breaks that rule makes one; their ranges carry no image.
     pub marks_lost: u64,
-    /// The places of outputs taken again from another output, `gpu.timing.outputs` full.
+    /// The places of outputs taken from another living output, `gpu.timing.outputs` full; the
+    /// place of a stage whose place a later stage took (a generation higher) is taken again
+    /// without being counted.
     pub outputs_replaced: u64,
 }
 
@@ -663,6 +667,9 @@ pub(crate) struct DeviceTiming {
     marks_lost: AtomicU64,
     /// The places of outputs taken again.
     outputs_replaced: AtomicU64,
+    /// For the tests: the rings of marks read.
+    #[cfg(test)]
+    pub(crate) rings_read: AtomicU64,
 }
 
 impl DeviceTiming {
@@ -744,6 +751,8 @@ impl DeviceTiming {
             dropped: AtomicU64::new(0),
             marks_lost: AtomicU64::new(0),
             outputs_replaced: AtomicU64::new(0),
+            #[cfg(test)]
+            rings_read: AtomicU64::new(0),
         })
     }
 
@@ -802,18 +811,20 @@ impl DeviceTiming {
     /// read newest first, the mark of a submission just ended is found in a few reads, and a
     /// submission without image (background work) reads only the marks noted since its last
     /// look.
+    ///
+    /// The ring of the drainer is read only when the node's holds no mark of the submission.
     fn look_for_image(&self, queue: NativeQueue, ranges: &mut QueueRanges) {
         let value = ranges.value;
-        let mut found = None;
-        for (ring, seen) in [NODE_MARKS, drained_marks(queue)]
-            .into_iter()
-            .zip(ranges.marks_seen.iter_mut())
-        {
-            if let Some(reader) = self.marks_read.get(ring) {
-                found = found.or(mark_of(reader, seen, queue, value));
-            }
-        }
-        ranges.image = found;
+        let [node_seen, drained_seen] = &mut ranges.marks_seen;
+        let read = |ring: usize, seen: &mut u64| {
+            #[cfg(test)]
+            self.rings_read.fetch_add(1, Ordering::Relaxed);
+            self.marks_read
+                .get(ring)
+                .and_then(|reader| mark_of(reader, seen, queue, value))
+        };
+        ranges.image =
+            read(NODE_MARKS, node_seen).or_else(|| read(drained_marks(queue), drained_seen));
     }
 
     /// For the tests: the marks noted, as (queue, image), ring by ring, oldest first in each.
@@ -1050,7 +1061,7 @@ impl DeviceTiming {
             .filter(|_| depth == 0 && stamp.queue == self.main)
         {
             let serves = part.serves;
-            let Some(sum) = self.sum_of(&mut part.sums, numbered.output_key()) else {
+            let Some(sum) = self.sum_of(&mut part.sums, numbered) else {
                 return;
             };
             let image = sum
@@ -1074,14 +1085,27 @@ impl DeviceTiming {
         }
     }
 
-    /// The place of `output` among `sums`: its own, else a free one, else the one written the
-    /// longest ago, taken again and counted.
-    fn sum_of<'s>(&self, sums: &'s mut [OutputSum], output: u64) -> Option<&'s mut OutputSum> {
-        let owned = |sum: &OutputSum| sum.image.map(|image| image.image.output_key());
+    /// The place of the output of `image` among `sums`: its own, else a free one, else the one
+    /// of a stage of an older generation on the same place of stage (gone: a later stage took
+    /// its place), else the one written the longest ago, taken again and counted.
+    fn sum_of<'s>(
+        &self,
+        sums: &'s mut [OutputSum],
+        image: NumberedImage,
+    ) -> Option<&'s mut OutputSum> {
+        let output = image.output_key();
+        let owner = |sum: &OutputSum| sum.image.map(|kept| kept.image);
         let place = sums
             .iter()
-            .position(|sum| owned(sum) == Some(output))
+            .position(|sum| owner(sum).map(|kept| kept.output_key()) == Some(output))
             .or_else(|| sums.iter().position(|sum| sum.image.is_none()))
+            .or_else(|| {
+                sums.iter().position(|sum| {
+                    owner(sum).is_some_and(|kept| {
+                        kept.output == image.output && kept.generation < image.generation
+                    })
+                })
+            })
             .or_else(|| {
                 self.outputs_replaced.fetch_add(1, Ordering::Relaxed);
                 sums.iter()
