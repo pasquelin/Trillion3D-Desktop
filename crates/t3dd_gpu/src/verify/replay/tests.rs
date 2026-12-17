@@ -265,7 +265,7 @@ fn verifier_says_alias_read_and_retired_faults() {
         )
         .unwrap_or_else(|error| panic!("a read said: {error}"));
     }
-    let declared = pass_tape(&device, 2, &[copy_access(gone, false)], &[], scratch);
+    let declared = read_of(&device, gone, scratch);
     device
         .destroy(DeviceObject::Buffer(gone))
         .unwrap_or_else(|error| panic!("a destruction: {error}"));

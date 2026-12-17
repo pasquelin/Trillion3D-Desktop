@@ -645,7 +645,7 @@ fn the_project_named_dot_keeps_the_file_of_the_player() {
     // The setting says the folder the host takes: absolute, named as the folder of the project.
     let (given, _) = get(&mut host, "engine.project_dir");
     let taken = serde_json::from_str::<String>(&given).unwrap_or_default();
-    let taken = std::path::Path::new(&taken);
+    let taken = Path::new(&taken);
     assert!(taken.is_absolute(), "{given}");
     assert_eq!(taken.file_name(), folder.file_name(), "{given}");
     // The file of the player of the project, named by its folder, written at the stop.
