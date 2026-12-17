@@ -10,7 +10,7 @@ use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_gpu::{GpuError, GpuHandleSettings, PipelineFallbacks, PipelineId, PipelineState};
 
-use super::load::{package_of, package_with, shipped, test_recipes};
+use super::load::{package_of, package_value, package_with, shipped, test_recipes, written};
 use super::system::{config, load, on_device, on_device_with, system_of, until_open};
 use crate::error::ShaderError;
 use crate::recipe::{AxisValues, Need, OwnerKey, PipelineQuality};
@@ -90,7 +90,17 @@ fn fill_the_table(
     device: &t3dd_gpu::GpuDevice,
     host: &mut dyn FnMut(),
 ) -> Vec<PipelineId> {
-    let Some(kernel) = system.recipe_named("test.kernel") else {
+    fill_the_table_with(system, device, host, "test.kernel")
+}
+
+/// `fill_the_table` with the kernel `kernel`, by its name.
+fn fill_the_table_with(
+    system: &ShaderSystem,
+    device: &t3dd_gpu::GpuDevice,
+    host: &mut dyn FnMut(),
+    kernel: &str,
+) -> Vec<PipelineId> {
+    let Some(kernel) = system.recipe_named(kernel) else {
         panic!("the kernel is declared");
     };
     let mut fillers: Vec<PipelineId> = Vec::new();
@@ -341,5 +351,126 @@ fn a_forgotten_fallback_held_waits_for_the_layer_without_a_period() {
         assert_eq!(device.pipeline_counts().released, released + 4);
         assert!(!system.give_back_held());
         assert!(!system.give_back_due());
+    });
+}
+
+/// The test shaders as a second package: its recipes renamed (`test.triangle.second`,
+/// `test.kernel.second`), its whole inventory.
+fn second_package(shaders: &super::TestShaders) -> t3dd_shader_package::PackageBytes {
+    let mut recipes = test_recipes(shaders);
+    for recipe in &mut recipes {
+        recipe.name.push_str(".second");
+    }
+    package_with(
+        shaders,
+        recipes,
+        vec![shipped(0, 0, 10), shipped(0, 1, 20), shipped(1, 0, 900)],
+    )
+}
+
+/// A pipeline given back by the module whose creation had failed frees its place at once
+/// (`gpu.md` amendment 78 line 2, no native object): a package unloaded during the loading, on a
+/// table full, makes the creations waiting for a place asked again in the same point of service,
+/// never failed. Fault seen failing: the wait noted before taken for the answer of the layer, and
+/// every entry of the gate failed while a place was free.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_place_freed_by_a_failed_pipeline_is_taken_at_once() {
+    on_device_with(lowest_table(), |shaders, device, host| {
+        let mut system = system_of(config());
+        // A package whose triangle the layer refuses before any call (its pushed data past the
+        // device), each refusal holding a place; its kernel is made.
+        let mut refused = package_value(
+            shaders,
+            test_recipes(shaders),
+            vec![shipped(0, 0, 10), shipped(0, 1, 20)],
+        );
+        refused.interfaces[0].push_bytes = 1 << 20;
+        let first = load(&mut system, device, written(&refused));
+        assert_eq!(system.prepare_inventory(), 2);
+        until_open(&mut system, device, host);
+        let gate = system.gate();
+        assert_eq!(gate.failed(), 2);
+        let _ = fill_the_table(&system, device, host);
+        // A second package, its entries in the gate, a request for the loading refused for lack
+        // of a place.
+        let second = load(&mut system, device, second_package(shaders));
+        assert_eq!(system.prepare_package_inventory(second), 3);
+        let Some(triangle) = system.recipe_named("test.triangle.second") else {
+            panic!("the triangle of the second package is declared");
+        };
+        assert_eq!(
+            system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1)),
+            Err(ShaderError::PipelinesFull)
+        );
+        assert!(system.awaits_room());
+        // The first package unloaded: its failed pipelines given back, their places free at once.
+        assert_eq!(system.unload_package(first), Ok(()));
+        let (_, _, _, build) = system.table_builder();
+        system.table_published(build);
+        let _ = system.serve(device, &[], false);
+        assert_eq!(system.counts().failed_for_room, 0);
+        assert_eq!(
+            system.waiting().1,
+            1,
+            "a creation of the second package in flight"
+        );
+        assert_eq!(gate.failed(), 2);
+    });
+}
+
+/// A fallback forgotten and held frees no place: on a table full with nothing else that may give
+/// one back, the layer is asked once more, and its refusal fails the entries left in the gate,
+/// the loading ending on their fallbacks. Fault seen failing: a forgotten fallback held counted
+/// for ever as a place to come, the gate never open.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_held_fallback_lets_a_full_table_end_the_loading() {
+    on_device_with(lowest_table(), |shaders, device, host| {
+        let mut system = system_of(config());
+        let first = load(&mut system, device, package_of(shaders));
+        assert_eq!(system.prepare_inventory(), 3);
+        until_open(&mut system, device, host);
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the triangle is declared");
+        };
+        let Some(branching) = system
+            .pipelines()
+            .find(|line| line.quality == PipelineQuality::Branching && line.recipe == triangle)
+            .map(|line| line.pipeline)
+        else {
+            panic!("the variant with branches of the triangle is made");
+        };
+        // A pipeline the module does not know holds the variant with branches as its fallback.
+        let holder = system.create_apart(
+            device,
+            triangle,
+            1,
+            PipelineFallbacks {
+                branching: Some(branching),
+                neutral: None,
+            },
+        );
+        assert!(holder.is_ok());
+        let second = load(&mut system, device, second_package(shaders));
+        // The first package unloaded: all given back but the fallback held, the card past them.
+        assert_eq!(system.unload_package(first), Ok(()));
+        let (_, _, _, build) = system.table_builder();
+        system.table_published(build);
+        let _ = system.serve(device, &[], false);
+        assert!(system.give_back_held());
+        let passed = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            host();
+            device.pipeline_counts().retiring == 0
+        });
+        assert!(passed, "the card passed the pipelines given back");
+        let _ = fill_the_table_with(&system, device, host, "test.kernel.second");
+        assert_eq!(system.prepare_package_inventory(second), 3);
+        let gate = system.gate();
+        let _ = system.serve(device, &[], false);
+        assert!(system.give_back_held());
+        assert!(gate.is_open());
+        assert_eq!(system.counts().failed_for_room, 3);
+        assert_eq!(system.waiting(), (0, 0));
     });
 }

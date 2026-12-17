@@ -1175,16 +1175,25 @@ impl ShaderSystem {
     }
 
     /// The table of the layer full while nothing may give it a place back (no creation of the
-    /// module in flight, no pipeline forgotten, none waiting for the card): the entries left in the
-    /// queue of the gate fail with `shader.pipelines_full`, so that the loading ends on their
-    /// fallbacks rather than never.
-    fn fail_if_no_room(&mut self, device: &GpuDevice) {
+    /// module in flight, no pipeline forgotten but a fallback held, none waiting for the card): the
+    /// layer is asked once more, and when it still refuses, the entries left in the queue of the
+    /// gate fail with `shader.pipelines_full`, so that the loading ends on their fallbacks rather
+    /// than never.
+    fn fail_if_no_room(&mut self, device: &GpuDevice, limit: usize) {
+        // A fallback forgotten and held frees no place until what holds it is given back.
         if !self.awaits_room
             || self.queue.is_empty()
             || !self.in_flight.is_empty()
-            || !self.forgotten.is_empty()
+            || self.forgotten.iter().any(|(_, _, held)| !held)
             || device.pipeline_counts().retiring > 0
         {
+            return;
+        }
+        // The layer asked once more, its answer read now rather than the wait noted before: a
+        // place freed meanwhile takes the head of the queue.
+        self.awaits_room = false;
+        self.hand_gate_queue(device, limit);
+        if !self.awaits_room || !self.in_flight.is_empty() {
             return;
         }
         while let Some(item) = self.queue.take_next() {
@@ -1222,6 +1231,7 @@ impl ShaderSystem {
         let published = self.published;
         let mut full = false;
         let mut held = false;
+        let mut given = false;
         loop {
             let before = self.forgotten.len();
             self.forgotten
@@ -1235,6 +1245,10 @@ impl ShaderSystem {
                         return true;
                     }
                     match device.release_pipeline(*pipeline) {
+                        Ok(()) => {
+                            given = true;
+                            false
+                        }
                         Err(GpuError::PipelineInUse { pending }) => {
                             *waits_held = !pending;
                             held |= !pending;
@@ -1256,6 +1270,10 @@ impl ShaderSystem {
         // a fallback: at the point of service the layer asks once it gives a pipeline back.
         self.give_back_due = full;
         self.give_back_held = held;
+        // A pipeline given back may have freed a place at once (one whose creation failed).
+        if given {
+            self.awaits_room = false;
+        }
     }
 
     /// Forgets the pipelines no content asks any more (`shader.trim`), to give them back to the
@@ -2049,7 +2067,9 @@ impl ShaderSystem {
     /// # Errors
     ///
     /// `shader.unknown_recipe`; `shader.not_prepared` when nothing may be created and no
-    /// fallback is made.
+    /// fallback is made; `shader.pipelines_full` when the table of the pipelines of the layer is
+    /// full and no fallback is made: the creation is parked, asked again once the layer gives a
+    /// pipeline back.
     pub fn request(
         &mut self,
         device: &GpuDevice,
@@ -2195,28 +2215,6 @@ impl ShaderSystem {
             pipeline: made.pipeline,
             quality,
         }
-    }
-
-    /// Creates the pipeline of `variant` of `recipe`, its fallbacks first; `gate` says how it
-    /// counts in the gate of loading. A creation taken out of the queue that cannot be asked gives
-    /// its place in the gate back as failed: no one else would end it.
-    fn create(
-        &mut self,
-        device: &GpuDevice,
-        recipe: RecipeId,
-        variant: usize,
-        need: Need,
-        gate: GateEntry,
-    ) -> Result<usize, ShaderError> {
-        let created = self.create_with_fallbacks(device, recipe, variant, need, gate);
-        // A table full is a wait, never a failure: the place in the gate stays.
-        if gate == GateEntry::Counted
-            && created.is_err()
-            && created != Err(ShaderError::PipelinesFull)
-        {
-            self.gate.leave(true);
-        }
-        created
     }
 
     /// The creation of `variant` of `recipe` for `need`, entering the gate `in_gate`: its entry
@@ -2607,6 +2605,19 @@ impl ShaderSystem {
         // The pause suspends the creations outside the gate only: those of the gate go on.
         self.serve_parked(device);
         let limit = self.in_flight_limit();
+        self.hand_gate_queue(device, limit);
+        self.serve_later(device, limit);
+        self.fail_if_no_room(device, limit);
+        self.release_if_due();
+        let recipes = &self.recipes;
+        let drained = self.known.drain(&self.unforeseen, |recipe| {
+            recipe_in(recipes, recipe).map(|decl| decl.name_id)
+        });
+        (core::mem::take(&mut self.changed), drained)
+    }
+
+    /// Hands the gate as many creations from its queue as `limit` allows in flight.
+    fn hand_gate_queue(&mut self, device: &GpuDevice, limit: usize) {
         while self.in_flight.len() < limit {
             let Some(item) = self.queue.take_next() else {
                 break;
@@ -2650,14 +2661,6 @@ impl ShaderSystem {
                 Ok(_) => {}
             }
         }
-        self.serve_later(device, limit);
-        self.fail_if_no_room(device);
-        self.release_if_due();
-        let recipes = &self.recipes;
-        let drained = self.known.drain(&self.unforeseen, |recipe| {
-            recipe_in(recipes, recipe).map(|decl| decl.name_id)
-        });
-        (core::mem::take(&mut self.changed), drained)
     }
 
     /// Hands the creations `shader.prepare.run` queued after the loading to the layer, outside the
@@ -2687,7 +2690,7 @@ impl ShaderSystem {
             match self.bytes_for(item.recipe) {
                 BytesFor::Held => {
                     // Asked ahead of its use, outside the gate.
-                    let created = self.create(
+                    let created = self.create_with_fallbacks(
                         device,
                         item.recipe,
                         variant,

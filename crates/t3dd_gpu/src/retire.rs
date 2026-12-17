@@ -1337,17 +1337,6 @@ impl GpuDevice {
             .shared
             .table
             .release(id, |native| self.backend_ref().retire(native));
-        if released.is_ok() {
-            // Its fallbacks lost a user, or its slot is free: the watchers of the ends are woken
-            // once at the next service point, for every pipeline given back until then, so that a
-            // module retries what waited for that (a fallback to give back, a creation refused by
-            // a full table), never by a period.
-            self.pipelines
-                .shared
-                .given_back
-                .store(true, Ordering::Release);
-            objects.ask_service();
-        }
         match released {
             Ok(ReleaseStep::Retiring(handle)) => {
                 // It holds a place: the queue holds every place, it never refuses.
@@ -1355,15 +1344,35 @@ impl GpuDevice {
                     kind: RetiredKind::Pipeline,
                     handle,
                 });
-                // Accepted: the service of the module gives it back once every queue passed it.
+                // Queued first, then said and the service asked, so that the service point it
+                // runs sees the request.
+                self.say_given_back();
                 Ok(())
             }
-            // Freed at once, or refused: the place is not used.
-            other => {
+            Ok(ReleaseStep::Freed) => {
+                // No native object: the place is not used, the slot free already.
                 objects.give_place_back();
-                other.map(drop)
+                self.say_given_back();
+                Ok(())
+            }
+            // Refused: the place is not used.
+            Err(refused) => {
+                objects.give_place_back();
+                Err(refused)
             }
         }
+    }
+
+    /// A pipeline was given back: its fallbacks lost a user, or its slot is free. The watchers of
+    /// the ends are woken once, at the next service point of the objects, for every pipeline given
+    /// back until then, so that a module retries what waited for that (a fallback to give back, a
+    /// creation refused by a full table), never by a period.
+    fn say_given_back(&self) {
+        self.pipelines
+            .shared
+            .given_back
+            .store(true, Ordering::Release);
+        self.objects.ask_service();
     }
 
     /// The work of the service point on the objects: the proof moved forward, the budget read
