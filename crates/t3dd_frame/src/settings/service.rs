@@ -94,7 +94,8 @@ pub struct FrameServiceSettings {
     /// The wait before the next lot of service of a track whose lot of service failed, in
     /// milliseconds, doubled at each failure in a row up to `fail_retry_max_ms`; served again,
     /// the count starts over. 0: the rule of a lot the scheduler refused, the shorter of the
-    /// nominal step of the track and of the period of an image.
+    /// nominal step of the track and of the period of an image; for a track with neither,
+    /// `fail_retry_max_ms` from the first failure.
     #[reflect(range(0..=SERVICE_FAIL_RETRY_MOST_MS), unit = "ms")]
     #[setting(default = 0, machine = none,
               origin = "reasoning: a lot that failed is tried again by the rule of a lot refused, a step or an image later, never at each cycle; the doubling bounds the cost of a lot that fails every time",

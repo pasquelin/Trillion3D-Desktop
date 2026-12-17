@@ -1352,13 +1352,19 @@ fn retry_wait(step: Option<NanoDuration>, period: Option<NanoDuration>) -> Optio
     }
 }
 
+/// Fixed (math): the factor the wait after a lot of service that failed grows by at each
+/// failure in a row: a doubling, the classic exponential back-off, which reaches the ceiling in
+/// a number of tries that grows only as the logarithm of the ratio of the ceiling to the first
+/// wait. The first wait and the ceiling are the settings; the factor is the shape of the rule.
+const FAIL_WAIT_GROWTH: u64 = 2;
+
 /// The wait before the next lot of service after `failures` lots of service failed in a row:
-/// `first`, doubled at each failure after the first, `most` at most.
+/// `first`, grown by `FAIL_WAIT_GROWTH` at each failure after the first, `most` at most.
 fn fail_wait_after(first: NanoDuration, most: NanoDuration, failures: u32) -> NanoDuration {
-    let doubling = 1_u64
-        .checked_shl(failures.saturating_sub(1))
+    let growth = FAIL_WAIT_GROWTH
+        .checked_pow(failures.saturating_sub(1))
         .unwrap_or(u64::MAX);
-    NanoDuration(first.0.saturating_mul(doubling)).min(most)
+    NanoDuration(first.0.saturating_mul(growth)).min(most)
 }
 
 /// `frame.service.fail_retry_ms` and `frame.service.fail_retry_max_ms` as the copies of `world`
@@ -1957,6 +1963,11 @@ impl FrameConductor {
     /// not the main one.
     pub fn set_main_track(&mut self, track: TrackId) -> Result<(), FrameError> {
         self.tracks.find(track)?;
+        // Already the main track: nothing changes, the count of `frame.run.stop_after_ticks`
+        // included.
+        if self.main_track == Some(track) {
+            return Ok(());
+        }
         // A track whose removal was accepted never becomes the main track.
         if self.entry(track).is_some_and(|entry| entry.removing) {
             return Err(errors::removed_track_unknown(track));
@@ -5540,10 +5551,10 @@ impl FrameConductor {
                 t3dd_journal::journal!(
                     warn,
                     crate::CHANNEL,
-                    "the lot of service of the track {} failed ({} in a row): its next lot of service waits {} ms",
+                    "the lot of service of the track {} failed ({} in a row): its next lot of service waits {} µs",
                     track.to_raw(),
                     failures,
-                    wait.0 / t3dd_base::NS_PER_MS
+                    wait.0 / t3dd_base::NS_PER_US
                 );
             }
         } else if entry.service_failures != 0 {

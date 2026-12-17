@@ -209,13 +209,14 @@ impl ExclusiveTask for BoundaryNode {
         if clock_moved {
             lot.boundary.read_clock(&lot.world);
         }
+        // The settings of the history, read again only when a version was applied, in a lot
+        // without a step too: a track that plays no step still says the limits of the reads.
+        if applied && let Some(history) = lot.history.as_mut() {
+            history.follow(&lot.world);
+        }
         // The history of the step: the calls its boundaries applied, whether a version was
-        // applied, and the step a pause cut, written here since no node 10 closes it. Its
-        // settings are read again only when a version was applied.
+        // applied, and the step a pause cut, written here since no node 10 closes it.
         if opens_step && let Some(history) = lot.history.as_mut() {
-            if applied {
-                history.follow(&lot.world);
-            }
             history.note_boundary(lot.boundary.ranked_at(tick), applied);
             if cut {
                 history.close_step(tick, false, true, 0);

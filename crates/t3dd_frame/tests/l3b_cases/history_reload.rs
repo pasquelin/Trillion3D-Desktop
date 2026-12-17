@@ -317,3 +317,57 @@ fn a_lot_of_service_that_fails_waits_longer_each_time() {
         );
     });
 }
+
+/// Fixed (test): the most a read takes, written in play, below the default of a read.
+const READ_MOST: u64 = 100;
+
+/// A main track that plays no step still says the limits of the reads: a version its copies
+/// take in a lot without a step is read for them (`docs/design/frame.md` amendment 69 point 19).
+#[test]
+fn the_limits_of_a_read_follow_a_main_track_that_plays_no_step() {
+    within(|| {
+        let (mut rig, main, other) = two_tracks_with(
+            &[("frame", FrameHistorySettings::DECL)],
+            |_| {},
+            None,
+            &[StepSystem::core(&SECOND)],
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        let (board, reader) = StatusBoard::new();
+        let status =
+            t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
+                .unwrap_or_else(|said| panic!("{said}"));
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let start = rig.conductor.time();
+        served(&mut rig, &[main, other], start, 0..WARM);
+        super::service::pause(&mut rig, main);
+        let service = super::home_settings::home_settings(&mut rig);
+        for (at, name) in [
+            FrameHistorySettings::READ_LIMIT_NAME,
+            FrameHistorySettings::READ_LIMIT_MAX_NAME,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entry = project_write(
+                service.registry().decl_index(),
+                name,
+                SettingValue::Unsigned(READ_MOST),
+                u64::try_from(at).unwrap_or(u64::MAX) + 1,
+            );
+            assert!(service.push(entry).is_ok());
+        }
+        served(&mut rig, &[main, other], start, WARM..WARM + STEPS);
+        let refused = t3dd_command::test_support::result_now::<HistoryPage>(
+            &status,
+            FrameHistoryReadCommand::NAME,
+            &format!(r#"{{"limit":{}}}"#, READ_MOST + 1),
+        );
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|said| said.contains("limit must be from 1")),
+            "the most a read takes followed the copies of the paused main track: {refused:?}"
+        );
+    });
+}
