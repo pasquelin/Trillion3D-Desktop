@@ -22,7 +22,9 @@ use crate::commands::{
     stepped,
 };
 use crate::conductor::TrackLot;
-use crate::track::{FrameError, GROUP_TRACKS, GroupCheck, GroupId, SimTrack, TrackState};
+use crate::track::{
+    FrameError, GROUP_TRACKS, GroupCheck, GroupId, PerMember, SimTrack, TrackState,
+};
 
 /// Fixed (structure): the receipts a hold keeps, two per track of its group (point 156 (a)).
 const HOLD_RECEIPTS: usize = LOOP_HELD_PLACES * GROUP_TRACKS;
@@ -101,7 +103,7 @@ pub(super) struct GroupHold {
     group: GroupId,
     kind: HoldKind,
     /// The tracks it counts: those of the group when it began, less those that left.
-    members: InlineVec<TrackId, GROUP_TRACKS>,
+    members: PerMember<TrackId>,
     /// The calls it answers, in the order they came.
     receipts: InlineVec<Receipt, HOLD_RECEIPTS>,
     /// The steps the tracks were at when a realignment began; empty without one.
@@ -229,7 +231,7 @@ impl FrameConductor {
         if matches!(hold.kind, HoldKind::Checking { .. }) {
             return false;
         }
-        let members = hold.members.clone();
+        let members = hold.members;
         let stalls = members
             .iter()
             .all(|member| self.waits_on(*member).is_some())
@@ -265,7 +267,7 @@ impl FrameConductor {
             let end = ControlEnd::FailedWith(ControlFailure::Stalled {
                 track: receipt.track,
                 stall_after_ms,
-                members: facts.clone(),
+                members: facts,
                 steps_played: steps_of(receipt, self.next_of(receipt.track)),
             });
             self.post_end(receipt, end);
@@ -394,11 +396,7 @@ impl FrameConductor {
     /// Each track of `members`, the step it is paused at (or plays next), and what it waited
     /// for, at its rank in `waited` (none past it): the facts of a control that failed. No
     /// allocation: a fixed table.
-    fn member_facts(
-        &self,
-        members: &InlineVec<TrackId, GROUP_TRACKS>,
-        waited: &[Option<Waited>],
-    ) -> MemberFacts {
+    fn member_facts(&self, members: &PerMember<TrackId>, waited: &[Option<Waited>]) -> MemberFacts {
         let mut facts = MemberFacts::default();
         for (rank, member) in members.iter().enumerate() {
             // One place per track of the group.
@@ -427,7 +425,7 @@ impl FrameConductor {
                     paused_at: at,
                     unchanged: true,
                     group,
-                    members: steps.clone(),
+                    members: steps,
                 },
                 _ => ControlEnd::FailedWith(ControlFailure::Superseded {
                     track: receipt.track,
@@ -466,7 +464,7 @@ impl FrameConductor {
             }
             return false;
         };
-        let members = self.holds.get(place).map(|hold| hold.members.clone());
+        let members = self.holds.get(place).map(|hold| hold.members);
         members.is_some_and(|members| {
             members
                 .iter()
@@ -483,7 +481,7 @@ impl FrameConductor {
     pub(super) fn lend_group(&mut self, track: TrackId) -> Option<GroupLent> {
         let place = self.checking(track)?;
         let hold = self.holds.get(place)?;
-        let (group, members) = (hold.group, hold.members.clone());
+        let (group, members) = (hold.group, hold.members);
         let mut lots = InlineVec::default();
         for other in members.iter().filter(|other| **other != track) {
             if let Some(carrier) =
@@ -575,7 +573,7 @@ impl FrameConductor {
         for receipt in hold.receipts.iter() {
             let end = match &refused {
                 Some(end) => end.clone(),
-                None => lot_failed(receipt, (track, at, fault), &members, at),
+                None => lot_failed(receipt, (track, at, fault), members, at),
             };
             self.post_end(receipt, end);
         }
@@ -735,7 +733,7 @@ impl FrameConductor {
                 }
                 for kept in hold.receipts.iter() {
                     let next = self.first_unplanned(kept.track, now);
-                    let end = steps_end(kept, from, next, true, hold.realigned_from.clone());
+                    let end = steps_end(kept, from, next, true, hold.realigned_from);
                     self.post_end(kept, end);
                 }
                 let resumed_at = self.next_of(track);
@@ -768,7 +766,7 @@ impl FrameConductor {
     fn open_stop(
         &mut self,
         group: GroupId,
-        members: &InlineVec<TrackId, GROUP_TRACKS>,
+        members: &PerMember<TrackId>,
         receipt: Option<Receipt>,
         (next, stall_after_ms): (Option<Next>, u64),
         now: Nanos,
@@ -804,7 +802,7 @@ impl FrameConductor {
         self.holds.push(GroupHold {
             group,
             kind,
-            members: members.clone(),
+            members: *members,
             receipts,
             realigned_from: if next.is_some() && !aligned {
                 from
@@ -838,7 +836,7 @@ impl FrameConductor {
             self.end_hold(place);
             return;
         }
-        let members = hold.members.clone();
+        let members = hold.members;
         let all_at = |this: &Self, step: Option<TickIndex>| {
             members.iter().all(|member| match this.paused_at(*member) {
                 Some(at) => step.is_none_or(|step| step == at),
@@ -859,7 +857,7 @@ impl FrameConductor {
                                 paused_at: at,
                                 unchanged: false,
                                 group,
-                                members: steps.clone(),
+                                members: steps,
                             },
                         };
                         self.post_end(receipt, end);
@@ -870,7 +868,7 @@ impl FrameConductor {
             HoldKind::Stepping { from, until } if all_at(self, Some(until)) => {
                 let hold = self.end_hold(place);
                 for receipt in hold.receipts.iter() {
-                    let end = steps_end(receipt, from, until, false, hold.realigned_from.clone());
+                    let end = steps_end(receipt, from, until, false, hold.realigned_from);
                     self.post_end(receipt, end);
                 }
             }
@@ -879,7 +877,7 @@ impl FrameConductor {
                 let hold = self.end_hold(place);
                 for receipt in hold.receipts.iter() {
                     let next = self.next_of(receipt.track);
-                    let end = lot_failed(receipt, (track, tick, fault), &members, next);
+                    let end = lot_failed(receipt, (track, tick, fault), members, next);
                     self.post_end(receipt, end);
                 }
             }
@@ -947,7 +945,7 @@ impl FrameConductor {
                     let end = ControlEnd::Resumed {
                         resumed_at: at,
                         unchanged: false,
-                        realigned_from: hold.realigned_from.clone(),
+                        realigned_from: hold.realigned_from,
                     };
                     self.post_end(receipt, end);
                 }
@@ -971,7 +969,7 @@ impl FrameConductor {
         }
         let stepping = matches!(hold.kind, HoldKind::Stepping { .. });
         hold.kind = HoldKind::Failing { track, tick, fault };
-        let members = hold.members.clone();
+        let members = hold.members;
         for member in members.iter() {
             if stepping {
                 let ended = self.first_unplanned(*member, now);
@@ -1242,8 +1240,8 @@ impl FrameConductor {
     }
 
     /// The tracks of `group` in the table.
-    fn members_of(&self, group: GroupId) -> InlineVec<TrackId, GROUP_TRACKS> {
-        let mut members = InlineVec::default();
+    fn members_of(&self, group: GroupId) -> PerMember<TrackId> {
+        let mut members = PerMember::default();
         if let Some(found) = self.tracks.group(group) {
             for track in found.tracks.iter() {
                 if self.tracks.get(*track).is_some() {
@@ -1255,10 +1253,10 @@ impl FrameConductor {
     }
 
     /// The tracks the hold at `place` counts.
-    fn members_at(&self, place: usize) -> InlineVec<TrackId, GROUP_TRACKS> {
+    fn members_at(&self, place: usize) -> PerMember<TrackId> {
         self.holds
             .get(place)
-            .map(|hold| hold.members.clone())
+            .map(|hold| hold.members)
             .unwrap_or_default()
     }
 
@@ -1357,14 +1355,14 @@ fn steps_of(receipt: &Receipt, next: TickIndex) -> Option<u64> {
 fn lot_failed(
     receipt: &Receipt,
     (track, tick, fault): (TrackId, TickIndex, Option<ErrorCode>),
-    members: &MemberFacts,
+    members: MemberFacts,
     next: TickIndex,
 ) -> ControlEnd {
     ControlEnd::FailedWith(ControlFailure::LotFailed {
         track,
         tick,
         fault,
-        members: members.clone(),
+        members,
         steps_played: steps_of(receipt, next),
     })
 }

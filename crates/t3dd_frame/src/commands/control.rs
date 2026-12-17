@@ -14,7 +14,7 @@ use t3dd_base::{ErrorCode, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::{CommandError, HeldCall, InvocationId};
 
-use crate::track::{GROUP_TRACKS, GroupId};
+use crate::track::{GROUP_TRACKS, GroupId, PerMember};
 
 /// Fixed (structure): the answers of `frame.*` a track holds at once (`frame.md` amendment 17
 /// point 156 (a)): a control under way, and the pause or the resume that stops it. The table of
@@ -94,7 +94,7 @@ pub struct ControlOrder {
 
 /// The step each track of a group is paused at, or played from, in the order of the group: a
 /// fixed table, never allocated.
-pub(crate) type MemberSteps = InlineVec<(TrackId, TickIndex), GROUP_TRACKS>;
+pub(crate) type MemberSteps = PerMember<(TrackId, TickIndex)>;
 
 /// How a control the conductor ended answers: the end node 1 gives back.
 #[derive(Clone, Debug)]
@@ -187,7 +187,7 @@ pub(crate) struct MemberFact {
 }
 
 /// The tracks of a control that failed, in the order of the group: a fixed table.
-pub(crate) type MemberFacts = InlineVec<MemberFact, GROUP_TRACKS>;
+pub(crate) type MemberFacts = PerMember<MemberFact>;
 
 /// The facts of a control of one track: `member` alone.
 fn alone(member: MemberFact) -> MemberFacts {
@@ -674,7 +674,7 @@ pub(crate) fn apply_order(
                 track,
                 tick,
                 fault,
-                members: members.clone(),
+                members,
                 steps_played: from.map(|from| tick.0.saturating_sub(from.0)),
             };
             post(
