@@ -81,42 +81,17 @@ pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), Setting
     Ok(())
 }
 
-/// The sets of `SETTING_SETS` whose every setting has a reader at its scope, in the same order:
-/// a setting of the scope `track` read by each track in the copies of its world, one of the
-/// scope `output` by each stage, one of the scope `global` by the conductor or by the host
-/// (`docs/design/frame.md` amendment 14 point 119 (b), amendment 20 points 204 and 208). The list
-/// `declare_sets_to_run` inscribes, read by the facade's test after it. A set enters it in the
-/// work that writes its reader, never before: not yet `FrameInterpolationBlendSettings` (no stage
-/// plays a blend before the wiring of the cadence) nor `FramePublishProbeSettings` (no probe of
-/// the copies runs before its work).
-pub static SETS_TO_RUN: &[&SettingSetDecl] = &[
-    FrameTimeSettings::DECL,
-    FrameTracksSettings::DECL,
-    FramePipelineSettings::DECL,
-    FrameSimSettings::DECL,
-    FrameVariableStepSettings::DECL,
-    FrameLockstepSettings::DECL,
-    FrameMailboxSettings::DECL,
-    FrameClockSourceSettings::DECL,
-    FrameOutputSettings::DECL,
-    OutputBoardSettings::DECL,
-    FramePacingSettings::DECL,
-    FrameWaitSettings::DECL,
-    FrameFamilySettings::DECL,
-    FrameFamilyBudgets::DECL,
-    FrameReloadSettings::DECL,
-    FrameServiceSettings::DECL,
-    FrameIdleSettings::DECL,
-    FramePublishSettings::DECL,
-    FrameInterpolationSettings::DECL,
-    FrameCadenceSettings::DECL,
-    FrameWaitHelperSettings::DECL,
-    FrameConsumerSettings::DECL,
-    FrameChannelSettings::DECL,
-    FrameCommandSettings::DECL,
-    FrameHistorySettings::DECL,
-    FrameRunSettings::DECL,
-];
+/// The sets of `SETTING_SETS` a host that runs a conductor inscribes: those whose every setting
+/// has a reader at its scope — a setting of the scope `track` read by each track in the copies of
+/// its world, one of the scope `output` by each stage, one of the scope `global` by the conductor
+/// or by the host (`docs/design/frame.md` amendment 14 point 119 (b), amendment 20 points 204 and
+/// 208). The list `declare_sets_to_run` inscribes, read by the facade's test after it. Today it
+/// is every set, never a second list written: each has its reader, but for two that stay in it
+/// until a decision of the work (`frame.md` amendment 69 point 6) because the window of settings
+/// of the editor shows them through its host, `FrameInterpolationBlendSettings` (no stage plays a
+/// blend before the wiring of the cadence) and `FramePublishProbeSettings` (no probe of the copies
+/// runs before its work).
+pub static SETS_TO_RUN: &[&SettingSetDecl] = SETTING_SETS;
 
 /// Declares every set of `SETS_TO_RUN` in `builder`, under the module `frame`, and nothing else,
 /// for a host that runs a conductor: only the sets whose every setting has a reader there, so
@@ -448,9 +423,7 @@ mod tests {
         for set in CONDUCTOR_SETS
             .iter()
             .chain(&[FrameFamilyBudgets::DECL])
-            .chain(PUBLISH_SETS.iter().filter(|set| {
-                set.type_name != super::super::FramePublishProbeSettings::DECL.type_name
-            }))
+            .chain(PUBLISH_SETS)
         {
             assert!(
                 place(set).is_some()
