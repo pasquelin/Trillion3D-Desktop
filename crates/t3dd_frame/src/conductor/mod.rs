@@ -32,6 +32,8 @@ mod service;
 mod waiter;
 mod waiter_choice;
 
+/// What the head node of an image says of the instant it shows (`ImageInput::note_shown`).
+pub use crate::history::ImageShown;
 pub(crate) use activity::CaseView;
 pub(crate) use activity::StageActivityView;
 pub use activity::{
@@ -42,6 +44,7 @@ pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings}
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
 pub(crate) use consumers::ConsumerListed;
 pub use consumers::{ConsumerLease, ConsumerState, LateFiller};
+pub(crate) use cycle::PublishRequest;
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
     OutputDrawing, TrackGraphs, TrackSlots, ViewRunState,

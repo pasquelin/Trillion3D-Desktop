@@ -11,7 +11,7 @@ use t3dd_base::{BuiltDetail, EngineError, ErrorCode, MessageTemplate, NS_PER_MS,
 use t3dd_settings::SettingRef;
 
 use crate::clock::{
-    CatchupLimits, ClockMode, ClockSettings, SimSpeed, VariableBounds, lockstep_substeps,
+    CatchupLimits, ClockMode, ClockSettings, SimSpeed, StepMode, VariableBounds, lockstep_substeps,
     ticks_per_job_for_span,
 };
 use crate::settings::{
@@ -121,6 +121,9 @@ pub struct FrameSettings {
     /// `frame.wait.play_slice_us`: without a worker of a family, the longest the conductor plays
     /// in one go before it looks again at its port and at the stop.
     pub wait_play_slice_us: u32,
+    /// `frame.wait.timer_slack_ns`: the timer slack posed on the conductor's thread; 0 keeps
+    /// the slack of the system.
+    pub wait_timer_slack_ns: u32,
 }
 
 impl Default for FrameSettings {
@@ -359,6 +362,8 @@ impl FrameSettings {
                 min_step_fraction: fraction,
                 max_step_ticks: sets.variable.max_step_ticks,
                 lockstep_substeps: sets.lockstep.substeps,
+                rate_hz: None,
+                step_mode: None,
             },
             settings_mailbox_slots: count(sets.mailbox.mailbox_slots),
             external_timeout_periods: sets.clock_source.external_timeout_periods,
@@ -369,6 +374,7 @@ impl FrameSettings {
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
             wait_play_slice_us: sets.wait.play_slice_us,
+            wait_timer_slack_ns: sets.wait.timer_slack_ns,
         }
     }
 
@@ -493,6 +499,11 @@ impl FrameSettings {
             self.wait_play_slice_us,
             &FrameWaitSettings::PLAY_SLICE_US_RANGE,
         )?;
+        within(
+            FrameWaitSettings::TIMER_SLACK_NS,
+            self.wait_timer_slack_ns,
+            &FrameWaitSettings::TIMER_SLACK_NS_RANGE,
+        )?;
         if !room_within_limit(wide(self.tracks_initial), wide(self.tracks_limit)) {
             return Err(initial_above_limit(self.tracks_initial, self.tracks_limit));
         }
@@ -534,6 +545,12 @@ pub struct TrackClockSettings {
     pub max_step_ticks: Option<u32>,
     /// `frame.lockstep.substeps`; `None`: `auto`.
     pub lockstep_substeps: Option<u32>,
+    /// `frame.sim.rate_hz` as the copies of the track's world say it; `None`: the rate the
+    /// track was added with, which no copy changed.
+    pub rate_hz: Option<Rate>,
+    /// `frame.sim.step_mode` as the copies of the track's world say it; `None`: the mode the
+    /// track was added with.
+    pub step_mode: Option<StepMode>,
 }
 
 impl TrackClockSettings {

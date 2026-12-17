@@ -75,7 +75,8 @@ pub const SERVICE_BUDGET_FRACTION_LEAST: u32 = 1;
 /// sixty-fourth of the nominal step.
 pub const SERVICE_BUDGET_FRACTION_MOST: u32 = 64;
 
-/// The settings `frame.service.*`: the budget of a lot of service.
+/// The settings `frame.service.*`: the budget of a lot of service, and the waits after a lot of
+/// service that failed.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.service_settings", version = 1, default)]
 #[settings(domain = "frame.service", group = none)]
@@ -90,4 +91,27 @@ pub struct FrameServiceSettings {
               scope = track, sources = "project", writer = author,
               takes_effect = next_boundary)]
     pub budget_fraction: u32,
+    /// The wait before the next lot of service of a track whose lot of service failed, in
+    /// milliseconds, doubled at each failure in a row up to `fail_retry_max_ms`; served again,
+    /// the count starts over. 0: the rule of a lot the scheduler refused, the shorter of the
+    /// nominal step of the track and of the period of an image; for a track with neither,
+    /// `fail_retry_max_ms` from the first failure.
+    #[reflect(range(0..=SERVICE_FAIL_RETRY_MOST_MS), unit = "ms")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: a lot that failed is tried again by the rule of a lot refused, a step or an image later, never at each cycle; the doubling bounds the cost of a lot that fails every time",
+              scope = track, sources = "project", writer = author,
+              takes_effect = next_boundary)]
+    pub fail_retry_ms: u32,
+    /// The longest wait before the next lot of service of a track whose lots of service fail
+    /// in a row, in milliseconds: the track is tried again at least this often, never given up.
+    #[reflect(range(1..=SERVICE_FAIL_RETRY_MOST_MS), unit = "ms")]
+    #[setting(default = 1000, machine = none,
+              origin = "reasoning: a second at most between two tries keeps a track that failed coming back soon after its fault is gone, at a cost of one lot a second while it lasts",
+              scope = track, sources = "project", writer = author,
+              takes_effect = next_boundary)]
+    pub fail_retry_max_ms: u32,
 }
+
+/// Setting bound (frame.service.fail_retry_max_ms): a minute at most between two tries of a lot
+/// of service that failed, the most of `frame.service.fail_retry_ms` too.
+pub const SERVICE_FAIL_RETRY_MOST_MS: u32 = 60_000;

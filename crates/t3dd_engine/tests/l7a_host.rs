@@ -133,7 +133,7 @@ fn inscribed_sets(host_sets: &'static [&'static SettingSetDecl]) -> Vec<&'static
         FOUNDATION_SETS,
         BUILD_SETS,
         COMMAND_SETS,
-        t3dd_frame::SETTING_SETS,
+        t3dd_frame::SETS_TO_RUN,
         t3dd_tasks::TASK_SETS,
         host_sets,
         t3dd_settings::SETTING_SETS,

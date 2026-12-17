@@ -4,10 +4,16 @@
 
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
-    ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
-    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
-    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET,
-    SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    ActivityPlaceEntry, ActivityStageEntry, CADENCE_CHANGED, CLOCK_SOURCE_LOST,
+    CLOCK_SOURCE_RESTORED, CONSUMER_ADDED, CONSUMER_REMOVED, CONSUMER_RESERVE_SHORT,
+    ConductorEntry, ConsumerListArgs, FrameStatus, HistoryImageEntry, HistoryPage,
+    HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult,
+    IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED,
+    OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK, PauseResult,
+    RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SourceEntry, StatusArgs,
+    StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
+    TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
+    TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
 };
 
 pub use set::markers;
@@ -25,12 +31,31 @@ mod set {
 
     use t3dd_base::TrackId;
     use t3dd_collections::NameId;
-    use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, EventRecord, HandlerResult, NoArgs, ObserveCtx, Plan,
+        TopicCondition, TopicId, TopicWait, TopicWaitWords, published,
+    };
+    use t3dd_reflect::Reflect;
+
+    use super::super::HoldWord;
+    use super::super::control::codes::{
+        CONTROL_GROUP_CHANGED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_STALLED,
+        CONTROL_SUPERSEDED, NOT_PAUSED,
+    };
+    use super::super::control::errors as control_errors;
+    use super::super::control::{
+        ControlAsk, ControlOrder, ControlState, ControlView, TrackControl,
+    };
+    use crate::history::{
+        CASE_NAMES, FLAG_CUT, FLAG_SERVICE, FLAG_SETTINGS, FLAG_WROTE, ImageRecord, QuotaRecord,
+        StepRecord,
+    };
+    use crate::settings::{FrameCommandSettings, STEP_MAX_HIGHEST};
 
     use super::super::board::{
         ConductorCycle, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts,
-        OutputImages, OutputPlace, OutputRecord, SourceTally, StatusReader, TrackCounts,
-        TrackProgress, TrackRecord, ViewRecord, count_of,
+        OutputImages, OutputPlace, OutputRecord, SourceTally, StateWord, StatusReader, TrackAsked,
+        TrackCounts, TrackProgress, TrackRecord, ViewRecord, count_of,
     };
     use super::super::consumers::{ChannelList, ConsumerList};
     use crate::clock::{ClockMode, StepMode};
@@ -192,6 +217,34 @@ mod set {
         pub due: String,
         /// The real instant its next step is due, when it is due at one, in nanoseconds.
         pub due_at_ns: Option<u64>,
+        /// The control that holds it: `none`, `stepping` or `idle_checking` for a track alone,
+        /// `group_stopping`, `group_stepping`, `group_checking` or `group_failing` for its
+        /// group.
+        #[reflect(trusted)]
+        pub hold: String,
+        /// The step it pauses or stops at under the control; none when free.
+        pub hold_until: Option<u64>,
+        /// The answers the control holds for the calls the track received.
+        pub held_answers: u32,
+        /// Whether the tracks of its group, all paused, are paused at the same step; none for a
+        /// track alone or a group that plays. Not after a control that failed or stalled, or a
+        /// fault out of any control: the next step or resume of the group realigns them.
+        pub aligned: Option<bool>,
+        /// The values of the settings of its clock that may be `auto`, as asked, beside the
+        /// values in effect above.
+        #[reflect(flatten)]
+        pub asked: TrackAsked,
+        /// The systems that kept it awake at the end of its last lot of steps, present and run
+        /// at each step (they read the clock, or are declared `always`), in the order they
+        /// were placed: at most 16 named.
+        #[reflect(untrusted)]
+        pub awake_systems: Vec<String>,
+        /// How many systems kept it awake, named above or not.
+        pub awake_system_count: u32,
+        /// Its lots of service that failed in a row: while not 0, its next lot of service waits,
+        /// longer at each failure (`frame.service.fail_retry_ms`, up to
+        /// `frame.service.fail_retry_max_ms`).
+        pub service_failures: u32,
     }
 
     impl TrackEntry {
@@ -224,7 +277,53 @@ mod set {
                 counts: record.counts,
                 due: record.due.as_str().to_owned(),
                 due_at_ns: record.due_at,
+                hold: record.hold.kind.as_str().to_owned(),
+                hold_until: record.hold.until,
+                held_answers: record.hold.receipts,
+                aligned: None,
+                asked: record.asked,
+                awake_systems: record
+                    .awake
+                    .numbers()
+                    .map(|number| name_of(number).to_owned())
+                    .collect(),
+                awake_system_count: record.awake.count,
+                service_failures: record.service_failures,
             }
+        }
+
+        /// The entry of `record`, its alignment read from the records of its group in
+        /// `reader`.
+        fn of_group(record: &TrackRecord, main: Option<u16>, reader: &StatusReader) -> Self {
+            Self {
+                aligned: record.group.and_then(|group| aligned_of(reader, group)),
+                ..Self::of(record, main)
+            }
+        }
+    }
+
+    /// Whether the tracks of `group`, all paused, are paused at the same step: none when one
+    /// plays. A pass over the records of the tracks, on the caller's thread.
+    fn aligned_of(reader: &StatusReader, group: u16) -> Option<bool> {
+        let mut first = None;
+        let mut aligned = true;
+        let flow = reader.tracks(|record| {
+            if record.group != Some(group) {
+                return ControlFlow::Continue(());
+            }
+            let at = match record.state {
+                StateWord::Paused => record.progress.state_tick,
+                _ => None,
+            };
+            let Some(at) = at else {
+                return ControlFlow::Break(());
+            };
+            aligned &= *first.get_or_insert(at) == at;
+            ControlFlow::Continue(())
+        });
+        match flow {
+            ControlFlow::Break(()) => None,
+            ControlFlow::Continue(()) => first.map(|_| aligned),
         }
     }
 
@@ -278,6 +377,10 @@ mod set {
         /// Whether `frame.output.phase_master` named no stage and the loop took `main`, or
         /// the first stage (`frame.phase_master_fallback`).
         pub phase_master_fallback: bool,
+        /// The name `frame.output.phase_master` asks, beside the stage in effect above: a name
+        /// no stage bears is asked, and the master falls back. Written by the author.
+        #[reflect(untrusted)]
+        pub phase_master_asked: String,
         /// The lateness of its wakes at the 99th centile, in nanoseconds, computed when read.
         pub wait_p99_ns: u64,
         /// The lateness of its wakes at the 99.9th centile, in nanoseconds.
@@ -313,6 +416,7 @@ mod set {
                 main_track: record.main_track.map(u32::from),
                 phase_master: record.phase_master.map(u32::from),
                 phase_master_fallback: record.master_fell_back,
+                phase_master_asked: record.master_asked.as_str().to_owned(),
                 wait_p99_ns: wait.map_or(0, |wait| wait.p99_ns),
                 wait_p999_ns: wait.map_or(0, |wait| wait.p999_ns),
                 wait_method: wait_method_text(record.wait_method).to_owned(),
@@ -339,6 +443,10 @@ mod set {
     pub struct OutputEntry {
         /// Its number: its place, which a stage added after it was removed may take again.
         pub output: u32,
+        /// Its name, kept when it was added: the scope of its settings. Empty when the table of
+        /// names had no room for it.
+        #[reflect(untrusted)]
+        pub name: String,
         /// Its place, its group and whether it sets the phase.
         #[reflect(flatten)]
         pub place: OutputPlace,
@@ -427,6 +535,7 @@ mod set {
                     })
                     .collect(),
                 output: u32::from(record.output),
+                name: record.name.map_or("", name_of).to_owned(),
                 place: record.place,
                 images: record.images,
                 redraw,
@@ -861,6 +970,629 @@ mod set {
     #[event_topic(name = "frame.late_overflow")]
     pub type LateOverflow;
 
+    /// A track played steps in a cycle of the loop.
+    ///
+    /// Said once per cycle where it advanced, never once per step.
+    ///
+    /// Its words: `{track, first, last}`, the first and the last step played.
+    #[event_topic(name = "frame.tick")]
+    pub type TrackTicked;
+
+    /// A track paused.
+    ///
+    /// The event carries the call that paused it; a pause of the host or on a fault carries
+    /// none.
+    ///
+    /// Its words: `{track, at, group, members}`: the step it is paused at (its next step), its
+    /// group (2⁶⁴ − 1 for none) and the tracks of its group that are paused (0 for a track
+    /// alone).
+    #[event_topic(name = "frame.paused")]
+    pub type TrackPaused;
+
+    /// A paused track plays again.
+    ///
+    /// Its words: `{track, at}`: the step it plays from.
+    #[event_topic(name = "frame.resumed")]
+    pub type TrackResumed;
+
+    /// A track fell asleep: nothing changes in its world, its steps are skipped and counted.
+    ///
+    /// Its words: `{track, since, until}`: the step it fell asleep at, and the step it sleeps
+    /// until (2⁶⁴ − 1 for none: until something wakes it).
+    #[event_topic(name = "frame.slept")]
+    pub type TrackSlept;
+
+    /// An asleep track woke.
+    ///
+    /// Its words: `{track, at}`: its next step.
+    #[event_topic(name = "frame.woke")]
+    pub type TrackWoke;
+
+    /// The rate of the steps of a track changed.
+    ///
+    /// Its words: `{track, num, den, from_tick}`: the new rate as a fraction, and the step it
+    /// governs from.
+    #[event_topic(name = "frame.rate_changed")]
+    pub type TrackRateChanged;
+
+    /// The steps of a `frame.step` ended: the track paused again.
+    ///
+    /// Said for a track alone and for each track of a group.
+    ///
+    /// Its words: `{track, from, to, cut_short}`: the step the steps began at, the step it is
+    /// paused at now (the first not played), and 1 when a pause or a resume ended them before
+    /// the steps asked.
+    #[event_topic(name = "frame.stepped")]
+    pub type TrackStepped;
+
+    /// A track fell behind past what it may catch up: steps were dropped.
+    ///
+    /// The steps due beyond its backlog are dropped, and its time moves on without them.
+    ///
+    /// Its words: `{track, ticks, ns}`: the steps dropped, and the real time they stood for, in
+    /// nanoseconds, since it last dropped time.
+    #[event_topic(name = "frame.time_dropped")]
+    pub type TrackTimeDropped;
+
+    /// A lot of the loop failed: a node of a step, of a point of service or of an image.
+    ///
+    /// A track whose lot failed pauses at its fault.
+    ///
+    /// Its words: `{kind, place, failures}`: the kind of the lot (0 steps, 1 service, 2 image),
+    /// the track or the output stage it belongs to, and the lots of that kind of it that failed
+    /// so far.
+    #[event_topic(name = "frame.stage_failed")]
+    pub type StageFailed;
+
+    /// A swap of the game code passed its cap.
+    ///
+    /// Its pause or its photo lasted longer than its settings allow
+    /// (`frame.reload.max_pause_steps`, `frame.reload.snapshot_max_permille`).
+    ///
+    /// Its words: `{swaps_overran}`: the swaps that passed their cap so far.
+    #[event_topic(name = "frame.reload_overran")]
+    pub type ReloadOverran;
+
+    /// The external source that drives the loop is lost.
+    ///
+    /// The tracks it drove run in real time until it comes back.
+    ///
+    /// Its words: `{kind}`: what the source is, by its rank (0 test, 1 genlock, 2 timecode,
+    /// 3 ptp, 4 xr_runtime, 5 audio).
+    #[event_topic(name = "frame.clock_source_lost")]
+    pub type ClockSourceLost;
+
+    /// The external source that drives the loop came back.
+    ///
+    /// The tracks it drives follow its beats again.
+    ///
+    /// Its words: `{kind}`, as `frame.clock_source_lost` gives it.
+    #[event_topic(name = "frame.clock_source_restored")]
+    pub type ClockSourceRestored;
+
+    /// The phase master named no living stage: the loop took another.
+    ///
+    /// The name `frame.output.phase_master` gives names no living stage; the stage taken sets
+    /// the phase of the simulation.
+    ///
+    /// Its words: `{output}`: the stage taken, 2⁶⁴ − 1 when no stage is held.
+    #[event_topic(name = "frame.phase_master_fallback")]
+    pub type PhaseMasterFallback;
+
+    /// The case of the cadences of an output stage changed.
+    ///
+    /// Said when the image that drew in the new case comes back, from what its head node said
+    /// (`ImageInput::note_shown`).
+    ///
+    /// Its words: `{output, period_ns, case, changes}`: the stage, the period of its images
+    /// (2⁶⁴ − 1 without a cadence of its own), the case by its rank (0 locked, 1
+    /// images_per_step, 2 steps_per_image, 3 measured, 4 follow_sim), and its changes so far.
+    #[event_topic(name = "frame.cadence_changed")]
+    pub type CadenceChanged;
+
+    /// The loop published its state, as a wait asked.
+    ///
+    /// Said at the end of the cycle that found the request of a wait (`frame.wait`) whose
+    /// condition was not true when it counted itself, after every record of the board of that
+    /// cycle: the wait judges the state again on it. Never said otherwise.
+    ///
+    /// Its words: `{cycle}`: the count of the cycles of the conductor.
+    #[event_topic(name = "frame.state_published")]
+    pub type StatePublished;
+
+    /// Fixed (format): what `frame.control_in_progress` says holds the track when this boundary
+    /// already applied an order.
+    const ORDER_AT_BOUNDARY: &str = "order_at_boundary";
+
+    /// Fixed (format): what `frame.control_in_progress` says holds the track when its table of
+    /// the answers held is full.
+    const ANSWERS_FULL: &str = "answers_full";
+
+    /// The word of `frame.status` of the steps a track alone plays under `view`.
+    fn alone_hold(view: ControlView) -> &'static str {
+        if view.idle_check {
+            HoldWord::IdleChecking.as_str()
+        } else {
+            HoldWord::Stepping.as_str()
+        }
+    }
+
+    /// The cell of control the loop lends the call, or why the call has none.
+    fn cell_of<'c>(ctx: &'c mut ControlCtx<'_>) -> Result<&'c mut TrackControl, CommandError> {
+        ctx.owner_state()
+            .and_then(|state| state.downcast_mut::<TrackControl>())
+            .ok_or_else(control_errors::no_loop)
+    }
+
+    /// The view of the cell lent to the call, refused for a boundary that already applied an
+    /// order.
+    fn judged_view(ctx: &mut ControlCtx<'_>) -> Result<ControlView, CommandError> {
+        let track = ctx.site().track();
+        let retry_after_ms = ctx.registry().retry_after_ms(track);
+        let cell = cell_of(ctx)?;
+        if cell.ordered() {
+            return Err(control_errors::in_progress(
+                track,
+                retry_after_ms,
+                ORDER_AT_BOUNDARY,
+            ));
+        }
+        Ok(cell.view())
+    }
+
+    /// A call of control on a track of a group (`frame.md` amendment 17 point 151): only the
+    /// conductor sees the group, so the handler never answers itself. It holds the answer and
+    /// leaves `ask` with its receipt; the conductor judges it when the lot comes back and
+    /// answers through the cell. A full table of answers held is a control already under way;
+    /// a call that cannot hold its answer (sent by a system) leaves its order without a
+    /// receipt, and its end goes nowhere.
+    fn hold_for_group(ctx: &mut ControlCtx<'_>, ask: ControlAsk) -> HandlerResult {
+        let track = ctx.site().track();
+        let retry_after_ms = ctx.registry().retry_after_ms(track);
+        let (_, stall_after_ms) = command_settings_of(ctx)?;
+        let held = match ctx.site().hold_answer() {
+            Ok(held) => Some(held),
+            Err(error) if error.code() == t3dd_command::codes::BUSY => {
+                return Err(control_errors::in_progress(
+                    track,
+                    retry_after_ms,
+                    ANSWERS_FULL,
+                ));
+            }
+            Err(_) => None,
+        };
+        let by = ctx.site().invocation();
+        cell_of(ctx)?.place(ControlOrder {
+            ask,
+            held,
+            retry_after_ms,
+            stall_after_ms,
+            by,
+        });
+        Ok(if held.is_some() {
+            Applied::Pending
+        } else {
+            Applied::Done
+        })
+    }
+
+    /// `frame.command.step_max` and `frame.command.hold_stall_ms` in the copy of the settings of
+    /// the world of the call, each its default where the world holds no copy of it.
+    fn command_settings_of(ctx: &mut ControlCtx<'_>) -> Result<(u64, u64), CommandError> {
+        let (step_max, stall, _) = guards_of(ctx)?;
+        Ok((step_max, stall))
+    }
+
+    /// `frame.command.step_max`, `frame.command.hold_stall_ms` and
+    /// `frame.command.idle_check_max_ticks` in the copy of the settings of the world of the
+    /// call, each its default where the world holds no copy of it.
+    fn guards_of(ctx: &mut ControlCtx<'_>) -> Result<(u64, u64, u64), CommandError> {
+        let world = ctx.world()?;
+        let held = world
+            .as_any_mut()
+            .downcast_mut::<t3dd_ecs::World>()
+            .and_then(|world| {
+                crate::settings::read_copy(world, FrameCommandSettings::DECL, |copy| {
+                    let step_max = copy
+                        .read(FrameCommandSettings::STEP_MAX.field)
+                        .as_unsigned();
+                    let stall = copy
+                        .read(FrameCommandSettings::HOLD_STALL_MS.field)
+                        .as_unsigned();
+                    let check = copy
+                        .read(FrameCommandSettings::IDLE_CHECK_MAX_TICKS.field)
+                        .as_unsigned();
+                    Some((step_max, stall, check))
+                })
+            });
+        let defaults = FrameCommandSettings::default();
+        let (step_max, stall, check) = held.unwrap_or_default();
+        Ok((
+            step_max.unwrap_or(defaults.step_max),
+            stall.unwrap_or(defaults.hold_stall_ms),
+            check.unwrap_or(defaults.idle_check_max_ticks),
+        ))
+    }
+
+    /// What `frame.pause` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.pause_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct PauseResult {
+        /// The track.
+        pub track: u32,
+        /// The step it is paused at: it played up to the step before, and does not open this
+        /// one.
+        pub paused_at: u64,
+        /// The group of the track, if it has one.
+        pub group: Option<u32>,
+        /// The step each track of the group is paused at; empty for a track alone.
+        pub members: Vec<MemberStep>,
+        /// Whether the tracks of the group are paused at the same step: always, but after a
+        /// control that failed or stalled, or a fault out of any control.
+        pub aligned: bool,
+    }
+
+    /// A track of a group and its step.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.member_step", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct MemberStep {
+        /// The track.
+        pub track: u32,
+        /// Its step.
+        pub tick: u64,
+    }
+
+    /// Pause a track at the boundary of its next step.
+    ///
+    /// The step of the boundary is not opened: the track has played up to the step before. On
+    /// a track already paused, nothing changes and the step it is paused at is said. An asleep
+    /// track is woken by the call and pauses where an awake one would. A pause during the steps
+    /// of a `frame.step` stops them there; that call answers then, its steps cut short. On a
+    /// track of a group, the whole group stops at one common step, and the call answers then.
+    #[command(
+        name = "frame.pause",
+        effect = control,
+        errors(
+            CONTROL_IN_PROGRESS,
+            CONTROL_LOT_FAILED,
+            CONTROL_GROUP_CHANGED,
+            CONTROL_STALLED
+        ),
+        example(args = "{}"),
+    )]
+    fn frame_pause(
+        _args: &NoArgs,
+        result: &mut PauseResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let (track, tick) = (ctx.site().track(), ctx.site().tick());
+        let view = judged_view(ctx)?;
+        result.track = u32::from(track.to_raw());
+        result.aligned = true;
+        if view.grouped {
+            return hold_for_group(ctx, ControlAsk::Pause);
+        }
+        if let ControlState::Paused { at } = view.state {
+            result.paused_at = at.0;
+            return Ok(Applied::Unchanged);
+        }
+        let by = ctx.site().invocation();
+        cell_of(ctx)?.place(ControlOrder {
+            ask: ControlAsk::Pause,
+            held: None,
+            retry_after_ms: 0,
+            stall_after_ms: 0,
+            by,
+        });
+        result.paused_at = tick.0;
+        Ok(Applied::Done)
+    }
+
+    /// What `frame.pause` would do.
+    #[plan]
+    fn frame_pause_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(control_plan("would pause at the boundary of its next step"))
+    }
+
+    /// The arguments of `frame.step`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.step_args", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct StepArgs {
+        /// The steps to play, from 1 to `frame.command.step_max`.
+        #[reflect(range(1..=STEP_MAX_HIGHEST))]
+        pub steps: u64,
+    }
+
+    /// What `frame.step` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.step_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct StepResult {
+        /// The steps played.
+        pub steps_played: u64,
+        /// The last step played; none when none was.
+        pub last_tick: Option<u64>,
+        /// Whether a pause or a resume stopped the steps before the last one.
+        pub cut_short: bool,
+        /// The step each track of a group was paused at before the group was realigned to
+        /// the same step; empty when it was aligned, and for a track alone.
+        pub realigned_from: Vec<MemberStep>,
+    }
+
+    /// Play a number of steps of a paused track, then pause it again.
+    ///
+    /// The steps follow the clock mode of the track: at their time in real time, as fast as
+    /// possible, with the images in lockstep, with the beats of an external source. The answer
+    /// comes once the track is paused again, with the steps played; a `frame.pause` or a
+    /// `frame.resume` stops the steps first, the answer saying so. Refused on a track that is
+    /// not paused, and while the steps of another call play. On a track of a group, the whole
+    /// group plays the steps, realigned and checked first.
+    #[command(
+        name = "frame.step",
+        effect = control,
+        errors(
+            NOT_PAUSED,
+            CONTROL_IN_PROGRESS,
+            CONTROL_LOT_FAILED,
+            CONTROL_SUPERSEDED,
+            CONTROL_GROUP_CHANGED,
+            CONTROL_STALLED
+        ),
+        example(args = "{\"steps\":1}"),
+    )]
+    fn frame_step(
+        args: StepArgs,
+        result: &mut StepResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let (step_max, stall_after_ms) = command_settings_of(ctx)?;
+        if !(1..=step_max).contains(&args.steps) {
+            return Err(control_errors::steps_out_of_range(step_max));
+        }
+        let track = ctx.site().track();
+        let retry_after_ms = ctx.registry().retry_after_ms(track);
+        let view = judged_view(ctx)?;
+        *result = StepResult::default();
+        if view.grouped {
+            return hold_for_group(ctx, ControlAsk::Step { steps: args.steps });
+        }
+        match view.state {
+            ControlState::Playing => return Err(control_errors::not_paused(track)),
+            ControlState::Stepping { .. } => {
+                return Err(control_errors::in_progress(
+                    track,
+                    retry_after_ms,
+                    alone_hold(view),
+                ));
+            }
+            ControlState::Paused { .. } => {}
+        }
+        let held = ctx.site().hold_answer()?;
+        let by = ctx.site().invocation();
+        cell_of(ctx)?.place(ControlOrder {
+            ask: ControlAsk::Step { steps: args.steps },
+            held: Some(held),
+            retry_after_ms: 0,
+            stall_after_ms,
+            by,
+        });
+        Ok(Applied::Pending)
+    }
+
+    /// What `frame.step` would do.
+    #[plan]
+    fn frame_step_plan(args: &StepArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(control_plan(&format!(
+            "would play {} steps from its pause, then pause again",
+            args.steps
+        )))
+    }
+
+    /// The arguments of `frame.idle.check`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.idle_check_args", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct IdleCheckArgs {
+        /// The steps to play and check, from 1 to `frame.command.idle_check_max_ticks`.
+        #[reflect(range(1..=STEP_MAX_HIGHEST))]
+        pub ticks: u64,
+    }
+
+    /// What wrote in a step the sleep would have skipped.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.idle_writer", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct IdleWriterEntry {
+        /// The system that wrote; none when no system did.
+        pub system: Option<String>,
+        /// What wrote: `system`, or, without a system, `structure` (an entity made or removed,
+        /// a component added or taken away), `event` (an event was ranged) or
+        /// `exclusive_resource` (a resource of an exclusive node was written).
+        pub cause: String,
+        /// The first step it wrote in that the sleep would have skipped.
+        pub tick: u64,
+    }
+
+    /// What `frame.idle.check` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.idle_check_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct IdleCheckResult {
+        /// The track.
+        pub track: u32,
+        /// The steps played.
+        pub ticks_played: u64,
+        /// The first step the sleep would have skipped; none when the track never would have
+        /// slept.
+        pub would_sleep_from: Option<u64>,
+        /// Each writer of a step the sleep would have skipped, once, at its first such step:
+        /// empty when the sleep is right.
+        pub writers: Vec<IdleWriterEntry>,
+        /// Whether a pause or a resume stopped the steps before the last one.
+        pub cut_short: bool,
+    }
+
+    /// Check the sleep of a paused track over a number of steps.
+    ///
+    /// The steps play as those of a `frame.step`, the sleep decided at each one as if
+    /// `frame.idle.sleep` were on, the track kept awake: from the first step it would sleep at,
+    /// every write is noted with the systems that wrote, as `frame.idle.verify` does. The answer
+    /// comes once the track is paused again: the first step the sleep would have skipped, and
+    /// each system that wrote in such a step, at its first; none when the activation declared
+    /// is right. Refused on a track that is not paused, and while another control holds it. On
+    /// a track of a group, the whole group plays the steps, realigned and checked first, each
+    /// track watched as a track alone; the answer says the track the call named.
+    #[command(
+        name = "frame.idle.check",
+        effect = control,
+        errors(
+            NOT_PAUSED,
+            CONTROL_IN_PROGRESS,
+            CONTROL_LOT_FAILED,
+            CONTROL_SUPERSEDED,
+            CONTROL_GROUP_CHANGED,
+            CONTROL_STALLED
+        ),
+        example(args = "{\"ticks\":120}"),
+    )]
+    fn frame_idle_check(
+        args: IdleCheckArgs,
+        result: &mut IdleCheckResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let (_, stall_after_ms, max_ticks) = guards_of(ctx)?;
+        if !(1..=max_ticks).contains(&args.ticks) {
+            return Err(control_errors::ticks_out_of_range(max_ticks));
+        }
+        let track = ctx.site().track();
+        let retry_after_ms = ctx.registry().retry_after_ms(track);
+        let view = judged_view(ctx)?;
+        *result = IdleCheckResult {
+            track: u32::from(track.to_raw()),
+            ..IdleCheckResult::default()
+        };
+        if view.grouped {
+            return hold_for_group(ctx, ControlAsk::IdleCheck { ticks: args.ticks });
+        }
+        match view.state {
+            ControlState::Playing => return Err(control_errors::not_paused(track)),
+            ControlState::Stepping { .. } => {
+                return Err(control_errors::in_progress(
+                    track,
+                    retry_after_ms,
+                    alone_hold(view),
+                ));
+            }
+            ControlState::Paused { .. } => {}
+        }
+        let held = ctx.site().hold_answer()?;
+        let by = ctx.site().invocation();
+        cell_of(ctx)?.place(ControlOrder {
+            ask: ControlAsk::IdleCheck { ticks: args.ticks },
+            held: Some(held),
+            retry_after_ms: 0,
+            stall_after_ms,
+            by,
+        });
+        Ok(Applied::Pending)
+    }
+
+    /// What `frame.idle.check` would do.
+    #[plan]
+    fn frame_idle_check_plan(
+        args: &IdleCheckArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(control_plan(&format!(
+            "would play and check {} steps from its pause, then pause again",
+            args.ticks
+        )))
+    }
+
+    /// What `frame.resume` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.resume_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ResumeResult {
+        /// The track.
+        pub track: u32,
+        /// The step it plays again from.
+        pub resumed_at: u64,
+        /// As for `frame.step`: the steps a group was realigned from.
+        pub realigned_from: Vec<MemberStep>,
+    }
+
+    /// Resume a paused track, or stop the steps of a `frame.step`.
+    ///
+    /// The track plays again from the step it was paused at, its next step due at once, with
+    /// no burst of the steps the pause covered. During the steps of a `frame.step`, it goes on
+    /// playing from where it is; that call answers then, its steps cut short. On a track that
+    /// plays, nothing changes. On a track of a group, the whole group plays again, realigned
+    /// and checked first.
+    #[command(
+        name = "frame.resume",
+        effect = control,
+        errors(
+            CONTROL_IN_PROGRESS,
+            CONTROL_LOT_FAILED,
+            CONTROL_SUPERSEDED,
+            CONTROL_GROUP_CHANGED,
+            CONTROL_STALLED
+        ),
+        example(args = "{}"),
+    )]
+    fn frame_resume(
+        _args: &NoArgs,
+        result: &mut ResumeResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let (track, tick) = (ctx.site().track(), ctx.site().tick());
+        let view = judged_view(ctx)?;
+        result.track = u32::from(track.to_raw());
+        if view.grouped {
+            return hold_for_group(ctx, ControlAsk::Resume);
+        }
+        let at = match view.state {
+            ControlState::Playing => {
+                result.resumed_at = tick.0;
+                return Ok(Applied::Unchanged);
+            }
+            ControlState::Paused { at } => at,
+            ControlState::Stepping { .. } => tick,
+        };
+        let by = ctx.site().invocation();
+        cell_of(ctx)?.place(ControlOrder {
+            ask: ControlAsk::Resume,
+            held: None,
+            retry_after_ms: 0,
+            stall_after_ms: 0,
+            by,
+        });
+        result.resumed_at = at.0;
+        Ok(Applied::Done)
+    }
+
+    /// What `frame.resume` would do.
+    #[plan]
+    fn frame_resume_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(control_plan("would play again from its pause"))
+    }
+
+    /// The plan of a command of control: judged at node 2, where the cell is not lent
+    /// (`commandes.md` amendment 111 point 1); what the call would do, without a promise: the
+    /// boundary judges it on the state of the track then.
+    fn control_plan(would: &str) -> Plan {
+        Plan {
+            summary: format!(
+                "the track {would}, as judged at its boundary; a track of a group is judged by the conductor"
+            ),
+            ..Plan::default()
+        }
+    }
+
     /// The arguments of `frame.status`.
     #[t3dd_command::command_args]
     #[reflect(name = "frame.status_args", default)]
@@ -921,11 +1653,11 @@ mod set {
             None => None,
         };
         let tracks = match &named {
-            Some(record) => vec![TrackEntry::of(record, main)],
+            Some(record) => vec![TrackEntry::of_group(record, main, &reader)],
             None => {
                 let mut tracks = Vec::new();
                 let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
-                    tracks.push(TrackEntry::of(&record, main));
+                    tracks.push(TrackEntry::of_group(&record, main, &reader));
                     ControlFlow::Continue(())
                 });
                 tracks
@@ -1069,7 +1801,642 @@ mod set {
     ) -> Result<TrackEntry, CommandError> {
         let reader = reader_of(ctx)?;
         let main = conductor_of(&reader)?.main_track;
-        Ok(TrackEntry::of(&find_track(&reader, &args.track)?, main))
+        Ok(TrackEntry::of_group(
+            &find_track(&reader, &args.track)?,
+            main,
+            &reader,
+        ))
+    }
+
+    /// Fixed (format): the kind of `frame.history.read` that reads the steps of a track.
+    const HISTORY_KIND_TICK: &str = "tick";
+    /// Fixed (format): the kind of `frame.history.read` that reads the images of a stage.
+    const HISTORY_KIND_IMAGE: &str = "image";
+    /// Fixed (format): the kind of `frame.history.read` that reads the quotas of the families of
+    /// a track.
+    const HISTORY_KIND_QUOTA: &str = "quota";
+
+    /// The arguments of `frame.history.read`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.history_read_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryReadArgs {
+        /// The track whose steps or quotas to read, by its name or its number, as
+        /// `frame.track.list` gives them; the main track when absent. Not with the kind
+        /// `image`.
+        pub track: Option<String>,
+        /// The stage whose images to read, by its name or its number; the stage that sets the
+        /// phase when absent. Only with the kind `image`.
+        pub output: Option<String>,
+        /// The number to read after, as an answer gave it in `last`; the oldest record still
+        /// held when absent.
+        #[reflect(range(0..=t3dd_reflect::EXACT_JSON_INTEGER))]
+        pub after: Option<u64>,
+        /// The most records to read: `frame.history.read_limit` when absent, at most
+        /// `frame.history.read_limit_max`.
+        pub limit: Option<u32>,
+        /// What to read: `tick`, the steps of a track (the default), `image`, the images of a
+        /// stage, or `quota`, the quotas of the families of a track as they changed.
+        pub kind: Option<String>,
+    }
+
+    /// One record of the history of a track: a step played, a step a pause cut before it was
+    /// played, or a pass of the global commands after a step of the main track.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.history_record", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryRecordEntry {
+        /// Its number: what `after` takes to read on from it.
+        pub number: u64,
+        /// The step.
+        pub tick: u64,
+        /// Whether it is a pass of the global commands rather than a step.
+        pub service: bool,
+        /// The real instant the step was due at, in nanoseconds of the engine; none outside the
+        /// mode `realtime`.
+        pub due_ns: Option<u64>,
+        /// The instant the step began; none when `frame.history.step_times` is off.
+        pub start_ns: Option<u64>,
+        /// The instant the step ended; none when `frame.history.step_times` is off, or for a
+        /// step cut.
+        pub end_ns: Option<u64>,
+        /// Whether the step wrote the world.
+        pub wrote: bool,
+        /// Whether a version of the settings was applied at its boundary.
+        pub settings_applied: bool,
+        /// Whether a pause cut it before it was played.
+        pub cut: bool,
+        /// Its rank in its lot of steps, from zero.
+        pub rank: u32,
+        /// The calls its boundaries applied; for a pass of service, the global commands.
+        pub commands: u32,
+        /// The number of its lot of steps, from one.
+        pub lot: u64,
+        /// The steps skipped asleep just before it.
+        pub slept: u64,
+        /// Its duration, in nanoseconds.
+        pub duration_ns: u64,
+    }
+
+    impl HistoryRecordEntry {
+        /// The entry of `record`, numbered `number`.
+        fn of(number: u64, record: StepRecord) -> Self {
+            let flag = |flag: u8| record.flags & flag != 0;
+            Self {
+                number,
+                tick: record.tick,
+                service: flag(FLAG_SERVICE),
+                due_ns: record.due.map(|at| at.0),
+                start_ns: record.start.map(|at| at.0),
+                end_ns: record.end.map(|at| at.0),
+                wrote: flag(FLAG_WROTE),
+                settings_applied: flag(FLAG_SETTINGS),
+                cut: flag(FLAG_CUT),
+                rank: u32::from(record.rank),
+                commands: record.commands,
+                lot: record.lot,
+                slept: record.slept,
+                duration_ns: record.duration_ns,
+            }
+        }
+    }
+
+    /// One record of the history of the images of a stage: an image that came back.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.history_image", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryImageEntry {
+        /// Its number: what `after` takes to read on from it.
+        pub number: u64,
+        /// The number of the image.
+        pub image: u64,
+        /// The instant it started at, in nanoseconds of the engine.
+        pub at_ns: u64,
+        /// The delay of display it was placed by, in nanoseconds; none when the head node of
+        /// the image did not say it.
+        pub delay_ns: Option<u64>,
+        /// Where the instant it showed fell in its step, from 0 to 1; none when its head node
+        /// did not say it.
+        pub fraction: Option<f64>,
+        /// The case of the cadences it was drawn in (`locked`, `images_per_step`,
+        /// `steps_per_image`, `measured`, `follow_sim`); empty when its head node did not say
+        /// it.
+        pub case: String,
+        /// Whether it took no step: it showed nothing new.
+        pub starved: bool,
+        /// The slots it took.
+        pub slots: u32,
+        /// The steps the stage skipped at it, to show newer ones.
+        pub steps_skipped: u64,
+        /// The first step it took; none when it took none.
+        pub first_tick: Option<u64>,
+        /// The last step it took; none when it took none.
+        pub last_tick: Option<u64>,
+        /// Its time on the processor, from its launch to its return, in nanoseconds.
+        pub cpu_ns: u64,
+        /// Its time on the graphics card, when the stage said it.
+        pub gpu_ns: Option<u64>,
+        /// The time between its start and the start of the image before, in nanoseconds.
+        pub period_ns: u64,
+    }
+
+    impl HistoryImageEntry {
+        /// The entry of `record`, numbered `number`.
+        fn of(number: u64, record: ImageRecord) -> Self {
+            Self {
+                number,
+                image: record.image,
+                at_ns: record.at.0,
+                delay_ns: record.delay_ns,
+                fraction: record.fraction,
+                case: record
+                    .case
+                    .and_then(|case| CASE_NAMES.get(usize::from(case)))
+                    .map_or_else(String::new, |name| (*name).to_owned()),
+                starved: record.starved,
+                slots: u32::from(record.slots),
+                steps_skipped: u64::from(record.skipped),
+                first_tick: record.first,
+                last_tick: record.last,
+                cpu_ns: record.cpu_ns,
+                gpu_ns: record.gpu_ns,
+                period_ns: record.period_ns,
+            }
+        }
+    }
+
+    /// One record of the history of the quotas of a track: from this step, a family takes
+    /// this quota.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.history_quota", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryQuotaEntry {
+        /// Its number: what `after` takes to read on from it.
+        pub number: u64,
+        /// The step the quota is in force from.
+        pub tick: u64,
+        /// The rank of the family in the graph of the steps of the track.
+        pub family: u32,
+        /// The units of all the nodes of the family at each step, until the next record of it.
+        pub quota: u32,
+    }
+
+    impl HistoryQuotaEntry {
+        /// The entry of `record`, numbered `number`.
+        fn of(number: u64, record: QuotaRecord) -> Self {
+            Self {
+                number,
+                tick: record.tick,
+                family: u32::from(record.family),
+                quota: record.quota,
+            }
+        }
+    }
+
+    /// What `frame.history.read` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.history_page", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryPage {
+        /// The track read, for the kinds `tick` and `quota`.
+        pub track: Option<u32>,
+        /// The output stage read, for the kind `image`.
+        pub output: Option<u32>,
+        /// The records of the steps, oldest first, for the kind `tick`.
+        pub records: Vec<HistoryRecordEntry>,
+        /// The records of the images, oldest first, for the kind `image`.
+        pub images: Vec<HistoryImageEntry>,
+        /// The records of the quotas, oldest first, for the kind `quota`.
+        pub quotas: Vec<HistoryQuotaEntry>,
+        /// The number to read after next time.
+        pub last: u64,
+        /// The records after the number asked that the history no longer held: a gap, never a
+        /// silence.
+        pub lost: u64,
+    }
+
+    /// Fixed (format): the rank of the argument `track` of `frame.history.read`.
+    const HISTORY_ARG_TRACK: u8 = 0;
+    /// Fixed (format): the rank of the argument `output`, likewise.
+    const HISTORY_ARG_OUTPUT: u8 = 1;
+    /// Fixed (format): the rank of the argument `limit`, likewise.
+    const HISTORY_ARG_LIMIT: u8 = 3;
+    /// Fixed (format): the rank of the argument `kind`, likewise.
+    const HISTORY_ARG_KIND: u8 = 4;
+
+    /// The field of the argument at `rank` of `frame.history.read`.
+    fn history_field(rank: u8) -> t3dd_base::FieldPath {
+        let mut field = t3dd_base::FieldPath::EMPTY;
+        // A rank under 128 takes one byte: it always fits.
+        let _ = field.push(u32::from(rank));
+        field
+    }
+
+    /// The limit of a read: `limit`, by default the one the box says, within its most.
+    fn read_limit_of(
+        limit: Option<u32>,
+        (default, most): (u32, u32),
+    ) -> Result<usize, CommandError> {
+        let limit = limit.unwrap_or(default);
+        if limit == 0 || limit > most {
+            return Err(CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!("limit must be from 1 to {most}", most = most;
+                                    hint = t3dd_base::joined_text!("raise ", crate::settings::FrameHistorySettings::READ_LIMIT_MAX_NAME);
+                                    hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
+            )
+            .at_field(history_field(HISTORY_ARG_LIMIT)));
+        }
+        Ok(usize::try_from(limit).unwrap_or(usize::MAX))
+    }
+
+    /// The stage `text` names, by its name or its number; the stage that sets the phase in
+    /// `conductor` when none is named.
+    fn find_output(
+        reader: &StatusReader,
+        conductor: &ConductorRecord,
+        text: Option<&str>,
+    ) -> Result<u16, CommandError> {
+        let Some(text) = text else {
+            return conductor.phase_master.ok_or_else(|| {
+                CommandError::new(
+                    UNKNOWN_OUTPUT,
+                    t3dd_base::message!("the frame loop has no output stage: name one"; hint_command = FrameStatusCommand::NAME),
+                )
+            });
+        };
+        let name = t3dd_collections::find_name(text).map(t3dd_collections::NameId::raw);
+        let mut found = None;
+        reader.outputs(|record| {
+            if found.is_none() && record.live && name.is_some() && record.name == name {
+                found = Some(record.output);
+            }
+        });
+        if found.is_none()
+            && let Ok(raw) = text.parse::<u16>()
+        {
+            reader.outputs(|record| {
+                if record.live && record.output == raw {
+                    found = Some(raw);
+                }
+            });
+        }
+        found.ok_or_else(|| {
+            CommandError::new(
+                UNKNOWN_OUTPUT,
+                t3dd_base::message!("no output stage has this name or this number"; hint_command = FrameStatusCommand::NAME),
+            )
+        })
+    }
+
+    /// Read the history of a track, its quotas or an output stage, after a number: gaps said.
+    ///
+    /// The kind `tick` (the default) reads the steps a track played (`track`, the main track by
+    /// default), with their due instant, the instants they began and ended (when
+    /// `frame.history.step_times` is on), whether they wrote the world, whether settings were
+    /// applied, the calls applied at their boundary, their lot, the steps slept before them and
+    /// their duration; a step a pause cut; the passes of the global commands of the main track.
+    /// The kind `image` reads the images of a stage (`output`, the stage that sets the phase by
+    /// default): their instant, the delay and the case they were drawn in, the steps they took
+    /// and skipped, their load. The kind `quota` reads the quotas of the families of a track
+    /// (`track`, the main track by default), each from the step it is in force. The history
+    /// reaches back `frame.history.span_ms`. Read again from `last` to follow it; the records
+    /// lost in between are counted, never silent.
+    #[command(
+        name = "frame.history.read",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(UNKNOWN_TRACK, UNKNOWN_OUTPUT),
+        example(args = "{\"limit\":120}"),
+    )]
+    fn frame_history_read(
+        args: &HistoryReadArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<HistoryPage, CommandError> {
+        /// What a read reads.
+        enum Kind {
+            Tick,
+            Image,
+            Quota,
+        }
+        let kind = match args.kind.as_deref() {
+            None | Some(HISTORY_KIND_TICK) => Kind::Tick,
+            Some(HISTORY_KIND_IMAGE) => Kind::Image,
+            Some(HISTORY_KIND_QUOTA) => Kind::Quota,
+            Some(_) => {
+                return Err(CommandError::new(
+                    t3dd_command::codes::INVALID_ARGUMENTS,
+                    t3dd_base::message!("kind is tick, image or quota"),
+                )
+                .at_field(history_field(HISTORY_ARG_KIND)));
+            }
+        };
+        let images = matches!(kind, Kind::Image);
+        if !images && args.output.is_some() {
+            return Err(CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!("output names a stage, read with the kind image only"),
+            )
+            .at_field(history_field(HISTORY_ARG_OUTPUT)));
+        }
+        if images && args.track.is_some() {
+            return Err(CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!("track names a track, read with the kind tick or quota"),
+            )
+            .at_field(history_field(HISTORY_ARG_TRACK)));
+        }
+        let reader = reader_of(ctx)?;
+        let mut page = HistoryPage {
+            last: args.after.unwrap_or(0),
+            ..HistoryPage::default()
+        };
+        let read = if images {
+            let conductor = conductor_of(&reader)?;
+            let output = find_output(&reader, &conductor, args.output.as_deref())?;
+            page.output = Some(u32::from(output));
+            let Some(post) = reader.image_history(output) else {
+                // A stage with no history yet: nothing to read.
+                return Ok(page);
+            };
+            let limit = read_limit_of(args.limit, reader.history_limits())?;
+            post.read(args.after, limit, |number, record| {
+                page.images.push(HistoryImageEntry::of(number, record));
+            })
+        } else {
+            let record = match args.track.as_deref() {
+                Some(text) => find_track(&reader, text)?,
+                None => conductor_of(&reader)?
+                    .main_track
+                    .and_then(|raw| reader.track(TrackId::from_raw(raw)))
+                    .ok_or_else(|| {
+                        CommandError::new(
+                            UNKNOWN_TRACK,
+                            t3dd_base::message!("the frame loop has no main track: name a track"),
+                        )
+                    })?,
+            };
+            let id = TrackId::from_raw(record.track);
+            page.track = Some(u32::from(record.track));
+            let Some(post) = reader.history(id) else {
+                // A track with no history yet: nothing to read.
+                return Ok(page);
+            };
+            let limit = read_limit_of(args.limit, reader.history_limits())?;
+            if matches!(kind, Kind::Quota) {
+                // A track born before any history of quotas: nothing to read.
+                let Some(quotas) = reader.quota_history(id) else {
+                    return Ok(page);
+                };
+                quotas.read(args.after, limit, |number, record| {
+                    page.quotas.push(HistoryQuotaEntry::of(number, record));
+                })
+            } else {
+                post.read(args.after, limit, |number, record| {
+                    page.records.push(HistoryRecordEntry::of(number, record));
+                })
+            }
+        };
+        page.last = read.last;
+        page.lost = read.lost;
+        Ok(page)
+    }
+
+    /// The arguments of `frame.wait`: exactly one condition.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.wait_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct WaitArgs {
+        /// The track, by its name or its number, as `frame.track.list` gives them; the main
+        /// track when absent.
+        pub track: Option<String>,
+        /// Wait until the next step of the track is this step or later.
+        #[reflect(range(0..=t3dd_reflect::EXACT_JSON_INTEGER))]
+        pub until_tick: Option<u64>,
+        /// Wait until the track has played this many steps more than at the call.
+        #[reflect(range(1..=t3dd_reflect::EXACT_JSON_INTEGER))]
+        pub ticks: Option<u64>,
+        /// Wait until the track is asleep.
+        pub until_asleep: bool,
+        /// Wait until the track is paused.
+        pub until_paused: bool,
+        /// How long to wait, in milliseconds: 0 answers at once with the state read now; at
+        /// most `event.read_wait_max_ms`.
+        pub wait_ms: u32,
+    }
+
+    /// What `frame.wait` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.wait_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct WaitResult {
+        /// Whether the condition holds.
+        pub reached: bool,
+        /// The next step of the track.
+        pub tick: u64,
+        /// Whether it plays: `awake`, `asleep` or `paused`.
+        pub state: String,
+        /// The events of the loop lost while the call waited: a short pause that fell into
+        /// such a gap may have passed unseen.
+        pub lost: u64,
+    }
+
+    /// Fixed (format): the condition of `frame.wait` that waits for a step, as the words of its
+    /// wait hold it.
+    const WAIT_UNTIL_TICK: u64 = 0;
+    /// Fixed (format): the condition that waits for the track asleep, likewise.
+    const WAIT_UNTIL_ASLEEP: u64 = 1;
+    /// Fixed (format): the condition that waits for the track paused, likewise.
+    const WAIT_UNTIL_PAUSED: u64 = 2;
+
+    /// The condition of `frame.wait`, judged on the board the host published
+    /// (`docs/design/frame.md` amendment 17 point 159): words `{track, condition, step}`;
+    /// what it finds, `{next step, state, reached}`.
+    struct WaitCondition;
+
+    /// The one condition of `frame.wait`.
+    static WAIT_CONDITION: WaitCondition = WaitCondition;
+
+    impl WaitCondition {
+        /// The next step and the state of the track of `args` on the board now, and whether
+        /// the condition holds; none for a board or a track not there.
+        fn read(
+            registry: &t3dd_command::Registry,
+            args: &TopicWaitWords,
+        ) -> Option<(u64, StateWord, bool)> {
+            let raw = u16::try_from(args[0]).ok()?;
+            let record = published::<StatusReader>(registry)?.track(TrackId::from_raw(raw))?;
+            let next = record.progress.next_tick;
+            let reached = match args[1] {
+                WAIT_UNTIL_TICK => next >= args[2],
+                WAIT_UNTIL_ASLEEP => record.state == StateWord::Asleep,
+                _ => record.state == StateWord::Paused,
+            };
+            Some((next, record.state, reached))
+        }
+
+        /// The words of what `read` found.
+        fn words((next, state, reached): (u64, StateWord, bool)) -> TopicWaitWords {
+            [
+                next,
+                WAIT_STATES
+                    .iter()
+                    .position(|held| *held == state)
+                    .map_or(0, |at| u64::try_from(at).unwrap_or(0)),
+                u64::from(reached),
+                0,
+            ]
+        }
+    }
+
+    /// Fixed (format): the states of a track, by the word a wait keeps them as.
+    const WAIT_STATES: [StateWord; 3] = [StateWord::Awake, StateWord::Asleep, StateWord::Paused];
+
+    impl TopicCondition for WaitCondition {
+        fn holds(
+            &self,
+            registry: &t3dd_command::Registry,
+            args: &TopicWaitWords,
+        ) -> Option<TopicWaitWords> {
+            Self::read(registry, args)
+                .filter(|(_, _, reached)| *reached)
+                .map(Self::words)
+        }
+
+        fn met(
+            &self,
+            registry: &t3dd_command::Registry,
+            _event: &EventRecord,
+            args: &TopicWaitWords,
+        ) -> Option<TopicWaitWords> {
+            // The board is written before its events are said: the state read now is at least
+            // the state the event says.
+            self.holds(registry, args)
+        }
+
+        fn answer(
+            &self,
+            found: Option<TopicWaitWords>,
+            lost: u64,
+            registry: &t3dd_command::Registry,
+            args: &TopicWaitWords,
+        ) -> Box<dyn Reflect + Send> {
+            let state = |word: u64| {
+                usize::try_from(word)
+                    .ok()
+                    .and_then(|at| WAIT_STATES.get(at))
+                    .copied()
+                    .unwrap_or(StateWord::Awake)
+            };
+            // Not reached: the state read now, as the condition judged it last.
+            let [next, word, reached, _] = found.unwrap_or_else(|| {
+                Self::read(registry, args).map_or_else(TopicWaitWords::default, Self::words)
+            });
+            Box::new(WaitResult {
+                reached: reached != 0,
+                tick: next,
+                state: state(word).as_str().to_owned(),
+                lost,
+            })
+        }
+
+        fn nudge(&self, registry: &t3dd_command::Registry) {
+            if let Some(reader) = published::<StatusReader>(registry) {
+                reader.ask_publication();
+            }
+        }
+    }
+
+    /// The field of the argument at `rank` of `frame.wait`.
+    fn wait_field(rank: u32) -> t3dd_base::FieldPath {
+        let mut field = t3dd_base::FieldPath::EMPTY;
+        // A rank under 128 takes one byte: it always fits.
+        let _ = field.push(rank);
+        field
+    }
+
+    /// Wait for a track to reach a step, to fall asleep or to pause.
+    ///
+    /// Exactly one of `until_tick`, `ticks` (that many steps from its next one at the call),
+    /// `until_asleep` and `until_paused`; the main track unless `track` names one. With
+    /// `wait_ms` 0 (the default), the answer says at once whether the condition holds; longer,
+    /// the call answers as soon as it holds, or at the end of the wait with what it reads then.
+    /// Never a false answer: `lost` says the events lost while it waited.
+    #[command(
+        name = "frame.wait",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(UNKNOWN_TRACK),
+        example(args = "{\"ticks\":60,\"wait_ms\":2000}"),
+    )]
+    fn frame_wait(
+        args: &WaitArgs,
+        out: &mut WaitResult,
+        ctx: &mut ObserveCtx<'_>,
+    ) -> HandlerResult {
+        let asked = [
+            args.until_tick.is_some(),
+            args.ticks.is_some(),
+            args.until_asleep,
+            args.until_paused,
+        ];
+        if asked.iter().filter(|asked| **asked).count() != 1 {
+            return Err(CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "give exactly one of until_tick, ticks, until_asleep and until_paused"
+                ),
+            )
+            .at_field(wait_field(1)));
+        }
+        let reader = reader_of(ctx)?;
+        let record = match args.track.as_deref() {
+            Some(text) => find_track(&reader, text)?,
+            None => conductor_of(&reader)?
+                .main_track
+                .and_then(|raw| reader.track(TrackId::from_raw(raw)))
+                .ok_or_else(|| {
+                    CommandError::new(
+                        UNKNOWN_TRACK,
+                        t3dd_base::message!("the frame loop has no main track: name a track"),
+                    )
+                })?,
+        };
+        let (condition, step) = match (args.until_tick, args.ticks) {
+            (Some(tick), _) => (WAIT_UNTIL_TICK, tick),
+            (None, Some(ticks)) => (
+                WAIT_UNTIL_TICK,
+                record.progress.next_tick.saturating_add(ticks),
+            ),
+            (None, None) if args.until_asleep => (WAIT_UNTIL_ASLEEP, 0),
+            (None, None) => (WAIT_UNTIL_PAUSED, 0),
+        };
+        let registry = ctx.registry();
+        let topic = |name: &str| registry.topic(name);
+        // Its own topic, and the publication of the state it asks when its condition is not
+        // true at once (`docs/design/frame.md` amendment 19 point 176): two topics at most.
+        let own = match condition {
+            WAIT_UNTIL_TICK => TRACK_TICKED.name,
+            WAIT_UNTIL_ASLEEP => TRACK_SLEPT.name,
+            _ => TRACK_PAUSED.name,
+        };
+        let topics: Vec<TopicId> = [own, STATE_PUBLISHED.name]
+            .into_iter()
+            .filter_map(topic)
+            .collect();
+        ctx.wait_on_topics(
+            TopicWait {
+                topics: &topics,
+                wait_ms: args.wait_ms,
+                args: [u64::from(record.track), condition, step, 0],
+                condition: &WAIT_CONDITION,
+            },
+            out,
+        )
     }
 }
 
@@ -1079,14 +2446,20 @@ mod set {
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 7] = [
+    const NAMES: [&str; 13] = [
         "frame.channel.list",
         "frame.consumer.list",
+        "frame.history.read",
+        "frame.idle.check",
         "frame.output.activity.clear",
         "frame.output.activity.list",
+        "frame.pause",
+        "frame.resume",
         "frame.status",
+        "frame.step",
         "frame.track.describe",
         "frame.track.list",
+        "frame.wait",
     ];
 
     #[test]

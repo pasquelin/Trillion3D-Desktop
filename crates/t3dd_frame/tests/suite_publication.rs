@@ -1512,6 +1512,10 @@ fn the_runs_are_read_by_command() {
         };
         let track = u32::from(track.to_raw());
         let master_said = of(&said, &master);
+        // Each stage is said by the name it was added with (`frame.md` amendment 14 point 137
+        // (c)).
+        assert_eq!(master_said.name, "suite_master");
+        assert_eq!(of(&said, &hidden).name, "suite_hidden");
         assert!(
             !master_said.hidden && master_said.runs.is_empty(),
             "the master has no run"

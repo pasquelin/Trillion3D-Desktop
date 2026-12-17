@@ -10,27 +10,41 @@
 mod answers_tests;
 mod board;
 mod consumers;
+mod control;
 mod declared;
 
 pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
 pub use board::{
     ConductorCycle, ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, CycleTally,
-    MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally, StatusBoard,
-    StatusReader, TrackCounts, TrackProgress,
+    HoldWord, MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally,
+    StatusBoard, StatusReader, TrackAsked, TrackCounts, TrackHold, TrackProgress,
 };
-pub(crate) use board::{TouchedMarks, count_of};
+pub(crate) use board::{OnceTable, TouchedMarks, count_of};
 pub use consumers::{
     ChannelList, ChannelListEntry, ConsumerChannelEntry, ConsumerList, ConsumerListEntry,
     ConsumerStageEntry, WaitingLeaseEntry,
 };
 
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub use control::ControlReads;
+pub(crate) use control::{
+    ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, MemberSteps, StepHold,
+    apply_order, errors as control_errors, stepped, view_of,
+};
+pub(crate) use control::{IdleRecord, IdleWriter, MemberFact, MemberFacts, Waited};
+pub use control::{LOOP_HELD_PLACES, TrackControl, codes as control_codes};
 /// The marker of each command `frame.*`: its name (`NAME`) and its reference (`REF`).
 pub use declared::markers::*;
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
-    ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
-    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
-    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
-    SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
-    ViewRunEntry,
+    ActivityPlaceEntry, ActivityStageEntry, CADENCE_CHANGED, CLOCK_SOURCE_LOST,
+    CLOCK_SOURCE_RESTORED, CONSUMER_ADDED, CONSUMER_REMOVED, CONSUMER_RESERVE_SHORT,
+    ConductorEntry, ConsumerListArgs, FrameStatus, HistoryImageEntry, HistoryPage,
+    HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult,
+    IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED,
+    OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK, PauseResult,
+    RELOAD_OVERRAN, ResumeResult, SET as FRAME_SET, STAGE_FAILED, STATE_PUBLISHED, SourceEntry,
+    StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
+    TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
+    TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
 };

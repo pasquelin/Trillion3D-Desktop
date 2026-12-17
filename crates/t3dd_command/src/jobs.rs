@@ -4427,7 +4427,7 @@ impl Registry {
                     // The answer of the type the command declares is taken as it is; another
                     // goes through the same copy and check as the answer given at once, an
                     // answer of another type being a defect of its module.
-                    let given = wait.condition.answer(found, wait.lost, self);
+                    let given = wait.condition.answer(found, wait.lost, self, &wait.args);
                     let written: Result<Box<dyn Reflect>, CommandError> =
                         if core::ptr::eq(given.type_desc(), wait.result) {
                             Ok(given)
@@ -4702,7 +4702,7 @@ impl Registry {
         let (Some(deadline), Some(source)) = (self.event_wait_deadline(wait.wait_ms), source)
         else {
             let found = condition.holds(self, &wait.args);
-            return write_topic_answer(out, &*condition.answer(found, 0, self));
+            return write_topic_answer(out, &*condition.answer(found, 0, self, &wait.args));
         };
         if !self.wait_has_room(source) {
             return Err(self.busy(track));
@@ -4723,7 +4723,7 @@ impl Registry {
         );
         if let Some(found) = condition.holds(self, &wait.args) {
             drop(waiting);
-            return write_topic_answer(out, &*condition.answer(Some(found), 0, self));
+            return write_topic_answer(out, &*condition.answer(Some(found), 0, self, &wait.args));
         }
         condition.nudge(self);
         Self::hold_wait(source, waiting);

@@ -20,6 +20,7 @@ use t3dd_collections::NameId;
 use crate::clock::StepMode;
 
 pub use dated::{DatedEntry, DatedItem, DatedQueue};
+pub(crate) use group::PerMember;
 pub use group::{GROUP_TRACKS, GroupCheck, GroupId, TrackGroup};
 pub use table::{SimTrack, TrackTable};
 

@@ -3,12 +3,15 @@
 //! duration, the same time on screen at any rate, turned into steps of the track whose image
 //! is drawn by its rule `auto`, or a number of steps the author writes. The helpers of the
 //! wait of the conductor under Windows and Xbox, which the host reads when it builds that
-//! wait. And the inscription of every set `frame.*` of the crate, to show them in a host that
-//! runs no conductor.
+//! wait. And the two inscriptions of the sets `frame.*` of the crate: every set, to show them
+//! in a host that runs no conductor; the sets whose every setting has a reader, for a host that
+//! runs one.
 
 use t3dd_base::{MS_PER_SECOND, Rate};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{SettingSetDecl, Settings, SettingsBuilder, SettingsError};
+use t3dd_settings::{
+    CombinationError, SettingSetDecl, SettingSetValue, Settings, SettingsBuilder, SettingsError,
+};
 
 use super::{
     FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings, FrameConsumerSettings,
@@ -54,6 +57,9 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameWaitHelperSettings::DECL,
     FrameConsumerSettings::DECL,
     FrameChannelSettings::DECL,
+    FrameCommandSettings::DECL,
+    FrameHistorySettings::DECL,
+    FrameRunSettings::DECL,
 ];
 
 /// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing
@@ -71,6 +77,40 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
 pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
     for decl in SETTING_SETS {
         builder.add_set(FRAME_MODULE, decl)?;
+    }
+    Ok(())
+}
+
+/// The sets of `SETTING_SETS` a host that runs a conductor inscribes: those whose every setting
+/// has a reader at its scope — a setting of the scope `track` read by each track in the copies of
+/// its world, one of the scope `output` by each stage, one of the scope `global` by the conductor
+/// or by the host (`docs/design/frame.md` amendment 14 point 119 (b), amendment 20 points 204 and
+/// 208). The list `declare_sets_to_run` inscribes, read by the facade's test after it. Today it
+/// is every set, never a second list written: each has its reader, but for two kept in it, as
+/// decided, option (a) (`frame.md` amendment 69 point 6), because the window of settings of the
+/// editor shows them through its host and their readers come with their work, `FrameInterpolationBlendSettings` (no stage plays a
+/// blend before the wiring of the cadence) and `FramePublishProbeSettings` (no probe of the copies
+/// runs before its work).
+pub static SETS_TO_RUN: &[&SettingSetDecl] = SETTING_SETS;
+
+/// Declares every set of `SETS_TO_RUN` in `builder`, under the module `frame`, and nothing else,
+/// for a host that runs a conductor: the sets whose every setting has a reader there, and the two
+/// that `SETS_TO_RUN` keeps until theirs is written.
+///
+/// The host declares the set of keys `FAMILY_KEYS` in `builder` before, with the families it
+/// knows, none if it has none.
+///
+/// # Errors
+///
+/// What the builder refuses (a name declared twice, a set of keys not declared before), with
+/// the set it refused, so that the host names it without searching the table again.
+pub fn declare_sets_to_run(
+    builder: &mut SettingsBuilder,
+) -> Result<(), (&'static SettingSetDecl, SettingsError)> {
+    for decl in SETS_TO_RUN {
+        builder
+            .add_set(FRAME_MODULE, decl)
+            .map_err(|refused| (*decl, refused))?;
     }
     Ok(())
 }
@@ -139,6 +179,150 @@ pub struct FrameWaitHelperSettings {
     pub helper_threads: u32,
 }
 
+/// Fixed (limit): the highest bound of `frame.command.step_max` (2³², `frame.md` §9), and so of
+/// the argument `steps` of `frame.step`: within 2⁵³, the argument reads as a JSON number.
+pub const STEP_MAX_HIGHEST: u64 = 1 << 32;
+
+/// The settings `frame.command.*`: the guards of the commands of control of a track
+/// (`docs/design/frame.md` §9, amendment 17 point 160).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.command_settings", version = 1, default)]
+#[settings(domain = "frame.command", group = none)]
+pub struct FrameCommandSettings {
+    /// The most steps one `frame.step` plays: a longer call is refused, its range said. Read by
+    /// the handler at the call, in the copy of the settings of the track at its boundary.
+    #[reflect(range(1..=STEP_MAX_HIGHEST), unit = "ticks")]
+    #[setting(default = 100_000, machine = none,
+              origin = "reasoning: a guard against a command that would hold the track near a quarter of an hour at 120 steps a second (half an hour at 60); a script that wants more chains its calls",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub step_max: u64,
+    /// How long a control waits, every track it holds waiting for what will not come (an image
+    /// with no stage to draw it, a lost source), before it ends `frame.control_stalled`. A wait
+    /// for the hour of a step never stalls, at any time scale. Read by the handler at the
+    /// boundary that places the order, in the copy of the settings of the track: a change
+    /// applies to the controls that begin after it.
+    #[reflect(range(100..=3_600_000), unit = "ms")]
+    #[setting(default = 5000, machine = none,
+              origin = "reasoning: the time a window may stay hidden, or a source lost, before a command gives up; it depends on no cadence nor on the time scale, since a wait for the hour never stalls; ten times less than job.wait_max_ms (50 000), so that a caller through MCP learns it in the same call",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub hold_stall_ms: u64,
+    /// The most steps one `frame.idle.check` plays: a longer call is refused, its range said.
+    /// Read by the handler at the call, in the copy of the settings of the track at its
+    /// boundary.
+    #[reflect(range(1..=STEP_MAX_HIGHEST), unit = "ticks")]
+    #[setting(default = 10_000, machine = none,
+              origin = "reasoning: the bound of the argument ticks of frame.idle.check, which plays the steps it checks: a guard of duration, as frame.command.step_max",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub idle_check_max_ticks: u64,
+}
+
+/// The settings `frame.history.*`: how long the history of the steps of a track reaches back,
+/// whether it notes their hours, and how much one read takes (`docs/design/frame.md` §9,
+/// amendment 14 point 128, amendment 17 points 157, 160 and 163).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.history_settings", version = 1, default)]
+#[settings(domain = "frame.history", group = none, check = history_settings_valid)]
+pub struct FrameHistorySettings {
+    /// How long the history of the steps of a track reaches back: its ring holds as many steps
+    /// as the track plays in this time at its rate, reserved when the track is born.
+    #[reflect(range(1_000..=600_000), unit = "ms")]
+    #[setting(default = 16_000, machine = none,
+              origin = "reasoning: a duration, not a count of records; enough for an agent that sees a hitch in frame.status to read again through frame.history.read the seconds around it",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("frame_history"), reason = "rings are reserved for it"))]
+    pub span_ms: u32,
+    /// The most images a second the history of the images of a stage is reserved for: its ring
+    /// holds `span_ms` of images at this rate, reserved once when the stage is added, so that
+    /// no change of the rate of a display grows it. At a lower rate it reaches back further,
+    /// past the ceiling a little less.
+    #[reflect(range(30..=4_000), unit = "Hz")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: the highest bound of frame.output.rate_hz; the ring of the images is reserved for it once, so that no change of the rate of a display allocates",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("frame_history"), reason = "rings are reserved for it"))]
+    pub image_rate_ceiling_hz: u32,
+    /// Whether the history notes the hour each step began at and the hour it ended at, and
+    /// the conductor the time of each of its cycles: two reads of the clock per step, one per
+    /// cycle; off, the words stay absent and nothing is read.
+    #[setting(default = by_host(development = true, shipped = false), machine = none,
+              origin = "reasoning: a developer reads the hours of the steps around a hitch; a game shipped pays no read of the clock for a history no one reads",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub step_times: bool,
+    /// The records one `frame.history.read` gives when its call names no `limit`. At most
+    /// `frame.history.read_limit_max`, checked by the declaration.
+    #[reflect(range(1..=HISTORY_READ_MOST), unit = "count(records)")]
+    #[setting(default = 240, machine = none,
+              origin = "reasoning: two seconds of steps at the default rate (120 Hz), what an agent reads again around a hitch seen in frame.status",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub read_limit: u32,
+    /// The most records one `frame.history.read` gives: a `limit` above is refused, its range
+    /// said.
+    #[reflect(range(1..=HISTORY_READ_MOST), unit = "count(records)")]
+    #[setting(default = 16_000, machine = none,
+              origin = "reasoning: a ring of images whole at the default (span_ms 16 000 times image_rate_ceiling_hz 1 000, over 1 000), read at once",
+              sources = "project", writer = author,
+              takes_effect = next_boundary)]
+    pub read_limit_max: u32,
+}
+
+/// Setting bound (frame.run.stop_after_ticks, frame.run.stop_after_ms): 2⁶³, within the
+/// counts and the instants of the loop.
+pub const RUN_STOP_MOST: u64 = 1 << 63;
+
+/// The settings `frame.run.*`: a loop that stops by itself after a count of steps of its main
+/// track or a time, for a bench, a test or a capture (`docs/design/frame.md` §9, amendment 17
+/// point 164). Read by the conductor in the copies of the main track, only when a version is
+/// applied there; at 0, nothing is read at the return of a lot nor added to its sleep.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.run_settings", version = 1, default)]
+#[settings(domain = "frame.run", group = none)]
+pub struct FrameRunSettings {
+    /// The loop stops once its main track has played this many steps in the run, counted from
+    /// its start, as a stop asked: the lots in flight taken back, the calls held answered. A
+    /// host that drives the conductor is told the end of the run instead. 0: never.
+    #[reflect(range(0..=RUN_STOP_MOST), unit = "ticks")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: a loop runs until it is told to stop; a count is asked by a bench or a capture, never by a game",
+              sources = "session", writer = author,
+              takes_effect = next_boundary)]
+    pub stop_after_ticks: u64,
+    /// The loop stops this many milliseconds after the run started, as a stop asked; a host
+    /// that drives the conductor is told the end of the run instead. 0: never.
+    #[reflect(range(0..=RUN_STOP_MOST), unit = "ms")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: a loop runs until it is told to stop; a duration is asked by a bench or a capture, never by a game",
+              sources = "session", writer = author,
+              takes_effect = next_boundary)]
+    pub stop_after_ms: u64,
+}
+
+/// Setting bound (frame.history.read_limit_max): the longest read, the most of
+/// `frame.history.read_limit` too.
+pub const HISTORY_READ_MOST: u32 = 1_000_000;
+
+/// `frame.history.read_limit` stays at or below `frame.history.read_limit_max`.
+fn history_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    CombinationError::unless_at_most(
+        set,
+        (
+            FrameHistorySettings::READ_LIMIT.field,
+            FrameHistorySettings::READ_LIMIT_MAX.field,
+        ),
+        CombinationError {
+            settings: &[
+                FrameHistorySettings::READ_LIMIT_NAME,
+                FrameHistorySettings::READ_LIMIT_MAX_NAME,
+            ],
+            reason: "a read without a limit gives no more than the most a read gives",
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use t3dd_base::{HostKind, HostProfile};
@@ -146,7 +330,9 @@ mod tests {
 
     use super::super::conductor::CONDUCTOR_SETS;
     use super::super::{FrameFamilyBudgets, PUBLISH_SETS};
-    use super::{FAMILY_KEYS, SETTING_SETS, declare_sets_to_show};
+    use super::{
+        FAMILY_KEYS, SETS_TO_RUN, SETTING_SETS, declare_sets_to_run, declare_sets_to_show,
+    };
 
     /// The published list holds each set once, among them every set the conductor reads,
     /// every set the publication reads and the budgets of the families, and the inscription to
@@ -220,6 +406,57 @@ mod tests {
             registry.decl_index().len(),
             frozen(false).decl_index().len() + listed,
             "nothing inscribed beyond the list"
+        );
+    }
+
+    /// The sets a host that runs a conductor inscribes are among those shown, each once, in the
+    /// same order, the publication's among them; the inscription takes them whole and nothing
+    /// else.
+    #[test]
+    fn sets_to_run_are_among_sets_to_show() {
+        let place = |set: &t3dd_settings::SettingSetDecl| {
+            SETTING_SETS
+                .iter()
+                .position(|listed| listed.type_name == set.type_name)
+        };
+        let places: Vec<Option<usize>> = SETS_TO_RUN.iter().map(|set| place(set)).collect();
+        assert!(
+            places.iter().all(Option::is_some),
+            "every set to run is a set to show"
+        );
+        assert!(
+            places.windows(2).all(|pair| pair[0] < pair[1]),
+            "each once, in the order of the sets to show"
+        );
+        for set in CONDUCTOR_SETS
+            .iter()
+            .chain(&[FrameFamilyBudgets::DECL])
+            .chain(PUBLISH_SETS)
+        {
+            assert!(
+                place(set).is_some()
+                    && SETS_TO_RUN
+                        .iter()
+                        .any(|listed| listed.type_name == set.type_name),
+                "{} is run",
+                set.type_name
+            );
+        }
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        builder.declare_keys(FAMILY_KEYS, &[]);
+        let before = builder.decl_index().len();
+        if let Err((set, error)) = declare_sets_to_run(&mut builder) {
+            panic!("the sets to run are taken: {}: {error}", set.type_name);
+        }
+        let listed: usize = SETS_TO_RUN
+            .iter()
+            .flat_map(|set| set.settings)
+            .filter(|setting| setting.keys.is_none())
+            .count();
+        assert_eq!(
+            builder.decl_index().len(),
+            before + listed,
+            "nothing beyond the list"
         );
     }
 }

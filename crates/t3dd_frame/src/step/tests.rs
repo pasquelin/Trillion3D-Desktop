@@ -440,9 +440,27 @@ fn families_and_versions_applied_allocate_nothing() -> Outcome {
     let versions = core::cell::RefCell::new(Versions::new()?);
     versions.borrow_mut().born(&mut world, track)?;
     let template = StepTemplate::ordinary().with_families(test_families()?);
+    // The history of the steps and of the quotas of the track, with its hours: node 1 writes a
+    // quota when it changes, in the count.
+    let quotas = std::sync::Arc::new(crate::history::HistoryPost::new());
+    let room = core::num::NonZeroUsize::new(64).ok_or("a room")?;
     // Each lot applies a version at its first step, made off the count and put in the mailbox,
     // which node 1 empties into the dated queue in the count; the buffer goes back after it.
     let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
+        if lot.history.is_none() {
+            let mut history = crate::history::StepHistory::new(
+                room,
+                std::sync::Arc::new(crate::history::HistoryPost::new()),
+                MonotonicClock::start(),
+                true,
+            );
+            history.with_quotas(crate::history::QuotaHistory::new(
+                room,
+                2,
+                std::sync::Arc::clone(&quotas),
+            ));
+            lot.history = Some(history);
+        }
         let delta = versions.borrow_mut().next(track)?;
         let first = lot.plan.first;
         if lot.mailbox.push(delta, first).is_err() {
@@ -465,6 +483,9 @@ fn families_and_versions_applied_allocate_nothing() -> Outcome {
     // The fourth version, read by node 1.
     assert_eq!(steps.quota_weight(), 0.25);
     assert_eq!(steps.passes("frame_test_solve"), Some(2));
+    let mut written = 0;
+    let _ = quotas.read(Some(0), 1_000, |_, _| written += 1);
+    assert!(written > 0, "the quotas were written");
     Ok(())
 }
 
@@ -918,7 +939,7 @@ fn family_step(world: &mut World, reads: &FamilyReads, tick: u64) -> Outcome {
             start: crate::clock::SimInstant(tick * step_ns),
             end: crate::clock::SimInstant((tick + 1) * step_ns),
         };
-        reads.open(world, clock, step_ns, boundary);
+        reads.open(world, (clock, step_ns), boundary, None);
     })
 }
 

@@ -12,7 +12,6 @@ pub mod foundation;
 pub mod memory;
 
 use t3dd_base::{HostProfile, ModuleName};
-use t3dd_frame::step::FRAME_MODULE;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
@@ -82,19 +81,29 @@ pub(crate) fn inscribe(
 ) -> Result<(), EngineError> {
     builder
         .add_set(module, set)
-        .map_err(|refused| match refused {
-            SettingsError::Duplicate(name) => {
-                let other = match builder.decl_index().lookup(name) {
-                    Lookup::Found { key, .. } => builder
-                        .decl_index()
-                        .location(key)
-                        .map_or("a set of the registry", |(held, _)| held.type_name),
-                    Lookup::ModuleAbsent(_) | Lookup::Unknown => "a set of the registry",
-                };
-                error::key_twice(name, other, set.type_name)
-            }
-            other => error::declaration(set.type_name, &other),
-        })
+        .map_err(|refused| refusal(builder, set, &refused))
+}
+
+/// What stops the start when `builder` refused `set`: a key that another set holds already, both
+/// sets named; any other refusal, the set named.
+fn refusal(
+    builder: &SettingsBuilder,
+    set: &'static SettingSetDecl,
+    refused: &SettingsError,
+) -> EngineError {
+    match refused {
+        SettingsError::Duplicate(name) => {
+            let other = match builder.decl_index().lookup(name) {
+                Lookup::Found { key, .. } => builder
+                    .decl_index()
+                    .location(key)
+                    .map_or("a set of the registry", |(held, _)| held.type_name),
+                Lookup::ModuleAbsent(_) | Lookup::Unknown => "a set of the registry",
+            };
+            error::key_twice(name, other, set.type_name)
+        }
+        other => error::declaration(set.type_name, other),
+    }
 }
 
 /// Inscribes every set of the host, in a fixed order: those of the registry of settings and of
@@ -139,9 +148,9 @@ pub(crate) fn inscribe_every_set(
         inscribe(builder, t3dd_ecs::MODULE_NAME, set)?;
     }
     builder.declare_keys(t3dd_frame::FAMILY_KEYS, families);
-    for set in t3dd_frame::SETTING_SETS {
-        inscribe(builder, FRAME_MODULE, set)?;
-    }
+    // The sets of the conductor whose every setting has a reader; a refusal names its set.
+    t3dd_frame::declare_sets_to_run(builder)
+        .map_err(|(set, refused)| refusal(builder, set, &refused))?;
     for set in host_sets {
         inscribe(builder, module_of(set), set)?;
     }

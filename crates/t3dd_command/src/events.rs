@@ -118,12 +118,14 @@ pub trait TopicCondition: Sync {
         args: &TopicWaitWords,
     ) -> Option<TopicWaitWords>;
     /// The answer of the call: what the condition found, `None` when it was not reached by the
-    /// deadline; `lost`, the events of its topics lost while it waited.
+    /// deadline; `lost`, the events of its topics lost while it waited; `args`, its arguments,
+    /// so that an answer not reached says the state it reads of what it waited on.
     fn answer(
         &self,
         found: Option<TopicWaitWords>,
         lost: u64,
         registry: &Registry,
+        args: &TopicWaitWords,
     ) -> Box<dyn t3dd_reflect::Reflect + Send>;
     /// What the module does to publish its state again when a wait has just counted itself
     /// without the condition holding: the transition it may have missed while it counted itself

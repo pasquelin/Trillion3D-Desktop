@@ -8,7 +8,7 @@ use core::any::Any;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
-use t3dd_collections::SequencedRing;
+use t3dd_collections::{InlineVec, SequencedRing};
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
 use t3dd_ecs::change::{NodeSet, UnnamedWrites};
 use t3dd_ecs::spatial::PropagationCosts;
@@ -27,14 +27,15 @@ use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
-use crate::commands::MainServiceCounts;
+use crate::commands::{MainServiceCounts, TrackControl};
+use crate::history::{HistoryWaits, ImageRecord, ImageShown};
 use crate::idle::ImagesWanted;
 use crate::interp::DisplayInstant;
 use crate::publish::{FeedReport, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
-use crate::track::DatedQueue;
+use crate::track::{DatedQueue, FrameError, GROUP_TRACKS, GroupCheck};
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
 /// the lot comes back: decided by the closing node, node 10.
@@ -115,6 +116,16 @@ pub struct TrackLot {
     /// Under `frame.idle.verify`, what wrote in that step without naming a system, by cause
     /// (`World::unnamed_writes_in`), read by node 10 with `writers`.
     pub(crate) unnamed: UnnamedWrites,
+    /// The cell of control of the track (`frame.md` amendment 14 point 121): what the conductor
+    /// tells the handlers of `frame.pause`, `frame.step` and `frame.resume`, the order they
+    /// leave, and the ends node 1 gives back. Node 1 lends it to the handlers of its boundary.
+    pub control: TrackControl,
+    /// The writer of the history of the steps of the track, set when the track is born
+    /// (`docs/design/frame.md` amendment 17 point 157 (b)).
+    pub(crate) history: Option<crate::history::StepHistory>,
+    /// The systems present that kept the track awake at the last decision of node 10, filled
+    /// again only when they change (`docs/design/frame.md` amendment 14 point 137 (a)).
+    pub(crate) awake_by: crate::idle::AwakeBy,
 }
 
 impl TrackLot {
@@ -152,6 +163,9 @@ impl TrackLot {
             writers: NodeSet::default(),
             writers_room: 0,
             unnamed: UnnamedWrites::default(),
+            control: TrackControl::default(),
+            history: None,
+            awake_by: crate::idle::AwakeBy::default(),
         }
     }
 
@@ -161,6 +175,7 @@ impl TrackLot {
         if nodes > self.writers_room {
             self.writers = NodeSet::for_graph(crate::step::STEP_GRAPH, nodes);
             self.writers_room = nodes;
+            self.control.idle.reserve(nodes);
         }
     }
 
@@ -265,6 +280,70 @@ pub struct ServiceLoad {
     /// read by the conductor on the return. Zero: the lot ran for nothing
     /// (`ConductorStatus::service_lots_idle`).
     pub progress: u32,
+    /// In a lot launched for the check of a group (`ServiceDemand::GROUP_CHECK`, `frame.md`
+    /// amendment 17 point 153): the lots of the other tracks of the group, lent by the conductor
+    /// and given back to their tracks on the return; empty in any other lot.
+    pub(crate) group_lots: InlineVec<Box<dyn RunInput>, { GROUP_TRACKS - 1 }>,
+    /// In that lot, the check of the group, taken from the table of the groups and given back
+    /// on the return: used by one thread at a time.
+    pub(crate) group_check: Option<Box<dyn GroupCheck>>,
+    /// What node S0 found; none where no node S0 ran.
+    pub(crate) group_verdict: Option<Result<(), FrameError>>,
+    /// The reserve anew of the rings of the history of the track the conductor asks: node S6
+    /// reserves them (`docs/design/frame.md` amendment 67 point 8).
+    pub(crate) history_reserve: Option<HistoryReserve>,
+}
+
+/// A reserve anew of the rings of the history of a track, made by node S6 of its lot of
+/// service, off the steps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct HistoryReserve {
+    /// The reserve of the conductor it is made for.
+    pub(crate) generation: u64,
+    /// Whether the track owes that reserve (a new span): its rings are reserved anew even at
+    /// the size they hold. Otherwise it is asked for the rate of the track alone.
+    pub(crate) owed: bool,
+    /// The steps its ring of steps holds for `frame.history.span_ms` at the rate the track runs.
+    pub(crate) steps: core::num::NonZeroUsize,
+    /// The steps at the rate of the reload of the clock the lot carries, when that rate is
+    /// another: taken when node S6 takes the reload, in the same lot.
+    pub(crate) steps_reloaded: Option<core::num::NonZeroUsize>,
+    /// The steps the ring holds: before node S6, those it held; after, those it holds.
+    pub(crate) held: Option<core::num::NonZeroUsize>,
+    /// Whether node S6 made it.
+    pub(crate) done: bool,
+}
+
+/// The rings of images the lot of service of the main track reserves anew for the stages (node
+/// S6), and those the stages gave back, dropped there at the next lot: no ring is reserved nor
+/// dropped on the thread of the conductor.
+#[derive(Default)]
+pub(crate) struct ImageRings {
+    /// The reserve of the conductor they are made for.
+    pub(crate) generation: u64,
+    /// The records of each ring and how many to reserve, as the conductor asks at the launch.
+    pub(crate) wanted: Option<(core::num::NonZeroUsize, usize)>,
+    /// The rings reserved, which the conductor hands to the stages on the return.
+    pub(crate) fresh: Vec<SequencedRing<ImageRecord>>,
+    /// The rings the stages gave back: node S6 drops them, and keeps room for as many as it
+    /// reserves.
+    pub(crate) retired: Vec<SequencedRing<ImageRecord>>,
+}
+
+impl ImageRings {
+    /// Node S6: the rings given back dropped, those asked reserved. Off the steps; a test of an
+    /// `Option` when none is asked.
+    pub(crate) fn reserve(&mut self) -> bool {
+        self.retired.clear();
+        let Some((records, count)) = self.wanted.take() else {
+            return false;
+        };
+        self.fresh.clear();
+        self.fresh
+            .extend((0..count).map(|_| SequencedRing::new(records)));
+        self.retired.reserve(count);
+        true
+    }
 }
 
 /// What the clock of a track changes at its service point: the bounds
@@ -277,9 +356,10 @@ pub struct ClockReload {
     pub limits: CatchupLimits,
     /// The new steps per image in lockstep.
     pub substeps: u32,
-    /// The nominal step of the track.
-    pub step: NanoDuration,
-    /// Whether `max_backlog_ticks` changed: node S6 gives the world the facts of its step.
+    /// The rate the clock takes (`frame.sim.rate_hz`), its own when it does not change.
+    pub rate: t3dd_base::Rate,
+    /// Whether `max_backlog_ticks` or the rate changed: node S6 gives the world the facts of its
+    /// step.
     pub facts: bool,
     /// The slots of the ring to reserve for the new `max_pending_ticks`, and their order;
     /// none when it did not change.
@@ -287,6 +367,14 @@ pub struct ClockReload {
     /// Whether node S6 took it: the world gave its facts and the ring was reserved. A reload
     /// refused stays waiting, and goes again with the next lot of service of the track.
     pub done: bool,
+}
+
+impl ClockReload {
+    /// The nominal step of the track, at `rate`.
+    #[inline]
+    pub fn step(&self) -> NanoDuration {
+        NanoDuration(SimStep::of_rate(self.rate).duration_ns)
+    }
 }
 
 /// The state of the service of the main track, kept by the conductor between two of its
@@ -353,6 +441,12 @@ pub struct MainServiceLoad {
     /// clock that began, changed or ended in the series, as node S2 read them: the conductor
     /// follows them for the next lot of service of the track. Empty in general.
     pub(crate) clock_waits: Vec<(TrackId, ClockWaits)>,
+    /// The waits of `frame.history.span_ms` and `frame.history.image_rate_ceiling_hz` for the
+    /// reload of the rings of the history that began, changed or ended in the series, as node S2
+    /// read them: the conductor follows them.
+    pub(crate) history_waits: HistoryWaits,
+    /// The rings of images node S6 reserves anew for the stages.
+    pub(crate) image_rings: ImageRings,
     /// The tracks the conductor removed since the last lot of the main track, in exchange for its
     /// own list when the lot leaves: node S2 takes their values out of the registry of the
     /// settings (`track_removed`) before any birth, and leaves it empty (`frame.md` amendment 46).
@@ -399,6 +493,8 @@ impl MainServiceLoad {
             budget: LotBudget::default(),
             budget_step_ns: 0,
             clock_waits: Vec::with_capacity(tracks),
+            history_waits: HistoryWaits::default(),
+            image_rings: ImageRings::default(),
             removed: Vec::with_capacity(tracks),
         }
     }
@@ -471,7 +567,8 @@ pub(crate) const fn asks_service(wants_service: bool, wait_retry: bool) -> bool 
 /// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the
 /// reloads of the clock of each; a stage is never reloaded.
 pub(crate) fn reloads_for(tracks: usize) -> usize {
-    tracks.saturating_mul(CLOCK_RELOADS.len())
+    // And the rings of the history, said reloaded once for every track.
+    tracks.saturating_mul(CLOCK_RELOADS.len()).saturating_add(1)
 }
 
 /// The lists of the main service state, reserved off the frame while it is out in a lot of
@@ -534,6 +631,9 @@ pub struct ImageInput {
     pub copies: PublishedCopies,
     /// The time the graphics card spent on the image, when the stage knows it (P2).
     pub gpu_ns: Option<u64>,
+    /// What the head node of the image said of the instant it shows (`note_shown`), for the
+    /// history of the images of the stage; none when it said nothing.
+    shown: Option<ImageShown>,
     /// The consumers of the slots of the stage, in the order of their inscription, the list
     /// reserved when the stage is added (`frame.md` amendment 55 point 2 (b)).
     pub(crate) consumers: Vec<ConsumerEntry>,
@@ -568,6 +668,7 @@ impl ImageInput {
             returns: SettingsReturns::new(mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT)),
             copies,
             gpu_ns: None,
+            shown: None,
             consumers: Vec::with_capacity(consumers),
             consumers_most: consumers,
             feed: FeedScratch::new(slots),
@@ -638,7 +739,23 @@ impl ImageInput {
         self.notify = notify;
         self.applied = 0;
         self.gpu_ns = None;
+        self.shown = None;
         self.late.restart();
+    }
+
+    /// What the head node of the image says of the instant it shows, once it placed it: the
+    /// delay of display, where the instant falls in its step, and the case of the cadences of
+    /// the stage. Written in the record of the image in the history of its stage when the image
+    /// comes back; a node that says nothing leaves them absent there. A copy of four words.
+    #[inline]
+    pub fn note_shown(&mut self, shown: ImageShown) {
+        self.shown = Some(shown);
+    }
+
+    /// What the head node said of the instant the image shows, if it said it.
+    #[inline]
+    pub(crate) fn shown(&self) -> Option<ImageShown> {
+        self.shown
     }
 
     /// The buffers the image applied.
