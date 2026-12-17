@@ -1,17 +1,18 @@
 //! A variant without fields named by a text is read whole (docs/design/ecs.md §3.14,
 //! amendment 33): made from its rank (`ChosenVariant`) in a list, a list that lends no item
-//! included, and in an empty optional value, without a starting value. The enumerations here
-//! are derived, the list that lends nothing is written by hand.
+//! included, and in an empty optional value, without a starting value. A variant that cannot be
+//! selected is refused, the value left as it was. The enumerations here are derived, but the one
+//! that refuses its variants, written by hand like the list that lends nothing.
 
 use t3dd_base::{ColorSpace, PhotometricUnit};
 use t3dd_reflect::{
     ChosenVariant, FieldDesc, Reflect, ReflectError, Reflected, TypeDesc, ValueEvent as E,
-    ValueKind, ValueVisitor,
+    ValueKind, ValueVisitor, VariantDesc, boxed_default, visit_composite,
 };
 
 use crate::Outcome;
 use crate::reader::{path, read_into};
-use crate::types::Shape;
+use crate::types::{Shape, set_by_clone};
 
 /// A choice without a starting value, as the choices of the settings are: three variants
 /// without fields, and one with a field.
@@ -242,4 +243,131 @@ fn known_color_spaces_and_units_are_read_by_name_in_a_list() -> Outcome {
         ]
     );
     Ok(())
+}
+
+/// An enumeration whose variants with data have no starting value: written by hand, it refuses
+/// to become one of them, as a type whose field cannot be made from nothing does.
+#[derive(Clone, Debug, PartialEq, Default)]
+enum Latch {
+    #[default]
+    Open,
+    Shut {
+        bolt: f32,
+    },
+    Held(Vec<u32>),
+}
+
+const SHUT_FIELDS: &[FieldDesc] = &[FieldDesc::of::<f32>("bolt")];
+const HELD_FIELDS: &[FieldDesc] = &[FieldDesc::of::<Vec<u32>>("0")];
+const LATCH_VARIANTS: &[VariantDesc] = &[
+    VariantDesc::unit("open"),
+    VariantDesc::with_named("shut", SHUT_FIELDS),
+    VariantDesc::with_ranked("held", HELD_FIELDS),
+];
+
+impl Reflected for Latch {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        core::any::TypeId::of::<Self>(),
+        "test.latch",
+        1,
+        LATCH_VARIANTS,
+        Some(boxed_default::<Latch>),
+    );
+
+    fn starting() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Reflect for Latch {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        match (self, index) {
+            (Self::Shut { bolt }, 0) => Some(bolt),
+            (Self::Held(items), 0) => Some(items),
+            _ => None,
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        match (self, index) {
+            (Self::Shut { bolt }, 0) => Some(bolt),
+            (Self::Held(items), 0) => Some(items),
+            _ => None,
+        }
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        set_by_clone(self, other)
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+
+    fn variant_rank(&self) -> Option<usize> {
+        Some(match self {
+            Self::Open => 0,
+            Self::Shut { .. } => 1,
+            Self::Held(_) => 2,
+        })
+    }
+
+    /// A variant with data only when it already is the current one.
+    fn select_variant(&mut self, rank: usize) -> Result<(), ReflectError> {
+        if self.variant_rank() == Some(rank) {
+            return Ok(());
+        }
+        match rank {
+            0 => *self = Self::Open,
+            1 | 2 => return Err(ReflectError::NoDefault),
+            _ => return Err(ReflectError::NoSuchField),
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_variant_that_cannot_be_selected_is_refused_and_the_value_stays() {
+    // A variant of named fields, and one that wraps a list: each refused by the change of
+    // variant, the value left as it was.
+    let cases: [&[E<'_>]; 2] = [
+        &[
+            E::TableStart,
+            E::Key("shut"),
+            E::TableStart,
+            E::Key("bolt"),
+            E::Float(1.0),
+            E::TableEnd,
+            E::TableEnd,
+        ],
+        &[
+            E::TableStart,
+            E::Key("held"),
+            E::ListStart,
+            E::Int(1),
+            E::ListEnd,
+            E::TableEnd,
+        ],
+    ];
+    for events in cases {
+        let mut latch = Latch::Open;
+        let refused: Vec<_> = read_into(&mut latch, events)
+            .iter()
+            .map(|error| error.error)
+            .collect();
+        assert_eq!(refused, [ReflectError::NoDefault], "{events:?}");
+        assert_eq!(latch, Latch::Open, "{events:?}");
+    }
+    // Already the variant: no change, the data read.
+    let mut latch = Latch::Shut { bolt: 0.0 };
+    assert_eq!(read_into(&mut latch, cases[0]), []);
+    assert_eq!(latch, Latch::Shut { bolt: 1.0 });
+    let mut latch = Latch::Held(Vec::new());
+    assert_eq!(read_into(&mut latch, cases[1]), []);
+    assert_eq!(latch, Latch::Held(vec![1]));
 }
