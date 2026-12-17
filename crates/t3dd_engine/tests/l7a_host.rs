@@ -81,6 +81,12 @@ fn set(host: &mut RunningHost, name: &str, value: &str) -> Envelope {
     )
 }
 
+/// Writes `name` at `value` on `host` by `setting.set`, which must answer in success.
+fn set_done(host: &mut RunningHost, name: &str, value: &str) {
+    let written = set(host, name, value);
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+}
+
 /// A set of a host that declares a setting the facade declares already.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "journal.twice_settings", version = 1, default)]
@@ -477,58 +483,39 @@ fn foundation_settings_take_effect_at_the_next_lot() {
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
     // Memory: the retention of the arenas in force for the arenas made after.
-    assert_eq!(
-        set(
-            &mut host,
-            t3dd_engine::settings::memory::MemoryArenaSettings::RETENTION_NAME,
-            "high_water"
-        )
-        .status,
-        Status::Done
+    set_done(
+        &mut host,
+        t3dd_engine::settings::memory::MemoryArenaSettings::RETENTION_NAME,
+        "high_water",
     );
     assert_eq!(
         t3dd_alloc::settings::arena_policy_in_force().retention,
         t3dd_alloc::ArenaRetention::HighWater
     );
     // Names: the next name interned takes the new bound.
-    assert_eq!(
-        set(
-            &mut host,
-            t3dd_engine::settings::foundation::NameSettings::MAX_BYTES_NAME,
-            "8"
-        )
-        .status,
-        Status::Done
+    set_done(
+        &mut host,
+        t3dd_engine::settings::foundation::NameSettings::MAX_BYTES_NAME,
+        "8",
     );
     assert!(t3dd_collections::intern("name_longer_than_eight").is_err());
     let default = DEFAULT_NAME_MAX_BYTES.to_string();
-    assert_eq!(
-        set(
-            &mut host,
-            t3dd_engine::settings::foundation::NameSettings::MAX_BYTES_NAME,
-            &default
-        )
-        .status,
-        Status::Done
+    set_done(
+        &mut host,
+        t3dd_engine::settings::foundation::NameSettings::MAX_BYTES_NAME,
+        &default,
     );
     // Journal: its file, at once.
     let file = project.root().join("journal.log");
-    assert_eq!(
-        set(&mut host, JournalSettings::FILE_NAME, &text(&file)).status,
-        Status::Done
-    );
+    set_done(&mut host, JournalSettings::FILE_NAME, &text(&file));
     t3dd_journal::journal!(warn, t3dd_engine::CHANNEL, "a record of the test");
     // Drained by a task of the service the next lot posts.
     wait_for_line(&file, "a record of the test", || {
         host.service_loop().lot();
     });
-    assert_eq!(
-        set(&mut host, JournalSettings::FILE_NAME, "\"\"").status,
-        Status::Done
-    );
+    set_done(&mut host, JournalSettings::FILE_NAME, "\"\"");
     // Commands: the page of a list.
-    let written = set(&mut host, CommandSettings::LIST_LIMIT_NAME, "1");
-    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    set_done(&mut host, CommandSettings::LIST_LIMIT_NAME, "1");
     let listed = call(&mut host, COMMAND_LIST, "{}");
     let answer = json(&host, &listed);
     assert_eq!(
@@ -536,8 +523,7 @@ fn foundation_settings_take_effect_at_the_next_lot() {
         Some(1)
     );
     // The scheduler: its workers, an immediate setting of `task.*`.
-    let written = set(&mut host, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME, "1");
-    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    set_done(&mut host, t3dd_tasks::TaskSettings::FRAME_WORKERS_NAME, "1");
     assert_eq!(host.scheduler().worker_counts().frame, 1);
 }
 
@@ -1093,15 +1079,23 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
     drop(served.end());
 }
 
+/// The values of `--set` that read the pressure of the memory at its longest interval, at rest as
+/// in play.
+fn slowest_pressure() -> (String, String) {
+    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
+    (
+        format!("memory.pressure.poll_interval_ms={longest}"),
+        format!("memory.pressure.idle_poll_max_ms={longest}"),
+    )
+}
+
 #[test]
 fn service_only_lot_allocates_nothing_when_nothing_changes() {
     let _alone = alone();
     let project = Project::new(None);
     // The pressure read at its longest interval: the lots measured first are far from its due,
     // whatever the load of the machine.
-    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
-    let interval = format!("memory.pressure.poll_interval_ms={longest}");
-    let ceiling = format!("memory.pressure.idle_poll_max_ms={longest}");
+    let (interval, ceiling) = slowest_pressure();
     let pressure = ["--set", &interval, "--set", &ceiling];
     // In both kinds of host: the facade holds the main track, or the program does
     // (`docs/design/core.md` amendment 68), whose lot plays no boundary and makes nothing again
@@ -1586,9 +1580,7 @@ fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
     let project = Project::new(None);
     // The pressure read at its longest interval, as in the lot where nothing changes: no lot
     // measured reads it.
-    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
-    let interval = format!("memory.pressure.poll_interval_ms={longest}");
-    let ceiling = format!("memory.pressure.idle_poll_max_ms={longest}");
+    let (interval, ceiling) = slowest_pressure();
     let mut host = project.launch(&["--set", &interval, "--set", &ceiling], &[]);
     let commands = Arc::clone(host.commands());
     let Some(topic) = commands.topic("job.finished") else {
@@ -1633,6 +1625,17 @@ fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
     );
 }
 
+/// The loop of `host` runs its lots within `budget_us` microseconds, and the boundary it plays
+/// steps by that budget.
+fn assert_lot_budget(host: &mut RunningHost, budget_us: u64) {
+    let lot = host.service_loop();
+    assert_eq!(lot.lot_budget(), NanoDuration::from_micros(budget_us));
+    assert_eq!(
+        lot.boundary().0.step_ns,
+        NanoDuration::from_micros(budget_us).0
+    );
+}
+
 #[test]
 fn service_only_lot_budget_follows_its_setting() {
     let _alone = alone();
@@ -1651,12 +1654,7 @@ fn service_only_lot_budget_follows_its_setting() {
         ],
         &[],
     );
-    let lot = host.service_loop();
-    assert_eq!(lot.lot_budget(), NanoDuration::from_micros(budget_us));
-    assert_eq!(
-        lot.boundary().0.step_ns,
-        NanoDuration::from_micros(budget_us).0
-    );
+    assert_lot_budget(&mut host, budget_us);
 }
 
 #[test]
@@ -1666,25 +1664,18 @@ fn service_only_settings_follow_a_write() {
     let mut host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
     assert_eq!(host.service_loop().next_pressure_reading(), None);
     let budget_us = 500_u64;
-    let written = set(
+    set_done(
         &mut host,
         t3dd_engine::settings::foundation::ServiceOnlySettings::LOT_BUDGET_US_NAME,
         &budget_us.to_string(),
     );
-    assert_eq!(written.status, Status::Done, "{:?}", written.error);
-    let lot = host.service_loop();
-    assert_eq!(lot.lot_budget(), NanoDuration::from_micros(budget_us));
-    assert_eq!(
-        lot.boundary().0.step_ns,
-        NanoDuration::from_micros(budget_us).0
-    );
+    assert_lot_budget(&mut host, budget_us);
     // The reading of the pressure, turned on in a run, is due again.
-    let written = set(
+    set_done(
         &mut host,
         MemoryPressureSettings::POLL_INTERVAL_MS_NAME,
         "100",
     );
-    assert_eq!(written.status, Status::Done, "{:?}", written.error);
     assert!(host.service_loop().next_pressure_reading().is_some());
 }
 
@@ -1750,6 +1741,17 @@ fn boundary_reader_reads_the_declared_sets() {
     ));
 }
 
+/// Serves `host` until its stop, the served host let go at once: the program ends in success,
+/// and what the stop did.
+fn served_to_the_end(host: RunningHost) -> StopReport {
+    let (code, report) = host.serve_and_report(Box::new(|served| {
+        drop(served);
+        Ok(())
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    report
+}
+
 #[test]
 fn registry_ends_on_facade_thread() {
     let _alone = alone();
@@ -1759,11 +1761,7 @@ fn registry_ends_on_facade_thread() {
     // service do; read at the last moment the scheduler is reachable, as the serve stops it.
     let counts = host.scheduler().worker_counts();
     let service_workers = counts.service + counts.waited;
-    let (code, report) = host.serve_and_report(Box::new(|served| {
-        drop(served);
-        Ok(())
-    }));
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    let report = served_to_the_end(host);
     // The last handle of the registry went on the thread of the facade.
     assert!(report.registry_ended_here, "{report:?}");
     // The scheduler stopped, held by nobody; the only workers it did not wait for are workers
@@ -1827,11 +1825,7 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
     wait_for("the task that holds the scheduler began", || {
         began.load(Ordering::Acquire)
     });
-    let (code, report) = host.serve_and_report(Box::new(|served| {
-        drop(served);
-        Ok(())
-    }));
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    let report = served_to_the_end(host);
     assert!(
         report.workers_left <= service_workers,
         "only workers of service at rest are left: {report:?}, {service_workers} of service"
@@ -1908,8 +1902,7 @@ fn a_counted_server_leaves_nothing_at_the_stop() {
 fn the_file_of_the_journal_is_closed_at_the_stop() {
     let _alone = alone();
     let project = Project::new(None);
-    let file = project.root().join("journal.log");
-    let journal = format!("journal.file={}", text(&file));
+    let (file, journal) = project.journal_file();
     let host = project.launch(&["--set", &journal], &[]);
     // Open and written before the stop.
     t3dd_journal::journal!(
@@ -1938,8 +1931,7 @@ fn the_file_of_the_journal_is_closed_at_the_stop() {
 fn the_last_records_of_the_stop_reach_the_file_of_the_journal() {
     let _alone = alone();
     let project = Project::new(None);
-    let file = project.root().join("journal.log");
-    let journal = format!("journal.file={}", text(&file));
+    let (file, journal) = project.journal_file();
     // A file where the folder of the player goes: its write fails.
     let folder = player_file(&project, DEV_USER_FOLDER)
         .parent()
@@ -2187,8 +2179,7 @@ fn refused_inverted(host: &RunningHost, envelope: &Envelope) -> bool {
 fn pressure_thresholds_inverted_are_refused_at_the_write() {
     let _alone = alone();
     let project = Project::new(None);
-    let file = project.root().join("journal.log");
-    let journal = format!("journal.file={}", text(&file));
+    let (file, journal) = project.journal_file();
     // 64 GiB allowed: both thresholds are at their ceilings.
     let at_the_ceilings = 64 * t3dd_base::GIB;
     let mut host = project.launch(
@@ -2218,12 +2209,11 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     );
     assert!(refused_inverted(&host, &written), "{:?}", written.error);
     // One written, then a factor that moves the rule of the other past it.
-    let written = set(
+    set_done(
         &mut host,
         MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
         &(critical + 1).to_string(),
     );
-    assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let cap = current::<MemoryPressureSettings>(&host, MemoryPressureSettings::DECL)
         .available_critical_cap_bytes;
     // A factor of the project, written into its file.
@@ -2254,12 +2244,11 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
         &[],
     );
     let (_, critical) = thresholds(&host);
-    let written = set(
+    set_done(
         &mut host,
         MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
         &(critical + 1).to_string(),
     );
-    assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let allowed = FactValue::Unsigned(at_the_ceilings);
     let grown = FactSet::new().with(
         t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES,
