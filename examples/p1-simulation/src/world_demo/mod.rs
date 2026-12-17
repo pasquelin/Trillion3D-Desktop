@@ -340,12 +340,8 @@ fn check_mover(
     let Some(world) = world.as_any_mut().downcast_ref::<World>() else {
         return Ok(());
     };
-    let mover = world
-        .types()
-        .key_of::<Lifespan>()
-        .map(|key| world.has(entity, key))
-        .transpose()
-        .map_err(|refused| {
+    let mover = match world.types().key_of::<Lifespan>() {
+        Some(key) => world.has(entity, key).map_err(|refused| {
             t3dd_command::CommandError::new(
                 t3dd_base::HasErrorCode::code(&refused),
                 t3dd_base::message!(
@@ -353,8 +349,10 @@ fn check_mover(
                     refused = refused.to_string().as_str()
                 ),
             )
-        })?
-        .unwrap_or(false);
+        })?,
+        // A world that does not declare the span holds no mover.
+        None => false,
+    };
     if mover {
         return Ok(());
     }
