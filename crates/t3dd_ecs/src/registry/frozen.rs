@@ -239,6 +239,12 @@ impl TypeRegistry {
             for &decl in set.components {
                 check_declaration(set.module, decl)?;
                 check_identity(decl.desc, (decl.ops().type_id)(), set.module)?;
+                // The photo `predicted::<T>()` made is of the type declared, never of another
+                // (docs/design/ecs.md amendment 82, draft).
+                #[cfg(feature = "rollback")]
+                if let Some(photo_type) = decl.ops().photo_type {
+                    check_identity(decl.desc, photo_type(), set.module)?;
+                }
                 let name = decl.desc.stable_name;
                 if let Some(&owner) = owners.get(name) {
                     return Err(EcsError::DuplicateType {

@@ -42,8 +42,25 @@ pub struct Tag(pub u32);
 #[component(storage = "keyed")]
 pub struct Badge(pub u32);
 
+/// A marker without a column: only in the archetype.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "rewind.flag")]
+pub struct Flag;
+
+/// A value without a starting value: the reflection cannot make one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Component)]
+#[reflect(name = "rewind.raw")]
+pub struct Raw(pub u32);
+
+/// A link that destroys its source with its target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "rewind.tied")]
+#[component(relation(targets = "one", on_target_destroyed = "destroy_source"))]
+pub struct Tied;
+
 /// The types of the tests.
-pub static REWIND: t3dd_ecs::ComponentSet = component_set!(rewind: Speed, Load, Tag, Badge);
+pub static REWIND: t3dd_ecs::ComponentSet =
+    component_set!(rewind: Speed, Load, Tag, Badge, Flag, Raw, Tied);
 
 /// The cursor of a family, in a resource of its module, predicted as the family is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]

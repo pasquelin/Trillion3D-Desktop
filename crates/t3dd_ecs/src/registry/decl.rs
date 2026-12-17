@@ -196,6 +196,10 @@ pub(crate) struct ComponentOps {
     /// reflection; set by `predicted::<T>()`, none for any other type.
     #[cfg(feature = "rollback")]
     pub(crate) photo: Option<fn() -> Box<dyn crate::rollback::photo::PhotoColumn>>,
+    /// The identity of the type `predicted::<T>()` made the photo for: the freeze refuses a
+    /// declaration whose photo is of another type than its own.
+    #[cfg(feature = "rollback")]
+    pub(crate) photo_type: Option<fn() -> TypeId>,
     /// The graveyard of the rows of the type an entity followed by the rollback leaves the
     /// world with (amendment 75 point 4): made for every type, moved without the reflection.
     #[cfg(feature = "rollback")]
@@ -364,6 +368,7 @@ impl ComponentDecl {
         #[cfg(feature = "rollback")]
         let ops = ComponentOps {
             photo: Some(crate::rollback::photo::photo_for::<T>),
+            photo_type: Some(TypeId::of::<T>),
             ..self.ops
         };
         #[cfg(not(feature = "rollback"))]
@@ -642,6 +647,8 @@ const fn ops_of<T: Reflected>(
         companion_value: None,
         #[cfg(feature = "rollback")]
         photo: None,
+        #[cfg(feature = "rollback")]
+        photo_type: None,
         #[cfg(feature = "rollback")]
         grave: crate::rollback::grave::grave_for::<T>,
     }

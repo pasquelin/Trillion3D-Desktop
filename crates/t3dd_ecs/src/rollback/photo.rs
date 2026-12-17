@@ -20,9 +20,9 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{StructureKind, StructureRecord};
 use crate::entity::table::EntityTable;
 use crate::entity::world::index_of;
-use crate::registry::ComponentKey;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::error::EcsError;
+use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::{BlockIndex, LayoutsGuard, Stores};
 
 /// Where a photo walks the rows of its type: the storage, its layouts and its archetypes, the
@@ -60,6 +60,8 @@ pub(crate) struct RestoreCx<'a, 'g> {
     pub(crate) key: ComponentKey,
     /// Whether the type records its replacements (`Replace`).
     pub(crate) replace_recorded: bool,
+    /// Whether the type has a switch per row: given back with the value.
+    pub(crate) toggle: bool,
     /// The version the rows given back are marked at: a row given back is a write.
     pub(crate) version: u64,
 }
@@ -118,15 +120,43 @@ pub(crate) fn photo_for<T: Reflected + Copy>() -> Box<dyn PhotoColumn> {
         runs: VecDeque::new(),
         pending: 0,
         since: None,
+        archetypes: TypeArchetypes::default(),
     })
+}
+
+/// A value of a row and the switch of the row (false for a type without one): what the photo
+/// keeps, so that a going back gives both back.
+type Kept<T> = (T, bool);
+
+/// The archetypes that hold the type of a photo, found once each: archetypes are only ever
+/// added, so each walk looks at the new ones alone.
+#[derive(Default)]
+struct TypeArchetypes {
+    /// The archetypes of the world looked at.
+    known: usize,
+    /// Those of them that hold the type.
+    with_type: Vec<ArchetypeId>,
+}
+
+impl TypeArchetypes {
+    /// Adds the archetypes of `graph` made since the last call that hold `key`.
+    fn refresh(&mut self, graph: &ArchetypeGraph, key: ComponentKey) {
+        for (id, archetype) in graph.iter_from(self.known) {
+            if archetype.has(key) {
+                self.with_type.push(id);
+            }
+        }
+        self.known = graph.len();
+    }
 }
 
 /// The photo of `T`.
 struct TypedPhoto<T> {
-    /// The value of each row at the last photo, by the index of its entity.
-    shadow: Vec<Option<T>>,
-    /// The old values, oldest first: the runs of `runs`, then the `pending` not closed yet.
-    entries: VecDeque<(EntityHandle, T)>,
+    /// The value and the switch of each row at the last photo, by the index of its entity.
+    shadow: Vec<Option<Kept<T>>>,
+    /// The old values and switches, oldest first: the runs of `runs`, then the `pending` not
+    /// closed yet.
+    entries: VecDeque<(EntityHandle, Kept<T>)>,
     /// `(label, count)` of each closed segment, oldest first.
     runs: VecDeque<(u64, u32)>,
     /// The values taken since the last close (`left`), at the end of `entries`.
@@ -135,6 +165,8 @@ struct TypedPhoto<T> {
     /// version of the photo itself is read again by the next one (its old value then equal to
     /// its new one), never lost; `None` reads every row (a photo at the first version).
     since: Option<u64>,
+    /// The archetypes that hold the type.
+    archetypes: TypeArchetypes,
 }
 
 /// The place of the index of `entity` in `shadow`, the shadow grown to hold it.
@@ -149,86 +181,88 @@ fn shadow_slot<T: Copy>(
     shadow.get_mut(index)
 }
 
-impl<T: Reflected + Copy> TypedPhoto<T> {
-    /// Walks every row of the type marked after `since`, every row with `None`: `f` receives
-    /// its entity, its value, and whether the entity is followed.
-    fn walk(
-        cx: &PhotoCx<'_, '_>,
-        since: Option<u64>,
-        f: &mut dyn FnMut(EntityHandle, T, bool),
-    ) -> Result<(), EcsError> {
-        let every = since.is_none();
-        let since = since.unwrap_or(0);
-        let store = cx.stores.borrow_store(cx.key)?;
-        let switches = match cx.marked {
-            Some(key) => Some(cx.stores.borrow_store(key)?),
-            None => None,
-        };
-        for (id, archetype) in cx.archetypes.iter() {
-            if !archetype.has(cx.key) || cx.layouts.rows(id)? == 0 {
-                continue;
-            }
-            if !every && store.column_version(id)? <= since {
-                continue;
-            }
-            let column = store.column::<T>(id)?;
-            // In the scope `marked`, an archetype without the switch has no entity followed.
-            let switch_metas = match (&switches, cx.marked) {
-                (Some(switches), Some(key)) if archetype.has(key) => {
-                    Some(switches.meta_column(id)?)
-                }
-                _ => None,
-            };
-            let all_followed = cx.marked.is_none();
-            let mut failed: Result<(), EcsError> = Ok(());
-            cx.layouts
-                .chunks_in_order(id, &mut |block: BlockIndex, rows: u32| {
-                    if failed.is_err() {
-                        return;
-                    }
-                    failed = (|| {
-                        let chunk = column.chunk(block)?;
-                        let marks = chunk.meta().marks();
-                        if !every && !marks.changed_since(since) {
-                            return Ok(());
-                        }
-                        let entities = cx.layouts.chunk_entities(id, block)?;
-                        let values = chunk.rows();
-                        let switch_meta = match &switch_metas {
-                            Some(metas) => Some(metas.meta(block)?),
-                            None => None,
-                        };
-                        let len = usize::try_from(rows).unwrap_or(0).min(values.len());
-                        for word in 0..len.div_ceil(WORD_ROWS) {
-                            let bits = if every {
-                                word_rows(word, len)
-                            } else {
-                                marks.word_changed_since(word, since, len)
-                            };
-                            for offset in WordOnes::new(bits, word * WORD_ROWS) {
-                                let (Some(&entity), Some(&value)) =
-                                    (entities.get(offset), values.get(offset))
-                                else {
-                                    continue;
-                                };
-                                let followed = all_followed
-                                    || switch_meta.as_ref().is_some_and(|meta| {
-                                        meta.switch(u32::try_from(offset).unwrap_or(u32::MAX))
-                                    })
-                                    || cx.followed.is_some_and(|followed| {
-                                        followed.contains(index_of(entity))
-                                    });
-                                f(entity, value, followed);
-                            }
-                        }
-                        Ok(())
-                    })();
-                })?;
-            failed?;
+/// Walks every row of the type of `cx` in the archetypes `archetypes` marked after `since`,
+/// every row with `None`: `f` receives its entity, its value and its switch, and whether the
+/// entity is followed.
+fn walk<T: Reflected + Copy>(
+    cx: &PhotoCx<'_, '_>,
+    archetypes: &[ArchetypeId],
+    since: Option<u64>,
+    f: &mut dyn FnMut(EntityHandle, Kept<T>, bool),
+) -> Result<(), EcsError> {
+    let every = since.is_none();
+    let since = since.unwrap_or(0);
+    let store = cx.stores.borrow_store(cx.key)?;
+    let switches = match cx.marked {
+        Some(key) => Some(cx.stores.borrow_store(key)?),
+        None => None,
+    };
+    for &id in archetypes {
+        if cx.layouts.rows(id)? == 0 {
+            continue;
         }
-        Ok(())
+        if !every && store.column_version(id)? <= since {
+            continue;
+        }
+        let column = store.column::<T>(id)?;
+        // In the scope `marked`, an archetype without the switch has no entity followed.
+        let switch_metas = match (&switches, cx.marked) {
+            (Some(switches), Some(key)) if cx.archetypes.get(id)?.has(key) => {
+                Some(switches.meta_column(id)?)
+            }
+            _ => None,
+        };
+        let all_followed = cx.marked.is_none();
+        let mut failed: Result<(), EcsError> = Ok(());
+        cx.layouts
+            .chunks_in_order(id, &mut |block: BlockIndex, rows: u32| {
+                if failed.is_err() {
+                    return;
+                }
+                failed = (|| {
+                    let chunk = column.chunk(block)?;
+                    let meta = chunk.meta();
+                    let marks = meta.marks();
+                    if !every && !marks.changed_since(since) {
+                        return Ok(());
+                    }
+                    let entities = cx.layouts.chunk_entities(id, block)?;
+                    let values = chunk.rows();
+                    let switch_meta = match &switch_metas {
+                        Some(metas) => Some(metas.meta(block)?),
+                        None => None,
+                    };
+                    let len = usize::try_from(rows).unwrap_or(0).min(values.len());
+                    for word in 0..len.div_ceil(WORD_ROWS) {
+                        let bits = if every {
+                            word_rows(word, len)
+                        } else {
+                            marks.word_changed_since(word, since, len)
+                        };
+                        for offset in WordOnes::new(bits, word * WORD_ROWS) {
+                            let (Some(&entity), Some(&value)) =
+                                (entities.get(offset), values.get(offset))
+                            else {
+                                continue;
+                            };
+                            let at = u32::try_from(offset).unwrap_or(u32::MAX);
+                            let followed = all_followed
+                                || switch_meta.as_ref().is_some_and(|meta| meta.switch(at))
+                                || cx
+                                    .followed
+                                    .is_some_and(|followed| followed.contains(index_of(entity)));
+                            f(entity, (value, meta.switch(at)), followed);
+                        }
+                    }
+                    Ok(())
+                })();
+            })?;
+        failed?;
     }
+    Ok(())
+}
 
+impl<T: Reflected + Copy> TypedPhoto<T> {
     /// Closes the values taken since the last close under `label`: a label equal to the newest
     /// run's adds to it.
     fn close(&mut self, label: u64) {
@@ -253,21 +287,30 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
             let since = self.since;
             let mut taken = 0_u32;
             let Self {
-                shadow, entries, ..
+                shadow,
+                entries,
+                archetypes,
+                ..
             } = self;
-            Self::walk(cx, since, &mut |entity, value, followed| {
-                let Some(slot) = shadow_slot(shadow, entity) else {
-                    return;
-                };
-                // A row without a shadow is new to the type: its birth or its addition is
-                // undone by the structure, never by a value.
-                if let Some(old) = slot.replace(value)
-                    && followed
-                {
-                    entries.push_back((entity, old));
-                    taken = taken.saturating_add(1);
-                }
-            })?;
+            archetypes.refresh(cx.archetypes, cx.key);
+            walk::<T>(
+                cx,
+                &archetypes.with_type,
+                since,
+                &mut |entity, kept, followed| {
+                    let Some(slot) = shadow_slot(shadow, entity) else {
+                        return;
+                    };
+                    // A row without a shadow is new to the type: its birth or its addition is
+                    // undone by the structure, never by a value.
+                    if let Some(old) = slot.replace(kept)
+                        && followed
+                    {
+                        entries.push_back((entity, old));
+                        taken = taken.saturating_add(1);
+                    }
+                },
+            )?;
             self.pending = self.pending.saturating_add(taken);
         }
         self.close(label);
@@ -315,7 +358,7 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
         let store = cx.stores.borrow_store(cx.key)?;
         let mut given = 0_u32;
         for _ in 0..count {
-            let Some((entity, old)) = self.entries.pop_back() else {
+            let Some((entity, (old, on))) = self.entries.pop_back() else {
                 break;
             };
             // An entity no longer in the world, or without the type now: its value has
@@ -334,10 +377,14 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
                 continue;
             };
             *row = old;
-            meta.marks_mut().mark(at, cx.version);
+            let mut marked = false;
+            meta.mark_once(at, cx.version, &mut marked);
+            if cx.toggle {
+                meta.flip_switch(offset, on, cx.version, &mut marked);
+            }
             chunk.raise_column_version(cx.version);
             if let Some(slot) = self.shadow.get_mut(index_of(entity)) {
-                *slot = Some(old);
+                *slot = Some((old, on));
             }
             if cx.replace_recorded {
                 records.push(StructureRecord::new(
@@ -357,10 +404,13 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
 
     fn rebase(&mut self, cx: &PhotoCx<'_, '_>) -> Result<(), EcsError> {
         let since = self.since;
-        let shadow = &mut self.shadow;
-        Self::walk(cx, since, &mut |entity, value, _| {
+        let Self {
+            shadow, archetypes, ..
+        } = self;
+        archetypes.refresh(cx.archetypes, cx.key);
+        walk::<T>(cx, &archetypes.with_type, since, &mut |entity, kept, _| {
             if let Some(slot) = shadow_slot(shadow, entity) {
-                *slot = Some(value);
+                *slot = Some(kept);
             }
         })?;
         self.since = cx.version.checked_sub(1);
@@ -391,7 +441,7 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
         let bytes = self
             .entries
             .len()
-            .saturating_mul(size_of::<(EntityHandle, T)>());
+            .saturating_mul(size_of::<(EntityHandle, Kept<T>)>());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
@@ -399,13 +449,19 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
         let bytes = self
             .entries
             .capacity()
-            .saturating_mul(size_of::<(EntityHandle, T)>())
+            .saturating_mul(size_of::<(EntityHandle, Kept<T>)>())
             .saturating_add(
                 self.shadow
                     .capacity()
-                    .saturating_mul(size_of::<Option<T>>()),
+                    .saturating_mul(size_of::<Option<Kept<T>>>()),
             )
-            .saturating_add(self.runs.capacity().saturating_mul(size_of::<(u64, u32)>()));
+            .saturating_add(self.runs.capacity().saturating_mul(size_of::<(u64, u32)>()))
+            .saturating_add(
+                self.archetypes
+                    .with_type
+                    .capacity()
+                    .saturating_mul(size_of::<ArchetypeId>()),
+            );
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }

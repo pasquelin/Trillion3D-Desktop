@@ -645,11 +645,13 @@ fn held_queue<'h, 'v: 'h, O: Copy + PartialEq>(
 
 /// What an inline replay reads: the lane being applied, and the sink of the store when the
 /// world has sinks (docs/design/ecs.md amendment 75 point 4 (1)): a row the replay at once drops
-/// goes to it, as a node of store hands it.
+/// goes to it, as a node of store hands it; its cell borrowed only by a step that drops a row.
 struct LaneSource<'l> {
     lane: &'l Lane,
     paths: &'l [FieldPath],
     held: Option<(ComponentKey, HeldQueue<'l>)>,
+    /// The cells of the world, the store replayed and whether the world has sinks.
+    sinks: (&'l WorldCells, ComponentKey, bool),
     sink: Option<AtomicRefMut<'l, Option<crate::storage::SinkSlot>>>,
 }
 
@@ -679,6 +681,12 @@ impl ReplaySource for LaneSource<'_> {
     }
 
     fn sink(&mut self) -> Option<SinkParts<'_>> {
+        if self.sink.is_none() {
+            let (cells, key, any_sink) = self.sinks;
+            // Borrowed elsewhere only by a defect of order: the row then goes as without a
+            // sink, the going back finding no value for it and refusing to bring it back.
+            self.sink = sink_of(cells, any_sink, key).ok().flatten();
+        }
         self.sink
             .as_mut()
             .and_then(|slot| slot.as_mut())
@@ -1570,7 +1578,8 @@ impl Planner<'_> {
                 lane: cx.lane,
                 paths: cx.paths,
                 held: None,
-                sink: sink_of(self.cells, self.hooks.any_sink, key)?,
+                sinks: (self.cells, key, self.hooks.any_sink),
+                sink: None,
             };
             return self.change.replay_now(key, op, &mut source);
         }
@@ -2781,6 +2790,23 @@ impl Planner<'_> {
         let Some(location) = self.live(entity) else {
             return Ok(());
         };
+        // What the sinks say of its index, and its switches, read before anything changes: a
+        // sink borrowed elsewhere refuses the destruction whole (docs/design/ecs.md amendment
+        // 82, draft).
+        let fate = if self.hooks.any_sink {
+            let columns = self.graph.get(location.archetype)?.columns();
+            let mut sinks = self.hooks.sinks(self.cells);
+            sinks.keep_switches(
+                &mut self.change,
+                location.archetype,
+                columns,
+                location.row,
+                entity,
+            )?;
+            sinks.fate(location.archetype, columns, entity)?
+        } else {
+            IndexFate::Free
+        };
         self.record(entity, None, StructureKind::Destroy);
         let node = self.node;
         // Only the stores that hold a pair or a value (`find_occupied_stores`).
@@ -2870,15 +2896,6 @@ impl Planner<'_> {
             }
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
-        let fate = if self.hooks.any_sink {
-            self.hooks.sinks(self.cells).fate(
-                archetype,
-                self.graph.get(archetype)?.columns(),
-                entity,
-            )?
-        } else {
-            IndexFate::Free
-        };
         match fate {
             IndexFate::Free => self.entities.release(entity)?,
             IndexFate::Hold => self.entities.hold(entity)?,

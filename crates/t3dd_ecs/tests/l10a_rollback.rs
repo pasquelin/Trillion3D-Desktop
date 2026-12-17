@@ -5,6 +5,8 @@
 
 #[path = "l10a_rollback/commands.rs"]
 mod commands;
+#[path = "l10a_rollback/exact.rs"]
+mod exact;
 #[path = "l10a_rollback/hierarchy.rs"]
 mod hierarchy;
 #[path = "l10a_rollback/support.rs"]

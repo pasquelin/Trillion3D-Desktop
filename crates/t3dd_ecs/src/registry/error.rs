@@ -172,6 +172,9 @@ pub mod codes {
         pub ROLLBACK_BEFORE_LOAD = "ecs.rollback_before_load";
         /// A going back asked of a world that keeps no window: it captures nothing.
         pub ROLLBACK_OFF = "ecs.rollback_off";
+        /// The window of the going back opened while a sink of removed rows of a host is
+        /// plugged on a store: the graveyard would take its place; unplug it first.
+        pub ROLLBACK_SINK_TAKEN = "ecs.rollback_sink_taken";
         /// A warning, never a refusal: the rows left empty in the last chunks of the
         /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
         /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
@@ -266,6 +269,9 @@ pub enum RekeyRefusal {
     ChangedSincePrepared,
     /// The new keys were prepared for another world: their tables are of that world.
     PreparedForAnotherWorld,
+    /// The window of the going back is open: its photos, its graveyard and its records hold
+    /// the keys of the types now.
+    RollbackWindowOpen,
 }
 
 impl RekeyRefusal {
@@ -282,6 +288,9 @@ impl RekeyRefusal {
             Self::TypeGone => "is absent from the new types and the world still holds it",
             Self::ChangedSincePrepared => "the world changed since the new keys were prepared",
             Self::PreparedForAnotherWorld => "the new keys were prepared for another world",
+            Self::RollbackWindowOpen => {
+                "the window of the going back is open, its photos held by the keys of now"
+            }
         }
     }
 
@@ -308,6 +317,9 @@ impl RekeyRefusal {
             }
             Self::PreparedForAnotherWorld => {
                 "prepare the new keys on the world that applies them (`World::prepare_rekey`)"
+            }
+            Self::RollbackWindowOpen => {
+                "close the window first (`World::set_rollback_scope` with a window of zero), reload, then open it again"
             }
         }
     }
@@ -638,6 +650,9 @@ pub enum EcsError {
     },
     /// `ecs.rollback_off`: the world keeps no window of steps to go back in.
     RollbackOff,
+    /// `ecs.rollback_sink_taken`: a sink of a host is plugged on a store; the window of the
+    /// going back does not open over it.
+    RollbackSinkTaken,
 }
 
 impl From<ReflectError> for EcsError {
@@ -730,6 +745,7 @@ impl HasErrorCode for EcsError {
             Self::RollbackTooOld { .. } => codes::ROLLBACK_TOO_OLD,
             Self::RollbackBeforeLoad { .. } => codes::ROLLBACK_BEFORE_LOAD,
             Self::RollbackOff => codes::ROLLBACK_OFF,
+            Self::RollbackSinkTaken => codes::ROLLBACK_SINK_TAKEN,
         }
     }
 }
@@ -951,7 +967,8 @@ impl fmt::Display for EcsError {
                     (
                         RekeyRefusal::DeferredPending
                         | RekeyRefusal::ChangedSincePrepared
-                        | RekeyRefusal::PreparedForAnotherWorld,
+                        | RekeyRefusal::PreparedForAnotherWorld
+                        | RekeyRefusal::RollbackWindowOpen,
                         _,
                     )
                     | (_, None) => f.write_str(cause)?,
@@ -981,6 +998,9 @@ impl fmt::Display for EcsError {
             ),
             Self::RollbackOff => f.write_str(
                 "this world keeps no window of steps to go back in: it captures nothing; turn its track predicting first",
+            ),
+            Self::RollbackSinkTaken => f.write_str(
+                "a sink of removed rows is plugged on a store of this world: the graveyard of the going back would take its place; unplug it (`set_removed_row_sink` with none), then open the window",
             ),
         }
     }
@@ -1131,6 +1151,7 @@ mod tests {
                 owner: ModuleName("scene"),
             },
             EcsError::RollbackOff,
+            EcsError::RollbackSinkTaken,
         ];
         // The codes of the errors, then those the world only says.
         assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());

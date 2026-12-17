@@ -13,8 +13,8 @@ use crate::stage::BuiltSystem;
 /// Why a graph breaks the rule of the scope `all`: the system and the type in cause.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RollbackScopeRefusal {
-    /// A system not `predicted` writes, creates, adds or removes a type `predicted`: what it
-    /// writes would not be played again after a going back.
+    /// A system not `predicted` writes, creates, adds or removes a type `predicted`, or writes a
+    /// resource `predicted`: what it writes would not be played again after a going back.
     UnpredictedWriter {
         /// The stable name of the system.
         system: &'static str,
@@ -40,6 +40,13 @@ pub enum RollbackScopeRefusal {
         /// The stable name of the system.
         system: &'static str,
     },
+    /// A system `predicted` that changes the structure, touches no type and destroys nothing:
+    /// all it can do is make entities without a type `predicted`, which the scope `all` does
+    /// not follow, so that a going back would leave them and the replay make them again.
+    PredictedBirthUnfollowed {
+        /// The stable name of the system.
+        system: &'static str,
+    },
 }
 
 impl RollbackScopeRefusal {
@@ -49,7 +56,8 @@ impl RollbackScopeRefusal {
             Self::UnpredictedWriter { system, .. }
             | Self::UnpredictedStructureUnsaid { system }
             | Self::PredictedWritesOther { system, .. }
-            | Self::PredictedStructureUnsaid { system } => system,
+            | Self::PredictedStructureUnsaid { system }
+            | Self::PredictedBirthUnfollowed { system } => system,
         }
     }
 }
@@ -104,6 +112,14 @@ pub fn check_rollback_all_scope(
                     system: system.name,
                 });
             }
+            if structure
+                && touches.is_some_and(<[_]>::is_empty)
+                && accesses.destroys_with().is_none_or(<[_]>::is_empty)
+            {
+                return Err(RollbackScopeRefusal::PredictedBirthUnfollowed {
+                    system: system.name,
+                });
+            }
         } else {
             if let Some(&key) = written
                 .iter()
@@ -113,6 +129,17 @@ pub fn check_rollback_all_scope(
                 return Err(RollbackScopeRefusal::UnpredictedWriter {
                     system: system.name,
                     ty: name(key),
+                });
+            }
+            resources.clear();
+            accesses.resources_written(&mut resources);
+            if let Some(&key) = resources.iter().find(|key| predicted_resource(**key)) {
+                return Err(RollbackScopeRefusal::UnpredictedWriter {
+                    system: system.name,
+                    ty: types
+                        .resources()
+                        .decl(key)
+                        .map_or("", |decl| decl.desc.stable_name),
                 });
             }
             if structure && touches.is_none() {

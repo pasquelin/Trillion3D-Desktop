@@ -129,6 +129,15 @@ pub(crate) struct Hooks {
     /// amendment 75 point 4), taken by it after each application.
     #[cfg(feature = "rollback")]
     pub(crate) deaths: Vec<(EntityHandle, ArchetypeId)>,
+    /// The switches of the types of each entity of `deaths` when it left, read before its row
+    /// went: what the graveyard gives back with it.
+    #[cfg(feature = "rollback")]
+    pub(crate) switches: Vec<(EntityHandle, ComponentKey, bool)>,
+    /// Whether the graveyard of the rollback takes `deaths` and `switches` after each
+    /// application: written there only then, so that a sink of a host that holds an index
+    /// never makes them grow (docs/design/ecs.md amendment 82, draft).
+    #[cfg(feature = "rollback")]
+    pub(crate) keep_deaths: bool,
 }
 
 impl Hooks {
@@ -140,7 +149,9 @@ impl Hooks {
             cells,
             taken: &mut self.taken_sinks,
             #[cfg(feature = "rollback")]
-            deaths: &mut self.deaths,
+            deaths: self.keep_deaths.then_some(&mut self.deaths),
+            #[cfg(feature = "rollback")]
+            switches: self.keep_deaths.then_some(&mut self.switches),
         }
     }
 }
@@ -155,16 +166,46 @@ impl Hooks {
 pub(crate) struct SinkTarget<'h> {
     cells: &'h WorldCells,
     taken: &'h mut Vec<(ComponentKey, SinkSlot)>,
-    /// Where an entity whose index a sink holds is noted with the archetype it left.
+    /// Where an entity whose index a sink holds is noted with the archetype it left, when the
+    /// graveyard of the rollback takes them.
     #[cfg(feature = "rollback")]
-    deaths: &'h mut Vec<(EntityHandle, ArchetypeId)>,
+    deaths: Option<&'h mut Vec<(EntityHandle, ArchetypeId)>>,
+    /// Where the switches of such an entity are noted, before its row goes.
+    #[cfg(feature = "rollback")]
+    switches: Option<&'h mut Vec<(EntityHandle, ComponentKey, bool)>>,
 }
 
 impl SinkTarget<'_> {
+    /// Notes the switch of each type of `columns` that has one, of the row `row` of `archetype`
+    /// that `entity` is about to leave, read through `change` before the row goes: the
+    /// graveyard gives it back with the entity. Nothing when the graveyard takes no death.
+    pub(crate) fn keep_switches(
+        &mut self,
+        change: &mut crate::storage::Change<'_>,
+        archetype: ArchetypeId,
+        columns: &[ComponentKey],
+        row: crate::storage::Row,
+        entity: EntityHandle,
+    ) -> Result<(), EcsError> {
+        #[cfg(feature = "rollback")]
+        if let Some(switches) = self.switches.as_deref_mut() {
+            for &key in columns {
+                if self.cells.types.decl(key)?.toggle {
+                    let on = change.switch(key, archetype, row)?;
+                    switches.push((entity, key, on));
+                }
+            }
+        }
+        #[cfg(not(feature = "rollback"))]
+        let _ = (change, archetype, columns, row, entity);
+        Ok(())
+    }
+
     /// What the sinks of the stores of `columns` (the columns of `archetype`, the archetype
     /// `entity` leaves) say of its index: held when one holds it, freed otherwise; a slot taken
     /// out of its cell is asked where it is. An entity held is noted with its archetype, for
-    /// the graveyard of the rollback.
+    /// the graveyard of the rollback. Asked before the row goes, so that a cell borrowed
+    /// elsewhere (`Busy`) refuses the destruction before anything changes.
     pub(crate) fn fate(
         &mut self,
         archetype: ArchetypeId,
@@ -190,8 +231,10 @@ impl SinkTarget<'_> {
             }
         }
         #[cfg(feature = "rollback")]
-        if fate == IndexFate::Hold {
-            self.deaths.push((entity, archetype));
+        if fate == IndexFate::Hold
+            && let Some(deaths) = self.deaths.as_deref_mut()
+        {
+            deaths.push((entity, archetype));
         }
         #[cfg(not(feature = "rollback"))]
         let _ = archetype;
@@ -219,21 +262,6 @@ impl SinkTarget<'_> {
         self.taken.get_mut(at).map(|(_, slot)| slot)
     }
 
-    /// Keeps, in the column of the sink of `key`, the value read through the reflection that a
-    /// removal at once drops in a move of archetype, which no column of arrival takes: given to
-    /// the sink by `deliver` once the removal is made, dropped with the target otherwise.
-    pub(crate) fn keep_reflected(
-        &mut self,
-        key: ComponentKey,
-        value: &dyn t3dd_reflect::Reflect,
-    ) -> Result<(), EcsError> {
-        if let Some(slot) = self.slot(key) {
-            slot.scratch.clear();
-            slot.scratch.push_reflected(value)?;
-        }
-        Ok(())
-    }
-
     /// Gives each sink the row of `entity` its column took, then empties the column.
     pub(crate) fn deliver(&mut self, entity: EntityHandle) {
         for (_, slot) in self.taken.iter_mut() {
@@ -252,13 +280,21 @@ impl RowTarget for SinkTarget<'_> {
 }
 
 impl Drop for SinkTarget<'_> {
+    /// Puts each slot back in its cell; one whose cell is borrowed elsewhere (a defect of
+    /// order) stays in the room of the hooks, found there by the next change, never dropped.
     fn drop(&mut self) {
-        for (key, mut slot) in self.taken.drain(..) {
-            slot.scratch.clear();
-            if let Some(cell) = self.cells.deferred.sinks.get(key.index())
-                && let Ok(mut place) = cell.try_borrow_mut()
-            {
-                *place = Some(slot);
+        let mut at = 0;
+        while let Some((key, _)) = self.taken.get(at) {
+            let cell = self.cells.deferred.sinks.get(key.index());
+            match cell.map(|cell| cell.try_borrow_mut()) {
+                Some(Ok(mut place)) => {
+                    let (_, mut slot) = self.taken.swap_remove(at);
+                    slot.scratch.clear();
+                    *place = Some(slot);
+                }
+                // No cell for the key: a slot of no store, dropped.
+                None => drop(self.taken.swap_remove(at)),
+                Some(Err(_)) => at += 1,
             }
         }
     }

@@ -20,10 +20,11 @@ use t3dd_base::{MonotonicClock, TickIndex};
 
 use super::grave::OPEN;
 use super::photo::RestoreCx;
-use super::{GraveValues, RollbackReport, Toggle};
+use super::{Death, GraveValues, RollbackReport, Toggle};
 use crate::entity::EntityHandle;
 use crate::entity::observer::{StructureKind, StructureRecord};
 use crate::entity::world::{World, index_of};
+use crate::registry::decl::BundleValue;
 use crate::registry::error::{BorrowNow, EcsError};
 
 impl World {
@@ -70,6 +71,9 @@ impl World {
         }
         self.capture_under(pending, super::capture::Closing::BeforeGoingBack)?;
         let target = target.min(from);
+        // Every entity to bring back has its values, checked before anything changes: a going
+        // back is made whole, or refused whole.
+        self.check_deaths(target)?;
         let mut report = RollbackReport {
             from: TickIndex(from),
             to: TickIndex(target),
@@ -81,11 +85,12 @@ impl World {
         let mut records = mem::take(&mut self.rollback.records);
         records.clear();
         let undone = self.undo_down_to(target, &mut report, &mut records);
-        self.hooks.any_sink = any_sink;
-        // The observers told once, the keeper of the hierarchy among them.
+        // The observers told once, the keeper of the hierarchy among them; what they change
+        // then is part of the going back, handed to no sink.
         if !records.is_empty() {
             self.notify(&records, crate::AppliedFrom::Immediate);
         }
+        self.hooks.any_sink = any_sink;
         records.clear();
         self.rollback.records = records;
         self.rollback.restoring = false;
@@ -108,6 +113,37 @@ impl World {
         Ok(report)
     }
 
+    /// Refuses a going back to `target` that could not bring back an entity destroyed after it
+    /// whole (a value of a column of the archetype it left missing from the graveyard): the
+    /// oldest step it can go back to is then the step of that death.
+    fn check_deaths(&self, target: u64) -> Result<(), EcsError> {
+        let graph = self.cells.archetypes()?;
+        for death in self.rollback.deaths.iter().rev() {
+            if death.label <= target {
+                break;
+            }
+            let Death { entity, archetype } = death.item;
+            for &key in graph.get(archetype)?.columns() {
+                let holds = self
+                    .rollback
+                    .graves
+                    .iter()
+                    .find(|(grave, _)| *grave == key)
+                    .is_some_and(|(_, grave)| {
+                        grave
+                            .try_borrow()
+                            .is_ok_and(|grave| grave.find(entity, death.label).is_some())
+                    });
+                if !holds {
+                    return Err(EcsError::RollbackTooOld {
+                        floor: TickIndex(death.label),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Undoes every label past `target`, the newest first.
     fn undo_down_to(
         &mut self,
@@ -126,6 +162,14 @@ impl World {
             report.resources = report.resources.saturating_add(self.undo_resources(label)?);
             for (_, grave) in &self.rollback.graves {
                 grave.exclusive()?.pop_label(label);
+            }
+            while self
+                .rollback
+                .switches
+                .back()
+                .is_some_and(|kept| kept.label == label)
+            {
+                self.rollback.switches.pop_back();
             }
             // A death of the step no record brought back (none kept by a defect): its index
             // given back, so that the label is spent and the walk goes on.
@@ -248,7 +292,45 @@ impl World {
         };
         let revived = self.revive(entity, death.item.archetype, &mut source, records);
         self.rollback.graves = graves;
-        revived.map(|()| true)
+        revived?;
+        self.give_back_switches(entity, label)?;
+        Ok(true)
+    }
+
+    /// Gives `entity`, brought back from the graveyard, the switches it had when it was
+    /// destroyed in the step `label` (a row pushed again takes the switch of a birth); in the
+    /// scope `marked`, it is followed again as its switch `Predicted` says.
+    fn give_back_switches(&mut self, entity: EntityHandle, label: u64) -> Result<(), EcsError> {
+        let location = self.cells.entities()?.locate(entity)?;
+        let mut at = self.rollback.switches.len();
+        while at > 0 {
+            at -= 1;
+            let Some(kept) = self.rollback.switches.get(at).copied() else {
+                break;
+            };
+            if kept.label < label && kept.label != OPEN {
+                break;
+            }
+            if kept.label != label || kept.item.entity != entity {
+                continue;
+            }
+            self.cells.stores.set_switch(
+                kept.item.key,
+                location.archetype,
+                location.row,
+                kept.item.on,
+                self.version,
+            )?;
+            if self.rollback.scope == super::RollbackScope::Marked
+                && Some(kept.item.key) == self.cells.predicted_key
+                && kept.item.on
+            {
+                let index = index_of(entity);
+                self.rollback.on.insert(index);
+                self.cells.rollback.followed.exclusive()?.insert(index);
+            }
+        }
+        Ok(())
     }
 
     /// Gives `entity` back the component of `key` it lost in the step `label`, from the
@@ -263,10 +345,16 @@ impl World {
         if !self.contains(entity) || self.has(entity, key).unwrap_or(true) {
             return Ok(false);
         }
+        let decl = self.cells.types.decl(key)?;
+        if decl.in_archetype() && !decl.has_column() {
+            // A marker without a column holds no value: it comes back as it is, the value
+            // given never read (no store takes it).
+            self.restore_component(entity, key, BundleValue::Reflected(&false), records)?;
+            return Ok(true);
+        }
         let graves = mem::take(&mut self.rollback.graves);
         let given = (|| {
             let Some((_, grave)) = graves.iter().find(|(grave, _)| *grave == key) else {
-                // A marker without a column holds no value: it comes back as it is made.
                 return Ok(false);
             };
             let Some(at) = grave.shared()?.find(entity, label) else {
@@ -304,6 +392,7 @@ impl World {
                 entities: &entities,
                 key,
                 replace_recorded: cells.types.decl(key)?.replace_recorded,
+                toggle: cells.types.decl(key)?.toggle,
                 version: self.version,
             };
             given = given.saturating_add(photo.exclusive()?.undo(&cx, label, records)?);

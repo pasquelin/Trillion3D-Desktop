@@ -930,11 +930,16 @@ impl Change<'_> {
     ///
     /// Every column of `from` is held already by the change (its caller took them to decide
     /// the move): they are not taken again (docs/design/ecs.md amendment 27 point 22 (e)).
+    ///
+    /// With `dropped`, the value of each column `to` does not have moves into the column
+    /// `dropped` gives for its type, instead of being dropped: the sinks of the removed rows of a
+    /// removal made at once (docs/design/ecs.md amendment 75 point 4 (2)).
     pub(crate) fn move_held_row(
         &mut self,
         from: RowAt<'_>,
         to: RowAt<'_>,
         replaced: Option<ComponentKey>,
+        mut dropped: Option<&mut dyn RowTarget>,
     ) -> Result<Option<RowMove>, EcsError> {
         let Self {
             stores,
@@ -954,10 +959,19 @@ impl Change<'_> {
         let mut place = 0_usize;
         for &key in from.columns {
             while arrival.next_if(|&other| other < key).is_some() {}
-            let kept = arrival.peek() == Some(&key) && replaced != Some(key);
+            let arrives = arrival.peek() == Some(&key);
+            let kept = arrives && replaced != Some(key);
             let target = kept.then_some((to.archetype, to.row));
             place = held_place(held, stores, key, place)?;
-            held_at(held, place)?.take_into(from.archetype, from.row, last, target)?;
+            let store = held_at(held, place)?;
+            match dropped
+                .as_mut()
+                .filter(|_| !arrives)
+                .and_then(|dropped| dropped.column(key))
+            {
+                Some(out) => store.take_detached(from.archetype, from.row, last, out)?,
+                None => store.take_into(from.archetype, from.row, last, target)?,
+            }
         }
         let (moved, chunk) = layout.free(from.row, last)?;
         tails.gave(layout, chunk);
@@ -1963,7 +1977,7 @@ mod tests {
                     columns: &[],
                     row: to,
                 };
-                change.move_held_row(from, to, None).map(drop)
+                change.move_held_row(from, to, None, None).map(drop)
             })?,
             1,
             "move_held_row"

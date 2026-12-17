@@ -52,6 +52,8 @@ impl CaptureNodes {
 pub fn capture_nodes(world: WorldId, types: &FrozenTypes) -> CaptureNodes {
     core::hint::black_box(super::OPTION_MARKER);
     let stamp = types.stamp();
+    // In the scope `marked`, a node reads the switch `Predicted` of the rows it walks: said.
+    let predicted = types.key_of::<crate::identity::Predicted>();
     let stores = types
         .keys()
         .filter(|key| {
@@ -70,7 +72,11 @@ pub fn capture_nodes(world: WorldId, types: &FrozenTypes) -> CaptureNodes {
                     share: None,
                 })),
             );
-            node.access = AccessSet::new().read(AccessKey(u32::from(key.raw())));
+            let mut access = AccessSet::new().read(AccessKey(u32::from(key.raw())));
+            if let Some(predicted) = predicted {
+                access = access.read(AccessKey(u32::from(predicted.raw())));
+            }
+            node.access = access;
             node.origin = NodeOrigin::Template;
             node
         })
@@ -239,6 +245,8 @@ impl World {
         let state = &mut self.rollback;
         close_open(&mut state.structure, label);
         close_open(&mut state.deaths, label);
+        close_open(&mut state.switches, label);
+        state.dead_open.clear();
         for (_, grave) in &state.graves {
             grave.exclusive()?.settle(label);
         }
@@ -302,6 +310,13 @@ impl World {
             .is_some_and(|record| record.label != OPEN && record.label <= floor)
         {
             state.structure.pop_front();
+        }
+        while state
+            .switches
+            .front()
+            .is_some_and(|kept| kept.label != OPEN && kept.label <= floor)
+        {
+            state.switches.pop_front();
         }
         while let Some(death) = state.deaths.front().copied() {
             if death.label == OPEN || death.label > floor {

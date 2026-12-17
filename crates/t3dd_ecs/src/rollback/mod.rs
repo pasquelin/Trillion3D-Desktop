@@ -348,6 +348,14 @@ pub(crate) struct Death {
     pub(crate) archetype: ArchetypeId,
 }
 
+/// The switch of a type an entity followed had when it was destroyed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SwitchKept {
+    pub(crate) entity: EntityHandle,
+    pub(crate) key: ComponentKey,
+    pub(crate) on: bool,
+}
+
 /// A switch `Predicted` turned on or off, in the scope `marked`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Toggle {
@@ -399,6 +407,15 @@ pub(crate) struct RollbackState {
     pub(crate) restoring: bool,
     /// The deaths of one application, taken from the hooks, their room kept.
     pub(crate) deaths_seen: Vec<(EntityHandle, ArchetypeId)>,
+    /// The switches of the entities of `deaths_seen` when they left, taken from the hooks.
+    pub(crate) switches_seen: Vec<(EntityHandle, ComponentKey, bool)>,
+    /// The indexes of the entities followed whose death no photo closed yet: what a record of
+    /// the same application reads to follow an entity no longer in the world, one read each.
+    pub(crate) dead_open: BitSet,
+    /// The entities one application follows, by index, its room kept.
+    pub(crate) followed_here: BitSet,
+    /// The switches each entity followed destroyed had, oldest first: given back with it.
+    pub(crate) switches: VecDeque<Labelled<SwitchKept>>,
     /// The records a going back gives the observers, their room kept.
     pub(crate) records: Vec<StructureRecord>,
     /// The goings back made, and what the last did.
@@ -508,11 +525,17 @@ impl World {
         self.close_rollback()?;
         self.rollback.scope = scope;
         self.rollback.window = window;
-        if window > 0 {
-            self.open_rollback()?;
+        let opened = if window > 0 {
+            self.open_rollback()
+        } else {
+            Ok(())
+        };
+        if opened.is_err() {
+            // Refused: the window stays closed.
+            self.rollback.window = 0;
         }
         self.publish_rollback();
-        Ok(())
+        opened
     }
 
     /// The part of `ecs.rollback.max_bytes` of this world (docs/design/ecs.md amendment 75 point
@@ -548,6 +571,11 @@ impl World {
     /// Opens the window: the shadows taken from the world now, the graveyard plugged on every
     /// store, the window of the structure log asked, the observer registered once.
     fn open_rollback(&mut self) -> Result<(), EcsError> {
+        // A sink of a host plugged on a store: the graveyard would take its place, and give
+        // it back to none when the window closes (docs/design/ecs.md amendment 82, draft).
+        if self.hooks.any_sink {
+            return Err(EcsError::RollbackSinkTaken);
+        }
         let types = self.cells.types.clone();
         let mut predicted = BitSet::with_capacity(types.len());
         let mut graves = Vec::new();
@@ -564,14 +592,6 @@ impl World {
                 graves.push((key, grave));
             }
         }
-        for (key, grave) in &graves {
-            self.set_removed_row_sink(
-                *key,
-                Some(Box::new(GraveSink {
-                    grave: Arc::clone(grave),
-                })),
-            )?;
-        }
         self.require_log_window(LOG_READER, self.rollback.window)?;
         let tick = self.cells.run_versions.tick().0;
         let state = &mut self.rollback;
@@ -587,9 +607,40 @@ impl World {
             state.observing = true;
             self.add_structure_observer(Box::new(observer::RollbackObserver));
         }
-        self.fill_photos()?;
-        self.open_resource_photos()?;
+        // The sinks plugged last: a refusal before or while they are plugged closes the window
+        // again, every sink unplugged, so that no destruction holds an index for nothing.
+        let opened = self
+            .fill_photos()
+            .and_then(|()| self.open_resource_photos())
+            .and_then(|()| {
+                self.hooks.keep_deaths = true;
+                self.plug_graves()
+            });
+        if let Err(error) = opened {
+            // The first refusal is the one said; the closing only gives back what was taken.
+            let _closed = self.close_rollback();
+            return Err(error);
+        }
         Ok(())
+    }
+
+    /// Plugs the sink of the graveyard on every store of `RollbackState::graves`.
+    fn plug_graves(&mut self) -> Result<(), EcsError> {
+        let graves = core::mem::take(&mut self.rollback.graves);
+        let mut plugged = Ok(());
+        for (key, grave) in &graves {
+            plugged = self.set_removed_row_sink(
+                *key,
+                Some(Box::new(GraveSink {
+                    grave: Arc::clone(grave),
+                })),
+            );
+            if plugged.is_err() {
+                break;
+            }
+        }
+        self.rollback.graves = graves;
+        plugged
     }
 
     /// Closes the window: the graveyard unplugged and every index it holds given back, the
@@ -602,6 +653,9 @@ impl World {
         for (key, _) in &graves {
             self.set_removed_row_sink(*key, None)?;
         }
+        self.hooks.keep_deaths = false;
+        self.hooks.deaths.clear();
+        self.hooks.switches.clear();
         let deaths = core::mem::take(&mut self.rollback.deaths);
         for death in &deaths {
             // An index given back already (a birth undone since) is not held any more.
@@ -616,6 +670,8 @@ impl World {
         state.active = false;
         state.structure.clear();
         state.toggles.clear();
+        state.switches.clear();
+        state.dead_open.clear();
         state.captures.clear();
         state.resources.clear();
         state.on.clear();
@@ -733,6 +789,12 @@ impl World {
                     .toggles
                     .capacity()
                     .saturating_mul(size_of::<Labelled<Toggle>>()),
+            )
+            .saturating_add(
+                self.rollback
+                    .switches
+                    .capacity()
+                    .saturating_mul(size_of::<Labelled<SwitchKept>>()),
             );
         photos
             .saturating_add(graves)
@@ -773,6 +835,18 @@ impl World {
                     .deaths
                     .len()
                     .saturating_mul(size_of::<Labelled<Death>>()),
+            )
+            .saturating_add(
+                self.rollback
+                    .toggles
+                    .len()
+                    .saturating_mul(size_of::<Labelled<Toggle>>()),
+            )
+            .saturating_add(
+                self.rollback
+                    .switches
+                    .len()
+                    .saturating_mul(size_of::<Labelled<SwitchKept>>()),
             );
         photos
             .saturating_add(graves)
