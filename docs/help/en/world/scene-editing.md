@@ -76,8 +76,11 @@ Inside a gesture:
 
 - writing again a field the step already holds keeps nothing more: the step keeps the first
   old value, and the last new value is the document's. A drag of ten seconds at 120 images per
-  second stays a step of a few tens of bytes. The same holds for a component set again and a
-  move made again, as long as they take nothing away and renew no order key of a sibling;
+  second stays a step of a few tens of bytes. The same holds for a component set again, as
+  long as it takes nothing away, and for a move made again, as long as it is the last change
+  of the gesture and renews no order key of a sibling; a move made after another change of the
+  gesture (an object made, say) joins the step after it, so that undo and redo keep their
+  order;
 - writing a new field, renaming, and the structural changes — a component added or removed, a
   move, new objects or copies, a removal — **join the same step**. One undo gives back the
   whole gesture, one redo all of it;
@@ -85,8 +88,10 @@ Inside a gesture:
   world included: a position, a rotation, a colour, and also a text or a list, which are
   written in place, as long as the new one fits the room of the old one. A longer text grows
   each copy that holds it once (the document, the world, and the buffer between them), then
-  keeps that room. A component with a field the reflection skips, or with a list of items
-  that have no starting value, is written as a new value instead, as before.
+  keeps that room. In the world, a component with a field the reflection skips, or with a
+  list of items that have no starting value, is replaced by a new value instead, as before;
+  in the document, a field whose value is written whole is written in place, and the document
+  never keeps a skipped field.
 
 ## Blocks kept read only
 
@@ -150,6 +155,7 @@ object of the file that differs or is missing comes whole. It is refused with
 | `scene.identities_used_up` | the source of identities of the call has not enough left for the copies |
 | `scene.step_lost` | a step of the history no longer matches the document |
 | `scene.edit_half_done` | an edit refused midway could not be given back: the document stays as far as it got |
+| `scene.read_only` | coming back to the file is refused: an identity is held twice, in the document or in the file |
 
 ## The settings that matter
 
@@ -159,6 +165,7 @@ object of the file that differs or is missing comes whole. It is refused with
 | `scene.edit.projection_kept_rows` | 64 (1 to 1 048 576) | the copies of values, per type of component, the buffer between the document and its world keeps at the least after each update of the world: past twice what the last update used, or this, the copies go, so that a large edit (a coming back to the file, an import) gives its memory back at the next small one |
 | `scene.edit.copy_kept_bytes` | 65 536 bytes (0 to 67 108 864) | the bytes of texts and lists the copy of a component kept for a write that cannot be made in place may keep from one write to the next: past them, the copy goes after the write, so that a large value written once gives its room back |
 
-The reference of every setting, with its bounds and where it may be set, is generated from
-the engine's registry: see [Settings](../settings/settings.md). The editor shows it with the
-other settings of the scene.
+These settings are the project's, and apply at once: a document already open takes a new
+value at its next edit. The reference of every setting, with its bounds and where it may be
+set, is generated from the engine's registry: see [Settings](../settings/settings.md). The
+editor shows them with the other settings of the scene.
