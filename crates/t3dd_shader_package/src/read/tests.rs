@@ -417,6 +417,7 @@ fn package_file(folder: &TestFolder, stem: &str) -> PathBuf {
 
 /// The sample package written to a file of a test folder `name`: the folder, kept while the
 /// file is read, the path of the file and the bytes written.
+#[track_caller]
 fn package_on_disk(name: &str) -> (TestFolder, PathBuf, PackageBytes) {
     let bytes = written(&sample());
     let folder = TestFolder::new(name);

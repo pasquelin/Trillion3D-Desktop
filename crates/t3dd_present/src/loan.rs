@@ -366,6 +366,7 @@ mod tests {
     }
 
     /// A case whose creation was asked, then given up by its thread, which ended.
+    #[track_caller]
     fn given_up_case() -> SurfaceLoan {
         let loan = case();
         assert!(loan.ask_create());

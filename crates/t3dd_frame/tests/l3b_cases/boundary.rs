@@ -896,6 +896,7 @@ fn taken_next(bench: &mut Bench) -> Vec<InvocationId> {
 
 /// Takes every waiting answer of `bench`, checks each is done and adds its invocation to
 /// `answered`.
+#[track_caller]
 fn take_done(bench: &mut Bench, answered: &mut Vec<InvocationId>) {
     for answer in bench.answers.take_all(&bench.registry) {
         assert_eq!(answer.status, Status::Done);
