@@ -135,9 +135,9 @@ pub struct EditedDocument {
     /// when it is that one, so that its place is undone first and redone last, after what
     /// came between.
     gesture_last: Option<(ChangeKey, ChangeKind)>,
-    /// The bytes of texts and lists the copy of a component kept for a write keeps
-    /// (`scene.edit.copy_kept_bytes`).
-    copy_kept_bytes: u64,
+    /// The settings of the edits it follows (`scene.edit.*`), taken again at an edit when they
+    /// change (`follow_settings`).
+    settings: SceneEditSettings,
     /// What changed since the world of the track last followed: by edits, undos and redos.
     marks: Vec<Mark>,
     /// The buffer of the projection, taken out while the world takes it.
@@ -148,6 +148,13 @@ pub struct EditedDocument {
     reserve: Arc<BoundedQueue<Removed>>,
 }
 
+/// The entries of the redo stack a growth reserves: `scene.edit.step_arena_block_bytes` of
+/// them, one at the least.
+fn redo_block_of(settings: &SceneEditSettings) -> usize {
+    let block = usize::try_from(settings.step_arena_block_bytes).unwrap_or(usize::MAX);
+    (block / size_of::<Redo>()).max(1)
+}
+
 /// Fixed (structure): the buffers of a subtree removed the reserve keeps: one is enough, since
 /// each one drawn is given back or kept by a step before the next is drawn.
 const RESERVED_REMOVALS: core::num::NonZeroUsize = core::num::NonZeroUsize::MIN;
@@ -156,18 +163,17 @@ impl EditedDocument {
     /// `document`, open for edition with the component types `types` of its world, under the
     /// settings `settings`.
     pub fn new(document: Document, types: Arc<FrozenTypes>, settings: &SceneEditSettings) -> Self {
-        let block = usize::try_from(settings.step_arena_block_bytes).unwrap_or(usize::MAX);
         Self {
             document,
             types,
             work: Work::default(),
             redo: Vec::new(),
-            redo_block: (block / size_of::<Redo>()).max(1),
+            redo_block: redo_block_of(settings),
             next_step: 1,
             gesture: None,
             gesture_keys: Vec::new(),
             gesture_last: None,
-            copy_kept_bytes: settings.copy_kept_bytes,
+            settings: settings.clone(),
             marks: Vec::new(),
             projection: Projection::new(settings.projection_kept_rows),
             reserve: Arc::new(BoundedQueue::new(RESERVED_REMOVALS)),
@@ -177,6 +183,25 @@ impl EditedDocument {
     /// The document.
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// The settings of the edits it follows.
+    pub fn edit_settings(&self) -> &SceneEditSettings {
+        &self.settings
+    }
+
+    /// Takes `settings`, the settings of the edits as the registry resolved them, when they
+    /// differ from those it follows: the grain of its redo stack and the rows its projection
+    /// keeps, for their next growth and their next use; the bytes a copy keeps, for the next
+    /// write. Called at the boundary of the edit track, at each edit (`edit_in_track`); a
+    /// comparison of three numbers when nothing changed.
+    pub fn follow_settings(&mut self, settings: &SceneEditSettings) {
+        if self.settings == *settings {
+            return;
+        }
+        self.redo_block = redo_block_of(settings);
+        self.projection.set_kept_rows(settings.projection_kept_rows);
+        self.settings.clone_from(settings);
     }
 
     /// What `edit` would change, into `changes`: the plan, nothing changed (the dry run). The
@@ -833,7 +858,7 @@ impl EditedDocument {
     ) -> Result<(), EditError> {
         match self.document.set_field(
             slot,
-            (&self.types, self.copy_kept_bytes),
+            (&self.types, self.settings.copy_kept_bytes),
             (component, field),
             value,
             before,

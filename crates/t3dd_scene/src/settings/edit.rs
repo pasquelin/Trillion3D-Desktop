@@ -1,7 +1,9 @@
 //! The settings of the edits (`scene.edit.*`), declared by the lot scene-L5 with their reader
 //! (docs/design/scene.md §9): each once, here, its default and its bounds in its attributes.
-//! Their reader takes them from this set, never a number of its own: `EditedDocument::new`
-//! (the grain of the redo stack of a document, the rows the buffer of its projection keeps).
+//! Their reader takes them from this set, never a number of its own: `EditedDocument::new`, then
+//! `EditedDocument::follow_settings` at each edit when they change (the grain of the redo stack
+//! of a document, the rows the buffer of its projection keeps, the bytes the copy of a
+//! component kept for a write keeps: `scene.edit.copy_kept_bytes`).
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;

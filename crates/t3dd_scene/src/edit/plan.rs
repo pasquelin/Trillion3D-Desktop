@@ -13,6 +13,16 @@ use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
 use crate::format::KeptReason;
 
+/// Whether a plan is made to be shown: only then does a removal walk its subtree for the
+/// blocks kept read only that leave with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Shown {
+    /// A dry run, or the answer of a command.
+    Yes,
+    /// The plan an application makes for itself.
+    No,
+}
+
 /// Fills `changes` (emptied first, its capacity kept) with what `edit` would change in
 /// `document`, whose component types are `types`; nothing changes. The validation reads only
 /// the objects the edit names, and the ancestors of a new parent: never the whole document
@@ -27,27 +37,8 @@ use crate::format::KeptReason;
 ///
 /// A plan made to be shown (a dry run, the answer of a command): a removal names the blocks
 /// kept read only that leave with it (`ChangeSet::leaving_blocks`); the plan an application
-/// makes for itself does not walk them (`Shown::No`).
-pub fn plan(
-    document: &Document,
-    types: &FrozenTypes,
-    edit: &Edit<'_>,
-    changes: &mut ChangeSet,
-) -> Result<(), EditError> {
-    plan_as(document, types, edit, changes, Shown::Yes)
-}
-
-/// Whether a plan is made to be shown: only then does a removal walk its subtree for the
-/// blocks kept read only that leave with it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Shown {
-    /// A dry run, or the answer of a command.
-    Yes,
-    /// The plan an application makes for itself.
-    No,
-}
-
-/// `plan`, made to be shown or not.
+/// makes for itself does not walk them (`Shown::No`). The one plan of an edit: the dry run
+/// (`EditedDocument::plan`) and the application share it.
 pub(crate) fn plan_as(
     document: &Document,
     types: &FrozenTypes,

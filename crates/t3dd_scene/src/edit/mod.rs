@@ -3,8 +3,8 @@
 //!
 //! Written by the lot scene-L5.
 //!
-//! - **An edit is data** (`Edit`); **its plan is pure** (`plan`): what it would change
-//!   (`ChangeSet`), or why it is refused, before anything changes. The dry run shows the plan.
+//! - **An edit is data** (`Edit`); **its plan is pure** (`EditedDocument::plan`): what it
+//!   would change (`ChangeSet`), or why it is refused, before anything changes. The dry run shows the plan.
 //! - **The application** (`EditedDocument::apply`) makes the change, all or nothing, and gives
 //!   the step to record in the generic history of `t3dd_command` (`Applied::into_entry`).
 //! - **A step keeps the state before** (`SceneStep`): the old value of a field, inside the
@@ -32,7 +32,6 @@ pub use changes::{
 };
 pub use document::{Applied, EditedDocument};
 pub use error::{EditError, codes};
-pub use plan::plan;
 pub use projection::Projected;
 pub use step::{GestureGoesOn, SceneStep};
 pub use track::{EditDone, edit_in_track};

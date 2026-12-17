@@ -29,7 +29,7 @@ mod partial;
 mod pending;
 mod plan;
 mod reserve;
-mod resource;
+pub(crate) mod resource;
 mod sources;
 
 pub use apply::{
@@ -46,6 +46,7 @@ pub use plan::{BatchFill, FillInputs, PlanOptions, ProjectionPlan};
 pub(crate) use resource::with_projection_map;
 pub use resource::{
     FilledProjection, PreparedProjection, ProjectionMode, ProjectionOptions, SCENE_RESOURCES,
-    TrackWork, WorkNumber, deposit, entity_of, has_work, install, projected_len, with_document,
+    TrackWork, WorkNumber, deposit, entity_of, follow_edit_settings, has_work, install,
+    projected_len, with_document,
 };
 pub use sources::ProjectionSources;

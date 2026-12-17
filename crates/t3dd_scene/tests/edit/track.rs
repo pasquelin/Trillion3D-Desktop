@@ -28,7 +28,7 @@ use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::project::{
     BatchFill, FillInputs, FillOrder, FilledProjection, ProjectionError, ProjectionFinished,
     ProjectionMode, ProjectionOptions, SCENE_RESOURCES, SceneService, TrackWork, apply_pending,
-    deposit, has_work, install,
+    deposit, follow_edit_settings, has_work, install,
 };
 use t3dd_scene::settings::{SceneEditSettings, SceneLoadSettingSets};
 
@@ -503,5 +503,40 @@ fn a_gesture_going_on_through_its_track_allocates_nothing() -> Outcome {
         .ok_or("the edit ran on the thread of the test")?;
     assert_eq!(counted, 0, "a text that fits its room is written in place");
     assert_eq!(bench.world_label(CRATE)?, "crate 5");
+    Ok(())
+}
+
+/// A setting of the edits changed while a document is open reaches it at its next edit, at
+/// the boundary of its track: the settings apply at once (amendment 29 point 35).
+#[test]
+fn a_setting_changed_reaches_an_open_document() -> Outcome {
+    let mut bench = Bench::open()?;
+    let changed = SceneEditSettings {
+        projection_kept_rows: 7,
+        copy_kept_bytes: 128,
+        ..SceneEditSettings::default()
+    };
+    follow_edit_settings(&mut bench.track.world, &changed)?;
+    let followed = |bench: &mut Bench| -> Outcome<SceneEditSettings> {
+        Ok(bench
+            .track
+            .documents
+            .get_mut(document_id(1))
+            .and_then(|access| access.as_any_mut().downcast_mut::<EditedDocument>())
+            .ok_or("the document")?
+            .edit_settings()
+            .clone())
+    };
+    assert_eq!(
+        followed(&mut bench)?,
+        SceneEditSettings::default(),
+        "not before an edit"
+    );
+    let weighed = bench.call(
+        "test.crate.mass.set",
+        r#"{"document": "1v1", "second": false, "along": false, "label": "", "mass": 3.0}"#,
+    )?;
+    assert_eq!(weighed.status, Status::Done, "{:?}", weighed.error);
+    assert_eq!(followed(&mut bench)?, changed);
     Ok(())
 }

@@ -9,7 +9,7 @@
 
 use t3dd_command::{
     CommandError, DocumentId, EditCtx, OpenDocuments, RecordedStep, Revision, UndoRef,
-    with_resource_mut,
+    with_resource, with_resource_mut,
 };
 use t3dd_ecs::World;
 
@@ -18,6 +18,7 @@ use crate::edit::document::{Applied, EditedDocument};
 use crate::edit::error::EditError;
 use crate::edit::plan::Shown;
 use crate::edit::projection::{Projected, Projection};
+use crate::project::resource::SceneWorld;
 
 /// What the caller of an edit receives, besides its envelope (§3.15): the revision of the
 /// document after it, its step, and what the world took.
@@ -49,11 +50,17 @@ pub fn edit_in_track(
     label: &'static str,
 ) -> Result<EditDone, CommandError> {
     let gesture = ctx.gesture(document);
+    // The settings of the edits as the module last gave the world (`follow_edit_settings`),
+    // taken by the document when they changed; a world without the scene keeps those it has.
+    let settings = with_resource::<SceneWorld, _>(&*ctx.world(), |scene| scene.edit.clone()).ok();
     // The plan, made once into the buffer of the projection, which the application reads: a
     // copy, or identities given again, draw from the source of the call as many as it counts,
     // handed out before the document is reached again (the two are not borrowed together).
     let count = with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
         let edited = edited(documents, document)?;
+        if let Some(settings) = &settings {
+            edited.follow_settings(settings);
+        }
         let mut projection = edited.take_projection();
         let planned = edited.planned(edit, &mut projection.changes, Shown::No);
         let drawn = projection.changes.drawn();

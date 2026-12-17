@@ -360,6 +360,11 @@ impl Projection {
         }
     }
 
+    /// Keeps `kept_rows` rows at the least from now on (`scene.edit.projection_kept_rows`).
+    pub(crate) fn set_kept_rows(&mut self, kept_rows: u32) {
+        self.kept_rows = kept_rows;
+    }
+
     /// The buffer, taken out: an empty one of the same rows kept at the least left in its
     /// place, making nothing, so that a buffer used while this one is out keeps the setting.
     pub(crate) fn take_out(&mut self) -> Self {
