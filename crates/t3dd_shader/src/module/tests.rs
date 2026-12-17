@@ -133,16 +133,14 @@ fn a_long_package_is_hashed_in_parts() {
         panic!("a long package is hashed in parts");
     };
     let bytes = Arc::new(*bytes);
-    let parts = bytes.hash_parts(1_024);
+    let parts = bytes.hash_parts(1_024, usize::MAX);
     assert!(parts.len() > 2);
-    let values: Option<Vec<ContentPart>> = parts
+    let values: Option<Vec<HashedPart>> = parts
         .iter()
-        .enumerate()
-        .map(|(rank, part)| {
+        .map(|part| {
             let mut hash = HashWork {
                 bytes: Arc::clone(&bytes),
                 part: part.clone(),
-                rank,
                 value: None,
             };
             assert_eq!(hash.name(), "shader.hash_package");
@@ -153,13 +151,56 @@ fn a_long_package_is_hashed_in_parts() {
     let Some((values, mut bytes)) = values.zip(Arc::into_inner(bytes)) else {
         panic!("every part hashed, the bytes whole again");
     };
-    assert!(bytes.join_hash(1_024, &values));
+    assert!(bytes.join_hash(&values));
     let mut checked = ReadWork {
         given: Some(bytes),
         ..reading(file)
     };
     checked.run();
     assert!(matches!(checked.outcome, Some(ReadOutcome::Read(Ok(_)))));
+}
+
+/// The parts of a long package are as many as the cores allowed at most, and posted as places
+/// free: past the places of the works of the module, a refusal waits for the works in flight,
+/// one place left to the other works, and every part ends posted. Fault seen failing: every part
+/// posted at once, a package past the places refused and read again without end.
+#[test]
+fn a_long_package_is_hashed_within_the_places() {
+    let bytes = package_sized([5; 32], 200_000);
+    assert!(bytes.hash_parts(1_024, usize::MAX).len() > 16);
+    assert!(bytes.hash_parts(1_024, 12).len() <= 12);
+    let parts = bytes.hash_parts(1_024, 40);
+    assert!(parts.len() > 16);
+    let mut hashing = Hashing {
+        bytes: Arc::new(bytes),
+        values: vec![None; parts.len()],
+        most: parts.len(),
+        next: 0,
+        parts,
+        path: PathBuf::new(),
+    };
+    // A shelf of 16 places, one taken by another work of the module.
+    const PLACES: usize = 16;
+    let mut taken = 1;
+    let mut hashes: Vec<usize> = Vec::new();
+    assert!(hashing.post(&mut hashes, |_| {
+        (taken < PLACES).then(|| {
+            taken += 1;
+            0
+        })
+    }));
+    assert_eq!(hashes.len(), PLACES - 1);
+    assert_eq!(hashing.most, PLACES - 2);
+    // As works end, the rest is posted, never past the bound lowered.
+    while !hashing.all_posted() {
+        let _ = hashes.pop();
+        let _ = hashes.pop();
+        assert!(hashing.post(&mut hashes, |_| Some(0)));
+        assert!(hashes.len() <= PLACES - 2);
+    }
+    // Refused with none in flight: the reading is lost.
+    hashing.next = 0;
+    assert!(!hashing.post(&mut Vec::new(), |_| None::<usize>));
 }
 
 /// A folder that cannot be listed is unreadable, with the kind of its error. Fault seen failing:

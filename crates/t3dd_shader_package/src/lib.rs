@@ -13,8 +13,8 @@ mod read;
 mod write;
 
 pub use read::{
-    PACKAGE_EXTENSION, PACKAGE_FORMAT_VERSION, PackageBytes, PackageError, PackageView,
-    read_package,
+    HashPart, HashedPart, PACKAGE_EXTENSION, PACKAGE_FORMAT_VERSION, PackageBytes, PackageError,
+    PackageView, read_package,
 };
 #[cfg(any(test, feature = "write"))]
 pub use write::{WriteError, write_package};

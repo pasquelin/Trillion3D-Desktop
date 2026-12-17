@@ -36,7 +36,7 @@ pub use atomic_bits::{AtomicBitSet, AtomicBits};
 pub use bit_set::{BitSet, Ones, WORD_BITS, WordOnes, bit_place};
 pub use content_hash::{
     CONTENT_HASH_BYTES, CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher, ContentPart,
-    content_is_parted, content_parts, name_head,
+    content_is_parted, content_part_bytes, content_parts, name_head,
 };
 pub use entropy::{NoEntropy, drawn_bits, fill_system_bytes};
 pub use hash::{

@@ -227,6 +227,16 @@ fn a_changed_package_is_refused_by_its_hash() {
     assert_eq!(refused, malformed("content hash", 0, None));
 }
 
+/// One recipe name twice in a package is refused, naming the later one. Fault seen failing: the
+/// package read, and both recipes loaded under one name.
+#[test]
+fn a_recipe_name_twice_is_refused() {
+    let mut package = sample();
+    let twin = package.recipes[0].clone();
+    package.recipes.push(twin);
+    assert_eq!(refusal_of(&package), malformed("recipe name", 1, None));
+}
+
 /// Each rank past its list is refused, naming the faulty item and the item that holds it. Fault
 /// seen failing: the rank of the recipe given for a faulty variant.
 #[test]
@@ -475,22 +485,32 @@ fn a_package_hashed_in_parts_reads_as_one_pass() {
     let mut package = sample();
     package.artifacts[0].bytes = (0..40_000_u32).map(|at| (at % 249) as u8).collect();
     let mut bytes = written(&package);
-    let parts = bytes.hash_parts(4_096);
+    let parts = bytes.hash_parts(4_096, usize::MAX);
     assert!(parts.len() > 2);
+    // Bounded in count: larger parts for as long a package.
+    assert_eq!(bytes.hash_parts(4_096, 3).len(), 3);
     let values: Vec<_> = parts
         .iter()
-        .filter_map(|part| bytes.hash_part(part.clone()))
+        .filter_map(|part| bytes.hash_part(part))
         .collect();
-    assert!(bytes.join_hash(4_096, &values));
+    assert_eq!(values.len(), parts.len());
+    assert!(bytes.join_hash(&values));
     assert!(read_package(&bytes).is_ok());
+    // Values out of order, missing, or of other bytes of the same content join nothing: the
+    // bytes are hashed in one pass at their reading. Fault seen failing: any values joined, and
+    // the hash they made kept, unchecked.
     let mut changed = values.clone();
     changed.swap(0, 1);
-    assert!(bytes.join_hash(4_096, &changed));
-    assert_eq!(
-        read_package(&bytes).map(|_| ()),
-        Err(malformed("content hash", 0, None))
-    );
-    assert!(!bytes.join_hash(4_096, &values[1..]));
+    assert!(!bytes.join_hash(&changed));
+    assert!(!bytes.join_hash(&values[1..]));
+    let other = written(&package);
+    assert_eq!(other.hash_part(&parts[0]), None);
+    let theirs: Vec<_> = other
+        .hash_parts(4_096, usize::MAX)
+        .iter()
+        .filter_map(|part| other.hash_part(part))
+        .collect();
+    assert!(!bytes.join_hash(&theirs));
     assert!(read_package(&bytes).is_ok());
 }
 

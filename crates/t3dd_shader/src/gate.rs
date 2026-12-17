@@ -61,8 +61,12 @@ impl LoadGate {
     /// One creation of the gate ended, ready or failed: written by the module at its point of
     /// service, as the ends of the creations arrive.
     pub fn leave(&self, failed: bool) {
-        // The count lowered first, checked: an end without its entry is a fault of the module, not
-        // a wrap below zero, and counts no failure; the failure of an end counted only then.
+        // The failure counted before the count is lowered: a reader that sees the gate open sees
+        // its failures. The count lowered checked: an end without its entry is a fault of the
+        // module, not a wrap below zero, and its failure is taken back.
+        if failed {
+            self.counts.failed.fetch_add(1, Ordering::AcqRel);
+        }
         let left = self
             .counts
             .pending
@@ -70,8 +74,8 @@ impl LoadGate {
                 pending.checked_sub(1)
             })
             .is_ok();
-        if left && failed {
-            self.counts.failed.fetch_add(1, Ordering::AcqRel);
+        if failed && !left {
+            self.counts.failed.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }

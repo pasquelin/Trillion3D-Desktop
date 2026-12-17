@@ -13,14 +13,12 @@
 //! only copies what it is built from.
 
 use core::num::NonZeroUsize;
-use core::ops::Range;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos};
-use t3dd_collections::ContentPart;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_gpu::GpuDevice;
 use t3dd_module::{
@@ -31,7 +29,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_shader_package::{PACKAGE_EXTENSION, PackageBytes, PackageError};
+use t3dd_shader_package::{HashPart, HashedPart, PACKAGE_EXTENSION, PackageBytes, PackageError};
 
 use crate::error::ShaderError;
 use crate::known::Drained;
@@ -484,11 +482,56 @@ struct Hashing {
     /// Its bytes, shared in reading with the works that hash them: taken back whole once they
     /// all ended.
     bytes: Arc<PackageBytes>,
-    /// The size of its parts (`shader.package.parallel_hash_bytes`).
-    part_bytes: usize,
+    /// Its parts, as many as the cores allowed at most (`PackageBytes::hash_parts`).
+    parts: Vec<HashPart>,
+    /// The first part not posted yet: the parts are posted as places free.
+    next: usize,
+    /// The works of its parts in flight at most: lowered below those in flight when a post is
+    /// refused (the places of the works of the module taken), a place left to its other works.
+    most: usize,
     /// The value of each part, as its work ends.
-    values: Vec<Option<ContentPart>>,
+    values: Vec<Option<HashedPart>>,
     path: PathBuf,
+}
+
+impl Hashing {
+    /// Posts its parts not posted yet by `spawn`, the tickets kept in `hashes`, as many as `most`
+    /// allows. A refusal with works in flight lowers `most` one below them, the rest posted as
+    /// they end. Whether the hashing goes on: not for a refusal with none in flight.
+    fn post<T>(
+        &mut self,
+        hashes: &mut Vec<T>,
+        mut spawn: impl FnMut(HashWork) -> Option<T>,
+    ) -> bool {
+        while let Some(part) = self
+            .parts
+            .get(self.next)
+            .filter(|_| hashes.len() < self.most)
+        {
+            let work = HashWork {
+                bytes: Arc::clone(&self.bytes),
+                part: part.clone(),
+                value: None,
+            };
+            match spawn(work) {
+                Some(ticket) => {
+                    hashes.push(ticket);
+                    self.next += 1;
+                }
+                None if hashes.is_empty() => return false,
+                None => {
+                    self.most = (hashes.len() - 1).max(1);
+                    break;
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether every part is posted.
+    fn all_posted(&self) -> bool {
+        self.next >= self.parts.len()
+    }
 }
 
 /// The traits of the works of the module: a reading of a file blocks, a building does not.
@@ -573,32 +616,52 @@ impl Running {
         }
     }
 
-    /// Posts the hashing of each part of `bytes`, read by `work`: one work of the background each.
-    /// One that cannot be posted loses the reading.
+    /// Hashes `bytes`, read by `work`, in parts, as many as the cores allowed at most: one work
+    /// of the background each, posted as places free. A package of one part only, then, is
+    /// checked at once, hashed in one pass; one whose works cannot be posted loses the reading.
     fn hash_parts(&mut self, state: &mut ShaderState, work: ReadWork, bytes: PackageBytes) {
-        let bytes = Arc::new(bytes);
-        let parts = bytes.hash_parts(work.part_bytes);
-        for (rank, part) in parts.iter().enumerate() {
-            let hash = HashWork {
-                bytes: Arc::clone(&bytes),
-                part: part.clone(),
-                rank,
-                value: None,
-            };
-            match self.opener.spawn_background(Box::new(hash), traits(false)) {
-                Ok(ticket) => self.pacing.hashes.push(ticket),
-                Err(_) => {
-                    self.cancel_hashes();
-                    return self.lost(state, work.reading, false);
-                }
-            }
+        // Two parts at least: one is hashed in one pass.
+        let most_parts = usize::try_from(state.rules.allowed_units)
+            .unwrap_or(usize::MAX)
+            .max(2);
+        let parts = bytes.hash_parts(work.part_bytes, most_parts);
+        if parts.len() < 2 {
+            return self.check(state, work.path, bytes);
         }
-        self.hashing = Some(Hashing {
-            bytes,
-            part_bytes: work.part_bytes,
+        let mut hashing = Hashing {
+            bytes: Arc::new(bytes),
             values: vec![None; parts.len()],
+            most: parts.len(),
+            next: 0,
+            parts,
             path: work.path,
+        };
+        let opener = &self.opener;
+        let posted = hashing.post(&mut self.pacing.hashes, |hash| {
+            opener.spawn_background(Box::new(hash), traits(false)).ok()
         });
+        if !posted {
+            return self.lost(state, work.reading, false);
+        }
+        self.hashing = Some(hashing);
+    }
+
+    /// Posts the work that checks the bytes read, their hash joined (or hashed then in one pass).
+    fn check(&mut self, state: &mut ShaderState, path: PathBuf, bytes: PackageBytes) {
+        let work = ReadWork {
+            path,
+            reading: self.reading,
+            layouts: state.system.layouts(),
+            max_bytes: state.settings.package.max_bytes,
+            part_bytes: usize::try_from(state.settings.package.parallel_hash_bytes)
+                .unwrap_or(usize::MAX),
+            given: Some(bytes),
+            outcome: None,
+        };
+        match self.opener.spawn_background(Box::new(work), traits(false)) {
+            Ok(ticket) => self.pacing.reading = Some(ticket),
+            Err(_) => self.lost(state, self.reading, false),
+        }
     }
 
     /// Cancels the hashing of every part in flight.
@@ -608,18 +671,26 @@ impl Running {
         }
     }
 
-    /// Takes the end of the hashing of a part: its value kept; once every part is hashed, the
-    /// values joined and the package checked by a last work. A part lost loses the reading.
-    fn hash_ended(&mut self, state: &mut ShaderState, value: Option<(usize, ContentPart)>) {
-        let kept = match (value, self.hashing.as_mut()) {
-            (Some((rank, value)), Some(hashing)) => hashing
-                .values
-                .get_mut(rank)
-                .map(|slot| *slot = Some(value))
-                .is_some(),
+    /// Takes the end of the hashing of a part: its value kept, the next parts posted; once every
+    /// part is hashed, the values joined and the package checked by a last work. A part lost, or
+    /// one that cannot be posted with none in flight, loses the reading.
+    fn hash_ended(&mut self, state: &mut ShaderState, value: Option<HashedPart>) {
+        let opener = &self.opener;
+        let hashes = &mut self.pacing.hashes;
+        let goes_on = match (value, self.hashing.as_mut()) {
+            (Some(value), Some(hashing)) => {
+                hashing
+                    .values
+                    .get_mut(value.rank())
+                    .map(|slot| *slot = Some(value))
+                    .is_some()
+                    && hashing.post(hashes, |hash| {
+                        opener.spawn_background(Box::new(hash), traits(false)).ok()
+                    })
+            }
             _ => false,
         };
-        if !kept {
+        if !goes_on {
             self.cancel_hashes();
             // The reading in flight is the one hashed: no other is posted while it is hashed.
             if self.hashing.take().is_some() {
@@ -627,36 +698,21 @@ impl Running {
             }
             return;
         }
-        if !self.pacing.hashes.is_empty() {
+        if !self.pacing.hashes.is_empty() || !self.hashing.as_ref().is_some_and(Hashing::all_posted)
+        {
             return;
         }
         let Some(hashing) = self.hashing.take() else {
             return;
         };
-        let values: Option<Vec<ContentPart>> = hashing.values.iter().copied().collect();
+        let values: Option<Vec<HashedPart>> = hashing.values.iter().copied().collect();
         // Every work of a part ended and was dropped: the bytes are whole again.
         let joined = values
             .zip(Arc::into_inner(hashing.bytes))
-            .and_then(|(values, mut bytes)| {
-                bytes
-                    .join_hash(hashing.part_bytes, &values)
-                    .then_some(bytes)
-            });
-        let Some(bytes) = joined else {
-            return self.lost(state, self.reading, false);
-        };
-        let work = ReadWork {
-            path: hashing.path,
-            reading: self.reading,
-            layouts: state.system.layouts(),
-            max_bytes: state.settings.package.max_bytes,
-            part_bytes: hashing.part_bytes,
-            given: Some(bytes),
-            outcome: None,
-        };
-        match self.opener.spawn_background(Box::new(work), traits(false)) {
-            Ok(ticket) => self.pacing.reading = Some(ticket),
-            Err(_) => self.lost(state, self.reading, false),
+            .and_then(|(values, mut bytes)| bytes.join_hash(&values).then_some(bytes));
+        match joined {
+            Some(bytes) => self.check(state, hashing.path, bytes),
+            None => self.lost(state, self.reading, false),
         }
     }
 
@@ -786,7 +842,7 @@ impl RunningModule for Running {
                 let value = work
                     .and_then(|work| work.downcast::<HashWork>().ok())
                     .filter(|_| !lost)
-                    .and_then(|hash| Some((hash.rank, hash.value?)));
+                    .and_then(|hash| hash.value);
                 self.hash_ended(&mut state, value);
                 self.post_reading(&mut state);
                 state.ask_service();
@@ -980,16 +1036,14 @@ impl BackgroundWork for ReadWork {
 /// with those of the other parts.
 pub(crate) struct HashWork {
     bytes: Arc<PackageBytes>,
-    part: Range<usize>,
-    /// The rank of its part.
-    rank: usize,
-    pub(crate) value: Option<ContentPart>,
+    part: HashPart,
+    pub(crate) value: Option<HashedPart>,
 }
 
 impl HashWork {
     /// Hashes its part.
     pub(crate) fn run(&mut self) {
-        self.value = self.bytes.hash_part(self.part.clone());
+        self.value = self.bytes.hash_part(&self.part);
     }
 }
 

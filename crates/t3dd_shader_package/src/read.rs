@@ -12,7 +12,8 @@ use rkyv::rancor;
 use rkyv::util::AlignedVec;
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::{
-    CONTENT_HASH_BYTES, ContentHash, ContentPart, content_is_parted, content_parts,
+    CONTENT_HASH_BYTES, ContentHash, ContentPart, content_is_parted, content_part_bytes,
+    content_parts,
 };
 
 use crate::codes;
@@ -57,6 +58,33 @@ pub(crate) fn fixed_header(archived: &[u8]) -> [u8; HEADER_BYTES] {
     header[PACKAGE_MARK.len()..VERSION_END].copy_from_slice(&PACKAGE_FORMAT_VERSION.to_le_bytes());
     header[VERSION_END..].copy_from_slice(&ContentHash::of(archived).0);
     header
+}
+
+/// One part of the archived form of a package (`PackageBytes::hash_parts`): what its own bytes
+/// hash (`PackageBytes::hash_part`), and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HashPart {
+    range: Range<usize>,
+    rank: usize,
+    part_bytes: usize,
+    source: (usize, usize),
+}
+
+/// The value of one part, made only by `PackageBytes::hash_part`: what `PackageBytes::join_hash`
+/// joins, so that no value come from elsewhere makes bytes accepted unchecked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HashedPart {
+    value: ContentPart,
+    rank: usize,
+    part_bytes: usize,
+    source: (usize, usize),
+}
+
+impl HashedPart {
+    /// The rank of its part in the parts of its bytes.
+    pub fn rank(&self) -> usize {
+        self.rank
+    }
 }
 
 /// The bytes of a package, read whole, in a buffer aligned for the archived form. Owned: the module
@@ -191,11 +219,30 @@ impl PackageBytes {
             .unwrap_or_default()
     }
 
+    /// What names these bytes to their parts: where their buffer lies and its length. A part
+    /// and its value carry it, so that no value of other bytes joins with them.
+    fn source(&self) -> (usize, usize) {
+        (self.bytes.as_ptr().addr(), self.bytes.len())
+    }
+
     /// The parts its archived form is hashed in, each on a worker of its own, when it is longer
-    /// than `part_bytes` (`shader.package.parallel_hash_bytes`): ranges of the archived form; one,
-    /// the whole, when it is not, and then its reading hashes it in one pass.
-    pub fn hash_parts(&self, part_bytes: usize) -> Vec<Range<usize>> {
-        content_parts(self.archived_form().len(), part_bytes)
+    /// than `part_bytes` (`shader.package.parallel_hash_bytes`): `most_parts` at most, larger
+    /// than `part_bytes` for a long package; one, the whole, when it is not, and then its reading
+    /// hashes it in one pass. Each part names these bytes: only they hash it.
+    pub fn hash_parts(&self, part_bytes: usize, most_parts: usize) -> Vec<HashPart> {
+        let source = self.source();
+        let len = self.archived_form().len();
+        let part_bytes = content_part_bytes(len, part_bytes, most_parts);
+        content_parts(len, part_bytes)
+            .into_iter()
+            .enumerate()
+            .map(|(rank, range)| HashPart {
+                range,
+                rank,
+                part_bytes,
+                source,
+            })
+            .collect()
     }
 
     /// Whether it is hashed in two parts at least under `part_bytes` (`hash_parts`), without
@@ -204,18 +251,35 @@ impl PackageBytes {
         content_is_parted(self.archived_form().len(), part_bytes)
     }
 
-    /// The value of `part`, one of `hash_parts`: off the image, on any thread. `None` for a range
-    /// outside its archived form.
-    pub fn hash_part(&self, part: Range<usize>) -> Option<ContentPart> {
-        let start = part.start;
-        Some(ContentHash::part(self.archived_form().get(part)?, start))
+    /// The value of `part`, one of its own `hash_parts`: off the image, on any thread. `None` for
+    /// a part of other bytes, an empty one, or one off a chunk of BLAKE3.
+    pub fn hash_part(&self, part: &HashPart) -> Option<HashedPart> {
+        if part.source != self.source() {
+            return None;
+        }
+        let bytes = self.archived_form().get(part.range.clone())?;
+        Some(HashedPart {
+            value: ContentHash::part(bytes, part.range.start)?,
+            rank: part.rank,
+            part_bytes: part.part_bytes,
+            source: part.source,
+        })
     }
 
-    /// Joins the values of its `parts`, cut by `hash_parts(part_bytes)`, in their order, and keeps
-    /// the hash: its reading (`read_package`) compares it with its fixed header without hashing
-    /// again. Whether they joined.
-    pub fn join_hash(&mut self, part_bytes: usize, parts: &[ContentPart]) -> bool {
-        self.joined = ContentHash::join(self.archived_form().len(), part_bytes, parts);
+    /// Joins the values of its parts, each made by its own `hash_part`, every rank once in its
+    /// order, and keeps the hash: its reading (`read_package`) compares it with its fixed header
+    /// without hashing again. Whether they joined: values of other bytes, of another cut, missing
+    /// or out of order join nothing, and the bytes are hashed in one pass at their reading.
+    pub fn join_hash(&mut self, values: &[HashedPart]) -> bool {
+        let source = self.source();
+        let part_bytes = values.first().map_or(0, |value| value.part_bytes);
+        let own = values.iter().enumerate().all(|(rank, value)| {
+            value.source == source && value.rank == rank && value.part_bytes == part_bytes
+        });
+        let parts: Vec<ContentPart> = values.iter().map(|value| value.value).collect();
+        self.joined = own
+            .then(|| ContentHash::join(self.archived_form().len(), part_bytes, &parts))
+            .flatten();
         self.joined.is_some()
     }
 
@@ -436,6 +500,14 @@ fn check_ranks(package: &ArchivedPackage) -> Result<(), PackageError> {
     }
     for (owner, recipe) in package.recipes.iter().enumerate() {
         check_recipe(recipe, artifacts, owner)?;
+    }
+    // A recipe is known by its name: one name twice in a package is refused, the later rank said.
+    let mut by_name: Vec<usize> = (0..package.recipes.len()).collect();
+    by_name.sort_unstable_by_key(|rank| (package.recipes[*rank].name.as_str(), *rank));
+    if let Some(pair) = by_name.windows(2).find(|pair| {
+        package.recipes[pair[0]].name.as_str() == package.recipes[pair[1]].name.as_str()
+    }) {
+        return Err(malformed("recipe name", pair[1], None));
     }
     for (rank, entry) in package.inventory.entries.iter().enumerate() {
         let values = entry.values.to_native();

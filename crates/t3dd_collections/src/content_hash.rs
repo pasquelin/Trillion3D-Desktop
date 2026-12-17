@@ -51,6 +51,22 @@ pub fn content_parts(len: usize, part_bytes: usize) -> Vec<Range<usize>> {
     parts
 }
 
+/// The size of the parts a content of `len` bytes is cut into under `part_bytes`, so that they
+/// are `most_parts` at most (one at least): `part_bytes` for a short content, larger — a power of
+/// two of chunks of BLAKE3, as [`content_parts`] cuts — for a long one.
+pub fn content_part_bytes(len: usize, part_bytes: usize, most_parts: usize) -> usize {
+    let chunks = len
+        .div_ceil(most_parts.max(1))
+        .div_ceil(blake3::CHUNK_LEN)
+        .max(1);
+    let least = chunks
+        .checked_next_power_of_two()
+        .map_or(usize::MAX, |chunks| {
+            chunks.saturating_mul(blake3::CHUNK_LEN)
+        });
+    part_bytes.max(least)
+}
+
 /// Whether a content of `len` bytes is cut into two parts at least by [`content_parts`] under
 /// `part_bytes`, without cutting it.
 pub fn content_is_parted(len: usize, part_bytes: usize) -> bool {
@@ -116,12 +132,16 @@ impl ContentHash {
     }
 
     /// The value of the part `bytes` of a content, which starts `offset` bytes into it: one of
-    /// the ranges of [`content_parts`], hashed alone, on any thread.
-    pub fn part(bytes: &[u8], offset: usize) -> ContentPart {
+    /// the ranges of [`content_parts`], hashed alone, on any thread. `None` for an empty part, or
+    /// one that does not start on a chunk of BLAKE3 (1 KiB): no range of [`content_parts`].
+    pub fn part(bytes: &[u8], offset: usize) -> Option<ContentPart> {
+        if bytes.is_empty() || !offset.is_multiple_of(blake3::CHUNK_LEN) {
+            return None;
+        }
         let mut hasher = blake3::Hasher::new();
-        hasher.set_input_offset(u64::try_from(offset).unwrap_or(u64::MAX));
+        hasher.set_input_offset(u64::try_from(offset).ok()?);
         hasher.update(bytes);
-        ContentPart(hasher.finalize_non_root())
+        Some(ContentPart(hasher.finalize_non_root()))
     }
 
     /// The hash of a content of `len` bytes cut by [`content_parts`] under `part_bytes`, from the
@@ -231,7 +251,9 @@ impl fmt::Debug for ContentHasher {
 mod tests {
     use t3dd_base::BaseError;
 
-    use super::{CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher, content_parts};
+    use super::{
+        CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher, content_part_bytes, content_parts,
+    };
 
     /// The BLAKE3 hash of the empty input, as its reference publishes it.
     const EMPTY: &str = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262";
@@ -295,8 +317,9 @@ mod tests {
             );
             let values: Vec<_> = parts
                 .iter()
-                .map(|part| ContentHash::part(&whole[part.clone()], part.start))
+                .filter_map(|part| ContentHash::part(&whole[part.clone()], part.start))
                 .collect();
+            assert_eq!(values.len(), parts.len());
             assert_eq!(
                 ContentHash::join(len, part_bytes, &values),
                 Some(ContentHash(*blake3::hash(whole).as_bytes())),
@@ -304,8 +327,35 @@ mod tests {
             );
             assert_eq!(ContentHash::join(len, part_bytes, &values[1..]), None);
         }
+        // No part is empty or off a chunk.
+        assert_eq!(ContentHash::part(&[], 0), None);
+        assert_eq!(ContentHash::part(&bytes[..10], 512), None);
         assert_eq!(content_parts(1_024, 1), vec![0..1_024]);
         assert_eq!(content_parts(5_000, 8_192), vec![0..5_000]);
         assert_eq!(ContentHash::join(5_000, 8_192, &[]), None);
+        // Bounded in count: a long content cut in larger parts, joined as well.
+        for (len, most) in [
+            (70_000, 2),
+            (70_000, 3),
+            (70_000, 16),
+            (2_049, 2),
+            (65_537, 7),
+        ] {
+            let part_bytes = content_part_bytes(len, 1_024, most);
+            let parts = content_parts(len, part_bytes);
+            assert!(parts.len() <= most, "{len} bytes in {most} parts at most");
+            let values: Vec<_> = parts
+                .iter()
+                .filter_map(|part| ContentHash::part(&bytes[part.clone()], part.start))
+                .collect();
+            let joined = ContentHash::join(len, part_bytes, &values);
+            if parts.len() > 1 {
+                assert_eq!(
+                    joined,
+                    Some(ContentHash(*blake3::hash(&bytes[..len]).as_bytes()))
+                );
+            }
+        }
+        assert_eq!(content_part_bytes(5_000, 1_024, usize::MAX), 1_024);
     }
 }

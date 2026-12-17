@@ -540,6 +540,73 @@ fn a_queued_creation_waits_for_its_neutral_matter() {
     });
 }
 
+/// Creations parked for bytes read again keep to `shader.prepare.in_flight`: no more leave the
+/// queue than it allows while they wait, and once the bytes are back they are created one place at
+/// a time; a request parked beside them is not counted in the queue of the gate. Fault seen
+/// failing: the whole queue parked at once, then created in one burst past the limit; a request
+/// counted as waiting in the gate.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn parked_creations_keep_to_the_limit() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(ShaderConfig {
+            keep_bytes: Some(false),
+            ..config()
+        });
+        let neutral_bytes = || {
+            package_with(
+                shaders,
+                vec![slotted(shaders, "test.neutral", true)],
+                Vec::new(),
+            )
+        };
+        let neutral = load(&mut system, device, neutral_bytes());
+        system.mark_loading_done();
+        let _ = system.serve(device);
+        assert_eq!(system.packages()[0].held_bytes, 0);
+        let background = ShaderConfig {
+            policy: AfterLoadPolicy::Background,
+            ..config()
+        };
+        assert_eq!(system.configure(background, true), Ok(()));
+        let _ = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![
+                    slotted(shaders, "test.first", false),
+                    slotted(shaders, "test.second", false),
+                ],
+                vec![shipped(0, 0, 20), shipped(1, 0, 10)],
+            ),
+        );
+        let Some(first) = system.recipe_named("test.first") else {
+            panic!("the recipe drawn first is declared");
+        };
+        assert_eq!(system.prepare_inventory(), 2);
+        let gate = system.load_gate();
+        let _ = system.serve(device);
+        assert_eq!(system.take_reread(), vec![(neutral, PathBuf::from(PATH))]);
+        // One parked, one still in the queue: the limit is one.
+        assert_eq!(system.waiting(), (2, 0));
+        // The longest first: the first recipe, parked; a request for it parks beside, uncounted.
+        let _ = system.request(device, first, AxisValues(0), Need::OnDemand, OwnerKey(4));
+        assert_eq!(system.waiting(), (2, 0));
+        assert_eq!(
+            system.restore_bytes(neutral, reread_package(neutral_bytes())),
+            Ok(())
+        );
+        let _ = system.serve(device);
+        let (queued, in_flight) = system.waiting();
+        assert_eq!(queued, 1, "the second waits for a place in flight");
+        assert!(in_flight >= 1);
+        until_open(&mut system, device, host);
+        assert_eq!(gate.failed(), 0);
+        assert_eq!(system.counts().failed, 0);
+    });
+}
+
 /// A recipe name loaded already from another package is refused at the loading: a recipe is
 /// known by its name. Fault seen failing: two recipes of one name, their captured cases mixed.
 #[test]

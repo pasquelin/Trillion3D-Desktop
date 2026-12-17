@@ -338,9 +338,16 @@ pub struct ShaderSystem {
     /// The packages whose reading again was refused (a file removed, unreadable, or changed since
     /// its loading): not asked again until they are unloaded, loaded again, or a setting changes.
     reread_refused: Vec<PackageId>,
-    /// The creations that wait for bytes given back, read again: created at the point of service
-    /// that finds them, before the bytes go back again.
+    /// The creations that wait for bytes given back, read again, in their order: created at the
+    /// point of service that finds them, before the bytes go back again. One no longer in
+    /// `parked_needs` (taken by a request meanwhile) is let go at the next point of service.
     parked: Vec<Parked>,
+    /// The creations parked and still waiting, each once, with its need: found without walking
+    /// `parked`.
+    parked_needs: HashMap<Parked, Need>,
+    /// The creations parked from the queue of the gate and still waiting: they keep their place
+    /// in the gate (`waiting`) and among the creations `shader.prepare.in_flight` allows.
+    parked_counted: usize,
     /// What asks a point of service of the module: a creation or a reading again asked by a
     /// request.
     wake: Option<Box<dyn Fn() + Send + Sync>>,
@@ -351,12 +358,12 @@ pub struct ShaderSystem {
     counts: ShaderCounts,
 }
 
-/// A creation that waits for bytes given back, read again (§3.10).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// A creation that waits for bytes given back, read again (§3.10); its need kept beside it
+/// (`parked_needs`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Parked {
     recipe: RecipeId,
     variant: usize,
-    need: Need,
     /// It came from the queue of the gate, its place in the gate kept.
     counted: bool,
 }
@@ -478,6 +485,8 @@ impl ShaderSystem {
             rereading: Vec::new(),
             reread_refused: Vec::new(),
             parked: Vec::new(),
+            parked_needs: HashMap::new(),
+            parked_counted: 0,
             wake: None,
             paused: false,
             unforeseen,
@@ -593,7 +602,12 @@ impl ShaderSystem {
         let refused = |part: &'static str| ShaderError::PackageRefused { part };
         // A recipe is known by its name (its captured cases, its commands): a name loaded already
         // from another package is refused, before anything is taken.
+        // Two of its recipes of one name (refused by its reading already) or of one id of a name
+        // are refused too: two recipes would answer to one name.
         let names: HashSet<NameId> = prepared.decls.iter().map(|decl| decl.name_id).collect();
+        if names.len() != prepared.decls.len() {
+            return Err(refused("recipe name twice"));
+        }
         if self
             .recipes
             .iter()
@@ -754,13 +768,23 @@ impl ShaderSystem {
         self.reread_refused.retain(|refused| *refused != package);
         let queued = &mut self.queued;
         let gate = &self.gate;
+        let needs = &mut self.parked_needs;
+        let counted = &mut self.parked_counted;
         self.parked.retain(|parked| {
-            let keep = !gone.contains(&parked.recipe);
-            if !keep && parked.counted {
+            // Taken meanwhile: let go here as well.
+            if !needs.contains_key(parked) {
+                return false;
+            }
+            if !gone.contains(&parked.recipe) {
+                return true;
+            }
+            needs.remove(parked);
+            if parked.counted {
+                *counted -= 1;
                 queued.remove(&queue_key(parked.recipe, parked.variant));
                 gate.leave(false);
             }
-            keep
+            false
         });
         let queued = &mut self.queued;
         let gate = &self.gate;
@@ -1014,7 +1038,7 @@ impl ShaderSystem {
     fn release_if_due(&mut self) {
         if self.release_due
             && self.queue.is_empty()
-            && self.parked.is_empty()
+            && self.parked_needs.is_empty()
             && self.in_flight.is_empty()
         {
             self.release_due = false;
@@ -1059,44 +1083,77 @@ impl ShaderSystem {
         }
     }
 
-    /// Parks `parked` until the bytes of `packages` are read again, each asked once.
-    fn park(&mut self, parked: Parked, packages: [Option<PackageId>; 2]) {
+    /// Parks `parked`, of `need`, until the bytes of `packages` are read again, each asked once;
+    /// parked once.
+    fn park(&mut self, parked: Parked, need: Need, packages: [Option<PackageId>; 2]) {
         self.ask_rereads(packages);
-        if !self.parked.contains(&parked) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.parked_needs.entry(parked) {
+            entry.insert(need);
             self.parked.push(parked);
+            self.parked_counted += usize::from(parked.counted);
         }
     }
 
-    /// The creations parked, at the point of service: those whose bytes are back created, those
-    /// whose bytes will not come back let go (as failed in the gate), the others waiting. In place.
-    fn serve_parked(&mut self, device: &GpuDevice) {
-        let mut at = 0;
-        while let Some(parked) = self.parked.get(at).copied() {
-            // `None`: its recipe is gone, or its pipeline was made meanwhile; nothing to create.
-            let bytes = (self.recipe(parked.recipe).is_some()
-                && !self.by_key.contains_key(&(parked.recipe, parked.variant)))
-            .then(|| self.bytes_for(parked.recipe));
-            if let Some(BytesFor::ReadAgain(packages)) = bytes {
-                // It still waits; a reading again lost is asked again.
-                self.ask_rereads(packages);
-                at += 1;
-                continue;
-            }
-            let _ = self.parked.remove(at);
-            if parked.counted {
-                self.queued
-                    .remove(&queue_key(parked.recipe, parked.variant));
-            }
-            match bytes {
-                Some(BytesFor::Held) => {
-                    let gate = GateEntry::of(parked.counted, parked.need == Need::ForLoad);
-                    let _ = self.create(device, parked.recipe, parked.variant, parked.need, gate);
-                }
-                // Gone, or its bytes will never come back: it is not created.
-                _ if parked.counted => self.gate.leave(bytes == Some(BytesFor::Refused)),
-                _ => {}
-            }
+    /// Takes `parked` out of the creations that wait, if it waits: its place in `parked` let go at
+    /// the next point of service.
+    fn unpark(&mut self, parked: Parked) {
+        if self.parked_needs.remove(&parked).is_some() && parked.counted {
+            self.parked_counted -= 1;
+            self.queued
+                .remove(&queue_key(parked.recipe, parked.variant));
         }
+    }
+
+    /// The creations in flight `shader.prepare.in_flight` allows.
+    fn in_flight_limit(&self) -> usize {
+        usize::try_from(self.config.in_flight).unwrap_or(usize::MAX)
+    }
+
+    /// The creations parked, at the point of service, in one pass: those whose bytes are back
+    /// created as `shader.prepare.in_flight` allows (the others wait for the next point), those
+    /// whose bytes will not come back let go (as failed in the gate), the others waiting. In
+    /// place: the list is lent back.
+    fn serve_parked(&mut self, device: &GpuDevice) {
+        let limit = self.in_flight_limit();
+        let mut parked = core::mem::take(&mut self.parked);
+        parked.retain(|parked| self.serve_one_parked(device, *parked, limit));
+        // None is parked while they are served; kept after them should one be.
+        parked.append(&mut self.parked);
+        self.parked = parked;
+    }
+
+    /// Serves one creation parked (`serve_parked`): whether it still waits.
+    fn serve_one_parked(&mut self, device: &GpuDevice, parked: Parked, limit: usize) -> bool {
+        // Taken meanwhile (escalated by a request, or a second place of the same creation).
+        let Some(&need) = self.parked_needs.get(&parked) else {
+            return false;
+        };
+        // `None`: its recipe is gone, or its pipeline was made meanwhile; nothing to create.
+        let bytes = (self.recipe(parked.recipe).is_some()
+            && !self.by_key.contains_key(&(parked.recipe, parked.variant)))
+        .then(|| self.bytes_for(parked.recipe));
+        match bytes {
+            // It still waits; a reading again lost is asked again.
+            Some(BytesFor::ReadAgain(packages)) => {
+                self.ask_rereads(packages);
+                return true;
+            }
+            // Its bytes are back, but the creations in flight are at their limit: it waits for
+            // a place, at a next point of service.
+            Some(BytesFor::Held) if self.in_flight.len() >= limit => return true,
+            _ => {}
+        }
+        self.unpark(parked);
+        match bytes {
+            Some(BytesFor::Held) => {
+                let gate = GateEntry::of(parked.counted, need == Need::ForLoad);
+                let _ = self.create(device, parked.recipe, parked.variant, need, gate);
+            }
+            // Gone, or its bytes will never come back: it is not created.
+            _ if parked.counted => self.gate.leave(bytes == Some(BytesFor::Refused)),
+            _ => {}
+        }
+        false
     }
 
     /// Asks each of `packages` read again, once ([`Self::ask_reread`]).
@@ -1267,10 +1324,9 @@ impl ShaderSystem {
                     let parked = Parked {
                         recipe,
                         variant,
-                        need,
                         counted: false,
                     };
-                    self.park(parked, packages);
+                    self.park(parked, need, packages);
                 }
                 BytesFor::Refused => {}
             }
@@ -1290,8 +1346,10 @@ impl ShaderSystem {
             let _ = self.queue.take_next();
         } else if queued {
             // Parked from the queue for its bytes, now held: taken out of the parked.
-            self.parked.retain(|parked| {
-                !(parked.counted && queue_key(parked.recipe, parked.variant) == key)
+            self.unpark(Parked {
+                recipe,
+                variant,
+                counted: true,
             });
         }
         queued
@@ -1570,8 +1628,10 @@ impl ShaderSystem {
         if !self.paused {
             self.serve_parked(device);
         }
-        let limit = usize::try_from(self.config.in_flight).unwrap_or(usize::MAX);
-        while !self.paused && self.in_flight.len() < limit {
+        // The creations parked from the queue keep their place among those in flight: no more
+        // leave the queue than the limit while they wait.
+        let limit = self.in_flight_limit();
+        while !self.paused && self.in_flight.len() + self.parked_counted < limit {
             let Some(item) = self.queue.take_next() else {
                 break;
             };
@@ -1603,10 +1663,9 @@ impl ShaderSystem {
                     let parked = Parked {
                         recipe: item.recipe,
                         variant,
-                        need: Need::ForLoad,
                         counted: true,
                     };
-                    self.park(parked, packages);
+                    self.park(parked, Need::ForLoad, packages);
                 }
                 BytesFor::Refused => self.gate.leave(true),
             }
@@ -1669,7 +1728,7 @@ impl ShaderSystem {
     /// The creations still waiting in the queue of the gate, and those in flight.
     pub fn waiting(&self) -> (u32, u32) {
         (
-            t3dd_base::saturated_u32(self.queue.len().saturating_add(self.parked.len())),
+            t3dd_base::saturated_u32(self.queue.len().saturating_add(self.parked_counted)),
             t3dd_base::saturated_u32(self.in_flight.len()),
         )
     }
