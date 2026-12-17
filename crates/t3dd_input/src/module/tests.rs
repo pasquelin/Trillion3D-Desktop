@@ -216,9 +216,8 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     )?;
     let commands = commands_of(&host)?;
     prepare(&mut host, &scheduler, &commands, &[], (&|_| true, clock))?;
-    let mut world = test_world(types_of(&host))?;
+    let mut world = installed_world(&mut host)?;
     let mut ctx = ServiceContext::main(&mut world);
-    install(&mut host, &mut ctx)?;
     // The witness wrote on the ring of the window: it was offered open, of the producer
     // `Window`.
     assert_eq!(host.board().state_of(INPUT), Some(ModuleState::On));
@@ -240,6 +239,13 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     assert_eq!(scheduler.thread_list().len(), threads);
     scheduler.stop();
     Ok(())
+}
+
+/// A world of the types of `host`, the modules `host` prepared installed in it.
+fn installed_world(host: &mut ModuleHost) -> Outcome<World> {
+    let mut world = test_world(types_of(host))?;
+    install(host, &mut ServiceContext::main(&mut world))?;
+    Ok(world)
 }
 
 /// The host of `present` and the registry of its commands, the board of the host published
@@ -275,9 +281,8 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
-    let mut world = test_world(types_of(&host))?;
+    let mut world = installed_world(&mut host)?;
     let mut ctx = ServiceContext::main(&mut world);
-    install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
     // Every producer, the door of the injection open; no module takes the ring of the window:
     // it stays closed.
@@ -378,9 +383,8 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
-    let mut world = test_world(types_of(&host))?;
+    let mut world = installed_world(&mut host)?;
     let mut ctx = ServiceContext::main(&mut world);
-    install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let second = listed.devices.get(1).ok_or("a second injected device")?;
@@ -687,6 +691,22 @@ fn change(
     Ok(report.settings_told)
 }
 
+/// Lowers the interval of the reports of `host` to `SHORT_INTERVAL_MS` in operation, by
+/// `change`: told to the one set of the module.
+fn lower_report_interval(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    service: &mut SettingsService,
+    commands: &Registry,
+) -> Outcome {
+    let lowered = (
+        InputBaseSettings::REPORT_INTERVAL_MS_NAME,
+        SettingValue::Unsigned(u64::from(SHORT_INTERVAL_MS)),
+    );
+    assert_eq!(change(host, ctx, service, commands, lowered)?, 1);
+    Ok(())
+}
+
 /// The line of the producer `name`, as `input.status` says it.
 fn producer_line(
     state: &InputState,
@@ -729,11 +749,7 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
         mut lease,
     } = running_with_window(&P_RULES_LENDER, &LENT_TO_RULES)?;
     let mut ctx = ServiceContext::main(&mut world);
-    let window = lease
-        .value_mut()
-        .downcast_mut::<ProducerRing>()
-        .ok_or("the ring of the window")?;
-    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
+    let (window, keyboard) = ring_with_keyboard(&mut lease)?;
     // By default, the time of the system is taken within the skew.
     window.front(
         keyboard,
@@ -859,10 +875,7 @@ fn background_keep_writes_presses_after_focus_loss() -> Outcome {
         mut lease,
     } = running_with_window(&P_BACKGROUND_LENDER, &LENT_TO_BACKGROUND)?;
     let mut ctx = ServiceContext::main(&mut world);
-    let window = lease
-        .value_mut()
-        .downcast_mut::<ProducerRing>()
-        .ok_or("the ring of the window")?;
+    let window = window_ring(&mut lease)?;
     // The ring stops no press: it tells the producers, by the word they read, whether to write
     // them. With `ignore`, by default, the word follows the focus.
     assert!(!window.set_process_focus(false));
@@ -939,9 +952,8 @@ fn input_off_costs_nothing() -> Outcome {
     let commands = commands_of(&host)?;
     assert!(commands.find("input.status").is_some());
     prepare(&mut host, &scheduler, &commands, &[], (&|_| false, clock))?;
-    let mut world = test_world(types_of(&host))?;
+    let mut world = installed_world(&mut host)?;
     let mut ctx = ServiceContext::main(&mut world);
-    install(&mut host, &mut ctx)?;
     let counted = allocations_of!(|| {
         for _ in 0..OFF_SERVICE_POINTS {
             host.serve(&mut ctx, unbounded());
@@ -1023,9 +1035,8 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     let threads = scheduler.thread_list().len();
     let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
-    let mut world = test_world(types_of(&host))?;
+    let mut world = installed_world(&mut host)?;
     let mut ctx = ServiceContext::main(&mut world);
-    install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
     assert_eq!(scheduler.thread_list().len(), threads + 1);
     let mut gate = CommandGate::open(&registry)?;
@@ -1196,9 +1207,7 @@ fn running_with(
 ) -> Outcome<(Scheduler, ModuleHost, World, CommandGate)> {
     let scheduler = test_scheduler(&CpuTopology::given_one_level(TEST_CORES)?)?;
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
-    let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install(&mut host, &mut ctx)?;
+    let world = installed_world(&mut host)?;
     let gate = CommandGate::open(&registry)?;
     Ok((scheduler, host, world, gate))
 }
@@ -1648,6 +1657,21 @@ fn rings_left(out: &RingsOut) -> Outcome<InputRings> {
         .ok_or_else(|| "the rings of the module left to the test".into())
 }
 
+/// The ring of the window `lease` holds.
+fn window_ring(lease: &mut OfferLease) -> Outcome<&mut ProducerRing> {
+    Ok(lease
+        .value_mut()
+        .downcast_mut::<ProducerRing>()
+        .ok_or("the ring of the window")?)
+}
+
+/// The ring of the window `lease` holds, a keyboard attached to it at 1.
+fn ring_with_keyboard(lease: &mut OfferLease) -> Outcome<(&mut ProducerRing, AttachedDevice)> {
+    let window = window_ring(lease)?;
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
+    Ok((window, keyboard))
+}
+
 /// Attaches a device of `kind` named `name` to the ring of the window, at `at`.
 fn attach_to_window(
     window: &mut ProducerRing,
@@ -1711,6 +1735,20 @@ fn overflow(ring: &mut ProducerRing, keyboard: AttachedDevice, at: u64, more: u3
     Err("the ring of the window fills".into())
 }
 
+/// Plays the boundary on `rings` past every time, without an allocation, then a service point
+/// of `host`: what `heard` heard since, on `commands`.
+fn served_and_said(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    rings: &mut InputRings,
+    heard: &mut Heard,
+    commands: &Registry,
+) -> Vec<(usize, EventPayload)> {
+    assert_eq!(boundary(rings, u64::MAX), 0);
+    host.serve(ctx, unbounded());
+    heard.since(commands, usize::MAX)
+}
+
 /// Plays the boundary on `rings` at `now`: the allocations it made.
 fn boundary(rings: &mut InputRings, now: u64) -> u64 {
     allocations_of!(|| {
@@ -1746,10 +1784,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     )?;
     let mut rings = rings_left(&DEVICES_RINGS)?;
     let mut heard = Heard::of(&commands, &["input.device.added", "input.device.removed"])?;
-    let window = lease
-        .value_mut()
-        .downcast_mut::<ProducerRing>()
-        .ok_or("the ring of the window")?;
+    let window = window_ring(&mut lease)?;
     // A keyboard attached: said when the boundary hands its attach over, not before; the
     // boundary allocates nothing.
     let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 10)?;
@@ -1912,11 +1947,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     let mut rings = rings_left(&OVERFLOWS_RINGS)?;
     let mut heard = Heard::of(&commands, &["input.ring_overflowed"])?;
     let mut ctx = ServiceContext::main(&mut world);
-    let window = lease
-        .value_mut()
-        .downcast_mut::<ProducerRing>()
-        .ok_or("the ring of the window")?;
-    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
+    let (window, keyboard) = ring_with_keyboard(&mut lease)?;
     // An overflow the boundary has not seen yet asks nothing: nothing is said.
     let first = overflow(window, keyboard, 10, 2)?;
     host.serve(&mut ctx, unbounded());
@@ -1935,30 +1966,19 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     assert_eq!((*since, *total), (first, first));
     // More within the interval: counted, said by nobody.
     let second = overflow(window, keyboard, 20, 0)?;
-    assert_eq!(boundary(&mut rings, u64::MAX), 0);
-    host.serve(&mut ctx, unbounded());
-    assert!(heard.since(&commands, usize::MAX).is_empty());
+    assert!(served_and_said(&mut host, &mut ctx, &mut rings, &mut heard, &commands).is_empty());
     assert_eq!(
         producer_line(&*ctx.world.resource::<InputState>()?, WINDOW)?.overflowed,
         first + second
     );
     // The interval lowered in operation, then past: the next overflow is said with the one that
     // waited.
-    let lowered = (
-        InputBaseSettings::REPORT_INTERVAL_MS_NAME,
-        SettingValue::Unsigned(u64::from(SHORT_INTERVAL_MS)),
-    );
-    assert_eq!(
-        change(&mut host, &mut ctx, &mut service, &commands, lowered)?,
-        1
-    );
+    lower_report_interval(&mut host, &mut ctx, &mut service, &commands)?;
     std::thread::sleep(std::time::Duration::from_millis(u64::from(
         SHORT_INTERVAL_MS,
     )));
     let third = overflow(window, keyboard, 30, 1)?;
-    assert_eq!(boundary(&mut rings, u64::MAX), 0);
-    host.serve(&mut ctx, unbounded());
-    let said = heard.since(&commands, usize::MAX);
+    let said = served_and_said(&mut host, &mut ctx, &mut rings, &mut heard, &commands);
     let [(0, [0, since, total, later, 0, 0])] = said.as_slice() else {
         return Err(format!("one more overflow of the window said: {said:?}").into());
     };
@@ -2019,24 +2039,11 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     let mut ctx = ServiceContext::main(&mut world);
     // The interval the module runs with, lowered in operation before any overflow: the low
     // bound of the setting, so that the wait for the due is short.
-    let lowered = (
-        InputBaseSettings::REPORT_INTERVAL_MS_NAME,
-        SettingValue::Unsigned(u64::from(SHORT_INTERVAL_MS)),
-    );
-    assert_eq!(
-        change(&mut host, &mut ctx, &mut service, &commands, lowered)?,
-        1
-    );
-    let window = lease
-        .value_mut()
-        .downcast_mut::<ProducerRing>()
-        .ok_or("the ring of the window")?;
-    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
+    lower_report_interval(&mut host, &mut ctx, &mut service, &commands)?;
+    let (window, keyboard) = ring_with_keyboard(&mut lease)?;
     // A first overflow, said at once: nothing waits, no due.
     let mut total = overflow(window, keyboard, 10, 0)?;
-    assert_eq!(boundary(&mut rings, u64::MAX), 0);
-    host.serve(&mut ctx, unbounded());
-    let said = heard.since(&commands, usize::MAX);
+    let said = served_and_said(&mut host, &mut ctx, &mut rings, &mut heard, &commands);
     let [(0, [0, _, _, told, 0, 0])] = said.as_slice() else {
         return Err(format!("one overflow of the window said: {said:?}").into());
     };
@@ -2048,9 +2055,7 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     let mut second = None;
     for at in 20..20 + WITHIN_TRIES {
         let more = overflow(window, keyboard, at, 1)?;
-        assert_eq!(boundary(&mut rings, u64::MAX), 0);
-        host.serve(&mut ctx, unbounded());
-        let said = heard.since(&commands, usize::MAX);
+        let said = served_and_said(&mut host, &mut ctx, &mut rings, &mut heard, &commands);
         match said.as_slice() {
             [] => {
                 second = Some(more);
@@ -2146,11 +2151,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
     report.tell();
     assert_eq!(report.due, None, "no overflow, no due");
     // An overflow said at its service: nothing waits, no due either.
-    let window = lease
-        .value_mut()
-        .downcast_mut::<ProducerRing>()
-        .ok_or("the ring of the window")?;
-    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
+    let (window, keyboard) = ring_with_keyboard(&mut lease)?;
     let overflowed = overflow(window, keyboard, 10, 0)?;
     report.tell();
     let window_told = report.told.first().map(|told| told.count);
@@ -2187,9 +2188,8 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         let commands = commands_of(&host)?;
         let only_input = |name: ModuleName| name == MODULE_NAME;
         prepare(&mut host, &scheduler, &commands, &[], (&only_input, clock))?;
-        let mut world = test_world(types_of(&host))?;
+        let mut world = installed_world(&mut host)?;
         let mut ctx = ServiceContext::main(&mut world);
-        install(&mut host, &mut ctx)?;
         assert_eq!(host.board().state_of(INPUT), Some(ModuleState::On));
         if present.len() > 1 {
             assert_eq!(host.board().state_of(WINDOW), Some(ModuleState::Off));
