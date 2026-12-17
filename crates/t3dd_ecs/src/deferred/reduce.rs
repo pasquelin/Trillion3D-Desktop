@@ -292,8 +292,9 @@ fn add_present<V: PairwiseSum>(a: Option<V>, b: Option<V>) -> Option<V> {
     }
 }
 
-/// The sum of `values` by pairs aligned on their rank, in place, the tree that `pairwise_by` describes.
-/// `None` for no value.
+/// The sum of `values` by pairs aligned on their rank, level by level, in place: at each
+/// level the neighbours 2i and 2i + 1 are added, the last one passing alone when the count is
+/// odd. `None` for no value.
 pub fn pairwise<V: PairwiseSum>(values: &mut [V]) -> Option<V> {
     pairwise_by(values, |left, right| left + right)
 }
@@ -358,24 +359,27 @@ mod tests {
     }
 
     /// Both sums add the neighbours of each level in the order of their ranks, the odd last
-    /// one passing alone, absent values letting the other pass: five values give
-    /// `((a + b) + (c + d)) + e`, to the bit. In place, they allocate nothing.
+    /// one passing alone, absent values letting the other pass, to the bit; values chosen so
+    /// that a sum from left to right gives another result. In place, they allocate nothing.
     #[test]
     fn sums_by_pairs_keep_the_rank_tree_and_allocate_nothing() {
         let [a, b, c, d, e] = [1e8_f32, 1.0, -1e8, 3.0, 0.5];
         let expected = Some((((a + b) + (c + d)) + e).to_bits());
+        assert_ne!(expected, Some(((((a + b) + c) + d) + e).to_bits()));
         let mut values = [a, b, c, d, e];
+        let [p, q, r, s, t] = [1.0_f32, 1.0, 1.0, 1e8, -1e8];
         let mut present = [
-            Some(a),
-            Some(b),
+            Some(p),
+            Some(q),
             None,
-            Some(c),
-            Some(d),
+            Some(r),
+            Some(s),
             None,
-            Some(e),
+            Some(t),
             None,
         ];
-        let expected_present = Some((((a + b) + c) + (d + e)).to_bits());
+        let expected_present = Some((((p + q) + r) + (s + t)).to_bits());
+        assert_ne!(expected_present, Some(((((p + q) + r) + s) + t).to_bits()));
         let mut sums = (None, None);
         let allocations = t3dd_base::test_support::allocations_of!(|| {
             sums = (pairwise(&mut values), pairwise_present(&mut present));
