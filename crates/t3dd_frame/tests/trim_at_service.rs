@@ -122,6 +122,7 @@ fn trial_world(returns_to_system: bool) -> World {
 /// The graph of service of a track of `world`, compiled for it and bound to it: the nodes of the
 /// trim of its stores, a node before node S5 that swells the lanes of the lent slots and writes
 /// what it saw in `seen`, and a node after it that reads them back.
+#[track_caller]
 fn trimmed_service(rig: &Rig, world: &mut World, seen: &Arc<Seen>) -> ServiceGraph {
     let (before, after) = (Arc::clone(seen), Arc::clone(seen));
     let template = ServiceTemplate::track()
@@ -156,26 +157,27 @@ fn trimmed_service(rig: &Rig, world: &mut World, seen: &Arc<Seen>) -> ServiceGra
     }
 }
 
-/// Adds a track `name` whose world returns memory to the system or not, whose graph of service
-/// is `trimmed_service`'s.
-fn add_trimmed_track(
-    rig: &mut Rig,
-    name: &str,
-    returns_to_system: bool,
-    seen: &Arc<Seen>,
-) -> TrackId {
+/// A rig of two workers of frame with one track `name`, whose world returns memory to the system
+/// or not and whose graph of service is `trimmed_service`'s: the rig, what its nodes around node
+/// S5 see, the track, and the time of the conductor once it is added.
+#[track_caller]
+fn trimmed_rig(name: &str, returns_to_system: bool) -> (Rig, Arc<Seen>, TrackId, Nanos) {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let seen = Arc::new(Seen::default());
     let mut world = trial_world(returns_to_system);
-    let service = trimmed_service(rig, &mut world, seen);
+    let service = trimmed_service(&rig, &mut world, &seen);
     let graphs = TrackGraphs {
         step: step_graph(&rig.scheduler, &Arc::new(Probe::default())),
         service,
         more: Vec::new(),
     };
     let spec = spec(name, Rate::whole(120), StepMode::Fixed, false);
-    match rig.conductor.add_track(&rig.scheduler, spec, world, graphs) {
+    let track = match rig.conductor.add_track(&rig.scheduler, spec, world, graphs) {
         Ok(track) => track,
         Err(error) => panic!("the track was not added: {error}"),
-    }
+    };
+    let start = rig.conductor.time();
+    (rig, seen, track, start)
 }
 
 /// Plays one lot of service of `track` that trims, at `now`, until it came back.
@@ -247,10 +249,7 @@ const STORE_NODE: &str = "ecs.trim.store";
 #[test]
 fn trim_nodes_plan_nothing_without_trim() {
     within_alone(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "trim_test.nodes", true, &seen);
-        let start = rig.conductor.time();
+        let (mut rig, _, track, start) = trimmed_rig("trim_test.nodes", true);
         // A request left raised by a lot that failed, and chunks emptied: a lot of service
         // without the trim walks no store, and the world keeps its room.
         empty_chunks(&mut rig, track);
@@ -302,10 +301,7 @@ fn trim_nodes_plan_nothing_without_trim() {
 fn free_slots_are_trimmed_on_a_worker() {
     within(|| {
         let conductor = std::thread::current().id();
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "trim_test.slots", true, &seen);
-        let start = rig.conductor.time();
+        let (mut rig, seen, track, start) = trimmed_rig("trim_test.slots", true);
         rig.settle(start);
         let free = free_slots(&rig, track);
         assert!(free > 0, "the slots of a track at rest are free");
@@ -327,10 +323,7 @@ fn free_slots_are_trimmed_on_a_worker() {
 #[test]
 fn no_slot_moves_without_the_trim_request() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "trim_test.no_request", true, &seen);
-        let start = rig.conductor.time();
+        let (mut rig, seen, track, start) = trimmed_rig("trim_test.no_request", true);
         rig.settle(start);
         let free = free_slots(&rig, track);
         serve_once(&mut rig, track, start);
@@ -345,10 +338,7 @@ fn no_slot_moves_without_the_trim_request() {
 #[test]
 fn no_slot_moves_where_memory_never_returns() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "trim_test.kept", false, &seen);
-        let start = rig.conductor.time();
+        let (mut rig, seen, track, start) = trimmed_rig("trim_test.kept", false);
         rig.settle(start);
         let free = free_slots(&rig, track);
         trim_once(&mut rig, track, start);
@@ -395,10 +385,7 @@ impl ServiceSource for SwitchOnce {
 #[test]
 fn an_authority_switch_passes_with_the_service_graph_bound() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "trim_test.authority", true, &seen);
-        let start = rig.conductor.time();
+        let (mut rig, _, track, start) = trimmed_rig("trim_test.authority", true);
         rig.settle(start);
         let Some(home) = rig.conductor.track_lot(track) else {
             panic!("the track is home");
@@ -461,10 +448,7 @@ fn an_authority_switch_passes_with_the_service_graph_bound() {
 #[test]
 fn a_trim_allocates_nothing_on_the_conductor() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let seen = Arc::new(Seen::default());
-        let track = add_trimmed_track(&mut rig, "trim_test.conductor", true, &seen);
-        let start = rig.conductor.time();
+        let (mut rig, seen, track, start) = trimmed_rig("trim_test.conductor", true);
         rig.settle(start);
         let free = free_slots(&rig, track);
         // A first trim, off the count: what a first lot of service makes once.
