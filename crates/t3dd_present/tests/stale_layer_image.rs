@@ -21,7 +21,8 @@
 #[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
 mod one_test_on_main;
 
-/// The device of Metal the programs of tests of a window share.
+/// What the programs of tests of a window share: the device of Metal, the name of what they make,
+/// and their outputs.
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod common;
 

@@ -378,8 +378,9 @@ fn each_position_of_an_array_of_time_codes_fits_the_new_format() -> Outcome {
     };
     let errors = read_into(&mut track, &ntsc_and_stamps("00:01:00;02", "00:01:00:00"));
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TextInvalid, path(&[2])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TextInvalid, path(&[2])?)),
+        "{errors:?}"
     );
     assert_eq!(track.format, FILM);
     assert_eq!(track.stamps, TimecodePair([MINUTE, MINUTE]));

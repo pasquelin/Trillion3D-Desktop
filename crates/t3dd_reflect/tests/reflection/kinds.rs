@@ -170,10 +170,7 @@ fn kinds_refuse_what_is_not_their_form() -> Outcome {
     ];
     for (name, event, refusal, rank) in cases {
         let mut kinds = Kinds::default();
-        let errors = read_into(
-            &mut kinds,
-            &[E::TableStart, E::Key(name), event, E::TableEnd],
-        );
+        let errors = read_into(&mut kinds, &one_field(name, &[event]));
         assert_eq!(
             the_only_refusal(&errors),
             Some((refusal, path(&[rank])?)),
@@ -217,15 +214,7 @@ fn a_time_code_checked_against_its_neighbor_format() -> Outcome {
     assert_eq!(kinds.source_format, ntsc()?);
     // Without the drop-frame rule, the semicolon is refused.
     let mut film = Kinds::default();
-    let errors = read_into(
-        &mut film,
-        &[
-            E::TableStart,
-            E::Key("mark"),
-            E::Text("00:00:01;00"),
-            E::TableEnd,
-        ],
-    );
+    let errors = read_into(&mut film, &one_field("mark", &[E::Text("00:00:01;00")]));
     assert_eq!(errors[0].error, ReflectError::TextInvalid);
     assert_eq!(film.source_format, FILM);
     assert_eq!(film.mark, MIDNIGHT);
