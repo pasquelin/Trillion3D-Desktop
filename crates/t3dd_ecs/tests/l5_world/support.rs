@@ -2,6 +2,8 @@
 //! derived, their declarations written by hand, as the derivation of `Component` will write
 //! them.
 
+#[path = "../common/cell_position.rs"]
+mod cell_position;
 #[path = "../common/mix.rs"]
 mod mix;
 pub use crate::rows_rules::rules;
@@ -14,9 +16,9 @@ use t3dd_ecs::test_support::give;
 pub use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError, EntityHandle,
-    Event, EventDecl, FrozenTypes, GroupKey, OnTargetDestroyed, QueryFilter, RelationDecl,
-    RelationOrder, RelationTargets, Resource, ResourceDecl, ResourceSet, Role, StableIdentity,
-    Storage, Tracking, TypeRegistry, World,
+    Event, EventDecl, FrozenTypes, OnTargetDestroyed, QueryFilter, RelationDecl, RelationOrder,
+    RelationTargets, Resource, ResourceDecl, ResourceSet, StableIdentity, Storage, TypeRegistry,
+    World,
 };
 use t3dd_reflect::Reflect;
 
@@ -44,11 +46,6 @@ pub struct Health(pub u32);
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(name = "game.frozen")]
 pub struct Frozen;
-
-/// The cell of an entity, a key that groups the rows of its archetype.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
-#[reflect(name = "game.cell")]
-pub struct Cell(pub u32);
 
 /// A mood, kept by key, outside the archetypes.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
@@ -108,17 +105,7 @@ impl RelationOrder for ChildOf {
     }
 }
 
-impl GroupKey for Cell {
-    fn group_value(&self) -> u128 {
-        u128::from(self.0)
-    }
-}
-
-impl Component for Position {
-    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Position>()
-        .with_role(Role::Authored)
-        .with_tracking(Tracking::Rows);
-}
+cell_position::cell_and_position!("game.cell");
 
 impl Component for Velocity {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Velocity>();
@@ -130,11 +117,6 @@ impl Component for Health {
 
 impl Component for Frozen {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Frozen>();
-}
-
-impl Component for Cell {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of_cloneable::<Cell>().with_group_key::<Cell>();
 }
 
 impl Component for Mood {

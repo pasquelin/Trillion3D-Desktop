@@ -158,6 +158,11 @@ pub mod codes {
         /// type already holds: the name is what finds the reader again after new keys
         /// (`World::event_reader`), so it is held once per type.
         pub EVENT_READER_NAME_TAKEN = "ecs.event_reader_name_taken";
+        /// The world is the one a running pair of tracks holds as its reference: a passage of
+        /// entities, a reload of the types or a restore of a photo would change what the other
+        /// machine compares with. In the domain `world`: the refusal says the state of a world,
+        /// read by commands of several domains (docs/design/ecs.md amendment 75 point 16).
+        pub PAIR_RUNNING = "world.pair_running";
         /// A warning, never a refusal: the rows left empty in the last chunks of the
         /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
         /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
@@ -244,6 +249,14 @@ pub enum RekeyRefusal {
     /// empty, a keyed store or a store of links that holds values, a resource placed, or a queue
     /// of events that holds events.
     TypeGone,
+    /// The world changed since the new keys were prepared (`World::prepare_rekey`): its version
+    /// moved, the freeze of its types changed, an archetype was made, or a rule the tables of
+    /// the new keys are made with (`TableRules`: the size of a chunk and what its rule reads,
+    /// the page, the retention of the events) changed, in force or given; the tables prepared no
+    /// longer match it.
+    ChangedSincePrepared,
+    /// The new keys were prepared for another world: their tables are of that world.
+    PreparedForAnotherWorld,
 }
 
 impl RekeyRefusal {
@@ -258,6 +271,8 @@ impl RekeyRefusal {
             Self::LayoutChanged => "has another shape, version or type of value in the new types",
             Self::DeclarationChanged => "is declared otherwise in the new types",
             Self::TypeGone => "is absent from the new types and the world still holds it",
+            Self::ChangedSincePrepared => "the world changed since the new keys were prepared",
+            Self::PreparedForAnotherWorld => "the new keys were prepared for another world",
         }
     }
 
@@ -278,6 +293,12 @@ impl RekeyRefusal {
             }
             Self::TypeGone => {
                 "declare it again, or take it out of the world (its entities, its values, its resource, its events) first"
+            }
+            Self::ChangedSincePrepared => {
+                "prepare the new keys again (`World::prepare_rekey`) at the boundary that applies them"
+            }
+            Self::PreparedForAnotherWorld => {
+                "prepare the new keys on the world that applies them (`World::prepare_rekey`)"
             }
         }
     }
@@ -589,6 +610,9 @@ pub enum EcsError {
         /// The name of the reader.
         name: &'static str,
     },
+    /// `world.pair_running`: the world carries the mark of a running pair
+    /// (`WorldCells::pair_running`).
+    PairRunning,
 }
 
 impl From<ReflectError> for EcsError {
@@ -677,6 +701,7 @@ impl HasErrorCode for EcsError {
             Self::RekeyRefused { .. } => codes::REKEY_REFUSED,
             Self::TypesChanged => codes::TYPES_CHANGED,
             Self::EventReaderNameTaken { .. } => codes::EVENT_READER_NAME_TAKEN,
+            Self::PairRunning => codes::PAIR_RUNNING,
         }
     }
 }
@@ -895,7 +920,13 @@ impl fmt::Display for EcsError {
                 let cause = reason.cause();
                 match (reason, ty) {
                     (RekeyRefusal::SharesAlive { shares }, _) => write!(f, "{shares} {cause}")?,
-                    (RekeyRefusal::DeferredPending, _) | (_, None) => f.write_str(cause)?,
+                    (
+                        RekeyRefusal::DeferredPending
+                        | RekeyRefusal::ChangedSincePrepared
+                        | RekeyRefusal::PreparedForAnotherWorld,
+                        _,
+                    )
+                    | (_, None) => f.write_str(cause)?,
                     (_, Some(ty)) => write!(f, "the type `{ty}` {cause}")?,
                 }
                 write!(f, "; {}", reason.remedy())
@@ -906,6 +937,9 @@ impl fmt::Display for EcsError {
             Self::EventReaderNameTaken { event, name } => write!(
                 f,
                 "a reader of the events `{event}` named `{name}` is held already: a name finds its reader again after a reload, so it is held once per type; read through that reader (`World::event_reader`), or give this one another name"
+            ),
+            Self::PairRunning => f.write_str(
+                "this world is the reference of a running pair of tracks: passing entities, reloading its types or restoring a photo would change what the other machine compares with; stop the pair first",
             ),
         }
     }
@@ -1047,6 +1081,7 @@ mod tests {
                 event: "a.b",
                 name: "a.reader",
             },
+            EcsError::PairRunning,
         ];
         // The codes of the errors, then those the world only says.
         assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());
@@ -1176,6 +1211,8 @@ mod tests {
             (RekeyRefusal::LayoutChanged, "`a.b`"),
             (RekeyRefusal::DeclarationChanged, "`a.b`"),
             (RekeyRefusal::TypeGone, "`a.b`"),
+            (RekeyRefusal::ChangedSincePrepared, "prepare_rekey"),
+            (RekeyRefusal::PreparedForAnotherWorld, "another world"),
         ] {
             let error = EcsError::RekeyRefused {
                 ty: Some("a.b"),

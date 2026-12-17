@@ -26,7 +26,7 @@ use common::{
     written_then_closed,
 };
 #[cfg(feature = "rmcp")]
-use common::{PIPE, line_of, on_rmcp};
+use common::{RmcpClient, line_of, on_rmcp, read_to_end};
 use serde_json::{Value, json};
 use t3dd_command::test_support::surface_modules::{
     MODULES, PLANT_NAME, compositions, every, registry,
@@ -796,12 +796,46 @@ fn called_within(
         .map_err(|_| "the call did not end in time")?)
 }
 
+/// The reply of HTTP `server` gives to `exchange`, each call served without the server, then
+/// finished.
+fn http_replied(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpReply {
+    let step = answer_http(server, exchange);
+    answered_http(step, server)
+}
+
+/// [`http_replied`] to a `POST` of `message`.
+fn http_posted(server: &mut McpServer, message: &Value) -> HttpReply {
+    http_replied(server, &post(message.to_string().as_bytes()))
+}
+
+/// A `POST` of the call `message` to `server`, whose host is called on a thread of its own, as
+/// the server of HTTP does: what that thread answers.
+fn http_call_in_thread(
+    server: &mut McpServer,
+    message: &Value,
+) -> Outcome<std::sync::mpsc::Receiver<HttpCalled>> {
+    let body = message.to_string();
+    let HttpStep::Call(call) = answer_http(server, &post(body.as_bytes())) else {
+        return Err("a call to serve without the server".into());
+    };
+    Ok(call_in_thread(call))
+}
+
+/// The reply of HTTP `server` gives once the host answered `calling` on its thread, within
+/// [`FACT_WAIT`], and the call is finished.
+fn http_finished(
+    server: &mut McpServer,
+    calling: &std::sync::mpsc::Receiver<HttpCalled>,
+) -> Outcome<HttpReply> {
+    let called = called_within(calling, FACT_WAIT)?;
+    Ok(answered_http(finish_http(server, called), server))
+}
+
 #[test]
 fn http_of_the_plan_b() -> Outcome {
     let (mut server, _host) = mcp_over(&[], McpSettings::default())?;
     let list = br#"{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}"#;
-    let step = answer_http(&mut server, &exchange("POST", Some("tools/list"), list));
-    let reply = answered_http(step, &mut server);
+    let reply = http_replied(&mut server, &exchange("POST", Some("tools/list"), list));
     assert_eq!(reply.status, 200);
     assert_eq!(reply.content_type, Some("application/json"));
     let page: Value = serde_json::from_slice(&reply.body)?;
@@ -809,20 +843,23 @@ fn http_of_the_plan_b() -> Outcome {
     // A call: prepared, the host called without the server, finished.
     let info = br#"{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                     "params": {"name": "session.info", "arguments": {}}}"#;
-    let HttpStep::Call(call) = answer_http(&mut server, &exchange("POST", None, info)) else {
+    let HttpStep::Call(call) = answer_http(&mut server, &post(info)) else {
         return Err("a call to serve without the server".into());
     };
     let reply = answered_http(finish_http(&mut server, call.call_host()), &mut server);
     let answer: Value = serde_json::from_slice(&reply.body)?;
     assert_eq!(answer["id"], 2);
     assert_eq!(answer["result"]["structuredContent"]["status"], "done");
-    let step = answer_http(&mut server, &exchange("GET", None, b""));
-    assert_eq!(answered_http(step, &mut server).status, 405);
-    let step = answer_http(&mut server, &exchange("POST", Some("tools/call"), list));
-    assert_eq!(answered_http(step, &mut server).status, 400);
+    assert_eq!(
+        http_replied(&mut server, &exchange("GET", None, b"")).status,
+        405
+    );
+    assert_eq!(
+        http_replied(&mut server, &exchange("POST", Some("tools/call"), list)).status,
+        400
+    );
     let notification = br#"{"jsonrpc": "2.0", "method": "notifications/initialized"}"#;
-    let step = answer_http(&mut server, &exchange("POST", None, notification));
-    assert_eq!(answered_http(step, &mut server).status, 202);
+    assert_eq!(http_replied(&mut server, &post(notification)).status, 202);
     // A body longer than `mcp.max_message_bytes` is refused unread.
     let least = least_unsigned(McpSettings::MAX_MESSAGE_BYTES)?;
     let mut small = McpServer::new(
@@ -830,8 +867,7 @@ fn http_of_the_plan_b() -> Outcome {
         McpSettings::default().with_max_message_bytes(least)?,
     );
     let long = vec![b' '; usize::try_from(least)? + 1];
-    let step = answer_http(&mut small, &exchange("POST", None, &long));
-    let reply = answered_http(step, &mut small);
+    let reply = http_replied(&mut small, &post(&long));
     assert_eq!(reply.status, 400);
     let refused: Value = serde_json::from_slice(&reply.body)?;
     assert_eq!(refused["error"]["code"], -32600);
@@ -1630,25 +1666,30 @@ fn an_elicitation_through_command_call_is_asked_again() -> Outcome {
     Ok(())
 }
 
+/// A server of HTTP over `host` under `settings`, its call of `bake.hold` held in the host: the
+/// server, and the thread of that call.
+fn http_held(
+    host: &Jobs,
+    settings: McpSettings,
+) -> Outcome<(McpServer, std::sync::mpsc::Receiver<HttpCalled>)> {
+    let mut server = McpServer::new(Box::new(host.clone()), settings);
+    let calling = http_call_in_thread(&mut server, &call_latest(1, "bake.hold", json!({})))?;
+    drop(host.until(|seen| seen.holding > 0)?);
+    Ok((server, calling))
+}
+
+/// [`http_held`], the server bounded to one call at a time: its one place held.
+fn http_one_place_held(host: &Jobs) -> Outcome<(McpServer, std::sync::mpsc::Receiver<HttpCalled>)> {
+    http_held(host, McpSettings::default().with_concurrent_calls(1)?)
+}
+
 #[test]
 fn http_a_cancel_during_the_call_cancels_the_job_it_launched() -> Outcome {
     let host = Jobs::default();
-    let mut server = McpServer::new(Box::new(host.clone()), McpSettings::default());
-    let hold = call_latest(1, "bake.hold", json!({})).to_string();
-    let HttpStep::Call(call) = answer_http(&mut server, &post(hold.as_bytes())) else {
-        return Err("a call to serve without the server".into());
-    };
-    let calling = call_in_thread(call);
-    drop(host.until(|seen| seen.holding > 0)?);
-    let cancelled = cancel(1).to_string();
-    let reply = answered_http(
-        answer_http(&mut server, &post(cancelled.as_bytes())),
-        &mut server,
-    );
-    assert_eq!(reply.status, 202);
+    let (mut server, calling) = http_held(&host, McpSettings::default())?;
+    assert_eq!(http_posted(&mut server, &cancel(1)).status, 202);
     host.release(&mut host.seen());
-    let called = called_within(&calling, FACT_WAIT)?;
-    let reply = answered_http(finish_http(&mut server, called), &mut server);
+    let reply = http_finished(&mut server, &calling)?;
     // No answer to a cancelled call; the job it launched is cancelled.
     assert_eq!(
         reply.status,
@@ -1663,30 +1704,15 @@ fn http_a_cancel_during_the_call_cancels_the_job_it_launched() -> Outcome {
 #[test]
 fn http_holds_the_bound_of_concurrent_calls() -> Outcome {
     let host = Jobs::default();
-    let mut server = McpServer::new(
-        Box::new(host.clone()),
-        McpSettings::default().with_concurrent_calls(1)?,
-    );
-    let hold = call_latest(1, "bake.hold", json!({})).to_string();
-    let HttpStep::Call(first) = answer_http(&mut server, &post(hold.as_bytes())) else {
-        return Err("a call to serve without the server".into());
-    };
-    let first = call_in_thread(first);
-    drop(host.until(|seen| seen.holding > 0)?);
-    let run = call_latest(2, "bake.run", json!({})).to_string();
-    let HttpStep::Call(second) = answer_http(&mut server, &post(run.as_bytes())) else {
-        return Err("a call to serve without the server".into());
-    };
-    let second = call_in_thread(second);
+    let (mut server, first) = http_one_place_held(&host)?;
+    let second = http_call_in_thread(&mut server, &call_latest(2, "bake.run", json!({})))?;
     // The one place is held: the second call does not reach the host meanwhile.
     let (seen, reached) = host.until_within(ABSENCE_WAIT, |seen| seen.started > 0);
     drop(seen);
     assert!(!reached, "a second call ran past mcp.concurrent_calls");
     host.release(&mut host.seen());
     for calling in [first, second] {
-        let called = called_within(&calling, FACT_WAIT)?;
-        let reply = answered_http(finish_http(&mut server, called), &mut server);
-        assert_eq!(reply.status, 200);
+        assert_eq!(http_finished(&mut server, &calling)?.status, 200);
     }
     assert_eq!(host.seen().started, 2);
     Ok(())
@@ -1868,38 +1894,16 @@ fn a_job_cancelled_just_before_the_end_is_cancelled() -> Outcome {
 #[test]
 fn http_a_call_cancelled_while_it_waits_for_its_place_leaves_at_once() -> Outcome {
     let host = Jobs::default();
-    let mut server = McpServer::new(
-        Box::new(host.clone()),
-        McpSettings::default().with_concurrent_calls(1)?,
-    );
-    let hold = call_latest(1, "bake.hold", json!({})).to_string();
-    let HttpStep::Call(first) = answer_http(&mut server, &post(hold.as_bytes())) else {
-        return Err("a call to serve without the server".into());
-    };
-    let first = call_in_thread(first);
-    drop(host.until(|seen| seen.holding > 0)?);
-    let run = call_latest(2, "bake.run", json!({})).to_string();
-    let HttpStep::Call(second) = answer_http(&mut server, &post(run.as_bytes())) else {
-        return Err("a call to serve without the server".into());
-    };
-    let second = call_in_thread(second);
-    let cancelled = cancel(2).to_string();
-    let reply = answered_http(
-        answer_http(&mut server, &post(cancelled.as_bytes())),
-        &mut server,
-    );
-    assert_eq!(reply.status, 202);
+    let (mut server, first) = http_one_place_held(&host)?;
+    let second = http_call_in_thread(&mut server, &call_latest(2, "bake.run", json!({})))?;
+    assert_eq!(http_posted(&mut server, &cancel(2)).status, 202);
     // Its thread comes back while the place is still held, the host never called.
     let called = called_within(&second, FACT_WAIT)?;
     assert_eq!(host.seen().holding, 1);
     let reply = answered_http(finish_http(&mut server, called), &mut server);
     assert_eq!(reply.status, 202);
     host.release(&mut host.seen());
-    let called = called_within(&first, FACT_WAIT)?;
-    assert_eq!(
-        answered_http(finish_http(&mut server, called), &mut server).status,
-        200
-    );
+    assert_eq!(http_finished(&mut server, &first)?.status, 200);
     // Only the held call started a job.
     assert_eq!(host.seen().started, 1);
     Ok(())
@@ -1908,22 +1912,10 @@ fn http_a_call_cancelled_while_it_waits_for_its_place_leaves_at_once() -> Outcom
 #[test]
 fn http_past_the_bound_a_wait_does_not_wait() -> Outcome {
     let host = Jobs::default();
-    let mut server = McpServer::new(
-        Box::new(host.clone()),
-        McpSettings::default().with_concurrent_calls(1)?,
-    );
-    let hold = call_latest(1, "bake.hold", json!({})).to_string();
-    let HttpStep::Call(first) = answer_http(&mut server, &post(hold.as_bytes())) else {
-        return Err("a call to serve without the server".into());
-    };
-    let first = call_in_thread(first);
-    drop(host.until(|seen| seen.holding > 0)?);
-    let wait = call_latest(2, "job.wait", json!({"id": "1v1", "wait_ms": 60_000})).to_string();
-    let HttpStep::Call(waiting) = answer_http(&mut server, &post(wait.as_bytes())) else {
-        return Err("a call to serve without the server".into());
-    };
-    let called = called_within(&call_in_thread(waiting), FACT_WAIT)?;
-    let reply = answered_http(finish_http(&mut server, called), &mut server);
+    let (mut server, first) = http_one_place_held(&host)?;
+    let wait = call_latest(2, "job.wait", json!({"id": "1v1", "wait_ms": 60_000}));
+    let waiting = http_call_in_thread(&mut server, &wait)?;
+    let reply = http_finished(&mut server, &waiting)?;
     let answer: Value = serde_json::from_slice(&reply.body)?;
     assert_eq!(
         answer["result"]["structuredContent"]["result"],
@@ -1931,11 +1923,7 @@ fn http_past_the_bound_a_wait_does_not_wait() -> Outcome {
         "{answer}"
     );
     host.release(&mut host.seen());
-    let called = called_within(&first, FACT_WAIT)?;
-    assert_eq!(
-        answered_http(finish_http(&mut server, called), &mut server).status,
-        200
-    );
+    assert_eq!(http_finished(&mut server, &first)?.status, 200);
     Ok(())
 }
 
@@ -2163,7 +2151,8 @@ fn mcp_text_mirror_taken_while_the_session_stays_open() -> Outcome {
     let settings = McpSettings::default();
     assert_eq!(settings.text_mirror(), TextMirror::Json);
     let (mut server, _host) = mcp_over(&["garden"], settings.clone())?;
-    let body = call_latest(1, "session.info", json!({})).to_string();
+    let call = call_latest(1, "session.info", json!({}));
+    let body = call.to_string();
     // A call in flight when the settings change ends with those it started with.
     let in_flight = answer_http(&mut server, &post(body.as_bytes()));
     assert!(matches!(in_flight, HttpStep::Call(_)));
@@ -2173,10 +2162,7 @@ fn mcp_text_mirror_taken_while_the_session_stays_open() -> Outcome {
     let copied: Value = serde_json::from_str(&text_block(&started)?)?;
     assert_eq!(copied["status"], "done");
     // A call after: one line, the command and its status.
-    let next = answered_http(
-        answer_http(&mut server, &post(body.as_bytes())),
-        &mut server,
-    );
+    let next = http_posted(&mut server, &call);
     assert_eq!(text_block(&next)?, "session.info done");
     Ok(())
 }
@@ -2913,6 +2899,17 @@ fn listen(id: Value, uris: &[String], more: Value) -> Value {
            "params": {"notifications": notifications, "_meta": meta_latest()}})
 }
 
+/// The steps that open the stream of `subscriptions/listen` numbered 1 on `uris` and wait for
+/// its acknowledgment, then `then`.
+fn listened(uris: &[String], then: impl IntoIterator<Item = Step>) -> Vec<Step> {
+    let mut script = vec![
+        Step::Post(listen(json!(1), uris, json!({}))),
+        Step::Await(1),
+    ];
+    script.extend(then);
+    script
+}
+
 /// The handshake of the revision `2025-11-25`.
 fn initialize() -> Value {
     request(
@@ -3079,9 +3076,7 @@ fn resources_announced_and_subscribed_by_stream_alone() -> Outcome {
     let (mut server, host) = EventHost::over(&[], &settings)?;
     host.publish(FINISHED, 1)?;
     let reply = |server: &mut McpServer, body: Value| -> Result<Value, serde_json::Error> {
-        let body = body.to_string();
-        let reply = answered_http(answer_http(server, &post(body.as_bytes())), server);
-        serde_json::from_slice(&reply.body)
+        serde_json::from_slice(&http_posted(server, &body).body)
     };
     let discovered = reply(
         &mut server,
@@ -3236,21 +3231,22 @@ fn only_asked_notifications_are_sent() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                // One stream of an update, one of a changed list.
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                Step::Post(listen(json!(2), &[], json!({"resourcesListChanged": true}))),
-                Step::Await(1),
-                host.step_publish(FINISHED, 1),
-                Step::Await(1),
-                // Read: its topic watched again, which keeps a read of the host going.
-                Step::Send(read_resource(3, &uri(FINISHED), true)),
-                // The catalogue frozen again: the list of resources may have changed, and so
-                // did that of the tools, which no stream asked.
-                host.step_reload(&["garden"]),
-                Step::Await(1),
-            ],
+            // One stream of an update, one of a changed list.
+            listened(
+                &[uri(FINISHED)],
+                [
+                    Step::Post(listen(json!(2), &[], json!({"resourcesListChanged": true}))),
+                    Step::Await(1),
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(1),
+                    // Read: its topic watched again, which keeps a read of the host going.
+                    Step::Send(read_resource(3, &uri(FINISHED), true)),
+                    // The catalogue frozen again: the list of resources may have changed, and so
+                    // did that of the tools, which no stream asked.
+                    host.step_reload(&["garden"]),
+                    Step::Await(1),
+                ],
+            ),
         )?;
         let updated = &lines[5][0];
         assert_eq!(
@@ -3334,41 +3330,42 @@ fn busy_subject_keeps_one_pending_update() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
-                Step::Await(1),
-                host.step_publish(FINISHED, busy),
-                Step::Await(1),
-                // Told once: the topic is no longer read while its client has not read it.
-                Step::Do(Box::new(move || {
-                    *kept.locked() = counting.reads_of(Some(FINISHED));
-                    Ok(())
-                })),
-                host.step_publish(FINISHED, busy),
-                host.step_publish(FINISHED, busy),
-                // The other topic, published after: its notification says that a read that
-                // watches came after those publications.
-                host.step_publish(PROGRESS, 1),
-                Step::Await(1),
-                Step::Do(Box::new(move || {
-                    let (told, now) = (*known.locked(), checking.reads_of(Some(FINISHED)));
-                    if now == told {
+            listened(
+                &[uri(FINISHED), uri(PROGRESS)],
+                [
+                    host.step_publish(FINISHED, busy),
+                    Step::Await(1),
+                    // Told once: the topic is no longer read while its client has not read it.
+                    Step::Do(Box::new(move || {
+                        *kept.locked() = counting.reads_of(Some(FINISHED));
                         Ok(())
-                    } else {
-                        Err(format!(
-                            "a topic told and not read was read again: {told}, {now}"
-                        ))
-                    }
-                })),
-                // Read, all it kept: told again for what comes after alone. The other topic,
-                // read and published again, is told first: nothing of the first came between.
-                Step::Send(read_resource(2, &uri(FINISHED), true)),
-                Step::Send(read_resource(3, &uri(PROGRESS), true)),
-                host.step_publish(PROGRESS, 1),
-                Step::Await(1),
-                host.step_publish(FINISHED, 1),
-                Step::Await(1),
-            ],
+                    })),
+                    host.step_publish(FINISHED, busy),
+                    host.step_publish(FINISHED, busy),
+                    // The other topic, published after: its notification says that a read that
+                    // watches came after those publications.
+                    host.step_publish(PROGRESS, 1),
+                    Step::Await(1),
+                    Step::Do(Box::new(move || {
+                        let (told, now) = (*known.locked(), checking.reads_of(Some(FINISHED)));
+                        if now == told {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "a topic told and not read was read again: {told}, {now}"
+                            ))
+                        }
+                    })),
+                    // Read, all it kept: told again for what comes after alone. The other topic,
+                    // read and published again, is told first: nothing of the first came between.
+                    Step::Send(read_resource(2, &uri(FINISHED), true)),
+                    Step::Send(read_resource(3, &uri(PROGRESS), true)),
+                    host.step_publish(PROGRESS, 1),
+                    Step::Await(1),
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(1),
+                ],
+            ),
         )?;
         assert_eq!(
             lines[13][0]["params"]["uri"],
@@ -3403,23 +3400,24 @@ fn rereading_a_full_topic_notifies_nothing_new() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                host.step_publish(FINISHED, ring_capacity()),
-                host.step_publish(FINISHED, 1),
-                Step::Await(1),
-                // Read three times, nothing published: nothing new to tell, even once the topic
-                // was watched again twice after.
-                Step::Send(read_resource(2, &uri(FINISHED), true)),
-                Step::Send(read_resource(3, &uri(FINISHED), true)),
-                Step::Send(read_resource(4, &uri(FINISHED), true)),
-                host.step_reads_after(FINISHED, 2),
-                Step::Send(request(5, "ping", json!({}))),
-                // Then one event: told once.
-                host.step_publish(FINISHED, 1),
-                Step::Await(1),
-            ],
+            listened(
+                &[uri(FINISHED)],
+                [
+                    host.step_publish(FINISHED, ring_capacity()),
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(1),
+                    // Read three times, nothing published: nothing new to tell, even once the topic
+                    // was watched again twice after.
+                    Step::Send(read_resource(2, &uri(FINISHED), true)),
+                    Step::Send(read_resource(3, &uri(FINISHED), true)),
+                    Step::Send(read_resource(4, &uri(FINISHED), true)),
+                    host.step_reads_after(FINISHED, 2),
+                    Step::Send(request(5, "ping", json!({}))),
+                    // Then one event: told once.
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(1),
+                ],
+            ),
         )?;
         assert_eq!(
             updates_of(&lines[..=9], &uri(FINISHED)),
@@ -3466,16 +3464,17 @@ fn a_gap_is_told_of_the_topic_the_engine_names() -> Outcome {
         steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
-                Step::Await(1),
-                Step::Await(2),
-                // Both told by that one read: the gap is of the topic it names.
-                Step::Do(Box::new(move || match counting.reads_of(Some(FINISHED)) {
-                    1 => Ok(()),
-                    reads => Err(format!("{reads} reads before the gap was told")),
-                })),
-            ],
+            listened(
+                &[uri(FINISHED), uri(PROGRESS)],
+                [
+                    Step::Await(2),
+                    // Both told by that one read: the gap is of the topic it names.
+                    Step::Do(Box::new(move || match counting.reads_of(Some(FINISHED)) {
+                        1 => Ok(()),
+                        reads => Err(format!("{reads} reads before the gap was told")),
+                    })),
+                ],
+            ),
         )?;
         assert_eq!(host.after_first_failed(), None, "{served:?}");
     }
@@ -3490,31 +3489,32 @@ fn a_gap_of_a_read_topic_notifies_nothing() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                // Two topics: one past a full ring (a ring, then one more, each sorted before
-                // its queue fills), then read by the client; the other calm, known from further
-                // back, so that the read that watches reads both from there.
-                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
-                Step::Await(1),
-                host.step_publish(FINISHED, ring_capacity()),
-                host.step_publish(FINISHED, 1),
-                Step::Await(1),
-                // Told, it is no longer read; the other is read on, its number held where the
-                // first read left it; the first publishes again, twice its ring, which lets go
-                // past there.
-                host.step_reads_after(PROGRESS, 2),
-                host.step_publish(FINISHED, ring_capacity()),
-                host.step_publish(FINISHED, ring_capacity()),
-                Step::Send(read_resource(2, &uri(FINISHED), true)),
-                // A read that covers the first again, from the number of the other: it meets the
-                // gap of the first, which its client read.
-                host.step_reads_after(FINISHED, 1),
-                // The next told is the other.
-                host.step_publish(PROGRESS, 1),
-                Step::Await(1),
-                host.step_publish(FINISHED, 1),
-                Step::Await(1),
-            ],
+            // Two topics: one past a full ring (a ring, then one more, each sorted before
+            // its queue fills), then read by the client; the other calm, known from further
+            // back, so that the read that watches reads both from there.
+            listened(
+                &[uri(FINISHED), uri(PROGRESS)],
+                [
+                    host.step_publish(FINISHED, ring_capacity()),
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(1),
+                    // Told, it is no longer read; the other is read on, its number held where the
+                    // first read left it; the first publishes again, twice its ring, which lets go
+                    // past there.
+                    host.step_reads_after(PROGRESS, 2),
+                    host.step_publish(FINISHED, ring_capacity()),
+                    host.step_publish(FINISHED, ring_capacity()),
+                    Step::Send(read_resource(2, &uri(FINISHED), true)),
+                    // A read that covers the first again, from the number of the other: it meets the
+                    // gap of the first, which its client read.
+                    host.step_reads_after(FINISHED, 1),
+                    // The next told is the other.
+                    host.step_publish(PROGRESS, 1),
+                    Step::Await(1),
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(1),
+                ],
+            ),
         )?;
         assert_eq!(
             lines[11][0]["params"]["uri"],
@@ -3549,14 +3549,13 @@ fn an_idle_watch_reads_once_per_period() -> Outcome {
         steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                Step::Do(Box::new(move || {
+            listened(
+                &[uri(FINISHED)],
+                [Step::Do(Box::new(move || {
                     *seen.locked() = counted.await_reads(None, reads)?;
                     Ok(())
-                })),
-            ],
+                }))],
+            ),
         )?;
         let came = came.locked().clone();
         let (Some(first), Some(last)) = (came.first(), came.last()) else {
@@ -3586,13 +3585,14 @@ fn a_listener_is_told_without_asking() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                host.step_publish(FINISHED, 1),
-                // No request of the client meanwhile: the stream alone.
-                Step::Await(1),
-            ],
+            listened(
+                &[uri(FINISHED)],
+                [
+                    host.step_publish(FINISHED, 1),
+                    // No request of the client meanwhile: the stream alone.
+                    Step::Await(1),
+                ],
+            ),
         )?;
         let updated = &lines[3][0];
         assert_eq!(
@@ -3703,19 +3703,20 @@ fn closed_subscription_keeps_nothing() -> Outcome {
             if session {
                 script.push(Step::Send(call_latest(9, "session.info", json!({}))));
             }
-            script.extend([
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                // Another stream, whose notification says that a read that watches came after.
-                Step::Post(listen(json!(2), &[uri(PROGRESS)], json!({}))),
-                Step::Await(1),
-                // Cancelled by its client: no answer, nothing told after.
-                Step::Post(cancel(1)),
-                Step::Send(request(3, "ping", json!({}))),
-                host.step_publish(FINISHED, 1),
-                host.step_publish(PROGRESS, 1),
-                Step::Await(1),
-            ]);
+            script.extend(listened(
+                &[uri(FINISHED)],
+                [
+                    // Another stream, whose notification says that a read that watches came after.
+                    Step::Post(listen(json!(2), &[uri(PROGRESS)], json!({}))),
+                    Step::Await(1),
+                    // Cancelled by its client: no answer, nothing told after.
+                    Step::Post(cancel(1)),
+                    Step::Send(request(3, "ping", json!({}))),
+                    host.step_publish(FINISHED, 1),
+                    host.step_publish(PROGRESS, 1),
+                    Step::Await(1),
+                ],
+            ));
             let lines = steps(served, server, script)?;
             let last = lines.last().ok_or("the end")?;
             assert!(answer_to(last, &json!(1)).is_err(), "{served:?}: {last:?}");
@@ -3834,27 +3835,28 @@ fn the_last_unsubscribe_returns_the_engine_subscription() -> Outcome {
         steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                Step::Post(listen(json!(2), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
-                Step::Await(1),
-                host.step_engine_holds(FINISHED, 1),
-                host.step_engine_holds(PROGRESS, 1),
-                Step::Post(cancel(1)),
-                Step::Send(request(3, "ping", json!({}))),
-                host.step_engine_holds(FINISHED, 1),
-                Step::Post(cancel(2)),
-                Step::Send(request(4, "ping", json!({}))),
-                host.step_engine_holds(FINISHED, 0),
-                host.step_engine_holds(PROGRESS, 0),
-                // Cancelled again: nothing more to give back, and a new stream takes it again.
-                Step::Post(cancel(2)),
-                Step::Post(listen(json!(5), &[uri(PROGRESS)], json!({}))),
-                Step::Await(1),
-                host.step_engine_holds(PROGRESS, 1),
-                host.step_engine_holds(FINISHED, 0),
-            ],
+            listened(
+                &[uri(FINISHED)],
+                [
+                    Step::Post(listen(json!(2), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
+                    Step::Await(1),
+                    host.step_engine_holds(FINISHED, 1),
+                    host.step_engine_holds(PROGRESS, 1),
+                    Step::Post(cancel(1)),
+                    Step::Send(request(3, "ping", json!({}))),
+                    host.step_engine_holds(FINISHED, 1),
+                    Step::Post(cancel(2)),
+                    Step::Send(request(4, "ping", json!({}))),
+                    host.step_engine_holds(FINISHED, 0),
+                    host.step_engine_holds(PROGRESS, 0),
+                    // Cancelled again: nothing more to give back, and a new stream takes it again.
+                    Step::Post(cancel(2)),
+                    Step::Post(listen(json!(5), &[uri(PROGRESS)], json!({}))),
+                    Step::Await(1),
+                    host.step_engine_holds(PROGRESS, 1),
+                    host.step_engine_holds(FINISHED, 0),
+                ],
+            ),
         )?;
         // A stream still open at the end of the input: given back with it.
         assert_eq!(host.engine_subscribers(PROGRESS)?, 0, "{served:?}");
@@ -3936,22 +3938,23 @@ fn a_followed_subject_is_taken_again_after_a_hot_reload() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                host.step_engine_holds(FINISHED, 1),
-                // A new registry, read by no one: the sorter of the new one taken.
-                Step::Do(Box::new(move || {
-                    reload_registry(&reloading.inner, &[])?;
-                    *reloading.published.sorter.locked() =
-                        reloading.inner.held().registry.event_sorter();
-                    Ok(())
-                })),
-                Step::Send(request(2, "ping", json!({}))),
-                host.step_engine_holds(FINISHED, 1),
-                host.step_publish(FINISHED, 2),
-                Step::Send(read_resource(3, &uri(FINISHED), true)),
-            ],
+            listened(
+                &[uri(FINISHED)],
+                [
+                    host.step_engine_holds(FINISHED, 1),
+                    // A new registry, read by no one: the sorter of the new one taken.
+                    Step::Do(Box::new(move || {
+                        reload_registry(&reloading.inner, &[])?;
+                        *reloading.published.sorter.locked() =
+                            reloading.inner.held().registry.event_sorter();
+                        Ok(())
+                    })),
+                    Step::Send(request(2, "ping", json!({}))),
+                    host.step_engine_holds(FINISHED, 1),
+                    host.step_publish(FINISHED, 2),
+                    Step::Send(read_resource(3, &uri(FINISHED), true)),
+                ],
+            ),
         )?;
         let kept = page_of(&answer_of(&lines[7])?["result"])?;
         assert_eq!(
@@ -3978,33 +3981,34 @@ fn an_agent_cannot_end_a_subscription_of_the_server() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                host.step_engine_holds(FINISHED, 1),
-                Step::Send(call_latest(
-                    2,
-                    "event.unsubscribe",
-                    json!({"subscription": 1}),
-                )),
-                Step::Send(call_latest(
-                    3,
-                    "command.call",
-                    json!({"name": "event.unsubscribe", "args": {"subscription": 1}}),
-                )),
-                host.step_engine_holds(FINISHED, 1),
-                Step::Send(call_latest(
-                    4,
-                    "event.subscribe",
-                    json!({"topics": [PROGRESS]}),
-                )),
-                Step::Send(call_latest(
-                    5,
-                    "event.unsubscribe",
-                    json!({"subscription": 2}),
-                )),
-                host.step_engine_holds(PROGRESS, 0),
-            ],
+            listened(
+                &[uri(FINISHED)],
+                [
+                    host.step_engine_holds(FINISHED, 1),
+                    Step::Send(call_latest(
+                        2,
+                        "event.unsubscribe",
+                        json!({"subscription": 1}),
+                    )),
+                    Step::Send(call_latest(
+                        3,
+                        "command.call",
+                        json!({"name": "event.unsubscribe", "args": {"subscription": 1}}),
+                    )),
+                    host.step_engine_holds(FINISHED, 1),
+                    Step::Send(call_latest(
+                        4,
+                        "event.subscribe",
+                        json!({"topics": [PROGRESS]}),
+                    )),
+                    Step::Send(call_latest(
+                        5,
+                        "event.unsubscribe",
+                        json!({"subscription": 2}),
+                    )),
+                    host.step_engine_holds(PROGRESS, 0),
+                ],
+            ),
         )?;
         for step in [3, 4] {
             let refused = &answer_of(&lines[step])?["result"]["structuredContent"];
@@ -4065,35 +4069,27 @@ impl tokio::io::AsyncWrite for ToldBreaking {
 #[cfg(feature = "rmcp")]
 #[test]
 fn an_unsubscription_as_the_connection_breaks_gives_back() -> Outcome {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let settings = watching_settings()?;
     let (server, host) = EventHost::unread(&settings)?;
     on_rmcp(settings.blocking_threads(), async move {
-        let (mut to_server, server_in) = tokio::io::duplex(PIPE);
-        let (server_out, from_server) = tokio::io::duplex(PIPE);
         let broken = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
-        let output = ToldBreaking {
-            inner: Breaking {
-                inner: server_out,
-                broken: Arc::clone(&broken),
-            },
-            failed: Arc::clone(&failed),
-        };
-        let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-            server,
-            Box::new(server_in),
-            Box::new(output),
-        ));
-        let mut from_server = tokio::io::BufReader::new(from_server).lines();
+        let (breaking, told) = (Arc::clone(&broken), Arc::clone(&failed));
+        let mut client = RmcpClient::writing_to(server, move |inner| {
+            Box::new(ToldBreaking {
+                inner: Breaking {
+                    inner,
+                    broken: breaking,
+                },
+                failed: told,
+            })
+        });
         for message in [
             initialize(),
             on_resource(2, "resources/subscribe", &uri(FINISHED)),
         ] {
-            to_server.write_all(&line_of(&message)).await?;
-            tokio::time::timeout(FACT_WAIT, from_server.next_line())
-                .await??
-                .ok_or("an answer")?;
+            client.send_one(&message).await?;
+            client.next_line().await?;
         }
         let held = host.clone();
         tokio::task::spawn_blocking(move || {
@@ -4104,16 +4100,14 @@ fn an_unsubscription_as_the_connection_breaks_gives_back() -> Outcome {
         .await??;
         // The writer fails on the answer of a `ping`, and is gone.
         broken.store(true, Ordering::Release);
-        to_server
-            .write_all(&line_of(&request(3, "ping", json!({}))))
-            .await?;
+        client.send_one(&request(3, "ping", json!({}))).await?;
         let written_off = Arc::clone(&failed);
         tokio::task::spawn_blocking(move || {
             until("the writer failed", || written_off.load(Ordering::Acquire))
         })
         .await??;
         let unsubscribe = line_of(&on_resource(4, "resources/unsubscribe", &uri(FINISHED)));
-        let served = ended_once_broken(&mut serving, &mut to_server, &unsubscribe).await?;
+        let served = ended_once_broken(&mut client, &unsubscribe).await?;
         assert!(served.is_err(), "{served:?}");
         tokio::task::spawn_blocking(move || {
             until("the subscription of the engine given back", || {
@@ -4132,9 +4126,8 @@ fn an_unsubscription_as_the_connection_breaks_gives_back() -> Outcome {
 fn no_engine_subscription_outlives_a_broken_connection() -> Outcome {
     let settings = watching_settings()?;
     let (server, host) = EventHost::unread(&settings)?;
-    let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
     let broken = Arc::new(AtomicBool::new(false));
-    let serving = PlanBThread::start(server, BreakingLines::to(lines, &broken));
+    let (serving, written) = plan_b_breaking(server, &broken);
     serving.send(&listen(json!(1), &[uri(FINISHED)], json!({})))?;
     written.recv_timeout(FACT_WAIT)?;
     until("the subscription of the engine", || {
@@ -4147,28 +4140,15 @@ fn no_engine_subscription_outlives_a_broken_connection() -> Outcome {
     assert_eq!(host.engine_subscribers(FINISHED)?, 0);
     #[cfg(feature = "rmcp")]
     {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let (server, host) = EventHost::unread(&settings)?;
         on_rmcp(settings.blocking_threads(), async move {
-            let (mut to_server, server_in) = tokio::io::duplex(PIPE);
-            let (server_out, from_server) = tokio::io::duplex(PIPE);
             let broken = Arc::new(AtomicBool::new(false));
-            let output = Breaking {
-                inner: server_out,
-                broken: Arc::clone(&broken),
-            };
-            let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-                server,
-                Box::new(server_in),
-                Box::new(output),
-            ));
-            let mut from_server = tokio::io::BufReader::new(from_server).lines();
-            to_server
-                .write_all(&line_of(&listen(json!(1), &[uri(FINISHED)], json!({}))))
+            let mut client = serve_breaking(server, &broken);
+            client
+                .send_one(&listen(json!(1), &[uri(FINISHED)], json!({})))
                 .await?;
-            tokio::time::timeout(FACT_WAIT, from_server.next_line())
-                .await??
-                .ok_or("the acknowledgment")?;
+            // Its acknowledgment.
+            client.next_line().await?;
             let held = host.clone();
             tokio::task::spawn_blocking(move || {
                 until("the subscription of the engine", || {
@@ -4178,7 +4158,7 @@ fn no_engine_subscription_outlives_a_broken_connection() -> Outcome {
             .await??;
             broken.store(true, Ordering::Release);
             let list = line_of(&request(2, "tools/list", json!({})));
-            let served = ended_once_broken(&mut serving, &mut to_server, &list).await?;
+            let served = ended_once_broken(&mut client, &list).await?;
             assert!(served.is_err(), "{served:?}");
             tokio::task::spawn_blocking(move || {
                 until("the subscription of the engine given back", || {
@@ -4200,17 +4180,18 @@ fn watches_go_on_after_a_hot_reload() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                host.step_publish(FINISHED, 5),
-                Step::Await(1),
-                Step::Send(read_resource(2, &uri(FINISHED), true)),
-                // A hot reload: the events of the new registry are numbered from the start.
-                host.step_reload(&[]),
-                host.step_publish(FINISHED, 1),
-                Step::Await(1),
-            ],
+            listened(
+                &[uri(FINISHED)],
+                [
+                    host.step_publish(FINISHED, 5),
+                    Step::Await(1),
+                    Step::Send(read_resource(2, &uri(FINISHED), true)),
+                    // A hot reload: the events of the new registry are numbered from the start.
+                    host.step_reload(&[]),
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(1),
+                ],
+            ),
         )?;
         assert_eq!(
             lines[7][0]["params"]["uri"],
@@ -4241,16 +4222,17 @@ fn a_read_from_before_a_hot_reload_moves_no_watch() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
-                Step::Await(1),
-                host.step_publish(PROGRESS, old),
-                host.step_after_first(),
-                // The events of that read are told, as of the numbering before; then every
-                // watch starts again, and the first event of the new numbering is told.
-                host.step_publish(FINISHED, 1),
-                Step::Await(2),
-            ],
+            listened(
+                &[uri(FINISHED), uri(PROGRESS)],
+                [
+                    host.step_publish(PROGRESS, old),
+                    host.step_after_first(),
+                    // The events of that read are told, as of the numbering before; then every
+                    // watch starts again, and the first event of the new numbering is told.
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(2),
+                ],
+            ),
         )?;
         assert_eq!(host.after_first_failed(), None, "{served:?}");
         let told: Vec<&Value> = lines[5].iter().map(|line| &line["params"]["uri"]).collect();
@@ -4285,24 +4267,25 @@ fn a_read_held_while_a_request_reads_a_new_catalogue_moves_no_watch() -> Outcome
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
-                Step::Await(1),
-                host.step_publish(PROGRESS, 5),
-                Step::Do(Box::new(move || {
-                    on_reload
-                        .recv_timeout(FACT_WAIT)
-                        .map_err(|error| error.to_string())
-                })),
-                Step::Send(request(2, "tools/list", json!({"_meta": meta_latest()}))),
-                Step::Do(Box::new(move || {
-                    go.send(()).map_err(|error| error.to_string())
-                })),
-                // That read tells nothing and moves no watch: every watch starts again from the
-                // start of the new numbering, and its first event is told.
-                host.step_publish(FINISHED, 1),
-                Step::Await(1),
-            ],
+            listened(
+                &[uri(FINISHED), uri(PROGRESS)],
+                [
+                    host.step_publish(PROGRESS, 5),
+                    Step::Do(Box::new(move || {
+                        on_reload
+                            .recv_timeout(FACT_WAIT)
+                            .map_err(|error| error.to_string())
+                    })),
+                    Step::Send(request(2, "tools/list", json!({"_meta": meta_latest()}))),
+                    Step::Do(Box::new(move || {
+                        go.send(()).map_err(|error| error.to_string())
+                    })),
+                    // That read tells nothing and moves no watch: every watch starts again from the
+                    // start of the new numbering, and its first event is told.
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(1),
+                ],
+            ),
         )?;
         assert_eq!(host.after_first_failed(), None, "{served:?}");
         assert_eq!(
@@ -4329,36 +4312,37 @@ fn a_vanished_topic_silences_only_itself() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED), uri(CLOUDS)], json!({}))),
-                Step::Await(1),
-                // The module of one topic goes: the other is still told.
-                host.step_reload(&[]),
-                host.step_publish(FINISHED, 1),
-                Step::Await(1),
-                // The topic gone is no longer read, once found apart.
-                Step::Do(Box::new(move || {
-                    *kept.locked() = (
-                        counting.reads_of(Some(CLOUDS)),
-                        counting.apart_reads_of(CLOUDS),
-                    );
-                    Ok(())
-                })),
-                Step::Send(read_resource(2, &uri(FINISHED), true)),
-                host.step_reads_after(FINISHED, 2),
-                Step::Do(Box::new(move || {
-                    let now = (
-                        checking.reads_of(Some(CLOUDS)),
-                        checking.apart_reads_of(CLOUDS),
-                    );
-                    let then = *known.locked();
-                    if now == then && now.1 == 1 {
+            listened(
+                &[uri(FINISHED), uri(CLOUDS)],
+                [
+                    // The module of one topic goes: the other is still told.
+                    host.step_reload(&[]),
+                    host.step_publish(FINISHED, 1),
+                    Step::Await(1),
+                    // The topic gone is no longer read, once found apart.
+                    Step::Do(Box::new(move || {
+                        *kept.locked() = (
+                            counting.reads_of(Some(CLOUDS)),
+                            counting.apart_reads_of(CLOUDS),
+                        );
                         Ok(())
-                    } else {
-                        Err(format!("the topic gone read again: {then:?}, then {now:?}"))
-                    }
-                })),
-            ],
+                    })),
+                    Step::Send(read_resource(2, &uri(FINISHED), true)),
+                    host.step_reads_after(FINISHED, 2),
+                    Step::Do(Box::new(move || {
+                        let now = (
+                            checking.reads_of(Some(CLOUDS)),
+                            checking.apart_reads_of(CLOUDS),
+                        );
+                        let then = *known.locked();
+                        if now == then && now.1 == 1 {
+                            Ok(())
+                        } else {
+                            Err(format!("the topic gone read again: {then:?}, then {now:?}"))
+                        }
+                    })),
+                ],
+            ),
         )?;
         assert_eq!(
             lines[1][0]["params"]["notifications"]["resourceSubscriptions"],
@@ -4382,16 +4366,17 @@ fn a_topic_that_appears_is_watched_once_listened_to_again() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                // Not a topic yet: left out of what is accepted.
-                Step::Post(listen(json!(1), &[uri(CLOUDS), uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                host.step_reload(&["weather"]),
-                Step::Post(listen(json!(2), &[uri(CLOUDS)], json!({}))),
-                Step::Await(1),
-                host.step_publish(CLOUDS, 1),
-                Step::Await(1),
-            ],
+            // Not a topic yet: left out of what is accepted.
+            listened(
+                &[uri(CLOUDS), uri(FINISHED)],
+                [
+                    host.step_reload(&["weather"]),
+                    Step::Post(listen(json!(2), &[uri(CLOUDS)], json!({}))),
+                    Step::Await(1),
+                    host.step_publish(CLOUDS, 1),
+                    Step::Await(1),
+                ],
+            ),
         )?;
         let accepted = |rank: usize| lines[rank][0]["params"]["notifications"].clone();
         assert_eq!(
@@ -4418,12 +4403,13 @@ fn a_connection_closed_with_a_notification_on_its_way_ends() -> Outcome {
         let lines = steps(
             served,
             server,
-            vec![
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
-                Step::Await(1),
-                // Published, and the input ends before its notification is waited for.
-                host.step_publish(FINISHED, 1),
-            ],
+            listened(
+                &[uri(FINISHED)],
+                [
+                    // Published, and the input ends before its notification is waited for.
+                    host.step_publish(FINISHED, 1),
+                ],
+            ),
         )?;
         let end = lines.last().ok_or("the end")?;
         let complete = answer_to(end, &json!(1))?;
@@ -4599,17 +4585,21 @@ struct BreakingLines {
     broken: Arc<AtomicBool>,
 }
 
-impl BreakingLines {
-    /// An output that hands each line to `lines`, until `broken` holds.
-    fn to(lines: std::sync::mpsc::Sender<Vec<u8>>, broken: &Arc<AtomicBool>) -> Self {
-        Self {
-            inner: ChannelOutput {
-                lines,
-                line: Vec::new(),
-            },
-            broken: Arc::clone(broken),
-        }
-    }
+/// Serves `server` on the plan B, on a thread of its own, its output failing once `broken`
+/// holds, as a client that went away: the server, and the lines it writes until then.
+fn plan_b_breaking(
+    server: McpServer,
+    broken: &Arc<AtomicBool>,
+) -> (PlanBThread, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let (lines, written) = std::sync::mpsc::channel();
+    let output = BreakingLines {
+        inner: ChannelOutput {
+            lines,
+            line: Vec::new(),
+        },
+        broken: Arc::clone(broken),
+    };
+    (PlanBThread::start(server, output), written)
 }
 
 impl std::io::Write for BreakingLines {
@@ -4632,10 +4622,8 @@ impl std::io::Write for BreakingLines {
 fn the_plan_b_ends_with_an_output_that_fails() -> Outcome {
     let settings = watching_settings()?;
     let (server, _host) = EventHost::over(&[], &settings)?;
-    let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
     let broken = Arc::new(AtomicBool::new(false));
-    let output = BreakingLines::to(lines, &broken);
-    let serving = PlanBThread::start(server, output);
+    let (serving, written) = plan_b_breaking(server, &broken);
     serving.send(&listen(json!(1), &[uri(FINISHED)], json!({})))?;
     // Its acknowledgment: the stream is open, and watched.
     written.recv_timeout(FACT_WAIT)?;
@@ -4684,15 +4672,22 @@ impl tokio::io::AsyncWrite for Breaking {
     }
 }
 
-/// Writes `line` to `to_server` until the service `serving`, its output broken, ends: what it
+/// Serves `server` on `rmcp` for a client, its output failing once `broken` holds, as a
+/// client that went away; called within the runtime of [`on_rmcp`].
+#[cfg(feature = "rmcp")]
+fn serve_breaking(server: McpServer, broken: &Arc<AtomicBool>) -> RmcpClient {
+    let broken = Arc::clone(broken);
+    RmcpClient::writing_to(server, move |inner| Box::new(Breaking { inner, broken }))
+}
+
+/// Writes `line` to the server of `client` until its service, its output broken, ends: what it
 /// returned; fails past [`FACT_WAIT`].
 #[cfg(feature = "rmcp")]
-async fn ended_once_broken(
-    serving: &mut tokio::task::JoinHandle<std::io::Result<()>>,
-    to_server: &mut tokio::io::DuplexStream,
-    line: &[u8],
-) -> Outcome<std::io::Result<()>> {
+async fn ended_once_broken(client: &mut RmcpClient, line: &[u8]) -> Outcome<std::io::Result<()>> {
     use tokio::io::AsyncWriteExt;
+    let RmcpClient {
+        to_server, serving, ..
+    } = client;
     Ok(tokio::time::timeout(FACT_WAIT, async {
         loop {
             if serving.is_finished() || to_server.write_all(line).await.is_err() {
@@ -4707,7 +4702,6 @@ async fn ended_once_broken(
 #[cfg(feature = "rmcp")]
 #[test]
 fn the_watch_ends_with_its_connection() -> Outcome {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     // One place for the calls served at once: a listing held takes it.
     let settings =
         watching_settings()?.with_concurrent_calls(least_u32(McpSettings::CONCURRENT_CALLS)?)?;
@@ -4721,42 +4715,29 @@ fn the_watch_ends_with_its_connection() -> Outcome {
     };
     let server = McpServer::new(Box::new(dropping), settings.clone());
     on_rmcp(settings.blocking_threads(), async move {
-        let (mut to_server, server_in) = tokio::io::duplex(PIPE);
-        let (server_out, from_server) = tokio::io::duplex(PIPE);
         let broken = Arc::new(AtomicBool::new(false));
-        let output = Breaking {
-            inner: server_out,
-            broken: Arc::clone(&broken),
-        };
-        let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-            server,
-            Box::new(server_in),
-            Box::new(output),
-        ));
-        let mut from_server = tokio::io::BufReader::new(from_server).lines();
-        to_server
-            .write_all(&line_of(&listen(json!(1), &[uri(FINISHED)], json!({}))))
+        let mut client = serve_breaking(server, &broken);
+        client
+            .send_one(&listen(json!(1), &[uri(FINISHED)], json!({})))
             .await?;
         // Its acknowledgment: the stream is open, and watched.
-        tokio::time::timeout(FACT_WAIT, from_server.next_line())
-            .await??
-            .ok_or("the acknowledgment")?;
+        client.next_line().await?;
         // A listing of the topics held in the one place, and a read of a resource waiting for
         // it.
         hold.set(true);
-        to_server
-            .write_all(&line_of(&request(3, "resources/list", json!({}))))
+        client
+            .send_one(&request(3, "resources/list", json!({})))
             .await?;
         let listing = Arc::clone(&hold);
         tokio::task::spawn_blocking(move || listing.came()).await??;
         let levels = host.levels_read();
-        to_server
-            .write_all(&line_of(&read_resource(4, &uri(FINISHED), false)))
+        client
+            .send_one(&read_resource(4, &uri(FINISHED), false))
             .await?;
         // The output fails: the service of the connection ends on an error.
         broken.store(true, Ordering::Release);
         let list = line_of(&request(2, "tools/list", json!({})));
-        let served = ended_once_broken(&mut serving, &mut to_server, &list).await?;
+        let served = ended_once_broken(&mut client, &list).await?;
         assert!(served.is_err(), "{served:?}");
         // The listing let go: the read that waited for its place is gone with its connection,
         // never served.
@@ -5157,9 +5138,7 @@ fn lost_with_a_held_wait(served: Served) -> Outcome {
     let broken = Arc::new(AtomicBool::new(false));
     match served {
         Served::PlanB => {
-            let (lines, _written) = std::sync::mpsc::channel::<Vec<u8>>();
-            let output = BreakingLines::to(lines, &broken);
-            let serving = PlanBThread::start(server, output);
+            let (serving, _written) = plan_b_breaking(server, &broken);
             serving.send(&held_read(1))?;
             host.held(asleep)?;
             // The output fails: the answer of the next request is not written.
@@ -5170,28 +5149,17 @@ fn lost_with_a_held_wait(served: Served) -> Outcome {
         }
         #[cfg(feature = "rmcp")]
         Served::Rmcp => {
-            use tokio::io::AsyncWriteExt;
             let held = host.clone();
             on_rmcp(settings.blocking_threads(), async move {
-                let (mut to_server, server_in) = tokio::io::duplex(PIPE);
-                let (server_out, _from_server) = tokio::io::duplex(PIPE);
-                let output = Breaking {
-                    inner: server_out,
-                    broken: Arc::clone(&broken),
-                };
-                let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-                    server,
-                    Box::new(server_in),
-                    Box::new(output),
-                ));
-                to_server.write_all(&line_of(&held_read(1))).await?;
+                let mut client = serve_breaking(server, &broken);
+                client.send_one(&held_read(1)).await?;
                 let waited = held.clone();
                 tokio::task::spawn_blocking(move || waited.held(asleep)).await??;
                 // The output fails: the service of the connection ends on an error, once a list
                 // it answers itself is not written.
                 broken.store(true, Ordering::Release);
                 let list = line_of(&request(2, "tools/list", json!({})));
-                let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
+                let returned = ended_once_broken(&mut client, &list).await?;
                 assert!(returned.is_err(), "{returned:?}");
                 // The call the gate held let go: no thread of blocking outlives the connection.
                 tokio::task::spawn_blocking(move || held.left()).await??;
@@ -5292,11 +5260,7 @@ fn queued_then_unreadable(served: Served) -> Outcome<(std::io::Result<()>, Vec<V
             )
             .await?;
             let mut lines = tokio::io::BufReader::new(from_server).lines();
-            let mut got = Vec::new();
-            while let Some(line) = tokio::time::timeout(FACT_WAIT, lines.next_line()).await?? {
-                got.push(serde_json::from_str(&line)?);
-            }
-            Ok((returned, got))
+            Ok((returned, read_to_end(&mut lines).await?))
         }),
     }
 }
@@ -5326,9 +5290,7 @@ fn answered_then_broken(served: Served) -> Outcome<(std::io::Result<()>, Vec<Val
     let broken = Arc::new(AtomicBool::new(false));
     match served {
         Served::PlanB => {
-            let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
-            let output = BreakingLines::to(lines, &broken);
-            let serving = PlanBThread::start(server, output);
+            let (serving, written) = plan_b_breaking(server, &broken);
             serving.send(&request(1, "tools/list", json!({})))?;
             let first = written.recv_timeout(FACT_WAIT)?;
             broken.store(true, Ordering::Release);
@@ -5344,36 +5306,18 @@ fn answered_then_broken(served: Served) -> Outcome<(std::io::Result<()>, Vec<Val
         }
         #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
-            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-            let (mut to_server, server_in) = tokio::io::duplex(PIPE);
-            let (server_out, from_server) = tokio::io::duplex(PIPE);
-            let output = Breaking {
-                inner: server_out,
-                broken: Arc::clone(&broken),
-            };
-            let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-                server,
-                Box::new(server_in),
-                Box::new(output),
-            ));
-            let mut from_server = tokio::io::BufReader::new(from_server).lines();
-            to_server
-                .write_all(&line_of(&request(1, "tools/list", json!({}))))
+            let mut client = serve_breaking(server, &broken);
+            client
+                .send_one(&request(1, "tools/list", json!({})))
                 .await?;
-            let first = tokio::time::timeout(FACT_WAIT, from_server.next_line())
-                .await??
-                .ok_or("the first answer")?;
+            let first = client.next_line().await?;
             broken.store(true, Ordering::Release);
             // The service ends on the failure of its output, its input still open.
             let list = line_of(&request(2, "tools/list", json!({})));
-            let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
-            drop(to_server);
+            let returned = ended_once_broken(&mut client, &list).await?;
+            drop(client.to_server);
             let mut got = vec![serde_json::from_str(&first)?];
-            while let Some(line) =
-                tokio::time::timeout(FACT_WAIT, from_server.next_line()).await??
-            {
-                got.push(serde_json::from_str(&line)?);
-            }
+            got.extend(read_to_end(&mut client.from_server).await?);
             Ok((returned, got))
         }),
     }
@@ -5419,8 +5363,7 @@ fn cancelled_then_broken(served: Served) -> Outcome<CancelledThenBroken> {
     );
     match served {
         Served::PlanB => {
-            let (lines, _written) = std::sync::mpsc::channel::<Vec<u8>>();
-            let serving = PlanBThread::start(server, BreakingLines::to(lines, &broken));
+            let (serving, _written) = plan_b_breaking(server, &broken);
             serving.send(&launch)?;
             serving.send(&witness)?;
             drop(host.until(|seen| seen.holding == 2)?);
@@ -5438,32 +5381,21 @@ fn cancelled_then_broken(served: Served) -> Outcome<CancelledThenBroken> {
         Served::Rmcp => {
             let held = &host;
             on_rmcp(McpSettings::default().blocking_threads(), async move {
-                use tokio::io::AsyncWriteExt;
-                let (mut to_server, server_in) = tokio::io::duplex(PIPE);
-                let (server_out, _from_server) = tokio::io::duplex(PIPE);
-                let output = Breaking {
-                    inner: server_out,
-                    broken: Arc::clone(&broken),
-                };
-                let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-                    server,
-                    Box::new(server_in),
-                    Box::new(output),
-                ));
+                let mut client = serve_breaking(server, &broken);
                 let waited = |done: fn(&JobsSeen) -> bool| {
                     let held = held.clone();
                     tokio::task::spawn_blocking(move || held.until(done).map(drop))
                 };
-                to_server.write_all(&line_of(&launch)).await?;
-                to_server.write_all(&line_of(&witness)).await?;
+                client.send_one(&launch).await?;
+                client.send_one(&witness).await?;
                 waited(|seen| seen.holding == 2).await??;
-                to_server.write_all(&line_of(&cancel(1))).await?;
+                client.send_one(&cancel(1)).await?;
                 waited(|seen| seen.told_cancelled == 1).await??;
                 broken.store(true, Ordering::Release);
                 let list = line_of(&request(3, "tools/list", json!({})));
-                let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
+                let returned = ended_once_broken(&mut client, &list).await?;
                 assert!(returned.is_err(), "{returned:?}");
-                drop(to_server);
+                drop(client.to_server);
                 waited(|seen| seen.told_cancelled >= 2).await??;
                 held.release(&mut held.seen());
                 // The requests of the calls outlive their connection: the service ends with

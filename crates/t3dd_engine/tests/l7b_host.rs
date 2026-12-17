@@ -409,9 +409,7 @@ fn the_foundation_commands_answer_in_every_host() {
     foundation_answers(&lent, "a host with a conductor");
     assert!(answer(&lent, EngineStopCommand::NAME, "{}").is_none());
     drop(lent);
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let run = ran(&mut engine);
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     assert!(engine.stop().stop.is_some());
 }
@@ -798,9 +796,7 @@ fn answers_of_a_run(
         ),
         CallTicket::Queued(_)
     ));
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let run = ran(&mut engine);
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     while let Some(envelope) = registry.take_outbound() {
         if let Some((rank, _)) = waiting
@@ -1010,9 +1006,68 @@ fn a_stop_wait_not_in_milliseconds_is_refused() {
     }
 }
 
-/// Fixed (test): the pause between two requests of the service of the module that reads the rules
-/// of its world.
-const RULED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
+/// What the run of `engine` gave, once it ended without failing.
+fn ran(engine: &mut t3dd_engine::Engine) -> t3dd_engine::ExitReport {
+    engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)))
+}
+
+/// Fixed (test): the pause between two requests of the service of a module a test asks until it is
+/// done (`run_until_asked`).
+const ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// Stops the engine of its registry when dropped, unless the module `done` speaks for is done: the
+/// thread that asks its service ends the run whatever ends it, a panic included.
+struct StopOnDrop {
+    commands: Arc<Registry>,
+    done: &'static AtomicBool,
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if !self.done.swap(true, Ordering::Relaxed) {
+            let _stop = self.commands.call(
+                &mut interface_person(),
+                CallRequest::json(EngineStopCommand::NAME, "{}"),
+            );
+        }
+    }
+}
+
+/// Runs `engine` while a thread asks the service of the module whose requester is kept in
+/// `requester`, until the module says it is done in `done`, or the patience of the thread is spent:
+/// then the thread stops the engine itself. The run ended as asked, the thread joined, `lent`
+/// dropped, then the engine stopped. `done` is raised as this returns or falls, a test that fails
+/// included, so that the thread ends.
+fn run_until_asked(
+    mut engine: t3dd_engine::Engine,
+    lent: Arc<Registry>,
+    requester: &Mutex<Option<t3dd_module::ServiceRequester>>,
+    done: &'static AtomicBool,
+) {
+    let requester = requester
+        .locked()
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    let _done = Lift::releasing(done);
+    let commands = Arc::clone(&lent);
+    let asker = std::thread::spawn(move || {
+        let stopper = StopOnDrop { commands, done };
+        let mut patience = Patience::new();
+        while !done.load(Ordering::Relaxed) && !patience.spent(&stopper.commands) {
+            requester.request();
+            std::thread::sleep(ASK_EVERY);
+        }
+    });
+    let run = ran(&mut engine);
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    if asker.join().is_err() {
+        panic!("the thread that asks the service ends");
+    }
+    drop(lent);
+    let _report = engine.stop();
+}
 
 /// Fixed (test): the share of a step a batch of a service may take, as the tests write it.
 const RULED_FRACTION: f64 = 0.5;
@@ -1027,22 +1082,6 @@ static RULED_SAW: AtomicBool = AtomicBool::new(false);
 /// Whether the module that reads the rules of its world is done: it saw the share written, or
 /// the thread that asks its service gave up; that thread stops then.
 static RULED_DONE: AtomicBool = AtomicBool::new(false);
-
-/// Stops the engine of its registry when dropped, unless the module that reads the rules of its
-/// world is done: the thread that asks its service ends the run whatever ends it, a panic
-/// included.
-struct RuledStopOnDrop(Arc<Registry>);
-
-impl Drop for RuledStopOnDrop {
-    fn drop(&mut self) {
-        if !RULED_DONE.swap(true, Ordering::Relaxed) {
-            let _stop = self.0.call(
-                &mut interface_person(),
-                CallRequest::json(EngineStopCommand::NAME, "{}"),
-            );
-        }
-    }
-}
 
 /// What asks the service of the module that reads the rules of its world.
 static RULED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
@@ -1130,11 +1169,7 @@ fn ecs_rules_reach_every_world() {
     RULED_SERVES.store(0, Ordering::Relaxed);
     RULED_SAW.store(false, Ordering::Relaxed);
     RULED_DONE.store(false, Ordering::Relaxed);
-    let (mut engine, lent) = started_with(builder(&project, &[]), &RULED_LIST);
-    let requester = RULED_REQUESTER
-        .locked()
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
+    let (engine, lent) = started_with(builder(&project, &[]), &RULED_LIST);
     let _written = lent.call(
         &mut interface_person(),
         CallRequest::json(
@@ -1144,27 +1179,7 @@ fn ecs_rules_reach_every_world() {
     );
     // The service of the module asked until it is done, or the patience of the thread spent:
     // then the thread stops the engine itself, the share never seen.
-    // Says the module that reads the rules of its world done as it falls, a test that fails
-    // included, so that the thread that asks its service ends.
-    let _done = Lift::releasing(&RULED_DONE);
-    let commands = Arc::clone(&lent);
-    let asker = std::thread::spawn(move || {
-        let stopper = RuledStopOnDrop(commands);
-        let mut patience = Patience::new();
-        while !RULED_DONE.load(Ordering::Relaxed) && !patience.spent(&stopper.0) {
-            requester.request();
-            std::thread::sleep(RULED_ASK_EVERY);
-        }
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    if asker.join().is_err() {
-        panic!("the thread that asks the service ends");
-    }
-    drop(lent);
-    let _report = engine.stop();
+    run_until_asked(engine, lent, &RULED_REQUESTER, &RULED_DONE);
     assert!(
         RULED_SAW.load(Ordering::Relaxed),
         "the share written reached the world in {} services",
@@ -1250,27 +1265,36 @@ impl Patience {
 /// for a host that published none). A worker gone or leaving is not counted. Any other answer
 /// fails the test: a wait that could not read the rest would fall back on the clock unseen.
 fn engine_rests(registry: &Registry) -> bool {
+    let held = usize::try_from(HELD_BY_THE_TEST.load(Ordering::Acquire)).unwrap_or(usize::MAX);
+    workers_awake(registry, "service") <= held
+}
+
+/// The workers of the family `family` (`frame` or `service`) of the engine of `registry` awake,
+/// as `task.worker.list` lists them: at work, or searching — woken, a core given or not yet —;
+/// none when its scheduler is stopping or gone, which the list refuses (`task.stopping`, or
+/// `command.unavailable` for a host that published none). A worker gone or leaving is not
+/// counted. Any other answer fails the test: a wait that could not read the workers would fall
+/// back on the clock unseen.
+fn workers_awake(registry: &Registry, family: &str) -> usize {
     let list = answer(
         registry,
         TaskWorkerListCommand::NAME,
-        r#"{"family":"service"}"#,
+        &format!(r#"{{"family":"{family}"}}"#),
     )
     .unwrap_or_else(|| panic!("task.worker.list answers at once"));
     let Some(workers) = list["result"]["workers"].as_array() else {
         let code = &list["error"]["code"];
         if code == "task.stopping" || code == "command.unavailable" {
-            return true;
+            return 0;
         }
         panic!(
-            "task.worker.list lists the workers of service, or says the scheduler stopped: {list}"
+            "task.worker.list lists the workers of {family}, or says the scheduler stopped: {list}"
         );
     };
-    let awake = workers
+    workers
         .iter()
         .filter(|worker| worker["state"] == "running" || worker["state"] == "searching")
-        .count();
-    let held = usize::try_from(HELD_BY_THE_TEST.load(Ordering::Acquire)).unwrap_or(usize::MAX);
-    awake <= held
+        .count()
 }
 
 /// Waits until `holds` says true of `registry`, its patience spent at most (`Patience`); `what`
@@ -1322,9 +1346,7 @@ fn run_driven<T: Send + 'static>(
         );
         found
     });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let run = ran(&mut engine);
     let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
     drop(LENT.locked().take());
     (found, run, engine)
@@ -1723,13 +1745,40 @@ fn ran_counts(registry: &Registry) -> Result<(u64, u64, bool), String> {
 /// The waits of the conductor of `registry` once it rests: its main track asleep, the count of
 /// its waits ended the same for `IDLE_QUIET`.
 fn at_rest(registry: &Registry) -> Result<u64, String> {
+    rest_where(registry, |_| true)
+}
+
+/// `at_rest`, with nothing left in flight for the same `IDLE_QUIET`: no lot of the conductor of
+/// `registry` out, and no worker of the frame or of service awake (`workers_awake`). Work the
+/// conductor does not wait for — a lot of service still out while its track sleeps, the measure
+/// of the costs of the propagation the start posted on the workers of the frame, the pump of the
+/// scheduler on those of service — may end long after the conductor fell quiet on a machine
+/// under load, and launch a lot of service then: a window opened at this rest owes the engine no
+/// lot but the ones it causes.
+fn at_full_rest(registry: &Registry) -> Result<u64, String> {
+    rest_where(registry, |registry| {
+        lots_in_flight(registry) == Some(0)
+            && workers_awake(registry, "frame") == 0
+            && workers_awake(registry, "service") == 0
+    })
+}
+
+/// The lots of the conductor of `registry` in flight, as `frame.status` says them; none before
+/// its first cycle.
+fn lots_in_flight(registry: &Registry) -> Option<u64> {
+    conductor_count(registry, "in_flight").ok()
+}
+
+/// The waits of the conductor of `registry` once it rests and `quiet` holds of it: its main
+/// track asleep, the count of its waits ended the same and `quiet` true for `IDLE_QUIET`.
+fn rest_where(registry: &Registry, quiet: impl Fn(&Registry) -> bool) -> Result<u64, String> {
     let mut patience = Patience::new();
     let mut seen = u64::MAX;
     let mut since = std::time::Instant::now();
     loop {
         std::thread::sleep(DRIVER_LOOK);
         let (waits, _, asleep) = loop_counts(registry).unwrap_or((u64::MAX, 0, false));
-        if waits != seen || !asleep {
+        if waits != seen || !asleep || !quiet(registry) {
             seen = waits;
             since = std::time::Instant::now();
         } else if since.elapsed() >= IDLE_QUIET {
@@ -3689,9 +3738,7 @@ fn run_to_a_stop_on_panic(
             }
         }
     });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    let run = ran(&mut engine);
     let _ended = ended.send(());
     assert!(watch.join().is_ok());
     drop(lent);
@@ -3763,9 +3810,6 @@ static PLACED_SERVES: AtomicU32 = AtomicU32::new(0);
 /// What asks the service of the module that places one.
 static PLACED_REQUESTER: Mutex<Option<t3dd_module::ServiceRequester>> = Mutex::new(None);
 
-/// Fixed (test): the pause between two requests of the service of the module that places one.
-const PLACED_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
-
 /// The placement the entity of the module that places one is born with.
 fn placed_at() -> t3dd_ecs::spatial::Placement {
     t3dd_ecs::spatial::Placement {
@@ -3786,21 +3830,6 @@ fn moved_to() -> t3dd_ecs::spatial::Placement {
 /// Whether the module that places one moved its entity.
 static PLACED_MOVED: AtomicBool = AtomicBool::new(false);
 
-/// Stops the engine of its registry when dropped, unless the module that places one is done:
-/// the thread that asks its service ends the run whatever ends it, a panic included.
-struct PlacedStopOnDrop(Arc<Registry>);
-
-impl Drop for PlacedStopOnDrop {
-    fn drop(&mut self) {
-        if !PLACED_DONE.swap(true, Ordering::Relaxed) {
-            let _stop = self.0.call(
-                &mut interface_person(),
-                CallRequest::json(EngineStopCommand::NAME, "{}"),
-            );
-        }
-    }
-}
-
 /// A module of the tests that places an entity in the world of the main track at its
 /// installation, then, at each service, reads its global placement; once a step computed it, it
 /// stops the engine.
@@ -3818,8 +3847,7 @@ impl ModuleDefinition for Placer {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *PLACED_REQUESTER.locked() = Some(context.opener().service_requester());
-        *LENT.locked() = Some(context.shared_commands());
+        keep_requester(context, &PLACED_REQUESTER);
         Ok(Box::new(PlacerRunning {
             commands: context.shared_commands(),
         }))
@@ -3915,37 +3943,13 @@ fn a_host_world_publishes_its_first_step() {
     PLACED_SERVES.store(0, Ordering::Relaxed);
     let opened = journal_mark();
     // The main track never sleeps: it steps at its rate whatever its world holds.
-    let (mut engine, lent) = started_with(
+    let (engine, lent) = started_with(
         builder(&project, &["--set=frame.idle.sleep=false"]),
         &PLACER_LIST,
     );
-    let requester = PLACED_REQUESTER
-        .locked()
-        .take()
-        .unwrap_or_else(|| panic!("the module was prepared"));
     // The service of the module asked until it is done, or the patience of the thread spent:
     // then the thread stops the engine itself, the entity never seen placed.
-    // Says the module that places one done as it falls, a test that fails included, so that
-    // the thread that asks its service ends.
-    let _done = Lift::releasing(&PLACED_DONE);
-    let commands = Arc::clone(&lent);
-    let asker = std::thread::spawn(move || {
-        let stopper = PlacedStopOnDrop(commands);
-        let mut patience = Patience::new();
-        while !PLACED_DONE.load(Ordering::Relaxed) && !patience.spent(&stopper.0) {
-            requester.request();
-            std::thread::sleep(PLACED_ASK_EVERY);
-        }
-    });
-    let run = engine
-        .run()
-        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
-    if asker.join().is_err() {
-        panic!("the thread that asks the service ends");
-    }
-    drop(lent);
-    let _report = engine.stop();
+    run_until_asked(engine, lent, &PLACED_REQUESTER, &PLACED_DONE);
     assert!(
         PLACED_SEEN.load(Ordering::Relaxed),
         "the global placement computed by a step, in {} services",
@@ -4184,10 +4188,16 @@ fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
 
 /// The waits of the conductor of `registry` that a wake ended, as `frame.status` says them.
 fn wakes_woken(registry: &Registry) -> Result<u64, String> {
+    conductor_count(registry, "wakes_woken")
+}
+
+/// The count `field` of the conductor of `registry`, as `frame.status` says it at the end of its
+/// last cycle.
+fn conductor_count(registry: &Registry, field: &str) -> Result<u64, String> {
     let status = answer(registry, FrameStatusCommand::NAME, "{}")
         .ok_or_else(|| String::from("frame.status waits"))?;
-    count_of(&status["result"]["conductor"]["wakes_woken"])
-        .ok_or_else(|| format!("frame.status says its wakes: {status}"))
+    count_of(&status["result"]["conductor"][field])
+        .ok_or_else(|| format!("frame.status says {field}: {status}"))
 }
 
 /// Emits one event of `topic` on `registry`, from the calling thread, out of any lot.
@@ -4210,35 +4220,85 @@ fn emitted_out_of_a_lot(registry: &Registry, topic: &str) -> Result<(), String> 
 /// for it (`core.md` amendments 65 point 12 and 66). Fault posed: the wake of an emitter of
 /// events that wakes nothing → the conductor asleep never sorts the event, and the driver's
 /// patience fails.
+///
+/// The window counts only the lots the event causes. The start leaves work the conductor does not
+/// wait for — the measure of the costs of the propagation on the workers of the frame, and the
+/// lots that hand its costs to the world —, which a machine under load may keep from a core,
+/// the conductor's own thread included, longer than any quiet a driver can wait for: a lot it
+/// owes may then leave in the window. So the engine is settled first (`settled`): an event
+/// emitted at a full rest brings the conductor to a cycle, after which nothing it owes is left —
+/// a lot such a cycle launches is owed by the start, and the rest is waited for again. The event
+/// under test is emitted only then, and its window admits no lot. The reading of the pressure of
+/// memory is off, so that a change of the machine's pressure never gives the conductor a fact to
+/// take in the window.
 #[test]
 fn an_event_emitted_out_of_a_lot_wakes_the_conductor_without_a_lot() {
     let _alone = alone();
     let project = Project::new(None);
-    let (engine, lent, _) = watched(&project, &[]);
+    let (engine, lent, _) = watched(&project, &[PRESSURE_READING_OFF]);
     driven(engine, lent, |lent| {
         let mut heard = Heard::sorted_by_the_host(lent, &["job.progress"])?;
-        // At rest: the main track asleep, the conductor waking no more.
-        let _waits = at_rest(lent)?;
-        let (lots, woken) = (main_track_count(lent, "service_lots")?, wakes_woken(lent)?);
-        emitted_out_of_a_lot(lent, "job.progress")?;
-        let mut told = 0;
-        wait_until(lent, "the event emitted out of a lot is sorted", |lent| {
-            told += heard.since(lent, 1).len();
-            told > 0
-        })?;
-        let after = main_track_count(lent, "service_lots")?;
-        if after != lots {
-            return Err(format!(
-                "the event ran {} lots of service",
-                after.saturating_sub(lots)
-            ));
-        }
-        if wakes_woken(lent)? <= woken {
-            return Err(String::from("no wake ended the wait of the conductor"));
+        settled(lent, &mut heard)?;
+        let lots = event_window(lent, &mut heard)?;
+        if lots != 0 {
+            return Err(format!("the event ran {lots} lots of service"));
         }
         Ok(())
     })
     .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// Fixed (test): the argument that turns the reading of the pressure of memory off
+/// (`memory.pressure.poll_interval_ms` at 0).
+const PRESSURE_READING_OFF: &str = "--set=memory.pressure.poll_interval_ms=0";
+
+/// Emits one event of `job.progress` on `registry` once its engine is fully at rest
+/// (`at_full_rest`), and waits until `heard` hears it sorted and the conductor wrote, at the end
+/// of a cycle after the emission, a wait a wake ended since: the lots of service of the main track
+/// launched in that window. The counts are read from a cycle the conductor ended after the wake,
+/// never from one it has not written yet: a lot launched by the cycle the wake began is never
+/// missed, and a conductor that a machine under load keeps from a core at the emission is waited
+/// for: its wake is counted by the wait it ends.
+fn event_window(registry: &Registry, heard: &mut Heard) -> Result<u64, String> {
+    let _waits = at_full_rest(registry)?;
+    let cycles = conductor_count(registry, "cycles")?;
+    let lots = main_track_count(registry, "service_lots")?;
+    let woken = wakes_woken(registry)?;
+    emitted_out_of_a_lot(registry, "job.progress")?;
+    let mut told = 0;
+    wait_until(
+        registry,
+        "the event emitted out of a lot is sorted, and a wake ended a wait of the conductor",
+        |registry| {
+            told += heard.since(registry, 1).len();
+            told > 0
+                && conductor_count(registry, "cycles").is_ok_and(|now| now > cycles)
+                && wakes_woken(registry).is_ok_and(|now| now > woken)
+        },
+    )?;
+    Ok(main_track_count(registry, "service_lots")?.saturating_sub(lots))
+}
+
+/// Fixed (test): the events `settled` emits at most. The start owes the conductor a short chain of
+/// lots of service (the measure of the costs of the propagation handed, then its costs given to
+/// the world, and what their returns bring); each event that meets one of them lets the chain go
+/// on, however late the machine runs it, and the chain ends. Past this count, the events
+/// themselves run lots.
+const SETTLING_EVENTS_MOST: u32 = 16;
+
+/// Settles the engine of `registry`: an event emitted at a full rest (`event_window`), until the
+/// cycle it brings launches no lot — the conductor then owes nothing, every lot of the start
+/// served —, `SETTLING_EVENTS_MOST` events at most.
+fn settled(registry: &Registry, heard: &mut Heard) -> Result<(), String> {
+    for _ in 0..SETTLING_EVENTS_MOST {
+        if event_window(registry, heard)? == 0 {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "the events ran lots of service: each of {SETTLING_EVENTS_MOST} events emitted at a full \
+         rest met one"
+    ))
 }
 
 /// Fixed (test): the longest interval between two passes at rest (`event.sort_interval_us`, its

@@ -20,13 +20,14 @@ use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
 use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
+use crate::tape::cut::{AccessMask, StageMask};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::kept::KeptTape;
 use crate::tape::kept::tests::resubmit;
-use crate::tape::recorder::{PassHeader, PassRegion};
+use crate::tape::recorder::{DeclaredAccess, PassHeader, PassRegion};
 
 /// Fixed (test): the deadline of a wait that times out.
 const DEADLINE: Duration = Duration::from_millis(60);
@@ -2276,4 +2277,128 @@ fn the_ring_in_use_is_refused_as_in_use_once_a_newer_one_is_marked() {
         realization.switch_upload_ring(newer),
         Ok(RegionOutcome::Opened)
     );
+}
+
+/// A command with two faults, its own and an access its pass does not declare, is refused by its
+/// own: the declaration is checked last, after the checks of the command. Fault seen failing: the
+/// declaration checked where the buffer resolves, the copy is refused as undeclared.
+#[test]
+fn a_command_at_fault_is_refused_by_its_own_fault_first() {
+    let device = device(&DeviceOptions::default());
+    let (source, declared) = (buffer(&device, 32), buffer(&device, 16));
+    let accesses = [DeclaredAccess {
+        resource: DeviceObject::Buffer(declared),
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+        writes: true,
+    }];
+    let header = PassHeader {
+        accesses: &accesses,
+        ..HEADER
+    };
+    // A copy of the buffer onto itself, its two ranges overlapping; the buffer not declared.
+    let overlapping = crate::encode::tests::copy_tape(&device, &header, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: source,
+            to_offset: 8,
+        });
+    });
+    let report = run(&device, &[&overlapping]);
+    assert_eq!(report.commands, 0);
+    assert_eq!(report.first_skip, Some(crate::COPY_OVERLAPPING));
+}
+
+/// `undeclared_direct_access_is_skipped` (`docs/design/gpu.md` §3.9, "Ce que l'encodage vérifie
+/// en plus", and §12; amendment 10 line 222 (9) (b)), on the reference first: a pass that declares
+/// a source read and a target written encodes its copy between them; a copy into a buffer it did
+/// not declare, and a fill of the source it declared read alone, are skipped and said
+/// (`gpu.access_undeclared`, naming the resource), nothing written to them. A pass that declares
+/// nothing is not tested, nor any pass with `gpu.validate.declared_accesses` off. Fault seen
+/// failing: the test of the declaration taken out of the copies of buffers, the copy into the
+/// buffer not declared runs and the count falls.
+#[test]
+fn undeclared_direct_access_is_skipped() {
+    let run_on = |options: &DeviceOptions| {
+        let device = device(options);
+        let (source, target, other) = (
+            buffer(&device, 16),
+            buffer(&device, 16),
+            buffer(&device, 16),
+        );
+        let seed = tape(&device, |pass| {
+            pass.fill_buffer(whole(source, 16), 5);
+            pass.fill_buffer(whole(target, 16), 3);
+            pass.fill_buffer(whole(other, 16), 3);
+        });
+        assert_eq!(
+            run(&device, &[&seed]).commands,
+            3,
+            "nothing declared, nothing tested"
+        );
+        let accesses = [
+            DeclaredAccess {
+                resource: DeviceObject::Buffer(source),
+                stages: StageMask::COPY,
+                accesses: AccessMask::COPY_READ,
+                writes: false,
+            },
+            DeclaredAccess {
+                resource: DeviceObject::Buffer(target),
+                stages: StageMask::COPY,
+                accesses: AccessMask::COPY_WRITE,
+                writes: true,
+            },
+        ];
+        let header = PassHeader {
+            accesses: &accesses,
+            ..HEADER
+        };
+        let copies = crate::encode::tests::copy_tape(&device, &header, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: whole(source, 16),
+                to: target,
+                to_offset: 0,
+            });
+            pass.copy_buffer(&BufferCopy {
+                from: whole(source, 16),
+                to: other,
+                to_offset: 0,
+            });
+            pass.fill_buffer(whole(source, 16), 9);
+        });
+        let report = run(&device, &[&copies]);
+        let read = |buffer| content(&device, buffer);
+        (report, read(source), read(target), read(other), other)
+    };
+    let (report, source, target, other, named) = run_on(&DeviceOptions::default());
+    assert_eq!(report.commands, 1);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 2);
+    assert_eq!(
+        report.first_skip,
+        Some(GpuError::AccessUndeclared {
+            resource: Some(DeviceObject::Buffer(named))
+        })
+    );
+    assert!(every_word_is(&target, 5), "the declared copy ran");
+    assert!(
+        every_word_is(&other, 3),
+        "the copy not declared wrote nothing"
+    );
+    assert!(
+        every_word_is(&source, 5),
+        "the fill of a source read wrote nothing"
+    );
+    // Turned off, nothing is tested.
+    let off = DeviceOptions {
+        validate: crate::GpuValidateSettings {
+            declared_accesses: false,
+            ..crate::GpuValidateSettings::default()
+        },
+        ..DeviceOptions::default()
+    };
+    let (report, source, _, other, _) = run_on(&off);
+    assert_eq!(report.commands, 3);
+    assert!(every_word_is(&other, 5));
+    assert!(every_word_is(&source, 9));
 }

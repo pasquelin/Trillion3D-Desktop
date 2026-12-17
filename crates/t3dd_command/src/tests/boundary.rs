@@ -955,3 +955,52 @@ fn a_deposit_pushed_after_the_emptying_answers_what_it_left() -> Outcome {
     );
     Ok(())
 }
+
+/// An answer sent while the overflow of the outbound queue holds any goes behind it, room in the
+/// queue or not: the endpoint reads the answers in the order they were sent.
+#[test]
+fn answers_sent_past_a_full_queue_keep_their_order() -> Outcome {
+    let mut values = settings();
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let room = values.outbound_capacity;
+    // The queue full, the last one into the overflow.
+    for seq in 0..=room {
+        registry.send_out(numbered(1, seq));
+    }
+    // The endpoint takes one: room in the queue, the overflow still holding one.
+    let first = registry.take_outbound().ok_or("an answer")?;
+    assert_eq!(first.invocation.seq, 0);
+    registry.send_out(numbered(1, room + 1));
+    let order: Vec<u32> = core::iter::from_fn(|| registry.take_outbound())
+        .map(|envelope| envelope.invocation.seq)
+        .collect();
+    assert_eq!(order, (1..=room + 1).collect::<Vec<_>>());
+    Ok(())
+}
+
+/// A burst of dry runs is judged under the budget of the boundary as calls are: the first
+/// passes, the next ones wait in `deferred` for the next boundaries, however long their plans.
+#[test]
+fn dry_runs_keep_the_budget_of_the_boundary() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    // A budget the first call spends: each further one waits.
+    track.budget = crate::settings::BoundaryBudget {
+        budget_permille: 1,
+        ..crate::settings::BoundaryBudget::with_defaults(1)
+    };
+    let mut source = interface();
+    let burst = 4_u32;
+    for value in 0..burst {
+        let args = format!("{{\"value\":{value}}}");
+        let request = CallRequest::json("demo.set", &args).dry_run();
+        let CallTicket::Queued(_) = registry.call(&mut source, request) else {
+            return Err("a dry run is queued for the boundary".into());
+        };
+    }
+    let report = track.step(&registry);
+    assert_eq!(report.applied, 1, "{report:?}");
+    assert_eq!(report.deferred_by_budget, burst - 1, "{report:?}");
+    Ok(())
+}

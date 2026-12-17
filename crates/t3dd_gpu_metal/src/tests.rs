@@ -2882,3 +2882,346 @@ fn the_realization_says_which_display_it_drives() {
         );
     }
 }
+
+/// The value `device` submitted last on its main queue.
+fn submitted_on_main(device: &GpuDevice) -> u64 {
+    device
+        .queue_report()
+        .iter()
+        .find(|entry| entry.role == QueueRole::Main)
+        .map_or(0, |entry| entry.submitted)
+}
+
+/// `default_metal_device_refuses_a_missing_cut` (`docs/design/gpu.md` amendment 62 line 16 (a),
+/// amendment 77 line 7): a device opened with the defaults, Metal 4 and Metal 3, refuses an image
+/// whose second pass reads on the main queue a buffer the first wrote without the cut of the
+/// copies at its border: nothing submitted. The same image with the cut is submitted. The refusal
+/// comes from the boundary, through `submit_declared` and the translation of the entry. Fault
+/// seen failing: the entry not translated, the image without its cut is submitted.
+#[test]
+fn default_metal_device_refuses_a_missing_cut() {
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let options = DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        };
+        let Some(device) = open(&options) else {
+            continue;
+        };
+        let device = Arc::new(device);
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, both);
+        let make = || {
+            device
+                .create_buffer(&desc, None)
+                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+        };
+        let (written, copied) = (make(), make());
+        served_until(
+            || device.serve_objects(),
+            "the buffers become resident",
+            || {
+                device.buffer_state(written) == ResourceState::Ready
+                    && device.buffer_state(copied) == ResourceState::Ready
+            },
+        );
+        let whole = |buffer| BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: BUFFER_BYTES,
+        };
+        let access = |buffer, writes| t3dd_gpu::DeclaredAccess {
+            resource: DeviceObject::Buffer(buffer),
+            stages: StageMask::COPY,
+            accesses: if writes {
+                AccessMask::COPY_WRITE
+            } else {
+                AccessMask::COPY_READ
+            },
+            writes,
+        };
+        let pass = |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: bool, copy: bool| {
+            let header = PassHeader {
+                accesses,
+                ..PassHeader::main(rank, PassRegion::without())
+            };
+            let mut recorder = device
+                .begin_copy(&header)
+                .unwrap_or_else(|error| panic!("a pass: {error:?}"));
+            if cut {
+                recorder.cuts(&[AFTER_COPY]);
+            }
+            if copy {
+                recorder.copy_buffer(&BufferCopy {
+                    from: whole(written),
+                    to: copied,
+                    to_offset: 0,
+                });
+            } else {
+                recorder.fill_buffer(whole(written), rank);
+            }
+            recorder
+                .finish()
+                .unwrap_or_else(|error| panic!("a tape: {error:?}"))
+        };
+        let mut images = images(&device);
+        let mut run = |cut: bool| {
+            let fill = pass(1, &[access(written, true)], false, false);
+            let read = pass(
+                2,
+                &[access(written, false), access(copied, true)],
+                cut,
+                true,
+            );
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            let mut lent = device.new_image_tapes();
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(fill)).is_ok());
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(read)).is_ok());
+            assert!(device.lend_image_tapes(lent).is_ok());
+            let before = submitted_on_main(&device);
+            images.run();
+            assert!(device.take_back_image_tapes().is_some());
+            let _ = device.serve_objects();
+            submitted_on_main(&device) > before
+        };
+        assert!(!run(false), "{api:?}: the image without its cut is refused");
+        assert!(run(true), "{api:?}: the image with its cut is submitted");
+    }
+}
+
+/// The options of a device of `api` with the strict verifier on and the compute queue folded on
+/// the main one by `gpu.queue.compute`, never left to the machine.
+fn tracked_folded(api: t3dd_gpu::MetalApi) -> DeviceOptions {
+    let queue = t3dd_gpu::GpuQueueSettings {
+        compute: t3dd_gpu::QueueChoice::Fold,
+        ..t3dd_gpu::GpuQueueSettings::default()
+    };
+    let paths = t3dd_gpu::GpuPathSettings::default();
+    let values = t3dd_gpu::PathSettingValues {
+        queue: &queue,
+        tile: t3dd_tasks::Choice::Auto,
+        mesh: t3dd_gpu::AutoOffChoice::Auto,
+        rays: t3dd_gpu::AutoOffChoice::Auto,
+        indirect_max_level: None,
+        force: &paths.force,
+    };
+    let mut options = DeviceOptions {
+        metal_api: api,
+        paths: values
+            .forces()
+            .unwrap_or_else(|refused| panic!("the folding refused: {refused}")),
+        ..DeviceOptions::default()
+    };
+    options.validate.tracking = true;
+    options
+}
+
+/// `a_head_cut_counts_as_the_border_cut` and the folded side of
+/// `verifier_sees_a_folded_wait_forgotten` (`docs/design/gpu.md` amendment 79), on the card,
+/// Metal 4 and Metal 3, the verifier on and the compute queue folded by the options: the compute
+/// queue fills a buffer, the main queue copies it in a tape without a cut of its own, waiting for
+/// the compute queue in this image. The plan marks its head and declares the wait on the folded
+/// queue (`SAME_QUEUE`): the verifier counts the cut at the head as the cut of its border and
+/// the wait as the order of the two logical queues, and the boundary accepts it: the image is
+/// submitted; the wait forgotten, the image is refused. Fault seen failing: the cut at the head
+/// left out of the entry, the image is refused.
+#[test]
+fn metal_verifier_counts_the_head_cut_of_a_folded_wait() {
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let Some(device) = open(&tracked_folded(api)) else {
+            continue;
+        };
+        let device = Arc::new(device);
+        let queues = device.queues();
+        assert_eq!(
+            queues.native(QueueRole::Compute),
+            queues.native(QueueRole::Main),
+            "{api:?}: the compute queue folded by the options"
+        );
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, both);
+        let make = || {
+            device
+                .create_buffer(&desc, None)
+                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+        };
+        let (written, copied) = (make(), make());
+        served_until(
+            || device.serve_objects(),
+            "the buffers become resident",
+            || {
+                device.buffer_state(written) == ResourceState::Ready
+                    && device.buffer_state(copied) == ResourceState::Ready
+            },
+        );
+        let whole = |buffer| BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: BUFFER_BYTES,
+        };
+        let access = |buffer, writes| t3dd_gpu::DeclaredAccess {
+            resource: DeviceObject::Buffer(buffer),
+            stages: StageMask::COPY,
+            accesses: if writes {
+                AccessMask::COPY_WRITE
+            } else {
+                AccessMask::COPY_READ
+            },
+            writes,
+        };
+        let mut images = images(&device);
+        let mut run = |waits: bool| {
+            let fill_header = PassHeader {
+                accesses: &[access(written, true)],
+                ..PassHeader::on(1, QueueRole::Compute, PassRegion::without())
+            };
+            let mut fill = device
+                .begin_copy(&fill_header)
+                .unwrap_or_else(|error| panic!("a pass: {error:?}"));
+            fill.fill_buffer(whole(written), 1);
+            let fill = fill
+                .finish()
+                .unwrap_or_else(|error| panic!("a tape: {error:?}"));
+            let read_accesses = [access(written, false), access(copied, true)];
+            let read_header = PassHeader {
+                accesses: &read_accesses,
+                ..PassHeader::main(2, PassRegion::without())
+            };
+            let mut read = device
+                .begin_copy(&read_header)
+                .unwrap_or_else(|error| panic!("a pass: {error:?}"));
+            read.copy_buffer(&BufferCopy {
+                from: whole(written),
+                to: copied,
+                to_offset: 0,
+            });
+            let read = read
+                .finish()
+                .unwrap_or_else(|error| panic!("a tape: {error:?}"));
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            let mut lent = device.new_image_tapes();
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(read)).is_ok());
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(fill)).is_ok());
+            if waits {
+                lent.wait_this_image(QueueRole::Main, QueueRole::Compute);
+            }
+            assert!(device.lend_image_tapes(lent).is_ok());
+            let before = submitted_on_main(&device);
+            images.run();
+            assert!(device.take_back_image_tapes().is_some());
+            let _ = device.serve_objects();
+            submitted_on_main(&device) > before
+        };
+        assert!(run(true), "{api:?}: the wait and its cut at the head go");
+        assert!(!run(false), "{api:?}: the wait forgotten, refused");
+    }
+}
+
+/// `verifier_refuses_a_wrong_layout_on_metal` on the card, Metal 4 and Metal 3, the verifier on:
+/// a pass whose cut moves a texture from a layout it does not have is refused before any native
+/// call (`gpu.layout_mismatch`, Metal having no layouts to say it), nothing submitted; from the
+/// layout it has, the image is submitted. Every access of the pass declared, the fill of its
+/// buffer too, so that the refusal is that of the layout, kept in the ring of the faults. Fault
+/// seen failing: the mismatch only said on Metal, the wrong layout is submitted.
+// It reads the faults through the test aids of `t3dd_gpu`, built with the debug assertions
+// alone (the profile `bridge-alloc` has none).
+#[cfg(debug_assertions)]
+#[test]
+fn metal_verifier_refuses_a_wrong_layout() {
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let Some(device) = open(&tracked_folded(api)) else {
+            continue;
+        };
+        let device = Arc::new(device);
+        let usage = TextureUsage::RENDER_TARGET
+            .with(TextureUsage::COPY_SOURCE)
+            .with(TextureUsage::COPY_DESTINATION)
+            .with(TextureUsage::SHADER_READ);
+        let texture = device
+            .create_texture(&texture_desc(TextureFormat::Rgba8Unorm, usage), None)
+            .unwrap_or_else(|error| panic!("a texture: {error:?}"));
+        let scratch = device
+            .create_buffer(
+                &buffer_desc(
+                    BUFFER_BYTES,
+                    MemoryKind::Device,
+                    BufferUsage::COPY_DESTINATION,
+                ),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
+        served_until(
+            || device.serve_objects(),
+            "the objects become resident",
+            || {
+                device.texture_state(texture) == ResourceState::Ready
+                    && device.buffer_state(scratch) == ResourceState::Ready
+            },
+        );
+        let mut images = images(&device);
+        let mut run = |rank: u32, from: t3dd_gpu::Layout| {
+            // The fill of the scratch buffer declared too: the image refused for its layout
+            // alone, never for an access its pass forgot.
+            let accesses = [
+                t3dd_gpu::DeclaredAccess {
+                    resource: DeviceObject::Texture(texture),
+                    stages: StageMask::COPY,
+                    accesses: AccessMask::COPY_READ,
+                    writes: false,
+                },
+                t3dd_gpu::DeclaredAccess {
+                    resource: DeviceObject::Buffer(scratch),
+                    stages: StageMask::COPY,
+                    accesses: AccessMask::COPY_WRITE,
+                    writes: true,
+                },
+            ];
+            let header = PassHeader {
+                accesses: &accesses,
+                ..PassHeader::main(rank, PassRegion::without())
+            };
+            let mut pass = device
+                .begin_copy(&header)
+                .unwrap_or_else(|error| panic!("a pass: {error:?}"));
+            pass.cuts(&[SyncCut::Layout {
+                texture,
+                range: t3dd_gpu::SubresourceRange::FIRST_LEVEL,
+                from,
+                to: t3dd_gpu::Layout::CopySource,
+            }]);
+            pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(scratch),
+                    offset: 0,
+                    bytes: BUFFER_BYTES,
+                },
+                rank,
+            );
+            let tape = pass
+                .finish()
+                .unwrap_or_else(|error| panic!("a tape: {error:?}"));
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            let mut lent = device.new_image_tapes();
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(tape)).is_ok());
+            assert!(device.lend_image_tapes(lent).is_ok());
+            let before = submitted_on_main(&device);
+            images.run();
+            assert!(device.take_back_image_tapes().is_some());
+            let _ = device.serve_objects();
+            submitted_on_main(&device) > before
+        };
+        assert!(
+            !run(1, t3dd_gpu::Layout::ColorTarget),
+            "{api:?}: a layout it does not have is refused"
+        );
+        assert_eq!(
+            t3dd_gpu::test_support::verifier_fault_codes(&device),
+            Ok(vec![t3dd_gpu::codes::LAYOUT_MISMATCH]),
+            "{api:?}: refused for its layout"
+        );
+        assert!(
+            run(2, t3dd_gpu::Layout::Undefined),
+            "{api:?}: from the layout it has, submitted"
+        );
+    }
+}

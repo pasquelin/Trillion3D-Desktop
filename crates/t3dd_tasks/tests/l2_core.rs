@@ -20,6 +20,7 @@ use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_with
 
 use l2_common::{one_level, progressed, quiet_config, until, within};
 use t3dd_base::NanoDuration;
+use t3dd_tasks::test_support::frame_family;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Family, FrameHelpsBackground, PinState, Scheduler,
     SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskSettings, TaskTraits,
@@ -365,12 +366,35 @@ fn pinning_refused_is_kept_and_the_start_goes_on() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The name of the thread a task ran on.
-fn thread_name() -> String {
-    std::thread::current()
-        .name()
-        .map(str::to_owned)
-        .unwrap_or_default()
+/// Posts `count` tasks of the background of the frame family, each noting the name of the thread
+/// it ran on, and waits until all finished: the names noted.
+fn names_of_frame_family_tasks(
+    scheduler: &Scheduler,
+    count: usize,
+) -> Result<Vec<String>, TaskError> {
+    let names = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut handles = Vec::new();
+    for _ in 0..count {
+        let names = Arc::clone(&names);
+        handles.push(scheduler.spawn_boxed(
+            Band::Deferred,
+            frame_family(),
+            Box::new(move |_| {
+                if let Ok(mut names) = names.lock() {
+                    names.push(
+                        std::thread::current()
+                            .name()
+                            .map(str::to_owned)
+                            .unwrap_or_default(),
+                    );
+                }
+            }),
+        )?);
+    }
+    assert!(until(|| handles
+        .iter()
+        .all(|handle| scheduler.is_finished(*handle))));
+    Ok(names.lock().map(|names| names.clone()).unwrap_or_default())
 }
 
 #[test]
@@ -381,29 +405,7 @@ fn background_of_the_frame_family_goes_to_service_when_the_frame_never_helps() {
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
-        let names = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut handles = Vec::new();
-        for _ in 0..16 {
-            let names = Arc::clone(&names);
-            handles.push(scheduler.spawn_boxed(
-                Band::Deferred,
-                frame_family,
-                Box::new(move |_| {
-                    if let Ok(mut names) = names.lock() {
-                        names.push(thread_name());
-                    }
-                }),
-            )?);
-        }
-        assert!(until(|| handles
-            .iter()
-            .all(|handle| scheduler.is_finished(*handle))));
-        let names = names.lock().map(|names| names.clone()).unwrap_or_default();
+        let names = names_of_frame_family_tasks(&scheduler, 16)?;
         assert_eq!(names.len(), 16);
         // The frame never helps: every step ran on the worker of service.
         assert!(
@@ -423,13 +425,8 @@ fn background_of_the_frame_family_runs_once_the_last_run_closes() {
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(0);
         let scheduler = Scheduler::start(&config, &one_level(2))?;
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
         scheduler.open_frame_run();
-        let handle = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?;
+        let handle = scheduler.spawn_boxed(Band::Deferred, frame_family(), Box::new(|_| {}))?;
         // A run is open: the worker leaves it on its shelf and falls asleep.
         std::thread::sleep(core::time::Duration::from_millis(50));
         assert!(!scheduler.is_finished(handle));
@@ -522,11 +519,6 @@ fn the_shelf_of_steps_is_taken_by_the_service_while_a_run_is_open() {
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
-        let frame_family = TaskTraits {
-            blocking: false,
-            family: Some(Family::Frame),
-            ..TaskTraits::default()
-        };
         // A run is open: the frame workers leave the shelf of steps, the service takes it at
         // any time (amendment 21 point 7), whether the frame helps the background or not.
         scheduler.open_frame_run();
@@ -536,25 +528,8 @@ fn the_shelf_of_steps_is_taken_by_the_service_while_a_run_is_open() {
         ] {
             config.frame_helps_background = helps;
             scheduler.apply(&config, &topology)?;
-            let names = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let mut handles = Vec::new();
-            for _ in 0..8 {
-                let names = Arc::clone(&names);
-                handles.push(scheduler.spawn_boxed(
-                    Band::Deferred,
-                    frame_family,
-                    Box::new(move |_| {
-                        if let Ok(mut names) = names.lock() {
-                            names.push(thread_name());
-                        }
-                    }),
-                )?);
-            }
-            assert!(until(|| handles
-                .iter()
-                .all(|handle| scheduler.is_finished(*handle))));
             // Who took the shelf: the worker of service, never the frame while the run is open.
-            let names = names.lock().map(|names| names.clone()).unwrap_or_default();
+            let names = names_of_frame_family_tasks(&scheduler, 8)?;
             assert!(
                 names.len() == 8 && names.iter().all(|name| name.contains("service")),
                 "{helps:?}: {names:?}"

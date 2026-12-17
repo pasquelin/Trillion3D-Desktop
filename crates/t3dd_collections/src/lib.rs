@@ -35,7 +35,8 @@ mod spsc;
 pub use atomic_bits::{AtomicBitSet, AtomicBits};
 pub use bit_set::{BitSet, Ones, WORD_BITS, WordOnes, bit_place};
 pub use content_hash::{
-    CONTENT_HASH_BYTES, CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher, name_head,
+    CONTENT_HASH_BYTES, CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher, ContentPart,
+    content_is_parted, content_part_bytes, content_parts, name_head,
 };
 pub use entropy::{NoEntropy, drawn_bits, fill_system_bytes};
 pub use hash::{
@@ -45,7 +46,7 @@ pub use hash::{
 pub use inline_vec::InlineVec;
 pub use names::{
     InternedNames, NameError, NameId, NameStatus, apply_name_settings, find_name, intern,
-    name_status, name_text,
+    name_max_bytes, name_status, name_text,
 };
 pub use order::{OnCycle, reversed, stable_order};
 pub use queue::BoundedQueue;

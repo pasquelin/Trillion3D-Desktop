@@ -490,13 +490,19 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     // The lines of its files their sets refused: the journal says them, as at the birth of
     // any other track.
     copies.journal_refused();
-    conductor
+    let world = &mut conductor
         .track_lot(main)
         .ok_or_else(|| error::part("the main track", &"its lot is out at its birth"))?
-        .world
-        .install_settings(copies)
+        .world;
+    world
+        .install_settings(copies, service.registry().decl_index())
         .map_err(|refused| error::part("the copies of the main world", &refused))?;
     conductor.open_boundary(main)?;
+    // The board says the topics of the loop in the registry of the commands.
+    let status_board = status_board.map(|mut board| {
+        board.with_topics(Arc::clone(&commands));
+        board
+    });
     conductor.set_status_board(status_board);
     let global_record = record.ok_or_else(|| {
         error::part(

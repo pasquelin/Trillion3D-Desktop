@@ -44,7 +44,7 @@
 mod catalog;
 mod detach;
 mod graph;
-mod keys;
+pub(crate) mod keys;
 mod links;
 mod overrides;
 mod resolution;

@@ -339,6 +339,176 @@ pub struct TrackCommands {
     /// (docs/design/commandes.md, amendment 37 point 26 (c), (d), (e)).
     #[cfg(feature = "paired-tracks")]
     dated_changes: DatedChangeTables,
+    /// The calls whose handler held its answer (`CallSite::hold_answer`), each in its place until
+    /// the holder of the boundary gives it (`TrackCommands::answer_held`): as many places as the
+    /// opener asked, reserved at the opening, whatever the options of the crate.
+    held_answers: HeldAnswers,
+}
+
+/// The receipt of a call whose handler held its answer (`CallSite::hold_answer`;
+/// docs/design/commandes.md, amendment 38 point 2): the call and the place of the table of the
+/// answers held of its track. Given back to `TrackCommands::answer_held`, once. Holds no
+/// pointer: a holder keeps it where it likes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HeldCall {
+    /// The call held.
+    call: crate::ids::InvocationId,
+    /// Its place in the table.
+    place: u32,
+}
+
+impl HeldCall {
+    /// The receipt of `call`, held at `place`.
+    pub(crate) fn new(call: crate::ids::InvocationId, place: u32) -> Self {
+        Self { call, place }
+    }
+
+    /// The call held: what a holder says of whoever asked what it did.
+    pub fn call(&self) -> crate::ids::InvocationId {
+        self.call
+    }
+}
+
+/// How a call held ends (`HeldEnd`).
+#[derive(Clone, PartialEq, Debug)]
+pub enum HeldOutcome {
+    /// Applied: `done`, its result written by `HeldEnd::write`.
+    Done,
+    /// Nothing to change: `unchanged`, its result written by `HeldEnd::write`.
+    Unchanged,
+    /// Failed with this error; the result is not written.
+    Failed(CommandError),
+}
+
+/// The end of a call held, as its holder gives it (`TrackCommands::answer_held`): its outcome,
+/// and what writes the final values into the result the handler left (a done or unchanged end
+/// only). Lives on the stack of the holder: nothing allocates.
+pub struct HeldEnd<'a> {
+    /// The outcome.
+    pub outcome: HeldOutcome,
+    /// Writes the final values into the result held, of the type the command declares.
+    pub write: &'a mut dyn FnMut(&mut dyn Reflect),
+}
+
+/// A place of the table of the answers held of a track.
+pub(crate) enum HeldPlace {
+    /// Free.
+    Free,
+    /// Taken by the handler of this call, which asked to hold its answer
+    /// (`CallSite::hold_answer`) and is not over yet: it runs again at the next boundary, or
+    /// it answers now. Its next run finds the same place.
+    Taken(crate::ids::InvocationId),
+    /// The envelope of a call held until its end.
+    Held(Box<Envelope>),
+}
+
+/// The answers held of a track: a place per answer its opener asked, each free, taken by the
+/// handler of a call not over yet, or holding the envelope of a call held until its end
+/// (docs/design/commandes.md, amendment 38 point 2 (b)). Reserved at the opening, never grown.
+pub(crate) struct HeldAnswers {
+    places: Box<[HeldPlace]>,
+    /// The free places, a stack made full at the opening, never grown: a place is taken and
+    /// given back in constant time, without a walk.
+    free: Vec<u32>,
+    /// How many places are taken by a handler not over yet, not holding a call: those of the
+    /// calls run again, which the table of the calls run again counts already.
+    taken: usize,
+}
+
+impl HeldAnswers {
+    /// A table of `places`, all free.
+    fn new(places: usize) -> Self {
+        Self {
+            places: (0..places).map(|_| HeldPlace::Free).collect(),
+            free: (0..places)
+                .rev()
+                .filter_map(|place| u32::try_from(place).ok())
+                .collect(),
+            taken: 0,
+        }
+    }
+
+    /// Whether the opener asked any place: a table of none never holds an answer.
+    pub(crate) fn has_places(&self) -> bool {
+        !self.places.is_empty()
+    }
+
+    /// How many places hold the envelope of a call held until its end: what the table of the
+    /// track holds besides its calls run again.
+    fn holding(&self) -> usize {
+        self.places.len() - self.free.len() - self.taken
+    }
+
+    /// The place of the handler of `call`: `known`, the one it took at a run before, when it
+    /// is still taken by it; else a free place, taken now; `None` when every place is taken.
+    /// Constant time.
+    pub(crate) fn take_for(
+        &mut self,
+        call: crate::ids::InvocationId,
+        known: Option<u32>,
+    ) -> Option<u32> {
+        if let Some(place) = known
+            && matches!(self.places.get(index_of(place)), Some(HeldPlace::Taken(by)) if *by == call)
+        {
+            return Some(place);
+        }
+        let place = self.free.pop()?;
+        // The stack holds only places of the table.
+        *self.places.get_mut(index_of(place))? = HeldPlace::Taken(call);
+        self.taken += 1;
+        Some(place)
+    }
+
+    /// Gives back `place`, which the handler of `call` took, when its call is over without
+    /// holding its answer (it failed, went on as a job, or did not ask at its last run).
+    /// Constant time; nothing when the place is no longer taken by the call.
+    fn give_back(&mut self, call: crate::ids::InvocationId, place: u32) {
+        if let Some(slot) = self.places.get_mut(index_of(place))
+            && matches!(&*slot, HeldPlace::Taken(by) if *by == call)
+        {
+            *slot = HeldPlace::Free;
+            self.free.push(place);
+            self.taken -= 1;
+        }
+    }
+
+    /// Puts the envelope `hand` makes in the place `held` names, when the handler of its call
+    /// took it: whether it did. `hand` runs only then, so that a call is handed over only to a
+    /// place that takes it. A place taken by another call, or not there, never comes from a
+    /// receipt the boundary gave the call it applies.
+    fn hold(&mut self, held: HeldCall, hand: impl FnOnce() -> Box<Envelope>) -> bool {
+        match self.places.get_mut(index_of(held.place)) {
+            Some(place) if matches!(&*place, HeldPlace::Taken(by) if *by == held.call) => {
+                *place = HeldPlace::Held(hand());
+                self.taken -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes the call `held` names out of its place: `None` when the place holds no call, or
+    /// another.
+    fn take(&mut self, held: HeldCall) -> Option<Box<Envelope>> {
+        let place = self.places.get_mut(index_of(held.place))?;
+        if !matches!(place, HeldPlace::Held(envelope) if envelope.invocation == held.call) {
+            return None;
+        }
+        let envelope = match core::mem::replace(place, HeldPlace::Free) {
+            HeldPlace::Held(envelope) => envelope,
+            HeldPlace::Free | HeldPlace::Taken(_) => return None,
+        };
+        self.free.push(held.place);
+        Some(envelope)
+    }
+
+    /// Every envelope held, the table emptied: what a closing answers.
+    fn into_held(self) -> impl Iterator<Item = Box<Envelope>> {
+        self.places.into_iter().filter_map(|place| match place {
+            HeldPlace::Held(envelope) => Some(envelope),
+            HeldPlace::Free | HeldPlace::Taken(_) => None,
+        })
+    }
 }
 
 /// What the boundary of a track holds of the changes of players dated for a group: the changes
@@ -649,9 +819,39 @@ impl TrackCommands {
         self.waiting.len()
     }
 
+    /// The calls the boundaries of step `tick` ranked so far — the commands of the systems,
+    /// the game actions, then the calls of the surfaces — what the history of the step counts;
+    /// zero for a step whose ranks have not begun.
+    pub fn ranked_at(&self, tick: TickIndex) -> u32 {
+        if self.ranked_step == Some(tick) {
+            self.rank
+        } else {
+            0
+        }
+    }
+
+    /// The places of answers held that hold a call (`HeldAnswers::holding`): what the boundary
+    /// counts besides its calls run again, as the tests of the crate read it.
+    #[cfg(test)]
+    pub(crate) fn answers_held(&self) -> usize {
+        self.held_answers.holding()
+    }
+
     /// The number of game actions waiting for their date.
     pub fn dated(&self) -> usize {
         self.dated.len()
+    }
+
+    /// The step of the nearest game action waiting for its date, when every action waiting is
+    /// dated by a step: what a track may sleep until (`docs/design/commandes.md` amendment
+    /// 118). None when no action waits, or when one is dated by an instant, whose step only its
+    /// time base says, or by nothing, which only a walk judges. Kept as the table changes: one
+    /// comparison, no walk.
+    pub fn next_dated_step(&self) -> Option<TickIndex> {
+        if self.dated.is_empty() || self.dated_by_instant > 0 {
+            return None;
+        }
+        Some(TickIndex(self.dated_steps.0))
     }
 
     /// Installs the source of identities of a replayed script; gives back the one it
@@ -666,13 +866,15 @@ impl TrackCommands {
     /// and enter its record. It opens the boundary: the ranks start again from zero, and
     /// `apply_surface_writes` of the same step goes on after them; a second sink of the same
     /// step goes on after the first, before its boundary; one opened after it starts again
-    /// from zero.
+    /// from zero. `owner_state` is what the holder of the boundary lends the handlers of those
+    /// commands, as it lends it to the calls of the surfaces (`BoundaryInput::owner_state`).
     pub fn sent_calls<'a>(
         &'a mut self,
         registry: &'a Registry,
         tick: TickIndex,
         track: TrackId,
         steps: &'a mut dyn StepSink,
+        owner_state: Option<&'a mut (dyn core::any::Any + Send)>,
     ) -> SentCalls<'a> {
         self.ranks_of_step(registry, tick);
         SentCalls {
@@ -683,6 +885,7 @@ impl TrackCommands {
             steps,
             ranked: None,
             last_found: None,
+            owner_state,
         }
     }
 
@@ -831,8 +1034,119 @@ impl TrackCommands {
         envelope.applied_at_tick = Some(tick);
         envelope.late_by = tick.0.saturating_sub(dated.at.0);
         record_call(registry, self, &envelope, tick);
-        put_out(registry, &mut self.waiting, envelope, woke);
+        self.out(registry, envelope, woke);
         true
+    }
+
+    /// Gives the answer of the call `held` names, held by its handler (`CallSite::hold_answer`;
+    /// docs/design/commandes.md, amendments 38 point 2 (c) and 40 point 1): called by the holder
+    /// of the boundary of this track on node 1, at the step `tick` (in a lot without a step, the
+    /// step still to open), at the rank of an end of a job applied: after the commands its
+    /// systems sent, before the calls of the surfaces. A done or unchanged end writes its values
+    /// into the result held (`HeldEnd::write`); the end is applied at `tick`, recorded at its
+    /// rank of the step, and put out, once. Several ends at one boundary are recorded in the
+    /// order of the calls. A receipt that names no call held here (given already, never held, of
+    /// another track) fails with `command.internal`, and nothing changes. No allocation, no lock:
+    /// a look at one place, a record, a push into the outbound queue, a wake of the endpoint.
+    pub fn answer_held(
+        &mut self,
+        registry: &Registry,
+        tick: TickIndex,
+        held: HeldCall,
+        end: HeldEnd<'_>,
+    ) -> Result<(), CommandError> {
+        let mut envelope = self
+            .held_answers
+            .take(held)
+            .ok_or_else(held_answer_unknown)?;
+        let outcome = match end.outcome {
+            HeldOutcome::Done => Ok(crate::decl::Applied::Done),
+            HeldOutcome::Unchanged => Ok(crate::decl::Applied::Unchanged),
+            HeldOutcome::Failed(error) => Err(error),
+        };
+        if outcome.is_ok()
+            && let Some(result) = envelope.result.as_deref_mut()
+        {
+            (end.write)(result);
+        }
+        finish(&mut envelope, outcome);
+        envelope.applied_at_tick = Some(tick);
+        self.ranks_of_step(registry, tick);
+        record_call(registry, self, &envelope, tick);
+        self.put_out_behind_waiting(registry, envelope);
+        Ok(())
+    }
+
+    /// Puts out the end of a call held, never before the answers that wait for room, its
+    /// `pending` among them: those go first, while the outbound queue has room; the end goes
+    /// behind those left. What is left asks for room; room come meanwhile (the bit of the track
+    /// lowered by this ask), what waits goes again, here, until nothing waits or the bit stays up,
+    /// which a take of an envelope finds and answers by a lot of the track. So an end left
+    /// waiting is given by a track at rest, its own wake or not, and no lot is asked for nothing.
+    /// The answer of a local source goes to its queue, where its `pending` went.
+    fn put_out_behind_waiting(&mut self, registry: &Registry, envelope: Box<Envelope>) {
+        let Err(envelope) = registry.send_local(envelope) else {
+            return;
+        };
+        let mut woke = flush_waiting(registry, &mut self.waiting) > 0;
+        if self.waiting.is_empty() {
+            match registry.push_out(envelope) {
+                Ok(()) => woke = true,
+                Err(envelope) => self.waiting.push_back(envelope),
+            }
+        } else {
+            self.waiting.push_back(envelope);
+        }
+        #[cfg(test)]
+        test_pause(&BEFORE_ASKING_ROOM);
+        while !self.waiting.is_empty() && registry.room_came_for(self.track) {
+            woke |= flush_waiting(registry, &mut self.waiting) > 0;
+        }
+        if woke {
+            registry.wake();
+        }
+    }
+
+    /// Puts `envelope` out at the boundary of its track, the one way an envelope leaves it: the
+    /// place of answer held its handler took and did not hand over is given back first
+    /// (`release_place`).
+    fn out(&mut self, registry: &Registry, mut envelope: Box<Envelope>, woke: &mut bool) {
+        self.release_place(&mut envelope);
+        put_out(registry, &mut self.waiting, envelope, woke);
+    }
+
+    /// Gives back the place of answer held the handler of the call of `envelope` took and did not
+    /// hand over (`CallSite::hold_answer`), when the call ends otherwise: one test of an
+    /// `Option` for a call that took none, constant time for one that did.
+    fn release_place(&mut self, envelope: &mut Envelope) {
+        if let Some(place) = envelope.held_place.take() {
+            self.held_answers.give_back(envelope.invocation, place);
+        }
+    }
+
+    /// Hands the call `envelope` over to the place its handler took (`CallSite::hold_answer`):
+    /// the envelope that stays goes out `pending`, marked that its answer follows, and says no
+    /// step applied, as a call held for a change of players does; the one handed over keeps its
+    /// arguments and its result, and waits for its end. A call of a local source takes one more
+    /// place of answer for that end (`Registry::one_more_answer_place`). The one allocation of
+    /// the path: the envelope handed over.
+    fn hold_its_answer(&mut self, registry: &Registry, envelope: &mut Envelope, held: HeldCall) {
+        let held_here = self.held_answers.hold(held, || {
+            registry.one_more_answer_place(envelope);
+            envelope.hand_over()
+        });
+        if !held_here {
+            // A place not taken by this call: a count gone wrong, caught in a debug build; the
+            // call fails, never left waiting, and its place, if any, is free again.
+            debug_assert!(held_here, "an answer held at a place its call did not take");
+            finish(envelope, Err(crate::gate::internal()));
+            return;
+        }
+        // The place holds the call now: the `pending` that goes out gives nothing back.
+        envelope.held_place = None;
+        finish(envelope, Ok(crate::decl::Applied::Pending));
+        envelope.answer_follows = true;
+        envelope.applied_at_tick = None;
     }
 
     /// Puts a game action in the table of dated actions, its date noted.
@@ -921,6 +1235,12 @@ pub struct BoundaryInput<'w> {
     /// The hook called around each game action and before each change of players; none
     /// for a track alone.
     pub hook: Option<&'w mut dyn BoundaryHook>,
+    /// What the holder of the boundary lends the handlers of the calls of the surfaces of the
+    /// track, for the boundary (docs/design/commandes.md, amendment 38 point 1): they reach it
+    /// by `ControlCtx::owner_state` and `ObserveCtx::owner_state`, knowing its type. This crate
+    /// does not know the type, never reads it, never keeps it. `None` for a holder that lends
+    /// nothing.
+    pub owner_state: Option<&'w mut (dyn core::any::Any + Send)>,
 }
 
 /// What a boundary did.
@@ -989,11 +1309,25 @@ impl Registry {
     /// Opens the commands of a track, when it is born: its inbound queue, its tables
     /// reserved now. Limits out of their range (`PlayLimits::out_of_range`) are refused with
     /// `command.invalid_arguments` and the range, before anything opens: the tables of a
-    /// track are sized by them.
+    /// track are sized by them. No place for an answer held: `open_track_holding`.
     pub fn open_track(
         &self,
         track: TrackId,
         limits: &PlayLimits,
+    ) -> Result<TrackCommands, CommandError> {
+        self.open_track_holding(track, limits, 0)
+    }
+
+    /// `open_track`, with `held_places` places for the answers its handlers hold
+    /// (`CallSite::hold_answer`; docs/design/commandes.md, amendments 38 point 2 (b) and 40 point
+    /// 1): as many as the opener needs (the loop asks its own count), reserved now with as many
+    /// places more in the table of the answers that wait for room, whatever the options of the
+    /// crate. The registry does not know why.
+    pub fn open_track_holding(
+        &self,
+        track: TrackId,
+        limits: &PlayLimits,
+        held_places: usize,
     ) -> Result<TrackCommands, CommandError> {
         limits.checked()?;
         // A track with its own wake opens again on its holder's thread only (amendment 82
@@ -1022,6 +1356,33 @@ impl Registry {
             usize::try_from(limits.pending_capacity).map_err(|_| crate::gate::internal())?;
         let per_step = usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players))
             .map_err(|_| crate::gate::internal())?;
+        // The places of the queue of the track and of its changes of players dated: those it
+        // has when it opened before, those it will be made with otherwise.
+        let made = self.tracks.get(usize::from(track.to_raw()));
+        let queue_places = made.map_or(asked.get(), |inbound| inbound.places.get());
+        #[cfg(feature = "paired-tracks")]
+        let dated_places = made.map_or_else(
+            || usize::try_from(limits.max_players).unwrap_or(usize::MAX),
+            |inbound| inbound.dated_changes.places(),
+        );
+        #[cfg(not(feature = "paired-tracks"))]
+        let dated_places = 0;
+        // An answer held is a call of the track: never more places than its queue holds calls.
+        // The table of the answers that wait for room takes every place more, summed without
+        // wrapping.
+        let waiting_places = (held_places <= queue_places)
+            .then_some(queue_places)
+            .and_then(|places| places.checked_add(pending))
+            .and_then(|places| places.checked_add(dated_places))
+            .and_then(|places| places.checked_add(held_places))
+            .ok_or_else(|| {
+                built(
+                    codes::INVALID_ARGUMENTS,
+                    format!(
+                        "the places for answers held of a track are at most the places of its queue ({queue_places}, `command.inbound_capacity`), not {held_places}"
+                    ),
+                )
+            })?;
         let ids = self.track_ids().ok_or_else(|| {
             built(
                 codes::UNAVAILABLE,
@@ -1035,6 +1396,11 @@ impl Registry {
             .ok_or_else(|| crate::gate::unknown_track(track))?;
         let places = inbound.places;
         let generation = inbound.generation();
+        debug_assert_eq!(
+            places.get(),
+            queue_places,
+            "the queue of the track made meanwhile"
+        );
         inbound.players.forget();
         inbound.history_bytes.store(0, Ordering::Release);
         inbound
@@ -1055,16 +1421,10 @@ impl Registry {
                 sleepers.set(place, due);
             }
         }
-        // The places of the changes of players dated for a group, as the queue of the place was
-        // made: the answers of the calls they end wait for room with the others.
-        #[cfg(feature = "paired-tracks")]
-        let dated_places = inbound.dated_changes.places();
-        #[cfg(not(feature = "paired-tracks"))]
-        let dated_places = 0;
         Ok(TrackCommands {
             track,
             generation,
-            waiting: VecDeque::with_capacity(places.get() + pending + dated_places),
+            waiting: VecDeque::with_capacity(waiting_places),
             deferred: VecDeque::with_capacity(places.get()),
             again: VecDeque::with_capacity(places.get()),
             dated: Vec::with_capacity(pending),
@@ -1092,6 +1452,7 @@ impl Registry {
                 sorted: true,
                 held: Vec::with_capacity(dated_places),
             },
+            held_answers: HeldAnswers::new(held_places),
         })
     }
 
@@ -1183,19 +1544,30 @@ impl Registry {
             order,
             #[cfg(feature = "paired-tracks")]
             dated_changes,
+            held_answers,
             ..
         } = commands;
         let gone = crate::gate::unknown_track(track);
+        // The answers that waited for room go first, before anything of the table is answered:
+        // a `pending` marked that its answer follows, or the `pending` of a call gone on as a
+        // job, is never passed by the end of a job already in its queue (answered that the track
+        // closed), a read finished or a cancel.
+        for envelope in waiting {
+            self.send_out(envelope);
+        }
         // The table of the track, its queue and its ends, only in its own generation: closed now,
         // or closed before in it (the calls refused at the removal, `close_track_of`); a track
         // born at the place since keeps its own. The calls still in its queue answer that it
         // closed (`commandes.md` amendment 43 point 41 (b)).
-        if let Some(inbound) = self.close_in_generation(track, generation) {
+        let inbound = self.close_in_generation(track, generation);
+        if let Some(inbound) = inbound {
             #[cfg(test)]
             test_pause(&BEFORE_EMPTYING);
             self.answer_left(inbound, &crate::gate::track_closed(track));
-            // The jobs whose end waited for room in its queue take up again: the track closed,
-            // their end is answered that no track is open.
+        }
+        // The jobs whose end waited for room in its queue take up again: the track closed, their
+        // end is answered that no track is open.
+        if let Some(inbound) = inbound {
             self.wake_every_end_waiting_room(inbound);
         }
         if let Some(reads) = reads {
@@ -1224,8 +1596,14 @@ impl Registry {
                 self.answer_gone(envelope, &replaced);
             }
         }
-        for envelope in waiting {
-            self.send_out(envelope);
+        // The answers held by its handlers: refused `command.cancelled`, their track closed or
+        // replaced before their holder gave them (docs/design/commandes.md, amendment 38 point 2
+        // (d)); what the call did is not undone.
+        if held_answers.holding() > 0 {
+            let replaced = held_answer_cancelled();
+            for envelope in held_answers.into_held() {
+                self.answer_gone(envelope, &replaced);
+            }
         }
         self.closed_main_wakes_the_service(track);
     }
@@ -1331,8 +1709,9 @@ pub(crate) enum Deposit {
 }
 
 /// Puts an envelope out: the queue of its local source (`Registry::send_local`); any other, the
-/// outbound queue, or the waiting table of the track when it is full. Nothing is lost, nothing
-/// waits.
+/// outbound queue (`Registry::push_out`, lock-free) when nothing of the track waits, or the
+/// waiting table of the track, behind what waits there, when something does, the queue is full
+/// or its overflow holds any, so that it never passes them. Nothing is lost.
 fn put_out(
     registry: &Registry,
     waiting: &mut VecDeque<Box<Envelope>>,
@@ -1342,7 +1721,11 @@ fn put_out(
     let Err(envelope) = registry.send_local(envelope) else {
         return;
     };
-    match registry.outbound.push(envelope) {
+    if !waiting.is_empty() {
+        waiting.push_back(envelope);
+        return;
+    }
+    match registry.push_out(envelope) {
         Ok(()) => *woke = true,
         Err(envelope) => waiting.push_back(envelope),
     }
@@ -1358,12 +1741,13 @@ fn prepared_answer_invalid() -> CommandError {
     )
 }
 
-/// Gives the envelopes left waiting to the outbound queue, in their order, while it has room.
-/// How many it gave: the endpoint was woken when one was.
+/// Gives the envelopes left waiting to the outbound queue, in their order, while it has room and
+/// its overflow is empty (`Registry::push_out`). How many it gave: the endpoint is to be woken
+/// when one was.
 fn flush_waiting(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>) -> u32 {
     let mut given = 0_u32;
     while let Some(envelope) = waiting.pop_front() {
-        if let Err(envelope) = registry.outbound.push(envelope) {
+        if let Err(envelope) = registry.push_out(envelope) {
             waiting.push_front(envelope);
             break;
         }
@@ -1385,6 +1769,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         play_limits,
         commands,
         mut hook,
+        mut owner_state,
     } = input;
     let mut report = BoundaryReport::default();
     let budget_ns = budget.budget_ns();
@@ -1459,8 +1844,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 let Some(envelope) = reads.finished.pop() else {
                     break;
                 };
-                put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                commands.out(registry, envelope, &mut woke);
             }
+            // None waits any more: node 2 does not run while this node holds the world.
+            registry.reads_no_longer_wait(track);
             reads.pending.len()
         })
         .unwrap_or(0)
@@ -1537,7 +1924,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             if envelope.generation != 0 && envelope.generation != commands.generation {
                 let mut envelope = envelope;
                 registry.fail_and_finish(&mut envelope, crate::gate::track_closed(track));
-                put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                commands.out(registry, envelope, &mut woke);
                 continue;
             }
             let is_play = envelope.stamp.is_some()
@@ -1551,7 +1938,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 } else {
                     let mut envelope = envelope;
                     envelope.fail(play_error(Admission::TooManySources, true));
-                    put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                    commands.out(registry, envelope, &mut woke);
                 }
             } else {
                 commands.stop.in_tables += usize::from(before_stop);
@@ -1640,7 +2027,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         envelope.applied_at_tick = Some(tick);
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
             registry.fail_and_finish(&mut envelope, crate::gate::internal());
-            put_out(registry, &mut commands.waiting, envelope, &mut woke);
+            commands.out(registry, envelope, &mut woke);
             continue;
         };
         if envelope.kind == CallKind::JobEnd {
@@ -1663,7 +2050,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             registry.job_applied(&envelope);
             report.applied += 1;
             record_call(registry, commands, &envelope, tick);
-            put_out(registry, &mut commands.waiting, envelope, &mut woke);
+            commands.out(registry, envelope, &mut woke);
             continue;
         }
         if decl.scope == Scope::Global {
@@ -1672,15 +2059,31 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 Err(mut envelope) => {
                     envelope.fail(Registry::busy_at(budget));
                     envelope.release_prepared();
-                    put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                    commands.out(registry, envelope, &mut woke);
                 }
             }
+            continue;
+        }
+        // A dry run is judged here, where the holder of the boundary lends its state: its plan
+        // reads it (`ObserveCtx::owner_state`), as a call does; never at node 2, which has none.
+        if envelope.dry_run {
+            registry.plan_now(
+                &mut envelope,
+                decl,
+                Some(&*world),
+                owner_state.as_deref_mut(),
+            );
+            // Counted under the budget as a call: the first passes, the next ones wait in
+            // `deferred` once it is spent.
+            report.applied += 1;
+            timed = budget_ns.is_some();
+            commands.out(registry, envelope, &mut woke);
             continue;
         }
         let node1_read = envelope
             .command
             .is_some_and(|id| registry.node1_reads.contains(&Some(id)));
-        if !node1_read && (envelope.dry_run || decl.effect() == Effect::Observe) {
+        if !node1_read && decl.effect() == Effect::Observe {
             // Left in the slot when the table is full, or when the world has none.
             let mut slot = Some(envelope);
             crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
@@ -1701,7 +2104,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 }
                 Some(mut back) => {
                     back.fail(Registry::busy_at(budget));
-                    put_out(registry, &mut commands.waiting, back, &mut woke);
+                    commands.out(registry, back, &mut woke);
                 }
             }
             continue;
@@ -1728,13 +2131,13 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                     let envelope =
                         commands.hold_for_its_change(registry, envelope, (receipt, track));
                     record_call(registry, commands, &envelope, tick);
-                    put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                    commands.out(registry, envelope, &mut woke);
                     continue;
                 }
                 Err(error) => {
                     envelope.fail(error);
                     record_call(registry, commands, &envelope, tick);
-                    put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                    commands.out(registry, envelope, &mut woke);
                     continue;
                 }
             }
@@ -1752,6 +2155,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             tick,
             track,
             commands,
+            owner_state.as_deref_mut(),
             call_began,
         );
         if ran == Ran::Again {
@@ -1773,7 +2177,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         }
         report.applied += 1;
         record_call(registry, commands, &envelope, tick);
-        put_out(registry, &mut commands.waiting, envelope, &mut woke);
+        commands.out(registry, envelope, &mut woke);
     }
     // The calls before the stop are handled, the global ones in the global queue; or those
     // left in the queue are held for want of room that persists: node S2 runs the stop after
@@ -1799,7 +2203,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     let held_too = usize::try_from(report.reads)
         .unwrap_or(usize::MAX)
         .saturating_add(commands.again.len())
-        .saturating_add(commands.held_for_changes());
+        .saturating_add(commands.held_for_changes())
+        .saturating_add(commands.held_answers.holding());
     let table_full = answers_wait && !commands.has_room(in_flight.saturating_add(held_too));
     report.goes_on = registry.boundary_ended(
         inbound,
@@ -1916,7 +2321,7 @@ fn play_actions(
                 t3dd_base::message!("the step aimed at is further than allowed ahead"),
             ));
             report.play_refused += 1;
-            put_out(registry, &mut commands.waiting, envelope, woke);
+            commands.out(registry, envelope, woke);
             continue;
         }
         if due && commands.order.len() < commands.order.capacity() {
@@ -1991,7 +2396,7 @@ fn play_actions(
             envelope.late_by = tick.0.saturating_sub(aimed.0);
         }
         record_call(registry, commands, &envelope, tick);
-        put_out(registry, &mut commands.waiting, envelope, woke);
+        commands.out(registry, envelope, woke);
     }
     commands.order = order;
 }
@@ -2059,6 +2464,26 @@ fn held_change_cancelled() -> CommandError {
             "the track was closed or replaced before the change of players of the call applied ",
             "in it"
         )),
+    )
+}
+
+/// What a call whose handler held its answer answers when the table of its track is closed or
+/// replaced before its holder gave it.
+fn held_answer_cancelled() -> CommandError {
+    CommandError::new(
+        codes::CANCELLED,
+        t3dd_base::message!("the track was closed or replaced before the answer it held was given"),
+    )
+}
+
+/// A receipt of an answer held that names no call the table holds: given already, never
+/// held, or of another track.
+fn held_answer_unknown() -> CommandError {
+    CommandError::new(
+        codes::INTERNAL,
+        t3dd_base::message!(
+            "the receipt names no answer this track holds: given already, never held, or of another track"
+        ),
     )
 }
 
@@ -2249,6 +2674,8 @@ fn apply_job_end(
             prepared: envelope.prepared.as_deref_mut(),
             grants: envelope.grants,
             ending: crate::context::EndingSlot::Closed,
+            owner_state: None,
+            hold: None,
         },
         world,
         steps,
@@ -2294,7 +2721,9 @@ fn apply_job_end(
 }
 
 /// Applies one call of a surface on the world of its track; `began`, the instant node 1
-/// read as it began the call, when it timed it.
+/// read as it began the call, when it timed it. The handler is lent what the holder of the
+/// boundary lends (`owner_state`) and the table of the answers held of the track: a call whose
+/// handler held its answer, and answered, is handed over to its place (`hold_its_answer`).
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of node 1, each borrowed apart"
@@ -2308,6 +2737,7 @@ fn apply_one(
     tick: TickIndex,
     track: TrackId,
     commands: &mut TrackCommands,
+    owner_state: Option<&mut (dyn core::any::Any + Send)>,
     began: Option<u64>,
 ) -> Ran {
     let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
@@ -2317,6 +2747,8 @@ fn apply_one(
     let mut warnings = core::mem::take(&mut envelope.warnings);
     let mut undo = None;
     let mut again = false;
+    // The receipt the handler takes, if it holds its answer.
+    let mut asked = None;
     let edit_group = match decl.entry {
         Entry::Edit(_) => Some(gesture_group(
             registry,
@@ -2352,6 +2784,12 @@ fn apply_one(
             prepared: None,
             grants: envelope.grants,
             ending: crate::context::EndingSlot::Closed,
+            owner_state,
+            hold: Some(crate::context::HoldLend {
+                table: &mut commands.held_answers,
+                place: &mut envelope.held_place,
+                asked: &mut asked,
+            }),
         };
         match decl.entry {
             Entry::Control(handler) => handler(
@@ -2422,16 +2860,24 @@ fn apply_one(
         envelope.undo = undo;
     }
     envelope.args = Some(args);
+    // A call run again keeps the place its handler took: its next run finds it.
     if again && outcome.is_ok() {
         envelope.result = Some(result);
         return Ran::Again;
     }
     if is_files_in_job(&outcome) {
-        registry.continue_as_job(envelope, decl);
+        commands.release_place(envelope);
+        // Its job, known, goes with its `pending`, spawned once that is out (`Envelope::launch`).
+        envelope.launch = registry.ready_continued(envelope, decl).map(Box::new);
         return Ran::Over;
     }
     envelope.result = Some(result);
-    finish(envelope, outcome);
+    match (asked, outcome) {
+        (Some(held), Ok(_)) => commands.hold_its_answer(registry, envelope, held),
+        // Over without holding its answer: the place its handler took, at this run or a run
+        // before, is given back as the envelope goes out (`TrackCommands::out`).
+        (_, outcome) => finish(envelope, outcome),
+    }
     Ran::Over
 }
 
@@ -2650,7 +3096,13 @@ pub fn play_boundary_reads(
                 continue;
             };
             common = true;
-            if let Err(envelope) = registry.outbound.push(envelope)
+            // Behind the reads finished that wait, never ahead of them.
+            let out = if reads.finished.is_empty() {
+                registry.push_out(envelope)
+            } else {
+                Err(envelope)
+            };
+            if let Err(envelope) = out
                 && let Err(envelope) = reads.finished.push(envelope)
             {
                 drop(envelope);
@@ -2669,16 +3121,13 @@ pub fn play_boundary_reads(
     report
 }
 
-/// Plays one read.
+/// Plays one read. A read gone on as a job carries its job, known, spawned once its `pending`
+/// is out (`Envelope::launch`).
 fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead) {
     let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
         envelope.fail(crate::gate::internal());
         return;
     };
-    if envelope.dry_run {
-        registry.plan_now(envelope, decl, Some(world));
-        return;
-    }
     let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
         envelope.fail(crate::gate::internal());
         return;
@@ -2704,6 +3153,8 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
                     prepared: None,
                     grants: envelope.grants,
                     ending: crate::context::EndingSlot::Closed,
+                    owner_state: None,
+                    hold: None,
                 },
                 world: Some(world),
             },
@@ -2713,7 +3164,7 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
     envelope.warnings = warnings;
     envelope.args = Some(args);
     if is_files_in_job(&outcome) {
-        registry.continue_as_job(envelope, decl);
+        envelope.launch = registry.ready_continued(envelope, decl).map(Box::new);
         return;
     }
     envelope.result = Some(result);
@@ -3030,7 +3481,7 @@ pub(crate) fn wait_for_room(registry: &Registry, waiting: usize) {
     // Against the entry point, which takes an envelope then reads `room_wanted`: one of the
     // two sees the other.
     core::sync::atomic::fence(Ordering::SeqCst);
-    if !registry.outbound.is_full() && !registry.room_made.swap(true, Ordering::AcqRel) {
+    if registry.has_out_room() && !registry.room_made.swap(true, Ordering::AcqRel) {
         registry.wake_service();
     }
 }
@@ -3659,7 +4110,7 @@ impl<'w> ServicePass<'w> {
     pub(crate) fn restart_held(&mut self) {
         let registry = self.registry;
         for _ in 0..registry.held_starts.len() {
-            if registry.outbound.is_full() {
+            if !registry.has_out_room() {
                 // Left for want of a place for their `pending`.
                 self.refused_by_room = true;
                 self.left[LEFT_HELD].by_room = true;
@@ -3698,7 +4149,7 @@ impl<'w> ServicePass<'w> {
             }
             Err(pending) => pending,
         };
-        match self.registry.outbound.push(pending) {
+        match self.registry.push_out(pending) {
             Ok(()) => {
                 self.woke = true;
                 self.report.passed_on = self.report.passed_on.saturating_add(1);
@@ -3759,6 +4210,7 @@ impl<'w> ServicePass<'w> {
                 args.as_ref(),
                 (TrackId::MAIN, envelope.invocation, envelope.grants),
                 Some(&*self.lent),
+                None,
             );
             for code in warnings.codes() {
                 envelope.warnings.push(*code);
@@ -3794,6 +4246,8 @@ impl<'w> ServicePass<'w> {
                     prepared: envelope.prepared.as_deref_mut(),
                     grants: envelope.grants,
                     ending: crate::context::EndingSlot::Closed,
+                    owner_state: None,
+                    hold: None,
                 },
                 world: Some(&mut *self.lent),
             },
@@ -3882,7 +4336,7 @@ impl<'w> ServicePass<'w> {
         // A read of the room first: no room, nothing tried. A `pending` to a local source goes
         // to its queue, where its place waits: the outbound queue is not its room.
         let local = held.pending.invocation.source.local_place().is_some();
-        if !local && (registry.outbound.is_full() || !registry.held_starts.is_empty()) {
+        if !local && (!registry.has_out_room() || !registry.held_starts.is_empty()) {
             self.hold(held);
         } else {
             self.announce(held);
@@ -3912,7 +4366,7 @@ impl<'w> ServicePass<'w> {
     fn run(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
         let registry = self.registry;
         if envelope.dry_run {
-            registry.plan_now(&mut envelope, decl, Some(&*self.lent));
+            registry.plan_now(&mut envelope, decl, Some(&*self.lent), None);
             self.out(envelope);
             return;
         }
@@ -3937,6 +4391,8 @@ impl<'w> ServicePass<'w> {
             prepared: None,
             grants: envelope.grants,
             ending: crate::context::EndingSlot::Closed,
+            owner_state: None,
+            hold: None,
         };
         let lent = &mut *self.lent;
         let outcome = match decl.entry {
@@ -3977,7 +4433,9 @@ impl<'w> ServicePass<'w> {
         envelope.warnings = warnings;
         envelope.args = Some(args);
         if is_files_in_job(&outcome) {
-            registry.continue_as_job(&mut envelope, decl);
+            // Its job, known, goes with its `pending`, spawned once that is out
+            // (`Envelope::launch`): the end of the job never passes it.
+            envelope.launch = registry.ready_continued(&mut envelope, decl).map(Box::new);
         } else {
             envelope.result = Some(result);
             finish(&mut envelope, outcome);
@@ -4009,6 +4467,14 @@ pub trait SentCommandSink {
     fn command_of(&mut self, decl: &'static CommandDecl) -> Option<CommandId> {
         self.registry().find_decl(decl)
     }
+    /// The registry, with what the holder of the boundary lends the handlers of the commands
+    /// the systems sent (docs/design/commandes.md, amendment 38 point 1), borrowed together: a
+    /// `control` handler reaches it by `ControlCtx::owner_state`. Nothing lent by default.
+    fn registry_and_owner_state(
+        &mut self,
+    ) -> (&Registry, Option<&mut (dyn core::any::Any + Send)>) {
+        (self.registry(), None)
+    }
 }
 
 /// The sink of the commands sent by the systems of a track, on what its boundary holds
@@ -4026,6 +4492,8 @@ pub struct SentCalls<'a> {
     /// The last declaration `command_of` looked up, and its command: the commands a system
     /// sends of one kind in a row cost one lookup in the registry, not one each.
     last_found: Option<(&'static CommandDecl, CommandId)>,
+    /// What the holder of the boundary lends the handlers of the commands the systems sent.
+    owner_state: Option<&'a mut (dyn core::any::Any + Send)>,
 }
 
 impl SentCommandSink for SentCalls<'_> {
@@ -4047,6 +4515,12 @@ impl SentCommandSink for SentCalls<'_> {
 
     fn ids(&mut self) -> &mut IdSource {
         &mut self.commands.ids
+    }
+
+    fn registry_and_owner_state(
+        &mut self,
+    ) -> (&Registry, Option<&mut (dyn core::any::Any + Send)>) {
+        (self.registry, self.owner_state.as_deref_mut())
     }
 
     fn next_rank(&mut self) -> u32 {
@@ -4131,6 +4605,13 @@ thread_local! {
     /// A pause of the tests, on the thread that closes a track for good, between the closing of
     /// its table in its generation and the emptying of its queue (`close_track_for_good`).
     pub(crate) static BEFORE_EMPTYING: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that gives the end of a call held, between its first
+    /// put out of what waits and its ask for room (`TrackCommands::put_out_behind_waiting`).
+    pub(crate) static BEFORE_ASKING_ROOM: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that sends the `pending` of a call gone on as a job at
+    /// a boundary, between its entry in a queue out and the spawn of its job
+    /// (`Registry::launch_continued`).
+    pub(crate) static AFTER_PENDING_SENT: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread that deposits a call, between its admission and its
     /// push (`deposit`).
     pub(crate) static BEFORE_PUSH: TestPause = const { core::cell::RefCell::new(None) };
@@ -4213,29 +4694,35 @@ pub fn run_sent_erased(
                 },
             )
         }
-        Entry::Control(handler) => handler(
-            args,
-            result,
-            &mut ControlCtx {
-                site: CallSite {
-                    registry: sink.registry(),
-                    track,
-                    tick,
-                    warnings: &mut warnings,
-                    source: None,
-                    gestures: None,
-                    steps: None,
-                    files: None,
-                    invocation: crate::ids::InvocationId::NONE,
-                    spawned: None,
-                    dry_run: false,
-                    prepared: None,
-                    grants: crate::endpoint::Grants::NONE,
-                    ending: crate::context::EndingSlot::Closed,
+        Entry::Control(handler) => {
+            let (registry, owner_state) = sink.registry_and_owner_state();
+            handler(
+                args,
+                result,
+                &mut ControlCtx {
+                    site: CallSite {
+                        registry,
+                        track,
+                        tick,
+                        warnings: &mut warnings,
+                        source: None,
+                        gestures: None,
+                        steps: None,
+                        files: None,
+                        invocation: crate::ids::InvocationId::NONE,
+                        spawned: None,
+                        dry_run: false,
+                        prepared: None,
+                        grants: crate::endpoint::Grants::NONE,
+                        ending: crate::context::EndingSlot::Closed,
+                        owner_state,
+                        // A command a system sent has no caller waiting: nothing to hold.
+                        hold: None,
+                    },
+                    world: Some(world),
                 },
-                world: Some(world),
-            },
-        ),
+            )
+        }
         _ => Err(not_sendable(decl)),
     };
     sink.record(

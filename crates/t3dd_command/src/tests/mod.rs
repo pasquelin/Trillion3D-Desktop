@@ -18,6 +18,7 @@ mod events;
 mod federation;
 mod gate;
 mod global_service;
+mod held_answers;
 mod history;
 mod idle;
 mod jobs;
@@ -29,6 +30,7 @@ mod replay_confirmation;
 mod replay_ends;
 pub(crate) mod spied_storage;
 mod started_record;
+mod topic_waits;
 mod track_waker;
 
 use core::any::{Any, TypeId};
@@ -692,8 +694,17 @@ pub(crate) struct Track {
 
 impl Track {
     pub(crate) fn open(registry: &Registry, id: TrackId) -> Outcome<Self> {
+        Self::open_holding(registry, id, 0)
+    }
+
+    /// The track `id`, opened with `held_places` places for the answers its handlers hold.
+    pub(crate) fn open_holding(
+        registry: &Registry,
+        id: TrackId,
+        held_places: usize,
+    ) -> Outcome<Self> {
         let limits = PlayLimits::with_rules(STEPS_NONZERO);
-        let commands = registry.open_track(id, &limits)?;
+        let commands = registry.open_track_holding(id, &limits, held_places)?;
         Ok(Self {
             id,
             world: TestWorld::new(&limits, &commands),
@@ -723,6 +734,19 @@ impl Track {
         hook: Option<&mut dyn crate::play::BoundaryHook>,
     ) -> BoundaryReport {
         let report = self.lot(registry, hook, true);
+        self.tick += 1;
+        report
+    }
+
+    /// One step whose node 1 lends its handlers `owner_state`, as the loop lends them the cell of
+    /// control of the track, then node 2 with every read.
+    pub(crate) fn step_lending(
+        &mut self,
+        registry: &Registry,
+        owner_state: &mut (dyn Any + Send),
+    ) -> BoundaryReport {
+        let report = self.node1_lending(registry, None, true, Some(owner_state));
+        self.node2(registry, Nanos(u64::MAX));
         self.tick += 1;
         report
     }
@@ -775,6 +799,18 @@ impl Track {
         hook: Option<&mut dyn crate::play::BoundaryHook>,
         opens_step: bool,
     ) -> BoundaryReport {
+        self.node1_lending(registry, hook, opens_step, None)
+    }
+
+    /// Node 1 of the step, with `hook`, in a lot that opens the step or not, its handlers lent
+    /// `owner_state`.
+    fn node1_lending(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn crate::play::BoundaryHook>,
+        opens_step: bool,
+        owner_state: Option<&mut (dyn Any + Send)>,
+    ) -> BoundaryReport {
         crate::boundary::apply_surface_writes(
             registry,
             BoundaryInput {
@@ -791,6 +827,7 @@ impl Track {
                     Some(hook) => Some(&mut *hook),
                     None => None,
                 },
+                owner_state,
             },
         )
     }

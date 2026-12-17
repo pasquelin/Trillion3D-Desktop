@@ -108,7 +108,8 @@ gpu.surface.export {"surface": "surface:0v1", "path": "project:capture.png"}
 - `gpu.surface.final_copy`: the path an output takes into the image of the surface.
 - `gpu.surface.max`: the surfaces a device holds at once.
 - `gpu.timing.history_ms` and `gpu.timing.history_images`: how far back the history of the
-  times of presentation of a surface reaches, taken at its making.
+  times of presentation of a surface reaches, taken at its making and kept to its end: a new
+  value runs at once for the surfaces made from then on.
 - `gpu.metal.presented_times`: under Metal, whether the presented images are kept until their
   time; without effect elsewhere.
 

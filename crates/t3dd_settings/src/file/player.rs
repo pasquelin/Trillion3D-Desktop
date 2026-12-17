@@ -3,13 +3,15 @@
 //! writer, one key per line in the order of the registry, and every entry the last reading
 //! did not apply as written copied back as it was.
 
+use core::fmt::Write as _;
+
 use t3dd_base::ErrorCode;
 
 use crate::codes;
 use crate::decl::{SettingDecl, Source, TakesEffect};
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
-use crate::file::text::{Plain, json_string, json_value};
+use crate::file::text::{Plain, json_string, json_value, write_separated};
 use crate::file::{
     AUTO, FORMAT, FORMAT_VERSION, FileLimits, FormatCheck, LineIndex, Oversize, SELECT,
     SettingsFileError, VALUES, check_format, newer_format_in, unknown_name_message,
@@ -514,12 +516,11 @@ pub(crate) fn source_refusal(
         return None;
     }
     let mut from = String::new();
-    for admitted in decl.sources.without(Source::Declared).members() {
-        if !from.is_empty() {
-            from.push_str(", ");
-        }
-        from.push_str(admitted.as_str());
-    }
+    write_separated(
+        decl.sources.without(Source::Declared).members(),
+        |admitted, out| out.push_str(admitted.as_str()),
+        &mut from,
+    );
     Some((
         codes::SOURCE_NOT_ALLOWED,
         format!(
@@ -550,8 +551,7 @@ pub fn write_player_file(
     json_string(FORMAT, out);
     out.push_str(",\n  \"meta\": {\n    ");
     json_string(META_FORMAT_VERSION, out);
-    out.push_str(": ");
-    out.push_str(&FORMAT_VERSION.to_string());
+    let _ = write!(out, ": {FORMAT_VERSION}");
     out.push_str(",\n    ");
     json_string(META_GAME_VERSION, out);
     out.push_str(": ");

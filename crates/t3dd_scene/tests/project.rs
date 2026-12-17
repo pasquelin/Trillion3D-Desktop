@@ -10,6 +10,8 @@
 
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/prepared.rs"]
+mod prepared;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,7 +30,7 @@ use t3dd_ecs::{
 };
 use t3dd_frame::service::{ServicePlace, ServiceTemplate};
 use t3dd_reflect::value_as;
-use t3dd_scene::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
+use t3dd_scene::compose::ResolveLimits;
 use t3dd_scene::document::{
     Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading, DocumentWriter,
 };
@@ -42,10 +44,9 @@ use t3dd_scene::migrate::{
 };
 use t3dd_scene::project::{
     AddRequest, ApplyProgress, BatchFill, FillInputs, FillJob, FillOrder, FilledProjection,
-    PlanOptions, PreparedProjection, ProjectionError, ProjectionFinished, ProjectionMode,
-    ProjectionOptions, ProjectionPlan, ProjectionSources, SCENE_NODE, SCENE_RESOURCES, SceneNode,
-    SceneService, TrackWork, WorkNumber, WorkReturn, apply_pending, deposit, entity_of, has_work,
-    install, projected_len, with_document, with_scene_node,
+    ProjectionError, ProjectionFinished, ProjectionMode, ProjectionOptions, SCENE_NODE,
+    SCENE_RESOURCES, SceneNode, SceneService, TrackWork, WorkNumber, WorkReturn, apply_pending,
+    deposit, entity_of, has_work, install, projected_len, with_document, with_scene_node,
 };
 use t3dd_scene::settings::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, StableIds,
@@ -57,6 +58,7 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use documents::open_document;
+use prepared::prepared;
 
 use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, held_until};
 
@@ -291,55 +293,6 @@ fn a_document_played_without_identities_still_projects() -> Outcome {
     assert_eq!(done.entities, 3);
     assert!(done.resume);
     Ok(())
-}
-
-/// `text` read, resolved and planned for `world`, without a job: what a loading gives its
-/// track.
-fn prepared(
-    text: &str,
-    world: &World,
-    options: ProjectionOptions,
-) -> Outcome<Box<PreparedProjection>> {
-    let types = world.types().clone();
-    let migrations = MigrationRegistry::new();
-    let (document, _) = open_document(text, &types, &migrations)?;
-    let key = document.key().ok_or("a document without identity")?;
-    let sources = ProjectionSources::new(document);
-    let mut resolution = Resolution::new();
-    Resolver::new().resolve(
-        key,
-        &ResolveContext {
-            sources: &sources,
-            types: &types,
-            migrations: &migrations,
-            limits: ResolveLimits::default(),
-            expanded: &[],
-        },
-        &mut resolution,
-    )?;
-    let mut plan = ProjectionPlan::new();
-    plan.prepare(
-        &resolution,
-        &sources,
-        &types,
-        PlanOptions {
-            identities: options.identities,
-            roots: None,
-            projected: None,
-        },
-    )?;
-    Ok(Box::new(PreparedProjection {
-        document: key,
-        sources: Arc::new(sources),
-        resolution,
-        plan,
-        types: Arc::new(types),
-        options,
-        roots: Vec::new(),
-        projected: None,
-        revision: None,
-        report: LoadReport::default(),
-    }))
 }
 
 /// What the host of the tests heard of the node, besides its ends.

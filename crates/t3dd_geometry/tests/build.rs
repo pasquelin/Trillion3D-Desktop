@@ -11,11 +11,12 @@ use std::collections::BTreeMap;
 
 use support::{
     Draws, OwnedMesh, cross, default_params, dot, grid_coordinates, half, header, headers, length,
-    nearest_sources, octahedral, params, position, record, step, sub, triangle, wavy_surface,
+    nearest_sources, octahedral, params, position, record, step, strip, sub, triangle,
+    wavy_surface,
 };
 use t3dd_base::HasErrorCode;
 use t3dd_geometry::{
-    BuiltMesh, CoarseningCause, GeometryError, MESHLET_FLAG_SPLIT, MESHLET_HEADER_BYTES, MeshPart,
+    BuiltMesh, CoarseningCause, GeometryError, MESHLET_FLAG_SPLIT, MESHLET_HEADER_BYTES,
     MeshletHeader, ShapeDesc, build_shape, codes,
 };
 
@@ -55,6 +56,9 @@ fn shapes() -> Vec<ShapeDesc> {
         },
     ]
 }
+
+/// Fixed (test): the quads of the strip of the tests of the span, half a metre each: 40 m in all.
+const STRIP_SEGMENTS: u32 = 80;
 
 /// Every triangle of the mesh as the positions of its corners, back from the grid.
 fn decoded_triangles(mesh: &BuiltMesh) -> Vec<[[f64; 3]; 3]> {
@@ -198,23 +202,7 @@ fn shared_vertices_quantize_identically() -> Outcome {
 #[test]
 fn oversized_meshlet_is_split_or_its_grid_coarsened() -> Outcome {
     // A strip of triangles half a metre long, 40 m in all: at 0.1 mm a meshlet spans 4 m at most.
-    let mut strip = OwnedMesh::default();
-    let segments = 80;
-    for at in 0..=segments {
-        let x = at as f32 * 0.5;
-        strip.positions.push([x, 0.0, 0.0]);
-        strip.positions.push([x, 0.0, -0.3]);
-    }
-    for at in 0..segments {
-        let (a, b, c, d) = (2 * at, 2 * at + 2, 2 * at + 3, 2 * at + 1);
-        strip.indices.extend_from_slice(&[a, b, c, a, c, d]);
-    }
-    strip.parts = vec![MeshPart {
-        first_index: 0,
-        index_count: strip.indices.len() as u32,
-        material_slot: 0,
-    }];
-    let built = strip.build(&default_params())?;
+    let built = strip(STRIP_SEGMENTS).build(&default_params())?;
     assert!(built.report().precision_lowered.is_none());
     let meshlets = headers(&built);
     assert!(meshlets.len() > 1);
@@ -242,16 +230,10 @@ fn oversized_meshlet_is_split_or_its_grid_coarsened() -> Outcome {
     }
 
     // One triangle of 10 m: the grid of the whole mesh is made coarser, and said.
-    let mut large = OwnedMesh {
-        positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, -0.01]],
-        indices: vec![0, 1, 2],
-        ..OwnedMesh::default()
-    };
-    large.parts = vec![MeshPart {
-        first_index: 0,
-        index_count: 3,
-        material_slot: 0,
-    }];
+    let large = OwnedMesh::in_one_part(
+        vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, -0.01]],
+        vec![0, 1, 2],
+    );
     let built = large.build(&default_params())?;
     let lowered = built
         .report()
@@ -912,8 +894,8 @@ fn split_flag_says_the_span_closed_the_meshlet() -> Outcome {
     // 0.1 mm; G1 shares one vertex with T0, G2 one with G1. At six vertices, the first meshlet takes
     // T0 and G1 (five vertices) and stops: G2 needs two vertices, one is left; but B, refused for
     // the span, needed one: the span closed it.
-    let mut mesh = OwnedMesh {
-        positions: vec![
+    let mesh = OwnedMesh::in_one_part(
+        vec![
             [-0.5, 0.0, 0.0],
             [0.1, 0.0, 0.0],
             [0.1, 0.0, 0.1],
@@ -923,14 +905,8 @@ fn split_flag_says_the_span_closed_the_meshlet() -> Outcome {
             [0.5, 0.0, 0.6],
             [0.3, 0.0, 0.7],
         ],
-        indices: vec![0, 1, 2, 1, 3, 2, 0, 4, 5, 4, 6, 7],
-        ..OwnedMesh::default()
-    };
-    mesh.parts = vec![MeshPart {
-        first_index: 0,
-        index_count: 12,
-        material_slot: 0,
-    }];
+        vec![0, 1, 2, 1, 3, 2, 0, 4, 5, 4, 6, 7],
+    );
     let built = mesh.build(&params(6, 124, 1.0e-4))?;
     assert!(built.report().precision_lowered.is_none());
     let meshlets = headers(&built);
@@ -948,8 +924,8 @@ fn split_flag_says_the_span_closed_the_meshlet() -> Outcome {
     // refused for the span; then H, apart, joins by proximity (three vertices), and J, apart too,
     // no longer fits: the meshlet closes at seven vertices of eight, and B, which needs two, would
     // not have fitted either.
-    let mut mesh = OwnedMesh {
-        positions: vec![
+    let mesh = OwnedMesh::in_one_part(
+        vec![
             [-0.5, 0.0, 0.0],
             [0.1, 0.0, 0.0],
             [0.1, 0.0, 0.1],
@@ -963,14 +939,8 @@ fn split_flag_says_the_span_closed_the_meshlet() -> Outcome {
             [0.6, 0.0, 0.8],
             [0.5, 0.0, 0.9],
         ],
-        indices: vec![0, 1, 2, 0, 2, 3, 1, 4, 5, 6, 7, 8, 9, 10, 11],
-        ..OwnedMesh::default()
-    };
-    mesh.parts = vec![MeshPart {
-        first_index: 0,
-        index_count: 15,
-        material_slot: 0,
-    }];
+        vec![0, 1, 2, 0, 2, 3, 1, 4, 5, 6, 7, 8, 9, 10, 11],
+    );
     let built = mesh.build(&params(8, 124, 1.0e-4))?;
     assert!(built.report().precision_lowered.is_none());
     let meshlets = headers(&built);
@@ -981,22 +951,7 @@ fn split_flag_says_the_span_closed_the_meshlet() -> Outcome {
     assert_eq!(meshlets[0].flags & MESHLET_FLAG_SPLIT, 0);
     // A strip of triangles half a metre long, 40 m in all: its meshlets close for the span, and
     // say it.
-    let mut strip = OwnedMesh::default();
-    for at in 0..=80 {
-        let x = at as f32 * 0.5;
-        strip.positions.push([x, 0.0, 0.0]);
-        strip.positions.push([x, 0.0, -0.3]);
-    }
-    for at in 0..80 {
-        let (a, b, c, d) = (2 * at, 2 * at + 2, 2 * at + 3, 2 * at + 1);
-        strip.indices.extend_from_slice(&[a, b, c, a, c, d]);
-    }
-    strip.parts = vec![MeshPart {
-        first_index: 0,
-        index_count: strip.indices.len() as u32,
-        material_slot: 0,
-    }];
-    let built = strip.build(&default_params())?;
+    let built = strip(STRIP_SEGMENTS).build(&default_params())?;
     let meshlets = headers(&built);
     for meshlet in &meshlets[..meshlets.len() - 1] {
         assert_ne!(

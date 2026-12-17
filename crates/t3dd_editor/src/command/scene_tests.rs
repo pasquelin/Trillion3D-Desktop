@@ -89,10 +89,7 @@ fn a_scene_changed_saved_and_opened_again_is_the_same_world() {
         None
     );
     assert!(state(&session), "a box placed: changed");
-    let Some(made) = session.editor.kept().chosen else {
-        panic!("the box made is chosen");
-    };
-    let entity = super::entity_args(made);
+    let entity = super::entity_args(crate::test_kit::chosen(&session));
     let moved = format!(
         r#"{{"entity": {{"index": {}, "generation": {}}}, "from_x": 0.0, "from_y": 2.0, "from_z": 0.0, "to_x": 3.0, "to_y": 0.5, "to_z": -2.0}}"#,
         entity.index, entity.generation
@@ -102,16 +99,11 @@ fn a_scene_changed_saved_and_opened_again_is_the_same_world() {
         None
     );
     // The camera of the example removed.
-    let mut camera = None;
-    let _ = session.swarm.visit(|entity, seen| {
-        if seen.kind == crate::swarm::EntityKind::Camera {
-            camera = Some(entity);
-        }
-    });
-    let camera = camera.map(super::entity_args);
-    let Some(camera) = camera else {
-        panic!("the example has a camera");
-    };
+    let (camera, _) =
+        crate::test_kit::first_entity(&mut session, "the example has a camera", |seen| {
+            seen.kind == crate::swarm::EntityKind::Camera
+        });
+    let camera = super::entity_args(camera);
     let chosen = format!(
         r#"{{"index": {}, "generation": {}}}"#,
         camera.index, camera.generation

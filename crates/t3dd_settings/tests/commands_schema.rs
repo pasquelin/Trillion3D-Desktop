@@ -16,9 +16,9 @@ use t3dd_settings::commands::{SETTING_MODULE, SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
 use t3dd_settings::test_support::setting_key;
 use t3dd_settings::{
-    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, SettingChoice, SettingKey, SettingList,
-    SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source,
-    SourceSnapshot, WriteRequest, prepare_source,
+    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, ParsedSettingsFile, SettingChoice,
+    SettingKey, SettingList, SettingTarget, SettingValue, Settings, SettingsBuilder,
+    SettingsRegistry, Source, SourceSnapshot, WriteRequest, prepare_source,
 };
 
 /// How a test edge is drawn.
@@ -261,6 +261,35 @@ fn probe_origin(layer: FileLayer) -> FileOrigin {
     }
 }
 
+/// The file of the player that gives `value` to `name` (under `select` when `selector`), in
+/// JSON, read at `layer` by `registry`.
+fn player_file_of(
+    registry: &SettingsRegistry,
+    name: &str,
+    value: &Value,
+    selector: bool,
+    layer: FileLayer,
+) -> ParsedSettingsFile {
+    let text = file_of(name, value, selector, Place::Values).to_string();
+    parse_player_file(
+        &text,
+        probe_origin(layer),
+        registry.decl_index(),
+        registry.registry_settings(),
+        &FileLimits::default(),
+    )
+    .0
+}
+
+/// The one refusal of a reading.
+#[track_caller]
+fn one_refusal<E: core::fmt::Debug>(errors: &[E]) -> &E {
+    let [error] = errors else {
+        panic!("one refusal: {errors:?}");
+    };
+    error
+}
+
 /// What the validation of the registry says of `value` for `name` at `place`. In `values`:
 /// read as a file of a source the setting admits (the session or the user, in JSON; the
 /// project, in TOML), then, for the session and the user, tried as a write (`try_write`): the
@@ -327,15 +356,7 @@ fn validation_accepts(
         } else {
             FileLayer::Session
         };
-        let text = file_of(name, value, selector, Place::Values).to_string();
-        parse_player_file(
-            &text,
-            probe_origin(layer),
-            index,
-            registry.registry_settings(),
-            &FileLimits::default(),
-        )
-        .0
+        player_file_of(registry, name, value, selector, layer)
     };
     if !parsed.errors.is_empty() {
         return Some(false);
@@ -1254,13 +1275,12 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
     let index = registry.decl_index();
     let side = name_key("side_b");
     // By a file of the player, in JSON: a text, read back as the key, kept in place.
-    let text = file_of("probe.stage", &json!("side_b"), false, Place::Values).to_string();
-    let (parsed, _) = parse_player_file(
-        &text,
-        probe_origin(FileLayer::User),
-        index,
-        registry.registry_settings(),
-        &FileLimits::default(),
+    let parsed = player_file_of(
+        &registry,
+        "probe.stage",
+        &json!("side_b"),
+        false,
+        FileLayer::User,
     );
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let [entry] = parsed.values.as_slice() else {
@@ -1281,13 +1301,12 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
     // saying the form of a key.
     let long = "a".repeat(t3dd_base::NAME_KEY_MAX_BYTES + 1);
     for wrong in [long.as_str(), "Side", "side-b", "2side", ""] {
-        let text = file_of("probe.stage", &json!(wrong), false, Place::Values).to_string();
-        let (parsed, _) = parse_player_file(
-            &text,
-            probe_origin(FileLayer::User),
-            index,
-            registry.registry_settings(),
-            &FileLimits::default(),
+        let parsed = player_file_of(
+            &registry,
+            "probe.stage",
+            &json!(wrong),
+            false,
+            FileLayer::User,
         );
         let [error] = parsed.errors.as_slice() else {
             panic!("{wrong:?}: one refusal: {:?}", parsed.errors);
@@ -1305,9 +1324,7 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
         index,
         registry.registry_settings(),
     );
-    let [error] = read.errors.as_slice() else {
-        panic!("one refusal: {:?}", read.errors);
-    };
+    let error = one_refusal(&read.errors);
     assert_eq!(error.code, t3dd_settings::codes::WRONG_TYPE);
     assert!(error.message.contains("a name key"), "{}", error.message);
     // The schema and the manual know it as a key.
@@ -1321,17 +1338,14 @@ fn auto_refused_for_an_optional_text_is_a_text_refused() {
     // For an optional text, `auto` is a text: refused here for its length, the refusal says
     // nothing of an empty value (`docs/design/reglages.md`, amendment 19, point 48 (d)).
     let registry = registry(HostProfile::Development, true);
-    let text = file_of("probe.motto", &json!("auto"), false, Place::Values).to_string();
-    let (parsed, _) = parse_player_file(
-        &text,
-        probe_origin(FileLayer::Session),
-        registry.decl_index(),
-        registry.registry_settings(),
-        &FileLimits::default(),
+    let parsed = player_file_of(
+        &registry,
+        "probe.motto",
+        &json!("auto"),
+        false,
+        FileLayer::Session,
     );
-    let [error] = parsed.errors.as_slice() else {
-        panic!("one refusal: {:?}", parsed.errors);
-    };
+    let error = one_refusal(&parsed.errors);
     // The refusal of its length: `auto` is shorter than the motto admits.
     assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE, "{error:?}");
     assert!(
@@ -1403,23 +1417,18 @@ fn auto_refused_for_an_optional_setting_says_the_empty_value() {
     // how its empty value is written, in a file of the author and in JSON.
     let registry = registry(HostProfile::Development, true);
     let hint = "its empty value is written `{}` in a file of the author, `null` in JSON";
-    let text = file_of("probe.rate", &json!("auto"), false, Place::Values).to_string();
-    let (parsed, _) = parse_player_file(
-        &text,
-        probe_origin(FileLayer::Session),
-        registry.decl_index(),
-        registry.registry_settings(),
-        &FileLimits::default(),
+    let parsed = player_file_of(
+        &registry,
+        "probe.rate",
+        &json!("auto"),
+        false,
+        FileLayer::Session,
     );
-    let [error] = parsed.errors.as_slice() else {
-        panic!("one refusal: {:?}", parsed.errors);
-    };
+    let error = one_refusal(&parsed.errors);
     assert!(error.message.contains(hint), "{}", error.message);
     let text = format!("format = \"{FORMAT}\"\n\n[values]\n\"probe.rate\" = \"auto\"\n");
     if let Some(parsed) = project_file(&text, probe_origin(FileLayer::Project), &registry) {
-        let [error] = parsed.errors.as_slice() else {
-            panic!("one refusal: {:?}", parsed.errors);
-        };
+        let error = one_refusal(&parsed.errors);
         assert!(error.message.contains(hint), "{}", error.message);
     }
     // A setting that is not optional says nothing of an empty value.
@@ -1428,9 +1437,7 @@ fn auto_refused_for_an_optional_setting_says_the_empty_value() {
         registry.decl_index(),
         registry.registry_settings(),
     );
-    let [error] = read.errors.as_slice() else {
-        panic!("one refusal: {:?}", read.errors);
-    };
+    let error = one_refusal(&read.errors);
     assert!(!error.message.contains(hint), "{}", error.message);
 }
 

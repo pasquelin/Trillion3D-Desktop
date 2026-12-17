@@ -452,7 +452,7 @@ impl LogBar {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_kit::text;
+    use super::super::test_kit::look_and_text;
     use super::*;
 
     const LEVELS: [(&str, Option<Icon>); 3] = [
@@ -486,7 +486,7 @@ mod tests {
     #[test]
     fn a_menu_of_filters_opens_as_the_pointer_comes_over_its_button_and_a_click_asks_it() {
         use super::super::test_kit::{NONE, click};
-        let (text, look) = (text(1.0), crate::widgets::test_kit::look(1.0));
+        let (look, text) = look_and_text();
         let facets = [levels(0), levels(0)];
         let rect = Rect::new(10, 0, 1000, 40);
         let mut bar = LogBar::new(64);
@@ -558,8 +558,7 @@ mod tests {
 
     #[test]
     fn the_menus_and_the_search_give_way_together_the_search_never_narrower_than_its_least() {
-        let text = text(1.0);
-        let look = crate::widgets::test_kit::look(1.0);
+        let (look, text) = look_and_text();
         let (wide, least) = look.header_search;
         let summaries = [summary(0), "Sujet : Tout".to_owned()];
         let natural = summaries
@@ -596,8 +595,7 @@ mod tests {
 
     #[test]
     fn each_button_of_a_filter_names_its_bubble_with_what_it_writes_and_the_search_has_none() {
-        let text = text(1.0);
-        let look = crate::widgets::test_kit::look(1.0);
+        let (look, text) = look_and_text();
         let subjects = Facet {
             name: "Sujet",
             values: &LEVELS,

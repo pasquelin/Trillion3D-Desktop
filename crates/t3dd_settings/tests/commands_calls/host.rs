@@ -836,6 +836,7 @@ impl Host {
                 play_limits: self.limits,
                 commands: &mut self.main,
                 hook: None,
+                owner_state: None,
             },
         );
         // Node S2 runs for the step the boundary played, never the next one.

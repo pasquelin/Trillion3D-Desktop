@@ -5,13 +5,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
-use std::time::Duration;
 
 use serde_json::Value;
-use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, TestFolder, until_within};
+use t3dd_base::test_support::{Outcome, TestFolder};
 use t3dd_command::{CALL_BY_NAME, RUN_BATCH, SESSION_INFO};
 use t3dd_engine::EngineStopCommand;
 use t3dd_engine::test_support::launch_arguments;
+
+mod support;
+
+#[cfg(unix)]
+use support::pid_written;
+use support::seen;
 
 /// The program built for the tests.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
@@ -101,10 +106,7 @@ fn launch_host(folder: &Path) -> Result<Host, Box<dyn std::error::Error>> {
         .join(t3dd_user_folders::ENGINE_USER_FOLDER)
         .join(t3dd_link::announcement_file_name(child.id()));
     let host = Host(child);
-    let seen = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        announcement.is_file()
-    });
-    if !seen {
+    if !seen(&mut || announcement.is_file()) {
         return Err("the host never announced itself".into());
     }
     Ok(host)
@@ -275,7 +277,9 @@ fn a_host_launched_for_the_bridge_ends_with_it() -> Outcome {
 }
 
 /// `t3dd --launch <host> … -- <its arguments>` launches the host as a child of the tool, sends it
-/// the call, writes its answer, and stops it before the tool ends (§3.12.1, Q-6).
+/// the call, writes its answer, and stops it before the tool ends (§3.12.1, Q-6). Unix alone: the
+/// host is launched by `/bin/sh`, and its end read by `kill`.
+#[cfg(unix)]
 #[test]
 fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
     let folder = TestFolder::new("cli-host-term");
@@ -311,18 +315,13 @@ fn a_host_launched_for_one_call_of_the_terminal_ends_with_it() -> Outcome {
     let answering = answering_hosts(&dir)?.len();
     assert_eq!(answering, 0, "the host launched outlives the tool");
     // Its process is gone, not only its announcement.
-    let pid = std::fs::read_to_string(&pid_file)?.trim().to_owned();
-    let dead = until_within(TEST_WAIT_LIMIT, Duration::from_millis(10), &mut || {
-        !Command::new("kill")
-            .args(["-0", &pid])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    });
-    if !dead {
-        let _stopped = Command::new("kill").args(["-KILL", &pid]).status();
-    }
-    assert!(dead, "the process of the host launched outlives the tool");
+    let Some(mut host) = pid_written(Path::new(&pid_file)) else {
+        panic!("the shell never wrote the number of the host");
+    };
+    assert!(
+        host.gone(),
+        "the process of the host launched outlives the tool"
+    );
     Ok(())
 }
 

@@ -1659,10 +1659,7 @@ mod tests {
         // The answer of the classes given by the test, every class taken: a thread really posed
         // at `idle` may not run for a long while on a loaded machine (amendment 63), and the test
         // would wait for it. The policies outside the classes (`SCHED_IDLE`) are posed for real.
-        shared.class_test.refuse_above.store(
-            t3dd_base::saturated_u8(ThreadClass::ALL.len()),
-            Ordering::Release,
-        );
+        shared.class_test.take_every_class();
         let window = scheduler.open_preparation_window(WindowKind::InPlay);
         let said =
             || InPlayPriority::of(shared.preparation.in_play_priority.load(Ordering::Acquire));
@@ -1848,17 +1845,9 @@ mod tests {
     /// held.
     #[test]
     fn a_step_never_waits_for_a_helper_below_the_service() {
-        // One class below the service, not the lowest: the helpers must come to their sleep
-        // first, and the test holds the one woken itself.
-        let mut config = crate::SchedulerConfig::for_tests(1, 1);
-        config.service_class = Some(ThreadClass::Standard);
-        config.preparation.helper_class = Some(ThreadClass::Economy);
-        let scheduler = started_as(&config);
+        // The test holds the helper woken itself.
+        let (scheduler, window) = helpers_below_the_service();
         let shared = &scheduler.shared;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        assert!(until_asleep(
-            &shared.preparation.sets[HelperSet::LoadingScreen.rank()]
-        ));
         let held = t3dd_base::test_support::Lift::holding(&shared.preparation.hold_woken);
         let ran = post_step(&scheduler, t3dd_command::JobPriority::Background);
         assert!(
@@ -1867,6 +1856,22 @@ mod tests {
         );
         drop(held);
         window.close();
+    }
+
+    /// A scheduler whose helpers of preparation are one class below its workers of service — not
+    /// the lowest: the helpers must come to their sleep first —, with the window of a screen of
+    /// loading it opened, its three helpers asleep: `P − s`, the four cores of `started_as` less
+    /// its one worker of service.
+    fn helpers_below_the_service() -> (crate::Scheduler, PreparationWindow) {
+        let mut config = crate::SchedulerConfig::for_tests(1, 1);
+        config.service_class = Some(ThreadClass::Standard);
+        config.preparation.helper_class = Some(ThreadClass::Economy);
+        let scheduler = started_as(&config);
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        assert!(until_asleep(
+            &scheduler.shared.preparation.sets[HelperSet::LoadingScreen.rank()]
+        ));
+        (scheduler, window)
     }
 
     /// How long a test looks that a step deferred to the end of a run did not run meanwhile: a
@@ -1891,15 +1896,8 @@ mod tests {
     /// the look at the end of the run, the step waited as long as the helper was held.
     #[test]
     fn a_step_posted_during_a_run_is_given_the_service_at_its_end() {
-        let mut config = crate::SchedulerConfig::for_tests(1, 1);
-        config.service_class = Some(ThreadClass::Standard);
-        config.preparation.helper_class = Some(ThreadClass::Economy);
-        let scheduler = started_as(&config);
+        let (scheduler, window) = helpers_below_the_service();
         let shared = &scheduler.shared;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        assert!(until_asleep(
-            &shared.preparation.sets[HelperSet::LoadingScreen.rank()]
-        ));
         assert!(until_service_asleep(&scheduler));
         let held = t3dd_base::test_support::Lift::holding(&shared.preparation.hold_woken);
         scheduler.open_frame_run();
@@ -1930,15 +1928,8 @@ mod tests {
     /// long as the runs overlapped.
     #[test]
     fn overlapping_runs_give_the_step_the_service() {
-        let mut config = crate::SchedulerConfig::for_tests(1, 1);
-        config.service_class = Some(ThreadClass::Standard);
-        config.preparation.helper_class = Some(ThreadClass::Economy);
-        let scheduler = started_as(&config);
+        let (scheduler, window) = helpers_below_the_service();
         let shared = &scheduler.shared;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        assert!(until_asleep(
-            &shared.preparation.sets[HelperSet::LoadingScreen.rank()]
-        ));
         assert!(until_service_asleep(&scheduler));
         let held = t3dd_base::test_support::Lift::holding(&shared.preparation.hold_woken);
         scheduler.open_frame_run();
@@ -2113,10 +2104,7 @@ mod tests {
         let scheduler = started_as(&config);
         let shared = &scheduler.shared;
         // Every class taken as asked, none posed on a thread.
-        shared.class_test.refuse_above.store(
-            t3dd_base::saturated_u8(ThreadClass::ALL.len()),
-            Ordering::Release,
-        );
+        shared.class_test.take_every_class();
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
         assert!(until_asleep(set));
