@@ -435,6 +435,7 @@ type Said = Arc<Mutex<Option<String>>>;
 /// this thread, until `body` returns or the host stops. A body that fails or panics fails the
 /// test, with its text: a stop the window lets pass as it unwinds never hides it. The code the host
 /// ended with, and what its stop did.
+#[track_caller]
 pub fn serve_program(
     host: RunningHost,
     body: impl FnOnce(ServedBy) -> Result<(), String> + Send + 'static,
