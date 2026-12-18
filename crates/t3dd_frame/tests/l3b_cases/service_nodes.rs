@@ -10,13 +10,13 @@ use t3dd_base::ModuleName;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServicePlace, ServiceTemplate};
 use t3dd_frame::step::{StepTarget, StepTemplate};
-use t3dd_tasks::{BoundGraph, ExclusiveOutcome, NodeOrigin, Scheduler};
+use t3dd_tasks::{ExclusiveOutcome, NodeOrigin};
 
 use super::boundary::tally_world;
 use super::tally::tally_commands;
 use super::trial::node_names;
 use crate::l2_common::{Rig, within};
-use t3dd_tasks::test_support::exclusive_task;
+use t3dd_tasks::test_support::{exclusive_task, installed_names};
 
 /// The owner of the nodes the tests add.
 const ADDER: ModuleName = ModuleName("adder");
@@ -87,26 +87,6 @@ fn added_service_nodes_take_their_place() {
             ]
         );
     });
-}
-
-/// The names of the nodes of `graph`, in their ranks, as the scheduler reads them installed in
-/// a slot of its own, given back after.
-fn installed_names(scheduler: &Scheduler, graph: BoundGraph) -> Vec<&'static str> {
-    let slot = match scheduler.reserve_graph_slot() {
-        Ok(slot) => slot,
-        Err(error) => panic!("a slot of graph is reserved: {error}"),
-    };
-    if let Err(refused) = scheduler.install_graph(slot, graph) {
-        panic!("the graph installs: {}", refused.error);
-    }
-    let names = match scheduler.graph_nodes(slot) {
-        Ok(nodes) => nodes.iter().map(|node| node.name).collect(),
-        Err(error) => panic!("the nodes of the graph read: {error}"),
-    };
-    if let Err(error) = scheduler.release_graph_slot(slot) {
-        panic!("the slot of graph is given back: {error}");
-    }
-    names
 }
 
 /// The handle of compilation gives the graphs the scheduler gives: the same nodes in the same

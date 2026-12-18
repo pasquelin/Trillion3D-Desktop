@@ -11,24 +11,22 @@ use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use t3dd_base::EngineError;
 use t3dd_base::test_support::{Lift, Outcome, allocations_of, held_until};
-use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::{CallRequest, Registry, Status};
 use t3dd_module::commands::{BackgroundCancelled, BackgroundList, HostStatus};
 use t3dd_module::{
     BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
-    BackgroundWork, ChangeCause, JobPriority, JobTraits, ModuleDefinition, ModuleHost,
-    ModuleHostValues, ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule,
-    ServiceContext,
+    BackgroundWork, JobPriority, JobTraits, ModuleDefinition, ModuleHost, ModuleHostValues,
+    ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext,
 };
-use t3dd_tasks::Scheduler;
 use t3dd_topology::ThermalLevel;
 use t3dd_topology::test_support::energy_state;
 
 use super::common::{
-    HeldPlaces, KeptOpener, SPENT_LOT, ask, board_registry, call, closed, prepare_and_attach,
-    present, rest, result, said_host, scheduler, scheduler_of_two_services, serve, serve_in,
-    serve_until, switch_of, until, values, world,
+    Bench, HeldPlaces, KeptOpener, SPENT_LOT, ask, call, present, rest, result, scheduler,
+    scheduler_of_two_services, serve, serve_in, serve_until, served_until, switch_of, until,
+    values,
 };
 use t3dd_module::commands::{
     ModuleBackgroundCancelCommand, ModuleBackgroundListCommand, ModuleStatusCommand,
@@ -258,20 +256,6 @@ fn gate() -> Arc<AtomicBool> {
     Arc::new(AtomicBool::new(false))
 }
 
-/// A host of `present`, every module asked on, running with `values`, its board published with
-/// the commands `module.*`.
-fn host_with(
-    present: &[&'static PresentModule],
-    scheduler: &Scheduler,
-    values: ModuleHostValues,
-) -> Outcome<(ModuleHost, Arc<Registry>)> {
-    let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
-    let commands = Arc::new(board_registry(&host, NO_MODULES)?);
-    prepare_and_attach(&mut host, true, scheduler, &commands, clock)?;
-    Ok((host, commands))
-}
-
 /// What `module.status` says of the host of `commands`.
 fn status(commands: &Registry) -> Outcome<HostStatus> {
     Ok(result(commands, ModuleStatusCommand::NAME, "{}")?)
@@ -299,21 +283,30 @@ fn in_flight(commands: &Registry, name: &str) -> u32 {
     })
 }
 
-/// Stops the host, then the scheduler, the openers the modules of `seen` kept let go: whether
-/// the board went with the host, nothing left holding it — the openers and the registry of the
-/// test dropped before.
-fn end_of_test(
-    mut host: ModuleHost,
+/// Serves `host` until the module of `seen` was handed more than `past` ends: whether it came.
+fn handed_past(
+    host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
-    scheduler: Scheduler,
-    seen: &[&Seen],
+    seen: &Seen,
+    past: u32,
 ) -> bool {
-    host.stop_all(ctx, ChangeCause::HostStop);
-    for seen in seen {
-        drop(seen.opener.take());
-    }
-    scheduler.stop();
-    closed(host)
+    served_until(host, ctx, |_| seen.handed() > past)
+}
+
+/// Serves `host` until the module of `seen` was handed exactly `count` ends: whether it came.
+fn handed_to(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, seen: &Seen, count: u32) -> bool {
+    served_until(host, ctx, |_| seen.handed() == count)
+}
+
+/// Serves `host` until the module `name` holds no work posted and not taken back, as
+/// `module.status` of `commands` says it: whether it came.
+fn none_in_flight(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    commands: &Registry,
+    name: &str,
+) -> bool {
+    served_until(host, ctx, |_| in_flight(commands, name) == 0)
 }
 
 static HANDED_SEEN: Seen = Seen::new();
@@ -328,25 +321,20 @@ static P_HANDED: PresentModule = present("bg_handed", &[], &HANDED);
 /// without the wake; the wait for the hand ends at its deadline).
 #[test]
 fn a_finished_work_is_handed_at_the_next_service() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_HANDED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_HANDED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = HANDED_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(4)), indivisible())?;
     assert!(
-        until(|| {
-            serve(&mut host, &mut ctx);
-            HANDED_SEEN.handed() > 0
-        }),
+        handed_past(&mut bench.host, &mut ctx, &HANDED_SEEN, 0),
         "the end was never handed"
     );
     assert_eq!(HANDED_SEEN.finished.load(Ordering::Acquire), 1);
     assert_eq!(HANDED_SEEN.value.load(Ordering::Acquire), 8);
-    assert_eq!(status(&commands)?.background_posted, 1);
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&HANDED_SEEN]));
+    assert_eq!(status(&bench.commands)?.background_posted, 1);
+    drop(opener);
+    assert!(bench.end(&[&HANDED_SEEN.opener]));
     Ok(())
 }
 
@@ -362,11 +350,9 @@ static P_RESTING: PresentModule = present("bg_resting", &[], &RESTING);
 /// planted: a wake by a question at each lot; the lots of service at rest are counted: one).
 #[test]
 fn a_finished_work_wakes_a_resting_conductor() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_RESTING], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_RESTING])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = RESTING_SEEN.opener.take()?;
     let (entered, open) = (Arc::new(AtomicBool::new(false)), gate());
     let opened = Lift::releasing(&open);
@@ -381,28 +367,28 @@ fn a_finished_work_wakes_a_resting_conductor() -> Outcome {
     assert!(until(|| entered.load(Ordering::Acquire)));
     // The work runs: nothing is asked of the host meanwhile.
     for _ in 0..10 {
-        assert!(!host.board().pending(), "a running work asks a lot");
-        serve(&mut host, &mut ctx);
+        assert!(!bench.host.board().pending(), "a running work asks a lot");
+        serve(&mut bench.host, &mut ctx);
     }
     drop(opened);
     assert!(
-        until(|| host.board().pending()),
+        until(|| bench.host.board().pending()),
         "the end never woke the conductor"
     );
     let mut lots = 0;
-    while host.board().pending() {
-        serve(&mut host, &mut ctx);
+    while bench.host.board().pending() {
+        serve(&mut bench.host, &mut ctx);
         lots += 1;
     }
     assert_eq!(lots, 1, "the lots of service its end took");
     assert_eq!(RESTING_SEEN.finished.load(Ordering::Acquire), 1);
     assert_eq!(RESTING_SEEN.value.load(Ordering::Acquire), 3);
     for _ in 0..10 {
-        serve(&mut host, &mut ctx);
-        assert!(!host.board().pending(), "the host left its rest");
+        serve(&mut bench.host, &mut ctx);
+        assert!(!bench.host.board().pending(), "the host left its rest");
     }
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&RESTING_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&RESTING_SEEN.opener]));
     Ok(())
 }
 
@@ -418,27 +404,21 @@ static P_INSTALLED: PresentModule = present("bg_installed", &[], &INSTALLED);
 /// it hands the end, once (fault planted: the look at the queue at the passage on taken out).
 #[test]
 fn a_work_ended_during_installation_is_handed_once_running() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_INSTALLED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_INSTALLED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(
-        until(|| ended(&commands, "bg_installed") == 1),
+        until(|| ended(&bench.commands, "bg_installed") == 1),
         "the work never ended"
     );
     assert_eq!(
-        host.board().state_of("bg_installed"),
+        bench.host.board().state_of("bg_installed"),
         Some(ModuleState::Starting)
     );
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        INSTALLED_SEEN.handed() > 0
-    }));
-    assert!(rest(&mut host, &mut ctx));
+    assert!(handed_past(&mut bench.host, &mut ctx, &INSTALLED_SEEN, 0));
+    assert!(rest(&mut bench.host, &mut ctx));
     assert_eq!(INSTALLED_SEEN.finished.load(Ordering::Acquire), 1);
     assert_eq!(INSTALLED_SEEN.value.load(Ordering::Acquire), 42);
-    drop(commands);
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&INSTALLED_SEEN]));
+    assert!(bench.end(&[&INSTALLED_SEEN.opener]));
     Ok(())
 }
 
@@ -455,43 +435,37 @@ static P_BLOCKED: PresentModule = present("bg_blocked", &[], &BLOCKED);
 /// the end that raises the service of a module blocked and posts its preparation again).
 #[test]
 fn a_work_ended_while_blocked_is_handed_once_running() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_BLOCKED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_BLOCKED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let blocked = Some(ModuleState::Blocked { capability: CARD });
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_blocked",
         ModuleState::Blocked { capability: CARD }
     ));
     assert!(
-        until(|| ended(&commands, "bg_blocked") == 1),
+        until(|| ended(&bench.commands, "bg_blocked") == 1),
         "the work never ended"
     );
     for _ in 0..5 {
-        serve(&mut host, &mut ctx);
-        assert_eq!(host.board().state_of("bg_blocked"), blocked);
+        serve(&mut bench.host, &mut ctx);
+        assert_eq!(bench.host.board().state_of("bg_blocked"), blocked);
     }
     assert_eq!(BLOCKED_SEEN.prepared.load(Ordering::Acquire), 1);
     assert_eq!(BLOCKED_SEEN.handed(), 0);
     BLOCKED_SEEN.opener.take()?.request_service();
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_blocked",
         ModuleState::On
     ));
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        BLOCKED_SEEN.handed() > 0
-    }));
-    assert!(rest(&mut host, &mut ctx));
+    assert!(handed_past(&mut bench.host, &mut ctx, &BLOCKED_SEEN, 0));
+    assert!(rest(&mut bench.host, &mut ctx));
     assert_eq!(BLOCKED_SEEN.prepared.load(Ordering::Acquire), 2);
     assert_eq!(BLOCKED_SEEN.finished.load(Ordering::Acquire), 1);
-    drop(commands);
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&BLOCKED_SEEN]));
+    assert!(bench.end(&[&BLOCKED_SEEN.opener]));
     Ok(())
 }
 
@@ -515,17 +489,15 @@ static P_STOPPING_TOP: PresentModule =
 /// the installation alone, never by the publication of the state; the end waits without a wake).
 #[test]
 fn a_work_ended_while_stopping_is_handed_once_on_again() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_STOPPING_BASE, &P_STOPPING_TOP], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_STOPPING_BASE, &P_STOPPING_TOP])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_stopping_top",
         ModuleState::On
     ));
-    assert!(rest(&mut host, &mut ctx));
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = STOPPING_SEEN.opener.take()?;
     let open = gate();
     let opened = Lift::releasing(&open);
@@ -537,41 +509,37 @@ fn a_work_ended_while_stopping_is_handed_once_on_again() -> Outcome {
         giving_way(JobPriority::Normal),
     )?;
     drop(
-        host.board()
+        bench
+            .host
+            .board()
             .request("bg_stopping_base", switch_of(false, true, 51))?,
     );
-    serve_in(&mut host, &mut ctx, SPENT_LOT);
+    serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
     assert_eq!(
-        host.board().state_of("bg_stopping_base"),
+        bench.host.board().state_of("bg_stopping_base"),
         Some(ModuleState::Stopping)
     );
     drop(opened);
     assert!(
-        until(|| ended(&commands, "bg_stopping_base") == 1),
+        until(|| ended(&bench.commands, "bg_stopping_base") == 1),
         "the work never ended"
     );
     assert_eq!(STOPPING_SEEN.handed(), 0);
     drop(
-        host.board()
+        bench
+            .host
+            .board()
             .request("bg_stopping_base", switch_of(true, false, 52))?,
     );
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        STOPPING_SEEN.handed() > 0
-    }));
+    assert!(handed_past(&mut bench.host, &mut ctx, &STOPPING_SEEN, 0));
     assert_eq!(
-        host.board().state_of("bg_stopping_base"),
+        bench.host.board().state_of("bg_stopping_base"),
         Some(ModuleState::On)
     );
     assert_eq!(STOPPING_SEEN.finished.load(Ordering::Acquire), 1);
     assert_eq!(STOPPING_SEEN.value.load(Ordering::Acquire), 5);
-    drop((opener, commands));
-    assert!(end_of_test(
-        host,
-        &mut ctx,
-        scheduler,
-        &[&STOPPING_SEEN, &STOPPING_TOP_SEEN]
-    ));
+    drop(opener);
+    assert!(bench.end(&[&STOPPING_SEEN.opener, &STOPPING_TOP_SEEN.opener]));
     Ok(())
 }
 
@@ -600,50 +568,47 @@ static P_UNPLAYED: PresentModule = present("bg_unplayed", &[], &UNPLAYED);
 /// life is refused `module.background_busy`).
 #[test]
 fn a_work_cancelled_before_any_step_after_its_life_ended_gives_back_its_case() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = host_with(&[&P_UNPLAYED], &scheduler, holding(1))?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said_on(&[&P_UNPLAYED], scheduler()?, holding(1))?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = places.hold_one(&scheduler)?;
+    let let_go = places.hold_one(&bench.scheduler)?;
     let opener = UNPLAYED_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(1)), indivisible())?;
     drop(opener);
-    ask(&host, "bg_unplayed", false, 61)?;
+    ask(&bench.host, "bg_unplayed", false, 61)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_unplayed",
         ModuleState::Off
     ));
     drop(let_go);
     assert!(
-        until(|| ended(&commands, "bg_unplayed") == 1),
+        until(|| ended(&bench.commands, "bg_unplayed") == 1),
         "the job let go pushed no end"
     );
-    ask(&host, "bg_unplayed", true, 62)?;
+    ask(&bench.host, "bg_unplayed", true, 62)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_unplayed",
         ModuleState::On
     ));
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        in_flight(&commands, "bg_unplayed") == 0
-    }));
+    assert!(none_in_flight(
+        &mut bench.host,
+        &mut ctx,
+        &bench.commands,
+        "bg_unplayed"
+    ));
     let opener = UNPLAYED_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(2)), indivisible())?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        UNPLAYED_SEEN.handed() > 0
-    }));
+    assert!(handed_past(&mut bench.host, &mut ctx, &UNPLAYED_SEEN, 0));
     assert_eq!(UNPLAYED_SEEN.finished.load(Ordering::Acquire), 1);
     assert_eq!(UNPLAYED_SEEN.value.load(Ordering::Acquire), 4);
-    assert!(status(&commands)?.background_dropped >= 1);
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&UNPLAYED_SEEN]));
+    assert!(status(&bench.commands)?.background_dropped >= 1);
+    drop(opener);
+    assert!(bench.end(&[&UNPLAYED_SEEN.opener]));
     Ok(())
 }
 
@@ -661,11 +626,9 @@ static P_ENDED_LIFE: PresentModule = present("bg_ended_life", &[], &ENDED_LIFE);
 #[test]
 fn a_work_of_an_ended_life_is_never_handed() -> Outcome {
     // The work holds a worker of service across the next preparation: two of them.
-    let scheduler = scheduler_of_two_services()?;
-    let (mut host, commands) = said_host(&[&P_ENDED_LIFE], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said_on(&[&P_ENDED_LIFE], scheduler_of_two_services()?, values())?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = ENDED_LIFE_SEEN.opener.take()?;
     let (entered, open) = (Arc::new(AtomicBool::new(false)), gate());
     let opened = Lift::releasing(&open);
@@ -679,37 +642,38 @@ fn a_work_of_an_ended_life_is_never_handed() -> Outcome {
     )?;
     drop(opener);
     assert!(until(|| entered.load(Ordering::Acquire)));
-    ask(&host, "bg_ended_life", false, 71)?;
+    ask(&bench.host, "bg_ended_life", false, 71)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_ended_life",
         ModuleState::Off
     ));
-    ask(&host, "bg_ended_life", true, 72)?;
+    ask(&bench.host, "bg_ended_life", true, 72)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_ended_life",
         ModuleState::On
     ));
     drop(opened);
     assert!(
-        until(|| ended(&commands, "bg_ended_life") == 1),
+        until(|| ended(&bench.commands, "bg_ended_life") == 1),
         "the work never ended"
     );
     // Nothing else asks the next life: the end of the former asks its pass itself.
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        in_flight(&commands, "bg_ended_life") == 0
-    }));
+    assert!(none_in_flight(
+        &mut bench.host,
+        &mut ctx,
+        &bench.commands,
+        "bg_ended_life"
+    ));
     assert_eq!(ENDED_LIFE_SEEN.handed(), 0, "the next life took an end");
     // Its pass came for that end alone, which it did not hand: no `serve` (`core.md` amendment
     // 88 point 8).
     assert_eq!(ENDED_LIFE_SEEN.served.load(Ordering::Acquire), 0);
-    assert!(status(&commands)?.background_dropped >= 1);
-    drop(commands);
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&ENDED_LIFE_SEEN]));
+    assert!(status(&bench.commands)?.background_dropped >= 1);
+    assert!(bench.end(&[&ENDED_LIFE_SEEN.opener]));
     Ok(())
 }
 
@@ -727,12 +691,12 @@ static P_PAUSED: PresentModule = present("bg_paused", &[], &PAUSED);
 /// refused `module.background_busy`).
 #[test]
 fn stopping_cancels_the_works_of_the_life() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = host_with(&[&P_PAUSED], &scheduler, holding(1))?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
-    scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
+    let mut bench = Bench::said_on(&[&P_PAUSED], scheduler()?, holding(1))?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
+    bench
+        .scheduler
+        .set_energy_state(&energy_state(false, ThermalLevel::Hot));
     let opener = PAUSED_SEEN.opener.take()?;
     opener.spawn_background(
         Box::new(Waits {
@@ -742,7 +706,7 @@ fn stopping_cancels_the_works_of_the_life() -> Outcome {
         giving_way(JobPriority::Background),
     )?;
     drop(opener);
-    assert!(until(|| scheduler.status().jobs.paused == 1));
+    assert!(until(|| bench.scheduler.status().jobs.paused == 1));
     // A list that runs while the module stops holds each case an instant: the stop still cancels
     // the work it holds.
     let listed = AtomicBool::new(false);
@@ -750,38 +714,39 @@ fn stopping_cancels_the_works_of_the_life() -> Outcome {
         let lister = scope.spawn(|| {
             while !listed.load(Ordering::Acquire) {
                 let _: Result<BackgroundList, _> =
-                    result(&commands, ModuleBackgroundListCommand::NAME, "{}");
+                    result(&bench.commands, ModuleBackgroundListCommand::NAME, "{}");
             }
         });
         let lifted = Lift::releasing(&listed);
-        let stopped = ask(&host, "bg_paused", false, 81)
-            .map(|()| serve_until(&mut host, &mut ctx, "bg_paused", ModuleState::Off));
+        let stopped = ask(&bench.host, "bg_paused", false, 81)
+            .map(|()| serve_until(&mut bench.host, &mut ctx, "bg_paused", ModuleState::Off));
         drop(lifted);
         let _ = lister.join();
         stopped
     })?;
     assert!(stopped);
-    ask(&host, "bg_paused", true, 82)?;
+    ask(&bench.host, "bg_paused", true, 82)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_paused",
         ModuleState::On
     ));
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        in_flight(&commands, "bg_paused") == 0
-    }));
+    assert!(none_in_flight(
+        &mut bench.host,
+        &mut ctx,
+        &bench.commands,
+        "bg_paused"
+    ));
     let opener = PAUSED_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(6)), indivisible())?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        PAUSED_SEEN.handed() > 0
-    }));
+    assert!(handed_past(&mut bench.host, &mut ctx, &PAUSED_SEEN, 0));
     assert_eq!(PAUSED_SEEN.value.load(Ordering::Acquire), 12);
-    scheduler.set_energy_state(&energy_state(false, ThermalLevel::Cool));
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&PAUSED_SEEN]));
+    bench
+        .scheduler
+        .set_energy_state(&energy_state(false, ThermalLevel::Cool));
+    drop(opener);
+    assert!(bench.end(&[&PAUSED_SEEN.opener]));
     Ok(())
 }
 
@@ -796,11 +761,9 @@ static P_NEVER_FINISHED: PresentModule = present("bg_never_finished", &[], &NEVE
 /// `Cancelled`, never `Finished` (fault planted: `Done` after the cancel handed `Finished`).
 #[test]
 fn a_cancelled_ticket_never_gives_finished() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_NEVER_FINISHED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_NEVER_FINISHED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = NEVER_FINISHED_SEEN.opener.take()?;
     let (entered, open) = (Arc::new(AtomicBool::new(false)), gate());
     let opened = Lift::releasing(&open);
@@ -815,21 +778,18 @@ fn a_cancelled_ticket_never_gives_finished() -> Outcome {
     assert!(until(|| entered.load(Ordering::Acquire)));
     assert!(opener.cancel_background(ticket));
     drop(opened);
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        NEVER_FINISHED_SEEN.handed() > 0
-    }));
+    assert!(handed_past(
+        &mut bench.host,
+        &mut ctx,
+        &NEVER_FINISHED_SEEN,
+        0
+    ));
     assert_eq!(NEVER_FINISHED_SEEN.finished.load(Ordering::Acquire), 0);
     assert_eq!(NEVER_FINISHED_SEEN.cancelled.load(Ordering::Acquire), 1);
     assert_eq!(NEVER_FINISHED_SEEN.value.load(Ordering::Acquire), 10);
     assert!(!opener.cancel_background(ticket), "its end was handed");
-    drop((opener, commands));
-    assert!(end_of_test(
-        host,
-        &mut ctx,
-        scheduler,
-        &[&NEVER_FINISHED_SEEN]
-    ));
+    drop(opener);
+    assert!(bench.end(&[&NEVER_FINISHED_SEEN.opener]));
     Ok(())
 }
 
@@ -845,26 +805,21 @@ static P_GIVES_BACK: PresentModule = present("bg_gives_back", &[], &GIVES_BACK);
 /// planted: `Cancelled` without the box).
 #[test]
 fn a_cancelled_work_gives_back_what_it_holds() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_GIVES_BACK], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_GIVES_BACK])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = places.hold_one(&scheduler)?;
+    let let_go = places.hold_one(&bench.scheduler)?;
     let opener = GIVES_BACK_SEEN.opener.take()?;
     let ticket = opener.spawn_background(Box::new(Sum::of(33)), indivisible())?;
     assert!(opener.cancel_background(ticket));
     drop(let_go);
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        GIVES_BACK_SEEN.handed() > 0
-    }));
+    assert!(handed_past(&mut bench.host, &mut ctx, &GIVES_BACK_SEEN, 0));
     assert_eq!(GIVES_BACK_SEEN.cancelled.load(Ordering::Acquire), 1);
     // Never stepped: its total is still 0.
     assert_eq!(GIVES_BACK_SEEN.value.load(Ordering::Acquire), 0);
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&GIVES_BACK_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&GIVES_BACK_SEEN.opener]));
     Ok(())
 }
 
@@ -880,30 +835,25 @@ static P_FALLS_CANCELLED: PresentModule = present("bg_falls_cancelled", &[], &FA
 /// the cancel).
 #[test]
 fn a_cancelled_work_that_panics_ends_cancelled() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_FALLS_CANCELLED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_FALLS_CANCELLED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = FALLS_CANCELLED_SEEN.opener.take()?;
     let ticket = opener.spawn_background(
         Box::new(FallsOnCancel { value: 4 }),
         giving_way(JobPriority::Normal),
     )?;
     assert!(opener.cancel_background(ticket));
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        FALLS_CANCELLED_SEEN.handed() > 0
-    }));
+    assert!(handed_past(
+        &mut bench.host,
+        &mut ctx,
+        &FALLS_CANCELLED_SEEN,
+        0
+    ));
     assert_eq!(FALLS_CANCELLED_SEEN.cancelled.load(Ordering::Acquire), 1);
     assert_eq!(FALLS_CANCELLED_SEEN.interrupted.load(Ordering::Acquire), 0);
-    drop((opener, commands));
-    assert!(end_of_test(
-        host,
-        &mut ctx,
-        scheduler,
-        &[&FALLS_CANCELLED_SEEN]
-    ));
+    drop(opener);
+    assert!(bench.end(&[&FALLS_CANCELLED_SEEN.opener]));
     Ok(())
 }
 
@@ -919,27 +869,19 @@ static P_FALLS: PresentModule = present("bg_falls", &[], &FALLS);
 /// without `Done` that pushes nothing; the case is never given back).
 #[test]
 fn a_panicking_work_gives_interrupted() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = host_with(&[&P_FALLS], &scheduler, holding(1))?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said_on(&[&P_FALLS], scheduler()?, holding(1))?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = FALLS_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Falls), indivisible())?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        FALLS_SEEN.handed() > 0
-    }));
+    assert!(handed_past(&mut bench.host, &mut ctx, &FALLS_SEEN, 0));
     assert_eq!(FALLS_SEEN.interrupted.load(Ordering::Acquire), 1);
-    assert_eq!(status(&commands)?.background_interrupted, 1);
+    assert_eq!(status(&bench.commands)?.background_interrupted, 1);
     // Its case came back: the one case of the shelf takes the next post.
     opener.spawn_background(Box::new(Sum::of(5)), indivisible())?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        FALLS_SEEN.handed() > 1
-    }));
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&FALLS_SEEN]));
+    assert!(handed_past(&mut bench.host, &mut ctx, &FALLS_SEEN, 1));
+    drop(opener);
+    assert!(bench.end(&[&FALLS_SEEN.opener]));
     Ok(())
 }
 
@@ -958,15 +900,13 @@ const CAP: u32 = 3;
 /// as many again: its queue of the ends never full at the exact capacity.
 #[test]
 fn the_cap_per_module_refuses_with_busy() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = host_with(&[&P_CAPPED], &scheduler, holding(CAP))?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said_on(&[&P_CAPPED], scheduler()?, holding(CAP))?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = CAPPED_SEEN.opener.take()?;
     for round in 1..=2_u32 {
         let places = HeldPlaces::default();
-        let let_go = places.hold_one(&scheduler)?;
+        let let_go = places.hold_one(&bench.scheduler)?;
         for _ in 0..CAP {
             opener.spawn_background(Box::new(Sum::of(1)), indivisible())?;
         }
@@ -976,18 +916,20 @@ fn the_cap_per_module_refuses_with_busy() -> Outcome {
             Err(t3dd_module::codes::BACKGROUND_BUSY)
         );
         drop(let_go);
-        assert!(until(|| ended(&commands, "bg_capped") == CAP));
-        assert!(until(|| {
-            serve(&mut host, &mut ctx);
-            CAPPED_SEEN.handed() == CAP * round
-        }));
-        assert_eq!(in_flight(&commands, "bg_capped"), 0);
+        assert!(until(|| ended(&bench.commands, "bg_capped") == CAP));
+        assert!(handed_to(
+            &mut bench.host,
+            &mut ctx,
+            &CAPPED_SEEN,
+            CAP * round
+        ));
+        assert_eq!(in_flight(&bench.commands, "bg_capped"), 0);
     }
-    let status = status(&commands)?;
+    let status = status(&bench.commands)?;
     assert_eq!(status.background_refused, 2);
     assert_eq!(status.background_posted, u64::from(CAP * 2));
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&CAPPED_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&CAPPED_SEEN.opener]));
     Ok(())
 }
 
@@ -1017,20 +959,15 @@ fn a_finished_work_downcasts_to_its_type() -> Outcome {
         .map_err(|_| "the sum is not taken back")?;
     assert_eq!((sum.value, sum.total), (7, 14));
     // And through a host: the value read in the work handed.
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_DOWNCAST], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_DOWNCAST])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = DOWNCAST_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(50)), indivisible())?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        DOWNCAST_SEEN.handed() > 0
-    }));
+    assert!(handed_past(&mut bench.host, &mut ctx, &DOWNCAST_SEEN, 0));
     assert_eq!(DOWNCAST_SEEN.value.load(Ordering::Acquire), 100);
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&DOWNCAST_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&DOWNCAST_SEEN.opener]));
     Ok(())
 }
 
@@ -1048,31 +985,26 @@ const TAKES: u32 = 4;
 /// back, the box handed to the module, which keeps nothing of it, then its `serve`.
 #[test]
 fn taking_a_finished_work_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_UNALLOCATED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_UNALLOCATED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = UNALLOCATED_SEEN.opener.take()?;
     // The first post makes the shelf: its room is made once, before the measure.
     opener.spawn_background(Box::new(Sum::of(1)), indivisible())?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        UNALLOCATED_SEEN.handed() == 1
-    }));
+    assert!(handed_to(&mut bench.host, &mut ctx, &UNALLOCATED_SEEN, 1));
     for take in 1..=TAKES {
         opener.spawn_background(Box::new(Sum::of(u64::from(take))), indivisible())?;
-        assert!(until(|| host.board().pending()));
+        assert!(until(|| bench.host.board().pending()));
         let mut served = 0;
         let counted = allocations_of!(|| {
-            served = serve(&mut host, &mut ctx).served;
+            served = serve(&mut bench.host, &mut ctx).served;
         });
         assert_eq!(counted, 0);
         assert_eq!(served, 1);
         assert_eq!(UNALLOCATED_SEEN.handed(), take + 1);
     }
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&UNALLOCATED_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&UNALLOCATED_SEEN.opener]));
     Ok(())
 }
 
@@ -1088,13 +1020,11 @@ static P_LISTED: PresentModule = present("bg_listed", &[], &LISTED);
 /// alone; a module unknown refused.
 #[test]
 fn background_list_names_each_work() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_LISTED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_LISTED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = places.hold_one(&scheduler)?;
+    let let_go = places.hold_one(&bench.scheduler)?;
     let opener = LISTED_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(1)), indivisible())?;
     opener.spawn_background(
@@ -1104,7 +1034,7 @@ fn background_list_names_each_work() -> Outcome {
             ..indivisible()
         },
     )?;
-    let list: BackgroundList = result(&commands, ModuleBackgroundListCommand::NAME, "{}")?;
+    let list: BackgroundList = result(&bench.commands, ModuleBackgroundListCommand::NAME, "{}")?;
     assert_eq!(list.works.len(), 2, "{list:?}");
     for work in &list.works {
         assert_eq!(work.module, "bg_listed");
@@ -1122,7 +1052,7 @@ fn background_list_names_each_work() -> Outcome {
     );
     assert_ne!(list.works[0].sequence, list.works[1].sequence);
     let named: BackgroundList = result(
-        &commands,
+        &bench.commands,
         ModuleBackgroundListCommand::NAME,
         r#"{"module":"bg_listed"}"#,
     )?;
@@ -1140,7 +1070,7 @@ fn background_list_names_each_work() -> Outcome {
         assert!(second.age_ms >= first.age_ms, "{first:?} then {second:?}");
     }
     let unknown = call(
-        &commands,
+        &bench.commands,
         CallRequest::json(
             ModuleBackgroundListCommand::NAME,
             r#"{"module":"bg_nobody"}"#,
@@ -1148,14 +1078,11 @@ fn background_list_names_each_work() -> Outcome {
     )?;
     assert_eq!(unknown.error_code(), Some(t3dd_module::codes::UNKNOWN));
     drop(let_go);
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        LISTED_SEEN.handed() == 2
-    }));
-    let list: BackgroundList = result(&commands, ModuleBackgroundListCommand::NAME, "{}")?;
+    assert!(handed_to(&mut bench.host, &mut ctx, &LISTED_SEEN, 2));
+    let list: BackgroundList = result(&bench.commands, ModuleBackgroundListCommand::NAME, "{}")?;
     assert!(list.works.is_empty(), "{list:?}");
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&LISTED_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&LISTED_SEEN.opener]));
     Ok(())
 }
 
@@ -1170,11 +1097,9 @@ static P_CANCELLED: PresentModule = present("bg_cancelled", &[], &CANCELLED);
 /// back `Cancelled`; a ticket no longer held answers false.
 #[test]
 fn background_cancel_by_command_gives_cancelled() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_CANCELLED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_CANCELLED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = CANCELLED_SEEN.opener.take()?;
     let ticket: BackgroundTicket = opener.spawn_background(
         Box::new(Waits {
@@ -1183,24 +1108,21 @@ fn background_cancel_by_command_gives_cancelled() -> Outcome {
         }),
         giving_way(JobPriority::Normal),
     )?;
-    let list: BackgroundList = result(&commands, ModuleBackgroundListCommand::NAME, "{}")?;
+    let list: BackgroundList = result(&bench.commands, ModuleBackgroundListCommand::NAME, "{}")?;
     let work = list.works.first().ok_or("the work is listed")?;
     let args = format!(
         r#"{{"module":"bg_cancelled","case":{},"sequence":{}}}"#,
         work.case, work.sequence
     );
     let answer: BackgroundCancelled =
-        result(&commands, ModuleBackgroundCancelCommand::NAME, &args)?;
+        result(&bench.commands, ModuleBackgroundCancelCommand::NAME, &args)?;
     assert!(answer.cancelled);
-    assert_eq!(in_flight(&commands, "bg_cancelled"), 1);
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        CANCELLED_SEEN.handed() > 0
-    }));
+    assert_eq!(in_flight(&bench.commands, "bg_cancelled"), 1);
+    assert!(handed_past(&mut bench.host, &mut ctx, &CANCELLED_SEEN, 0));
     assert_eq!(CANCELLED_SEEN.cancelled.load(Ordering::Acquire), 1);
     assert_eq!(CANCELLED_SEEN.value.load(Ordering::Acquire), 2);
     let again = call(
-        &commands,
+        &bench.commands,
         CallRequest::json(ModuleBackgroundCancelCommand::NAME, &args),
     )?;
     assert_eq!(again.status, Status::Unchanged, "{again:?}");
@@ -1211,8 +1133,8 @@ fn background_cancel_by_command_gives_cancelled() -> Outcome {
         Some(false)
     );
     assert!(!opener.cancel_background(ticket));
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&CANCELLED_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&CANCELLED_SEEN.opener]));
     Ok(())
 }
 
@@ -1228,26 +1150,24 @@ static P_SPENT: PresentModule = present("bg_spent", &[], &SPENT);
 /// end asks the ends again alone; the next lot finds none and skips the `serve`).
 #[test]
 fn a_serve_after_an_end_handed_survives_a_spent_share() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_SPENT], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_SPENT])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = SPENT_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(3)), indivisible())?;
-    assert!(until(|| ended(&commands, "bg_spent") == 1));
-    serve_in(&mut host, &mut ctx, SPENT_LOT);
+    assert!(until(|| ended(&bench.commands, "bg_spent") == 1));
+    serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
     assert_eq!(SPENT_SEEN.handed(), 1, "the end is handed in the spent lot");
     assert_eq!(SPENT_SEEN.served.load(Ordering::Acquire), 0);
-    assert!(host.board().pending(), "the next lot is asked");
-    serve(&mut host, &mut ctx);
+    assert!(bench.host.board().pending(), "the next lot is asked");
+    serve(&mut bench.host, &mut ctx);
     assert_eq!(
         SPENT_SEEN.served.load(Ordering::Acquire),
         1,
         "the serve after the end came at the next lot"
     );
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&SPENT_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&SPENT_SEEN.opener]));
     Ok(())
 }
 
@@ -1264,11 +1184,9 @@ static P_DROPPED_HOST: PresentModule = present("bg_dropped_host", &[], &DROPPED_
 /// work runs on and holds the board).
 #[test]
 fn a_host_dropped_cancels_its_works_running() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_DROPPED_HOST], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_DROPPED_HOST])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = DROPPED_HOST_SEEN.opener.take()?;
     opener.spawn_background(
         Box::new(Waits {
@@ -1277,15 +1195,14 @@ fn a_host_dropped_cancels_its_works_running() -> Outcome {
         }),
         giving_way(JobPriority::Normal),
     )?;
-    assert!(until(|| in_flight(&commands, "bg_dropped_host") == 1));
-    drop((opener, commands));
+    assert!(until(|| in_flight(&bench.commands, "bg_dropped_host") == 1));
+    drop(opener);
     // Dropped without its stop: its works are cancelled, none handed.
     assert!(
-        closed(host),
+        bench.close(),
         "a work running held the board of a host dropped"
     );
     assert_eq!(DROPPED_HOST_SEEN.handed(), 0);
-    scheduler.stop();
     Ok(())
 }
 
@@ -1320,28 +1237,23 @@ static P_IDLE_QUEUED: PresentModule = present("bg_idle_queued", &[], &IDLE_QUEUE
 /// `Finished`).
 #[test]
 fn an_idle_cancel_cancels_a_queued_work() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_IDLE_QUEUED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_IDLE_QUEUED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = places.hold_one(&scheduler)?;
+    let let_go = places.hold_one(&bench.scheduler)?;
     let opener = IDLE_QUEUED_SEEN.opener.take()?;
     let ticket = opener.spawn_background(Box::new(Sum::of(33)), indivisible())?;
     assert!(opener.cancel_background_idle(ticket));
     drop(let_go);
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        IDLE_QUEUED_SEEN.handed() > 0
-    }));
+    assert!(handed_past(&mut bench.host, &mut ctx, &IDLE_QUEUED_SEEN, 0));
     assert_eq!(IDLE_QUEUED_SEEN.finished.load(Ordering::Acquire), 0);
     assert_eq!(IDLE_QUEUED_SEEN.cancelled.load(Ordering::Acquire), 1);
     // Never stepped: its total is still 0.
     assert_eq!(IDLE_QUEUED_SEEN.value.load(Ordering::Acquire), 0);
     assert!(!opener.cancel_background_idle(ticket), "its end was handed");
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&IDLE_QUEUED_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&IDLE_QUEUED_SEEN.opener]));
     Ok(())
 }
 
@@ -1358,11 +1270,9 @@ static P_IDLE_RAN: PresentModule = present("bg_idle_ran", &[], &IDLE_RAN);
 /// planted: the gate taken out, the cancel of `cancel_background`; both end `Cancelled`).
 #[test]
 fn an_idle_cancel_leaves_a_work_whose_step_ran() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_IDLE_RAN], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_IDLE_RAN])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let opener = IDLE_RAN_SEEN.opener.take()?;
     // An indivisible step that runs.
     let (entered, open) = (Arc::new(AtomicBool::new(false)), gate());
@@ -1378,10 +1288,7 @@ fn an_idle_cancel_leaves_a_work_whose_step_ran() -> Outcome {
     assert!(until(|| entered.load(Ordering::Acquire)));
     assert!(!opener.cancel_background_idle(ticket));
     drop(opened);
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        IDLE_RAN_SEEN.handed() > 0
-    }));
+    assert!(handed_past(&mut bench.host, &mut ctx, &IDLE_RAN_SEEN, 0));
     assert_eq!(IDLE_RAN_SEEN.finished.load(Ordering::Acquire), 1);
     // A work that gives way, one step past.
     let (steps, open) = (Arc::new(AtomicU32::new(0)), gate());
@@ -1396,14 +1303,11 @@ fn an_idle_cancel_leaves_a_work_whose_step_ran() -> Outcome {
     assert!(until(|| steps.load(Ordering::Acquire) > 0));
     assert!(!opener.cancel_background_idle(ticket));
     drop(opened);
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        IDLE_RAN_SEEN.handed() > 1
-    }));
+    assert!(handed_past(&mut bench.host, &mut ctx, &IDLE_RAN_SEEN, 1));
     assert_eq!(IDLE_RAN_SEEN.finished.load(Ordering::Acquire), 2);
     assert_eq!(IDLE_RAN_SEEN.cancelled.load(Ordering::Acquire), 0);
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&IDLE_RAN_SEEN]));
+    drop(opener);
+    assert!(bench.end(&[&IDLE_RAN_SEEN.opener]));
     Ok(())
 }
 
@@ -1420,47 +1324,42 @@ static P_IDLE_OTHER_LIFE: PresentModule = present("bg_idle_other_life", &[], &ID
 /// taken out of the cancel at rest; the gate of the living work closed, it ends `Cancelled`).
 #[test]
 fn an_idle_cancel_of_another_life_is_false() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_IDLE_OTHER_LIFE], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_IDLE_OTHER_LIFE])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let former = IDLE_OTHER_LIFE_SEEN.opener.take()?;
-    ask(&host, "bg_idle_other_life", false, 81)?;
+    ask(&bench.host, "bg_idle_other_life", false, 81)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_idle_other_life",
         ModuleState::Off
     ));
-    ask(&host, "bg_idle_other_life", true, 82)?;
+    ask(&bench.host, "bg_idle_other_life", true, 82)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bg_idle_other_life",
         ModuleState::On
     ));
     let places = HeldPlaces::default();
-    let let_go = places.hold_one(&scheduler)?;
+    let let_go = places.hold_one(&bench.scheduler)?;
     let opener = IDLE_OTHER_LIFE_SEEN.opener.take()?;
     let ticket = opener.spawn_background(Box::new(Sum::of(12)), indivisible())?;
     // A ticket the former life kept, of the same case and number of post.
     let kept = t3dd_module::test_support::ticket(ticket.case(), ticket.sequence());
     assert!(!former.cancel_background_idle(kept));
     drop(let_go);
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        IDLE_OTHER_LIFE_SEEN.handed() > 0
-    }));
+    assert!(handed_past(
+        &mut bench.host,
+        &mut ctx,
+        &IDLE_OTHER_LIFE_SEEN,
+        0
+    ));
     assert_eq!(IDLE_OTHER_LIFE_SEEN.finished.load(Ordering::Acquire), 1);
     assert_eq!(IDLE_OTHER_LIFE_SEEN.value.load(Ordering::Acquire), 24);
-    drop((former, opener, commands));
-    assert!(end_of_test(
-        host,
-        &mut ctx,
-        scheduler,
-        &[&IDLE_OTHER_LIFE_SEEN]
-    ));
+    drop((former, opener));
+    assert!(bench.end(&[&IDLE_OTHER_LIFE_SEEN.opener]));
     Ok(())
 }
 
@@ -1476,13 +1375,11 @@ static P_TICKET_READ: PresentModule = present("bg_ticket_read", &[], &TICKET_REA
 /// number of post).
 #[test]
 fn a_ticket_reads_the_case_and_sequence_of_the_list() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_TICKET_READ], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(rest(&mut host, &mut ctx));
+    let mut bench = Bench::said(&[&P_TICKET_READ])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = places.hold_one(&scheduler)?;
+    let let_go = places.hold_one(&bench.scheduler)?;
     let opener = TICKET_READ_SEEN.opener.take()?;
     let tickets = [
         opener.spawn_background(Box::new(Sum::of(1)), indivisible())?,
@@ -1490,7 +1387,7 @@ fn a_ticket_reads_the_case_and_sequence_of_the_list() -> Outcome {
     ];
     assert_ne!(tickets[0].case(), tickets[1].case());
     assert_ne!(tickets[0].sequence(), tickets[1].sequence());
-    let list: BackgroundList = result(&commands, "module.background.list", "{}")?;
+    let list: BackgroundList = result(&bench.commands, "module.background.list", "{}")?;
     assert_eq!(list.works.len(), 2, "{list:?}");
     for ticket in tickets {
         assert!(
@@ -1501,11 +1398,8 @@ fn a_ticket_reads_the_case_and_sequence_of_the_list() -> Outcome {
         );
     }
     drop(let_go);
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        TICKET_READ_SEEN.handed() == 2
-    }));
-    drop((opener, commands));
-    assert!(end_of_test(host, &mut ctx, scheduler, &[&TICKET_READ_SEEN]));
+    assert!(handed_to(&mut bench.host, &mut ctx, &TICKET_READ_SEEN, 2));
+    drop(opener);
+    assert!(bench.end(&[&TICKET_READ_SEEN.opener]));
     Ok(())
 }

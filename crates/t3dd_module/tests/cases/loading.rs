@@ -16,16 +16,16 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_base::{EngineError, ModuleName, NO_MODULES, NanoDuration};
 use t3dd_module::{
-    ChangeCause, LoadingDepot, LoadingDepotIntake, LoadingHeld, LoadingHold, LoadingPhase,
-    LoadingRelay, LoadingWatch, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues,
-    ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext,
+    LoadingDepot, LoadingDepotIntake, LoadingHeld, LoadingHold, LoadingPhase, LoadingRelay,
+    LoadingWatch, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues, ModuleState,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext,
 };
 use t3dd_settings::SettingsRegistry;
-use t3dd_tasks::{Scheduler, WindowKind};
+use t3dd_tasks::WindowKind;
 
 use super::common::{
-    KeptOpener, closed, journal_lines_after, present, rest, said_host, scheduler, serve,
-    switch_and_serve, until, values, world,
+    Bench, KeptOpener, journal_lines_after, present, rest, serve, served_until, switch_and_serve,
+    until, values,
 };
 
 /// What a module of the tests that takes part in the window sees and is asked: its opener, its
@@ -292,66 +292,25 @@ impl LoadingRelay for Relay {
 /// Fixed (structure): a delay before a window is said late longer than any test.
 const NEVER_LATE: NanoDuration = NanoDuration(u64::MAX / 2);
 
-/// A host of `present`, every module asked on and installed, with the world of the test.
-struct Bench {
-    scheduler: Scheduler,
-    host: ModuleHost,
+/// Opens the first window of loading of `host`, told to a relay that says it late past
+/// `late_after`: what the relay hears.
+fn relay(host: &mut ModuleHost, late_after: NanoDuration) -> Arc<Heard> {
+    let heard = Arc::new(Heard::default());
+    host.open_first_loading(Box::new(Relay {
+        heard: Arc::clone(&heard),
+        late_after,
+    }));
+    heard
 }
 
-impl Bench {
-    fn of(present: &[&'static PresentModule]) -> Outcome<Self> {
-        let scheduler = scheduler()?;
-        let (host, _commands) = said_host(present, true, &scheduler)?;
-        Ok(Self { scheduler, host })
-    }
-
-    /// Opens the first window of loading of the host, told to a relay that says it late past
-    /// `late_after`: what the relay hears.
-    fn relay(&mut self, late_after: NanoDuration) -> Arc<Heard> {
-        let heard = Arc::new(Heard::default());
-        self.host.open_first_loading(Box::new(Relay {
-            heard: Arc::clone(&heard),
-            late_after,
-        }));
-        heard
-    }
-
-    /// Opens the first window of loading of the host, told to `CountsLate`: how many modules the
-    /// window said late named.
-    fn counting_late(&mut self) -> Arc<AtomicU32> {
-        let late = Arc::new(AtomicU32::new(0));
-        self.host.open_first_loading(Box::new(CountsLate {
-            late: Arc::clone(&late),
-        }));
-        late
-    }
-
-    /// Ends the test: the host stopped, the openers let go, the scheduler stopped; whether the
-    /// board went with the host.
-    fn end(self, ctx: &mut ServiceContext<'_>, seen: &[&Seen]) -> bool {
-        let Self {
-            mut host,
-            scheduler,
-        } = self;
-        host.stop_all(ctx, ChangeCause::HostStop);
-        for seen in seen {
-            drop(seen.opener.take());
-        }
-        scheduler.stop();
-        closed(host)
-    }
-}
-
-/// Serves `host` until `done`: whether it came.
-fn serve_until_seen(
-    host: &mut ModuleHost,
-    ctx: &mut ServiceContext<'_>,
-    mut done: impl FnMut(&ModuleHost) -> bool,
-) -> bool {
-    until(|| {
-        serve(host, ctx);
-        done(host)
-    })
+/// Opens the first window of loading of `host`, told to `CountsLate`: how many modules the
+/// window said late named.
+fn counting_late(host: &mut ModuleHost) -> Arc<AtomicU32> {
+    let late = Arc::new(AtomicU32::new(0));
+    host.open_first_loading(Box::new(CountsLate {
+        late: Arc::clone(&late),
+    }));
+    late
 }
 
 /// Whether the window of `host` is closed.
@@ -382,10 +341,9 @@ static P_CLOSE_B: PresentModule = present("load_close_b", &[], &CLOSE_B);
 /// hold said it done: one hold done leaves it open (fault planted: a close at the first `done`).
 #[test]
 fn window_closes_when_every_hold_is_done() -> Outcome {
-    let mut bench = Bench::of(&[&P_CLOSE_A, &P_CLOSE_B])?;
-    let heard = bench.relay(NEVER_LATE);
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_CLOSE_A, &P_CLOSE_B])?;
+    let heard = relay(&mut bench.host, NEVER_LATE);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     assert_eq!(
         bench.host.board().state_of("load_close_a"),
@@ -413,10 +371,10 @@ fn window_closes_when_every_hold_is_done() -> Outcome {
     );
     CLOSE_B_SEEN.ready.store(true, Ordering::Release);
     b.request_service();
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, closed_window));
+    assert!(served_until(&mut bench.host, &mut ctx, closed_window));
     assert_eq!(heard.closed.load(Ordering::Acquire), 1);
     drop((a, b));
-    assert!(bench.end(&mut ctx, &[&CLOSE_A_SEEN, &CLOSE_B_SEEN]));
+    assert!(bench.end(&[&CLOSE_A_SEEN.opener, &CLOSE_B_SEEN.opener]));
     Ok(())
 }
 
@@ -441,9 +399,8 @@ const LATE_AFTER: Duration = Duration::from_millis(5);
 /// loaded machine.
 #[test]
 fn window_never_closes_on_a_timer() -> Outcome {
-    let mut bench = Bench::of(&[&P_TIMER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_TIMER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     // What the module says it waits for, said at a service of its own before the window opens:
     // the late window names it with it, however late the pass that says it comes.
@@ -451,15 +408,14 @@ fn window_never_closes_on_a_timer() -> Outcome {
     let opener = TIMER_SEEN.opener.take()?;
     let served = TIMER_SEEN.served();
     opener.request_service();
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, |_| {
+    assert!(served_until(&mut bench.host, &mut ctx, |_| {
         TIMER_SEEN.served() > served
     }));
-    let heard = bench.relay(NanoDuration::from_duration(LATE_AFTER));
+    let heard = relay(&mut bench.host, NanoDuration::from_duration(LATE_AFTER));
     assert!(rest(&mut bench.host, &mut ctx));
     let opened = Instant::now();
     assert!(
-        until(|| {
-            serve(&mut bench.host, &mut ctx);
+        served_until(&mut bench.host, &mut ctx, |_| {
             heard.late.load(Ordering::Acquire) > 0
         }),
         "the window was never said late"
@@ -482,9 +438,9 @@ fn window_never_closes_on_a_timer() -> Outcome {
     );
     TIMER_SEEN.ready.store(true, Ordering::Release);
     opener.request_service();
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, closed_window));
+    assert!(served_until(&mut bench.host, &mut ctx, closed_window));
     drop(opener);
-    assert!(bench.end(&mut ctx, &[&TIMER_SEEN]));
+    assert!(bench.end(&[&TIMER_SEEN.opener]));
     Ok(())
 }
 
@@ -509,9 +465,8 @@ static P_STAYS: PresentModule = present("load_stays", &[], &STAYS);
 /// hold kept after the end of its life, and read without its life).
 #[test]
 fn hold_of_a_stopped_module_holds_nothing() -> Outcome {
-    let mut bench = Bench::of(&[&P_STOPPED, &P_STAYS])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_STOPPED, &P_STAYS])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let stays = STAYS_SEEN.opener.take()?;
     let stopped = STOPPED_SEEN.opener.take()?;
@@ -525,9 +480,9 @@ fn hold_of_a_stopped_module_holds_nothing() -> Outcome {
         LoadingPhase::Open { epoch }
     );
     switch_and_serve(&mut bench.host, &mut ctx, "load_stopped", false)?;
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, closed_window));
+    assert!(served_until(&mut bench.host, &mut ctx, closed_window));
     drop((kept, stopped, stays));
-    assert!(bench.end(&mut ctx, &[&STOPPED_SEEN, &STAYS_SEEN]));
+    assert!(bench.end(&[&STOPPED_SEEN.opener, &STAYS_SEEN.opener]));
     Ok(())
 }
 
@@ -572,9 +527,8 @@ fn fill(depot: &LoadingDepot, from: u64) -> Outcome<(u64, Box<dyn Any + Send>)> 
 /// fills).
 #[test]
 fn depot_full_gives_the_value_back() -> Outcome {
-    let mut bench = Bench::of(&[&P_FULL_POSTER, &P_FULL_TAKER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_FULL_POSTER, &P_FULL_TAKER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let poster = FULL_POSTER_SEEN.opener.take()?;
     let taker = FULL_TAKER_SEEN.opener.take()?;
@@ -593,7 +547,7 @@ fn depot_full_gives_the_value_back() -> Outcome {
     );
     assert_eq!(bench.host.board().loading_report().depots[0].waiting, value);
     drop((depot, poster, taker));
-    assert!(bench.end(&mut ctx, &[&FULL_POSTER_SEEN, &FULL_TAKER_SEEN]));
+    assert!(bench.end(&[&FULL_POSTER_SEEN.opener, &FULL_TAKER_SEEN.opener]));
     Ok(())
 }
 
@@ -627,9 +581,8 @@ const KEPT_VALUE: u64 = 999_999;
 /// for the post ends at its deadline).
 #[test]
 fn full_depot_poster_is_woken_when_room_returns() -> Outcome {
-    let mut bench = Bench::of(&[&P_ROOM_POSTER, &P_ROOM_TAKER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_ROOM_POSTER, &P_ROOM_TAKER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let poster = ROOM_POSTER_SEEN.opener.take()?;
     let taker = ROOM_TAKER_SEEN.opener.take()?;
@@ -650,7 +603,7 @@ fn full_depot_poster_is_woken_when_room_returns() -> Outcome {
     // One take makes room: the poster is woken, and posts.
     assert!(intake.take().is_some());
     assert!(
-        serve_until_seen(&mut bench.host, &mut ctx, |_| {
+        served_until(&mut bench.host, &mut ctx, |_| {
             ROOM_POSTER_SEEN.posted.load(Ordering::Acquire) == 1
         }),
         "the poster was never woken"
@@ -662,7 +615,7 @@ fn full_depot_poster_is_woken_when_room_returns() -> Outcome {
     }
     assert_eq!(last, Some(KEPT_VALUE));
     drop((intake, depot, poster, taker));
-    assert!(bench.end(&mut ctx, &[&ROOM_POSTER_SEEN, &ROOM_TAKER_SEEN]));
+    assert!(bench.end(&[&ROOM_POSTER_SEEN.opener, &ROOM_TAKER_SEEN.opener]));
     Ok(())
 }
 
@@ -693,9 +646,8 @@ static P_WAKE_TAKER: PresentModule = present("load_wake_taker", &[], &WAKE_TAKER
 /// the value at its service (fault planted: the post without the wake; the host stays at rest).
 #[test]
 fn depot_wakes_its_taker() -> Outcome {
-    let mut bench = Bench::of(&[&P_WAKE_POSTER, &P_WAKE_TAKER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_WAKE_POSTER, &P_WAKE_TAKER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let poster = WAKE_POSTER_SEEN.opener.take()?;
     let depot = poster.loading_depot(WAKE_DEPOT)?;
@@ -708,7 +660,7 @@ fn depot_wakes_its_taker() -> Outcome {
     assert_eq!(WAKE_TAKER_SEEN.taken(), vec![7]);
     drop((depot, poster));
     drop(WAKE_TAKER_SEEN.opener.take());
-    assert!(bench.end(&mut ctx, &[&WAKE_POSTER_SEEN, &WAKE_TAKER_SEEN]));
+    assert!(bench.end(&[&WAKE_POSTER_SEEN.opener, &WAKE_TAKER_SEEN.opener]));
     Ok(())
 }
 
@@ -736,9 +688,8 @@ static P_FOREIGN_TAKER: PresentModule = present("load_foreign_taker", &[], &FORE
 /// journal; the values around it pass (fault planted: the count taken out).
 #[test]
 fn foreign_payload_is_refused_and_counted() -> Outcome {
-    let mut bench = Bench::of(&[&P_FOREIGN_POSTER, &P_FOREIGN_TAKER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_FOREIGN_POSTER, &P_FOREIGN_TAKER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let poster = FOREIGN_POSTER_SEEN.opener.take()?;
     let depot = poster.loading_depot("test.foreign_depot")?;
@@ -756,7 +707,7 @@ fn foreign_payload_is_refused_and_counted() -> Outcome {
     assert_eq!(report.depots[0].name, "test.foreign_depot");
     drop((depot, poster));
     drop(FOREIGN_TAKER_SEEN.opener.take());
-    assert!(bench.end(&mut ctx, &[&FOREIGN_POSTER_SEEN, &FOREIGN_TAKER_SEEN]));
+    assert!(bench.end(&[&FOREIGN_POSTER_SEEN.opener, &FOREIGN_TAKER_SEEN.opener]));
     Ok(())
 }
 
@@ -774,9 +725,8 @@ static P_TWICE: PresentModule = present("load_twice", &[], &TWICE);
 /// of one life; once the window closed, the next opens with the next number.
 #[test]
 fn second_open_is_refused() -> Outcome {
-    let mut bench = Bench::of(&[&P_TWICE])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_TWICE])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let opener = TWICE_SEEN.opener.take()?;
     let refused = opener
@@ -797,14 +747,14 @@ fn second_open_is_refused() -> Outcome {
     );
     TWICE_SEEN.ready.store(true, Ordering::Release);
     opener.request_service();
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, closed_window));
+    assert!(served_until(&mut bench.host, &mut ctx, closed_window));
     assert_eq!(
         opener.open_loading("the next", WindowKind::LoadingScreen)?,
         2
     );
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, closed_window));
+    assert!(served_until(&mut bench.host, &mut ctx, closed_window));
     drop(opener);
-    assert!(bench.end(&mut ctx, &[&TWICE_SEEN]));
+    assert!(bench.end(&[&TWICE_SEEN.opener]));
     Ok(())
 }
 
@@ -838,9 +788,8 @@ static P_ORDER_TAKER: PresentModule = present("load_order_taker", &[], &ORDER_TA
 /// read; the window closes at the poster's `done`).
 #[test]
 fn taker_done_before_its_posters_does_not_count() -> Outcome {
-    let mut bench = Bench::of(&[&P_ORDER_POSTER, &P_ORDER_TAKER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_ORDER_POSTER, &P_ORDER_TAKER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let poster = ORDER_POSTER_SEEN.opener.take()?;
     let taker = ORDER_TAKER_SEEN.opener.take()?;
@@ -867,9 +816,9 @@ fn taker_done_before_its_posters_does_not_count() -> Outcome {
     // Asked again, it says it after its poster: the window closes.
     ORDER_TAKER_SEEN.ready.store(true, Ordering::Release);
     taker.request_service();
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, closed_window));
+    assert!(served_until(&mut bench.host, &mut ctx, closed_window));
     drop((poster_watch, poster, taker));
-    assert!(bench.end(&mut ctx, &[&ORDER_POSTER_SEEN, &ORDER_TAKER_SEEN]));
+    assert!(bench.end(&[&ORDER_POSTER_SEEN.opener, &ORDER_TAKER_SEEN.opener]));
     Ok(())
 }
 
@@ -903,9 +852,8 @@ static P_WOKEN_TAKER: PresentModule = present("load_woken_taker", &[], &WOKEN_TA
 /// the taker taken out; the wait for the close ends at its deadline).
 #[test]
 fn taker_is_woken_when_its_poster_says_done() -> Outcome {
-    let mut bench = Bench::of(&[&P_WOKEN_POSTER, &P_WOKEN_TAKER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_WOKEN_POSTER, &P_WOKEN_TAKER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let poster = WOKEN_POSTER_SEEN.opener.take()?;
     let epoch = poster.open_loading("the test", WindowKind::LoadingScreen)?;
@@ -924,13 +872,13 @@ fn taker_is_woken_when_its_poster_says_done() -> Outcome {
     WOKEN_POSTER_SEEN.ready.store(true, Ordering::Release);
     poster.request_service();
     assert!(
-        serve_until_seen(&mut bench.host, &mut ctx, closed_window),
+        served_until(&mut bench.host, &mut ctx, closed_window),
         "the taker was never woken"
     );
     assert!(WOKEN_TAKER_SEEN.served() > served);
     drop(poster);
     drop(WOKEN_TAKER_SEEN.opener.take());
-    assert!(bench.end(&mut ctx, &[&WOKEN_POSTER_SEEN, &WOKEN_TAKER_SEEN]));
+    assert!(bench.end(&[&WOKEN_POSTER_SEEN.opener, &WOKEN_TAKER_SEEN.opener]));
     Ok(())
 }
 
@@ -957,9 +905,8 @@ static P_WATCHED: PresentModule = present("load_watched", &[], &WATCHED);
 /// its closing (fault planted: the wakes of the window taken out; it never sees the closing).
 #[test]
 fn watchers_are_woken_at_open_and_close() -> Outcome {
-    let mut bench = Bench::of(&[&P_WATCHER, &P_WATCHED])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_WATCHER, &P_WATCHED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let watched = WATCHED_SEEN.opener.take()?;
     let before = WATCHER_SEEN.served();
@@ -976,7 +923,7 @@ fn watchers_are_woken_at_open_and_close() -> Outcome {
     assert_eq!(WATCHER_SEEN.served(), before + 2, "served at the closing");
     drop(watched);
     drop(WATCHER_SEEN.opener.take());
-    assert!(bench.end(&mut ctx, &[&WATCHER_SEEN, &WATCHED_SEEN]));
+    assert!(bench.end(&[&WATCHER_SEEN.opener, &WATCHED_SEEN.opener]));
     Ok(())
 }
 
@@ -996,9 +943,8 @@ static P_STATUS: PresentModule = present("load_status", &[], &STATUS);
 /// planted: the count of `set_pending` not stored).
 #[test]
 fn loading_status_names_who_holds() -> Outcome {
-    let mut bench = Bench::of(&[&P_STATUS])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_STATUS])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let opener = STATUS_SEEN.opener.take()?;
     // The count its hold says it waits for, at its service: the bar of the loading.
@@ -1024,7 +970,7 @@ fn loading_status_names_who_holds() -> Outcome {
         .ok_or("an undeclared depot is refused")?;
     assert_eq!(refused.code, t3dd_module::codes::LOADING_DEPOT_UNDECLARED);
     drop((depot, opener));
-    assert!(bench.end(&mut ctx, &[&STATUS_SEEN]));
+    assert!(bench.end(&[&STATUS_SEEN.opener]));
     Ok(())
 }
 
@@ -1056,9 +1002,8 @@ const IDLE_IMAGES: usize = 64;
 /// nothing (fault planted: a reading of the holds at each pass, which asks a lot).
 #[test]
 fn idle_window_costs_nothing_per_image() -> Outcome {
-    let mut bench = Bench::of(&[&P_IDLE_POSTER, &P_IDLE_TAKER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_IDLE_POSTER, &P_IDLE_TAKER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let poster = IDLE_SEEN.opener.take()?;
     let taker = IDLE_TAKER_SEEN.opener.take()?;
@@ -1098,7 +1043,7 @@ fn idle_window_costs_nothing_per_image() -> Outcome {
         LoadingPhase::Closed { epoch }
     );
     drop((taken, intake, depot, poster, taker));
-    assert!(bench.end(&mut ctx, &[&IDLE_SEEN, &IDLE_TAKER_SEEN]));
+    assert!(bench.end(&[&IDLE_SEEN.opener, &IDLE_TAKER_SEEN.opener]));
     Ok(())
 }
 
@@ -1135,11 +1080,12 @@ fn sorted(mut values: Vec<u64>) -> Vec<u64> {
 }
 
 /// A host whose poster keeps `LIVE_SHAPES` living, and whose taker is off.
-fn live_bench(ctx: &mut ServiceContext<'_>) -> Outcome<Bench> {
-    let mut bench = Bench::of(&[&P_LIVE_POSTER, &P_LIVE_TAKER])?;
+fn live_bench() -> Outcome<Bench> {
+    let mut bench = Bench::said(&[&P_LIVE_POSTER, &P_LIVE_TAKER])?;
     LIVE_POSTER_SEEN.live.locked().extend(LIVE_SHAPES);
-    assert!(rest(&mut bench.host, ctx));
-    switch_and_serve(&mut bench.host, ctx, "load_live_taker", false)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
+    switch_and_serve(&mut bench.host, &mut ctx, "load_live_taker", false)?;
     drop(LIVE_TAKER_SEEN.opener.take());
     Ok(bench)
 }
@@ -1149,19 +1095,18 @@ fn live_bench(ctx: &mut ServiceContext<'_>) -> Outcome<Bench> {
 /// again (fault planted: the life of the taker unchanged at its start; nothing is posted).
 #[test]
 fn late_taker_receives_every_live_shape() -> Outcome {
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let mut bench = live_bench(&mut ctx)?;
+    let mut bench = live_bench()?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     switch_and_serve(&mut bench.host, &mut ctx, "load_live_taker", true)?;
     assert!(
-        serve_until_seen(&mut bench.host, &mut ctx, |_| {
+        served_until(&mut bench.host, &mut ctx, |_| {
             LIVE_TAKER_SEEN.taken().len() == LIVE_SHAPES.len()
         }),
         "the late taker never received the shapes"
     );
     assert_eq!(sorted(LIVE_TAKER_SEEN.taken()), LIVE_SHAPES.to_vec());
     drop(LIVE_TAKER_SEEN.opener.take());
-    assert!(bench.end(&mut ctx, &[&LIVE_POSTER_SEEN, &LIVE_TAKER_SEEN]));
+    assert!(bench.end(&[&LIVE_POSTER_SEEN.opener, &LIVE_TAKER_SEEN.opener]));
     Ok(())
 }
 
@@ -1190,12 +1135,11 @@ static P_AGAIN_TAKER: PresentModule = present("load_again_taker", &[], &AGAIN_TA
 /// and at the take; the value of the earlier life comes to the next).
 #[test]
 fn restarted_taker_receives_them_again() -> Outcome {
-    let mut bench = Bench::of(&[&P_AGAIN_POSTER, &P_AGAIN_TAKER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_AGAIN_POSTER, &P_AGAIN_TAKER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     AGAIN_POSTER_SEEN.live.locked().extend(LIVE_SHAPES);
     assert!(rest(&mut bench.host, &mut ctx));
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, |_| {
+    assert!(served_until(&mut bench.host, &mut ctx, |_| {
         AGAIN_TAKER_SEEN.taken().len() == LIVE_SHAPES.len()
     }));
     let poster = AGAIN_POSTER_SEEN.opener.take()?;
@@ -1218,14 +1162,14 @@ fn restarted_taker_receives_them_again() -> Outcome {
         .store(false, Ordering::Release);
     switch_and_serve(&mut bench.host, &mut ctx, "load_again_taker", true)?;
     assert_ne!(depot.taker_life(), first);
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, |_| {
+    assert!(served_until(&mut bench.host, &mut ctx, |_| {
         AGAIN_TAKER_SEEN.taken().len() >= LIVE_SHAPES.len()
     }));
     assert!(rest(&mut bench.host, &mut ctx));
     assert_eq!(sorted(AGAIN_TAKER_SEEN.taken()), LIVE_SHAPES.to_vec());
     drop((depot, poster));
     drop(AGAIN_TAKER_SEEN.opener.take());
-    assert!(bench.end(&mut ctx, &[&AGAIN_POSTER_SEEN, &AGAIN_TAKER_SEEN]));
+    assert!(bench.end(&[&AGAIN_POSTER_SEEN.opener, &AGAIN_TAKER_SEEN.opener]));
     Ok(())
 }
 
@@ -1246,10 +1190,9 @@ static P_BLOCKED: PresentModule = present("load_blocked", &[], &BLOCKED);
 /// closes, before the module runs).
 #[test]
 fn first_window_waits_for_a_blocked_module() -> Outcome {
-    let mut bench = Bench::of(&[&P_BLOCKED])?;
-    let heard = bench.relay(NEVER_LATE);
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_BLOCKED])?;
+    let heard = relay(&mut bench.host, NEVER_LATE);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     assert!(matches!(
         bench.host.board().state_of("load_blocked"),
@@ -1263,7 +1206,7 @@ fn first_window_waits_for_a_blocked_module() -> Outcome {
     assert_eq!(heard.opened.load(Ordering::Acquire), 0);
     // What it missed comes: prepared again, it runs and holds the first window.
     BLOCKED_SEEN.opener.take()?.request_service();
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, |host| {
+    assert!(served_until(&mut bench.host, &mut ctx, |host| {
         host.board().loading_phase() == LoadingPhase::Open { epoch: 1 }
     }));
     assert!(rest(&mut bench.host, &mut ctx));
@@ -1275,10 +1218,10 @@ fn first_window_waits_for_a_blocked_module() -> Outcome {
     let opener = BLOCKED_SEEN.opener.take()?;
     BLOCKED_SEEN.ready.store(true, Ordering::Release);
     opener.request_service();
-    assert!(serve_until_seen(&mut bench.host, &mut ctx, closed_window));
+    assert!(served_until(&mut bench.host, &mut ctx, closed_window));
     assert_eq!(heard.closed.load(Ordering::Acquire), 1);
     drop(opener);
-    assert!(bench.end(&mut ctx, &[&BLOCKED_SEEN]));
+    assert!(bench.end(&[&BLOCKED_SEEN.opener]));
     Ok(())
 }
 
@@ -1414,14 +1357,13 @@ fn late_said_without_allocation(
 /// the host for every module (fault planted: the lists made in the pass).
 #[test]
 fn a_late_window_is_said_without_allocation() -> Outcome {
-    let mut bench = Bench::of(&[&P_LATE])?;
-    let late = bench.counting_late();
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_LATE])?;
+    let late = counting_late(&mut bench.host);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     late_said_without_allocation(&mut bench.host, &mut ctx, &late);
     drop(LATE_SEEN.opener.take());
-    assert!(bench.end(&mut ctx, &[&LATE_SEEN]));
+    assert!(bench.end(&[&LATE_SEEN.opener]));
     Ok(())
 }
 
@@ -1453,13 +1395,12 @@ static P_MANY_POSTER: PresentModule = present("load_many_poster", &[], &MANY_POS
 /// modules present (fault planted: the taker listed once per depot, past the room reserved).
 #[test]
 fn a_taker_of_three_depots_is_said_late_once_without_allocation() -> Outcome {
-    let mut bench = Bench::of(&[&P_MANY_TAKER, &P_MANY_POSTER])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_MANY_TAKER, &P_MANY_POSTER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     // The taker says the window done; its poster does not.
     MANY_TAKER_SEEN.ready.store(true, Ordering::Release);
-    let late = bench.counting_late();
+    let late = counting_late(&mut bench.host);
     late_said_without_allocation(&mut bench.host, &mut ctx, &late);
     assert_eq!(
         late.load(Ordering::Acquire),
@@ -1468,7 +1409,7 @@ fn a_taker_of_three_depots_is_said_late_once_without_allocation() -> Outcome {
     );
     drop(MANY_TAKER_SEEN.opener.take());
     drop(MANY_POSTER_SEEN.opener.take());
-    assert!(bench.end(&mut ctx, &[&MANY_TAKER_SEEN, &MANY_POSTER_SEEN]));
+    assert!(bench.end(&[&MANY_TAKER_SEEN.opener, &MANY_POSTER_SEEN.opener]));
     Ok(())
 }
 
@@ -1488,11 +1429,10 @@ static P_STAYS_BLOCKED: PresentModule = present("load_stays_blocked", &[], &STAY
 /// nothing is said).
 #[test]
 fn a_module_that_keeps_the_first_window_shut_is_said_once() -> Outcome {
-    let mut bench = Bench::of(&[&P_STAYS_BLOCKED])?;
+    let mut bench = Bench::said(&[&P_STAYS_BLOCKED])?;
     let after = t3dd_journal::newest_sequence();
-    bench.relay(NanoDuration::from_duration(LATE_AFTER));
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    relay(&mut bench.host, NanoDuration::from_duration(LATE_AFTER));
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let began = Instant::now();
     while began.elapsed() < LATE_AFTER * 10 {
         serve(&mut bench.host, &mut ctx);
@@ -1507,6 +1447,6 @@ fn a_module_that_keeps_the_first_window_shut_is_said_once() -> Outcome {
     );
     assert_eq!(journal_lines_after(after, &text)?, 1);
     drop(STAYS_BLOCKED_SEEN.opener.take());
-    assert!(bench.end(&mut ctx, &[&STAYS_BLOCKED_SEEN]));
+    assert!(bench.end(&[&STAYS_BLOCKED_SEEN.opener]));
     Ok(())
 }

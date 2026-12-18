@@ -2106,16 +2106,10 @@ mod tests {
             t3dd_base::test_support::TEST_MODULE,
             NodeKind::Milestone,
         ));
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new("test", nodes)) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+        crate::test_support::installed(&scheduler, slot, GraphSpec::new("test", nodes));
         (scheduler, me, slot)
     }
 
@@ -2426,23 +2420,21 @@ mod tests {
     #[test]
     fn an_armed_start_refused_names_its_cause() {
         let (scheduler, mut me, first) = with_milestone();
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "after",
-                t3dd_base::test_support::TEST_MODULE,
-                NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
-            )],
-        )) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
         let Ok(second) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        assert!(scheduler.install_graph(second, bound).is_ok());
+        crate::test_support::installed(
+            &scheduler,
+            second,
+            GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "after",
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
+                )],
+            ),
+        );
         let Ok(ticket) = me.run_graph(first, Band::Frame, VersionBase(0)) else {
             panic!("refused");
         };
@@ -2518,20 +2510,17 @@ mod tests {
         let (scheduler, _me, slot) =
             with_config(|config| config.graph.graphs_limit = 2, Vec::new());
         let graph = || {
-            let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-                "test",
-                vec![NodeSpec::new(
-                    "again",
-                    t3dd_base::test_support::TEST_MODULE,
-                    NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
-                )],
-            )) else {
-                panic!("not compiled");
-            };
-            let Ok(bound) = compiled.bind(&mut ()) else {
-                panic!("not bound");
-            };
-            bound
+            crate::test_support::bound(
+                &scheduler,
+                GraphSpec::new(
+                    "test",
+                    vec![NodeSpec::new(
+                        "again",
+                        t3dd_base::test_support::TEST_MODULE,
+                        NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
+                    )],
+                ),
+            )
         };
         // Two bodies replaced fill the list; the third replacement is refused.
         for _ in 0..2 {

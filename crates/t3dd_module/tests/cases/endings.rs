@@ -3,9 +3,7 @@
 //! event of the module named; past the wait asked, `pending`, which names the command that reads
 //! the outcome again.
 
-use super::common::{
-    Fault, Log, Witness, closed, result, said_host, scheduler, serve, until, witness, world,
-};
+use super::common::{Bench, Fault, Log, Witness, result, serve, until, witness};
 use t3dd_base::NS_PER_MS;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{
@@ -16,7 +14,7 @@ use t3dd_module::commands::{
     ModuleDisableCommand, ModuleEnableCommand, ModuleGetSwitchOutcomeCommand,
 };
 use t3dd_module::commands::{SwitchOutcomeEntry, Switched};
-use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
+use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
 
 /// A wait no test outlives.
 pub(super) const LONG_WAIT_MS: u32 = 60_000;
@@ -114,28 +112,34 @@ const REPLAYED_SOURCE: u32 = 2;
 /// switched on and its state read again, at the event of its end, which carries its whole
 /// invocation and the module named.
 fn answers_when_installed(mut source: CallSource) -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_ROOT], false, &scheduler)?;
-    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&[&P_ROOT])?;
+    let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_root"}"#);
-    let waiting = switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
+    let waiting = switch_call(&bench.commands, &mut source, args, LONG_WAIT_MS)?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
     assert!(waiting.answer_follows, "{waiting:?}");
-    let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
+    let answer = &serve_until_answered(
+        &mut bench.host,
+        &mut ctx,
+        (&bench.commands, &mut sorter),
+        &mut source,
+    )?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(answer.invocation, waiting.invocation);
     assert_eq!(
         switched(answer)?,
         (vec!["end_root".to_owned()], vec!["on".to_owned()])
     );
-    assert_eq!(host.board().state_of("end_root"), Some(ModuleState::On));
+    assert_eq!(
+        bench.host.board().state_of("end_root"),
+        Some(ModuleState::On)
+    );
     // The event that ends it carries its invocation and the module named: the wait ends on it,
     // never later on a look at its deadline.
-    let started = commands.topic("module.started").ok_or("the topic")?;
+    let started = bench.commands.topic("module.started").ok_or("the topic")?;
     let invocation = waiting.invocation;
-    let records = commands.read_events(&[started], 0, 8).events;
+    let records = bench.commands.read_events(&[started], 0, 8).events;
     assert!(
         records.iter().any(|record| {
             record.invocation == (invocation.source.to_word(), invocation.seq)
@@ -143,10 +147,7 @@ fn answers_when_installed(mut source: CallSource) -> Outcome {
         }),
         "{records:?}"
     );
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -154,24 +155,22 @@ fn answers_when_installed(mut source: CallSource) -> Outcome {
 /// which gives the outcome by the number of the invocation once the host answered.
 #[test]
 fn enable_says_pending_past_its_wait() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_ROOT], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&[&P_ROOT])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let mut source = agent();
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_root"}"#);
-    let waiting = switch_call(&commands, &mut source, args, SHORT_WAIT_MS)?;
+    let waiting = switch_call(&bench.commands, &mut source, args, SHORT_WAIT_MS)?;
     // The first answer gives the number of its invocation already.
     let first = waiting
         .result_as::<Switched>()
         .ok_or("the first answer of a switch")?;
     assert_eq!(first.invocation, waiting.invocation.number(), "{waiting:?}");
     // The host never served: the deadline passes with nothing answered.
-    let until_ns = commands.clock().now().0 + u64::from(SHORT_WAIT_MS) * NS_PER_MS;
-    assert!(until(|| commands.clock().now().0 > until_ns));
+    let until_ns = bench.commands.clock().now().0 + u64::from(SHORT_WAIT_MS) * NS_PER_MS;
+    assert!(until(|| bench.commands.clock().now().0 > until_ns));
     let mut answers = Vec::new();
     assert!(until(|| {
-        answers = commands.service_waits(&mut source);
+        answers = bench.commands.service_waits(&mut source);
         !answers.is_empty()
     }));
     let answer = answers.first().ok_or("an answer")?;
@@ -181,20 +180,17 @@ fn enable_says_pending_past_its_wait() -> Outcome {
         Some(ModuleGetSwitchOutcomeCommand::NAME)
     );
     assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("end_root") == Some(ModuleState::On)
+        serve(&mut bench.host, &mut ctx);
+        bench.host.board().state_of("end_root") == Some(ModuleState::On)
     }));
     let invocation = first.invocation;
     let outcome: SwitchOutcomeEntry = result(
-        &commands,
+        &bench.commands,
         ModuleGetSwitchOutcomeCommand::NAME,
         &format!(r#"{{"invocation":"{invocation}"}}"#),
     )?;
     assert_eq!(outcome.status, "done", "{outcome:?}");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -202,25 +198,28 @@ fn enable_says_pending_past_its_wait() -> Outcome {
 /// the failure, with its code.
 #[test]
 fn enable_fails_on_its_event() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_FALLING], false, &scheduler)?;
-    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&[&P_FALLING])?;
+    let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let mut source = agent();
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_falling"}"#);
-    switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
-    let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
+    switch_call(&bench.commands, &mut source, args, LONG_WAIT_MS)?;
+    let answer = &serve_until_answered(
+        &mut bench.host,
+        &mut ctx,
+        (&bench.commands, &mut sorter),
+        &mut source,
+    )?;
     assert_eq!(
         answer.error_code(),
         Some(codes::PREPARE_INTERRUPTED),
         "{answer:?}"
     );
-    assert_eq!(host.board().state_of("end_falling"), Some(ModuleState::Off));
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(
+        bench.host.board().state_of("end_falling"),
+        Some(ModuleState::Off)
+    );
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -228,28 +227,26 @@ fn enable_fails_on_its_event() -> Outcome {
 /// `module.stop_cancelled`, with that code; the switch-on, with nothing to do, is `unchanged`.
 #[test]
 fn an_undone_disable_ends_its_wait() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_ROOT], true, &scheduler)?;
-    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_ROOT])?;
+    let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("end_root") == Some(ModuleState::On)
+        serve(&mut bench.host, &mut ctx);
+        bench.host.board().state_of("end_root") == Some(ModuleState::On)
     }));
     let mut source = agent();
     let off = (
         ModuleDisableCommand::NAME,
         r#"{"name":"end_root","cascade":false}"#,
     );
-    let disabling = switch_call(&commands, &mut source, off, LONG_WAIT_MS)?;
+    let disabling = switch_call(&bench.commands, &mut source, off, LONG_WAIT_MS)?;
     let on = (ModuleEnableCommand::NAME, r#"{"name":"end_root"}"#);
-    let enabling = switch_call(&commands, &mut source, on, LONG_WAIT_MS)?;
+    let enabling = switch_call(&bench.commands, &mut source, on, LONG_WAIT_MS)?;
     let mut answers = Vec::new();
     assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        commands.sort_events(&mut sorter);
-        answers.extend(commands.service_waits(&mut source));
+        serve(&mut bench.host, &mut ctx);
+        bench.commands.sort_events(&mut sorter);
+        answers.extend(bench.commands.service_waits(&mut source));
         answers.len() == 2
     }));
     let of = |invocation| {
@@ -265,11 +262,11 @@ fn an_undone_disable_ends_its_wait() -> Outcome {
         "{undone:?}"
     );
     assert_eq!(of(enabling.invocation)?.status, Status::Unchanged);
-    assert_eq!(host.board().state_of("end_root"), Some(ModuleState::On));
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(
+        bench.host.board().state_of("end_root"),
+        Some(ModuleState::On)
+    );
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -278,17 +275,23 @@ fn an_undone_disable_ends_its_wait() -> Outcome {
 /// in order, both on.
 #[test]
 fn enable_waits_for_the_named_module() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_ROOT, &P_LEAF], false, &scheduler)?;
-    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&[&P_ROOT, &P_LEAF])?;
+    let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let mut source = agent();
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_leaf"}"#);
-    switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
-    let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
+    switch_call(&bench.commands, &mut source, args, LONG_WAIT_MS)?;
+    let answer = &serve_until_answered(
+        &mut bench.host,
+        &mut ctx,
+        (&bench.commands, &mut sorter),
+        &mut source,
+    )?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
-    assert_eq!(host.board().state_of("end_leaf"), Some(ModuleState::On));
+    assert_eq!(
+        bench.host.board().state_of("end_leaf"),
+        Some(ModuleState::On)
+    );
     assert_eq!(
         switched(answer)?,
         (
@@ -296,10 +299,7 @@ fn enable_waits_for_the_named_module() -> Outcome {
             vec!["on".to_owned(), "on".to_owned()]
         )
     );
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -308,24 +308,30 @@ fn enable_waits_for_the_named_module() -> Outcome {
 /// both off.
 #[test]
 fn disable_cascade_waits_for_the_named_module() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_ROOT, &P_LEAF], true, &scheduler)?;
-    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_ROOT, &P_LEAF])?;
+    let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("end_leaf") == Some(ModuleState::On)
+        serve(&mut bench.host, &mut ctx);
+        bench.host.board().state_of("end_leaf") == Some(ModuleState::On)
     }));
     let mut source = agent();
     let args = (
         ModuleDisableCommand::NAME,
         r#"{"name":"end_root","cascade":true}"#,
     );
-    switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
-    let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
+    switch_call(&bench.commands, &mut source, args, LONG_WAIT_MS)?;
+    let answer = &serve_until_answered(
+        &mut bench.host,
+        &mut ctx,
+        (&bench.commands, &mut sorter),
+        &mut source,
+    )?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
-    assert_eq!(host.board().state_of("end_root"), Some(ModuleState::Off));
+    assert_eq!(
+        bench.host.board().state_of("end_root"),
+        Some(ModuleState::Off)
+    );
     assert_eq!(
         switched(answer)?,
         (
@@ -333,10 +339,7 @@ fn disable_cascade_waits_for_the_named_module() -> Outcome {
             vec!["off".to_owned(), "off".to_owned()]
         )
     );
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -374,23 +377,23 @@ static P_OWN_CODED: PresentModule = super::common::present("end_coded", &[], &OW
 /// is: the commands name it among the codes of the modules present.
 #[test]
 fn a_switch_failed_with_a_code_of_its_module_answers_that_code() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_OWN_CODED], false, &scheduler)?;
-    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&[&P_OWN_CODED])?;
+    let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let mut source = agent();
     let args = (ModuleEnableCommand::NAME, r#"{"name":"end_coded"}"#);
-    switch_call(&commands, &mut source, args, LONG_WAIT_MS)?;
-    let answer = &serve_until_answered(&mut host, &mut ctx, (&commands, &mut sorter), &mut source)?;
+    switch_call(&bench.commands, &mut source, args, LONG_WAIT_MS)?;
+    let answer = &serve_until_answered(
+        &mut bench.host,
+        &mut ctx,
+        (&bench.commands, &mut sorter),
+        &mut source,
+    )?;
     assert_eq!(
         answer.error_code(),
         Some(own_codes::OWN_FAILURE),
         "{answer:?}"
     );
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }

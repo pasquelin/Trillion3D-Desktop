@@ -4,14 +4,11 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use t3dd_base::test_support::Outcome;
 
-use super::common::{
-    closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve, until,
-    world,
-};
+use super::common::{Bench, install_launch, present, scheduler, switch_and_serve, until};
 use t3dd_base::{EngineError, ErrorCode, ModuleName};
 use t3dd_module::{
-    ChangeCause, ModuleDefinition, ModuleState, PrepareContext, PreparedModule, PresentModule,
-    RunningModule, ServiceContext,
+    ModuleDefinition, ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule,
+    ServiceContext,
 };
 use t3dd_tasks::{
     Priming, PrimingKind, PrimingSpec, Scheduler, SchedulerConfig, TaskError, TaskPayload,
@@ -102,30 +99,29 @@ fn a_priming_enlisted_by_the_preparation_falls_with_its_module() -> Outcome {
     let taken = (1..cases)
         .map(|_| enlist_other(&scheduler))
         .collect::<Result<Vec<_>, _>>()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_PRIMER], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    assert_eq!(host.board().state_of("primer"), Some(ModuleState::On));
+    let mut bench = Bench::prepared_on(&[&P_PRIMER], true, scheduler)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    assert_eq!(bench.host.board().state_of("primer"), Some(ModuleState::On));
     assert!(
         until(|| PLAYS.load(Ordering::Relaxed) > 0),
         "no worker played the enlistment of the preparation"
     );
     assert!(
-        matches!(enlist_other(&scheduler), Err(TaskError::PrimingTableFull)),
+        matches!(
+            enlist_other(&bench.scheduler),
+            Err(TaskError::PrimingTableFull)
+        ),
         "the running module does not hold its enlistment"
     );
 
-    switch_and_serve(&mut host, &mut ctx, "primer", false)?;
+    switch_and_serve(&mut bench.host, &mut ctx, "primer", false)?;
     assert!(
-        enlist_other(&scheduler).is_ok(),
+        enlist_other(&bench.scheduler).is_ok(),
         "the enlistment outlived the module switched off"
     );
 
     drop(taken);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
