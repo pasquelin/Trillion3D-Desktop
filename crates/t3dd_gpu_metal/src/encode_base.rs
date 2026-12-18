@@ -464,6 +464,11 @@ const BATCH_ON_TWO_THREADS: GpuError = GpuError::UsageMismatch {
     what: "a batch encoded by two threads at once",
 };
 
+/// Fixed (structure): the capability named by a cut that holds back the draws left in its render
+/// pass: the boundary writes no cut inside a render pass (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20).
+const CUT_INSIDE_RENDER_PASS: &str = "cut_inside_render_pass";
+
 /// Fixed (structure): every sort of the passes this realization encodes, both sides of a head cut;
 /// builds are not encoded by this realization yet.
 const ENCODED_KINDS: PassKinds = PassKinds::COPY
@@ -865,7 +870,8 @@ impl MetalDevice {
     }
 
     /// Encodes one command into `open`: a command of drawing or of compute by the encoding of the
-    /// drawing; a copy, its resources tested against the declaration of its pass.
+    /// drawing; a copy, its resources tested against the declaration of its pass. Every command
+    /// after a refusal of the tape is skipped by it.
     fn encode_command(
         &self,
         handles: &HandleTable<'_>,
@@ -874,28 +880,22 @@ impl MetalDevice {
         open: &mut OpenBatch,
         state: &mut TapeEncoding<'_>,
     ) -> Result<(), SkippedCommand> {
+        if let Some(refused) = state.refused() {
+            return Err(refused);
+        }
         let batch = &mut open.batch;
         if is_drawing(opcode) {
             return self.encode_drawing(handles, opcode, words, batch, state);
         }
+        if matches!(
+            opcode,
+            Opcode::CopyBuffer | Opcode::CopyTexture | Opcode::FillBuffer | Opcode::ReadBack
+        ) {
+            state.copy_ends_compute();
+        }
         match opcode {
             Opcode::ChunkEnd | Opcode::Accesses | Opcode::NextPhase => Ok(()),
-            Opcode::Cuts => {
-                for cut in read_cuts(words) {
-                    if let SyncCut::Stages { before, after, .. } = cut {
-                        let cut = bridge::Cut {
-                            before: encoded_pass_kinds(before),
-                            after: encoded_pass_kinds(after),
-                        };
-                        // A side of builds alone orders nothing this lot encodes.
-                        if cut.before.is_empty() || cut.after.is_empty() {
-                            continue;
-                        }
-                        batch.cut(self.bridge(), &cut).map_err(skip)?;
-                    }
-                }
-                Ok(())
-            }
+            Opcode::Cuts => self.cuts(words, batch, state),
             Opcode::CopyBuffer => {
                 let (from, offset, bytes) = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let to = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
@@ -935,10 +935,47 @@ impl MetalDevice {
         }
     }
 
+    /// Encodes the cuts the words of a `Cuts` command carry. Outside a render pass, each is given
+    /// to the boundary. Inside one, each is kept for the end of the pass, where the boundary writes
+    /// it: what it orders for the passes after is written whole. What it orders for the draws left
+    /// in the pass is not: a cut that holds back the render passes is then skipped by its path
+    /// (`gpu.path_blocked`, `cut_inside_render_pass`), counted, its cut kept all the same.
+    fn cuts(
+        &self,
+        words: t3dd_gpu::CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
+        let in_pass = state.in_render_pass();
+        let mut holds_draws = false;
+        for cut in read_cuts(words) {
+            if let SyncCut::Stages { before, after, .. } = cut {
+                let cut = bridge::Cut {
+                    before: encoded_pass_kinds(before),
+                    after: encoded_pass_kinds(after),
+                };
+                // A side of builds alone orders nothing this lot encodes.
+                if cut.before.is_empty() || cut.after.is_empty() {
+                    continue;
+                }
+                if in_pass {
+                    holds_draws |= cut.after.contains(PassKinds::RENDER);
+                    state.hold_cut(cut);
+                } else {
+                    batch.cut(self.bridge(), &cut).map_err(skip)?;
+                }
+            }
+        }
+        if holds_draws {
+            return Err((SkipReason::PathBlocked, blocked(CUT_INSIDE_RENDER_PASS)));
+        }
+        Ok(())
+    }
+
     /// Encodes `tape` into `open`, each command skipped counted by its reason; the commands of a
     /// render pass whose opening was skipped are skipped with it. The room of the declaration of
     /// the case `case` is taken for the tape and put back after; the pass the tape opened ends
-    /// with it.
+    /// with it, then the cut kept from inside it is written.
     fn encode_tape(
         &self,
         tape: &CommandTape,
@@ -950,7 +987,7 @@ impl MetalDevice {
         // Taken by the one encoding that holds the batch of the case; empty only for a case of
         // no room, which declares nothing.
         let mut room = held.and_then(|held| held.room.pop()).unwrap_or_default();
-        let mut state = self.begin_tape(tape, handles, &mut open.batch, &mut room);
+        let mut state = self.begin_tape(tape, handles, &mut room);
         let mut skipping = false;
         for (opcode, words) in tape.read() {
             let encoded = if skipping {
@@ -966,7 +1003,9 @@ impl MetalDevice {
                 }
             }
         }
-        MetalDevice::end_tape(&mut open.batch, &state);
+        if let Err(skipped) = self.end_tape(&mut open.batch, &state) {
+            report.count_skip(skipped);
+        }
         if let Some(held) = held {
             // Its place is empty: the push never fails.
             let _ = held.room.push(room);

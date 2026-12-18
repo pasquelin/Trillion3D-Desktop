@@ -12,6 +12,7 @@
 //! slot of the boundary and how it is posed (its state of depth, its faces culled, its winding and
 //! its bias of depth), read once per pose, without a lock.
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -54,8 +55,9 @@ pub(crate) enum PipelinePose {
 const COMPARISONS: usize = 8;
 
 /// Fixed (structure): the states of depth a device makes at most: one per comparison, written or
-/// not. A state of stencil is never made before the lot `metal-gabarit-echantillons`.
-const DEPTH_STATES: usize = COMPARISONS * 2;
+/// not. A state of stencil is never made before the lot `metal-gabarit-echantillons`. The boundary
+/// counts them with the pipelines: it is opened with this room more than `gpu.objects.max_pipelines`.
+pub(crate) const DEPTH_STATES: usize = COMPARISONS * 2;
 
 /// The rank of `op` among the [`COMPARISONS`].
 const fn compare_rank(op: CompareOp) -> usize {
@@ -73,7 +75,7 @@ const fn compare_rank(op: CompareOp) -> usize {
 
 /// The states of depth of a device: made at the first pipeline that asks one, then shared by every
 /// pipeline of the same comparison and write, kept as long as the device (at most
-/// [`DEPTH_STATES`], counted by the boundary against `gpu.objects.max_pipelines`). Behind a lock
+/// [`DEPTH_STATES`], in the room the boundary holds for them past `gpu.objects.max_pipelines`). Behind a lock
 /// taken by a creation alone, off the image; the encoding reads the slot its pipeline keeps.
 #[derive(Debug, Default)]
 pub(crate) struct DepthStates {
@@ -105,6 +107,40 @@ impl DepthStates {
             .map_err(refusal)?;
         *held = Some(slot);
         Ok(slot)
+    }
+}
+
+/// The pipelines of a device alive, from their making to their release, held to
+/// `gpu.objects.max_pipelines` alone: the states of depth they share are not counted. One atomic
+/// word, written by a creation and by a release, off the image.
+#[derive(Debug, Default)]
+pub(crate) struct PipelineCount {
+    alive: AtomicU32,
+}
+
+impl PipelineCount {
+    /// One pipeline more, within `most`: `gpu.table_full`, naming the setting, past it.
+    fn take(&self, most: u32) -> Result<(), GpuError> {
+        self.alive
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |alive| {
+                (alive < most).then_some(alive + 1)
+            })
+            .map(drop)
+            .map_err(|_| pipelines_full(most))
+    }
+
+    /// One pipeline less: given back, or never made.
+    pub(crate) fn give(&self) {
+        self.alive.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The refusal of a pipeline past `most`, the bound `gpu.objects.max_pipelines` sets.
+const fn pipelines_full(most: u32) -> GpuError {
+    GpuError::TableFull {
+        table: "pipelines",
+        capacity: most,
+        setting: t3dd_gpu::GpuHandleSettings::MAX_PIPELINES_NAME,
     }
 }
 
@@ -231,18 +267,23 @@ impl MetalDevice {
         if let Some(refused) = unposed(desc) {
             return Err(refused);
         }
-        let rank = self.objects().reserve().ok_or(GpuError::TableFull {
-            table: "pipelines",
-            capacity: self.sizes.max_pipelines,
-            setting: t3dd_gpu::GpuHandleSettings::MAX_PIPELINES_NAME,
-        })?;
-        match self.make_native_pipeline(desc) {
-            Ok((slot, pose)) => Ok(self.objects().fill(rank, Native::Pipeline { slot, pose })),
-            Err(refused) => {
-                self.objects().unreserve(rank);
-                Err(refused)
-            }
+        self.pipelines_alive.take(self.sizes.max_pipelines)?;
+        // The table holds a cell per pipeline of the bound: never full for one counted.
+        let made = self
+            .objects()
+            .reserve()
+            .ok_or(pipelines_full(self.sizes.max_pipelines))
+            .and_then(|rank| match self.make_native_pipeline(desc) {
+                Ok((slot, pose)) => Ok(self.objects().fill(rank, Native::Pipeline { slot, pose })),
+                Err(refused) => {
+                    self.objects().unreserve(rank);
+                    Err(refused)
+                }
+            });
+        if made.is_err() {
+            self.pipelines_alive.give();
         }
+        made
     }
 
     /// The pipeline of the boundary `desc` describes, and its pose: its state of depth first,

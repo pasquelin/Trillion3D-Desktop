@@ -15,10 +15,10 @@ use t3dd_gpu::conformance::{
     service_point,
 };
 use t3dd_gpu::{
-    BufferCopy, BufferId, BufferUsage, CommandTape, CompareOp, DRAW_ARGS_BYTES, DepthState,
-    DeviceOptions, DrawArgs, GpuDevice, GpuError, MemoryKind, PassRegion, PipelineId,
-    PipelineState, QueueRole, ReadTicket, RegionOutcome, ResourceState, SkipReason, SyncCut,
-    TextureDesc, TextureId, TextureUsage, ViewDesc, ViewResource,
+    AccessMask, BufferCopy, BufferId, BufferUsage, CommandTape, CompareOp, DRAW_ARGS_BYTES,
+    DepthState, DeviceOptions, DrawArgs, GpuDevice, GpuError, GpuHandleSettings, MemoryKind,
+    PassRegion, PipelineId, PipelineState, QueueRole, ReadTicket, RegionOutcome, ResourceState,
+    SkipReason, StageMask, SyncCut, TextureDesc, TextureId, TextureUsage, ViewDesc, ViewResource,
 };
 
 use super::draw::{
@@ -186,10 +186,132 @@ fn push_data_reaches_the_shader() {
             (
                 1,
                 Some(GpuError::UsageMismatch {
-                    what: "pushed data in a pass without a region of the upload ring"
+                    what: "an upload in a pass without a region"
                 })
             ),
             "{api:?}: pushed data without a region"
+        );
+    }
+}
+
+/// `a_copy_in_a_pass_of_compute_keeps_its_pipeline_and_its_data` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 8): a copy in a tape of compute ends its pass
+/// of compute at the boundary; the next dispatch opens it again, its declaration armed again, the
+/// pipeline and the pushed data of the tape posed again. A tape of compute pushes four words to
+/// `write_args` and dispatches; a fill then writes zeros over the buffer; a last dispatch, with
+/// neither a pipeline nor data posed after the fill, writes the words again. Nothing skipped. On
+/// each path. Fault seen failing: the pass kept open after the fill, the last dispatch skipped and
+/// the buffer left at zero.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_copy_in_a_pass_of_compute_keeps_its_pipeline_and_its_data() {
+    /// Fixed (test): the words pushed to the kernel.
+    const WORDS: [u32; 4] = [19, 23, 29, 31];
+    /// The writes of the kernel made visible to the fill that follows.
+    const BEFORE_FILL: SyncCut = SyncCut::Stages {
+        before: StageMask::COMPUTE,
+        after: StageMask::COPY,
+        before_access: AccessMask::SHADER_WRITE,
+        after_access: AccessMask::COPY_WRITE,
+    };
+    /// The fill made visible to the kernel that follows.
+    const AFTER_FILL: SyncCut = SyncCut::Stages {
+        before: StageMask::COPY,
+        after: StageMask::COMPUTE,
+        before_access: AccessMask::COPY_WRITE,
+        after_access: AccessMask::SHADER_WRITE,
+    };
+    for api in BOTH_PATHS {
+        let Some(mut draw) = DrawCard::open(api) else {
+            continue;
+        };
+        let written = draw.card.buffer(
+            BufferUsage::SHADER_WRITE
+                .with(BufferUsage::COPY_SOURCE)
+                .with(BufferUsage::COPY_DESTINATION),
+        );
+        draw.card.settle();
+        let case = draw.view(written);
+        let write_args = draw.kernel(SealedKernel::WriteArgs);
+        let lease = draw.lease();
+        let region = lease.pass_region();
+        let tape = draw.compute(region, |pass| {
+            assert_eq!(pass.set_pipeline(write_args), Ok(()));
+            assert_eq!(pass.push_data(&kernel_bytes(WORDS, case)), Ok(()));
+            pass.dispatch([1, 1, 1]);
+            pass.cuts(&[BEFORE_FILL]);
+            pass.fill_buffer(range(written, 0, DISPATCH_BYTES + 4), 0);
+            pass.cuts(&[AFTER_FILL]);
+            pass.dispatch([1, 1, 1]);
+        });
+        let report = encode_alone(draw.device(), &[&tape]);
+        assert_eq!(
+            report.skipped,
+            [0; SkipReason::COUNT],
+            "{api:?}: {report:?}"
+        );
+        draw.submit(&[&tape], lease);
+        assert_eq!(
+            draw.card.buffer_words(AFTER_COMPUTE, written, 4),
+            WORDS,
+            "{api:?}: the dispatch after the fill writes the words again"
+        );
+    }
+}
+
+/// `pipelines_hold_their_own_bound` (spec `331-carte-graphique-metal-dessin-et-calcul` point 4):
+/// `gpu.objects.max_pipelines` bounds the pipelines alone; the states of depth they share have
+/// their own room. At the lowest bound, a pipeline that tests depth, then pipelines of the
+/// triangle up to the bound, are all made; one more is refused by `gpu.table_full`, naming the
+/// setting. Once one is given back and the service point gave its object back, one more is made.
+/// On each path. Fault seen failing: the state of depth counted with the pipelines, the last one
+/// within the bound refused by the boundary as a case of a full table.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn pipelines_hold_their_own_bound() {
+    let most = *GpuHandleSettings::MAX_PIPELINES_RANGE.start();
+    for api in BOTH_PATHS {
+        let mut options = DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        };
+        options.objects.objects.max_pipelines = most;
+        let Some(draw) = DrawCard::with(options) else {
+            continue;
+        };
+        let tested = draw
+            .shaders
+            .depth_pair((COLOUR, DEPTH), Some(NEAREST), name(), account());
+        let mut made = vec![draw.pipeline(&tested)];
+        while made.len() < most as usize {
+            made.push(draw.triangle());
+        }
+        let past =
+            draw.device()
+                .create_pipeline_now(&draw.shaders.triangle(COLOUR, name(), account()));
+        assert_eq!(
+            draw.device().pipeline_state(past),
+            PipelineState::Failed {
+                error: GpuError::TableFull {
+                    table: "pipelines",
+                    capacity: most,
+                    setting: GpuHandleSettings::MAX_PIPELINES_NAME,
+                }
+            },
+            "{api:?}"
+        );
+        // A pipeline given back makes room again, once the service point gave its object back.
+        let device = draw.device();
+        let given = made.pop().unwrap_or_else(|| panic!("a pipeline made"));
+        assert_eq!(device.release_pipeline(given), Ok(()));
+        served_until(
+            || device.serve_objects(),
+            "a pipeline given back makes room",
+            || {
+                let again =
+                    device.create_pipeline_now(&draw.shaders.triangle(COLOUR, name(), account()));
+                device.pipeline_state(again) == PipelineState::Ready
+            },
         );
     }
 }

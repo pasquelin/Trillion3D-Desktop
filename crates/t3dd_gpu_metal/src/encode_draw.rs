@@ -7,23 +7,25 @@
 //! of the bit of the encoding, the resources a command names against what its pass declares.
 //!
 //! A tape is one pass. Its declaration is read once, at its start, into the room of its batch
-//! (`gpu.validate.declared_per_pass` accesses, reserved with the cases of the batches): the
-//! boundary is given it for the targets and the arguments of its pass, and the copies are tested
-//! against it here. A render pass opens at its first command; a pass of compute at its first
-//! command that needs one; either ends with its tape. The pushed data of a command is a slice of
-//! the upload ring, in the region of the tape, whose address the boundary poses in the table of
-//! its pass: its bytes written once, never copied again on the processor. Nothing here waits,
-//! locks or allocates.
+//! (`gpu.validate.declared_per_pass` accesses, reserved with the cases of the batches; a tape that
+//! declares more is refused whole): the boundary is given it just before its pass opens, for the
+//! targets and the arguments of that pass, and the copies are tested against it here. A render
+//! pass opens at its first command; a pass of compute at its first command that needs one, and
+//! again after a copy, which ends it at the boundary, with the pipeline and the pushed data the
+//! tape posed; either ends with its tape. A cut inside a render pass is kept for its end. The
+//! pushed data of a command is a slice of the upload ring, taken as every upload is, in the region
+//! of the tape: its bytes written once, never copied again on the processor, its address posed by
+//! the boundary in the table of its pass. Nothing here waits, locks or allocates.
 
 use core::num::NonZeroU32;
 
 use t3dd_base::RawHandle;
 use t3dd_gpu::{
     ATTACHMENT_WITHOUT_TARGET_USE, BufferId, BufferUsage, CHANNELS, CommandTape, CommandWords,
-    DeviceObject, EXTENT_AXES, GROUP_AXES, GpuError, HandleKind, HandleTable, HandleWord,
-    LoadAction, Opcode, PLACE_FIELDS, PassKind, RenderCounts, SKIPPED_OUTSIDE_ITS_RESOURCE,
-    SkipReason, SkippedCommand, TextureId, TextureUsage, check_inside, faulty_command,
-    misused_command,
+    DeviceObject, EXTENT_AXES, GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable,
+    HandleWord, LoadAction, ObjectBackend, Opcode, PLACE_FIELDS, PassKind, PassRegion,
+    RenderCounts, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, TextureId,
+    TextureUsage, UploadBytes, check_inside, faulty_command, misused_command,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -95,25 +97,71 @@ pub(crate) enum Wanted {
     Write,
 }
 
+/// What a tape of compute posed, posed again in its pass of compute opened again after a copy.
+#[derive(Debug, Clone, Copy, Default)]
+struct ComputePosed {
+    /// The pipeline of compute posed last.
+    pipeline: Option<bridge::NativeSlot>,
+    /// The block of pushed data bound last.
+    push: Option<bridge::PushData>,
+}
+
 /// What the encoding of one tape keeps from one command to the next: its pass, its region of the
-/// upload ring, and its declaration, its resources named as the boundary names them.
+/// upload ring, its declaration, its resources named as the boundary names them, and what it
+/// refuses, posed or keeps for the end of its pass.
 #[derive(Debug)]
 pub(crate) struct TapeEncoding<'r> {
     /// The pass it opened.
-    pub(crate) pass: OpenPass,
+    pass: OpenPass,
     /// The sort of its pass, as its recorder wrote it.
     kind: PassKind,
-    /// The region of the upload ring its pushed data is taken from.
-    region: u32,
+    /// The region of the upload ring its pushed data is taken from, as its header names it.
+    region: PassRegion,
     /// The accesses it declares, in the room of its batch; read when `tested`.
     declared: &'r mut Vec<bridge::AccessEntry>,
     /// Whether it declares anything: a pass that declares nothing is not tested.
     tested: bool,
-    /// What the boundary refused of its declaration: its first command is skipped by it.
-    refused: Option<bridge::BridgeError>,
+    /// Why the rest of the tape is skipped: its declaration past its room, or refused by the
+    /// boundary as its pass opened. No command after runs unchecked.
+    refused: Option<SkippedCommand>,
+    /// What a tape of compute posed.
+    posed: ComputePosed,
+    /// The cuts recorded inside its open render pass, joined, written once the pass ends.
+    held_cut: Option<bridge::Cut>,
 }
 
 impl TapeEncoding<'_> {
+    /// Why the commands left of the tape are skipped, if they are.
+    pub(crate) const fn refused(&self) -> Option<SkippedCommand> {
+        self.refused
+    }
+
+    /// A command of copy was encoded, or refused, in the tape: the boundary ends an open pass of
+    /// compute for it, so the next command of compute opens it again.
+    pub(crate) fn copy_ends_compute(&mut self) {
+        if self.pass == OpenPass::Compute {
+            self.pass = OpenPass::None;
+        }
+    }
+
+    /// Whether its render pass is open: a cut is then kept for its end.
+    pub(crate) fn in_render_pass(&self) -> bool {
+        matches!(self.pass, OpenPass::Render { .. })
+    }
+
+    /// Keeps `cut`, recorded inside the open render pass, for the end of the pass: the boundary
+    /// writes no cut inside a render pass. Its stages before and after are widened to the whole
+    /// pass, which orders more, never less, for the passes that follow.
+    pub(crate) fn hold_cut(&mut self, cut: bridge::Cut) {
+        self.held_cut = Some(match self.held_cut {
+            Some(held) => bridge::Cut {
+                before: held.before.with(cut.before),
+                after: held.after.with(cut.after),
+            },
+            None => cut,
+        });
+    }
+
     /// `Ok` when a command may make `wanted` of the resource its tape names `word`, which the
     /// boundary names `slot`: always in a pass that declared nothing; written, the resource
     /// declared written; read, declared read, or written by a pass that also reads it. The command
@@ -212,29 +260,35 @@ fn clear_of(load: LoadAction) -> [f32; CHANNELS] {
 }
 
 impl MetalDevice {
-    /// Begins the encoding of `tape` into `batch`: its declaration read into `room`, each resource
-    /// gone left out (a command that names it is skipped by its handle first), and armed in the
-    /// boundary for its pass of drawing or of compute. The room is empty when the boundary does not
-    /// check the declared accesses: nothing is tested then.
+    /// Begins the encoding of `tape`: its declaration read into `room`, each resource gone left out
+    /// (a command that names it is skipped by its handle first); given to the boundary just before
+    /// its pass of drawing or of compute opens. A declaration past the room refuses the whole tape
+    /// (`gpu.table_full`, naming `gpu.validate.declared_per_pass`): no access is left out of the
+    /// test. The room is empty when the boundary does not check the declared accesses: nothing is
+    /// tested then.
     pub(crate) fn begin_tape<'r>(
         &self,
         tape: &CommandTape,
         handles: &HandleTable<'_>,
-        batch: &mut bridge::NativeBatch,
         room: &'r mut Vec<bridge::AccessEntry>,
     ) -> TapeEncoding<'r> {
         room.clear();
         let mut tested = false;
+        let mut refused = None;
         if room.capacity() > 0 {
             for access in tape.accesses() {
                 tested = true;
-                // Within the room: more accesses than a pass declares refuse its submission.
-                if room.len() == room.capacity() {
-                    continue;
-                }
                 let Some(word) = word_of(access.resource) else {
                     continue;
                 };
+                if room.len() == room.capacity() {
+                    refused = Some(faulty_command(GpuError::TableFull {
+                        table: "declared accesses of a pass",
+                        capacity: t3dd_base::saturated_u32(room.capacity()),
+                        setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
+                    }));
+                    break;
+                }
                 let resource = self
                     .named(handles, word)
                     .ok()
@@ -249,26 +303,53 @@ impl MetalDevice {
                 }
             }
         }
-        let refused = (tested && tape.kind() != PassKind::Copy)
-            .then(|| batch.declare_pass(self.bridge(), room).err())
-            .flatten();
         TapeEncoding {
             pass: OpenPass::None,
             kind: tape.kind(),
-            region: tape.header().region.index(),
+            region: tape.header().region,
             declared: room,
             tested,
             refused,
+            posed: ComputePosed::default(),
+            held_cut: None,
         }
     }
 
-    /// Ends the pass the tape opened, if any.
-    pub(crate) fn end_tape(batch: &mut bridge::NativeBatch, state: &TapeEncoding<'_>) {
+    /// Gives the declaration of the tape to the boundary for the pass about to open: the boundary
+    /// takes it at the opening, or lets it go with a pass refused, so that nothing armed outlives
+    /// the tape. Refused, the rest of the tape is skipped by the refusal.
+    fn arm(
+        &self,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
+        if !state.tested {
+            return Ok(());
+        }
+        batch
+            .declare_pass(self.bridge(), state.declared)
+            .map_err(|error| {
+                let refused = skip(error);
+                state.refused = Some(refused);
+                refused
+            })
+    }
+
+    /// Ends the pass the tape opened, if any; then writes the cut kept from inside its render
+    /// pass: refused by the boundary, its skip.
+    pub(crate) fn end_tape(
+        &self,
+        batch: &mut bridge::NativeBatch,
+        state: &TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
         match state.pass {
             OpenPass::Render { .. } => batch.end_render(),
             OpenPass::Compute => batch.end_compute(),
             OpenPass::None => {}
         }
+        state
+            .held_cut
+            .map_or(Ok(()), |cut| batch.cut(self.bridge(), &cut).map_err(skip))
     }
 
     /// Encodes one command of drawing or of compute into `batch`.
@@ -280,16 +361,13 @@ impl MetalDevice {
         batch: &mut bridge::NativeBatch,
         state: &mut TapeEncoding<'_>,
     ) -> Result<(), SkippedCommand> {
-        if let Some(refused) = state.refused.take() {
-            return Err(skip(refused));
-        }
         match opcode {
             Opcode::BeginRender => self.begin_render(handles, words, batch, state),
             Opcode::SetPipeline => {
                 let word = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 self.set_pipeline(handles, word, batch, state)
             }
-            Opcode::PushData => self.push_data(words, batch, state),
+            Opcode::PushData => self.push_data(handles, words, batch, state),
             Opcode::Draw => {
                 let call = bridge::DrawCall {
                     vertex_count: words.word(),
@@ -412,6 +490,7 @@ impl MetalDevice {
             resumes: flags & RESUMES != 0,
             suspends: flags & SUSPENDS != 0,
         };
+        self.arm(batch, state)?;
         batch
             .begin_render(self.bridge(), &targets)
             .map_err(|error| match error {
@@ -461,15 +540,30 @@ impl MetalDevice {
         })
     }
 
-    /// Opens a pass of compute for the commands of a tape of compute that needs one, once.
+    /// Opens a pass of compute for the commands of a tape of compute that needs one: once, and
+    /// again after a copy ended it, its declaration given again, the pipeline and the pushed data
+    /// the tape posed posed again.
     fn open_compute(
         &self,
         batch: &mut bridge::NativeBatch,
         state: &mut TapeEncoding<'_>,
     ) -> Result<(), SkippedCommand> {
-        if state.pass == OpenPass::None && state.kind == PassKind::Compute {
-            batch.begin_compute(self.bridge()).map_err(skip)?;
-            state.pass = OpenPass::Compute;
+        if state.pass != OpenPass::None || state.kind != PassKind::Compute {
+            return Ok(());
+        }
+        self.arm(batch, state)?;
+        batch.begin_compute(self.bridge()).map_err(skip)?;
+        state.pass = OpenPass::Compute;
+        let ComputePosed { pipeline, push } = state.posed;
+        if let Some(pipeline) = pipeline {
+            batch
+                .set_compute_pipeline(self.bridge(), pipeline)
+                .map_err(skip)?;
+        }
+        if push.is_some() {
+            batch
+                .bind(self.bridge(), &bridge::BindAddresses { push })
+                .map_err(skip)?;
         }
         Ok(())
     }
@@ -523,16 +617,22 @@ impl MetalDevice {
                 self.open_compute(batch, state)?;
                 batch
                     .set_compute_pipeline(self.bridge(), native)
-                    .map_err(skip)
+                    .map_err(skip)?;
+                state.posed.pipeline = Some(native);
+                Ok(())
             }
         }
     }
 
     /// Binds the block of pushed data the words of a `PushData` carry: a slice of the upload ring
-    /// taken in the region of the tape, the words written into it once, its address posed by the
-    /// boundary for the next draws or dispatches.
+    /// taken as every upload is, once the layer finds the region the header of the tape names in
+    /// the state its pass expects (a region of an image open, a lease not spent); the words written
+    /// into it once, its address posed by the boundary for the next draws or dispatches. A slice
+    /// refused for want of room is counted to its region, so that the ring grows at the next
+    /// service point.
     fn push_data(
         &self,
+        handles: &HandleTable<'_>,
         mut words: CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
         state: &mut TapeEncoding<'_>,
@@ -545,44 +645,37 @@ impl MetalDevice {
                 what: "pushed data without an upload ring",
             }));
         };
-        let region = widen(state.region);
-        if region >= self.upload_regions.get() {
-            return Err(misused_command(
-                "pushed data in a pass without a region of the upload ring",
-            ));
-        }
-        let bytes = widen(length);
-        let mut slice = ring
-            .ring
-            .upload_slice(region, bytes)
-            .map_err(|refused| match refused {
-                bridge::SliceRefused::Full(full) => faulty_command(GpuError::UploadFull {
-                    asked: u64::from(length),
-                    left: u64::try_from(full.remaining).unwrap_or(u64::MAX),
-                }),
-                bridge::SliceRefused::NotOpen => faulty_command(GpuError::UsageMismatch {
-                    what: "a slice of a region not open",
-                }),
-                bridge::SliceRefused::OutOfBounds => faulty_command(GpuError::OutOfBounds {
-                    what: "the live slices of a region",
-                }),
-            })?;
-        let offset = slice.offset();
-        let target = slice.bytes();
+        handles
+            .check_upload_region(state.region)
+            .map_err(faulty_command)?;
+        let bytes = u64::from(length);
         // One word of the tape per word of the slice, its last one cut to the bytes asked.
-        for chunk in target.chunks_mut(size_of::<u32>()) {
-            for (byte, value) in chunk.iter_mut().zip(words.word().to_le_bytes()) {
-                byte.write(value);
+        let mut write = |slice: &mut UploadBytes<'_>| {
+            for at in (0..widen(length)).step_by(size_of::<u32>()) {
+                let word = words.word().to_le_bytes();
+                let left = widen(length) - at;
+                // The slice holds exactly the bytes asked: the write is never refused.
+                let _ = slice.write(at, word.get(..left).unwrap_or(&word));
             }
-        }
-        let push = bridge::PushData {
+        };
+        let offset = self
+            .upload_write(state.region.index(), bytes, &mut write)
+            .map_err(|error| {
+                if matches!(error, GpuError::UploadFull { .. }) {
+                    handles.count_refused_upload(state.region, bytes);
+                }
+                faulty_command(error)
+            })?;
+        let push = Some(bridge::PushData {
             ring: ring.ring.slot(),
             offset,
             bytes: length,
-        };
+        });
         batch
-            .bind(self.bridge(), &bridge::BindAddresses { push: Some(push) })
-            .map_err(skip)
+            .bind(self.bridge(), &bridge::BindAddresses { push })
+            .map_err(skip)?;
+        state.posed.push = push;
+        Ok(())
     }
 }
 

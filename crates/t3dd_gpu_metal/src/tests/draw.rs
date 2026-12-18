@@ -16,11 +16,11 @@ use t3dd_gpu::conformance::{
 use t3dd_gpu::{
     AccessMask, BackgroundRegion, BackgroundSubmit, BufferCopy, BufferId, BufferRange, BufferRef,
     BufferUsage, ColorAttachment, CommandTape, DRAW_ARGS_BYTES, DeclaredAccess, DepthAttachment,
-    DeviceObject, DeviceOptions, DrawArgs, GpuDevice, GpuError, GpuValidateSettings, LoadAction,
-    MemoryKind, MetalApi, PassHeader, PassRecorder, PassRegion, PipelineDesc, PipelineId,
-    PipelineState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RenderPassDesc,
-    SkipReason, StageMask, StoreAction, SyncCut, TextureFormat, TextureId, TextureRegion,
-    TextureUsage, ViewDesc, ViewResource,
+    DeviceObject, DeviceOptions, DrawArgs, GpuDevice, GpuError, GpuUploadSettings,
+    GpuValidateSettings, LoadAction, MemoryKind, MetalApi, PassHeader, PassRecorder, PassRegion,
+    PipelineDesc, PipelineId, PipelineState, QueueRole, ReadOutcome, ReadSource, ReadTicket,
+    ReadbackRing, RenderPassDesc, SkipReason, StageMask, StoreAction, SyncCut, TextureFormat,
+    TextureId, TextureRegion, TextureUsage, ViewDesc, ViewResource,
 };
 
 use super::{
@@ -134,10 +134,16 @@ impl DrawCard {
     /// The device of `api` with the options by default; `None`, said, without an adapter at the
     /// floor, without the path, or without the package.
     pub(crate) fn open(api: MetalApi) -> Option<Self> {
-        let card = Card::with(&DeviceOptions {
+        Self::with(DeviceOptions {
             metal_api: api,
             ..DeviceOptions::default()
-        })?;
+        })
+    }
+
+    /// The device of `options`; `None`, said, as [`Self::open`].
+    pub(crate) fn with(options: DeviceOptions) -> Option<Self> {
+        let api = options.metal_api;
+        let card = Card::with(&options)?;
         let shaders = sealed_shaders(&card.device)?;
         // The service point of the module, played outside it: the upload ring made and its
         // background regions opened.
@@ -616,6 +622,274 @@ fn a_draw_without_a_pipeline_is_skipped() {
     }
 }
 
+/// The access of a render pass that writes `target` as its colour.
+fn colour_written(target: TextureId) -> DeclaredAccess {
+    DeclaredAccess {
+        resource: DeviceObject::Texture(target),
+        stages: StageMask::COLOR_OUTPUT,
+        accesses: AccessMask::COLOR_WRITE,
+        writes: true,
+    }
+}
+
+/// `a_declaration_lives_only_for_its_tape` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 10): the declaration of a tape is given to the boundary just before its pass opens, so
+/// that a tape whose pass never opens leaves nothing armed for the next one. A render pass that
+/// declares one target and names another made without the use of a render target is skipped
+/// before the boundary opens it; the render pass that follows declares nothing and opens. On each
+/// path. Fault seen failing: the declaration armed at the start of the first tape kept for the
+/// second, whose target it does not hold.
+#[test]
+fn a_declaration_lives_only_for_its_tape() {
+    for api in BOTH_PATHS {
+        let Some(mut card) = Card::with(&DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        }) else {
+            continue;
+        };
+        let declared = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        let unattachable = card.texture(COLOUR, TextureUsage::SHADER_READ);
+        let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        let accesses = [colour_written(declared)];
+        let header = PassHeader {
+            accesses: &accesses,
+            ..PassHeader::main(1, PassRegion::without())
+        };
+        let colors = [cleared(unattachable, BLACK.0)];
+        let pass = RenderPassDesc {
+            colors: &colors,
+            depth: None,
+            resumes: false,
+            suspends: false,
+        };
+        let refused = card
+            .device
+            .begin_render(&pass, &header)
+            .and_then(PassRecorder::finish)
+            .unwrap_or_else(|error| panic!("a render pass: {error:?}"));
+        let opened = render_tape(
+            &card.device,
+            QueueRole::Main,
+            PassRegion::without(),
+            (&[cleared(target, BLACK.0)], None),
+            |_| {},
+        );
+        let report = encode_alone(&card.device, &[&refused, &opened]);
+        assert_eq!(
+            (report.commands, report.skipped[SkipReason::Faulty.rank()]),
+            (1, 1),
+            "{api:?}: {report:?}"
+        );
+    }
+}
+
+/// `a_declaration_past_its_room_refuses_its_tape` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 10): a tape that declares more accesses than `gpu.validate.declared_per_pass` is refused
+/// whole, each command skipped by `gpu.table_full` naming the setting: no access is left out of its
+/// test. With one access a pass, a pass of copies that declares its source and its target. On each
+/// path. Fault seen failing: the second access left out, the copy skipped as undeclared.
+#[test]
+fn a_declaration_past_its_room_refuses_its_tape() {
+    for api in BOTH_PATHS {
+        let Some(mut card) = Card::with(&DeviceOptions {
+            metal_api: api,
+            validate: GpuValidateSettings {
+                declared_per_pass: 1,
+                ..GpuValidateSettings::default()
+            },
+            ..DeviceOptions::default()
+        }) else {
+            continue;
+        };
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let (source, target) = (card.buffer(both), card.buffer(both));
+        card.settle();
+        let accesses = [
+            DeclaredAccess {
+                resource: DeviceObject::Buffer(source),
+                stages: StageMask::COPY,
+                accesses: AccessMask::COPY_READ,
+                writes: false,
+            },
+            DeclaredAccess {
+                resource: DeviceObject::Buffer(target),
+                stages: StageMask::COPY,
+                accesses: AccessMask::COPY_WRITE,
+                writes: true,
+            },
+        ];
+        let header = PassHeader {
+            accesses: &accesses,
+            ..PassHeader::main(1, PassRegion::without())
+        };
+        let mut recorder = card
+            .device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        recorder.copy_buffer(&BufferCopy {
+            from: range(source, 0, DRAW_ARGS_BYTES),
+            to: target,
+            to_offset: 0,
+        });
+        recorder.fill_buffer(range(target, 0, DRAW_ARGS_BYTES), 0);
+        let tape = recorder
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        let report = encode_alone(&card.device, &[&tape]);
+        assert_eq!(
+            (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+            (
+                2,
+                Some(GpuError::TableFull {
+                    table: "declared accesses of a pass",
+                    capacity: 1,
+                    setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
+                })
+            ),
+            "{api:?}: {report:?}"
+        );
+    }
+}
+
+/// `a_cut_inside_a_render_pass_is_kept_for_its_end` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): the boundary writes no cut inside a render
+/// pass; the realization keeps such a cut and writes it once the pass ends. A cut from the colour
+/// to the copies, recorded inside the pass, is encoded, nothing skipped. A cut that also holds back
+/// the draws left in the pass is kept too, and skipped by its path, said and counted, never
+/// silently. On each path. Fault seen failing: the cut given to the boundary inside the pass,
+/// refused by `gpu.invalid_description`.
+#[test]
+fn a_cut_inside_a_render_pass_is_kept_for_its_end() {
+    /// The writes of colour made visible to the draws that follow.
+    const COLOUR_TO_DRAWS: SyncCut = SyncCut::Stages {
+        before: StageMask::COLOR_OUTPUT,
+        after: StageMask::FRAGMENT,
+        before_access: AccessMask::COLOR_WRITE,
+        after_access: AccessMask::SHADER_READ,
+    };
+    for api in BOTH_PATHS {
+        let Some(mut card) = Card::with(&DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        }) else {
+            continue;
+        };
+        let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        let with_cut = |cut: SyncCut| {
+            render_tape(
+                &card.device,
+                QueueRole::Main,
+                PassRegion::without(),
+                (&[cleared(target, BLACK.0)], None),
+                |pass| pass.cuts(&[cut]),
+            )
+        };
+        let report = encode_alone(&card.device, &[&with_cut(AFTER_COLOUR)]);
+        assert_eq!(
+            (report.commands, report.skipped),
+            (2, [0; SkipReason::COUNT]),
+            "{api:?}: {report:?}"
+        );
+        let report = encode_alone(&card.device, &[&with_cut(COLOUR_TO_DRAWS)]);
+        assert_eq!(
+            report.skipped[SkipReason::PathBlocked.rank()],
+            1,
+            "{api:?}: {report:?}"
+        );
+        assert!(
+            matches!(
+                report.first_skip,
+                Some(GpuError::PathBlocked {
+                    capability: "cut_inside_render_pass",
+                    ..
+                })
+            ),
+            "{api:?}: {report:?}"
+        );
+    }
+}
+
+/// The device of `api`, its upload ring made and its background regions opened, its regions of
+/// `region_bytes` bytes when given; `None`, said, without an adapter at the floor or the path.
+fn card_with_regions(api: MetalApi, region_bytes: Option<u64>) -> Option<Card> {
+    let mut options = DeviceOptions {
+        metal_api: api,
+        ..DeviceOptions::default()
+    };
+    options.objects.upload.bytes_per_image = region_bytes;
+    let card = Card::with(&options)?;
+    served_until(
+        || service_point(&card.device),
+        "the upload ring is made",
+        || card.device.upload_ring().background_regions() > 0,
+    );
+    Some(card)
+}
+
+/// `pushed_data_takes_its_slice_as_an_upload` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 9): the pushed data of a tape takes its slice at the encoding as an upload of the
+/// recording does. Its region is checked by the layer: a lease given back before the encoding is
+/// spent, its pushed data skipped (`gpu.usage_mismatch`). A slice refused for want of room is
+/// counted to the ring, which grows from that count. With regions of the lowest size, tapes of
+/// compute push until the region is full. On each path. Fault seen failing: the slice taken by
+/// the boundary alone, the lease spent not seen and the refusals not counted.
+#[test]
+fn pushed_data_takes_its_slice_as_an_upload() {
+    /// Fixed (test): the bytes of each block pushed.
+    const BLOCK: [u8; 128] = [7; 128];
+    /// Fixed (test): the blocks each tape pushes.
+    const PER_TAPE: usize = 64;
+    for api in BOTH_PATHS {
+        let Some(card) =
+            card_with_regions(api, Some(*GpuUploadSettings::BYTES_PER_IMAGE_RANGE.start()))
+        else {
+            continue;
+        };
+        let pushes = |region| {
+            compute_tape(&card.device, QueueRole::Main, region, |pass| {
+                for _ in 0..PER_TAPE {
+                    assert_eq!(pass.push_data(&BLOCK), Ok(()));
+                }
+            })
+        };
+        let spent = {
+            let lease = lease_of(&card.device);
+            pushes(lease.pass_region())
+        };
+        let report = encode_alone(&card.device, &[&spent]);
+        assert_eq!(
+            report.first_skip,
+            Some(GpuError::UsageMismatch {
+                what: "an upload into a lease spent"
+            }),
+            "{api:?}: {report:?}"
+        );
+        let lease = lease_of(&card.device);
+        let region = lease.pass_region();
+        let bytes = u64::try_from(BLOCK.len()).unwrap_or(u64::MAX);
+        let tapes: Vec<CommandTape> = (0..=card.device.upload_ring().region_bytes() / bytes)
+            .step_by(PER_TAPE)
+            .map(|_| pushes(region))
+            .collect();
+        let refused_before = card.device.upload_ring().refused();
+        let report = encode_alone(&card.device, &tapes.iter().collect::<Vec<_>>());
+        let full = report.skipped[SkipReason::Faulty.rank()];
+        assert!(
+            full > 0 && matches!(report.first_skip, Some(GpuError::UploadFull { .. })),
+            "{api:?}: {report:?}"
+        );
+        assert_eq!(
+            card.device.upload_ring().refused() - refused_before,
+            u64::from(full),
+            "{api:?}: each slice refused is counted"
+        );
+        drop(lease);
+    }
+}
+
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
 fn encoding_draws_allocates_nothing_once_warm() {
@@ -654,8 +928,8 @@ fn encoding_draws_allocates_nothing_once_warm() {
                     Ok(())
                 );
                 pass.dispatch_indirect(range(args, 0, DISPATCH_BYTES));
-                // At the end of the pass: a cut is refused inside a pass of drawing, and the
-                // boundary writes it at the start of the render pass that reads the arguments.
+                // At the end of the pass: the boundary writes it at the start of the render pass
+                // that reads the arguments, never inside a pass of drawing.
                 pass.cuts(&[COMPUTE_TO_INDIRECT]);
             });
             let render = draw.render(region, (&[cleared(target, BLACK.0)], None), |pass| {

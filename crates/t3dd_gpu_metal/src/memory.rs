@@ -467,8 +467,12 @@ impl ObjectBackend for MetalDevice {
             None => Ok(Released::Gone),
         });
         let outcome = outcome.unwrap_or(Err(NotYet));
+        let pipeline = matches!(held.as_deref(), Some(Native::Pipeline { .. }));
         drop(held);
         if outcome == Ok(Released::Gone) {
+            if pipeline {
+                self.pipelines_alive.give();
+            }
             self.objects().remove(slot);
             self.image_cases.note_destroyed();
         }

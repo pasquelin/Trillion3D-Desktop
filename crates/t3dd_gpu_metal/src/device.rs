@@ -107,6 +107,9 @@ pub(crate) struct MetalDevice {
     /// The states of depth its pipelines share (spec `331-carte-graphique-metal-dessin-et-calcul`
     /// point 5).
     pub(crate) pipeline_states: crate::pipeline::DepthStates,
+    /// Its pipelines alive, held to `gpu.objects.max_pipelines` alone (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 4).
+    pub(crate) pipelines_alive: crate::pipeline::PipelineCount,
 }
 
 /// Fixed (platform): the variable of the environment that turns on the layer of validation of
@@ -236,7 +239,8 @@ pub(crate) fn open(
         queues: queue_count,
         max_buffers: widen(sizes.max_buffers),
         max_textures: widen(sizes.max_textures),
-        max_pipelines: widen(sizes.max_pipelines),
+        // The pipelines, and the states of depth they share in a room of their own.
+        max_pipelines: widen(sizes.max_pipelines).saturating_add(crate::pipeline::DEPTH_STATES),
         max_accels: widen(sizes.max_accels),
         max_heaps: widen(sizes.max_heaps),
         close_wait: Duration::from_millis(u64::from(close_wait_ms)),
@@ -378,6 +382,7 @@ pub(crate) fn open(
         api_validation: metal_validation_in_force(),
         access_check: options.validate.declared_accesses,
         pipeline_states: crate::pipeline::DepthStates::default(),
+        pipelines_alive: crate::pipeline::PipelineCount::default(),
     })
 }
 
