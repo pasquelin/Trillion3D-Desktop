@@ -36,7 +36,8 @@ la suite, recentré dans [−0,5 ; 0,5[, en pixels de rendu. Il s'écrit dans le
 
 **Un changement de fraction ne coupe rien** (contre CL-6 et INV-12 de la spec). Halton et R2 sont des
 suites **progressives** : tout préfixe est bien réparti. Quand `L` change, l'indice continue ; seule la
-période change. Aucune remise à zéro, aucune période minimale de huit images. L'essai
+période change. Aucune remise à zéro ; la gigue n'impose aucune période minimale (la borne de
+fréquence de la résolution dynamique, §3.38, étape 7, sert la stabilité, pas la gigue). L'essai
 `jitter_stays_well_spread_across_a_fraction_change` mesure la discrépance des 64 échantillons qui
 encadrent un changement (borne : celle d'une suite sans changement, plus 10 %, à mesurer).
 
@@ -45,8 +46,14 @@ agrandisseur temporel portent une gigue nulle (`ViewDesc` ne change pas : la rè
 de vue et sur la méthode effective). Une capture **peut emprunter** l'indice d'une vue source sans
 l'avancer (spec CL-15) : réglage de vue `upscale.view.jitter_source`.
 
-**Remise à zéro.** À chaque coupure (§3.15). À la reprise après un gel, l'indice continue là où il
-s'était arrêté (§3.19).
+**Remise à zéro.** À chaque coupure (§3.15), à l'image où le processeur la pose. Pour une coupure
+`mass_rejection`, décidée par la carte à l'image N, le processeur ne la connaît qu'à la relecture du
+compteur, en général à l'image N + 2 ou N + 3 (images en vol de `frame.md`) : il remet l'indice de gigue
+et le compte d'images avant le gel à zéro **à la première image qu'il prépare après cette relecture**.
+Entre N et cette image, la suite continue : l'accumulateur repart vide à N et se remplit avec un
+préfixe décalé de la suite, qui reste bien réparti (suite progressive). Essai
+`mass_rejection_resets_the_jitter_index_at_the_first_image_after_the_readback`. À la reprise après un
+gel, l'indice continue là où il s'était arrêté (§3.19).
 
 ### 3.12 Le biais de détail des textures, sans état d'échantillonneur (EX-5, TSR-F9)
 
@@ -55,7 +62,8 @@ s'était arrêté (§3.19).
 ```text
 biais = clamp( log2(f) + upscale.mip_bias.offset , upscale.mip_bias.min , 0 )
 défaut de offset : −1 (Apple, S9 : « log2(largeur de rendu / largeur de sortie) moins un pour le
-                       temporel ») ; à mesurer sur B1 entre −1 et 0
+                       temporel » ; même formule dans le manuel de FSR 4.1.2, « Mipmap biasing »,
+                       lu le 2026-12-18) ; à mesurer sur B1 entre −1 et 0
 défaut de min    : −3
 ```
 
@@ -142,7 +150,7 @@ gigue). Elle a **une cause**, une seule, choisie dans une liste fermée. Elle é
 | `first_image` | le module | première image d'une vue, ou vue rouverte | aucun |
 | `requested` | le jeu, la séquence, l'éditeur, un client : commande `upscale.history.cut` | à l'image suivante | aucun |
 | `camera_jump` | le module, au point de service | l'angle entre deux caméras dépasse `upscale.cut.angle_fov_ratio` × champ de vision, ou le déplacement dépasse `upscale.cut.jump_m` | aucun : connu du processeur avant l'image |
-| `mass_rejection` | la carte, sans relecture | la part de pixels rejetés à l'image N−1 dépasse `upscale.cut.reject_share` | une image ; la carte coupe l'image N, le processeur l'apprend plus tard par relecture et émet l'événement |
+| `mass_rejection` | la carte, sans relecture | la part de pixels rejetés à l'image N−1 dépasse `upscale.cut.reject_share` | une image ; la carte coupe l'image N ; le processeur l'apprend à la relecture (N + 2 ou N + 3) et remet alors l'indice de gigue à zéro (§3.11) par relecture et émet l'événement |
 | `format_changed` | le module | identité d'historique changée (§3.14) | aucun |
 | `method_changed` | le module | méthode effective d'une autre identité (§3.6) | aucun |
 | `resource_lost` | le module | historique neuf du graphe, capacité dépassée, appareil perdu | aucun |
@@ -246,7 +254,7 @@ caméra : la vue tourne, ce qui est voulu.
 | Unreal fait | Nous faisons | Gain attendu | Banc ou essai |
 |-------------|--------------|--------------|---------------|
 | longueur de gigue portée au nombre premier suivant (spec §4, étape 5) | longueur impaire : première avec toute puissance de deux, plus courte | convergence plus rapide d'environ 15 % à 50 % de fraction (33 contre 37 : calcul), même absence de cohérence | B1 (`fine-detail-flicker`) |
-| remise à zéro de la gigue et période minimale de huit images entre deux fractions (INV-12, CL-6) | suite progressive : l'indice continue, aucune période minimale | la résolution dynamique suit le budget dès l'image suivante | B11 ; `jitter_stays_well_spread_across_a_fraction_change` |
+| remise à zéro de la gigue et période minimale de huit images entre deux fractions (INV-12, CL-6) | suite progressive : l'indice continue ; la gigue n'impose aucune période | la résolution dynamique suit le budget dès l'image suivante | B11 ; `jitter_stays_well_spread_across_a_fraction_change` |
 | un état d'échantillonneur par valeur de biais, 1024 pas (TSR-F9) | biais appliqué aux dérivées exactes : aucun état | zéro allocation, aucune quantification | `mip_bias_creates_no_sampler` |
 | vitesse écrite par les seuls objets mobiles, seuil lié au flou de mouvement (TSR-F5) | vitesse universelle de `014`, quatre essais d'enregistrement, bit « mouvement inconnu » | moins de fantômes ; le flou n'influe pas sur l'agrandissement | `motion-reprojection`, `ghost-resolve` ; essais du §3.13 |
 | sept signaux d'invalidation distincts, règles à part par effet (TSR-F7) | une coupure, une cause dans une liste fermée, un événement, un compteur | chaque coupure se lit et se compte | `every_cut_has_one_cause_and_one_event` |
@@ -288,7 +296,8 @@ Le mutant rouge de chaque mire (règle R7 de `mires.md`) est fourni par le lot q
 | `mip_bias_creates_no_sampler` | §3.12 | L1 |
 | `motion_carries_no_jitter`, `motion_is_read_where_it_is_used`, `depth_is_rebuilt_with_the_jittered_inverse`, `samples_enter_at_their_true_position` | §3.13 | L2 |
 | `every_cut_has_one_cause_and_one_event` | §3.15 | L3 |
-| `mass_rejection_cuts_without_a_readback_wait` | la carte coupe seule ; aucune attente du processeur (compte des attentes de `gpu` : zéro) | L3 |
+| `mass_rejection_cuts_without_a_readback_wait` | la carte coupe seule ; aucune attente du processeur (compte des attentes de `gpu` : zéro) | L2 |
+| `mass_rejection_resets_the_jitter_index_at_the_first_image_after_the_readback` | §3.11, « Remise à zéro » | L3 |
 | `far_from_origin_motion_is_exact` | §3.16 | L2 |
 | `a_new_view_starts_black_and_the_others_keep_their_history` | §3.17 | L3 |
 | `exposure_jump_keeps_the_history_in_range` | §3.18 | L2 |

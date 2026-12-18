@@ -12,9 +12,9 @@ quels ; ce design n'en redéfinit aucun.
 // t3dd_upscale — kind = "module", module `upscale` (hosts: game, editor), requires render, render_graph, shader
 
 // ---- the contract (§3.5) -------------------------------------------------------------------
-pub struct UpscalerId(NameKey);                       // "accumulate", "learned", "simple", "metalfx", "dlss", "fsr", "xess"
+pub struct UpscalerId(NameKey);                       // "accumulate", "learned", "simple", "metalfx", "metalfx_spatial", "dlss", "fsr", "xess"; "off" is no upscaler (§3.6)
 pub struct HistoryIdentity { pub name: NameKey, pub format_version: u16, pub layout_bits: u16 }
-pub struct FractionBounds { pub min_sixteenths: u16, pub max_sixteenths: u16 }   // in steps of 1/D, D read from settings
+pub struct FractionBounds { pub min_steps: u16, pub max_steps: u16 }   // in steps of 1/D; D = upscale.fraction.step_denominator (4 to 64)
 pub enum UpscalerInput { Colour, Translucency, Depth, Motion, Masks, Visibility, Exposure }
 pub struct InputSet(u8);                              // bit per UpscalerInput; ignored inputs cost nothing
 pub enum Refusal { ModuleNotChosen, CapabilityMissing { capability: NameKey }, LicenceNotAccepted,
@@ -31,12 +31,26 @@ pub trait Upscaler: Send + Sync + 'static {
     /// Declares its passes in section Resolve, in the output's own builder (014 SectionHook).
     fn declare(&self, view: &ViewFacts, inputs: &UpscaleInputs, set: &mut PassSetBuilder) -> Result<UpscaleOutputs, RenderError>;
     fn memory(&self) -> VendorMemory;                              // §3.45; graph-owned memory is counted by the graph
-    fn flush(&mut self) -> Result<u64, UpscaleError>;              // gives back what it holds; bytes freed
+    fn flush(&mut self, shutdown: bool) -> Result<FlushReport, UpscaleError>;   // releases with the SDK's free-memory hint; shutdown frees its cache too
 }
 pub struct UpscaleInputs { /* DeclaredTexture/DeclaredBuffer handles from 014 ViewResources + this design's histories */ }
 pub struct UpscaleOutputs { pub view_colour: TextureWrite, pub previous_resolved: DeclaredHistory, pub counters: DeclaredBuffer }
-pub struct VendorMemory { pub bytes: u64, pub source: MemorySource, pub quality_mode: NameKey }
-pub enum MemorySource { SdkQuery, DeviceDelta, Graph, None }
+pub struct VendorMemory { pub bytes: u64, pub source: MemorySource, pub quality_mode: NameKey, pub follows_quality: bool }
+pub struct FlushReport { pub bytes_before: u64, pub bytes_after: u64, pub source: MemorySource }
+pub enum MemorySource { Global, SdkQuery, DeviceDelta, Graph, None }   // Global: the SDK's total, all instances and cache (§3.45)
+
+/// The safe seam over a vendor SDK (§12, lot L6). Each bridge crate implements it; all unsafe stays there.
+/// Adapters speak only to this trait; VendorDouble implements it in safe Rust for the tests.
+pub trait VendorSdk: Send + Sync + 'static {
+    fn create(&mut self, desc: &VendorInstanceDesc) -> Result<VendorInstanceId, UpscaleError>;   // off the image
+    fn evaluate(&self, instance: VendorInstanceId, pass: &mut PassContext<'_>, inputs: &VendorInputs) -> Result<(), UpscaleError>;
+    fn memory(&self) -> VendorMemory;                                                            // Global for DLSS (§3.45)
+    fn release(&mut self, instance: VendorInstanceId, free_memory_hint: bool) -> Result<(), UpscaleError>;
+    fn shutdown(&mut self) -> Result<(), UpscaleError>;                                          // frees the SDK's cache
+}
+pub struct VendorInstanceDesc { /* render and output capacity, quality mode, flags converted from the contract */ }
+pub struct VendorInstanceId(u32);
+pub struct VendorInputs { /* bind indices of the converted inputs, jitter, scales, pre-exposure, reset */ }
 
 // ---- registry and the per-view resolution (§3.6) --------------------------------------------
 pub struct UpscaleModule { /* registered upscalers, per-view state, jitter plans, controllers, cut serials */ }
@@ -74,14 +88,24 @@ impl UpscaleModule { pub fn request_cut(&mut self, view: ViewOutputId) -> Result
 // ---- profile declared to the test charts (§3.20 ter) ------------------------------------------
 pub struct TemporalProfile { pub history_images: u32, pub follow_images: u32, pub forget_images: u32, pub freeze_after_images: u32 }
 
-// ---- dynamic resolution (§3.38) --------------------------------------------------------------
-pub struct FractionController { /* a, b, covariance, last applied, panic count, hold start, counters: fixed size */ }
-impl FractionController {
-    pub fn step(&mut self, measures: &[MeasuredImage], budget_ns: u64, bounds: FractionBounds, now_ns: u64) -> Option<FractionChange>;   // pure, no allocation
+// ---- dynamic resolution (§3.38): a replaceable policy (EX-10) ---------------------------------
+/// The policy that turns measures into a fraction. Registered by name; chosen by
+/// upscale.dynamic.policy. Called at the service point; must not allocate (checked by test).
+pub trait FractionPolicy: Send + Sync + 'static {
+    fn name(&self) -> NameKey;
+    fn reset(&mut self);
+    fn step(&mut self, measures: &[MeasuredImage], budget_ns: u64, bounds: FractionBounds,
+            now_ns: u64, current: Fraction) -> Option<FractionChange>;
 }
+impl UpscaleModule {
+    pub fn register_fraction_policy(&mut self, make: fn() -> Box<dyn FractionPolicy>) -> Result<(), UpscaleError>;  // off the image; a game or module may add its own
+}
+pub struct FractionController { /* a, b, covariance, last applied, panic count, hold start, change times, counters: fixed size */ }
+// FractionController implements FractionPolicy under the name "measured" (the default); step is pure, no allocation
 pub struct MeasuredImage { pub image: u64, pub gpu_ns: u64, pub render_pixels: u64 }
 pub struct FractionChange { pub to: Fraction, pub reason: FractionReason }
 pub enum FractionReason { Dynamic, Panic, Setting, Forced, Bounds }
+// the module, not the policy, enforces the bounds and the frequency limit (§3.38 bis): a policy cannot break them
 
 // ---- generation of images (§3.51) ---------------------------------------------------------------
 pub struct FrameGenInputs { /* handles only: view_colour, previous_resolved, depth, dilated_motion, facts; creates nothing */ }
@@ -153,7 +177,7 @@ d'axes que la vue peut prendre sans recompiler la contribution (D6, C-3).
 remet la case courante à zéro au premier groupe (ordre garanti par une passe de remise à zéro de
 quatre octets, fusionnable par le graphe), et l'additionne.
 
-**U4.10** **`FractionController::step` est pure** : aucune horloge lue dedans, aucun réglage lu
+**U4.10** **`FractionPolicy::step` est pure** (pour `FractionController` comme pour toute politique enregistrée) : aucune horloge lue dedans, aucun réglage lu
 dedans ; ce qu'elle lit lui est passé. Elle est donc rejouable et testable sans carte.
 
 **U4.11** **Aucun générique public.** `Upscaler` est un trait objet ; les tableaux de taille fixe de
@@ -185,7 +209,7 @@ par `upscale.status`.
 | résoudre la méthode, la fraction, la gigue, la coupure, le gel de chaque vue | nœud du point de service du module, avant `PlanImageTask` | chaque image demandée | aucune : écrit une copie publiée de `ViewUpscaleFacts` par vue, lue par `014` sans verrou |
 | la boucle de résolution dynamique | même nœud | chaque image demandée, si des mesures sont arrivées | aucune ; lit les temps publiés par `presentation` |
 | refaire la contribution (changer de méthode, de niveau, de format) | hors de l'image : demande au renderer (`014` §3.9), compilation en fond par le graphe | à un changement de réglage ou de méthode | échange de forme par le graphe |
-| lire un fichier de poids | travail de fond du module (`ModuleOpener::spawn_background`, `core.md` amendement 86) | au chargement, à `upscale.learned.load` | rendu au point de service |
+| lire un fichier de poids | travail de fond du module (`ModuleOpener::spawn_background` de `core.md`) | au chargement, à `upscale.learned.load` | rendu au point de service |
 | calibration de l'étage 2 | travail de fond, puis lancements hors de l'image | premier lancement sur un appareil | aucune avec l'image |
 | créer, détruire l'objet d'un SDK | point de service, hors de l'image | à la première demande, à `flush`, au budget | aucune |
 | `upscale_prepare` | carte, file de calcul si la politique mesurée le dit (`async_candidate`), sinon file principale | section `Resolve`, après `AfterGeometry` ; peut recouvrir `Lighting` à `Translucent` | barrières du graphe |
@@ -217,7 +241,7 @@ file de calcul                                    [prepare]───────
 ```
 
 Sans calcul asynchrone (repli `main_queue`, le cas par défaut tant que la politique ne mesure pas de
-gain, `gpu.md` amendement 10 ligne 7), `prepare` se place sur la file principale juste avant
+gain : « le calcul asynchrone n'est jamais présumé », `gpu.md`), `prepare` se place sur la file principale juste avant
 `accumulate` ; l'ordre logique ne change pas.
 
 **Aucun fil créé.** Tout passe par l'ordonnanceur et ses travaux de fond. **Aucune attente dans une
@@ -257,11 +281,11 @@ vivante entre deux images) :
 
 | Sortie | Fraction | `accum_color` + `accum_weight` | `nearest_depth` | Total |
 |--------|----------|--------------------------------|-----------------|-------|
-| 1920 × 1080 | 0,67 | 10,4 Mo | 3,7 Mo | 14,1 Mo |
-| 2560 × 1440 | 0,67 | 18,4 Mo | 6,6 Mo | 25,0 Mo |
-| 3840 × 2160 | 0,67 | 41,5 Mo | 14,9 Mo | 56,4 Mo |
-| 3840 × 2160 | 0,5 | 41,5 Mo | 8,3 Mo | 49,8 Mo |
-| 7680 × 4320 | 0,5 | 165,9 Mo | 33,2 Mo | 199,1 Mo |
+| 1920 × 1080 | 11/16 (0,6875) | 10,4 Mo | 3,9 Mo | 14,3 Mo |
+| 2560 × 1440 | 11/16 | 18,4 Mo | 7,0 Mo | 25,4 Mo |
+| 3840 × 2160 | 11/16 | 41,5 Mo | 15,7 Mo | 57,2 Mo |
+| 3840 × 2160 | 8/16 (0,5) | 41,5 Mo | 8,3 Mo | 49,8 Mo |
+| 7680 × 4320 | 8/16 | 165,9 Mo | 33,2 Mo | 199,1 Mo |
 
 En RGBA16F (niveau « sans plafond »), la colonne `accum_color` double. B17 mesure les octets réels
 (`render_graph.stats`, mémoire par ressource) et publie l'écart au calcul.

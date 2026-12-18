@@ -17,7 +17,7 @@ d'une sortie « production » (DEC-113) ; appelée ailleurs, elle rend `upscale.
 | `upscale.methods.list` | `device?` | par méthode : disponible ou bloquée et pourquoi, capacité demandée, bornes lues, identité, version de SDK attendue, adresse de la licence, licence acceptée | lecture | non | non | — |
 | `upscale.history.cut` | `view?` (toutes si absent), `reason?` (texte libre, rangé au journal) | image où la coupure s'applique | coupure `requested` à l'image suivante | non | non | `upscale.history_cut` |
 | `upscale.history.list` | `view?` | par vue et par historique : nom, format, étendue, octets, âge en images ; par fabricant : octets mesurés, source, mode, budget, état | lecture | non | non | — |
-| `upscale.vendor.flush` | `method` | octets rendus | détruit l'objet du SDK hors de l'image ; la vue passe à son repli | non (la vue se recrée seule ; aucune donnée de l'utilisateur) | non | `upscale.vendor_flushed`, `upscale.method_changed` |
+| `upscale.vendor.flush` | `method`, `shutdown?` | mesure avant et après, et sa source | détruit les instances du SDK hors de l'image, l'indice de libération posé ; avec `shutdown`, arrête le SDK et rend son cache (§3.45) ; la vue passe à son repli | non (la vue se recrée seule ; aucune donnée de l'utilisateur) | non | `upscale.vendor_flushed`, `upscale.method_changed` |
 | `upscale.fraction.force` | `view?`, `fraction?` (absent : enlève le forçage) | fraction posée | suspend la boucle pour la vue | non | oui | `upscale.fraction_changed` (raison `forced`) |
 | `upscale.dynamic.status` | `view?` | état de la boucle : modèle `a` et `b`, budget, dernière décision, retard moyen de mesure, images hors budget, garde-fous, `fraction_pinned_low_ms`, blocage et raison | lecture | non | non | — |
 | `upscale.dynamic.reset` | `view?` | — | remet le modèle à l'amorce | non | non | — |
@@ -163,7 +163,7 @@ choisir l'upscaler, le rapport de résolution, réinitialiser l'historique).
 | `upscale.fraction_changed` | `view`, `from`, `to`, `reason` | chaque changement de fraction |
 | `upscale.frozen` | `view`, `image` | gel |
 | `upscale.woken` | `view`, `cause` (le fait qui a changé) | réveil |
-| `upscale.vendor_flushed` | `method`, `bytes` | libération |
+| `upscale.vendor_flushed` | `method`, `bytes_before`, `bytes_after`, `source` | libération |
 | `upscale.weights_loaded`, `upscale.calibrated` | empreinte ; chemin et taille | fin de chargement, de calibration |
 | `upscale.capture_done`, `upscale.dataset_written`, `upscale.dataset_deleted` | numéro, chemin, octets | fin |
 
@@ -183,9 +183,9 @@ matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mes
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Niveaux |
 |---------|------|--------------------------|--------|-------|--------|:---:|---------|
-| `upscale.method` | choix : `auto`, `accumulate`, `learned`, `simple`, `metalfx`, `dlss`, `fsr`, `xess`, `off` | `auto` (§3.6) | — | — | projet, plateforme, scène, utilisateur | rechargement de la contribution (hors image) | — |
+| `upscale.method` | choix : `auto`, `accumulate`, `learned`, `simple`, `metalfx`, `metalfx_spatial`, `dlss`, `fsr`, `xess`, `off` (règle de `off` : §3.6) | `auto` (§3.6) | — | — | projet, plateforme, scène, utilisateur | rechargement de la contribution (hors image) | — |
 | `upscale.fallback` | liste de méthodes | `[accumulate, simple]` | 0 à 8 | — | projet, plateforme | immédiat | — |
-| `upscale.fraction.mode` | choix : `fixed`, `pixel_budget`, `dynamic` | `pixel_budget` ; `dynamic` aux niveaux de jeu dès R-U1 (§3.37) | — | — | projet, plateforme, utilisateur | immédiat | — |
+| `upscale.fraction.mode` | choix : `fixed`, `pixel_budget`, `dynamic` | `dynamic` (DEC-336) ; la sortie de film pose `fixed` ; sans mesure de temps ou sans R-U1, la vue tombe sur `pixel_budget`, dit (§3.37) | — | — | projet, plateforme, utilisateur | immédiat | — |
 | `upscale.fraction` | flottant | 0,5 ; à mesurer | `[fraction.min, fraction.max]` | fraction par axe | projet, scène, utilisateur | rechargement (sans R-U1) ; immédiat (avec) | — |
 | `upscale.fraction.min` | flottant | 0,5 · 0,5 · 0,5 · 0,75 ; à mesurer | 0,25 à 1 | fraction | niveau, projet, plateforme | immédiat | par niveau |
 | `upscale.fraction.max` | flottant | 1 · 1 · 1 · 2 | 0,25 à 2 | fraction | niveau, projet, plateforme | rechargement (capacité) | par niveau |
@@ -202,6 +202,8 @@ matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mes
 | `upscale.dynamic.window_images` | entier | 32 ; à mesurer | 4 à 256 | images | moteur | rechargement | — |
 | `upscale.dynamic.prior_variance` | flottant | 10⁴ ; à mesurer | 1 à 10⁸ | — | moteur | immédiat | — |
 | `upscale.dynamic.warmup_images` | entier | 8 ; à mesurer | 0 à 120 | images | moteur | immédiat | — |
+| `upscale.dynamic.max_changes_per_second` | entier | 30 ; à mesurer B11 (EX-9) | 1 à 120 | changements par seconde | moteur, projet | immédiat | — |
+| `upscale.dynamic.policy` | nom d'une politique enregistrée | `measured` (EX-10) | — | — | projet | immédiat (au point de service) | — |
 | `upscale.view.fraction_weight` | flottant | 1 | 0,25 à 4 | — | scène, session (par vue) | immédiat | — |
 | `upscale.view.jitter_source` | nom de vue ou vide | vide | — | — | scène (par vue) | immédiat | — |
 | `upscale.jitter.sequence` | choix : `halton23`, `r2` | `halton23` ; source (Karis 2014, Apple S9) ; B1 décide | — | — | moteur, projet | immédiat | — |
@@ -234,13 +236,14 @@ matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mes
 | `upscale.learned.path` | choix : `auto`, `matrix`, `int8_dot`, `plain` | `auto` (calibration) | — | — | moteur, plateforme | rechargement | — |
 | `upscale.learned.budget_ms` | flottant ou `auto` | `auto` = 10 % de la période de l'écran ; à mesurer | 0,1 à 10 | ms | projet, plateforme | immédiat | — |
 | `upscale.learned.keep_clip` | booléen | vrai ; B4, B13 décident | — | — | moteur | rechargement | — |
-| `upscale.learned.reads_weight` | booléen | vrai ; question Q-U3 | — | — | moteur | rechargement | — |
+| `upscale.learned.reads_weight` | booléen | les deux variantes sont écrites et mesurées (DEC-336) ; défaut : la meilleure à B13, parmi celles que le conseil en brevets admet ; vrai en attendant | — | — | moteur | rechargement | — |
 | `upscale.learned.first_layer_half` | booléen | faux ; B2 décide | — | — | moteur | rechargement | — |
 | `upscale.learned.kernel_min_px`, `upscale.learned.kernel_max_px` | flottants | 0,2 et 3,0 ; à mesurer | 0,05 à 8 | pixels de sortie | moteur | rechargement | — |
 | `upscale.learned.calibrate_runs` | entier | 16 | 1 à 256 | lancements | moteur | immédiat | — |
 | `upscale.vendor.quality` | choix par méthode : `quality`, `balanced`, `performance`, `ultra_performance` | `quality` | — | — | projet, plateforme, utilisateur | rechargement | — |
 | `upscale.vendor.memory_budget_mib` | entier | 0 (aucun budget) ; DEC-331 | 0 à 65 536 | Mio | plateforme, niveau, utilisateur | immédiat | par niveau |
 | `upscale.vendor.licence_accepted` | booléen par méthode | faux | — | — | projet | build | — |
+| `upscale.vendor.in_editor_process` | booléen | faux (D11 : un SDK fermé qui plante emporte le processus ; question Q-U4) | — | — | utilisateur | redémarrage de l'éditeur | — |
 | `upscale.dataset.path` | chemin | vide (refus tant qu'il n'est pas posé) | — | — | utilisateur | immédiat | — |
 | `upscale.dataset.images` | entier | 120 ; à mesurer B12 | 8 à 10 000 | images | session | immédiat | — |
 | `upscale.dataset.reference_samples` | entier | 64 ; à mesurer (FLIP entre N et 2N) | 4 à 4096 | échantillons | session | immédiat | — |

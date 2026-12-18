@@ -61,9 +61,11 @@ l'étage 1 et contre MetalFX. Rien ne prouve d'avance l'égalité avec un résea
 
 **Le poids accumulé est-il une « carte de caractéristiques » ?** Il est calculé par l'arithmétique du
 mélange à partir des sorties du réseau. Ce design le **donne** au réseau comme entrée. Pour ne rien
-laisser au doute, deux variantes sont écrites : `upscale.learned.reads_weight` vrai (défaut) ou faux.
-Le conseil en propriété industrielle lit la question avant la sortie commerciale (DEC-163) ; la
-variante « faux » reste prête et mesurée par B13. Question au mainteneur Q-U3 (§13).
+laisser au doute, **deux variantes sont écrites et mesurées** (DEC-336) : `upscale.learned.reads_weight`
+vrai ou faux. Le banc B13 les compare ; **on garde la meilleure qui évite les brevets** (DEC-336,
+DEC-332) : si le conseil en propriété industrielle juge la lecture trop proche de la revendication,
+la variante « faux » est gardée, quel que soit le banc. Le conseil lit la question avant la sortie
+commerciale (DEC-163).
 
 ### 3.31 Le réseau (`upscale_decide`)
 
@@ -159,7 +161,7 @@ validation se fait sur le backend de référence.
 produit de matrices coopératives de Metal en f16 vers f32 (étude, partie 4, §2.8, [S66]) : c'est un
 signe que la voie Metal existe ; ce moteur passe par sa propre couche `gpu`, donc par la ligne
 `cooperative_matrix` de `gpu.md`. **Non vérifié** : ce que Slang 2026.24 expose des matrices
-coopératives sur chaque API ; le lot L12 le vérifie avant tout code.
+coopératives sur chaque API ; le lot L13 le vérifie avant tout code.
 
 ### 3.34 Le fichier des poids
 
@@ -184,7 +186,7 @@ raison (`upscale.weights_invalid`) ; la méthode `learned` est alors bloquée et
 | Rendu | Comment | Ce qui est gardé |
 |-------|---------|------------------|
 | entrée | la vue normale, gigue de §3.11, fraction tirée dans [0,33 ; 1], biais de détail de §3.12 | couleur pré-exposée, profondeur, mouvement, masques, couche transparente, gigue, exposition, coupures |
-| cible | le mode de référence de `014` (§3.19 de `014`), à la définition de sortie, `N` échantillons décalés (`upscale.dataset.reference_samples`, défaut 64, à mesurer : écart FLIP entre `N` et `2N` sous un seuil) | couleur linéaire pré-exposée |
+| cible | le mode de référence de `014` (§3.19 de `014`), à la définition de sortie, `N` échantillons décalés (argument `samples` de `render.reference.render`, que la capture remplit avec `upscale.dataset.reference_samples`, défaut 64, à mesurer : écart FLIP entre `N` et `2N` sous un seuil) | couleur linéaire pré-exposée |
 
 **La capture** est une commande (`upscale.dataset.capture`), jouée sur une suite de caméras
 enregistrée (rejeu, PIL-8). Les fichiers sont écrits hors de l'image par un travail de fond. Les
@@ -192,7 +194,7 @@ scènes : nos scènes d'essai, niveaux de démonstration, scènes générées, a
 vérifiée ; **jamais des images d'autres jeux** (DEC-165).
 
 **L'entraînement** se fait par l'outil `t3dd_upscale_train`, **en Rust** (règle « tout en Rust »), sur
-un GPU loué le moment venu (DEC-165). Protocole écrit par le lot L11 :
+un GPU loué le moment venu (DEC-165). Protocole écrit par le lot L12 :
 
 | Point | Choix | Source |
 |-------|-------|--------|
@@ -205,7 +207,7 @@ un GPU loué le moment venu (DEC-165). Protocole écrit par le lot L11 :
 
 **Bibliothèque d'apprentissage.** Deux candidates en Rust, lues sur crates.io le 2026-12-18 : `burn`
 0.22.1 (MIT OR Apache-2.0, 2026-11-30) et `candle-core` 0.11.1 (MIT OR Apache-2.0, 2026-10-31). Choix
-au lot L11 sur trois critères (DEC-102) : entraînement conscient de la quantification offert ou non,
+au lot L12 sur trois critères (DEC-102) : entraînement conscient de la quantification offert ou non,
 vitesse mesurée sur la carte louée, coût d'un changement. **La licence de toute la chaîne, options
 retenues comprises, est contrôlée par `tools/check.sh deny` avant tout code du lot** ; un paquet hors
 liste blanche bloque le lot et remonte au mainteneur. L'outil n'entre dans aucun jeu.
@@ -226,16 +228,21 @@ liste blanche bloque le lot et remonte au mainteneur. L'outil n'entre dans aucun
 Le banc B12 (§12) mesure le temps et la mémoire d'entraînement d'un réseau S sur une carte louée, et
 dit si le volume ci-dessus suffit (courbe de la perte de validation contre le nombre de séquences).
 
-### 3.36 Les brevets : ce qui ne s'écrit pas
+### 3.36 Les brevets : jamais la technique brevetée, toujours une autre voie (DEC-332)
 
-| Règle | Brevet | Source |
-|-------|--------|--------|
-| aucun rejet par moyenne ± écart-type de couleur | US 10,116,916 (NVIDIA) | étude partie 1 §3.1 ; T-NON-5 |
-| aucun tampon de vecteurs d'avant à plus basse définition, agrandi et recalé | US 12,657,655 (NVIDIA) | étude partie 1 §3.3 ; T-NON-5 |
-| aucune carte de caractéristiques du réseau déformée puis redonnée au réseau | US 12,211,183 (Arm), US 11,367,165 (Meta) | étude partie 4 §3 ; DEC-327 |
-| aucun « décalage de gigue agrandi » porté par pixel de sortie | US 12,711,576 (Arm), à lire par le conseil | étude partie 4 §3, règle 4 |
-| aucun étage « débruiter en gardant la gigue, puis agrandir » | US 12,749,148 (Arm) | étude partie 4 §3, règle 2 ; hors de ce design |
-| aucune génération d'images par plongement prédit | US 12,749,147 (Sony) | étude partie 4 §3, règle 3 ; hors de ce design (§3.51) |
+**Règle du mainteneur** (DEC-332, 2026-12-18) : « on doit jamais utiliser le code breveté mais on peut
+se baser dessus pour faire mieux, il y a toujours une solution ». Chaque ligne dit donc ce qui ne
+s'écrit pas **et** l'autre voie que ce design prend à la place.
+
+| Règle | Brevet | Autre voie, dans ce design | Source |
+|-------|--------|----------------------------|--------|
+| aucun rejet par moyenne ± écart-type de couleur | US 10,116,916 (NVIDIA) | boîte min/max YCoCg du voisinage, citée comme art antérieur par le brevet lui-même, avec écrêtage continu ; tests de géométrie ; décision apprise `κ` (§3.23, §3.31) | étude partie 1 §3.1 ; T-NON-5 |
+| aucun tampon de vecteurs d'avant à plus basse définition, agrandi et recalé | US 12,657,655 (NVIDIA) | le mouvement de l'image courante seule, à la définition de rendu, lu en UV au point d'emploi (§3.13) ; aucun vecteur d'avant gardé | étude partie 1 §3.3 ; T-NON-5 |
+| aucune carte de caractéristiques du réseau déformée puis redonnée au réseau | US 12,211,183 (Arm), US 11,367,165 (Meta) | réseau sans état ; mémoire explicite : la couleur de sortie et le poids de l'accumulateur, calculés par l'arithmétique (§3.30), avec la variante sans lecture du poids (DEC-336) | étude partie 4 §3 ; DEC-327 |
+| aucun « décalage de gigue agrandi » porté par pixel de sortie | US 12,711,576 (Arm), à lire par le conseil | la gigue n'entre que par la distance de l'échantillon au centre du pixel de sortie, dans le noyau (Karis 2014, Yang 2020 §5.1) ; aucune entrée de gigue au réseau (§3.31) | étude partie 4 §3, règle 4 |
+| aucun étage « débruiter en gardant la gigue, puis agrandir » | US 12,749,148 (Arm) | hors de ce design ; l'agrandisseur reçoit une lumière déjà débruitée par son propre design (P10), sans gigue gardée pour lui | étude partie 4 §3, règle 2 |
+| aucune génération d'images par plongement prédit | US 12,749,147 (Sony) | hors de ce design (§3.51) ; seules des entrées sont publiées ; l'extrapolation sans réseau n'est essayée qu'au banc B16 (DEC-327) | étude partie 4 §3, règle 3 |
+| aucune génération à vecteurs « vers l'avant » ni masques binaires à poids imposés | brevets de T-NON-4 | vecteurs « vers l'arrière » du jeu publiés dans `FrameGenInputs` (§3.51) ; le générateur est d'un autre design | T-NON-4 ; DEC-167 |
 
 Le code fuité de FSR 4 peut être lu pour comprendre un principe, **jamais copié** (DEC-327). Aucun lot
 de ce design n'en a besoin ; un lot qui le lirait le dit dans son rapport.
@@ -267,29 +274,29 @@ pour que le choix ne soit pas une opinion :
 
 | Condition | Mesure | Seuil |
 |-----------|--------|-------|
-| plus beau | FLIP moyen contre le mode de référence, sur les scènes de B1, fraction 0,5 et 0,67 | plus bas que l'étage 1 au-delà de deux fois le bruit (règle de bruit DEC-103) |
+| plus beau | FLIP moyen contre le mode de référence, sur les scènes de B1, fractions 8/16 et 11/16 | plus bas que l'étage 1 au-delà de deux fois le bruit (règle de bruit DEC-103) |
 | plus stable | part qui scintille sur `fine-detail-flicker` | au plus celle de l'étage 1 |
 | sans traînée de plus | résidu de traînée sur `ghost-resolve` | au plus celui de l'étage 1 |
 | tenable | temps de `upscale_decide` sur l'appareil | sous `upscale.learned.budget_ms` |
 | sûr | violations de l'enveloppe convexe (B15) | zéro |
 
 Les quatre premières lignes se jugent **par palier de capacités** (avec matrices, avec produit
-scalaire, sans rien), jamais par nom de machine (DEC-148). Le rapport du lot L12 publie la table ; le
+scalaire, sans rien), jamais par nom de machine (DEC-148). Le rapport du lot L13 publie la table ; le
 mainteneur valide le nouveau défaut.
 
 ### 3.36 quinquies Les essais de cette partie
 
 | Essai | Ce qu'il prouve | Lot |
 |-------|-----------------|-----|
-| `output_stays_in_the_convex_hull` | §3.32 | L12 |
-| `three_paths_give_the_same_decisions` | §3.33 | L12 |
-| `switching_stage_keeps_the_history` | passer de `accumulate` à `learned` et retour ne coupe pas | L12 |
-| `network_has_no_hidden_state` | deux lancements sur les mêmes entrées donnent les mêmes décisions, quel que soit le passé ; aucune ressource du réseau n'est un historique du graphe (revue du graphe compilé) | L12 |
-| `weights_file_is_read_without_copy` | lecture sans désérialisation, aucune allocation à l'image | L12 |
-| `bad_weights_fall_back_to_accumulate` | fichier invalide : refus dit, vue sur `accumulate` | L12 |
-| `dataset_capture_runs_off_the_image` | aucune écriture de fichier dans l'image ; compte des attentes : zéro | L10 |
-| `dataset_targets_are_the_reference_mode` | la cible vient de `render.reference.render` | L10 |
-| `training_uses_the_same_mix_as_the_engine` | l'outil et la passe donnent la même couleur pour les mêmes décisions, à l'arrondi près | L11 |
+| `output_stays_in_the_convex_hull` | §3.32 | L13 |
+| `three_paths_give_the_same_decisions` | §3.33 | L13 |
+| `switching_stage_keeps_the_history` | passer de `accumulate` à `learned` et retour ne coupe pas | L13 |
+| `network_has_no_hidden_state` | deux lancements sur les mêmes entrées donnent les mêmes décisions, quel que soit le passé ; aucune ressource du réseau n'est un historique du graphe (revue du graphe compilé) | L13 |
+| `weights_file_is_read_without_copy` | lecture sans désérialisation, aucune allocation à l'image | L13 |
+| `bad_weights_fall_back_to_accumulate` | fichier invalide : refus dit, vue sur `accumulate` | L13 |
+| `dataset_capture_runs_off_the_image` | aucune écriture de fichier dans l'image ; compte des attentes : zéro | L11 |
+| `dataset_targets_are_the_reference_mode` | la cible vient de `render.reference.render` | L11 |
+| `training_uses_the_same_mix_as_the_engine` | l'outil et la passe donnent la même couleur pour les mêmes décisions, à l'arrondi près | L12 |
 
 ### 3.36 bis Face à Unreal, pour cette partie
 

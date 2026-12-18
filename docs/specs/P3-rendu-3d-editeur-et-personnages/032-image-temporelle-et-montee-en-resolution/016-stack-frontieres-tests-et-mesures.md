@@ -10,12 +10,12 @@ et de l'**outil d'entraînement**, jamais du jeu par défaut.
 
 | Besoin du moteur (et le chantier où il arrive) | Candidate A | Candidate B | Si cela manque : ce que coûte de le compléter |
 |-----------------------------------------------|-------------|-------------|-----------------------------------------------|
-| appeler MetalFX (P3, lot L6) | `objc2-metal-fx` 0.3.2 : offert (liaisons générées du cadre, même famille que `objc2-metal` déjà dans le dépôt) | `mtl-fx` 1.0.1, `bevy_metalfx` 0.5.0 : liés à une autre couche ou à Bevy ; absent pour nous | écrire les liaisons à la main dans `t3dd_metal_bridge` : quelques centaines de lignes, sans gain |
-| appeler DLSS (P3, lot L7) | aucune crate ne sert notre couche `gpu` (`dlss_wgpu` 7.0.0 : wgpu ; `nvidia-dlss` 0.2.0 : Vulkan seul ; `orr_dlss` 0.0.2) | — | une crate-frontière à nous (`t3dd_dlss_bridge`) : chargement de la bibliothèque, une dizaine de fonctions C |
-| appeler FSR (P3, lot L8) | `fidelityfx` 0.0.0-dev : vide | `wgpu-ffx` 0.1.0 : wgpu | crate-frontière `t3dd_fsr_bridge` |
-| appeler XeSS (P3, lot L9) | aucune trouvée | — | crate-frontière `t3dd_xess_bridge` |
+| appeler MetalFX (P3, lot L7) | `objc2-metal-fx` 0.3.2 : offert (liaisons générées du cadre, même famille que `objc2-metal` déjà dans le dépôt) | `mtl-fx` 1.0.1, `bevy_metalfx` 0.5.0 : liés à une autre couche ou à Bevy ; absent pour nous | écrire les liaisons à la main dans `t3dd_metal_bridge` : quelques centaines de lignes, sans gain |
+| appeler DLSS (P3, lot L8) | aucune crate ne sert notre couche `gpu` (`dlss_wgpu` 7.0.0 : wgpu ; `nvidia-dlss` 0.2.0 : Vulkan seul ; `orr_dlss` 0.0.2) | — | une crate-frontière à nous (`t3dd_dlss_bridge`) : chargement de la bibliothèque, une dizaine de fonctions C |
+| appeler FSR (P3, lot L9) | `fidelityfx` 0.0.0-dev : vide | `wgpu-ffx` 0.1.0 : wgpu | crate-frontière `t3dd_fsr_bridge` |
+| appeler XeSS (P3, lot L10) | aucune trouvée | — | crate-frontière `t3dd_xess_bridge` |
 | charger une bibliothèque à l'exécution (DLSS, FSR, XeSS) | `libloading` 0.9.1, ISC, 2026-11-13 (crates.io, lu le 2026-12-18) | appels du système écrits à la main dans la frontière | quelques dizaines de lignes par système |
-| entraîner le réseau (P3, lot L11, outil) | `burn` 0.22.1, MIT OR Apache-2.0, 2026-11-30 | `candle-core` 0.11.1, MIT OR Apache-2.0, 2026-10-31 | le choix se fait au lot sur DEC-102 : entraînement conscient de la quantification offert ou non, vitesse sur la carte louée, coût d'un changement |
+| entraîner le réseau (P3, lot L12, outil) | `burn` 0.22.1, MIT OR Apache-2.0, 2026-11-30 | `candle-core` 0.11.1, MIT OR Apache-2.0, 2026-10-31 | le choix se fait au lot sur DEC-102 : entraînement conscient de la quantification offert ou non, vitesse sur la carte louée, coût d'un changement |
 
 Versions et licences lues sur crates.io le 2026-12-18 (API publique, champ `license` de la dernière
 version). **La chaîne complète, options retenues comprises, n'est pas résolue ici** : chaque lot qui
@@ -24,9 +24,9 @@ de la liste blanche de `deny.toml` bloque le lot et remonte au mainteneur (DEC-0
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
-| `objc2-metal-fx` | 0.3.2 | `std` et les classes de l'agrandisseur temporel et spatial (noms exacts au lot L6) | Zlib OR Apache-2.0 OR MIT | famille `objc2` déjà dans le dépôt (MIT, Apache-2.0, Zlib) ; à contrôler au lot | admise sous réserve du contrôle |
-| `libloading` | 0.9.1 | aucune | ISC | à contrôler au lot L7 | admise sous réserve du contrôle (ISC est dans la liste blanche) |
-| `burn` | 0.22.1 | le moteur CUDA et l'entraînement seulement | MIT OR Apache-2.0 | **non résolue** (chaîne longue : moteurs de calcul, CUDA) | à décider au lot L11 ; un refus de la chaîne fait prendre B, ou remonte |
+| `objc2-metal-fx` | 0.3.2 | `std` et les classes de l'agrandisseur temporel et spatial (noms exacts au lot L7) | Zlib OR Apache-2.0 OR MIT | famille `objc2` déjà dans le dépôt (MIT, Apache-2.0, Zlib) ; à contrôler au lot | admise sous réserve du contrôle |
+| `libloading` | 0.9.1 | aucune | ISC | à contrôler au lot L8 | admise sous réserve du contrôle (ISC est dans la liste blanche) |
+| `burn` | 0.22.1 | le moteur CUDA et l'entraînement seulement | MIT OR Apache-2.0 | **non résolue** (chaîne longue : moteurs de calcul, CUDA) | à décider au lot L12 ; un refus de la chaîne fait prendre B, ou remonte |
 | `candle-core` | 0.11.1 | CUDA | MIT OR Apache-2.0 | **non résolue** | idem |
 | SDK DLSS, FSR, XeSS | versions au lot | — | licences propres, binaires | hors de `deny.toml` (aucune crate) ; lues par le projet (`upscale.vendor.licence_accepted`) | option du projet, jamais par défaut |
 
@@ -64,7 +64,7 @@ pourquoi ils restent des options éteintes.
 
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
-| C-10 | images par seconde avec notre agrandisseur contre l'app de référence avec TSR, même scène, même sortie, même fraction, son meilleur réglage raisonnable | `bench/cmp-agrandissement` (lot `bench-cmp-agrandissement`) et les bancs `cmp-*` de `014` | plancher : strictement plus, en moyenne et sur le 1 % le plus lent ; cible : le temps de l'agrandisseur **≤ ½** du sien |
+| C-10 | images par seconde avec notre agrandisseur contre l'app de référence avec TSR, même scène, même sortie, même fraction, son meilleur réglage raisonnable | `bench/cmp-agrandissement` (lot `image-temporelle-L15-banc-de-comparaison`) et les bancs `cmp-*` de `014` | plancher : strictement plus, en moyenne et sur le 1 % le plus lent ; cible publiée (DEC-336) : le temps de l'agrandisseur **≤ ½** du sien, à fraction égale |
 | C-11 | en P3, non mesuré (DEC-074) : captures côte à côte ; mesures d'agrandissement contre le mode de référence (FLIP, part qui scintille, traînée) | B1, mires | plus proche du mode de référence que TSR à même fraction, sur chaque scène du banc |
 | C-5 | vue figée | `bench/scene-immobile-gpu` de `014` ; B5 | zéro passe de `Resolve` soumise après le gel |
 | C-3 | compilations après le chargement | compteur de `gpu` | zéro, changement de niveau et de méthode compris |
@@ -75,20 +75,20 @@ pourquoi ils restent des options éteintes.
 
 | Banc | Mesure | Compare | Lot | Fiche |
 |------|--------|---------|-----|-------|
-| **B1 qualité** `bench/upscale-qualite` | FLIP, part qui scintille, traînée, PSNR contre le mode de référence de `014` ; fractions 0,5, 0,67, 1 | étage 1 ; étage 2 S, M, L ; `simple` (deux filtres) ; MetalFX ; suites Halton et R2 ; `mip_bias.offset` de −1 à 0 | L2, L12 | `docs/regles/gabarits/banc.md` |
-| **B2 coût** `bench/upscale-cout` | ms par passe à 1080p, 1440p, 4K de sortie, fractions 0,5 et 0,67 | idem ; chaque chemin de multiplication présent | L2, L12 | idem |
-| **B3 multiplication** `bench/upscale-multiplication` | ms et énergie du même réseau par `matrix`, `int8_dot`, `plain` | chemins présents sur l'appareil | L12 | idem |
-| **B4 rejet** `bench/upscale-rejet` | traînée et scintillement selon `reject.strength`, `depth.tolerance`, `weight_cap`, `translucency.mode`, `keep_clip` | boîte min/max seule ; plus géométrie ; plus réseau | L2, L12 | idem |
+| **B1 qualité** `bench/upscale-qualite` | FLIP, part qui scintille, traînée, PSNR contre le mode de référence de `014` ; fractions 8/16, 11/16, 16/16 | étage 1 ; étage 2 S, M, L ; `simple` (deux filtres) ; MetalFX ; suites Halton et R2 ; `mip_bias.offset` de −1 à 0 | L2, L13 | `docs/regles/gabarits/banc.md` |
+| **B2 coût** `bench/upscale-cout` | ms par passe à 1080p, 1440p, 4K de sortie, fractions 8/16 et 11/16 | idem ; chaque chemin de multiplication présent | L2, L13 | idem |
+| **B3 multiplication** `bench/upscale-multiplication` | ms et énergie du même réseau par `matrix`, `int8_dot`, `plain` | chemins présents sur l'appareil | L13 | idem |
+| **B4 rejet** `bench/upscale-rejet` | traînée et scintillement selon `reject.strength`, `depth.tolerance`, `weight_cap`, `translucency.mode`, `keep_clip` | boîte min/max seule ; plus géométrie ; plus réseau | L2, L13 | idem |
 | **B5 scène immobile** `bench/upscale-immobile` | ms et énergie de la carte, figé contre continu ; images avant le gel | `freeze.after_images` de L à 4L | L3 | idem |
 | **B7 place de la profondeur de champ** (avec `024`) | ms et qualité, profondeur de champ après (défaut, DEC-331) contre avant (ancre `before_upscale`) | les deux ordres | lot de `024` ; l'ancre est au lot L2 | fiche de `024` |
 | **B11 résolution dynamique** `bench/upscale-resolution-dynamique` | §3.43 bis | contre la résolution dynamique de l'app de référence | L4 | idem |
-| **B12 entraînement** `bench/upscale-entrainement` | temps et mémoire d'entraînement d'un réseau S ; perte de validation selon le nombre de séquences | `burn` contre `candle` | L11 | idem |
-| **B13 sans mémoire cachée** `bench/upscale-sans-etat` | qualité et stabilité de l'étage 2 sans état, `reads_weight` vrai et faux | étage 1 ; MetalFX | L12 | idem |
+| **B12 entraînement** `bench/upscale-entrainement` | temps et mémoire d'entraînement d'un réseau S ; perte de validation selon le nombre de séquences | `burn` contre `candle` | L12 | idem |
+| **B13 sans mémoire cachée** `bench/upscale-sans-etat` | qualité et stabilité de l'étage 2 sans état, `reads_weight` vrai et faux | étage 1 ; MetalFX | L13 | idem |
 | **B14 enregistrement** | les quatre essais du §3.13 et l'oracle sans modèle (coût du gel sur pixels fixes) | — | L2, L3 | essais |
-| **B15 enveloppe convexe** | violations sur nos scènes, par jeu de poids | — | L12 | essai |
+| **B15 enveloppe convexe** | violations sur nos scènes, par jeu de poids | — | L13 | essai |
 | **B16 extrapolation sans réseau** | hors de ce design (DEC-327 : au banc seulement, après lecture du brevet de Sony) ; ce design donne `FrameGenInputs` | — | design de T-RND-11 | — |
-| **B17 mémoire** `bench/upscale-memoire` | octets réels des historiques et transitoires à 1080p, 1440p, 4K | le calcul du §6 ; un fabricant mesurable | L2, L6 | idem |
-| **`bench/cmp-agrandissement`** | images par seconde, temps de l'agrandisseur, mémoire de l'historique, FLIP, part qui scintille ; côte à côte | l'app de référence (TSR à son défaut Epic, et à son meilleur réglage raisonnable), lancée par le mainteneur | `bench-cmp-agrandissement` | idem |
+| **B17 mémoire** `bench/upscale-memoire` | octets réels des historiques et transitoires à 1080p, 1440p, 4K | le calcul du §6 ; un fabricant mesurable | L2, L7 | idem |
+| **`bench/cmp-agrandissement`** | images par seconde, temps de l'agrandisseur, mémoire de l'historique, FLIP, part qui scintille ; côte à côte | l'app de référence (TSR à son défaut Epic, et à son meilleur réglage raisonnable), lancée par le mainteneur | `image-temporelle-L15-banc-de-comparaison` | idem |
 
 **Règles de tous les bancs** (`docs/regles/05`, `08`) : machine, commande et commit publiés ; bruit
 lu selon DEC-103 ; un chiffre ne vaut que pour sa plateforme (DEC-148) ; ce qui ne tourne pas sur la
@@ -117,7 +117,7 @@ ci-dessous fixe ce que le lot doit écrire ; les seuils marqués « proposé » 
 | Point | Contenu |
 |-------|---------|
 | mesure | temps de carte de chaque passe (`gpu.timing.scopes = passes`), médiane sur 600 images après 120 de chauffe |
-| définitions | sortie 1920 × 1080, 2560 × 1440, 3840 × 2160 ; fractions 0,5, 0,67 ; vue figée et vue en mouvement |
+| définitions | sortie 1920 × 1080, 2560 × 1440, 3840 × 2160 ; fractions 8/16, 11/16 ; vue figée et vue en mouvement |
 | variantes | étage 1 (chaque niveau) ; étage 2 S, M, L sur chaque chemin présent ; `simple` ; MetalFX |
 | sortie | ms par passe, ms total, octets lus et écrits si l'outil de la plateforme les donne |
 | seuil | proposé : étage 1 à 4K, fraction 0,5, ≤ ½ du temps de TSR mesuré par `bench/cmp-agrandissement` sur la même machine |
@@ -189,7 +189,7 @@ sources du §3.45.
 | `motion-reprojection` | `mires-rendu-mouvement` (`014`) | traînée, saut non coupé, vraie coupure (§3.15) |
 | `fine-detail-flicker` | `mires-rendu-scintillement` (`014`) | part qui scintille sur vue immobile, objets fins (§3.25), coupure |
 | `scale-render` | `mires-rendu-echelle` (`014`) | L-REPOS sur les passes de `Resolve` (vue figée) |
-| `ghost-resolve` | **`mires-agrandissement-traine`** (ce design, la seule qui manque) | traînée d'un objet qui glisse puis s'arrête ; résolution qui varie en plein mouvement ; images pour suivre et d'oubli déclarées (§3.20 ter) |
+| `ghost-resolve` | **`image-temporelle-L14-mire-de-traine`** (ce design, la seule qui manque) | traînée d'un objet qui glisse puis s'arrête ; résolution qui varie en plein mouvement ; images pour suivre et d'oubli déclarées (§3.20 ter) |
 
 Chaque lot de ce design qui touche une passe fait passer ces mires, vertes, avec leur mutant rouge
 (règle R7 de `mires.md`), avant sa fusion.
@@ -207,9 +207,10 @@ commandes (§9). S'y ajoutent :
 | `method_is_resolved_once_per_image` | §3.6 | L1 |
 | `two_methods_never_crash_and_the_refusal_is_said` | EX-17 | L1 |
 | `every_variant_is_prepared_at_load` | aucune compilation après le chargement, chaque niveau et méthode déclarés (C-3) | L2 |
-| `no_mean_or_deviation_of_colour_in_the_rejection` | revue automatique : aucune variance de couleur dans les shaders de rejet (recherche de motifs dans les sources Slang, liste fermée) | L2, L12 |
+| `no_mean_or_deviation_of_colour_in_the_rejection` | revue automatique : aucune variance de couleur dans les shaders de rejet (recherche de motifs dans les sources Slang, liste fermée) | L2, L13 |
 | `still_view_submits_none_of_its_passes` (étendu) | `Resolve` comprise | L3 |
 | `everything_is_given_back_when_turned_off` | §6 | L1 |
+| `vendor_sdk_is_never_loaded_in_the_editor_process` | D11 : dans l'éditeur, aucune bibliothèque de fabricant n'est chargée tant que `upscale.vendor.in_editor_process` est faux ; dans le processus enfant de « Jouer », elle l'est | L6 |
 
 **Exemple exécutable.** `examples/p3-agrandissement` : la scène dense de `examples/p3-scene` (brief de
 P3), une caméra qui se promène puis s'arrête ; le terminal choisit la méthode, la fraction, la boucle,
@@ -253,30 +254,34 @@ possible ; aucune image d'un autre jeu).
 
 | Lot | Essais | Bancs | Mires |
 |-----|--------|-------|-------|
-| L1 contrat et socle | §3.20 quater (gigue, biais), §3.43 quater (fraction fixe), `upscale_off_costs_nothing`, `method_is_resolved_once_per_image`, `two_methods_never_crash_and_the_refusal_is_said` | — | `scale-render` (rien ne change sans agrandisseur) |
-| L2 accumulateur | §3.13, §3.18, `every_variant_is_prepared_at_load`, `no_mean_or_deviation_of_colour_in_the_rejection` | B1, B2, B4, B17 | `motion-reprojection`, `fine-detail-flicker`, `ghost-resolve` |
-| L3 coupures et gel | §3.15, §3.19, §3.20 | B5 | `motion-reprojection` (coupures), `scale-render` (repos) |
-| L4 résolution dynamique | §3.43 quater | B11 | `ghost-resolve` en résolution variable |
-| L5 éditeur | parité du panneau, `debug_view_is_absent_from_production` | — | — |
-| L6 MetalFX | §3.51 ter | B1, B2, B17 (MetalFX) | `ghost-resolve`, `fine-detail-flicker` sous MetalFX |
-| L7 à L9 fabricants | §3.51 ter (sur le backend de référence avec un faux SDK) | conçus sans être mesurés | — |
-| L10 capture | `dataset_capture_runs_off_the_image`, `dataset_targets_are_the_reference_mode` | — | — |
-| L11 outil d'entraînement | `training_uses_the_same_mix_as_the_engine` | B12 | — |
-| L12 étage 2 | §3.36 quinquies | B1, B2, B3, B13, B15 | les trois mires de L2 |
-| `mires-agrandissement-traine` | la mire verte et son mutant rouge | — | `ghost-resolve` |
-| `bench-cmp-agrandissement` | — | `bench/cmp-agrandissement` | — |
+| `image-temporelle-L1-contrat` | §3.20 quater (gigue, biais), §3.43 quater (fraction fixe), `upscale_off_costs_nothing`, `method_is_resolved_once_per_image`, `two_methods_never_crash_and_the_refusal_is_said`, `off_method_renders_at_output_definition` | — | `scale-render` (rien ne change sans agrandisseur) |
+| `image-temporelle-L2-accumulateur` | §3.13, §3.18, `every_variant_is_prepared_at_load`, `no_mean_or_deviation_of_colour_in_the_rejection`, `mass_rejection_cuts_without_a_readback_wait`, `debug_view_is_absent_from_production` | B1, B2, B4, B17 | `motion-reprojection`, `fine-detail-flicker`, `ghost-resolve` |
+| `image-temporelle-L3-coupures-et-gel` | §3.15, §3.19, §3.20 | B5 | `motion-reprojection` (coupures), `scale-render` (repos) |
+| `image-temporelle-L4-resolution-dynamique` | §3.43 quater | B11 | `ghost-resolve` en résolution variable |
+| `image-temporelle-L5-editeur` | parité du panneau ; chaque mode existant de la section « Résolution » écrit les réglages de la table du §9 | — | — |
+| `image-temporelle-L6-socle-des-fabricants` | §3.51 ter, sur le double de fabricant | — | — |
+| `image-temporelle-L7-metalfx` | §3.51 ter, essais de frontière | B1, B2, B17 (MetalFX) | `ghost-resolve`, `fine-detail-flicker` sous MetalFX |
+| `image-temporelle-L8-dlss` à `image-temporelle-L10-xess` | `adapter_conventions_match_the_sdk` sur le double ; essai de chargement sauté et dit sans la bibliothèque | conçus sans être mesurés | — |
+| `image-temporelle-L11-capture-de-donnees` | `dataset_capture_runs_off_the_image`, `dataset_targets_are_the_reference_mode` | — | — |
+| `image-temporelle-L12-outil-d-entrainement` | `training_uses_the_same_mix_as_the_engine` | B12 | — |
+| `image-temporelle-L13-reseau` | §3.36 quinquies | B1, B2, B3, B13, B15 | les trois mires de L2 |
+| `image-temporelle-L14-mire-de-traine` | la mire verte et son mutant rouge | — | `ghost-resolve` |
+| `image-temporelle-L15-banc-de-comparaison` | — | `bench/cmp-agrandissement` | — |
 
-### Le faux SDK, pour essayer les adaptateurs sans le matériel
+### Le double de fabricant, pour essayer les adaptateurs sans le matériel
 
 DLSS, FSR et XeSS ne tournent pas sur la machine de mesure (DEC-148 : conçus sans être mesurés). Leurs
-adaptateurs sont tout de même **essayés à chaque contrôle**, contre un **faux SDK** :
+adaptateurs sont tout de même **essayés à chaque contrôle**, contre un **double** écrit en Rust sûr,
+**au niveau d'un trait Rust**, jamais au niveau de l'interface C (DEC-083 : aucun `unsafe` hors d'une
+crate-frontière inscrite).
 
 | Point | Règle |
 |-------|-------|
-| où | un module d'aide d'essai de `t3dd_upscale` (`src/test_support.rs`, sous les deux barrières de `07-conventions-rust.md` : option `test-support`, `debug_assertions`) |
-| ce qu'il fait | il réalise l'interface C attendue par la frontière, sur le backend de référence de `gpu` : il lit les entrées, applique l'agrandisseur `simple`, déclare une mémoire choisie par l'essai, peut échouer sur demande |
-| ce qu'il prouve | conversions des conventions (§3.50), états du graphe (§3.44 bis), refus d'une sortie fausse, budget de mémoire et descente de mode (§3.45), `flush` |
-| ce qu'il ne prouve pas | la qualité et le coût du vrai SDK : « conçu sans être mesuré », dit dans chaque rapport |
+| la couture | chaque crate-frontière (`t3dd_dlss_bridge`, `t3dd_fsr_bridge`, `t3dd_xess_bridge`, la partie MetalFX de `t3dd_metal_bridge`) offre son SDK derrière un trait sûr commun, `VendorSdk` (déclaré dans `t3dd_upscale`, `src/vendor.rs`, lot L6) : créer une instance, l'évaluer dans la passe, lire la mémoire et sa source, libérer avec ou sans l'indice de libération, arrêter ; tout l'`unsafe` reste dans la frontière |
+| l'adaptateur | il ne parle qu'au trait `VendorSdk` ; il ne voit jamais l'interface C |
+| le double | `VendorDouble` réalise `VendorSdk` en Rust sûr, sur le backend de référence de `gpu` : il lit les entrées que la passe de conversion de l'adaptateur a préparées, applique l'agrandisseur `simple`, garde une mémoire globale et un cache réglés par l'essai (pour imiter le §3.14 de DLSS), peut échouer sur demande ; il vit dans `t3dd_upscale` (`src/vendor_double.rs`, lot L6), sous les deux barrières de `07-conventions-rust.md` (option `test-support`, `debug_assertions`) |
+| ce qu'il prouve | les conventions converties (§3.50 : l'essai lit les entrées converties et les compare aux valeurs attendues pour chaque SDK), les états du graphe (§3.44 bis), le refus d'une sortie fausse, la mesure globale, le budget et sa règle (§3.45), `flush` avec et sans arrêt |
+| ce qu'il ne prouve pas | la qualité, le coût et la stabilité du vrai SDK : « conçu sans être mesuré », dit dans chaque rapport |
 
 Chaque frontière (`t3dd_dlss_bridge`, `t3dd_fsr_bridge`, `t3dd_xess_bridge`) a aussi un essai qui
 **charge** la vraie bibliothèque quand elle est présente sur la machine (sinon l'essai est sauté et le
@@ -296,5 +301,5 @@ dit), pour que la première machine Windows qui la porte la vérifie sans change
 Ces essais tournent sur la machine de mesure (Metal), dans le profil des essais de la frontière
 (`bridge-alloc`), comme les essais existants de `t3dd_gpu_metal`.
 
-Un essai de frontière qui échoue bloque la fusion du lot L6 ; il ne bloque aucun autre lot, puisque
+Un essai de frontière qui échoue bloque la fusion du lot L7 ; il ne bloque aucun autre lot, puisque
 MetalFX est un module éteint par défaut et que la vue garde son repli `accumulate`.

@@ -35,9 +35,9 @@ partagent une cible (spec INV-2).
 
 | Mode | Fraction | Pour qui |
 |------|----------|----------|
-| `fixed` | `upscale.fraction` | un projet qui veut une fraction connue, les bancs, les films |
-| `pixel_budget` (défaut) | la plus grande fraction `k / D` telle que les pixels de rendu ne dépassent pas `upscale.fraction.render_megapixels` (valeur par niveau), bornée par `[f_min, f_max]` | une règle qui suit l'écran lu, sans mesure de temps (DEC-105) |
-| `dynamic` | décidée chaque image par la boucle de §3.38, dans `[f_min, f_max]` | le jeu, à cadence tenue |
+| `fixed` | `upscale.fraction` | les films (rendu image par image vers des fichiers : la sortie de film pose `fixed`, DEC-336), les bancs, un projet qui veut une fraction connue |
+| `pixel_budget` | la plus grande fraction `k / D` telle que les pixels de rendu ne dépassent pas `upscale.fraction.render_megapixels` (valeur par niveau), bornée par `[f_min, f_max]` | une règle qui suit l'écran lu, sans mesure de temps (DEC-105) |
+| `dynamic` (**défaut**, DEC-336) | décidée chaque image par la boucle de §3.38, dans `[f_min, f_max]` | le jeu, à cadence tenue ; sans mesure de temps ou sans R-U1, la vue tombe sur `pixel_budget`, dit (`upscale.dynamic.status`, `blocked`) |
 
 **Défaut de `render_megapixels`**, par niveau : à mesurer (B11 et `bench/cmp-agrandissement`). Point
 de départ, une notion de Trillion3D : fraction 0,5 à partir de 4K, environ 0,73 en 1080p, 1 à 720 px
@@ -95,12 +95,22 @@ reste. Deux paramètres, une mise à jour de quelques multiplications par image,
 6. garde-fou : si deux images mesurées de suite dépassent le budget (upscale.dynamic.panic_images),
    baisser de upscale.dynamic.panic_steps pas sans attendre le modèle ; le modèle n'est pas remis à
    zéro, l'historique de l'image non plus (T-RND-49 : « sans remise à zéro de l'historique »)
+7. borne de fréquence (EX-9, promesse de la spec gardée, DEC-264) : au plus
+   upscale.dynamic.max_changes_per_second changements par seconde de temps réel (défaut 30, à mesurer
+   B11 ; bornes 1 à 120) ; le garde-fou de l'étape 6 a droit à un changement de plus dans la fenêtre ;
+   un changement refusé par la borne est compté et repris à la première place libre
 ```
 
 **Pourquoi une montée lente et une baisse rapide.** Une image hors budget se voit (saccade) ; une
 image un peu moins nette ne se voit presque pas. L'hystérésis (`up_margin`, défaut 0,05 ; `up_hold_ms`,
 défaut 500, à mesurer) empêche l'oscillation. Notion de Trillion3D : « remonte en un coup 4 s après » ;
 ici la montée est par pas et plus tôt, parce que la mesure est exacte (§3.39).
+
+**Une politique remplaçable** (EX-10). La décision des étapes 1 à 6 est la politique `measured`
+(`FractionController`), une réalisation du trait `FractionPolicy` (§4). Un jeu ou un module peut
+enregistrer la sienne (`register_fraction_policy`) et la choisir par `upscale.dynamic.policy`. Le
+module, pas la politique, garde les bornes de fraction (INV-4) et la borne de fréquence (étape 7) : une
+politique ne peut pas les franchir. Essai `a_registered_policy_cannot_break_the_bounds`.
 
 **Ce que la boucle ne fait pas.** Elle ne compte jamais une image générée (DEC-155) : le temps mesuré
 est celui des images rendues. Elle ne monte pas la fraction au-delà de ce que l'agrandisseur publie.
@@ -165,7 +175,8 @@ exige que la plateforme retire elle-même ces bulles (spec TSR-F3).
 ### 3.40 Le garde-fou de 120 images par seconde
 
 Le but du mainteneur est 120 images **rendues** par seconde (C-10, étude §1). Le garde-fou (§3.38,
-étape 6) réagit en **une image de mesure** après le deuxième dépassement, sans période minimale.
+étape 6) réagit en **une image de mesure** après le deuxième dépassement ; il a droit à un changement
+de plus que la borne de fréquence (§3.38, étape 7).
 L'app de référence attend deux images hors budget puis vide l'historique de son heuristique et change
 sans période minimale (spec TSR-F3) ; ici, le modèle est gardé (il sait déjà la part fixe) et seule la
 fraction baisse : la remontée suivante n'a pas à réapprendre.
@@ -275,6 +286,8 @@ Ces seuils sont des **propositions** ; la fiche du banc les fixe avec le mainten
 | `panic_lowers_without_resetting_the_model` | §3.38 étape 6 | L4 |
 | `generated_images_are_never_measured` | DEC-155 | L4 |
 | `dynamic_is_blocked_and_said_without_timing` | §3.39 | L4 |
+| `fraction_changes_respect_the_frequency_bound` | §3.38, étape 7 : jamais plus de `max_changes_per_second` dans une fenêtre d'une seconde, garde-fou compris à un près | L4 |
+| `a_registered_policy_cannot_break_the_bounds` | EX-10 : une politique enregistrée qui demande une fraction hors bornes ou trop souvent est bornée par le module | L4 |
 | `dynamic_without_scaled_extent_stays_on_pixel_budget` | §3.37, sans R-U1 | L4 |
 | `fraction_change_recompiles_nothing` | sous la capacité, aucune compilation (compte de `render_graph.stats`) | L4 |
 
@@ -283,14 +296,15 @@ Réglages de cette partie (table complète au §9) : `upscale.fraction.mode`, `u
 `upscale.fraction.render_megapixels`, `upscale.dynamic.budget_ms`, `upscale.dynamic.headroom`,
 `upscale.dynamic.forgetting`, `upscale.dynamic.up_margin`, `upscale.dynamic.up_hold_ms`,
 `upscale.dynamic.panic_images`, `upscale.dynamic.panic_steps`,
-`upscale.dynamic.coarse_timing_headroom`, `upscale.view.fraction_weight`.
+`upscale.dynamic.coarse_timing_headroom`, `upscale.dynamic.max_changes_per_second`,
+`upscale.dynamic.policy`, `upscale.view.fraction_weight`.
 
 ### 3.43 ter Face à Unreal, pour cette partie
 
 | Unreal fait | Nous faisons | Gain attendu | Banc |
 |-------------|--------------|--------------|------|
 | coût proportionnel aux pixels, que le code dit faux (TSR-F3) | coût = part fixe + part par pixel, estimées en continu | prédiction juste : moins de sur-baisse | B11 « sur-baisse » |
-| changement au plus toutes les huit images (INV-12) | aucune période minimale : la gigue et l'historique supportent tout changement | réaction dès l'image mesurée | B11 « images hors budget » |
+| changement au plus toutes les huit images (INV-12) | borne de fréquence réglable, `max_changes_per_second` (défaut 30 : à 120 Hz, au plus un changement toutes les quatre images, deux fois plus vif) ; la gigue et l'historique ne l'exigent plus | réaction plus rapide, stabilité gardée | B11 « images hors budget » |
 | décision avec au moins une image de retard, sans savoir laquelle | chaque mesure porte son numéro ; les mesures d'une ancienne fraction sont jetées | aucune erreur d'attribution | B11 « retard simulé » |
 | seuil de changement de 2 %, montée amortie à 90 % du chemin | montée d'un pas après une tenue mesurée, baisse immédiate | aucune oscillation | B11 « oscillation » |
 | panique : vidage de l'historique de mesure | garde-fou sans vidage : le modèle est gardé | remontée sans réapprentissage | B11 « marches » |
@@ -298,5 +312,5 @@ Réglages de cette partie (table complète au §9) : `upscale.fraction.mode`, `u
 | la plateforme doit retirer les bulles de temps | somme des portées de l'image | mesure juste sur tous les chemins | B11 |
 | la résolution dynamique est « non supportée » sans mesure fiable | `pixel_budget` en repli, dit | une fraction juste partout | `dynamic_is_blocked_and_said_without_timing` |
 
-Le mode `dynamic` reste éteint par défaut au niveau « sans plafond » des films (`fixed` y garde des images
-reproductibles), et allumé par défaut aux autres niveaux du jeu dès que R-U1 est fusionné.
+DEC-336 : le mode `dynamic` est le défaut aux niveaux de jeu ; la sortie de film pose `fixed` pour des
+images reproductibles. Un seul défaut, `dynamic`, dans la table des réglages (§9).

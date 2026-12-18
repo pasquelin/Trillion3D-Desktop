@@ -73,6 +73,33 @@ Règle de DEC-323 : ce qui existe se référence, ne se réécrit pas. Chaque li
 | Le panneau « Qualité » de l'éditeur et sa section « Résolution » | `crates/t3dd_editor/src/panels.rs` (`QUALITY_SECTIONS`) | ses lignes d'agrandissement y vont (§9, « Dans l'éditeur ») |
 | La crate vide `t3dd_upscale`, son manifeste | `crates/t3dd_upscale/Cargo.toml` | la crate de ce design ; le lot L1 repointe son champ `design` vers ce fichier |
 
+### 3.2 bis Ce que l'éditeur a déjà : six modes et deux champs, reliés aux réglages
+
+Le panneau « Qualité » de l'éditeur a **déjà** une section « Résolution » : six modes
+(`crates/t3dd_editor/src/panels.rs`, `RESOLUTION_MODES` et `RESOLUTION_SHARES`, lignes 1254 à 1268 ;
+parts par côté : aucune pour le mode du moteur, puis 100, 67, 59, 50 et 33 %, les fractions 1, 1/1,5,
+1/1,7, 1/2 et 1/3 de l'éditeur web) et deux champs, « Échelle » (33 à 100 %) et « Adaptative »
+(interrupteur, éteint) (`crates/t3dd_editor/src/sample_data.rs`, `RESOLUTION_FIELDS`, ligne 955). Ce
+design **ne crée ni mode ni champ**. Il dit quel réglage chacun écrit ; le lot L5 branche ces lignes
+existantes sur les réglages (aujourd'hui, ce sont des données d'exemple).
+
+| Ligne existante de l'éditeur | Part par côté | Réglages écrits |
+|------------------------------|---------------|-----------------|
+| `ModeStandard` (celui du moteur) | aucune | `upscale.fraction.mode` revient à son défaut (DEC-336 : `dynamic` aux niveaux de jeu, `fixed` pour les films) ; `upscale.method = auto` |
+| `ModeNative` | 100 % | `upscale.fraction.mode = fixed`, `upscale.fraction = 16/16` ; `upscale.vendor.quality = quality` |
+| `ModeSharp` | 67 % | `fixed`, `11/16` (0,6875 : le plus petit pas `k/16` au moins égal à la part) ; `upscale.vendor.quality = quality` |
+| `ModeMixed` | 59 % | `fixed`, `10/16` (0,625) ; `upscale.vendor.quality = balanced` |
+| `ModeFast` | 50 % | `fixed`, `8/16` ; `upscale.vendor.quality = performance` |
+| `ModeTurbo` | 33 % | `fixed`, `6/16` (0,375) ; `upscale.vendor.quality = ultra_performance` |
+| champ `QualityScale` (« Échelle ») | 33 à 100 % | `upscale.fraction` (le plus petit pas `k/D` au moins égal à la valeur) ; le mode passe à « personnalisé » dans la ligne affichée, sans mode neuf : seule la valeur se lit |
+| champ `QualityDynamic` (« Adaptative ») | — | `upscale.fraction.mode = dynamic` (allumé) ou `fixed` (éteint) |
+
+Les rapports 1, 1,5, 1,7, 2 et 3 sont aussi ceux que publie FSR 4.1.2 pour ses modes (« Scaling modes » :
+NativeAA, Quality, Balanced, Performance, Ultra performance ; manuel lu le 2026-12-18) : la
+correspondance avec `upscale.vendor.quality` en découle. Les
+réglages restent la seule source : un projet qui écrit `upscale.fraction` par commande voit la ligne
+du panneau suivre.
+
 ### 3.3 Qui possède quoi : les frontières avec les sujets voisins
 
 Aucun recouvrement. Une ligne par chose ; une seule colonne « possède » par ligne.
@@ -194,6 +221,16 @@ le renderer refait la contribution de la sortie (`014` §3.9), le graphe la reco
 garde l'ancienne méthode jusqu'à l'échange. Le changement coupe l'historique **seulement si
 l'identité change** (cause `method_changed`, EX-6).
 
+**`off`.** La méthode `off` veut dire « aucun agrandissement » : la vue rend à la définition de sa
+sortie (fraction 16/16 forcée, `upscale.fraction.*` sans effet et dit), sans gigue, sans historique ;
+la section `Resolve` ne déclare qu'une copie de la couleur de scène vers la couleur de vue (aucune
+passe si R-U2 fait des deux une seule texture quand les étendues sont égales). `off` ne passe jamais
+par la liste de repli : il est toujours admis. Les vues `Capture` et les reflets plans prennent `off`
+ou `simple` selon leur fraction. Essai `off_method_renders_at_output_definition`.
+
+**`metalfx_spatial`.** L'agrandisseur spatial de MetalFX, sans historique, derrière le même contrat
+(§3.46) ; admis seulement sur Metal, comme `simple` ailleurs.
+
 **`auto`.** La méthode `auto` vaut `accumulate` en P3. Elle vaudra `learned` sur les appareils où B1
 à B3 montrent un gain, par une règle sur les capacités lues, jamais par un nom de machine (DEC-148).
 Un fabricant n'entre dans `auto` que s'il gagne à la mesure (DEC-130, T-RND-44).
@@ -259,7 +296,7 @@ bloqué et dit** (`gpu.path_blocked`, `upscale.methods.list`).
 | étage 2, produit scalaire entier 8 bits empaqueté | modèle 6.4 (`dot4add`) | produit scalaire entier (noyau 1.3) | aucune instruction : chemin bloqué | kit | non | `cooperative_matrix` ou calcul 16 bits | demande G-U1 : capacité `int8_dot` ; conçu sans être mesuré sauf Metal (bloqué) |
 | étage 2, matrices coopératives | `shader_model_matrix` | `cooperative_matrix` | `tensor` (Metal 4), puis `simdgroup_matrix` | kit | — | calcul 16 bits, puis 32 bits | ligne existante de `gpu.md` ; Metal mesuré ici si le M2 Max porte `simdgroup_matrix` (lu au démarrage) |
 | temps de carte par sortie | `timestamp_query` | `timestamp_query` | `counter_heap` (M4), puis échantillons aux frontières | kit | `timestamp_query` | début et fin du command buffer | ligne existante ; sans elle la résolution dynamique est bloquée et dite |
-| calcul asynchrone (préparation pendant `Translucent`) | `compute_queue` | `compute_family` | `second_queue` | kit | — | file principale | ligne existante ; jamais présumé (`gpu.md` amendement 10 ligne 7) |
+| calcul asynchrone (préparation pendant `Translucent`) | `compute_queue` | `compute_family` | `second_queue` | kit | — | file principale | ligne existante ; jamais présumé (`gpu.md`, ligne `async_compute` de la table des capacités) |
 | MetalFX temporel | — | — | cadre système | — | — | `accumulate` | module éteint ; mesuré ici |
 | DLSS | SDK de NVIDIA | SDK de NVIDIA | — | — | — | `accumulate` | module éteint ; conçu sans être mesuré |
 | FSR (analytique 3.1 ou ML 4) | SDK d'AMD | SDK d'AMD (agrandisseur) | — | — | — | `accumulate` | module éteint ; conçu sans être mesuré ; portage vers Metal : non (§3.48) |
@@ -270,7 +307,7 @@ bloqué et dit** (`gpu.path_blocked`, `upscale.methods.list`).
 
 | Unreal fait | Nous faisons | Gain attendu | Banc ou essai qui le prouve |
 |-------------|--------------|--------------|------------------------------|
-| un upscaler tiers reçoit couleur, profondeur, vitesse, exposition, gigue et historique, sans masque (spec TSR-F1) | le contrat donne à tous les masques, la couche transparente, le fait « mouvement inconnu » et l'exposition, tous ignorables | un fabricant voit la transparence et les matières animées : moins de traînée | mire `ghost-resolve` avec MetalFX (lot L6) ; `vendor_ignores_unknown_inputs` |
+| un upscaler tiers reçoit couleur, profondeur, vitesse, exposition, gigue et historique, sans masque (spec TSR-F1) | le contrat donne à tous les masques, la couche transparente, le fait « mouvement inconnu » et l'exposition, tous ignorables | un fabricant voit la transparence et les matières animées : moins de traînée | mire `ghost-resolve` avec MetalFX (lot L7) ; `vendor_ignores_unknown_inputs` |
 | deux upscalers posés ensemble ou trop tôt : assertion et arrêt (spec TSR-F10) | une règle de choix et une liste de repli, chaque refus dit | aucun plantage ; le choix se lit | `two_methods_never_crash_and_the_refusal_is_said` |
 | la méthode d'anticrénelage est redécidée dans trois fichiers (spec §12) | une seule résolution, au point de service, lisible par commande | un seul endroit où lire le choix | `upscale.status` ; `method_is_resolved_once_per_image` |
 | un upscaler tiers doit produire les copies réduites, sinon le chemin général les refait (spec §5) | aucune copie réduite ici ; un seul chemin, dans `024`, pour tous | aucun agrandisseur n'est pénalisé | B6 de `024` |

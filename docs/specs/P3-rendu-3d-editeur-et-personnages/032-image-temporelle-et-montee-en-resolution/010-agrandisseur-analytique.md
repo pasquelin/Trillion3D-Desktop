@@ -214,19 +214,19 @@ référence décline chaque passe par taille d'onde, précision, alpha et qualit
 
 ### 3.27 La mémoire et le coût
 
-**Mémoire par vue** (calcul sur les formats ; à vérifier par B17). Sortie 3840 × 2160, fraction 0,67
-(rendu 2573 × 1447) :
+**Mémoire par vue** (calcul sur les formats ; à vérifier par B17). Sortie 3840 × 2160, fraction 11/16 = 0,6875
+(rendu 2640 × 1485) :
 
 | Ressource | Octets par pixel | Pixels | Total |
 |-----------|------------------|--------|-------|
 | `accum_color` (une couche vivante entre deux images) | 4 | 8,29 M | 33,2 Mo |
 | `accum_weight` | 1 | 8,29 M | 8,3 Mo |
-| `nearest_depth` | 4 | 3,72 M | 14,9 Mo |
-| **historique persistant** | | | **56,4 Mo** |
-| transitoires de l'image (`dilated_motion`, `prep_flags`) | 6 | 3,72 M | 22,3 Mo, aliasés par le graphe |
+| `nearest_depth` | 4 | 3,92 M | 15,7 Mo |
+| **historique persistant** | | | **57,2 Mo** |
+| transitoires de l'image (`dilated_motion`, `prep_flags`) | 6 | 3,92 M | 23,5 Mo, aliasés par le graphe |
 
 Les couches d'avant vivent pendant l'image jusqu'à leur dernière lecture ; le graphe place d'autres
-transitoires dans leurs trous (`012`). L'app de référence, même sortie et même fraction, niveau Epic
+transitoires dans leurs trous (`012`). L'app de référence, même sortie, fraction 67 % (la plus proche de 11/16 dans la spec), niveau Epic
 (calcul de la spec §7) : environ **740 Mo** avec résurrection, **200 Mo** sans. Rapport : **3,5 à
 13 fois moins**.
 
@@ -283,7 +283,7 @@ contrat, deux filtres, un choix mesuré.
 
 **Le mode de référence** est celui de `014` (§3.19 de `014`) : échelle 1, N échantillons décalés
 accumulés en flottants 32 bits, sans historique. Il **prend la suite de gigue de ce design**
-(`JitterPlan::sequence`, §4), avec `N` = `render.reference.samples`. Aucune seconde écriture de la
+(`JitterPlan::sequence`, §4), avec `N` = l'argument `samples` de la commande `render.reference.render` de `014`. Aucune seconde écriture de la
 gigue.
 
 ### 3.28 bis Face à Unreal, pour cette partie
