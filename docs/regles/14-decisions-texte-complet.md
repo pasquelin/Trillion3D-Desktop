@@ -1028,3 +1028,23 @@ Questionnaire sur `367-sequenceur-et-navigation/004-etude-reference.md`, section
 | Q-8 film | évalué sur un monde isolé ; effets à état préchauffés dans un historique propre ; toute image se recalcule seule |
 | Q-9 reprise | à l'image écrite |
 | Q-11 maillage de navigation (pour la spec de navigation) | cuit avec le monde, corrigé par tuile en jeu sous un budget par image |
+
+## DEC-358 — interface en jeu, réseau, film (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| 016 panneaux du monde | le quad est composé à chaque image ; la texture n'est repeinte que si elle est sale (tient DEC-292 et EX-12) |
+| 016 focus à la manette | liens déclarés et score spatial calculé à l'entrée ; aucune carte de focus précalculée (hors US 10,592,070) |
+| 016 Parley et Skrifa | montés ensemble au premier lot texte, avec un banc avant et après |
+| 016 Slug | encodeur écrit en Rust ; `hb-gpu` sert seulement d'oracle de test |
+| 016 voix | trait `Speech` et voix des plateformes |
+| 016 sous-titres | actifs par défaut, 46 px au moins à 1080p, fond semi-opaque, nom du locuteur |
+| 028 Q-26 objets lointains | trois paliers partagés de précision et de cadence ; point de vue posé par le serveur |
+| 028 Q-27 codeur | codeur à intervalles par type, résidu prédit |
+| 028 Q-28 cadence | 60 envois par seconde, 120 réglable ; valeur finale par banc |
+| 028 Q-29 arrivée | photo initiale complète, proches d'abord, puis les écarts (hors US 11,810,245) |
+| 028 Q-30 empreintes | jamais aux clients livrés ; serveur, bots et tests seulement (hors US 12,814,403) |
+| 367 encodeur AV1 | aucun dans le moteur ; suites d'images et encodeurs du système, repli visible |
+| 367 effet sans classe d'état | refusé en film ; il se déclare pur, à points de contrôle ou en cache |
+| 367 OpenAPV | module éteint, après lecture des brevets |
+| 367 compression EXR | ZIP sans perte pour le final ; DWAB pour les aperçus |
