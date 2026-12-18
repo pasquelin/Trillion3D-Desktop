@@ -156,13 +156,16 @@ struct Left {
     targets: Vec<EntityHandle>,
 }
 
-/// A target and a source that follows it in `world`.
-fn pair(world: &mut World) -> Outcome<(EntityHandle, EntityHandle)> {
+/// A target and a source linked to it by `link` in `world`.
+fn pair<L: Component + Reflect>(
+    world: &mut World,
+    link: &L,
+) -> Outcome<(EntityHandle, EntityHandle)> {
     let mut values = t3dd_ecs::ReflectedValues(&[(Health::DECL, &Health(1))]);
     let target = world.create_now(&mut values)?;
     let mut values = t3dd_ecs::ReflectedValues(&[(Health::DECL, &Health(2))]);
     let source = world.create_now(&mut values)?;
-    world.relate_now(type_key::<Follows>(world)?, source, target, &Follows)?;
+    world.relate_now(type_key::<L>(world)?, source, target, link)?;
     Ok((target, source))
 }
 
@@ -182,14 +185,14 @@ fn left(world: &World, source: EntityHandle) -> Outcome<Left> {
 
 /// Destroys the target of a new pair at once.
 fn destroyed_at_once(world: &mut World) -> Outcome<Left> {
-    let (target, source) = pair(world)?;
+    let (target, source) = pair(world, &Follows)?;
     world.destroy_now(target)?;
     left(world, source)
 }
 
 /// Destroys the target of a new pair by the plan of the deferred changes.
 fn destroyed_by_the_plan(world: &mut World) -> Outcome<Left> {
-    let (target, source) = pair(world)?;
+    let (target, source) = pair(world, &Follows)?;
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| deferred.destroy(target))?;
@@ -329,11 +332,7 @@ fn a_renamed_link_never_takes_the_rule_of_another() -> Outcome {
     let mut world = copies_for(world_of(&RENAMED)?, &mut registry)?;
     let mut delta = version(&mut registry, "ties", OnTargetDestroyed::DestroySource, 1)?;
     world.apply_settings_delta(&mut delta)?;
-    let mut values = t3dd_ecs::ReflectedValues(&[(Health::DECL, &Health(1))]);
-    let target = world.create_now(&mut values)?;
-    let mut values = t3dd_ecs::ReflectedValues(&[(Health::DECL, &Health(2))]);
-    let source = world.create_now(&mut values)?;
-    world.relate_now(type_key::<Tied>(&world)?, source, target, &Tied)?;
+    let (target, source) = pair(&mut world, &Tied)?;
     world.destroy_now(target)?;
     assert!(
         world.contains(source),
