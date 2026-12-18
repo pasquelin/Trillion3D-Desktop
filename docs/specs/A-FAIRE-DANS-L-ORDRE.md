@@ -5,10 +5,10 @@
 > Ordre des étapes : celui du mainteneur du 2026-12-16 (le socle d'abord : boucle d'image → rendu de base → scènes → éditeur sur le moteur → pas 11 ; aucun module en plus avant l'étape 5). Dans une étape, l'ordre est celui des cases ci-dessous : cette page est la seule liste d'ordre. Ce que chaque lot est (contenu, fichiers, dépendances, critère de fin), sans ordre : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` pour P1, `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md` pour P2. Une case par dossier de spec ; un dossier `NNN-…` coché a sa spec écrite (design `VALIDÉ`) ou son lot fusionné.
 
 ## Étape 1 — finir la boucle d'image
-- [ ] [`frame-L7`](P1-coeur-du-moteur/092-boucle-d-image-piste-principale-et-rejeu) — piste principale, rejeu exact, C-2 des transitions — **en cours**
+- [x] [`frame-L7`](P1-coeur-du-moteur/092-boucle-d-image-piste-principale-et-rejeu) — piste principale, rejeu exact, C-2 des transitions — fusionné le 2026-12-18
 - [x] [`frame-publication-sans-allocation`](P1-coeur-du-moteur/341-boucle-d-image-publication-sans-allocation) — zéro allocation pendant l'image sous naissances et morts — fusionné le 2026-12-18
 - [ ] [`ecs-vidage-sans-colonnes`](P1-coeur-du-moteur/059-monde-vidage-sans-reparcours) — le vidage de S5 ne reparcourt pas ce que les nœuds des magasins ont vidé : World::trim gag
-- [ ] [`frame-L7-suite`](P1-coeur-du-moteur/343-boucle-d-image-reste-de-la-piste-principale) — ce que frame-L7 laisse : `frame.output.rate_hz`, étage d'essai, lockstep, B6, `every_ticks`, StepValues, deux allocations C-2 (créé le 2026-12-17, amendement frame 70)
+- [ ] [`frame-L7-suite`](P1-coeur-du-moteur/343-boucle-d-image-reste-de-la-piste-principale) — ce que frame-L7 laisse : `frame.output.rate_hz`, étage d'essai, lockstep, B6, `every_ticks`, StepValues, deux allocations C-2 (créé le 2026-12-17 ; contenu : spec 343)
 
 ## Étape 2 — le rendu de base (jusqu'à la première image 3D)
 - [x] [`graphe-L1`](P3-rendu-3d-editeur-et-personnages/325-graphe-de-rendu-passes-et-pipelines) — les passes déclarées, la liste des pipelines de chaque forme

@@ -1,7 +1,7 @@
 # 092 — `frame-L7`
 
 - **Famille** : P1
-- **État** : EN COURS
+- **État** : FUSIONNÉ le 2026-12-18
 - **Ce que c'est** : piste principale, sortie d'essai, rejeu, C-2 des transitions ; seconde passe : script imag
 
 ## La ligne du plan, telle qu'écrite
@@ -36,6 +36,6 @@ Ces précisions remplacent l'ancien amendement frame 70 (DEC-322). Aucune promes
 
 **Le rejeu mené par l'hôte.** L'essai soumet chaque ligne du script au pas qu'il dit (`ScriptRun::submit_due`, dans un système exclusif des essais). C'est aujourd'hui le seul chemin exact : `script.run` ne l'est pas encore (spec 343, point 6).
 
-**Vérification.** Relecture complète en deux tours (commits `c40d5c170` à `ed2521690`). L'agent qui conduit écrit ici la conformité et `tools/check.sh` à la fusion.
+**Vérification.** Relecture complète en deux tours (commits `c40d5c170` à `ed2521690`). Retouches de la conformité relues (un tour, propre). Conformité : quatre écarts majeurs et six mineurs, tous corrigés (specs 092 et 343, renvois et constantes des essais). `tools/check.sh` passé le 2026-12-18 après la fusion de `develop`.
 
 **Reste dû**, sans promesse retirée : voir `frame-L7-suite` (spec 343).

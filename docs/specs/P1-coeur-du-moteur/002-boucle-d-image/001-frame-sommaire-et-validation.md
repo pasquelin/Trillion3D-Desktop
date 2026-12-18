@@ -183,15 +183,15 @@ chaque pas, que ce qui a changé, jamais à chaque image), et la **latence d'ent
 ### 3.9 Publication par pas et interpolation
 [004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
 ### 3.10 La scène immobile : la simulation s'endort et le dit
-[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
+[005-scene-immobile-et-latence.md](005-scene-immobile-et-latence.md)
 ### 3.11 Le rejeu exact
-[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
+[005-scene-immobile-et-latence.md](005-scene-immobile-et-latence.md)
 ### 3.12 La latence, de l'entrée à l'image (B3)
-[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
+[005-scene-immobile-et-latence.md](005-scene-immobile-et-latence.md)
 ### 3.13 Ce que P1 livre et mesure, ce qui est prévu pour P2
-[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
+[005-scene-immobile-et-latence.md](005-scene-immobile-et-latence.md)
 ### 3.14 Ce que le design ne suppose pas de la machine (DEC-105)
-[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
+[005-scene-immobile-et-latence.md](005-scene-immobile-et-latence.md)
 ### 3.15 Le multijoueur par défaut : un pas rejouable, deux pistes, la resimulation (DEC-136)
 [006-multijoueur-par-defaut.md](006-multijoueur-par-defaut.md)
 ### 3.16 Seconde passe : le temps du film, les horloges dirigées, plusieurs sorties, le rythme par plateforme, les familles à budget, le débogage
