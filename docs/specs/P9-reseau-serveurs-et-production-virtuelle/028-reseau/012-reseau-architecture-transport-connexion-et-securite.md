@@ -55,11 +55,11 @@ piste, l'autorité et la paire locale sont du socle de P1 : la logique de jeu es
 |-------|:---:|---------|-----------|:---:|
 | `t3dd_net_wire` | 1 | en-têtes, champs codés à longueur variable, acquittements, codeur à intervalles et modèles, jeton (format, ouverture par un trait), messages de contrôle et de session, table des types, codes d'erreur ; fonctions pures `octets → Result`, cibles de fuzz | aucune crate du moteur | non |
 | `t3dd_net` | 4 | module `net` : trait `NetTransport`, bouclage mémoire, simulateur de conditions, fil réseau, connexions, admission, reprise, `ClockSync`, `InputReserve`, découverte locale, quotas d'appels, commandes et réglages `net.*` | `t3dd_net_wire`, `t3dd_command`, `t3dd_settings`, `t3dd_module`, `t3dd_frame`, `t3dd_collections`, `t3dd_base` | non |
-| `t3dd_net_quic` | 5 | réalisations QUIC natif (quinn) et WebTransport serveur et client (wtransport) ; vérificateur de certificat par empreinte | `t3dd_net`, `quinn`, `wtransport`, `rustls`, fournisseur de chiffrement (question §13.4) | non (les dépendances en ont) |
+| `t3dd_net_quic` | 5 | réalisations QUIC natif (quinn) et WebTransport serveur et client (wtransport) ; vérificateur de certificat par empreinte | `t3dd_net`, `quinn`, `wtransport`, `rustls`, `ring` (DEC-360) | non (les dépendances en ont) |
 | `t3dd_net_websocket` | 5 | repli WebSocket natif, serveur et client | `t3dd_net`, `tungstenite`, `tokio-rustls` | non |
 | `t3dd_net_browser` | 5 | client WebTransport et WebSocket dans un navigateur, `wasm32` seulement | `t3dd_net`, `web-sys`, `js-sys`, `wasm-bindgen` | non |
 | `t3dd_replication` | 4 | description du fil, détection par destinataire, filtres, priorité, paliers, écrivains, lecteurs, appels, prédiction, copies distantes, modes des corps, compensation de latence, coûts | `t3dd_net`, `t3dd_net_wire`, `t3dd_ecs`, `t3dd_reflect`, `t3dd_frame`, `t3dd_command`, `t3dd_physics` (porte du rejeu et des requêtes), `t3dd_math` | non |
-| `t3dd_server` | 5 | module `server` : canaux, cycle de vie, saturation, passage en deux temps, photo périodique, spectateurs et enregistrement, client du plan de contrôle | `t3dd_replication`, `t3dd_net`, `t3dd_net_wire`, `t3dd_frame`, `t3dd_ecs`, `t3dd_scene` | non |
+| `t3dd_server` | 5 | module `server` : canaux, cycle de vie, saturation, passage en deux temps, photo périodique, spectateurs et enregistrement, client du plan de contrôle | `t3dd_replication`, `t3dd_net`, `t3dd_net_wire`, `t3dd_frame`, `t3dd_ecs`, `t3dd_scene`, `tonic` (plan de contrôle gRPC, DEC-360), `hyper` (sondes de Kubernetes) | non |
 
 `t3dd_net` et `t3dd_replication` existent (manifestes seuls ; métadonnée `design` à pointer sur ce
 fichier par le lot `reseau-transport-interface`). Les cinq autres sont neuves ; leurs noms ont été
@@ -170,75 +170,6 @@ réception, le décodage et l'application, bornés par le budget de la frontièr
 | `join`, `scripted_player` | une `predicting` | une connexion |
 | `server` | une `authority` par canal | écoute, connexions, plan de contrôle facultatif |
 
-## 5. Modèle d'exécution
-
-| Travail | Où | Quand | Synchronisation |
-|---------|----|-------|-----------------|
-| lire et écrire les sockets ; QUIC, TLS, WebTransport | fil réseau (`tokio` `current_thread`, un exécuteur par fil) | en continu | aucune avec la frame : anneaux `SpscRing` par connexion, un producteur et un consommateur |
-| décoder un datagramme d'entrées ; appeler la porte | fil réseau | à l'arrivée | la porte de P1 (hors de la frame, `commandes.md` §3.16) ; la table des actions datées de la piste |
-| poser un acquittement d'état | fil réseau | à l'arrivée | anneau d'acquittements de la connexion |
-| vider les acquittements | nœud exclusif « acquis » de la phase `send` | aux pas qui envoient | entrée possédée |
-| quantifier par palier | un nœud parallèle par magasin répliqué | aux pas qui envoient, si la version du type a bougé | lecture de sa part du stockage (`StorageShare`) ; écriture dans sa colonne quantifiée seule |
-| ranger les changements par cellule | même nœud | idem | un seau par (magasin, cellule), écrit par son seul nœud |
-| écrire pour une connexion | une tâche par connexion, parallèle | aux pas qui envoient | lecture des colonnes quantifiées et des seaux (en lecture partagée après les nœuds de quantification) ; écriture dans l'état de sa seule connexion |
-| appliquer un lot reçu | nœud 1 du client, étape (e) | à chaque pas qui a un lot | exclusif ; sous le budget de la frontière |
-| décider une correction | `TrackHook` du client | avant le lot suivant | P1 |
-| canaux, cycle de vie, photo | lot de service de chaque piste ; tâche de fond pour l'écriture | rares | P1 |
-
-**Pourquoi le fil réseau n'est pas un worker.** `quinn` exige un exécuteur asynchrone (`tokio` par
-défaut) ; le moteur interdit l'asynchrone dans le cœur et le blocage d'un worker (étude `004-…` §7.2).
-Un fil à lui, relié par anneaux, isole l'exécuteur ; un réveil passe par le réveilleur de la boucle
-(P1), sans attente.
-
-**Points de synchronisation, et pourquoi.** Le nœud « acquis » (exclusif) : la table d'acquis d'une
-connexion est lue par son écrivain dans le même pas. L'application au nœud 1 du client : l'état reçu
-écrit le monde, qui ne peut l'être qu'en exclusif hors des systèmes. Aucun autre.
-
-**Ce que coûte chaque passage** (seuils proposés, machine de mesure, à mesurer) :
-
-| Passage | Ce qu'il fait | Seuil proposé | Banc |
-|---------|---------------|---------------|------|
-| pas sans envoi | aucun nœud `send` planifié | 0 | `bench/scene-immobile-cpu` (P1) avec `net` |
-| envoi sans changement | lecture de la version de chaque type répliqué ; acquis vidés | ≤ 2 µs par canal, plus ≤ 100 ns par connexion | `bench/reseau-serveur` |
-| quantification | une ligne changée, trois paliers en usage | ≤ 60 ns par ligne | `prep-reseau-fidelite-distance` |
-| écrivain | une entité écrite (masque, résidus codés) | ≤ 1 µs | `prep-reseau-ecrivains` |
-| décodage d'un datagramme d'entrées | six actions | ≤ 3 µs sur le fil réseau | `prep-reseau-quic-datagrammes` |
-| application chez le client | une entité reçue | ≤ 2 µs au nœud 1 | `bench/reseau-serveur` (côté client) |
-| comparaison au pas N | une entité prédite | ≤ 200 ns | `prep-reseau-copies-distantes` |
-
-**Coûts visés** (cibles, à mesurer par `prep-reseau-ecrivains` et `bench/reseau-serveur`) : pas sans
-envoi : 0 ; envoi sans changement : une lecture de version par type répliqué et une lecture par
-connexion ; écrivain : ≤ 1 µs par entité écrite (quantifiée déjà) plus ≤ 50 ns par entité pertinente
-sans changement ; application client : ≤ 2 µs par entité reçue.
-
-## 6. Mémoire
-
-| Donnée | Allocateur | Durée de vie | Sur le chemin d'une frame ? |
-|--------|------------|--------------|-----------------------------|
-| colonnes quantifiées par palier | `FrameBuffer` par magasin et par palier en usage, une ligne par ligne du magasin | magasin | réservées quand un palier entre en usage (lot de service) ; aucune allocation au pas |
-| historique des valeurs quantifiées envoyées (références) | anneau par magasin et par palier, `net.baseline.history_sends` envois | magasin | une écriture par ligne changée et par envoi |
-| seaux de changements par cellule | `FrameBuffer` par nœud de quantification, vidés à chaque envoi | pas | capacité gardée |
-| état d'une connexion : acquis par entité (deux envois acquittés), priorité accumulée, palier | tables denses par (connexion, entité pertinente), indexées par l'index réseau ; 8 + 4 + 1 octets | connexion | grandit au lot de service quand la portée grandit |
-| registre par paquet : ce qui est parti, pour le bonus de perte | anneau de `net.ack.window_packets` paquets par connexion | connexion | sans allocation |
-| tampons de paquets | réserve de tampons de `net.packet.payload_bytes`, prêtés au fil réseau et rendus | processus | sans allocation |
-| anneaux fil réseau ↔ boucle | `SpscRing` par connexion et par sens, capacité réglée | connexion | sans allocation |
-| réserve d'entrées | la table des actions datées de P1 | piste | P1 |
-| références en attente | table par `NetIdentity` attendue, capacité `net.reference.pending_max` | piste cliente | sans allocation |
-| historique des copies distantes | trois états reçus par entité non prédite (interpolation) | piste cliente | anneau fixe |
-| modèles de probabilités | tables statiques par type et par version de protocole | programme | lues seulement |
-
-**Budget en régime établi** : 0 allocation du tas par paquet et par entité (C-2), en envoi comme en
-réception, y compris quand une connexion arrive (sa réserve est prise au lot de service) ; 0 verrou ;
-aucune entrée-sortie dans un pas.
-
-**Ordre de grandeur** (exemple de la règle, pas une mesure) : 100 connexions × 5 000 entités
-pertinentes × 13 octets = 6,5 Mo d'état de connexion ; 50 000 entités répliquées × 3 paliers ×
-24 octets de valeur quantifiée × 32 envois d'historique = 115 Mo au plus si toutes changeaient à chaque
-envoi ; l'historique ne garde que les lignes changées, la borne est `net.baseline.max_bytes`.
-Au-delà, la plus ancienne référence tombe et le destinataire reçoit un état complet de l'entité
-(P1 §3.13).
-
-
 ### 3.4 L'interface de transport et ses réalisations (DEC-355 Q-11, T-WEB-18)
 
 **Ce que l'interface promet.** Un transport donne, pour chaque pair : un **envoi de datagramme** non
@@ -307,12 +238,13 @@ Trillion3D Server. Le repli WebSocket d'un navigateur exige un certificat reconn
 (une page sûre bloque les requêtes non sûres autres que les médias, MDN « Mixed content », 2026-08-15) :
 il est fourni par le déploiement, jamais par le moteur.
 
-**Le fournisseur de chiffrement** est une question au mainteneur (§13.4, partie 016) : le pont rustls
+**Le fournisseur de chiffrement** est `ring`, admis dans le seul module réseau (DEC-360) : le pont rustls
 de quinn et `wtransport` exigent `ring` ou `aws-lc-rs` (options lues le 2026-12-18 : `quinn-proto`
 n'a son module rustls que sous `rustls-ring` ou `rustls-aws-lc-rs` ; `wtransport` appelle ce module) ;
 `rustls-graviola`, retenu pour le HTTPS du chargement (DEC-336), déclare `quic: None` pour ses trois
-suites (`src/suites.rs` 0.4.6). Le défaut du design est `ring` (Apache-2.0 AND ISC), dans le seul
-module `net`, sur les cibles natives.
+suites (`src/suites.rs` 0.4.6). `ring` (Apache-2.0 AND ISC) est pris par les crates du module `net`
+seulement (`t3dd_net_quic`, `t3dd_net_websocket`, et `t3dd_server` pour le plan de contrôle), sur les
+cibles natives ; `aws-lc-rs` et `aws-lc-sys` sont refusés partout (`deny.toml`, §10 de la partie 016).
 
 **Correctifs obligatoires.** `quinn-proto` ≥ 0.11.18 (RUSTSEC-2026-0340, -0342, -0343, étude `009-…`
 §16.9), écrit dans `deny.toml` ; `datagram_receive_buffer_size` posé explicitement
@@ -344,7 +276,7 @@ fermeture ; chaque étape émet `net.admission_step {connection, step, outcome}`
 Le jeton suit l'idée publique de netcode (jeton émis hors bande, partie privée scellée, expiration ;
 `STANDARD.md` du dépôt `mas-bandwidth/netcode`, étude `004-…` §7.5) ; la mise en page est la nôtre et
 versionnée, puisque les copies de la norme se contredisent (étude `007-…` §2.6). Le scellement passe
-par un trait (`TokenOpener`) que réalise le fournisseur de chiffrement choisi (§13.4). Desktop vérifie ;
+par un trait (`TokenOpener`) que réalise `ring` (AEAD de `ring::aead`, DEC-360). Desktop vérifie ;
 la clé de signature n'est jamais dans Desktop (DEC-137).
 
 **Aucun défi applicatif** (DEC-355 Q-24, NET-F18) : QUIC et le jeton suffisent.
@@ -383,7 +315,7 @@ canal), `transport`.
 **Quand le serveur lui-même tombe**, la reprise passe par la photo périodique et les places réservées
 (DEC-304 (4), partie 015).
 
-### 3.8.4 Jouer à deux sans serveur externe (DEC-168)
+### 3.8.1 Jouer à deux sans serveur externe (DEC-168)
 
 | Cas | Comment | Ce qui manque sans Trillion3D Server |
 |-----|---------|--------------------------------------|
@@ -416,3 +348,71 @@ question reçue n'est long (EX-13) : la réponse tient dans une taille fixe.
 
 **Codes et compteurs** lus par `net.connection.get` : appels refusés par raison, entrées en retard,
 entrées trop tôt, doublons, paquets non déchiffrables (compte de quinn), quotas atteints.
+
+## 5. Modèle d'exécution
+
+| Travail | Où | Quand | Synchronisation |
+|---------|----|-------|-----------------|
+| lire et écrire les sockets ; QUIC, TLS, WebTransport | fil réseau (`tokio` `current_thread`, un exécuteur par fil) | en continu | aucune avec la frame : anneaux `SpscRing` par connexion, un producteur et un consommateur |
+| décoder un datagramme d'entrées ; appeler la porte | fil réseau | à l'arrivée | la porte de P1 (hors de la frame, `commandes.md` §3.16) ; la table des actions datées de la piste |
+| poser un acquittement d'état | fil réseau | à l'arrivée | anneau d'acquittements de la connexion |
+| vider les acquittements | nœud exclusif « acquis » de la phase `send` | aux pas qui envoient | entrée possédée |
+| quantifier par palier | un nœud parallèle par magasin répliqué | aux pas qui envoient, si la version du type a bougé | lecture de sa part du stockage (`StorageShare`) ; écriture dans sa colonne quantifiée seule |
+| ranger les changements par cellule | même nœud | idem | un seau par (magasin, cellule), écrit par son seul nœud |
+| écrire pour une connexion | une tâche par connexion, parallèle | aux pas qui envoient | lecture des colonnes quantifiées et des seaux (en lecture partagée après les nœuds de quantification) ; écriture dans l'état de sa seule connexion |
+| appliquer un lot reçu | nœud 1 du client, étape (e) | à chaque pas qui a un lot | exclusif ; sous le budget de la frontière |
+| décider une correction | `TrackHook` du client | avant le lot suivant | P1 |
+| canaux, cycle de vie, photo | lot de service de chaque piste ; tâche de fond pour l'écriture | rares | P1 |
+
+**Pourquoi le fil réseau n'est pas un worker.** `quinn` exige un exécuteur asynchrone (`tokio` par
+défaut) ; le moteur interdit l'asynchrone dans le cœur et le blocage d'un worker (étude `004-…` §7.2).
+Un fil à lui, relié par anneaux, isole l'exécuteur ; un réveil passe par le réveilleur de la boucle
+(P1), sans attente.
+
+**Points de synchronisation, et pourquoi.** Le nœud « acquis » (exclusif) : la table d'acquis d'une
+connexion est lue par son écrivain dans le même pas. L'application au nœud 1 du client : l'état reçu
+écrit le monde, qui ne peut l'être qu'en exclusif hors des systèmes. Aucun autre.
+
+**Ce que coûte chaque passage** (seuils proposés, machine de mesure, à mesurer) :
+
+| Passage | Ce qu'il fait | Seuil proposé | Banc |
+|---------|---------------|---------------|------|
+| pas sans envoi | aucun nœud `send` planifié | 0 | `bench/scene-immobile-cpu` (P1) avec `net` |
+| envoi sans changement | lecture de la version de chaque type répliqué ; acquis vidés | ≤ 2 µs par canal, plus ≤ 100 ns par connexion | `bench/reseau-serveur` |
+| quantification | une ligne changée, trois paliers en usage | ≤ 60 ns par ligne | `prep-reseau-fidelite-distance` |
+| écrivain | une entité écrite (masque, résidus codés) | ≤ 1 µs | `prep-reseau-ecrivains` |
+| décodage d'un datagramme d'entrées | six actions | ≤ 3 µs sur le fil réseau | `prep-reseau-quic-datagrammes` |
+| application chez le client | une entité reçue | ≤ 2 µs au nœud 1 | `bench/reseau-serveur` (côté client) |
+| comparaison au pas N | une entité prédite | ≤ 200 ns | `prep-reseau-copies-distantes` |
+
+**Coûts visés** (cibles, à mesurer par `prep-reseau-ecrivains` et `bench/reseau-serveur`) : pas sans
+envoi : 0 ; envoi sans changement : une lecture de version par type répliqué et une lecture par
+connexion ; écrivain : ≤ 1 µs par entité écrite (quantifiée déjà) plus ≤ 50 ns par entité pertinente
+sans changement ; application client : ≤ 2 µs par entité reçue.
+
+## 6. Mémoire
+
+| Donnée | Allocateur | Durée de vie | Sur le chemin d'une frame ? |
+|--------|------------|--------------|-----------------------------|
+| colonnes quantifiées par palier | `FrameBuffer` par magasin et par palier en usage, une ligne par ligne du magasin | magasin | réservées quand un palier entre en usage (lot de service) ; aucune allocation au pas |
+| historique des valeurs quantifiées envoyées (références) | anneau par magasin et par palier, `net.baseline.history_sends` envois | magasin | une écriture par ligne changée et par envoi |
+| seaux de changements par cellule | `FrameBuffer` par nœud de quantification, vidés à chaque envoi | pas | capacité gardée |
+| état d'une connexion : acquis par entité (deux envois acquittés), priorité accumulée, palier | tables denses par (connexion, entité pertinente), indexées par l'index réseau ; 8 + 4 + 1 octets | connexion | grandit au lot de service quand la portée grandit |
+| registre par paquet : ce qui est parti, pour le bonus de perte | anneau de `net.ack.window_packets` paquets par connexion | connexion | sans allocation |
+| tampons de paquets | réserve de tampons de `net.packet.payload_bytes`, prêtés au fil réseau et rendus | processus | sans allocation |
+| anneaux fil réseau ↔ boucle | `SpscRing` par connexion et par sens, capacité réglée | connexion | sans allocation |
+| réserve d'entrées | la table des actions datées de P1 | piste | P1 |
+| références en attente | table par `NetIdentity` attendue, capacité `net.reference.pending_max` | piste cliente | sans allocation |
+| historique des copies distantes | trois états reçus par entité non prédite (interpolation) | piste cliente | anneau fixe |
+| modèles de probabilités | tables statiques par type et par version de protocole | programme | lues seulement |
+
+**Budget en régime établi** : 0 allocation du tas par paquet et par entité (C-2), en envoi comme en
+réception, y compris quand une connexion arrive (sa réserve est prise au lot de service) ; 0 verrou ;
+aucune entrée-sortie dans un pas.
+
+**Ordre de grandeur** (exemple de la règle, pas une mesure) : 100 connexions × 5 000 entités
+pertinentes × 13 octets = 6,5 Mo d'état de connexion ; 50 000 entités répliquées × 3 paliers ×
+24 octets de valeur quantifiée × 32 envois d'historique = 115 Mo au plus si toutes changeaient à chaque
+envoi ; l'historique ne garde que les lignes changées, la borne est `net.baseline.max_bytes`.
+Au-delà, la plus ancienne référence tombe et le destinataire reçoit un état complet de l'entité
+(P1 §3.13).

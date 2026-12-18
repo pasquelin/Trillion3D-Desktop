@@ -9,7 +9,7 @@ Index : [réseau](010-reseau-sommaire-et-validation.md)
 |----------|-----|
 | Une interface de transport et quatre réalisations : bouclage mémoire, QUIC natif, WebTransport, WebSocket en repli ; un simulateur de mauvais réseau dans le transport | §3.4, §3.5 (partie 012) |
 | L'admission d'un joueur en étapes ordonnées, le jeton de connexion vérifié, les délais, la fermeture gracieuse, la reprise après coupure | §3.6 à §3.8 (partie 012) |
-| La découverte des parties sur le réseau local et la connexion directe, sans serveur externe (DEC-168) | §3.8.4 (partie 012) |
+| La découverte des parties sur le réseau local et la connexion directe, sans serveur externe (DEC-168) | §3.8.1 (partie 012) |
 | La réplication de l'état de l'ECS : description par la réflexion, détection par destinataire, filtres composables, confirmation des zones, priorité, budget, paliers, arrivée d'un joueur, appels distants, références et groupes | §3.10 à §3.16 (partie 013) |
 | Le codage : quantification par palier, références acquittées, résidu prédit, codeur à intervalles, format du paquet, acquittements, gros états | §3.17 à §3.21 (partie 013) |
 | L'horloge réseau, la réserve d'entrées, la correction par les rafales de P1, les copies distantes, les quatre modes des corps, la compensation de latence | §3.22 à §3.28 (partie 014) |
@@ -24,7 +24,7 @@ Index : [réseau](010-reseau-sommaire-et-validation.md)
 | Le rejeu par îlot de la physique, la lecture « au pas k », la porte des requêtes sur un instantané passé | P5, `027-physique/015-…`, `013-…` (relus) |
 | Les services en ligne : annuaire, passerelle, émission des jetons, appariement, présence, comptes, relais et signalisation, orchestration, déploiement | Trillion3D Server (DEC-137) ; ce design en fixe les messages (§3.35) |
 | La voix : capture, Opus, suppression de bruit | design de l'audio (T-AUD-17) ; ce design donne un flux opaque à part (§3.15.4) |
-| La production du programme serveur (paquet livré) | `023-jeu-livre-au-joueur/` par sa commande `project.bundle.run` ; demande d'une cible serveur ci-dessous |
+| La production du programme serveur (paquet livré) | `023-jeu-livre-au-joueur/` : cible `server` de `project.bundle.run`, déjà accordée (lot `jeu-livre-linux`) |
 | L'anti-triche résident chez le client | hors du moteur (étude `004-…` §7.8) ; le moteur donne entrées datées, journaux et rejeux aux détecteurs |
 | Le panneau réseau complet de l'éditeur à onglets | P8 ; ce design livre ses vues dans `t3dd_editor_tools` (§9 de la tête) |
 | La réalisation console des transports et des identités de plateforme | conçue sans être mesurée (DEC-137) ; adaptateurs hors du dépôt avant l'accord de confidentialité (étude `005-…` §11) |
@@ -49,7 +49,7 @@ Index : [réseau](010-reseau-sommaire-et-validation.md)
 | un serveur et deux clients sans fenêtre, lancés et observés par commandes | idem | `examples/p9-reseau` | `reseau-exemple` |
 | joueurs par canal, canaux par processus, coût par joueur | `002-chantier-serveurs.md` | `bench/serveurs-simulation`, `prep-serveurs-contention` | `reseau-bancs` |
 | passage d'un canal à l'autre : durée, perte d'état nulle | idem | `prep-serveurs-transfert`, `move_survives_cut_in_the_middle` | `reseau-serveur-transfert` |
-| une commande produit le programme serveur, qui démarre sans fenêtre | idem | `project.bundle.run` cible serveur (demande §2.6), rôle `server` | `reseau-serveur-programme` |
+| une commande produit le programme serveur, qui démarre sans fenêtre | idem | cible `server` de `project.bundle.run`, accordée par 023 (lot `jeu-livre-linux`) ; rôle `server` | `reseau-serveur-programme` |
 | protocole avec Trillion3D Server écrit et testé des deux côtés de l'exemple | idem | `t3dd_net_wire/src/control/`, `ControlPlane` en mémoire, `examples/p9-serveurs` | `reseau-protocole-commun` |
 | chiffres par joueur et par canal publiés | idem | fiches de banc : machine, commande, commit | `reseau-bancs` |
 
@@ -57,7 +57,7 @@ Index : [réseau](010-reseau-sommaire-et-validation.md)
 
 Source unique des exigences : `001-etude-reference.md` §14 (EX-1 à EX-46, Q-1 à Q-25) et l'étude
 `009-…` §16.17 (Q-26 à Q-30). Les réponses du mainteneur s'appliquent à la lettre : DEC-302, DEC-304,
-DEC-355, DEC-358.
+DEC-355, DEC-358, DEC-360.
 
 ### 2.1 Exigences
 
@@ -75,7 +75,7 @@ DEC-355, DEC-358.
 | `EX-10` pertinence spatiale avec hystérésis, indépendante de l'échelle, double précision | filtre de cellule sur `CellKey` de P1, hystérésis en pas, distances en mètres sur des positions `f64` | §3.12 |
 | `EX-11` dormance déclarée et déduite | déduite par les marques (aucune ligne changée, aucun coût) ; le jeu peut forcer `net.interest.set` | §3.11.3 |
 | `EX-12` références par identité stable et générationnelle, sans balayage | `NetIdentity` ; références en attente rangées par identité attendue, résolues à l'arrivée de l'entité, jamais balayées | §3.16 |
-| `EX-13` poignée sans état avant validation, réponse minimale | Retry de QUIC (RFC 9000 §8.1.2) et limite d'amplification (§8.1) ; découverte locale qui ne répond jamais plus gros que la question | §3.5, §3.8.4 |
+| `EX-13` poignée sans état avant validation, réponse minimale | Retry de QUIC (RFC 9000 §8.1.2) et limite d'amplification (§8.1) ; découverte locale qui ne répond jamais plus gros que la question | §3.5, §3.8.1 |
 | `EX-14` chiffrement authentifié, compression en composant | TLS 1.3 de QUIC sur tout paquet ; le codage est une couche à part du fil | §3.5, §3.19 |
 | `EX-15` taille de paquet moderne, gros états sans geler | 1 200 octets ; gros états en flux à part, l'entité continue de recevoir ses écarts | §3.20 |
 | `EX-16` prédiction du joueur local, simulé séparé de l'affiché, pas fixe | piste `predicting` de P1, publication séparée, décalage de correction résorbé à la sortie | §3.25 |
@@ -217,7 +217,7 @@ DEC-355, DEC-358.
 | D12, D2, D16, D4, D1 visés | brief `001-chantier-reseau.md` | §7 de la tête |
 | `entity.search` par `net_id` | brief, « Promesses reçues de P1 » | `net.entity.get {net_id}` (§9 de la tête) : une recherche par identité réseau, dans le domaine du module qui pose l'identité ; `entity.*` n'est pas changé |
 | chargement daté au même pas, pour un joueur qui rejoint | DEC-169, brief | la photo d'arrivée et les cellules chargées par lot `BatchOrigin::Cell` de P1 (§3.13, §3.15.1) |
-| deux ordinateurs sans serveur externe | DEC-168 | rôle `host`, découverte locale, connexion directe par adresse (§3.8.4) |
+| deux ordinateurs sans serveur externe | DEC-168 | rôle `host`, découverte locale, connexion directe par adresse (§3.8.1) |
 | un serveur et deux clients sans fenêtre | brief, exemple `examples/p9-reseau` | lot `reseau-exemple` (partie 016) |
 | plusieurs serveurs, clients, passage d'un canal à l'autre | brief des serveurs, exemple | lot `reseau-exemple` (partie 016) |
 | ce que P9 branche sur les points d'accroche de P1 | `frame.md` §3.15 (« Ce qui reste à P9 ») ; `ecs.md` §3.17.2 ; `commandes.md` §3.16 | table du §2.4 ci-dessous |
@@ -258,7 +258,7 @@ Aucune ligne ci-dessous n'est refaite ici : ce design s'en sert, tel que le desi
 | `QueryGate::run_on_leaves`, instantanés de l'index | `027-…/013-…` §3.8.15 | compensation de latence en lecture seule |
 | sauvegarde des seuls champs `saved`, photo de l'autorité | DEC-352, `029-…/011-…` | reprise d'un joueur ; photo périodique |
 | intentions datées, aucune clé de prédiction | `029-…/012-…` (T-JEU-11, T-NON-50) | l'intention précédente reste quand une entrée manque |
-| `project.bundle.run`, cibles de livraison, droits `network.server` | `023-…/031-…`, `029-…` (droits Apple) | le programme serveur est une cible de livraison (demande §2.6) |
+| `project.bundle.run` et sa cible `server` (accordée), droits `network.server` | `023-…/027-…`, `023-…/031-…` (lot `jeu-livre-linux`), `029-…` (droits Apple) | le programme serveur est la cible `server` |
 | `tokio` épinglé sans options, `quinn` sans options | `Cargo.toml` | un fil réseau `current_thread` ; quinn options choisies (§10) |
 | `hyper` (serveur HTTP/1) | `Cargo.toml` (P1, outil) | non pris : WebTransport passe par HTTP/3 de `wtransport` |
 
@@ -288,12 +288,12 @@ besoin ; aucune promesse n'est retirée (DEC-264). La colonne dit le lot de ce d
 | Design visé | Demande | Pourquoi | Lot |
 |-------------|---------|----------|-----|
 | `ecs.md` (P1) | le type `NetIdentity` (64 bits) dans `identity`, à côté de `Authority` : P1 dit « posé par P9 » et ses empreintes le lisent « s'il existe » ; `t3dd_ecs` ne peut pas dépendre de `t3dd_replication` | un type lu par le monde vit dans le monde | `reseau-identite` |
-| `ecs.md` (P1) | une quatrième origine de lot, `BatchOrigin::Replica { peer }` : ne monte pas le plancher, ne suit que les entités `Predicted` | un état reçu appliqué par `Service` monterait le plancher à chaque paquet et interdirait toute correction | `reseau-lecture` |
+| `ecs.md` (P1) | une quatrième origine de lot, `BatchOrigin::Replica { peer: MachineId }` : ne monte pas le plancher, ne suit que les entités `Predicted` | un état reçu appliqué par `Service` monterait le plancher à chaque paquet et interdirait toute correction | `reseau-lecture` |
 | `frame.md` (P1) | au nœud 1, étape (e), le lot reçu d'un pair arrive par la file datée comme une suite interne, sous le budget de la frontière, comme les paquets de projection ; aucun nouvel étage | une seule entrée d'état au monde | `reseau-lecture` |
 | `commandes.md` (P1) | `command.play.late_policy` prend la valeur `drop` pour l'origine `network` (P1 la réserve à P9) ; `sub_step` rempli ; état `predicted` puis `confirmed` de l'enveloppe | brevet US 10,773,168 ; ordre sous le pas | `reseau-horloge-et-entrees` |
 | `027-physique` (P5, relue) | le texte de Q-23 (« un seul mode ») suit DEC-355 : quatre modes par corps, un par îlot, choisis par P9 ; la physique garde `choose_replayed_islands` et les corps suivis | DEC-355 est postérieure à la relecture | `reseau-corps` |
-| `023-jeu-livre-au-joueur` (P7) | une cible de livraison pour l'hôte `Server` (Linux x86-64 et arm64 d'abord) dans `project.bundle.run`, avec le contrôle du graphe des crates serveur de P1 | DEC-137 : le serveur s'extrait du jeu par une commande ; aucune commande neuve | `reseau-serveur-programme` |
-| `017-chargement` (P4) | signaler que `rustls-platform-verifier` 0.7.1 tire `webpki-root-certs` (CDLA) sur la cible `wasm32` (dépendances lues sur crates.io le 2026-12-18) | DEC-061 ; `cargo deny` contrôle toutes les cibles | — (signalé, aucun lot ici) |
+| `023-jeu-livre-au-joueur` (P7) | — | **déjà accordé** par 023 : cible `server` de `project.bundle.run`, étape `verify` qui rejoue le contrôle du graphe des crates serveur (`023-…/026-…` ligne `028-reseau`, `027-…` « La cible `server` », lot `jeu-livre-linux`) ; ce design s'en sert | — (renvoi) |
+| `017-chargement` (P4) | — | **déjà répondu** par 017 : `rustls-platform-verifier` est hérité sous `cfg(not(target_arch = "wasm32"))`, `webpki-root-certs` n'est jamais tiré (`017-…/015-…`, ligne « 028 (réseau) » ; `007-…`, ligne `rustls-platform-verifier`) | — (renvoi) |
 | export web (P8) | la réalisation du navigateur se branche sur `t3dd_net_browser` ; chemin 1 : demande à Trillion3D de parler le format de `t3dd_net_wire` | T-WEB-18 | `reseau-transport-navigateur` |
 | éditeur (P8) | le panneau à onglets reprend les vues de `t3dd_editor_tools/src/net/` | DEC-063 | `reseau-editeur` |
 | audio (P6) | la voix passe par le flux opaque `voice` de la connexion, hors du budget d'état | T-AUD-17 | — |

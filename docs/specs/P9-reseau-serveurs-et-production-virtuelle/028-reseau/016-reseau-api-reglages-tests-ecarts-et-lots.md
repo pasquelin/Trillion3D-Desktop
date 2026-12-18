@@ -19,7 +19,12 @@ pub struct JoinCode(pub [u8; JOIN_CODE_CHARS]);
 pub enum ControlMessage { Register(..), State(..), Order(..), PlayerIn(..), PlayerOut(..), Metrics(..) }
 
 // t3dd_net — module `net`
-pub struct PeerId(pub u32);
+pub struct PeerId(pub u32);   // a connection of this process (transport slot); never sent on the wire
+// A PeerId names a connection; a MachineId (t3dd_ecs, P1) names a machine of the session, the one the
+// authority writes in `Authority { owner }`. The session maps one to the other at admission (step 7):
+// the server gives each admitted client a MachineId, kept for the session, never reused; a PeerId is
+// recycled when its connection closes. Server-to-server peers (zones, §3.33) get a MachineId too.
+pub struct PeerMachines { /* PeerId -> MachineId, filled at admission, cleared at close */ }
 pub enum TransportKind { Loopback, Quic, WebTransport, WebSocket }
 pub trait NetTransport: Send { /* §3.4 */ }
 pub struct ClockSync { /* srtt, rttvar, server tick estimate, lead target */ }
@@ -32,7 +37,7 @@ pub struct HostDiscovery { /* mDNS announce and browse */ }
 
 // t3dd_ecs — demandé (partie 011 §2.6)
 pub struct NetIdentity(pub u64);                                          // kind bit, then 63 bits
-pub enum BatchOrigin { World, Service { owner: ModuleName }, Cell { cell: CellKey, version: ContentHash }, Replica { peer: u32 } }
+pub enum BatchOrigin { World, Service { owner: ModuleName }, Cell { cell: CellKey, version: ContentHash }, Replica { peer: MachineId } }   // the machine whose state is applied
 
 // t3dd_replication
 pub struct WireLayout { /* fields, codings, models, conditions of one replicated type */ }
@@ -56,7 +61,8 @@ pub enum ChannelState { Starting, Ready, Reserved, Busy, Draining, Stopping }
 pub struct TransferTicket { /* player, from, to, target version, deadline; opened by TokenOpener */ }
 pub struct ChannelPhoto { /* full photo of a channel, saved fields */ }
 pub struct SpectatorStream { /* delayed stream of a channel */ }
-pub trait ControlPlane: Send { fn report(&mut self, m: &ControlMessage); fn poll_orders(&mut self, out: &mut Vec<ControlMessage>); }
+pub trait ControlPlane: Send {   // realizations: LocalControlPlane, KubernetesControlPlane (DEC-360)
+    fn report(&mut self, m: &ControlMessage); fn poll_orders(&mut self, out: &mut Vec<ControlMessage>); }
 ```
 
 `Vec` dans `poll_orders` est une sortie à capacité gardée par l'appelant (`FrameBuffer`), jamais
@@ -155,9 +161,11 @@ serveur à la connexion (P1 `reglages.md` §3.17). Ce que P1 et P5 déclarent n'
 | `server.spectator.delay_s` | réel | 0 en partie libre ; le projet le monte pour un jeu compétitif (SourceTV : 90 s en compétition, étude `007-…` §2.8) | 0 à 3 600 | s | projet | immédiat | — |
 | `server.record.keyframe_s` | réel | 30 (spec flux 11 point 4 : point de reprise après 30 s) | 1 à 3 600 | s | projet | immédiat | — |
 | `server.shutdown_grace_s` | réel | 30 ; règle | 0 à 3 600 | s | projet | immédiat | — |
+| `server.control.kind` | choix | `local` (DEC-360 : réalisation locale ; `kubernetes` pour une flotte) | `local`, `kubernetes` | — | projet, plateforme | rechargement | — |
+| `server.control.endpoint` | texte ou vide | vide : aucun service ; l'adresse gRPC de Trillion3D Server sinon | URL | — | projet, plateforme | rechargement | — |
 | `server.admission.queue_max` | entier | 256 ; règle : une seconde d'arrivées d'un canal de 100 joueurs remplis en moins d'une seconde, à mesurer `prep-serveurs-ruee` | 1 à 10⁶ | arrivées | projet | immédiat | — |
 | `server.admission.photos_in_flight` | entier | 2 ; règle : la photo d'arrivée coûte de la bande ; deux à la fois par canal, à mesurer | 1 à 64 | photos | projet | immédiat | — |
-| `server.relay.enable` | booléen | faux : un programme serveur tient des canaux ; vrai pour un relais de spectateurs (§3.37.10) | — | — | session | rechargement | — |
+| `server.relay.enable` | booléen | faux : un programme serveur tient des canaux ; vrai pour un relais de spectateurs (§3.35.1) | — | — | session | rechargement | — |
 | `net.big_state.max_bytes` | entier | 16 Mio ; règle : plus que la photo d'arrivée d'une portée de 10⁴ entités, à mesurer ; au-delà, refus nommé | 64 Kio à 1 Gio | octets | projet | immédiat | — |
 | `net.call.quota.window_s` | réel | 2 (spec flux 8 point 9) | 0,1 à 600 | s | projet | immédiat | — |
 | `net.clock.min_rtt_window_s` | réel | 10 ; règle : RFC 9002 §5.2 garde le minimum de toute la connexion ; une fenêtre suit un changement de route | 1 à 3 600 | s | projet | immédiat | — |
@@ -183,17 +191,22 @@ trop cher (étude `004-…` §7.3).
 
 | Dépendance | Version (crates.io, 2026-12-18) | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
-| `quinn` | 0.11.12 | `default-features = false`, `runtime-tokio`, `rustls-ring` (question §13.4) | MIT OR Apache-2.0 | `quinn-proto` (MIT OR Apache-2.0), `quinn-udp`, `bytes` (MIT), `rustc-hash`, `socket2`, `thiserror`, `tokio` (MIT), `tracing` (MIT), `web-time`, `pin-project-lite` ; avec `rustls-ring` : `rustls` (Apache-2.0 OR ISC OR MIT), `ring` (Apache-2.0 AND ISC) ; **sans** `platform-verifier` ni `bloom` | admise, sous `tools/check.sh deny` au lot |
+| `quinn` | 0.11.12 | `default-features = false`, `runtime-tokio`, `rustls-ring` (DEC-360) | MIT OR Apache-2.0 | `quinn-proto` (MIT OR Apache-2.0), `quinn-udp`, `bytes` (MIT), `rustc-hash`, `socket2`, `thiserror`, `tokio` (MIT), `tracing` (MIT), `web-time`, `pin-project-lite` ; avec `rustls-ring` : `rustls` (Apache-2.0 OR ISC OR MIT), `ring` (Apache-2.0 AND ISC) ; **sans** `platform-verifier` ni `bloom` | admise, sous `tools/check.sh deny` au lot |
 | `quinn-proto` | ≥ 0.11.18 (0.11.19) | celles que tire `quinn` | MIT OR Apache-2.0 | `lru-slab` (MIT OR Apache-2.0 OR Zlib), `rand`, `rand_pcg`, `slab` (MIT), `tinyvec` (Zlib OR Apache-2.0 OR MIT) | admise ; version minimale dans `deny.toml` |
 | `quinn-udp` | 0.6.3 | sans `fast-apple-datapath` | MIT OR Apache-2.0 | — | admise |
 | `wtransport` | 0.7.2 | `default-features = false`, `ring` ; sans `self-signed` (certificat engendré par notre code ou reçu de Server) | MIT OR Apache-2.0 | `wtransport-proto` (MIT OR Apache-2.0 ; `octets` BSD-2-Clause, `httlib-huffman` MIT, `url` MIT OR Apache-2.0), `quinn` sans options par défaut, `rustls`, `rustls-native-certs` (Apache-2.0 OR ISC OR MIT), `rustls-pki-types`, `pem` (MIT), `sha2`, `socket2`, `time`, `x509-parser` (MIT OR Apache-2.0 ; `nom` MIT, `asn1-rs`, `der-parser`, `oid-registry`, `data-encoding` MIT, `rusticata-macros` MIT/Apache-2.0) | admise, sous `cargo deny` |
 | `web-transport-quinn` | 0.14.0 | — | MIT OR Apache-2.0 | `rustls-platform-verifier` sans option, donc `webpki-root-certs` (**CDLA-Permissive-2.0**) | **refusée** (DEC-061) |
-| `tungstenite` | 0.30.0 | sans options par défaut | MIT OR Apache-2.0 | `bytes`, `log`, `rand`, `thiserror`, `http`, `httparse`, `sha1`, `utf-8`, `data-encoding` (MIT ou MIT OR Apache-2.0) | admise |
-| `tokio-rustls` | 0.26.6 | — | MIT OR Apache-2.0 | `rustls` | admise |
+| `tungstenite` | 0.30.0 | `default-features = false`, `handshake` (poignée HTTP de WebSocket : `data-encoding`, `http`, `httparse`, `sha1`) ; sans `native-tls`, `rustls-tls-*`, `url` : le chiffrement passe par `tokio-rustls` | MIT OR Apache-2.0 | `bytes`, `log`, `rand`, `thiserror`, `http`, `httparse`, `sha1`, `utf-8`, `data-encoding` (MIT ou MIT OR Apache-2.0) | admise |
+| `tokio-rustls` | 0.26.6 | `default-features = false`, `ring`, `tls12`, `logging` (le défaut tire `aws_lc_rs`) | MIT OR Apache-2.0 | `rustls` (`ring`), `tokio` | admise |
 | `mdns-sd` | 0.23.1 | — | Apache-2.0 OR MIT | `fastrand`, `flume` (Apache-2.0/MIT), `if-addrs` (MIT OR BSD-3-Clause), `mio` (MIT), `socket-pktinfo` (MIT), `socket2` | admise |
 | `web-sys`, `js-sys`, `wasm-bindgen` | 0.3.107, 0.3.107, 0.2.130 | les seules interfaces WebTransport et WebSocket | MIT OR Apache-2.0 | — | admises (cible `wasm32`) |
-| `tonic`, `prost` | 0.14.11, 0.14.6 | — | MIT ; Apache-2.0 | non lues | **en attente** de la question §13.4 (plan de contrôle) |
-| `ring` | 0.17.14 | — | Apache-2.0 AND ISC | compile du C et de l'assembleur par son script de construction | **demande au mainteneur** (§13.4) |
+| `tonic` | 0.14.11 | `default-features = false`, `transport` (`server` et `channel`), `router`, `codegen`, `tls-ring` ; **sans** `tls-aws-lc`, `tls-native-roots`, `tls-webpki-roots` (tire `webpki-roots`, CDLA), `gzip`, `deflate`, `zstd` | MIT | `base64`, `percent-encoding`, `http`, `bytes` (MIT), `http-body`, `http-body-util` (MIT), `pin-project` (Apache-2.0 OR MIT), `sync_wrapper` (Apache-2.0), `tokio-stream`, `tokio-util` (MIT), `tower` 0.5.3, `tower-layer`, `tower-service` (MIT), `tracing` (MIT), `h2` 0.4.21 (MIT), `hyper` 1.13.1 (MIT), `hyper-util` 0.1.22 (MIT), `hyper-timeout` (MIT OR Apache-2.0), `socket2`, `axum` 0.8.9 (MIT ; `axum-core` MIT, `matchit` MIT AND BSD-3-Clause, `mime`), `async-trait` (MIT OR Apache-2.0), `tokio-rustls` (options ci-dessus) | admise, sous `tools/check.sh deny` au lot |
+| `tonic-prost` | 0.14.11 | — | MIT | `prost`, `tonic` sans options par défaut | admise |
+| `prost` | 0.14.6 | `default-features = false`, `std`, `derive` | Apache-2.0 | `bytes`, `prost-derive` (Apache-2.0 ; `proc-macro2`, `quote`, `syn`, `itertools`, `anyhow` : MIT OR Apache-2.0) | admise |
+| `tonic-prost-build` (construction seulement) | 0.14.11 | — | MIT | `tonic-build` (MIT), `prost-build` 0.14.6 (Apache-2.0 ; `heck`, `itertools`, `log`, `multimap`, `petgraph`, `regex`, `tempfile` : MIT OR Apache-2.0), `prost-types` (Apache-2.0), `prettyplease` (MIT OR Apache-2.0) | admise |
+| `protox` (construction seulement) | 0.10.0 | — | MIT OR Apache-2.0 | à lire au lot (`cargo deny`) | admise sous réserve de la lecture du lot |
+| `ring` | 0.17.14 | — | Apache-2.0 AND ISC | compile du C et de l'assembleur par son script de construction | admise dans le seul module réseau (DEC-360) |
+| `aws-lc-rs`, `aws-lc-sys` | — | — | — | — | **interdites** : ligne `deny` de `deny.toml` posée par `reseau-transport-quic`, et essai `no_aws_lc_in_graph` (graphe de toutes les options permises) |
 
 Lecture des licences : API de crates.io le 2026-12-18 ; la chaîne entière avec les options retenues
 passe `tools/check.sh deny` au lot qui ajoute la dépendance, avant toute fusion.
@@ -202,7 +215,7 @@ passe `tools/check.sh deny` au lot qui ajoute la dépendance, avant toute fusion
 
 Aucune crate-frontière n'est demandée : aucun appel à du code étranger n'est écrit dans nos crates.
 Les dépendances qui contiennent du `unsafe` ou du C sont citées : `quinn-udp` (appels de socket, tests
-de quinn sur trois systèmes), `ring` (C et assembleur, si §13.4 le retient ; bibliothèque éprouvée
+de quinn sur trois systèmes), `ring` (C et assembleur, admis dans le seul module réseau par DEC-360 ; bibliothèque éprouvée
 de `rustls`), `tokio`, `mio`, `socket2`, `web-sys`.
 
 ## 12. Plan de tests et de mesures
@@ -276,23 +289,11 @@ US 11,810,245 (`reseau-ecriture`), US 12,814,403 (aucun lot : rien n'est envoyé
 (`reseau-codeur`), US 10,960,304 et US 9,318,003 (`reseau-serveur-photo-et-reprise`), US 2010/0113159
 (`reseau-serveur-transfert`), US 9,489,762 (option « cacher l'invisible »). Voie prise : tête §8.
 
-### 13.4 Questions pour le mainteneur
+### 13.4 Décisions reçues
 
-- **Q-R1 — Le chiffrement de QUIC et de WebTransport.** `wtransport` et le pont rustls de quinn
-  exigent `ring` ou `aws-lc-rs` ; `rustls-graviola` (HTTPS du chargement, DEC-336) n'a pas de protection
-  d'en-tête QUIC. **A (recommandé)** : `ring` dans le seul module `net`, cibles natives (éprouvé,
-  Apache-2.0 AND ISC, C et assembleur dans la dépendance, aucun `unsafe` chez nous). **B** : un
-  adaptateur à nous de `quinn-proto::crypto` sur `rustls-graviola` et les chiffrements `aes` et
-  `chacha20` de RustCrypto, avec `wtransport-proto` au lieu de `wtransport` (aucun C ; plus de code
-  sensible à relire). **C** : `rustls-rustcrypto` 0.1.0-pre.0 (préversion, a la protection QUIC ;
-  refusée par analogie avec DEC-336).
-- **Q-R2 — Le langage du plan de contrôle** (étude `008-…` §8, question 3 ; DEC-304 la laisse
-  ouverte). **A (recommandé)** : deux étages, paquets de jeu à nous, contrôle en gRPC à champs numérotés
-  (`tonic`, `prost`) : un service du marché (Agones, Open Match 2) se branche sans traducteur. **B** :
-  tout dans notre format, plus simple, traducteur pour un service du marché.
-- **Q-R3 — L'orchestration** (étude `008-…` §8, question 6). **A (recommandé)** : une interface de
-  cycle de vie à la manière d'Agones (`ControlPlane`), réalisations « un programme sur une machine » et
-  Kubernetes, aucune dépendance obligatoire. **B** : Agones et Kubernetes seulement.
+DEC-360 (2026-12-18) : `ring` admis dans le seul module réseau ; plan de contrôle en gRPC, paquets de
+jeu à notre format ; orchestration par une interface de cycle de vie, réalisation locale et réalisation
+Kubernetes. Aucune question ne reste ouverte dans ce design.
 
 ## 14. Découpage en lots
 
@@ -304,33 +305,34 @@ design qu'un lot change, avec la précision de texte qui les permet (partie 011 
 |-----|---------|-------------------|------------------|-----------|----------------|
 | `reseau-fil` | en-têtes, acquittements, champs codés, messages de session, table des types, jeton (format, trait d'ouverture), codes d'erreur, cibles de fuzz | `crates/t3dd_net_wire/{Cargo.toml,src/lib.rs,src/header/**,src/ack/**,src/session/**,src/types/**,src/token/**,src/error.rs}`, `fuzz/net_wire/**` | `Cargo.toml` (membre), `tools/crates.tsv` (ligne de la crate) | — | fuzz sans panique ; `wire_has_no_engine_dependency` ; `wire_reads_previous_version` |
 | `reseau-codeur` | codeur à intervalles, classes de résidu, modèles statiques versionnés | `crates/t3dd_net_wire/src/coder/**` | — | `reseau-fil` | `coder_allocates_nothing` ; aller et retour `proptest` |
-| `reseau-transport-interface` | trait `NetTransport`, bouclage sérialisé, simulateur de conditions, fil réseau, anneaux, module `net` (manifeste, commandes `net.status`, `net.conditions.*`) | `crates/t3dd_net/{Cargo.toml,src/lib.rs,src/transport/**,src/loopback/**,src/conditions/**,src/io/**,src/module.rs}` | `crates/t3dd_net/Cargo.toml` : métadonnée `design` vers ce fichier | `reseau-fil` | `network_never_blocks_a_step` ; `loopback_solo_matches_paired` |
-| `reseau-transport-quic` | QUIC natif, Retry, vérificateur par empreinte, certificat engendré, réglages `net.quic.*` | `crates/t3dd_net_quic/{Cargo.toml,src/lib.rs,src/quic/**,src/cert/**}` | `Cargo.toml` (options de `quinn`, `ring`), `deny.toml` (`quinn-proto` ≥ 0.11.18) | `reseau-transport-interface`, Q-R1 | `plaintext_packet_refused` ; `prep-reseau-quic-datagrammes` |
+| `reseau-transport-interface` | trait `NetTransport`, bouclage sérialisé, simulateur de conditions, fil réseau, anneaux, module `net` (manifeste, commandes `net.status`, `net.conditions.*`) | `crates/t3dd_net/{Cargo.toml,src/lib.rs,src/transport/**,src/loopback/**,src/conditions/**,src/io/**,src/module.rs}` (la métadonnée `design` du manifeste pointe vers ce fichier) | `tools/crates.tsv` : la ligne de `t3dd_net`, dont le renvoi vers `docs/design/reseau.md` est mort, pointe vers ce fichier | `reseau-fil` | `network_never_blocks_a_step` ; `loopback_solo_matches_paired` |
+| `reseau-transport-quic` | QUIC natif, Retry, vérificateur par empreinte, certificat engendré, réglages `net.quic.*` | `crates/t3dd_net_quic/{Cargo.toml,src/lib.rs,src/quic/**,src/cert/**}` | `Cargo.toml` (options de `quinn`, `ring`), `deny.toml` (`quinn-proto` ≥ 0.11.18 ; refus de `aws-lc-rs` et `aws-lc-sys`) | `reseau-transport-interface` | `plaintext_packet_refused` ; `prep-reseau-quic-datagrammes` |
 | `reseau-transport-webtransport` | serveur et client WebTransport par `wtransport` | `crates/t3dd_net_quic/src/webtransport/**` | `Cargo.toml` (`wtransport`) | `reseau-transport-quic` | `browser_pinned_certificate_accepted` (navigateur sans tête en CI) |
 | `reseau-transport-websocket` | repli WebSocket serveur et client | `crates/t3dd_net_websocket/**` | `Cargo.toml` (`tungstenite`, `tokio-rustls`) | `reseau-transport-interface` | essai de repli UDP filtré |
 | `reseau-transport-navigateur` | client du navigateur | `crates/t3dd_net_browser/**` | — | `reseau-transport-webtransport`, design de l'export web (P8) | `prep-web-transport` |
 | `reseau-identite` | `NetIdentity`, identités de niveau, provisoires | `crates/t3dd_replication/src/identity/**` | `crates/t3dd_ecs/src/identity/mod.rs` (le type, à côté de `Authority`) | — | `net_identity_never_reused_in_session`, `level_identity_same_without_exchange` |
-| `reseau-description` | `WireLayout` tiré de la réflexion, conditions de champ, types sensibles | `crates/t3dd_replication/{Cargo.toml,src/lib.rs,src/describe/**}` | `crates/t3dd_replication/Cargo.toml` : métadonnée `design` | `reseau-fil`, `reseau-identite` | `wire_layout_built_at_registration` ; `sensitive_type_not_replicated_without_consent` |
+| `reseau-description` | `WireLayout` tiré de la réflexion, conditions de champ, types sensibles | `crates/t3dd_replication/{Cargo.toml,src/lib.rs,src/describe/**}` (la métadonnée `design` du manifeste pointe vers ce fichier) | `tools/crates.tsv` : la ligne de `t3dd_replication`, même renvoi mort, pointe vers ce fichier | `reseau-fil`, `reseau-identite` | `wire_layout_built_at_registration` ; `sensitive_type_not_replicated_without_consent` |
 | `reseau-connexion-admission` | connexions, étapes d'admission, délais, fermeture, raisons, quotas d'appels | `crates/t3dd_net/src/session/**`, `crates/t3dd_net/src/quota/**` | — | `reseau-transport-interface` | `forged_token_refused`, `bad_call_refused_not_kicked` |
 | `reseau-reprise` | places de reprise, secret, état gardé | `crates/t3dd_net/src/resume/**` | — | `reseau-connexion-admission` | `resume_restores_kept_state`, `resume_never_matches_by_address` |
 | `reseau-decouverte-lan` | mDNS, code de partie, `net.host.*`, `net.discovery.*` | `crates/t3dd_net/src/discovery/**` | `Cargo.toml` (`mdns-sd`) | `reseau-connexion-admission` | deux machines du réseau local se trouvent |
 | `reseau-horloge-et-entrees` | `ClockSync`, `InputReserve`, dilatation, datagramme d'entrées, `late_policy = drop` pour `network`, `sub_step` | `crates/t3dd_net/src/clock/**`, `crates/t3dd_net/src/input/**` | `crates/t3dd_command` : valeur `drop` de `command.play.late_policy` pour l'origine `network` (précision de `commandes.md`) | `reseau-connexion-admission` | `late_input_dropped_never_rewrites_past`, `dilation_bounded_and_reported` |
 | `reseau-pertinence` | filtres composables, cellules accordées et confirmées, hystérésis, option « cacher l'invisible » | `crates/t3dd_replication/src/interest/**` | — | `reseau-description` | `client_cannot_declare_unlisted_zone` |
-| `reseau-priorite-et-paliers` | paliers, quantification par magasin, seaux par cellule, priorité, budget | `crates/t3dd_replication/src/tier/**`, `src/priority/**` | — | `reseau-description`, `reseau-codeur` | `prep-reseau-fidelite-distance` |
-| `reseau-ecriture` | écrivain par connexion, références acquittées, registre par paquet, photo d'arrivée, nœuds de la phase `send` | `crates/t3dd_replication/src/writer/**`, `src/baseline/**` | — | `reseau-pertinence`, `reseau-priorite-et-paliers`, `reseau-horloge-et-entrees` | `send_allocates_nothing`, `still_world_costs_no_send_work` |
+| `reseau-priorite-et-paliers` | paliers, quantification par magasin, seaux par cellule, priorité, budget | `crates/t3dd_replication/src/tier/**`, `crates/t3dd_replication/src/priority/**` | — | `reseau-description`, `reseau-codeur` | `prep-reseau-fidelite-distance` |
+| `reseau-ecriture` | écrivain par connexion, références acquittées, registre par paquet, photo d'arrivée, nœuds de la phase `send` | `crates/t3dd_replication/src/writer/**`, `crates/t3dd_replication/src/baseline/**` | — | `reseau-pertinence`, `reseau-priorite-et-paliers`, `reseau-horloge-et-entrees` | `send_allocates_nothing`, `still_world_costs_no_send_work` |
 | `reseau-lecture` | lecteur, application au nœud 1 étape (e), `BatchOrigin::Replica`, références en attente, groupes | `crates/t3dd_replication/src/reader/**` | `crates/t3dd_ecs` : variante `Replica` de `BatchOrigin` ; `crates/t3dd_frame` : la suite interne du lot reçu à l'étape (e) (précisions de `ecs.md` et `frame.md`) | `reseau-ecriture` | `receive_allocates_nothing`, `group_applied_at_same_point`, `structure_applied_whole_per_step` |
 | `reseau-appels` | appels déclarés, capacités, pièces jointes, ordre, événements de présentation, `net.call.list` | `crates/t3dd_replication/src/calls/**` | — | `reseau-lecture` | `call_arrives_after_its_state` |
 | `reseau-prediction-et-correction` | comparaison au pas N, `TrackHook` de rafale, décalage de correction, recalages comptés | `crates/t3dd_replication/src/predict/**` | `crates/t3dd_frame` : le canal de publication du décalage de correction annoncé par `frame.md` §3.15 | `reseau-lecture` | `correction_is_smoothed_not_snapped` |
 | `reseau-copies-distantes` | trois modes, délai d'interpolation | `crates/t3dd_replication/src/remote/**` | — | `reseau-lecture` | `prep-reseau-copies-distantes` |
 | `reseau-corps` | quatre modes, mode par îlot, promotion, appel de `choose_replayed_islands` | `crates/t3dd_replication/src/bodies/**` | texte de Q-23 dans `027-physique` (précision) | `reseau-prediction-et-correction`, lots de P5 | `island_has_one_mode` |
 | `reseau-compensation-de-latence` | requête en lecture seule au pas passé, fenêtre bornée | `crates/t3dd_replication/src/lagcomp/**` | — | `reseau-lecture`, lot de P5 de la porte des requêtes | `lag_switch_window_bounded` |
-| `reseau-commandes-et-reglages` | commandes et réglages `net.*` restants, coûts, échantillonnage | `crates/t3dd_net/src/commands/**`, `crates/t3dd_replication/src/commands/**`, `src/cost/**` | — | lots ci-dessus de chaque crate | parité des commandes (`command-parity`) |
-| `reseau-serveur-programme` | module `server`, hôte, cycle de vie, arrêt propre | `crates/t3dd_server/{Cargo.toml,src/lib.rs,src/program/**}` | `023-…` : cible serveur de `project.bundle.run` (précision) | `reseau-ecriture` | `server_graph_has_no_presentation_module` |
+| `reseau-commandes-et-reglages` | commandes et réglages `net.*` restants, coûts, échantillonnage | `crates/t3dd_net/src/commands/**`, `crates/t3dd_replication/src/commands/**`, `crates/t3dd_replication/src/cost/**` | — | lots ci-dessus de chaque crate | parité des commandes (`command-parity`) |
+| `reseau-serveur-programme` | module `server`, hôte, cycle de vie, arrêt propre | `crates/t3dd_server/{Cargo.toml,src/lib.rs,src/program/**}` | — (la cible `server` de `project.bundle.run` est accordée par 023, lot `jeu-livre-linux`) | `reseau-ecriture` | `server_graph_has_no_presentation_module` |
 | `reseau-serveur-canaux` | canaux, saturation, vidange | `crates/t3dd_server/src/channel/**` | — | `reseau-serveur-programme` | `two_channels_share_no_net_state`, `prep-serveurs-contention` |
 | `reseau-serveur-transfert` | passage en deux temps, jeton de transfert | `crates/t3dd_server/src/transfer/**` | — | `reseau-serveur-canaux` | `move_survives_cut_in_the_middle` |
 | `reseau-serveur-photo-et-reprise` | photo périodique, reprise d'un canal | `crates/t3dd_server/src/photo/**` | — | `reseau-serveur-canaux` | `prep-serveurs-photo` |
-| `reseau-spectateurs-et-enregistrement` | flux de spectateur, relais, enregistrement, lecture | `crates/t3dd_server/src/spectator/**`, `src/record/**` | — | `reseau-serveur-canaux` | lecture d'un enregistrement à l'identique |
-| `reseau-protocole-commun` | messages du plan de contrôle, `ControlPlane` en mémoire, réalisation distante | `crates/t3dd_net_wire/src/control/**`, `crates/t3dd_server/src/control/**` | — | `reseau-fil`, Q-R2, Q-R3 | `control_reads_previous_version` |
+| `reseau-spectateurs-et-enregistrement` | flux de spectateur, relais, enregistrement, lecture | `crates/t3dd_server/src/spectator/**`, `crates/t3dd_server/src/record/**` | — | `reseau-serveur-canaux` | lecture d'un enregistrement à l'identique |
+| `reseau-protocole-commun` | fichiers `.proto` du plan de contrôle, code engendré par `tonic-prost-build` et `protox`, client gRPC vers Trillion3D Server, trait `ControlPlane` et `LocalControlPlane` avec sa face en mémoire | `crates/t3dd_net_wire/proto/**`, `crates/t3dd_net_wire/build.rs`, `crates/t3dd_net_wire/src/control/**`, `crates/t3dd_server/src/control/**` | `Cargo.toml` (`tonic`, `tonic-prost`, `prost`, `tonic-prost-build`, `protox` avec leurs options, §10) | `reseau-fil`, `reseau-serveur-programme` | `control_reads_previous_version`, `in_memory_control_plane_runs_example` |
+| `reseau-orchestration-kubernetes` | `KubernetesControlPlane` : SDK local à la manière d'Agones (gRPC vers le side-car), sondes HTTP de vie et de disponibilité, arrêt sur `SIGTERM` ; lève le `[à vérifier]` des variables d'environnement et du `.proto` du SDK sur agones.dev | `crates/t3dd_server/src/kubernetes/**` | — | `reseau-protocole-commun` | essai contre un side-car simulé ; `kubernetes_probe_follows_state` |
 | `reseau-editeur` | vues de l'éditeur (§9 de la tête) | `crates/t3dd_editor_tools/src/net/**` | — | `reseau-commandes-et-reglages` | chaque action est une commande |
 | `reseau-bancs` | bancs `prep-reseau-*` et `bench/reseau-serveur`, `bench/cmp-reseau`, `bench/serveurs-simulation` | `bench/reseau-*/**`, `bench/cmp-reseau/**`, `bench/serveurs-simulation/**` | — | lots mesurés | fiches avec machine, commande, commit |
 | `reseau-exemple` | `examples/p9-reseau`, `examples/p9-serveurs` | `examples/p9-reseau/**`, `examples/p9-serveurs/**` | — | `reseau-serveur-transfert`, `reseau-copies-distantes` | un serveur et deux clients sans fenêtre, conduits par commandes |

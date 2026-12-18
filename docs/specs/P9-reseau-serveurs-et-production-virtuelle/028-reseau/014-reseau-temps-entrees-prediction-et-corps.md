@@ -21,6 +21,23 @@ cible.
 serveur n'envoie qu'un écart de réserve, que le client traduit en une durée de pas un peu plus longue
 ou plus courte. Voie hors de US 12,145,066 (relais d'avance du temps, signalé par 027).
 
+### 3.22.1 Le calcul de l'horloge réseau, pas à pas
+
+`ClockSync` tient, par connexion, quatre valeurs, mises à jour sur le fil réseau à chaque
+acquittement qui rend un envoi daté (le registre par paquet garde l'heure de départ) :
+
+| Valeur | Mise à jour | Source |
+|--------|-------------|--------|
+| `latest_rtt` | heure d'arrivée de l'acquittement − heure de départ de l'envoi acquitté le plus récent | RFC 9002 §5.1 |
+| `min_rtt` | plus petit `latest_rtt` vu sur `net.clock.min_rtt_window_s` (glissant) | RFC 9002 §5.2 (sur une fenêtre, ici réglable) |
+| `smoothed_rtt`, `rttvar` | `rttvar = 3/4 × rttvar + 1/4 × |smoothed_rtt − latest_rtt|` ; `smoothed_rtt = 7/8 × smoothed_rtt + 1/8 × latest_rtt` | RFC 9002 §5.3 |
+| pas du serveur estimé | pas lu dans le dernier datagramme d'état + `smoothed_rtt ÷ 2` converti en pas, plus les pas écoulés depuis son arrivée | §3.22 |
+
+Le délai d'acquittement volontaire du client (au plus `net.ack.max_interval_ms`) est porté dans le
+datagramme d'entrées et retranché, comme `ack_delay` dans QUIC (RFC 9002 §5.3). Le quart et le huitième
+sont des constantes de la norme, pas des réglages du jeu. L'estimation se lit par `net.connection.get`
+(`rtt_ms`, `rttvar_ms`, `server_tick_estimate`, `lead_steps`).
+
 ### 3.23 La réserve d'entrées du serveur (DEC-355 Q-8, Q-9 ; EX-42, EX-46)
 
 **La réserve est la table des actions datées de P1** (`commandes.md` §3.16), rien de plus : les actions
@@ -44,6 +61,24 @@ de US 11,771,984).
 sont comptées ; au-delà de `net.input.late_quota_permille` d'actions en retard sur
 `net.input.late_window_s`, la connexion est fermée avec la raison `late_quota` (événement, raison
 lisible).
+
+### 3.23.1 La réserve, sur une frise (exemple de la règle, pas une mesure)
+
+120 pas par seconde, 60 envois d'entrées, cible 2 pas.
+
+| Temps | Ce qui arrive | Réserve au serveur | Ce que fait le client |
+|-------|---------------|--------------------|-----------------------|
+| 0 s | régime : chaque action arrive 2 pas avant son pas | 2 | rien |
+| 3,0 s | une rafale de gigue : trois actions arrivent après leur pas | 0 puis famine | le serveur jette et compte les trois ; l'intention précédente reste ; la cible monte à 3 |
+| 3,1 s | l'écart de réserve (−3) part dans chaque datagramme d'état | — | dilatation : la piste allonge ses pas de 10 ‰ par seconde, jusqu'à la borne de 50 ‰ |
+| 3,5 s | l'avance du client a gagné un pas | 3 | la dilatation revient à zéro |
+| 8,5 s | `net.input.reserve_calm_s` (5 s) sans famine | 3 → 2 | la piste raccourcit ses pas, l'avance perd un pas |
+| plus tard | un client qui reste au-delà de `net.input.late_quota_permille` d'actions en retard sur `late_window_s` | — | fermeture `late_quota`, raison lisible |
+
+Unreal monte le seuil à chaque famine et, dans la version lue, ne le redescend pas (CL-27) ; ses
+notes de 5.8 annoncent une dilatation qui réduit la file (étude `009-…` §16.2) : notre seuil qui
+redescend est donc la parité ; le gain vient de la cadence (120 pas, 60 envois), pas de la régulation
+(étude `009-…` §16.6).
 
 ### 3.24 Une entrée en retard (US 10,773,168)
 
@@ -104,6 +139,27 @@ désynchronisation ; un client corrige par les écarts d'état (voie hors de US 
 **Effets rejoués** : une rafale ne rejoue aucun son ni effet déjà joué (registre de P1, clés stables) ;
 un effet prédit qui disparaît après correction s'éteint en fondu (P1).
 
+### 3.25.1 Une correction, pas à pas (exemple de la règle)
+
+Un client à 120 pas par seconde est au pas 2 000. Il reçoit un lot daté du pas 1 994.
+
+1. Au nœud 1 du pas 2 001, étape (e), le lecteur applique le lot : structure d'abord (une grenade
+   née au pas 1 993, identité `dynamic` confirmée : elle remplace l'identité provisoire que la
+   prédiction avait posée, par la clé `(pas, rang)`) ; valeurs des copies distantes interpolées.
+2. Pour les entités prédites du lot (son personnage, la grenade), la valeur reçue se compare à la
+   valeur du pas 1 994, lue par la vue « au pas k ». Personnage : 0 écart. Grenade : 4 cm sur la
+   position, au-dessus du pas `near` de 1 mm.
+3. Le `TrackHook` lance au lot suivant une rafale depuis 1 994 : le premier pas rejoué écrit la
+   position reçue de la grenade ; les systèmes `predicted` rejouent les actions du `PlayLog` sur
+   7 pas, pour les seules entités `Predicted` (portée `marked`).
+4. La grenade est un corps : `choose_replayed_islands` (P5) rend son îlot (elle seule, en l'air) ;
+   aucun autre corps ne rejoue.
+5. La publication du dernier pas rejoué porte, pour la grenade, un décalage de 4 cm moins ce que la
+   rafale a rattrapé ; la sortie le résorbe en `frame.late.blend_ticks`.
+6. Coût : 7 pas × 1 entité ; `net.prediction.status` compte une correction de 4 cm.
+
+Le même cas chez Unreal rejoue tous les objets prédits sur 7 pas (NET-F25).
+
 ### 3.26 Les copies distantes (EX-17)
 
 Une **copie distante** est une entité que le client ne prédit pas : un autre joueur, un PNJ loin, un
@@ -135,6 +191,30 @@ de 0 à 10 % : latence perçue (écart entre l'état affiché et l'état vrai du
 µs de client par pas, corrections visibles par seconde. Le défaut reste `interpolate` sauf si `predict`
 gagne sur les trois au-delà du bruit (DEC-103) ; Roblox rend la prédiction des autres joueurs
 optionnelle (forum, 2026-05-08, étude `007-…` §2.1).
+
+### 3.26.1 Une copie distante interpolée (exemple de la règle)
+
+60 envois par seconde (intervalle 16,7 ms), gigue mesurée 4 ms, marge de deux écarts-types : le délai
+`auto` vaut 1,5 × 16,7 + 2 × 4 = 33 ms. À chaque pas, le lecteur prend les deux états reçus qui
+encadrent le temps « serveur estimé − 33 ms » et écrit la valeur interpolée (position linéaire,
+rotation par interpolation sphérique de `t3dd_math`). Un état perdu : les deux états qui l'encadrent
+suffisent tant que l'écart reste sous `delay` ; au-delà, le dernier mouvement est prolongé
+`net.remote.hold_ms` puis figé, et compté.
+
+### 3.26.2 Ce que coûte chaque choix chez le client (exemple de la règle, à mesurer)
+
+| Choix | Mémoire | Calcul par pas | Calcul par correction |
+|-------|---------|----------------|-----------------------|
+| copie `latest` | rien de plus que la ligne du monde | une écriture à l'arrivée | — |
+| copie `interpolate` | trois états quantifiés par entité (≈ 3 × 32 octets) | une interpolation par entité visible | — |
+| copie `predict` | photo de P1 des types prédits de l'entité, sur la fenêtre | systèmes `predicted` sur l'entité | rafale : entités prédites × pas rejoués |
+| corps `interpolate` | trois états | une interpolation | — |
+| corps `soft_correct` | rien de plus | simulation locale | une écriture datée |
+| corps `island_replay` | photo de P1 et `SolverState` de P5 (≈ 170 Kio par pas pour 1 000 corps actifs, 027 §3.12.7) | simulation locale | rafale de l'îlot |
+
+Ordre de grandeur : 1 000 copies `interpolate` coûtent ≈ 96 Kio et une interpolation par copie et par
+pas ; les mêmes en `predict` coûteraient la photo et une rafale par correction, ce que
+`prep-reseau-copies-distantes` chiffre.
 
 ### 3.27 Les corps physiques : quatre modes, un par îlot (DEC-355 Q-23 ; EX-38, EX-39, EX-40)
 
@@ -193,72 +273,14 @@ adversaire à couvert (Riot, 2020-07-28).
 **Le jeu choisit** : `net.lagcomp.enable` par commande de tir (déclarée), éteint pour le reste. La
 commande `net.lagcomp.check` rejoue une validation pour l'enquête, sans effet.
 
-### 3.28.1 Le calcul de l'horloge réseau, pas à pas
+### Ce qui se publie (3.22 à 3.28)
 
-`ClockSync` tient, par connexion, quatre valeurs, mises à jour sur le fil réseau à chaque
-acquittement qui rend un envoi daté (le registre par paquet garde l'heure de départ) :
+`net.prediction.status` et `bench/latence` publient, par fenêtre et par connexion : corrections par
+seconde, ampleur médiane et maximale, pas rejoués, µs de rafale, entités et îlots rejoués, recalages,
+actions en retard jetées, dilatation moyenne et maximale, avance du client en pas, délai d'interpolation
+en vigueur. Chaque chiffre publié porte la machine, la commande et le commit (règle du dépôt).
 
-| Valeur | Mise à jour | Source |
-|--------|-------------|--------|
-| `latest_rtt` | heure d'arrivée de l'acquittement − heure de départ de l'envoi acquitté le plus récent | RFC 9002 §5.1 |
-| `min_rtt` | plus petit `latest_rtt` vu sur `net.clock.min_rtt_window_s` (glissant) | RFC 9002 §5.2 (sur une fenêtre, ici réglable) |
-| `smoothed_rtt`, `rttvar` | `rttvar = 3/4 × rttvar + 1/4 × |smoothed_rtt − latest_rtt|` ; `smoothed_rtt = 7/8 × smoothed_rtt + 1/8 × latest_rtt` | RFC 9002 §5.3 |
-| pas du serveur estimé | pas lu dans le dernier datagramme d'état + `smoothed_rtt ÷ 2` converti en pas, plus les pas écoulés depuis son arrivée | §3.22 |
-
-Le délai d'acquittement volontaire du client (au plus `net.ack.max_interval_ms`) est porté dans le
-datagramme d'entrées et retranché, comme `ack_delay` dans QUIC (RFC 9002 §5.3). Le quart et le huitième
-sont des constantes de la norme, pas des réglages du jeu. L'estimation se lit par `net.connection.get`
-(`rtt_ms`, `rttvar_ms`, `server_tick_estimate`, `lead_steps`).
-
-### 3.28.2 La réserve, sur une frise (exemple de la règle, pas une mesure)
-
-120 pas par seconde, 60 envois d'entrées, cible 2 pas.
-
-| Temps | Ce qui arrive | Réserve au serveur | Ce que fait le client |
-|-------|---------------|--------------------|-----------------------|
-| 0 s | régime : chaque action arrive 2 pas avant son pas | 2 | rien |
-| 3,0 s | une rafale de gigue : trois actions arrivent après leur pas | 0 puis famine | le serveur jette et compte les trois ; l'intention précédente reste ; la cible monte à 3 |
-| 3,1 s | l'écart de réserve (−3) part dans chaque datagramme d'état | — | dilatation : la piste allonge ses pas de 10 ‰ par seconde, jusqu'à la borne de 50 ‰ |
-| 3,5 s | l'avance du client a gagné un pas | 3 | la dilatation revient à zéro |
-| 8,5 s | `net.input.reserve_calm_s` (5 s) sans famine | 3 → 2 | la piste raccourcit ses pas, l'avance perd un pas |
-| plus tard | un client qui reste au-delà de `net.input.late_quota_permille` d'actions en retard sur `late_window_s` | — | fermeture `late_quota`, raison lisible |
-
-Unreal monte le seuil à chaque famine et, dans la version lue, ne le redescend pas (CL-27) ; ses
-notes de 5.8 annoncent une dilatation qui réduit la file (étude `009-…` §16.2) : notre seuil qui
-redescend est donc la parité ; le gain vient de la cadence (120 pas, 60 envois), pas de la régulation
-(étude `009-…` §16.6).
-
-### 3.28.3 Une correction, pas à pas (exemple de la règle)
-
-Un client à 120 pas par seconde est au pas 2 000. Il reçoit un lot daté du pas 1 994.
-
-1. Au nœud 1 du pas 2 001, étape (e), le lecteur applique le lot : structure d'abord (une grenade
-   née au pas 1 993, identité `dynamic` confirmée : elle remplace l'identité provisoire que la
-   prédiction avait posée, par la clé `(pas, rang)`) ; valeurs des copies distantes interpolées.
-2. Pour les entités prédites du lot (son personnage, la grenade), la valeur reçue se compare à la
-   valeur du pas 1 994, lue par la vue « au pas k ». Personnage : 0 écart. Grenade : 4 cm sur la
-   position, au-dessus du pas `near` de 1 mm.
-3. Le `TrackHook` lance au lot suivant une rafale depuis 1 994 : le premier pas rejoué écrit la
-   position reçue de la grenade ; les systèmes `predicted` rejouent les actions du `PlayLog` sur
-   7 pas, pour les seules entités `Predicted` (portée `marked`).
-4. La grenade est un corps : `choose_replayed_islands` (P5) rend son îlot (elle seule, en l'air) ;
-   aucun autre corps ne rejoue.
-5. La publication du dernier pas rejoué porte, pour la grenade, un décalage de 4 cm moins ce que la
-   rafale a rattrapé ; la sortie le résorbe en `frame.late.blend_ticks`.
-6. Coût : 7 pas × 1 entité ; `net.prediction.status` compte une correction de 4 cm.
-
-Le même cas chez Unreal rejoue tous les objets prédits sur 7 pas (NET-F25).
-
-### 3.28.4 Une copie distante interpolée (exemple de la règle)
-
-60 envois par seconde (intervalle 16,7 ms), gigue mesurée 4 ms, marge de deux écarts-types : le délai
-`auto` vaut 1,5 × 16,7 + 2 × 4 = 33 ms. À chaque pas, le lecteur prend les deux états reçus qui
-encadrent le temps « serveur estimé − 33 ms » et écrit la valeur interpolée (position linéaire,
-rotation par interpolation sphérique de `t3dd_math`). Un état perdu : les deux états qui l'encadrent
-suffisent tant que l'écart reste sous `delay` ; au-delà, le dernier mouvement est prolongé
-`net.remote.hold_ms` puis figé, et compté.
-
-### 3.28.5 Tests de cette partie
+### Tests de cette partie (3.22 à 3.28)
 
 | Test | Ce qu'il prouve |
 |------|-----------------|
@@ -277,25 +299,3 @@ suffisent tant que l'écart reste sous `delay` ; au-delà, le dernier mouvement 
 | `lag_switch_window_bounded` | un tir plus vieux que `net.lagcomp.window_ms` est validé contre le présent |
 | `lagcomp_rewinds_nothing` | la validation d'un tir ne change aucun état du monde |
 | `no_fingerprint_sent_to_shipped_client` | aucun message vers un client livré ne porte d'empreinte d'état |
-
-### 3.28.6 Ce que coûte chaque choix chez le client (exemple de la règle, à mesurer)
-
-| Choix | Mémoire | Calcul par pas | Calcul par correction |
-|-------|---------|----------------|-----------------------|
-| copie `latest` | rien de plus que la ligne du monde | une écriture à l'arrivée | — |
-| copie `interpolate` | trois états quantifiés par entité (≈ 3 × 32 octets) | une interpolation par entité visible | — |
-| copie `predict` | photo de P1 des types prédits de l'entité, sur la fenêtre | systèmes `predicted` sur l'entité | rafale : entités prédites × pas rejoués |
-| corps `interpolate` | trois états | une interpolation | — |
-| corps `soft_correct` | rien de plus | simulation locale | une écriture datée |
-| corps `island_replay` | photo de P1 et `SolverState` de P5 (≈ 170 Kio par pas pour 1 000 corps actifs, 027 §3.12.7) | simulation locale | rafale de l'îlot |
-
-Ordre de grandeur : 1 000 copies `interpolate` coûtent ≈ 96 Kio et une interpolation par copie et par
-pas ; les mêmes en `predict` coûteraient la photo et une rafale par correction, ce que
-`prep-reseau-copies-distantes` chiffre.
-
-### 3.28.7 Ce qui se publie
-
-`net.prediction.status` et `bench/latence` publient, par fenêtre et par connexion : corrections par
-seconde, ampleur médiane et maximale, pas rejoués, µs de rafale, entités et îlots rejoués, recalages,
-actions en retard jetées, dilatation moyenne et maximale, avance du client en pas, délai d'interpolation
-en vigueur. Chaque chiffre publié porte la machine, la commande et le commit (règle du dépôt).

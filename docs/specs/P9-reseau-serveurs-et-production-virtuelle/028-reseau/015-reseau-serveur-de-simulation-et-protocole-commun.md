@@ -4,8 +4,10 @@ Index : [réseau](010-reseau-sommaire-et-validation.md)
 Le brief `002-chantier-serveurs.md` et DEC-137 fixent le cadre : le serveur de simulation est le
 même code de jeu que le solo, sans fenêtre, extractible et déployable ; les services en ligne vivent
 dans Trillion3D Server ; Desktop écrit le protocole commun et ses interfaces. DEC-304 tranche quatre
-questions (zones fixes, saturation, cacher l'invisible, reprise par photo). Deux questions de l'étude
-`008-…` §8 restent au mainteneur (langage du plan de contrôle, orchestration) : partie 016, §13.4.
+questions (zones fixes, saturation, cacher l'invisible, reprise par photo). DEC-360 tranche les deux
+autres questions de l'étude `008-…` §8 : plan de contrôle en gRPC, paquets de jeu à notre format ;
+orchestration par une interface de cycle de vie, avec une réalisation locale et une réalisation
+Kubernetes.
 
 ### 3.29 Le programme serveur
 
@@ -17,6 +19,27 @@ questions (zones fixes, saturation, cacher l'invisible, reprise par photo). Deux
 | lancement | rôle `server`, profil `Headless` (P1) ; `--set` pour les réglages ; journal sans fenêtre ; arrêt propre sur signal (`core.shutdown` et délai de grâce `server.shutdown_grace_s`) | P1 ; étude `004-…` §8.4 |
 | pilotage | module `link` (hôte `server`, P1) : tout se commande sans fenêtre (PIL-5) | P1 `commandes.md` §3.16 |
 | trois tailles | dans le jeu (rôle `host`), test local (programme serveur et N clients), production : même programme, seule la configuration change ; aucun « si on est en test » | brief des serveurs |
+
+### 3.29.1 Les trois tailles d'un même serveur, en détail
+
+| Taille | Ce qui tourne | Comment on le lance | Ce qui change |
+|--------|---------------|---------------------|---------------|
+| dans le jeu | une paire (autorité et miroir du joueur qui héberge) et l'écoute | `net.host.open` depuis le jeu | rien d'autre ; le relais si besoin |
+| test local | le programme serveur et N clients sur la machine ; le plan de contrôle « en mémoire » | une commande (`engine.role` dans des processus enfants), ou le geste de l'éditeur (§9 de la tête) | des bots qui jouent par commandes (`scripted_player`, DEC-132) ; mauvais réseau simulé (`net.conditions.*`) ; enregistrement et rejeu d'une partie (§3.35) ; rechargement du code du serveur quand P7 le permet |
+| production | les programmes serveur déployés, la réalisation distante de `ControlPlane` | le plan de contrôle de Trillion3D Server | la configuration seulement ; aucun « si on est en test » dans le code |
+
+### 3.29.2 La sécurité du serveur, en un tableau
+
+Le brief des serveurs demande : rien ne fait confiance au client, limites par commande, jetons de
+connexion, protection contre la saturation. Chaque point a sa place dans ce design :
+
+| Demande | Où |
+|---------|-----|
+| rien ne fait confiance au client | une action est une demande, passée par la porte de P1 ; l'autorité refuse le reste (§3.9, partie 012) |
+| limites par commande | quotas de P1 par pas ; quotas d'appels allumés sur l'hôte `Server` (§3.9) |
+| jetons de connexion et de transfert | vérifiés ici, émis par Trillion3D Server (§3.6, §3.33) |
+| saturation | Retry, limite d'amplification, plafonds par adresse et au total, étapes bon marché d'abord (§3.5, §3.32.1) |
+| triche par la vue du jeu | filtre de cellule ; option « cacher l'invisible » (§3.12, partie 013) |
 
 ### 3.30 Le canal de jeu
 
@@ -36,6 +59,25 @@ tous ses canaux ; chaque connexion appartient à un seul canal.
 répliquées par destinataire, retard de pas, lus par `server.channel.get` et publiés par
 `bench/serveurs-simulation` avec N canaux sur la machine (étude `007-…` §6).
 
+### 3.30.1 Dimensionner sans supposer
+
+Aucun chiffre public fiable de joueurs par cœur n'existe (étude `007-…` §2.10) ; deux hypothèses de
+calcul diffèrent d'un facteur 3,3 (10 000 contre 33 000 cœurs pour un million de joueurs, étude
+`007-…` §2.5) et aucune n'est une mesure. Ce design ne fixe donc **aucun nombre** : il fixe la règle
+(`server.channel.max_players = auto`, `server.channels_per_process = auto`) et le banc qui la mesure,
+avec N canaux à la fois sur la machine (Riot : 1,5 ms seul, 5,7 ms à 168 instances, étude `007-…`
+§2.1), et un test de charge de canaux pleins à chaque version du moteur (Riot a perdu son budget en
+2022 par une ligne, retrouvé par un test de 22 joueurs à chaque version, étude `007-…` §2.1).
+
+### 3.30.2 Ce que le serveur publie par canal
+
+Durée du pas (p50, p99, maximum), part de la phase `send`, joueurs, entités répliquées par
+destinataire, octets par joueur et par seconde (montée, descente), actions en retard, corrections
+demandées (aucune côté serveur, sauf compensation de latence), retard de pas, files d'admission,
+photos écrites, passages réussis et échoués. Lus par `server.channel.get` et `server.status` ; envoyés
+au plan de contrôle par `Metrics` ; publiés par `bench/serveurs-simulation` avec machine, commande et
+commit.
+
 ### 3.31 Le cycle de vie (idée d'Agones, nos noms)
 
 | État du programme | Sens | Passage |
@@ -49,8 +91,24 @@ répliquées par destinataire, retard de pas, lus par `server.channel.get` et pu
 
 Agones fait vivre un serveur de jeu avec des états comparables (`Ready`, `Reserved`, `Allocated`,
 `Shutdown`) et un petit SDK local (étude `007-…` §2.5, §2.6) : l'**idée** est reprise, pas les noms ni
-l'API. Le plan de contrôle reçoit ces états par le protocole commun (§3.35) ; sans plan de contrôle
+l'API. Le plan de contrôle reçoit ces états par le protocole commun (§3.36) ; sans plan de contrôle
 (test local, partie entre amis), le programme vit seul et les commandes `server.*` suffisent.
+
+### 3.31.1 Le cycle de vie, sur un exemple (plan de contrôle distant)
+
+| # | Programme serveur | Plan de contrôle (Trillion3D Server) |
+|---|-------------------|--------------------------------------|
+| 1 | démarre (`starting`), lit ses réglages, charge ses modules | — |
+| 2 | s'enregistre : versions de protocole, modules, capacité mesurée (`auto`), région | l'inscrit dans l'annuaire |
+| 3 | passe `ready` | le compte comme libre |
+| 4 | — | l'appariement lui réserve une partie : ordre « réserver jusqu'à T » |
+| 5 | passe `reserved`, crée le canal (`server.channel.create`), charge la scène | remet aux joueurs des jetons pour ce canal |
+| 6 | premier joueur admis : `busy` ; entrée et sortie de chaque joueur rapportées | tient la présence |
+| 7 | une mise à jour arrive : ordre « vider » | n'envoie plus personne |
+| 8 | `draining` : finit les parties, au plus `server.drain.grace_s` | — |
+| 9 | `stopping` : photo finale, fermeture gracieuse des connexions | retire le programme |
+
+Sans plan de contrôle, les étapes 2, 4 et 7 sont des commandes `server.*` ; rien d'autre ne change.
 
 ### 3.32 Un canal qui sature (DEC-304 (2))
 
@@ -62,6 +120,15 @@ l'API. Le plan de contrôle reçoit ces états par le protocole commun (§3.35) 
    `server.channel.time_dilation_min_permille`, et le dit aux joueurs (événement, `server.status`).
    EVE Online le fait jusqu'à un facteur dix et le dit lui-même une rustine (étude `007-…` §2.3).
 3. Jamais de pas sauté en silence : le temps perdu est compté par P1.
+
+### 3.32.1 Une ruée d'arrivées
+
+Le plan de contrôle se dimensionne pour la ruée, pas la simulation (Roblox, 2025-06-24 : 10 millions
+d'arrivées en 10 s comme but, étude `007-…` §2.5). Côté serveur de simulation : l'admission a une file
+bornée (`server.admission.queue_max`) ; au-delà, un refus propre `net.server_full` ; les étapes coûteuses
+(ouverture AEAD du jeton, photo d'arrivée) ne commencent qu'après les étapes bon marché (partie publique
+du jeton, version) ; la photo d'arrivée de plusieurs joueurs passe une à la fois par canal
+(`server.admission.photos_in_flight`). Banc : `prep-serveurs-ruee`.
 
 ### 3.33 Zones fixes et passage en deux temps (DEC-304 (1), T-MON-17, T-ECS-8)
 
@@ -86,6 +153,16 @@ Aucun joueur perdu ni doublé, même coupé au milieu : test `move_survives_cut_
 `prep-serveurs-transfert`). Un groupe réserve les places de tous avant de déplacer le premier (étude
 `004-…` §9.3). Un état vers une version plus récente passe par la migration de scène (P1 `scene.md`).
 
+### 3.33.1 Quand un passage échoue
+
+| Panne | Où | Effet | Ce qui la défait |
+|-------|----|-------|------------------|
+| B refuse le jeton (expiré, mauvaise version) | B | B ne crée rien | A garde le joueur, `server.move_failed {reason}` |
+| B crée puis ne confirme pas à temps | A | A garde le joueur | B jette ce qu'il a créé à l'échéance |
+| A plante après la confirmation, avant la destruction | A | le joueur existe chez B ; la photo de A le contient encore | le journal de transfert du service dit « parti chez B » ; la reprise de A ne le recrée pas |
+| B plante après la confirmation | B | le joueur n'existe plus nulle part en mémoire | la photo de B, ou A si le journal dit « non confirmé » |
+| le client ne rejoint pas B | B | le joueur attend chez B | place réservée `net.resume.window_s`, puis sortie |
+
 ### 3.34 Photo périodique et reprise sur panne (DEC-304 (4))
 
 - Chaque canal écrit, toutes les `server.photo.interval_s` (60 s par défaut ; règle : la perte au pire
@@ -99,6 +176,15 @@ Aucun joueur perdu ni doublé, même coupé au milieu : test `move_survives_cut_
   chaud d'une partie en cours (US 10,960,304 : à faire lire au conseil).
 - Banc `prep-serveurs-photo` : effet sur le pas le pire (p99), temps de reprise.
 
+### 3.34.1 Ce que la photo périodique garde et ne garde pas
+
+| Gardé | Pas gardé |
+|-------|-----------|
+| les champs `saved` des entités du canal (DEC-352) | l'état de prédiction, les identités provisoires |
+| la table des joueurs, leurs numéros | les connexions, les clés de session |
+| le pas du canal, la graine du monde (`WorldSeed`) | l'historique des références du fil |
+| les cellules chargées et leur version | les places de reprise en cours (le plan de contrôle les tient) |
+
 ### 3.35 Spectateurs, enregistrement et rejeu
 
 **Un spectateur est une connexion sans autorité** (droit `spectator` du jeton) : il reçoit le même flux
@@ -111,6 +197,14 @@ coûter au canal.
 les écarts, avec une **photo de reprise** toutes les `server.record.keyframe_s` secondes pour sauter
 dans l'enregistrement. La lecture rejoue le flux dans une piste `view`, sans déterminisme demandé
 (étude `002-…` §5.3). Aucune reprise « depuis T avec un autre joueur ou un bot » (US 10,272,336).
+
+### 3.35.1 Spectateurs : ce que coûte un relais
+
+Un relais est un programme serveur sans canal (réglage `server.relay.enable`), qui se connecte au canal comme un
+spectateur unique et renvoie le flux à ses propres spectateurs. Le canal paie une connexion par relais,
+pas une par spectateur ; un relais à `net.limits.connections_max` spectateurs en sert autant que sa
+bande le permet. SourceTV annonce 255 ou 128 spectateurs par relais selon la source, contradiction non
+levée (étude `007-…` §2.8) : notre nombre vient du banc, pas d'une source.
 
 ### 3.36 Le protocole commun avec Trillion3D Server
 
@@ -131,14 +225,28 @@ et serveur lancé à la main marchent sans lui.
 | codes d'erreur | les deux | codes stables `net.*` et `server.*` | partagés |
 | métriques | serveur → service | durée du pas, octets, joueurs, retard, par canal | Desktop émet |
 
-**Le langage du plan de contrôle** reste au mainteneur (étude `008-…` §8 question 3 ; partie 016,
-§13.4) : recommandé, gRPC à champs numérotés pour le contrôle (ce que parlent Agones et Open Match 2),
-paquets de jeu à nous. `tonic` 0.14.11 (MIT) et `prost` 0.14.6 (Apache-2.0) ont été lus sur crates.io le
-2026-12-18 ; leur chaîne passe `cargo deny` au lot avant toute entrée.
+**Le langage du plan de contrôle est gRPC** (DEC-360), à champs numérotés, comme Agones et Open
+Match 2 (étude `007-…` §2.6) ; les paquets de jeu restent à notre format, jamais en gRPC. Client et
+serveur gRPC par `tonic` 0.14.11, messages par `prost` 0.14.6 ; leurs options et leur chaîne complète,
+lues sur crates.io le 2026-12-18, sont au §10 de la partie 016. Les fichiers `.proto` vivent dans
+`t3dd_net_wire/proto/` ; le code Rust en est engendré au build par `tonic-prost-build` avec le
+compilateur `protox` (Rust pur) : aucun binaire `protoc` n'est demandé. Trillion3D Server engendre le
+sien des mêmes fichiers.
 
-**L'interface côté moteur** (`ControlPlane`, trait de `t3dd_server`) a deux réalisations : « en mémoire »
-dans le processus (test local, partie entre amis, CI) et la réalisation distante choisie par la
-question ci-dessus. Le jeu n'en voit rien.
+**L'interface côté moteur** (`ControlPlane`, trait de `t3dd_server`, DEC-360) a deux réalisations, et
+le jeu n'en voit aucune :
+
+| Réalisation | Pour | Ce qu'elle fait |
+|-------------|------|-----------------|
+| `LocalControlPlane` | un programme sur une machine : test local, partie entre amis, CI, petit studio sans Kubernetes | tient l'état du programme dans le processus ; avec `server.control.endpoint` posé, l'envoie à Trillion3D Server par gRPC ; sinon, les commandes `server.*` suffisent ; une face « en mémoire » sert d'annuaire de test (`examples/p9-serveurs`) |
+| `KubernetesControlPlane` | une flotte dans Kubernetes | tout ce que fait la réalisation locale, plus : l'état du programme dit à l'orchestrateur du cluster par le SDK local à la manière d'Agones (`Ready`, `Reserved`, `Allocated`, `Shutdown` et battement de vie, en gRPC vers le side-car du pod ; étude `007-…` §2.5 et §2.6) ; sondes de vie et de disponibilité HTTP (`hyper`, déjà dans l'espace de travail) ; arrêt propre sur `SIGTERM` dans le délai de grâce du pod |
+
+La réalisation se choisit par réglage (`server.control.kind` : `local`, `kubernetes`). L'adresse du
+side-car se lit dans l'environnement du pod au démarrage, jamais en dur ; le nom exact des variables et
+le fichier `.proto` du SDK d'Agones (Apache-2.0) se relisent sur agones.dev au lot
+`reseau-orchestration-kubernetes` (l'étude les a lus par résumé : `[à vérifier]`, levé par ce lot avant
+tout code). Agones n'est pas imposé : un orchestrateur qui parle le même SDK se branche sans changer le
+moteur.
 
 **Compatibilité** : on n'enlève ni ne change un champ sans monter la version ; ajouts facultatifs ;
 tests contre la version précédente (`control_reads_previous_version`) ; fuzz de chaque décodeur.
@@ -147,6 +255,36 @@ tests contre la version précédente (`control_reads_previous_version`) ; fuzz d
 projet, comptes de plateforme liés, permissions entre plateformes décidées par le serveur) est déclarée
 ici comme trait ; ses réalisations réelles sont dans Trillion3D Server et, pour les consoles, hors du
 dépôt avant l'accord (conçu sans être mesuré).
+
+### 3.36.1 La couche d'identité, en traits
+
+```rust
+// t3dd_net — esquisse ; réalisations réelles dans Trillion3D Server et, pour les consoles, hors du dépôt
+pub struct ProjectPlayerId(pub [u8; 16]);                       // opaque, from the token
+pub trait PlatformAccounts: Send + Sync {
+    fn linked(&self, player: ProjectPlayerId, out: &mut LinkedAccounts) -> Result<(), IdentityError>;
+}
+pub trait CrossPlatformPolicy: Send + Sync {
+    fn may_talk(&self, a: ProjectPlayerId, b: ProjectPlayerId) -> PermissionAnswer;   // decided by the server
+}
+```
+
+La permission de parler entre plateformes est décidée par le serveur, jamais par le client
+(étude `005-…` §11 ; règles de certification de Microsoft XR-015 et XR-045, citées par l'étude).
+
+### 3.36.2 Les champs des messages de contrôle
+
+| Message | Champs | Version |
+|---------|--------|---------|
+| `Register` | identifiant du programme, version du programme, plage de protocole, modules actifs (noms stables), capacité (canaux, joueurs par canal), région, adresses d'écoute, empreinte du certificat | 1 |
+| `State` | état du programme ; par canal : état, joueurs, pas, durée du pas p50 et p99, octets par seconde | 1 |
+| `Order` | genre (`reserve`, `create_channel`, `drain`, `stop`, `move_player`), échéance, arguments, numéro de corrélation | 1 |
+| `PlayerIn`, `PlayerOut` | joueur (opaque), canal, raison (code stable), pas | 1 |
+| `Metrics` | schéma commun d'événements et de mesures, par canal | 1 |
+| accusé | numéro de corrélation, résultat, code d'erreur | 1 |
+
+Chaque champ a un numéro fixe ; un champ neuf est facultatif ; un champ ne change jamais de sens
+(étude `007-…` §2.6 : compatibilité de protobuf, gRPC, DEC-360).
 
 ### 3.37 Ce qu'il faut au moins comme infrastructure, et ce que le pair à pair permet
 
@@ -167,69 +305,7 @@ il détecte une désynchronisation sans dire qui triche, et la fuite de l'hôte 
 rend possible plus tard (étude `005-…` §10, contradiction résolue) ; aucune ligne de ce design ne la
 promet.
 
-### 3.37.1 Les trois tailles d'un même serveur, en détail
-
-| Taille | Ce qui tourne | Comment on le lance | Ce qui change |
-|--------|---------------|---------------------|---------------|
-| dans le jeu | une paire (autorité et miroir du joueur qui héberge) et l'écoute | `net.host.open` depuis le jeu | rien d'autre ; le relais si besoin |
-| test local | le programme serveur et N clients sur la machine ; le plan de contrôle « en mémoire » | une commande (`engine.role` dans des processus enfants), ou le geste de l'éditeur (§9 de la tête) | des bots qui jouent par commandes (`scripted_player`, DEC-132) ; mauvais réseau simulé (`net.conditions.*`) ; enregistrement et rejeu d'une partie (§3.35) ; rechargement du code du serveur quand P7 le permet |
-| production | les programmes serveur déployés, la réalisation distante de `ControlPlane` | le plan de contrôle de Trillion3D Server | la configuration seulement ; aucun « si on est en test » dans le code |
-
-### 3.37.2 Dimensionner sans supposer
-
-Aucun chiffre public fiable de joueurs par cœur n'existe (étude `007-…` §2.10) ; deux hypothèses de
-calcul diffèrent d'un facteur 3,3 (10 000 contre 33 000 cœurs pour un million de joueurs, étude
-`007-…` §2.5) et aucune n'est une mesure. Ce design ne fixe donc **aucun nombre** : il fixe la règle
-(`server.channel.max_players = auto`, `server.channels_per_process = auto`) et le banc qui la mesure,
-avec N canaux à la fois sur la machine (Riot : 1,5 ms seul, 5,7 ms à 168 instances, étude `007-…`
-§2.1), et un test de charge de canaux pleins à chaque version du moteur (Riot a perdu son budget en
-2022 par une ligne, retrouvé par un test de 22 joueurs à chaque version, étude `007-…` §2.1).
-
-### 3.37.3 Une ruée d'arrivées
-
-Le plan de contrôle se dimensionne pour la ruée, pas la simulation (Roblox, 2025-06-24 : 10 millions
-d'arrivées en 10 s comme but, étude `007-…` §2.5). Côté serveur de simulation : l'admission a une file
-bornée (`server.admission.queue_max`) ; au-delà, un refus propre `net.server_full` ; les étapes coûteuses
-(ouverture AEAD du jeton, photo d'arrivée) ne commencent qu'après les étapes bon marché (partie publique
-du jeton, version) ; la photo d'arrivée de plusieurs joueurs passe une à la fois par canal
-(`server.admission.photos_in_flight`). Banc : `prep-serveurs-ruee`.
-
-### 3.37.4 Ce que la photo périodique garde et ne garde pas
-
-| Gardé | Pas gardé |
-|-------|-----------|
-| les champs `saved` des entités du canal (DEC-352) | l'état de prédiction, les identités provisoires |
-| la table des joueurs, leurs numéros | les connexions, les clés de session |
-| le pas du canal, la graine du monde (`WorldSeed`) | l'historique des références du fil |
-| les cellules chargées et leur version | les places de reprise en cours (le plan de contrôle les tient) |
-
-### 3.37.5 Quand un passage échoue
-
-| Panne | Où | Effet | Ce qui la défait |
-|-------|----|-------|------------------|
-| B refuse le jeton (expiré, mauvaise version) | B | B ne crée rien | A garde le joueur, `server.move_failed {reason}` |
-| B crée puis ne confirme pas à temps | A | A garde le joueur | B jette ce qu'il a créé à l'échéance |
-| A plante après la confirmation, avant la destruction | A | le joueur existe chez B ; la photo de A le contient encore | le journal de transfert du service dit « parti chez B » ; la reprise de A ne le recrée pas |
-| B plante après la confirmation | B | le joueur n'existe plus nulle part en mémoire | la photo de B, ou A si le journal dit « non confirmé » |
-| le client ne rejoint pas B | B | le joueur attend chez B | place réservée `net.resume.window_s`, puis sortie |
-
-### 3.37.6 La couche d'identité, en traits
-
-```rust
-// t3dd_net — esquisse ; réalisations réelles dans Trillion3D Server et, pour les consoles, hors du dépôt
-pub struct ProjectPlayerId(pub [u8; 16]);                       // opaque, from the token
-pub trait PlatformAccounts: Send + Sync {
-    fn linked(&self, player: ProjectPlayerId, out: &mut LinkedAccounts) -> Result<(), IdentityError>;
-}
-pub trait CrossPlatformPolicy: Send + Sync {
-    fn may_talk(&self, a: ProjectPlayerId, b: ProjectPlayerId) -> PermissionAnswer;   // decided by the server
-}
-```
-
-La permission de parler entre plateformes est décidée par le serveur, jamais par le client
-(étude `005-…` §11 ; règles de certification de Microsoft XR-015 et XR-045, citées par l'étude).
-
-### 3.37.7 Tests de cette partie
+### Tests de cette partie (3.29 à 3.37)
 
 | Test | Ce qu'il prouve |
 |------|-----------------|
@@ -245,64 +321,6 @@ La permission de parler entre plateformes est décidée par le serveur, jamais p
 | `recording_replays_identically` | un enregistrement relu donne les mêmes états publiés |
 | `control_reads_previous_version` | les messages de contrôle de la version précédente se lisent |
 | `in_memory_control_plane_runs_example` | `examples/p9-serveurs` tourne sans service externe |
+| `kubernetes_probe_follows_state` | la réalisation Kubernetes dit au side-car et aux sondes l'état du programme, sans délai de plus qu'un pas de service |
+| `no_aws_lc_in_graph` | ni `aws-lc-rs` ni `aws-lc-sys` dans le graphe, options permises comprises (DEC-360 : `ring` seul) |
 | `admission_cheap_steps_first` | aucune ouverture AEAD ni photo avant la partie publique et la version |
-
-### 3.37.8 Le cycle de vie, sur un exemple (plan de contrôle distant)
-
-| # | Programme serveur | Plan de contrôle (Trillion3D Server) |
-|---|-------------------|--------------------------------------|
-| 1 | démarre (`starting`), lit ses réglages, charge ses modules | — |
-| 2 | s'enregistre : versions de protocole, modules, capacité mesurée (`auto`), région | l'inscrit dans l'annuaire |
-| 3 | passe `ready` | le compte comme libre |
-| 4 | — | l'appariement lui réserve une partie : ordre « réserver jusqu'à T » |
-| 5 | passe `reserved`, crée le canal (`server.channel.create`), charge la scène | remet aux joueurs des jetons pour ce canal |
-| 6 | premier joueur admis : `busy` ; entrée et sortie de chaque joueur rapportées | tient la présence |
-| 7 | une mise à jour arrive : ordre « vider » | n'envoie plus personne |
-| 8 | `draining` : finit les parties, au plus `server.drain.grace_s` | — |
-| 9 | `stopping` : photo finale, fermeture gracieuse des connexions | retire le programme |
-
-Sans plan de contrôle, les étapes 2, 4 et 7 sont des commandes `server.*` ; rien d'autre ne change.
-
-### 3.37.9 Les champs des messages de contrôle
-
-| Message | Champs | Version |
-|---------|--------|---------|
-| `Register` | identifiant du programme, version du programme, plage de protocole, modules actifs (noms stables), capacité (canaux, joueurs par canal), région, adresses d'écoute, empreinte du certificat | 1 |
-| `State` | état du programme ; par canal : état, joueurs, pas, durée du pas p50 et p99, octets par seconde | 1 |
-| `Order` | genre (`reserve`, `create_channel`, `drain`, `stop`, `move_player`), échéance, arguments, numéro de corrélation | 1 |
-| `PlayerIn`, `PlayerOut` | joueur (opaque), canal, raison (code stable), pas | 1 |
-| `Metrics` | schéma commun d'événements et de mesures, par canal | 1 |
-| accusé | numéro de corrélation, résultat, code d'erreur | 1 |
-
-Chaque champ a un numéro fixe ; un champ neuf est facultatif ; un champ ne change jamais de sens
-(étude `007-…` §2.6 : compatibilité de protobuf, quel que soit le langage retenu en Q-R2).
-
-### 3.37.10 Spectateurs : ce que coûte un relais
-
-Un relais est un programme serveur sans canal (réglage `server.relay.enable`), qui se connecte au canal comme un
-spectateur unique et renvoie le flux à ses propres spectateurs. Le canal paie une connexion par relais,
-pas une par spectateur ; un relais à `net.limits.connections_max` spectateurs en sert autant que sa
-bande le permet. SourceTV annonce 255 ou 128 spectateurs par relais selon la source, contradiction non
-levée (étude `007-…` §2.8) : notre nombre vient du banc, pas d'une source.
-
-### 3.37.11 Ce que le serveur publie par canal
-
-Durée du pas (p50, p99, maximum), part de la phase `send`, joueurs, entités répliquées par
-destinataire, octets par joueur et par seconde (montée, descente), actions en retard, corrections
-demandées (aucune côté serveur, sauf compensation de latence), retard de pas, files d'admission,
-photos écrites, passages réussis et échoués. Lus par `server.channel.get` et `server.status` ; envoyés
-au plan de contrôle par `Metrics` ; publiés par `bench/serveurs-simulation` avec machine, commande et
-commit.
-
-### 3.37.12 La sécurité du serveur, en un tableau
-
-Le brief des serveurs demande : rien ne fait confiance au client, limites par commande, jetons de
-connexion, protection contre la saturation. Chaque point a sa place dans ce design :
-
-| Demande | Où |
-|---------|-----|
-| rien ne fait confiance au client | une action est une demande, passée par la porte de P1 ; l'autorité refuse le reste (§3.9, partie 012) |
-| limites par commande | quotas de P1 par pas ; quotas d'appels allumés sur l'hôte `Server` (§3.9) |
-| jetons de connexion et de transfert | vérifiés ici, émis par Trillion3D Server (§3.6, §3.33) |
-| saturation | Retry, limite d'amplification, plafonds par adresse et au total, étapes bon marché d'abord (§3.5, §3.37.3) |
-| triche par la vue du jeu | filtre de cellule ; option « cacher l'invisible » (§3.12, partie 013) |
