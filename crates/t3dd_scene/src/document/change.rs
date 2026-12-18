@@ -22,10 +22,11 @@ use crate::document::compact::{WithTexts, moved};
 use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
 use crate::document::scratch::copy_over;
+use crate::document::snapshot::RemovedRows;
 use crate::document::store::{
-    CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot,
-    References, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slice, slot_of,
-    text_in,
+    AS_READ, CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord,
+    ObjectSlot, References, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text,
+    slice, slot_of, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, renumber_held};
@@ -232,7 +233,6 @@ impl Document {
     pub fn set_name(&mut self, slot: ObjectSlot, name: Option<&str>) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
         let range = self.store_text(name.unwrap_or_default());
-        let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
             if record.has(flag::NAMED) && !record.has(flag::SHARED_NAME) {
                 self.waste.texts += record.name.len as usize;
@@ -243,8 +243,8 @@ impl Document {
                 Some(_) => record.flags | flag::NAMED,
                 None => record.flags & !flag::NAMED,
             } & !flag::SHARED_NAME;
-            record.revision = revision;
         }
+        self.touch(at);
         self.compact_if_wasteful();
         Ok(())
     }
@@ -834,15 +834,14 @@ impl Document {
             .get(at as usize)
             .map_or((NONE, 0), |record| (record.parent, record.descendants + 1));
         self.remove_descendants(old, size);
-        let revision = self.revision;
         let aux = match self.records.get_mut(at as usize) {
             Some(record) => {
                 record.parent = parent_at;
-                record.revision = revision;
                 record.aux
             }
             None => NONE,
         };
+        self.touch(at);
         if let Some(aux) = self.aux.get_mut(aux as usize) {
             aux.written_parent = None;
         }
@@ -853,7 +852,6 @@ impl Document {
     /// Gives the record `at` the order key `order`, its old key dead.
     fn put_order(&mut self, at: u32, order: &str) {
         let range = self.store_text(order);
-        let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
             if !record.has(flag::SHARED_ORDER) {
                 self.waste.texts += record.order.len as usize;
@@ -861,8 +859,8 @@ impl Document {
             record.order = range;
             // A key of its own from now on.
             record.flags &= !flag::SHARED_ORDER;
-            record.revision = revision;
         }
+        self.touch(at);
     }
 
     /// Gives new keys to the children of `parent_at` around the place right after `after_at`
@@ -1065,13 +1063,17 @@ impl Document {
             Some(at) => {
                 if let Some(slot) = self.records.get_mut(at as usize) {
                     record.generation = slot.generation;
+                    let before = slot.revision;
                     *slot = record;
+                    self.watch.note(at, before);
                 }
                 at
             }
             None => {
                 let at = to_u32(self.records.len());
                 self.records.push(record);
+                self.watch.note(at, AS_READ);
+                self.reserve_for_a_record_made();
                 at
             }
         };
@@ -1085,7 +1087,11 @@ impl Document {
     pub(crate) fn touch(&mut self, at: u32) {
         let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
-            record.revision = revision;
+            let before = core::mem::replace(&mut record.revision, revision);
+            self.watch.note(at, before);
+            if before == AS_READ {
+                self.origins.note_left(at);
+            }
         }
     }
 
@@ -1139,16 +1145,30 @@ impl Document {
         self.unlink(top);
         self.remove_descendants(parent, size);
         for &at in subtree {
-            // From the last component: each one taken off leaves the others in place.
-            while let Some(key) = self
-                .records
-                .get(at as usize)
-                .and_then(|record| self.links_of(record).last())
-                .map(|link| link.key)
-            {
-                self.drop_component(at, key)?;
-            }
+            self.drop_components(at, None)?;
             self.free_record(at);
+        }
+        Ok(())
+    }
+
+    /// Takes every component off the record `at`, from the last: each one taken off leaves the
+    /// others in place. With `removed`, each value is moved there, never dropped
+    /// (`RemovedRows`).
+    pub(crate) fn drop_components(
+        &mut self,
+        at: u32,
+        mut removed: Option<&mut RemovedRows>,
+    ) -> Result<(), DocumentError> {
+        while let Some(key) = self
+            .records
+            .get(at as usize)
+            .and_then(|record| self.links_of(record).last())
+            .map(|link| link.key)
+        {
+            let into = removed
+                .as_deref_mut()
+                .and_then(|removed| removed.column(key));
+            self.drop_component_into(at, key, into)?;
         }
         Ok(())
     }
@@ -1168,6 +1188,17 @@ impl Document {
     /// Takes the component `key` off the record `at`: its row given back, the row that takes
     /// its place given to its owner.
     fn drop_component(&mut self, at: u32, key: ComponentKey) -> Result<bool, DocumentError> {
+        self.drop_component_into(at, key, None)
+    }
+
+    /// As `drop_component`, the value moved to `into` (a column of its type) when it is given,
+    /// instead of dropped.
+    fn drop_component_into(
+        &mut self,
+        at: u32,
+        key: ComponentKey,
+        into: Option<&mut dyn DetachedColumn>,
+    ) -> Result<bool, DocumentError> {
         let Some((start, end)) = self.records.get(at as usize).map(|record| record.links) else {
             return Ok(false);
         };
@@ -1186,7 +1217,10 @@ impl Document {
             .and_then(Option::as_mut)
             .ok_or(DocumentError::Ecs(EcsError::NoComponent))?;
         let last = column.values.len().saturating_sub(1);
-        column.values.swap_remove(row)?;
+        match into {
+            Some(into) => column.values.swap_remove_into(row, into)?,
+            None => column.values.swap_remove(row)?,
+        }
         column.owners.swap_remove(row as usize);
         let moved_owner = (row != last)
             .then(|| column.owners.get(row as usize).copied())
@@ -1305,8 +1339,40 @@ impl Document {
     }
 
     /// Frees the record `at`: its identity forgotten, its room dead, its slot given again with
-    /// a new generation, or retired at the last one.
+    /// a new generation, or retired at the last one; marked changed at the revision of the
+    /// document, as any change.
     fn free_record(&mut self, at: u32) {
+        self.drop_record_room(at);
+        self.touch(at);
+        let Some(record) = self.records.get_mut(at as usize) else {
+            return;
+        };
+        record.flags = 0;
+        record.first_child = NONE;
+        record.next_sibling = NONE;
+        record.prev_sibling = NONE;
+        record.parent = NONE;
+        record.aux = NONE;
+        let retired = match record.generation.checked_add(1) {
+            Some(next) => {
+                record.generation = next;
+                false
+            }
+            None => {
+                record.flags = flag::RETIRED;
+                true
+            }
+        };
+        if !retired {
+            self.free.push(at);
+        }
+    }
+
+    /// Counts dead the room of the record `at` — its name, its order key, its auxiliary record
+    /// and what it holds, its object by syntax — empties its auxiliary record and forgets its
+    /// identity in the index; its components are taken off before (`drop_components`), its
+    /// place in the hierarchy is the caller's.
+    pub(crate) fn drop_record_room(&mut self, at: u32) {
         let Some(record) = self.records.get(at as usize).copied() else {
             return;
         };
@@ -1349,31 +1415,8 @@ impl Document {
                 *entry = ObjectAux::EMPTY;
             }
         }
-        let Some(record) = self.records.get_mut(at as usize) else {
-            return;
-        };
-        let id = record.id;
-        record.flags = 0;
-        record.first_child = NONE;
-        record.next_sibling = NONE;
-        record.prev_sibling = NONE;
-        record.parent = NONE;
-        record.aux = NONE;
-        let retired = match record.generation.checked_add(1) {
-            Some(next) => {
-                record.generation = next;
-                false
-            }
-            None => {
-                record.flags = flag::RETIRED;
-                true
-            }
-        };
-        if self.index.get(&id) == Some(&at) {
-            self.index.remove(&id);
-        }
-        if !retired {
-            self.free.push(at);
+        if self.index.get(&record.id) == Some(&at) {
+            self.index.remove(&record.id);
         }
     }
 

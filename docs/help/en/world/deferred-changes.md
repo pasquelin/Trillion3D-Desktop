@@ -14,7 +14,12 @@ draws and the events of a world.
 ## The deferred writer
 
 A task of a system receives a `DeferredWriter` for the block it works on. Everything it
-records waits in the lane of its worker; nothing is shared while the systems run.
+records waits in the lane of its worker; nothing is shared while the systems run. At each point
+of application, every lane of a writer is brought to the room of its largest (its records, and
+each queue of values its system writes), so that a worker that never wrote as much finds the
+room it needs when the share of the blocks between the workers changes, and no task grows its
+lane: the memory a writer holds is then about the count of workers times its largest lane,
+given back when the world is trimmed.
 
 The ordinary way for a system to record is its deferred parameter, given with the parameters
 of systems: it takes the writer, the blocks and the passes of the system in hand, and the

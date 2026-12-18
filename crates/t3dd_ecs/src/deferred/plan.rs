@@ -643,11 +643,16 @@ fn held_queue<'h, 'v: 'h, O: Copy + PartialEq>(
         .ok_or(EcsError::NoComponent)
 }
 
-/// What an inline replay reads: the lane being applied.
+/// What an inline replay reads: the lane being applied, and the sink of the store when the
+/// world has sinks (docs/design/ecs.md amendment 75 point 4 (1)): a row the replay at once drops
+/// goes to it, as a node of store hands it; its cell borrowed only by a step that drops a row.
 struct LaneSource<'l> {
     lane: &'l Lane,
     paths: &'l [FieldPath],
     held: Option<(ComponentKey, HeldQueue<'l>)>,
+    /// The cells of the world, the store replayed and whether the world has sinks.
+    sinks: (&'l WorldCells, ComponentKey, bool),
+    sink: Option<AtomicRefMut<'l, Option<crate::storage::SinkSlot>>>,
 }
 
 impl<'l> LaneSource<'l> {
@@ -675,9 +680,61 @@ impl ReplaySource for LaneSource<'_> {
             .ok_or(EcsError::NoSuchRow)
     }
 
-    fn sink(&mut self) -> Option<SinkParts<'_>> {
-        None
+    fn sink(&mut self) -> Result<Option<SinkParts<'_>>, EcsError> {
+        if self.sink.is_none() {
+            let (cells, key, any_sink) = self.sinks;
+            self.sink = sink_of(cells, any_sink, key)?;
+        }
+        Ok(self
+            .sink
+            .as_mut()
+            .and_then(|slot| slot.as_mut())
+            .map(crate::storage::SinkSlot::parts))
     }
+}
+
+/// The sink of the store of `key` in `cells`, borrowed for a replay, when the world has sinks
+/// (`any_sink`): none otherwise, and no borrow.
+fn sink_of(
+    cells: &WorldCells,
+    any_sink: bool,
+    key: ComponentKey,
+) -> Result<Option<AtomicRefMut<'_, Option<crate::storage::SinkSlot>>>, EcsError> {
+    if !any_sink {
+        return Ok(None);
+    }
+    match cells.deferred.sinks.get(key.index()) {
+        Some(cell) => {
+            let slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            Ok(slot.is_some().then_some(slot))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Takes the value of `entity` out of the keyed store of `key` and hands it to the sink of that
+/// store, when it has one; drops it otherwise. Whether the entity had a value.
+fn take_keyed(
+    cells: &WorldCells,
+    any_sink: bool,
+    key: ComponentKey,
+    entity: EntityHandle,
+) -> Result<bool, EcsError> {
+    let mut store = cells
+        .keyed(key)?
+        .try_borrow_mut()
+        .map_err(|_| EcsError::Busy)?;
+    let mut sink = sink_of(cells, any_sink, key)?;
+    let Some(slot) = sink.as_mut().and_then(|slot| slot.as_mut()) else {
+        return Ok(store.remove(entity));
+    };
+    slot.scratch.clear();
+    let had = store.take_into(entity, &mut *slot.scratch)?;
+    if had {
+        slot.sink.as_sink().take_row(entity, &mut *slot.scratch, 0);
+    }
+    slot.scratch.clear();
+    Ok(had)
 }
 
 /// The plan of one application, with everything it holds.
@@ -892,13 +949,23 @@ impl World {
                     continue;
                 };
                 let sent = writer.sent.load(Ordering::Acquire);
+                // The room each lane reached, noted before it is emptied: the lanes are evened
+                // when a mark rose (docs/design/ecs.md amendment 84).
+                let mut marks = writer.marks();
+                let mut rose = marks.as_ref().is_some_and(|(_, uneven)| *uneven);
                 for lane in &writer.lanes {
                     if let Ok(mut log) = lane.log.try_borrow_mut() {
+                        if let Some((marks, _)) = marks.as_mut() {
+                            rose |= marks.note_lane(lane, &log);
+                        }
                         lane.clear_filled(&mut log);
                         if !sent {
                             log.clear();
                         }
                     }
+                }
+                if rose && let Some((marks, _)) = &marks {
+                    writer.raise_lanes(marks, self.types());
                 }
                 if !sent {
                     writer.state.store(round::IDLE, Ordering::Release);
@@ -1058,11 +1125,12 @@ impl ReplaySource for NodeSource<'_> {
             .ok_or(EcsError::NoSuchRow)
     }
 
-    fn sink(&mut self) -> Option<SinkParts<'_>> {
-        self.sink
+    fn sink(&mut self) -> Result<Option<SinkParts<'_>>, EcsError> {
+        Ok(self
+            .sink
             .as_mut()
             .and_then(|slot| slot.as_mut())
-            .map(crate::storage::SinkSlot::parts)
+            .map(crate::storage::SinkSlot::parts))
     }
 }
 
@@ -1563,6 +1631,8 @@ impl Planner<'_> {
                 lane: cx.lane,
                 paths: cx.paths,
                 held: None,
+                sinks: (self.cells, key, self.hooks.any_sink),
+                sink: None,
             };
             return self.change.replay_now(key, op, &mut source);
         }
@@ -2274,11 +2344,7 @@ impl Planner<'_> {
             return Ok(());
         }
         if matches!(decl.storage, Storage::Keyed) {
-            let removed = cells
-                .keyed(key)?
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .remove(entity);
+            let removed = take_keyed(cells, self.hooks.any_sink, key, entity)?;
             if removed {
                 self.change.touch(&[key]);
                 self.record(entity, Some(key), StructureKind::Remove);
@@ -2739,6 +2805,16 @@ impl Planner<'_> {
         let Some(location) = self.live(entity) else {
             return Ok(());
         };
+        // What the sinks say of its index, read before anything changes: a sink borrowed
+        // elsewhere refuses the destruction whole (docs/design/ecs.md amendment 82, draft). The
+        // switches of its rows are read by the node of each store, at its replay, where the row
+        // really is.
+        let fate = if self.hooks.any_sink {
+            let columns = self.graph.get(location.archetype)?.columns();
+            self.hooks.sinks(self.cells).fate(columns, entity)?
+        } else {
+            IndexFate::Free
+        };
         self.record(entity, None, StructureKind::Destroy);
         let node = self.node;
         // Only the stores that hold a pair or a value (`find_occupied_stores`).
@@ -2793,12 +2869,7 @@ impl Planner<'_> {
             {
                 *store_turns += 1;
             }
-            let removed = cells
-                .keyed(key)?
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .remove(entity);
-            if removed {
+            if take_keyed(cells, self.hooks.any_sink, key, entity)? {
                 self.change.touch(&[key]);
             }
         }
@@ -2833,10 +2904,14 @@ impl Planner<'_> {
             }
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
-        let fate = self.fate(entity, archetype)?;
         match fate {
             IndexFate::Free => self.entities.release(entity)?,
             IndexFate::Hold => self.entities.hold(entity)?,
+        }
+        if self.hooks.any_sink {
+            self.hooks
+                .sinks(self.cells)
+                .note_death(entity, location.archetype, fate);
         }
         self.st.report.destroyed = self.st.report.destroyed.saturating_add(1);
         Ok(())
@@ -2856,31 +2931,6 @@ impl Planner<'_> {
             at += 1;
         }
         Ok(())
-    }
-
-    /// What the sinks of the stores of `archetype` say of the index of `entity`: held when one
-    /// holds it. No read without a sink.
-    fn fate(
-        &mut self,
-        entity: EntityHandle,
-        archetype: ArchetypeId,
-    ) -> Result<IndexFate, EcsError> {
-        if !self.hooks.any_sink {
-            return Ok(IndexFate::Free);
-        }
-        let mut fate = IndexFate::Free;
-        for &key in self.graph.get(archetype)?.columns() {
-            let Some(cell) = self.cells.deferred.sinks.get(key.index()) else {
-                continue;
-            };
-            let mut slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-            if let Some(slot) = slot.as_mut()
-                && slot.sink.on_destroy(entity) == IndexFate::Hold
-            {
-                fate = IndexFate::Hold;
-            }
-        }
-        Ok(fate)
     }
 
     /// Takes, before anything changes, the entities `filter` matches, in the order a query

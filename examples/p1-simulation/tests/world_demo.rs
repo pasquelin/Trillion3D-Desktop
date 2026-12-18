@@ -25,7 +25,7 @@ use t3dd_module::{
 };
 
 use self::common::{
-    Folder, Served, answer, ask_stop, nothing_at_stop, present, run_to_its_stop, started,
+    Folder, PASSED, Served, answer, ask_stop, nothing_at_stop, present, run_to_its_stop, started,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -43,10 +43,6 @@ const GAME_TASKS: &str = "demo.";
 /// Fixed (test): the span of the movers the launch sets (`demo.lifespan_steps`), within the
 /// warm-up.
 const LIFESPAN_STEPS: usize = 30;
-
-/// Fixed (structure): the instant of a due of service already passed, which makes the host serve
-/// the watch at each lot of service of the main track.
-const PASSED: Nanos = Nanos(0);
 
 /// Fixed (test): the services the module of the game is given to stop once switched off, before
 /// the test gives up on it.

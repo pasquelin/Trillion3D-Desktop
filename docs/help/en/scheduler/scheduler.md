@@ -60,7 +60,7 @@ change and changes nothing:
 |---------|--------|
 | `task.system.resume` | runs again, from the next step, a system that was suspended after a panic, unless it is switched off; `slot` limits it to one graph. It needs the scope `admin`. |
 | `task.counter.clear` | sets every counter back to zero |
-| `task.topology.reread` | asks the engine to read the machine again now; the dry run reads it on the spot and says what would change |
+| `task.topology.reread` | asks the engine to read the machine again now; the dry run reads it on the spot and says what would change. When the levels of the cores were given (`--fact cpu.levels=…`), the topology given is never read again: the call asks nothing and answers `asked: false`, and its dry run reads nothing and says why |
 
 The scheduler also tells what changes, as topics you subscribe to with `event.subscribe`:
 `task.system_suspended` and `task.system_resumed`, `task.thread.class_refused` (the system

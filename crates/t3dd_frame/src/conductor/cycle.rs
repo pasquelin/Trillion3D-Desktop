@@ -3452,9 +3452,12 @@ impl FrameConductor {
             // A reserve short grows by the margin, one image at least (a margin of 0 asks none at
             // the inscription, never none to a reserve short), never past its bound; and the
             // steps an image lends with it.
+            // A reserve whose packages only want the shape of the family a slot keeps grows by
+            // none (`frame.md` amendment 71).
             let mut growth = None;
             for entry in &mut input.consumers {
-                if entry.short_now() {
+                let short = entry.short_now();
+                if short || entry.reshape_now() {
                     let (margin, most) = *growth.get_or_insert_with(|| {
                         let settings = consumer_settings(&input.copies, &desk.settings);
                         (
@@ -3462,7 +3465,7 @@ impl FrameConductor {
                             room(settings.reserve_growth_max_images),
                         )
                     });
-                    entry.grow(margin, steps, most);
+                    entry.grow(if short { margin } else { 0 }, steps, most);
                 }
             }
             if growth.is_some() {
@@ -6208,7 +6211,7 @@ impl FrameConductor {
                         [place, u64::from(entry.place), input.image.0, 0, 0, 0],
                     );
                 }
-                self.consumer_news |= entry.short_now();
+                self.consumer_news |= entry.short_now() || entry.reshape_now();
             }
             let over = input.late.over();
             if over > 0 {

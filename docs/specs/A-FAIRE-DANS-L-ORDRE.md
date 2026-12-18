@@ -6,7 +6,7 @@
 
 ## Étape 1 — finir la boucle d'image
 - [ ] [`frame-L7`](P1-coeur-du-moteur/092-boucle-d-image-piste-principale-et-rejeu) — piste principale, rejeu exact, C-2 des transitions — **en cours**
-- [ ] [`frame-publication-sans-allocation`](P1-coeur-du-moteur/341-boucle-d-image-publication-sans-allocation) — zéro allocation pendant l'image sous naissances et morts — **en cours**
+- [x] [`frame-publication-sans-allocation`](P1-coeur-du-moteur/341-boucle-d-image-publication-sans-allocation) — zéro allocation pendant l'image sous naissances et morts — fusionné le 2026-12-18
 - [ ] [`ecs-vidage-sans-colonnes`](P1-coeur-du-moteur/059-monde-vidage-sans-reparcours) — le vidage de S5 ne reparcourt pas ce que les nœuds des magasins ont vidé : World::trim gag
 - [ ] [`frame-L7-suite`](P1-coeur-du-moteur/343-boucle-d-image-reste-de-la-piste-principale) — ce que frame-L7 laisse : `frame.output.rate_hz`, étage d'essai, lockstep, B6, `every_ticks`, StepValues, deux allocations C-2 (créé le 2026-12-17, amendement frame 70)
 
@@ -30,7 +30,7 @@
 - [ ] [`rendu-L2`](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) — le rendu de base, suite (`renderer.md`)
 
 ## Étape 3 — les scènes enregistrées par le moteur
-- [ ] [`scene-L6`](P1-coeur-du-moteur/118-scenes-enregistrement) — enregistrement ; troisième passe (demandes d'ecs.md, scene.md, commandes.md, reglages.md) — **en cours**
+- [x] [`scene-L6`](P1-coeur-du-moteur/118-scenes-enregistrement) — enregistrement ; troisième passe (demandes d'ecs.md, scene.md, commandes.md, reglages.md) — fusionné le 2026-12-18
 - [ ] [`scene-L7`](P1-coeur-du-moteur/119-scenes-commandes-et-module) — commandes (dont scene.get_fingerprint, DEC-136), réglages, module (dont la liste ModulesNo
 
 ## Étape 4 — l'éditeur sur le vrai moteur (vue provisoire retirée)
@@ -46,9 +46,9 @@
 - [ ] [`editeur-selection-et-inspecteur`](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) — le lot du pas 11 (lien avec le moteur déjà fait ; sélection, manipulateurs, inspecteur ; rien d'écrit)
 
 ## Écrits hors de l'ordre (passent seulement leur contrôle complet, aucune nouvelle place)
-- [ ] [`ecs-L10a`](P1-coeur-du-moteur/340-monde-retour-en-arriere-exact-du-monde) — retour en arrière exact du monde — **en cours**
-- [ ] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-socle-facade-pour-le-monde) — points 1, 3 et 5 de core.md amendement 49 : t3dd_ecs::commands::SET s'inscrit dans un hôte — **en cours**
-- [ ] [`frame-joueur-zero`](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero) — joueur 0 de la piste principale — **en cours**
+- [x] [`ecs-L10a`](P1-coeur-du-moteur/340-monde-retour-en-arriere-exact-du-monde) — retour en arrière exact du monde — fusionné le 2026-12-18
+- [x] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-socle-facade-pour-le-monde) — points 1, 3 et 5 de core.md amendement 49 : t3dd_ecs::commands::SET s'inscrit dans un hôte — fusionné le 2026-12-18
+- [x] [`frame-joueur-zero`](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero) — joueur 0 de la piste principale — fusionné le 2026-12-18
 - [x] [`editeur-grille-propre`](P3-rendu-3d-editeur-et-personnages/364-editeur-grille-propre) — grille de la vue provisoire — **abandonné** le 2026-12-18 : branche supprimée, la vraie grille passe par la carte graphique
 
 ## Après l'étape 5 — le reste de P1, P2, P3, dans l'ordre du plan (pas encore trié en vagues)

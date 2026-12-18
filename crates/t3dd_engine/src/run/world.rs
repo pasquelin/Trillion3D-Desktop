@@ -38,11 +38,13 @@ pub(crate) fn step_period(rate: Rate) -> NanoDuration {
     NanoDuration(SimStep::of_rate(rate).duration_ns)
 }
 
-/// The types of the main world, declared and not yet frozen: those of the step and of its
-/// publication, then the components and the resources of each module present of `host`, in the
-/// order of the start. What `main_types` freezes, and what the keys of the setting of the links
-/// are made of before the freeze of the settings.
-pub(crate) fn main_type_registry(host: Option<&ModuleHost>) -> TypeRegistry {
+/// The declarations of the types of the world, made once by this one function: those of the
+/// step and of its publication, then the components and the resources of each module present of
+/// `host`, switched on or not, in the order of the start. What the keys of the setting of the
+/// links are made of before the freeze of the settings, what a host with a conductor publishes
+/// with the registry of the commands for `world.types.reload`, and what `main_types` freezes
+/// for its main world (docs/design/core.md amendment 49 point 5).
+pub(crate) fn world_declarations(host: Option<&ModuleHost>) -> TypeRegistry {
     let mut types = TypeRegistry::new();
     types.declare(&DISPLAY_SET_TYPES);
     types.declare_resources(&STEP_RESOURCES);
@@ -52,12 +54,16 @@ pub(crate) fn main_type_registry(host: Option<&ModuleHost>) -> TypeRegistry {
     types
 }
 
-/// The types of the main world: those of the step and of its publication, then the components
-/// and the resources of each module present, switched on or not, in the order of the start,
-/// declared before the freeze of the types.
-pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> {
-    main_type_registry(Some(host)).freeze().map_err(|refused| {
-        match refused_module(host, &refused) {
+/// The types of the main world: `declared`, the declarations `world_declarations` made of the
+/// modules of `host`, frozen. Off the frame, once, where the facade publishes them; `host` is
+/// read only on a refusal, to name the module whose types are refused.
+pub(crate) fn main_types(
+    declared: &TypeRegistry,
+    host: &ModuleHost,
+) -> Result<FrozenTypes, EngineError> {
+    declared
+        .freeze()
+        .map_err(|refused| match refused_module(host, &refused) {
             Some(module) => error::part(
                 &format!(
                     "the types of the main world, the components or the resources of the module {}",
@@ -66,8 +72,7 @@ pub(crate) fn main_types(host: &ModuleHost) -> Result<FrozenTypes, EngineError> 
                 &refused,
             ),
             None => error::part("the types of the main world", &refused),
-        }
-    })
+        })
 }
 
 /// The module present whose sets of components or of resources hold the type `refused` names,
@@ -320,7 +325,7 @@ mod tests {
             host_values(NO_THREAD),
             MonotonicClock::start(),
         )?;
-        let types = super::main_types(&host)?;
+        let types = super::main_types(&super::world_declarations(Some(&host)), &host)?;
         assert!(
             types.key_of::<Piece>().is_some(),
             "the component of the module is frozen with the main world"
@@ -338,7 +343,7 @@ mod tests {
             host_values(NO_THREAD),
             MonotonicClock::start(),
         )?;
-        let Err(refused) = super::main_types(&host) else {
+        let Err(refused) = super::main_types(&super::world_declarations(Some(&host)), &host) else {
             panic!("a component outside the domain of its module is refused");
         };
         let text = crate::error_text(&refused);
@@ -357,7 +362,7 @@ mod tests {
             host_values(NO_THREAD),
             MonotonicClock::start(),
         )?;
-        let Err(refused) = super::main_types(&host) else {
+        let Err(refused) = super::main_types(&super::world_declarations(Some(&host)), &host) else {
             panic!("a component given the description of another type is refused");
         };
         let text = crate::error_text(&refused);

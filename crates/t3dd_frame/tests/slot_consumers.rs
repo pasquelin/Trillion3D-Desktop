@@ -57,7 +57,7 @@ use t3dd_settings::{ReplyOutcome, SettingSetDecl, SettingValue, SettingsBatch, V
 use t3dd_tasks::ExclusiveOutcome;
 
 use l2_common::settings::TrialSettings;
-use l2_common::{Rig, STEP_120, TestStage, graph_of, within};
+use l2_common::{Rig, STEP_120, TestStage, graph_of, within, within_alone};
 use t3dd_frame::commands::{FrameChannelListCommand, FrameConsumerListCommand};
 use trial::{add_track_in, idle};
 
@@ -837,6 +837,140 @@ fn consumer_feed_allocates_nothing_once_warm() {
         );
         assert_eq!(probe.allocations.load(Ordering::Acquire), 0);
     });
+}
+
+/// Fixed (format): the account of the cases, the lanes and the spares of the publication, and
+/// that of the lanes the consumers' packages are given (`frame.md` amendment 71).
+const PUBLICATION_ACCOUNTS: [&str; 2] = ["frame.publish", "frame.consumer_lanes"];
+
+/// Fixed (format): what node S5 writes in the journal when it trims a track.
+const TRIM_SAID: &str = "by its free slots";
+
+/// The blocks and the bytes each account of `PUBLICATION_ACCOUNTS` holds now.
+fn publication_memory() -> Vec<(u64, u64)> {
+    PUBLICATION_ACCOUNTS
+        .iter()
+        .map(|&name| match t3dd_alloc::declare_account(name) {
+            Ok(account) => {
+                let stats = account.stats();
+                (stats.blocks, stats.reserved_bytes)
+            }
+            Err(error) => panic!("the account {name}: {error}"),
+        })
+        .collect()
+}
+
+/// A trim of the lot of service in the middle of the play brings the reserve of the publication
+/// down off the steps (node S5): the steps and the images after it make, free and resize no
+/// buffer of the publication nor of the consumers (`frame.md` amendment 71), the count of the
+/// records published varying from step to step; with a consumer that takes the slots, and
+/// without one, whose slots the trim brings down to their need.
+#[test]
+fn the_steps_after_a_trim_make_no_buffer() {
+    for consumed in [false, true] {
+        within_alone(move || after_a_trim(consumed));
+    }
+}
+
+/// Fixed (test): the least entities born at a step of `play_varying`, and how many more a step
+/// may bear: the records a step publishes (its births, the disappearances of the births of the
+/// step before, and the sixteen movers at most) vary from step to step within one power of two,
+/// from 2 × 34 = 68 past 64 to 2 × 53 + 16 = 122 under 128, so that the room a trim leaves (the
+/// power of two above the need of the last lots) holds every step after it, whatever the slots
+/// the trim measured.
+const BORN_LEAST: u64 = 34;
+const BORN_SPREAD: u64 = 20;
+
+/// Plays `steps` of `track` from `start`, one at a time, the entities born at the step before
+/// destroyed and a count of them born at home before each, varying from step to step.
+fn play_varying(
+    rig: &mut Rig,
+    track: TrackId,
+    start: Nanos,
+    steps: core::ops::Range<u64>,
+    born: &mut Vec<EntityHandle>,
+) {
+    for step in steps {
+        let world = &mut rig.home_lot(track).world;
+        for entity in born.drain(..) {
+            assert!(world.destroy_now(entity).is_ok());
+        }
+        for rank in 0..BORN_LEAST + step % BORN_SPREAD {
+            let placed = Placement {
+                position: WorldPosition::from_array([
+                    0.0,
+                    f64::from(u32::try_from(rank).unwrap_or(0)),
+                    0.0,
+                ]),
+                ..Placement::default()
+            };
+            match world.create_now(&mut ReflectedValues(&[
+                (Placement::DECL, &placed),
+                (GlobalPlacement::DECL, &GlobalPlacement::default()),
+            ])) {
+                Ok(entity) => born.push(entity),
+                Err(error) => panic!("an entity born: {error}"),
+            }
+        }
+        trial::play(rig, start, step..step + 1);
+    }
+}
+
+/// `the_steps_after_a_trim_make_no_buffer`, a consumer taking the slots when `consumed`.
+fn after_a_trim(consumed: bool) {
+    let (world, _, _) = scene(16);
+    // The graph of service of a track, with its node S5.
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let service = trial::service_graph(&rig, t3dd_frame::service::ServiceTemplate::track());
+    let (track, _) = add_track_in(
+        &mut rig,
+        "consumers.track",
+        StepTemplate::ordinary(),
+        &systems(),
+        false,
+        service,
+        world,
+    );
+    let start = rig.conductor.time();
+    let (output, generation, _probe) = add_stage(
+        &mut rig,
+        "consumers_view",
+        true,
+        OutputRedraw::WhileAwake,
+        start,
+    );
+    let _consumer = consumed.then(|| {
+        let shape = Shape {
+            record: false,
+            ..Shape::of("scene")
+        };
+        inscribe(&mut rig, output, generation, shape, start)
+    });
+    let mut born = Vec::new();
+    play_varying(&mut rig, track, start, 0..24, &mut born);
+    let trimmed = start.saturating_add(NanoDuration(24 * STEP_120));
+    let said = l2_common::journal::journal_lines_after(0, t3dd_frame::CHANNEL, TRIM_SAID);
+    let mut facade = l2_common::TrimOnce { track: Some(track) };
+    let back = t3dd_base::test_support::until_within(
+        t3dd_base::test_support::TEST_WAIT_LIMIT,
+        core::time::Duration::ZERO,
+        &mut || {
+            l2_common::cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, trimmed);
+            facade.track.is_none() && rig.conductor.in_flight() == 0
+        },
+    );
+    assert!(back, "the lot of the trim came back");
+    assert!(
+        l2_common::journal::journal_lines_after(0, t3dd_frame::CHANNEL, TRIM_SAID) > said,
+        "the lot of service trimmed"
+    );
+    let before = publication_memory();
+    play_varying(&mut rig, track, start, 25..85, &mut born);
+    assert_eq!(
+        publication_memory(),
+        before,
+        "a buffer made, freed or resized after the trim, consumed: {consumed}"
+    );
 }
 
 #[test]

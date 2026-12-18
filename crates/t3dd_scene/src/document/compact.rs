@@ -177,6 +177,7 @@ impl Document {
             unknown,
             comments,
             syntax,
+            syntax_text,
             ..
         } = self.waste;
         if due.holds(links, self.links.len()) {
@@ -194,7 +195,9 @@ impl Document {
         if due.holds(comments, self.comments.len()) {
             self.compact_comments();
         }
-        if due.holds(syntax, self.syntax.objects().len()) {
+        if due.holds(syntax, self.syntax.objects().len())
+            || due.holds(syntax_text, self.syntax.text.len())
+        {
             self.compact_syntax();
         }
         if texts || due.holds(dead_texts, self.texts.len()) {
@@ -339,6 +342,7 @@ impl Document {
         }
         self.work.spare_syntax = core::mem::replace(&mut self.syntax, syntax);
         self.waste.syntax = 0;
+        self.waste.syntax_text = 0;
         self.steps_of(turns);
     }
 

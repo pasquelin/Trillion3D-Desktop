@@ -65,6 +65,47 @@ pub trait RollbackCopy {
     fn copy_into(&self, dst: &mut Self);
 }
 
+/// The copy of a resource `predicted` (docs/design/ecs.md §3.17.2, amendment 75 point 13):
+/// with a place `Some(dst)`, copies `src` into it without allocation and says whether both were
+/// of the type; with `None`, makes a reserve of the same capacity as `src`, taken once, when the
+/// photo starts. A function made for one type, called without naming it.
+pub type ResourceCopy =
+    fn(src: &dyn Any, dst: Option<&mut dyn Any>) -> Option<Box<dyn Any + Send + Sync>>;
+
+/// The copy of a resource `Copy`, for a declaration written by hand
+/// (`ResourceDecl::predicted_with(copy_of_copy::<T>)`): what the derivation writes for such a
+/// type.
+pub fn copy_of_copy<T: Copy + Send + Sync + 'static>(
+    src: &dyn Any,
+    dst: Option<&mut dyn Any>,
+) -> Option<Box<dyn Any + Send + Sync>> {
+    let src = src.downcast_ref::<T>()?;
+    match dst {
+        Some(dst) => {
+            *dst.downcast_mut::<T>()? = *src;
+            None
+        }
+        None => Some(Box::new(*src)),
+    }
+}
+
+/// The copy of a resource `RollbackCopy`, for a declaration written by hand: the reserve is a
+/// clone, of the same capacity, taken once; each copy after it is `copy_into`, without
+/// allocation.
+pub fn copy_of_rollback_copy<T: RollbackCopy + Clone + Send + Sync + 'static>(
+    src: &dyn Any,
+    dst: Option<&mut dyn Any>,
+) -> Option<Box<dyn Any + Send + Sync>> {
+    let src = src.downcast_ref::<T>()?;
+    match dst {
+        Some(dst) => {
+            src.copy_into(dst.downcast_mut::<T>()?);
+            None
+        }
+        None => Some(Box::new(src.clone())),
+    }
+}
+
 /// The declaration of a type of resource.
 #[derive(Clone, Copy)]
 pub struct ResourceDecl {
@@ -89,6 +130,10 @@ struct ResourceOps {
     type_id: fn() -> TypeId,
     /// The value through the reflection, for a reflected type.
     reflect: Option<AsReflect>,
+    /// The copy into the reserve of the photo and back, for a resource `predicted`
+    /// (amendment 75 point 13).
+    #[cfg(feature = "rollback")]
+    copy: Option<ResourceCopy>,
 }
 
 impl ResourceDecl {
@@ -102,6 +147,8 @@ impl ResourceDecl {
             ops: ResourceOps {
                 type_id: TypeId::of::<T>,
                 reflect: Some(reflect_of::<T>),
+                #[cfg(feature = "rollback")]
+                copy: None,
             },
         }
     }
@@ -116,6 +163,8 @@ impl ResourceDecl {
             ops: ResourceOps {
                 type_id: TypeId::of::<T>,
                 reflect: None,
+                #[cfg(feature = "rollback")]
+                copy: None,
             },
         }
     }
@@ -128,12 +177,32 @@ impl ResourceDecl {
         }
     }
 
-    /// Predicted by a client.
-    pub const fn predicted(self) -> Self {
+    /// Predicted by a client, copied into the reserve of the photo by `copy` (docs/design/
+    /// ecs.md amendment 75 point 13): `copy_of_copy::<T>` for a type `Copy`,
+    /// `copy_of_rollback_copy::<T>` for a type `RollbackCopy`; the derivation passes a function
+    /// that asks the probe of the type. Kept only with the option `rollback`.
+    pub const fn predicted_with(self, copy: ResourceCopy) -> Self {
+        #[cfg(feature = "rollback")]
+        let ops = ResourceOps {
+            copy: Some(copy),
+            ..self.ops
+        };
+        #[cfg(not(feature = "rollback"))]
+        let ops = {
+            let _ = copy;
+            self.ops
+        };
         Self {
             predicted: true,
+            ops,
             ..self
         }
+    }
+
+    /// The copy of a resource `predicted` into the reserve of the photo.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn photo_copy(&self) -> Option<ResourceCopy> {
+        self.ops.copy
     }
 
     /// With what it gives back at `trim`, in the scope given: the scope of the blocks
@@ -914,7 +983,8 @@ static WORLD_SEED_DESC: TypeDesc = TypeDesc::opaque(
 );
 
 impl Resource for PlayerTable {
-    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&PLAYERS_DESC).predicted();
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&PLAYERS_DESC)
+        .predicted_with(copy_of_rollback_copy::<PlayerTable>);
 }
 
 /// The table of the reads of the boundary of a track (`commandes.md`), a resource of its world
@@ -924,7 +994,8 @@ impl Resource for BoundaryReads {
 }
 
 impl Resource for WorldSeed {
-    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&WORLD_SEED_DESC).predicted();
+    const DECL: &'static ResourceDecl =
+        &ResourceDecl::opaque::<Self>(&WORLD_SEED_DESC).predicted_with(copy_of_copy::<WorldSeed>);
 }
 
 /// The resources of the foundation, declared before any module (`TypeRegistry::new`).

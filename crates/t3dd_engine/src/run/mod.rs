@@ -39,7 +39,7 @@ pub(crate) use modules::{
     DeclaredModules, born_before_freeze, born_on_resolved, check_stop_waits, inscribe_modules,
 };
 pub(crate) use start::initially_on;
-pub(crate) use world::{main_rate, main_type_registry, step_period};
+pub(crate) use world::{main_rate, main_types, step_period, world_declarations};
 
 use self::source::FacadeServices;
 use crate::boot::files::host_storage;
@@ -1126,7 +1126,8 @@ mod tests {
     static WITH_STOCKED: [&t3dd_module::PresentModule; 1] = [&P_STOCKED];
     static WITH_MISPLACED: [&t3dd_module::PresentModule; 1] = [&P_MISPLACED];
 
-    /// The types of the main world of a host whose module present is `present`.
+    /// The types of the main world of a host whose module present is `present`: the freeze its
+    /// start published, or its start refused.
     fn main_types_with(
         name: &str,
         present: &'static [&'static t3dd_module::PresentModule],
@@ -1137,13 +1138,12 @@ mod tests {
             present,
             ..super::conductor_without_modules()
         };
-        let parts = started_parts(&launch_in(folder.path(), None), &conductor);
-        let Some(host) = parts.modules.as_ref() else {
-            panic!("the host of the modules is born");
-        };
-        let types = super::world::main_types(host);
+        let parts = start_parts(&launch_in(folder.path(), None), &conductor, host_storage)?;
+        let types = t3dd_command::published::<t3dd_ecs::FrozenTypes>(&parts.commands)
+            .cloned()
+            .unwrap_or_else(|| panic!("the start publishes the freeze of the types"));
         drop(parts);
-        types
+        Ok(types)
     }
 
     /// The resources a module present declares — switched off at the start — are declared in

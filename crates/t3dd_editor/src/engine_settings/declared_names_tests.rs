@@ -16,15 +16,17 @@ fn declared() -> Vec<String> {
         Ok(carried) => carried,
         Err(message) => panic!("{message}"),
     };
-    // A set the editor leaves out for the option `federation` of the facade is carried only
-    // when a build of several crates lights that option for all (every option at once): it is
-    // not the editor's, and its names are held by the checks of the facade (`named_below!`).
+    // A set the editor leaves out for the option `federation` of the facade, or `rollback` of
+    // the world, is carried only when a build of several crates lights that option for all
+    // (every option at once): it is not the editor's, and its names are held by the checks of
+    // the crate that declares it.
     let mut names: Vec<String> = carried
         .iter()
         .filter(|set| {
-            !super::LEFT_OUT
-                .iter()
-                .any(|(left, why)| *why == super::FEDERATION_LEFT_OUT && *left == set.type_name)
+            !super::LEFT_OUT.iter().any(|(left, why)| {
+                (*why == super::FEDERATION_LEFT_OUT || *why == super::ROLLBACK_LEFT_OUT)
+                    && *left == set.type_name
+            })
         })
         .chain(t3dd_project_settings::SETTING_SETS)
         .flat_map(|set| set.settings)

@@ -45,8 +45,8 @@ use t3dd_settings::commands::commands::{
     FactSimulateCommand, GetCommand, ProjectSetCommand, SetCommand,
 };
 use t3dd_tasks::{
-    TaskStatusCommand, TaskThreadListCommand, TaskTimerListCommand, TaskTopologyGetCommand,
-    TaskTopologyRereadCommand, TaskWorkerListCommand,
+    TaskStatusCommand, TaskThreadListCommand, TaskTimerListCommand, TaskTopologyRereadCommand,
+    TaskWorkerListCommand,
 };
 
 /// The registry of a host started on a folder of the project named by the test says that name,
@@ -2830,13 +2830,6 @@ fn energy_follows_simulated_power_facts_with_a_conductor() {
     .unwrap_or_else(|said| panic!("{said}"));
 }
 
-/// The source of the topology the scheduler of `registry` runs on, as `task.topology.get`
-/// says it.
-fn topology_source(registry: &Registry) -> Option<String> {
-    answer(registry, TaskTopologyGetCommand::NAME, "{}")
-        .and_then(|said| said["result"]["source"].as_str().map(str::to_owned))
-}
-
 /// Whether the journal of `registry`, channel `engine`, holds a line numbered after `after`
 /// that says `text`: the history is the process's, a line of an engine of an earlier test is
 /// not this one's.
@@ -2862,48 +2855,6 @@ fn journal_says(registry: &Registry, text: &str, after: u64) -> bool {
 
 /// What the journal says when the scheduler takes a topology read again.
 const TOPOLOGY_TAKEN: &str = "the scheduler runs on the topology read again";
-
-/// Fixed (test): one level of a single core, given at the start: any machine the tests run on
-/// has more, so that the facts of a rereading give means back, and wait to settle.
-const ONE_CORE: &str = r#"--fact=cpu.levels=[{"name":"p","available":1,"max":1,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":1}]"#;
-
-/// Fixed (test): how long the facts that give means back wait to settle, in milliseconds.
-const SETTLE_MS: u64 = 600;
-
-/// A topology read again reaches the scheduler of a host with a conductor, once its facts are
-/// resolved (`core.md` amendment 30 point 2 (c), (f)): started on one core given, the rereading
-/// reads more, whose facts wait `setting.fact_settle_ms` to settle; the scheduler takes the
-/// topology read only then, never before its facts.
-#[test]
-fn a_topology_reread_reaches_the_scheduler_with_a_conductor() {
-    let _alone = alone();
-    let project = Project::new(None);
-    let settle = format!("--set=setting.fact_settle_ms={SETTLE_MS}");
-    let (engine, lent, _) = watched(&project, &[ONE_CORE, &settle]);
-    driven(engine, lent, |lent| {
-        wait_until(lent, "the main track falls asleep", main_track_asleep)?;
-        let before = topology_source(lent);
-        if before.as_deref() != Some("given") {
-            return Err(format!("the topology is given at the start: {before:?}"));
-        }
-        let asked = std::time::Instant::now();
-        let reread = answer(lent, TaskTopologyRereadCommand::NAME, "{}");
-        if reread.as_ref().is_none_or(|said| said["status"] != "done") {
-            return Err(format!("the rereading is asked: {reread:?}"));
-        }
-        wait_until(lent, "the scheduler takes the topology read", |lent| {
-            topology_source(lent).as_deref() == Some("read")
-        })?;
-        let waited = asked.elapsed();
-        if waited < std::time::Duration::from_millis(SETTLE_MS) {
-            return Err(format!(
-                "the topology was taken after {waited:?}, before its facts settled ({SETTLE_MS} ms)"
-            ));
-        }
-        Ok(())
-    })
-    .unwrap_or_else(|said| panic!("{said}"));
-}
 
 /// A rereading asked at rest ends at rest in a host with a conductor (`core.md` amendment 30
 /// point 2 (c)): no other command after `task.topology.reread`, the topology read is taken —

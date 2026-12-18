@@ -1,7 +1,7 @@
 # 070 — `facade-pour-le-monde`
 
 - **Famille** : P1
-- **État** : EN COURS
+- **État** : FUSIONNÉ le 2026-12-18
 - **Ce que c'est** : points 1, 3 et 5 de core.md amendement 49 : t3dd_ecs::commands::SET s'inscrit dans un hôte
 
 ## La ligne du plan, telle qu'écrite

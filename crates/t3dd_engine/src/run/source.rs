@@ -1573,7 +1573,9 @@ mod tests {
     use super::super::tests::{
         answer, commands_of, engine_of, launch_in, run_a_little, started_parts,
     };
-    use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
+    use super::super::world::{
+        WorldFacts, main_rate, main_rules, main_types, main_world, world_declarations,
+    };
     use super::{
         ApplyJob, CompileEnd, CompileJob, FacadeServices, FacadeSorter, Fate, IDLE, NodeOrigin,
         RecipeCompiler, RunOutcome, apply_body, compile_body,
@@ -1909,7 +1911,8 @@ mod tests {
         );
         let registry = service.registry();
         let rate = main_rate(registry);
-        let types = main_types(&host).unwrap_or_else(|error| panic!("{error:?}"));
+        let types = main_types(&world_declarations(Some(&host)), &host)
+            .unwrap_or_else(|error| panic!("{error:?}"));
         let rules = main_rules(
             registry,
             &WorldFacts {
@@ -1960,6 +1963,8 @@ mod tests {
             resolution_ns,
             board: Arc::clone(&board),
             wake: counter.handle.clone(),
+            frame_units: Some(scheduler.control().frame_worker_units()),
+            given: FactSet::new(),
         });
         let sink = CoreSink {
             socle,
@@ -3322,6 +3327,187 @@ mod tests {
             crate::tasks::upkeep::read_waits(),
             Some((true, crate::tasks::upkeep::TopologyWait::Refused)),
             "the topology refused still waits"
+        );
+    }
+
+    /// A count of frame workers, 2 or 3, other than the one the scheduler of `harness` runs:
+    /// applied, it changes the frame workers on any machine.
+    fn other_count(harness: &Harness) -> u32 {
+        // Fixed (test): two frame workers, or three when two already run.
+        const TWO: u32 = 2;
+        let running = harness
+            .services
+            .scheduler
+            .control()
+            .frame_worker_units()
+            .len();
+        if usize::try_from(TWO).ok() == Some(running) {
+            TWO + 1
+        } else {
+            TWO
+        }
+    }
+
+    /// `count` frame workers written, as the job of `task.*` applies them.
+    fn frame_workers_applied(harness: &Harness, count: u32) {
+        let written = t3dd_tasks::SchedulerConfig {
+            frame_workers: t3dd_tasks::Count::Set(count),
+            ..t3dd_tasks::SchedulerConfig::default()
+        };
+        crate::tasks::upkeep::apply_task_values(
+            &harness.services.scheduler.control(),
+            Some(written),
+        );
+    }
+
+    /// While a topology read again waits for the scheduler, an application of `task.*` that does
+    /// not take it says no frame worker over its levels: the application that takes it says them
+    /// (`core.md` amendment 118 point 2 (c)).
+    #[test]
+    fn a_waiting_reread_is_not_told_over() {
+        let harness = harness();
+        let first = other_count(&harness);
+        frame_workers_applied(&harness, first);
+        assert_eq!(
+            crate::tasks::upkeep::trial_take_frame_workers_pending(),
+            Some(first),
+            "the frame workers applied are said"
+        );
+        crate::tasks::upkeep::trial_waiting_read();
+        frame_workers_applied(&harness, 1);
+        assert_eq!(
+            crate::tasks::upkeep::trial_take_frame_workers_pending(),
+            None,
+            "no frame worker said while the topology read waits"
+        );
+    }
+
+    /// A rereading taken after one the scheduler refused, its facts not pushed yet (the passage
+    /// full): its state is in the pump alone, the shared one still says the refusal; an
+    /// application of `task.*` meanwhile says no frame worker over its facts (`core.md`
+    /// amendment 118 point 2 (c)).
+    #[test]
+    fn facts_read_again_after_a_refusal_are_not_told_over() {
+        let harness = harness();
+        let first = other_count(&harness);
+        frame_workers_applied(&harness, first);
+        let _said = crate::tasks::upkeep::trial_take_frame_workers_pending();
+        crate::tasks::upkeep::trial_read_facts_after_a_refusal();
+        frame_workers_applied(&harness, 1);
+        assert_eq!(
+            crate::tasks::upkeep::trial_take_frame_workers_pending(),
+            None,
+            "no frame worker said over facts read again not pushed yet"
+        );
+    }
+
+    /// A topology read again that the scheduler refused may wait for ever: an application of
+    /// `task.*` meanwhile says the frame workers on the topology the scheduler runs on
+    /// (`core.md` amendment 118 point 2 (c)).
+    #[test]
+    fn a_refused_reread_lets_the_frame_workers_be_told() {
+        let harness = harness();
+        let first = other_count(&harness);
+        frame_workers_applied(&harness, first);
+        let _said = crate::tasks::upkeep::trial_take_frame_workers_pending();
+        crate::tasks::upkeep::trial_refused_read();
+        frame_workers_applied(&harness, 1);
+        assert_eq!(
+            crate::tasks::upkeep::trial_take_frame_workers_pending(),
+            Some(1),
+            "the frame workers are said past a refused rereading"
+        );
+    }
+
+    /// A rereading of the same machine leaves the frame workers of `cpu.levels` as they are: its
+    /// facts carry the workers the scheduler placed, never 0 for a while (`core.md` amendment
+    /// 118 point 2).
+    #[test]
+    fn a_reread_of_the_same_machine_keeps_the_frame_workers() {
+        let harness = harness();
+        let units = harness.services.scheduler.control().frame_worker_units();
+        let Some((levels, said)) = crate::tasks::upkeep::trial_same_machine_reread() else {
+            panic!("the pump takes the rereading");
+        };
+        let t3dd_settings::FactValue::Levels(levels) = levels else {
+            panic!("the rereading writes cpu.levels: {levels:?}");
+        };
+        let counted: u32 = levels.iter().map(|level| level.frame_workers).sum();
+        assert_eq!(
+            usize::try_from(counted).ok(),
+            Some(units.len()),
+            "cpu.levels keeps each frame worker"
+        );
+        assert_eq!(said, Some(units), "the frame workers said are kept");
+    }
+
+    /// Fixed (test): how long the facts that give means back wait to settle, in milliseconds.
+    const SETTLE_MS: u64 = 600;
+
+    /// A topology read again reaches the scheduler of a host with a conductor only once its facts
+    /// are resolved and settled (`core.md` amendment 30 point 2 (c), (f)): the rereading reads a
+    /// machine of one unit more than the one the scheduler runs on (fed by the aid of the pump),
+    /// whose facts give means back and wait `setting.fact_settle_ms`; the scheduler takes the
+    /// topology read only then. The workers written, so that a machine of one more unit makes no
+    /// more of them than the places reserved at the start.
+    #[test]
+    fn a_topology_reread_reaches_the_scheduler_once_its_facts_settle() {
+        let _alone = ONE_AT_A_TIME.locked();
+        let settle = format!("--set=setting.fact_settle_ms={SETTLE_MS}");
+        let (mut engine, _folder) = engine_with(
+            "reread-settles",
+            &[
+                &settle,
+                "--set=task.frame_workers=1",
+                "--set=task.service_workers=1",
+            ],
+        );
+        let commands = commands_of(&engine);
+        let Some(control) = engine
+            .running
+            .as_ref()
+            .map(|running| running.scheduler.control())
+        else {
+            panic!("the engine runs");
+        };
+        let running = control.topology();
+        let units = running
+            .levels()
+            .iter()
+            .map(|level| level.units_permitted)
+            .sum::<u16>();
+        let label = running
+            .levels()
+            .first()
+            .map_or("performance", |level| level.label.as_str())
+            .to_owned();
+        let more = t3dd_topology::CpuTopology::from_description(
+            &t3dd_topology::TopologyDescription::of_levels(
+                vec![t3dd_topology::LevelDescription::cores(&label, units + 1)],
+                running.line_bytes(),
+                running.page_bytes(),
+            ),
+        )
+        .unwrap_or_else(|refused| panic!("the machine read: {refused}"));
+        crate::tasks::upkeep::trial_next_read(more.clone());
+        let asked = Instant::now();
+        let reread = answer(&commands, "task.topology.reread", "{}");
+        assert!(
+            reread
+                .as_ref()
+                .is_some_and(|said| said["result"]["asked"] == true),
+            "the rereading is asked: {reread:?}"
+        );
+        let taken = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            run_a_little(&mut engine);
+            control.topology().same_machine(&more)
+        });
+        let waited = asked.elapsed();
+        let _report = engine.stop();
+        assert!(taken, "the scheduler takes the topology read");
+        assert!(
+            waited >= Duration::from_millis(SETTLE_MS),
+            "the topology was taken after {waited:?}, before its facts settled ({SETTLE_MS} ms)"
         );
     }
 

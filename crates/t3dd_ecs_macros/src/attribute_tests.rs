@@ -42,7 +42,10 @@ fn input(tokens: TokenStream) -> DeriveInput {
 #[test]
 fn each_attribute_of_a_component_is_written_in_its_declaration() {
     for (attrs, written) in [
-        (quote!(#[component(predicted)]), ". predicted ()"),
+        (
+            quote!(#[component(predicted)]),
+            ". predicted :: < Zone > ()",
+        ),
         (quote!(#[component(cosmetic)]), ". cosmetic ()"),
         // A type `cosmetic` of the role `runtime`, said: admitted.
         (
@@ -709,7 +712,10 @@ fn the_attributes_of_resources_and_events_are_written() {
         Ok(tokens) => tokens.to_string(),
         Err(error) => panic!("refused: {error}"),
     };
-    assert!(text.contains(". predicted ()"), "{text}");
+    // The copy into the reserve of the photo, by a function that asks the probe
+    // (docs/design/ecs.md amendment 75 point 13).
+    assert!(text.contains(". predicted_with (| src , dst |"), "{text}");
+    assert!(text.contains(". probe () . copy (src , dst)"), "{text}");
     assert!(
         text.contains(
             "PredictedProbe :: < Cursor > (:: core :: marker :: PhantomData) . copies ()"
