@@ -58,7 +58,7 @@ la même raison (box2d.org, 2024-08-27, étude `007-…` §5.2).
 | début, fin d'un contact | **une fois par transition**, au pas qui fait foi | différence de deux ensembles triés |
 | entrée, sortie d'un capteur | une fois par transition | idem, plus le balayage (§3.10.4) |
 | sommeil, réveil | une fois par changement | lu sur la sortie du solveur |
-| rupture | une fois | la liaison est désactivée au pas suivant |
+| rupture | une fois | la rupture, décidée par le module Jolt partagé, sort dans le lot de sortie du pas |
 | contact continu | agrégé : un par paire et par pas, impulsion cumulée sur les sous-pas | éteint par défaut |
 | choc | un par paire et par pas au plus, au-dessus du seuil | éteint par défaut |
 

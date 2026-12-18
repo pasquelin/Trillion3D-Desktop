@@ -263,7 +263,7 @@ plus 3 × 10⁴ × 32 o de nœuds ≈ 1,6 Mo. Ces chiffres sont un calcul de tai
 
 | Cas | Réponse | Code ou drapeau |
 |-----|---------|-----------------|
-| physique éteinte (`physics.disable` ou module éteint) | aucun résultat, erreur dite | `physics.disabled` |
+| physique coupée (`module.disable physics` ou `system.disable physics.solve`, P1) | aucun résultat, erreur dite | `physics.disabled` |
 | entrée non finie (NaN, infini) ou direction nulle | requête refusée avant tout parcours | `physics.query_invalid` |
 | forme de requête inconnue ou non cuite | requête refusée | `physics.uncooked_shape` |
 | plus de résultats que la capacité du lot | résultats tronqués dans l'ordre canonique, drapeau posé | `truncated` |

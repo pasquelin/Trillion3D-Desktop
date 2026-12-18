@@ -7,27 +7,38 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 
 | | Source | Cuit |
 |---|---|---|
-| Ce que c'est | la description d'une forme dans notre format : primitives, sommets d'enveloppe, triangles, hauteurs, matériaux, poupée, graphe de soutien | les données prêtes pour le solveur retenu et pour l'index |
+| Ce que c'est | la description d'une forme dans notre format : primitives, sommets d'enveloppe, triangles, hauteurs, matériaux, poupée, graphe de soutien | les données prêtes pour le module Jolt et pour l'index |
 | Format | à nous, décrit par la réflexion, versionné, migré par les règles de `scene.md` | binaire du solveur plus nos tables, jamais le format principal |
 | Stabilité | stable d'une version du moteur à l'autre | refait quand sa clé change |
-| Qui l'écrit | l'import (P4) et l'éditeur | `t3dd_physics_cook`, appelé par le cuiseur de P4 (un programme à part, DEC-332) |
+| Qui l'écrit | l'import (P4) et l'éditeur | la sorte `physics` (`CookKind`) de `t3dd_physics_cook`, exécutée par le cuiseur de P4 (un programme à part, DEC-332) |
 
 Jolt prévient que son état binaire « cuit » est très probablement incompatible d'une version à l'autre,
 et qu'il ne doit jamais être le format principal (spec flux I) : la source est notre format principal.
 
-#### 3.19.2 La clé de cuisson
+#### 3.19.2 La physique est une sorte de la cuisson de P4
 
-Clé adressée par contenu, gardée dans le cache de P4 (un seul index, résultat identique octet pour
-octet, DEC-328) :
+La cuisson n'est pas à la physique : c'est le service de la spec 018 (`018-…/012-…` §3.18 et §3.19,
+`018-…/015-…` §4.2). La physique y apporte **une sorte**, `physics`, qui implémente le trait
+`CookKind` (`t3dd_asset`), écrite dans `t3dd_physics_cook` (« dans la crate d'outil de chaque domaine »,
+spec 018 §4.2). Ce qu'elle reprend tel quel, sans le redéclarer :
 
-`clé = empreinte(source, identifiant et version du solveur, version du format de cuisson, précision
-(f32), option de déterminisme, largeur des couches, options de la forme)`
+- **la clé** : `ActionKey`, l'empreinte `ContentHash` (`t3dd_collections`) de la sorte, du pas, du profil
+  de plateforme, du niveau, de l'empreinte du code du cuiseur (calculée par le script de build de
+  `t3dd_cook`, §3.19 de la spec 018), de la recette et de l'entrée principale. La version du module Jolt
+  entre par l'empreinte du code du cuiseur et par la recette (option de déterminisme, `f32`) ;
+- **le magasin, le plan, les messages** : ceux du service (`ContentStore`, `cook.plan`, `cook.failed`) ;
+- **la classe de déterminisme** : `CookDeterminism::Identical` (spec 018 EX-36, DEC-298 (1)) ;
+- **le domaine** : `physics` (`CookKind::domains`), si bien qu'un profil sans physique (un client sans
+  simulation, s'il en existe) n'appelle pas la sorte.
 
 Unreal ajoute une marque pour les processeurs ARM parce que x64 et ARM ne produisent pas la même
-donnée (spec flux I, PHY-F21). **Ici, aucune marque d'architecture** : la cuisson se fait avec l'option
-de déterminisme du solveur et les maths de `t3dd_math` sous `deterministic`, et le test
+donnée (spec flux I, PHY-F21). **Ici, aucune marque d'architecture** : la sorte cuit avec l'option de
+déterminisme de Jolt et les maths de `t3dd_math` sous `deterministic`, et le test
 `cook_same_bytes_x86_arm` compare les octets cuits des mêmes sources sur les deux architectures
 (DEC-298 (1) : « cuisson identique partout »).
+
+**Les pas de la sorte `physics`** (`CookKind::steps`) : `shape` (une forme), `cell_tree` (l'arbre fixe
+d'une cellule, qui lit les sorties `shape` de ses corps), `ragdoll`, `support_graph`.
 
 #### 3.19.3 Ce qui se cuit
 
@@ -39,7 +50,7 @@ de déterminisme du solveur et les maths de `t3dd_math` sous `deterministic`, et
 | champ de hauteur | échantillons, taille de bloc, bits par échantillon (Jolt : jusqu'à 16 bits depuis 5.6.0), matériau par cellule, trous | une tuile de terrain = un champ |
 | forme composée | arbre fixe de sous-formes | les composés modifiables se font en jeu, pas à la cuisson |
 | variante miroir | **seulement** si une instance placée a une échelle négative (le cuiseur de scène le voit) | Unreal cuit les deux variantes par défaut pour gérer le miroir (spec flux I) |
-| asset de poupée | corps, liaisons, table de paires sans collision, profils | §3.14 |
+| asset de ragdoll | corps, liaisons, table de paires sans collision, profils, classe | §3.14 |
 | graphe de soutien | morceaux, liens, ancrages | §3.16 |
 | arbre fixe de cellule | l'arbre de l'index (§3.8.2) pour les corps fixes de la cellule | une donnée de la cellule |
 | points de flottaison | quelques points et leur part de volume | §3.18 |
@@ -57,8 +68,8 @@ de déterminisme du solveur et les maths de `t3dd_math` sous `deterministic`, et
 
 | Hôte | Ce qui arrive |
 |------|---------------|
-| jeu livré | la création du corps est **refusée** (`physics.uncooked_shape`), journal et compteur ; le contenu livré doit être cuit, `physics.cook.check` le vérifie avant la livraison |
-| éditeur, mode Play | le corps naît **sans cette forme**, marqué « en cuisson » ; la forme se cuit en bande `Deferred` ; elle entre par une action datée quand elle est prête ; l'éditeur le montre |
+| jeu livré | la création du corps est **refusée** (`physics.uncooked_shape`), journal et compteur ; le contenu livré doit être cuit : une forme absente est une erreur de la cuisson elle-même (spec 018 EX-36), vue par `cook.plan` et `cook.failed` avant la livraison |
+| éditeur, mode Play | le corps naît **sans cette forme**, marqué « en cuisson » ; le service de cuisson de P4 la cuit (rechargement à chaud de la spec 018) ; elle entre par une action datée quand le service la livre ; l'éditeur le montre |
 | jamais | une cuisson synchrone sur le fil qui crée le corps |
 
 ### 3.19.6 Grand monde : cellules et régions
@@ -128,7 +139,7 @@ pub trait SolverBackend: Send {
     fn release_shape(&mut self, shape: ShapeId);
     fn apply_inputs(&mut self, region: RegionId, input: &InputBatch) -> Result<(), SolverError>;
     fn step(&mut self, region: RegionId, plan: &StepPlan, rules: &dyn ContactRules,
-            hooks: &[&dyn SubstepHook], tasks: &dyn SolverTasks, arena: &mut StepArena,
+            hooks: &[&dyn SubstepHook], tasks: &dyn SolverTasks, scratch: &t3dd_alloc::TaskScratch<'_>,
             out: &mut OutputBatch) -> Result<StepReport, SolverError>;
     // pure shape tests, used by the query gate; no body lock, no world state
     fn shape_ray(&self, shape: ShapeId, pose: &LocalPose, ray: &LocalRay, opts: &FineOptions, out: &mut FineHits);
@@ -140,7 +151,7 @@ pub trait SolverBackend: Send {
     fn restore_bodies(&mut self, region: RegionId, filter: &[BodyKey], blob: &SolverStateBlob) -> Result<(), SolverError>;
     fn follow(&mut self, region: RegionId, bodies: &[BodyKey], poses: &[LocalPose]) -> Result<(), SolverError>;
     fn unfollow(&mut self, region: RegionId, bodies: &[BodyKey]) -> Result<(), SolverError>;
-    fn hash_state(&self, region: RegionId, filter: Option<&[BodyKey]>) -> u128;
+    fn hash_state(&self, region: RegionId, filter: Option<&[BodyKey]>) -> t3dd_collections::ContentHash; // stored in RegionDigest
     // terrain
     fn set_heights(&mut self, region: RegionId, body: BodyKey, rect: HeightRect, heights: &[f32], materials: &[u16]) -> Result<(), SolverError>;
     fn diagnostics(&self, region: RegionId) -> SolverDiagnostics;
@@ -208,14 +219,18 @@ pub struct SolverWorlds { /* Box<dyn SolverBackend> and region table; owned by t
 // ---------------- t3dd_physics_replay ----------------
 pub struct ReplaySet { pub replayed: Vec<BodyKey> /* reserved capacity */, pub followed: Vec<BodyKey>, pub from: TickIndex }
 pub fn choose_replayed_islands(states: &ReceivedStates, step: TickIndex, view: &StepView<'_>,
-                               history: &IslandHistory, thresholds: &ResimSettings, out: &mut ReplaySet) -> ChooseReport;
-pub fn physics_hash(world: &World, step: TickIndex) -> u128;
+                               thresholds: &ResimSettings, out: &mut ReplaySet) -> ChooseReport; // reads SolverState at step k through the view
+#[derive(Resource)] #[resource(predicted)] pub struct SolverState { /* engine state of the active islands, island membership; fixed capacity (RollbackCopy) */ }
+#[derive(Component)] #[component(predicted)] pub struct RegionDigest(pub t3dd_collections::ContentHash); // covered by world.get_fingerprint
 
 // ---------------- t3dd_physics_character ----------------
 #[derive(Component)] #[component(predicted)] pub struct CharacterState { /* §3.13.2 */ }
 pub enum CharacterKind { Fast { light: bool }, Simulated }
-pub enum MoveMode { Walk, Fall, Fly, Swim, NavWalk, Custom(u16) }
-pub struct CharacterIntent { pub direction: t3dd_math::Vec3, pub jump: bool, pub mode: Option<MoveMode>, pub modifiers: u32 } // one dated action per step
+pub enum SupportRegime { Supported, Unsupported, Immersed, Unbound, Guided, Game(u16) } // deduced from the physical state (§3.13.3)
+pub struct VelocityContribution { pub source: u16, pub velocity: t3dd_math::Vec3, pub weight: f32, pub remaining_steps: u32 }
+pub enum StateJump { Place(t3dd_math::WorldPosition), Launch(t3dd_math::Vec3), ForceRegime(SupportRegime) } // dated action
+pub struct BodyParams { pub height: f32, pub radius: f32, pub max_speed: f32, pub max_accel: f32 }       // dated action
+pub struct StepIntent { pub direction: t3dd_math::Vec3, pub vertical_impulse: f32, pub wanted_regime: Option<SupportRegime> } // one dated action per step
 pub fn late_present_character(state: &CharacterState, input: &RawInputView, lease: &SnapshotLease<'_>) -> t3dd_math::WorldAffine; // writes nothing
 
 // ---------------- t3dd_physics_ragdoll ----------------
@@ -228,9 +243,8 @@ pub static MODULE: ModuleDecl;            // name "physics", systems of §3.7.1,
 pub fn physics_module() -> &'static ModuleDecl;
 
 // ---------------- t3dd_physics_cook ----------------
-pub fn cook_key(source: &ShapeSource, backend: (&str, &str), options: &CookOptions) -> ContentKey;
-pub fn cook_shape(source: &ShapeSource, options: &CookOptions, out: &mut Vec<u8>) -> Result<CookReport, CookError>; // off-frame, cooker program
-pub fn cook_cell_tree(bodies: &[CookedStatic], out: &mut Vec<u8>) -> Result<CookReport, CookError>;
+pub struct PhysicsCookKind;              // implements t3dd_asset::CookKind (spec 018 §4.2): steps shape, cell_tree, ragdoll, support_graph
+pub static PHYSICS_COOK_KIND: PhysicsCookKind; // registered in the KindTable of the cook service; its key is the service's ActionKey
 ```
 
 Toutes les commandes de §9 sont déclarées par la macro de `commandes.md` dans les crates qui
@@ -245,14 +259,14 @@ possèdent leur état ; `t3dd_physics` les rassemble dans la déclaration du mod
 | `InvalidShape { reason }` | `physics.uncooked_shape` ou `physics.backend_refused` | données cuites absentes, d'une autre clé, ou refusées |
 | `InvalidInput { field }` | `physics.backend_refused` | valeur non finie, masse nulle d'un dynamique, échelle invalide |
 | `RegionUnknown` | `physics.region_out_of_range` | région détruite ou jamais créée |
-| `Unsupported { what }` | `physics.backend_refused` | sorte de liaison ou opération que le solveur retenu n'offre pas ; la raison est dite |
+| `Unsupported { what }` | `physics.backend_refused` | sorte de liaison ou opération que le moteur d'essai n'offre pas ; la raison est dite |
 
 **Ce que l'API garantit.**
-- Une fonction qui rend `Err` n'a rien changé (même contrat que `oxijolt`, crates.io, lu le 2026-12-18).
+- Une fonction qui rend `Err` n'a rien changé (contrat d'erreur classique d'une API Rust).
 - Les valeurs non finies sont refusées **avant** le solveur, par le pont, quelle que soit la
   bibliothèque (Rapier 0.35 met en quarantaine les corps non finis, journal du 2026-08-02 ; nous les
   refusons à l'entrée).
-- Aucun type de l'API ne nomme la bibliothèque du solveur.
+- Aucun type de l'API ne nomme la bibliothèque du moteur, hors de `t3dd_physics_backend`.
 - Aucune fonction de l'API n'alloue dans un pas, sauf ce que son nom dit (`grow`, la cuisson).
 - Toute fonction appelée depuis une tâche du solveur est pure et `Sync`.
 
@@ -264,15 +278,16 @@ possèdent leur état ; `t3dd_physics` les rassemble dans la déclaration du mod
 | `BodyMotion`, `BodyAwake`, `Placement` | colonnes de l'ECS (SoA), blocs | stockage de l'ECS | entité | écrits par lots, sans allocation |
 | `BodyDesc`, `BodyLink` | colonnes de l'ECS | stockage de l'ECS | entité | lus par lots |
 | lots d'entrée et de sortie | colonnes à capacité gardée, une paire par région | tas, réservé au démarrage et au service | région | aucune allocation en régime |
-| arène temporaire du solveur | bloc d'octets remis à zéro par pas | `t3dd_alloc` (arène) | pas | aucune allocation |
+| mémoire temporaire du moteur | prêt `TaskScratch` du `WorkerArena` de chaque fil | `t3dd_alloc` (`arena.rs`) | étape | aucune allocation sur le tas |
 | état du solveur | interne au solveur, capacités fixées à la région | allocateur donné au solveur (tas, hors pas) | région | aucune allocation dans le pas (capacités) |
 | feuilles de l'index | colonnes de 64 octets alignées | tas, réservé à l'entrée de cellule (hors pas) | cellule ou région | refit sans allocation |
-| nœuds de l'arbre mobile | tableaux contigus, trois copies (anneau) | tas, réservé à la région | région | sans allocation |
+| nœuds du sous-arbre actif et du haut de l'arbre | tableaux contigus, trois copies (anneau) | tas, réservé à la région | région | sans allocation |
+| sous-arbre au repos | tableaux contigus, une copie | tas, réservé à la région | région | change au sommeil et au réveil seulement |
 | lots de requêtes | colonnes à capacité gardée, par demandeur | tas, à la création du demandeur | demandeur | sans allocation |
 | `ContactPairs` | suite triée de `PairKey`, capacité fixe | `RollbackCopy` de l'ECS | monde | fusion linéaire en place |
 | tampons d'événements par tâche | colonnes à capacité gardée | tas, au démarrage | session | sans allocation |
 | table de matériaux, profils, réponses | tableaux à capacité fixe | `RollbackCopy` | monde | lus sans copie |
-| historique des îlots | anneau d'octets à capacité fixe (`physics.history.max_bytes`) | tas, au démarrage | session | écriture sans allocation |
+| `SolverState`, `RegionDigest` | ressource et composant prédits, capacité fixe (`physics.solver_state.max_bytes`) | `RollbackCopy` de l'ECS ; segments de la photo du monde | monde | écriture sans allocation |
 | liste des collisionneurs d'effets | colonnes, double tampon | tas ; copie GPU par P2 | session | sans allocation |
 | formes cuites | données du solveur, comptées dans la crate-frontière | tas du solveur, au chargement | asset | jamais créées dans le pas |
 
@@ -286,7 +301,7 @@ anneaux) ont lieu au lot de service, comptées, hors de la fenêtre du test de C
 | Corps | Données de jeu (ECS) | Index | Solveur |
 |-------|---------------------:|------:|---------|
 | fixe | `Placement` 56 + `BodyDesc` ≈ 32 + `BodyLink` 8 ≈ 96 o | 64 o de feuille + part des nœuds | le corps du solveur, sans données de mouvement (Jolt : un fixe n'en a pas, spec flux F point 1) |
-| dynamique | ≈ 96 o + `BodyMotion` 24 + 1 bit ≈ 120 o | 64 o + part des nœuds | le corps et ses données de mouvement |
+| dynamique | ≈ 96 o + `BodyMotion` 24 + 1 bit ≈ 120 o ; un corps actif en écrit 80 par pas (`Placement` 56, `BodyMotion` 24) | 64 o + part des nœuds | le corps et ses données de mouvement |
 
 Unreal tient deux copies complètes par corps, formes, matériaux et filtres compris (PHY-F6) : la
 comparaison se fait au banc, sur la même scène, octets par corps.
@@ -299,6 +314,6 @@ taille (jamais une valeur supposée de la machine, DEC-105) :
 | capacités d'une région | `physics.capacity.*` à `auto`, du contenu chargé |
 | lots d'entrée et de sortie | capacités de la région |
 | tampons d'événements | `physics.events.capacity_per_step` |
-| anneau de l'arbre mobile | trois fois les nœuds de la capacité de corps mobiles |
-| historique des îlots | `physics.history.max_bytes` |
-| arène du solveur | mesurée au banc pour la scène de la région, puis ajustée au service après un dépassement |
+| anneau du sous-arbre actif | trois fois les nœuds de la capacité de corps mobiles |
+| `SolverState` | `physics.solver_state.max_bytes`, dans la borne de la photo du monde |
+| arènes des fils | celles de `t3dd_alloc` ; la politique d'arène (`ArenaPolicy`) dit ce qu'un dépassement fait |

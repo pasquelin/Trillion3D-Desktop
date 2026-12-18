@@ -296,7 +296,7 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 | `ragdoll_exits_penetration_without_toggling` | une poupée née en pénétration en sort sans qu'aucune paire de la table ne change |
 | `vehicle_substep_hook_is_pure` | le crochet de sous-pas ne reçoit aucun accès au monde (contrôle à la compilation) |
 | `vehicle_on_light_debris` | un véhicule de 1 500 kg sur des gravats de 1 kg ne s'enfonce pas |
-| `vehicle_same_any_solver` | même trajectoire avec le solveur d'essai et le solveur retenu, sur sol plat (tolérance mesurée) |
+| `vehicle_same_on_both_engines` | même trajectoire avec le moteur d'essai et le module Jolt, sur sol plat (tolérance mesurée) |
 | `vehicle_sleeps_when_idle` | un véhicule arrêté dort après `vehicle.sleep_idle_s` |
 | `fracture_same_from_seed` | mêmes dégâts et même graine : mêmes morceaux sur deux machines |
 | `fracture_budget_holds` | jamais plus de cassures que le quota de la famille dans un pas ; le reste attend, compté ; même quota au rejeu |

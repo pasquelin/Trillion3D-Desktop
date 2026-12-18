@@ -16,7 +16,7 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 | `C-10` avance sur Unreal | images par seconde, moyenne et 1 % le plus lent, même scène dense en objets dynamiques | `bench/cmp-objets-dynamiques` (CMP-1) | plancher : plus qu'Unreal ; cible : le double ; lu face au C-11 de P3 |
 | `CMP-1` objets dynamiques | idem, avec une vraie physique | `bench/cmp-objets-dynamiques` | idem |
 
-### 12.2 Bancs préparatoires (avant le lot du pont, DEC-175)
+### 12.2 Bancs préparatoires (ils donnent les chiffres, DEC-175 lu sous DEC-296 et DEC-346)
 
 Un banc préparatoire mesure des bibliothèques tierces, écrit par l'agent de mesures
 (`03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte »). Les noms sont ceux de la
@@ -24,10 +24,10 @@ table T-PHY (`03-techniques-de-pointe/03-physique.md`).
 
 | Banc préparatoire | Mesure | Décide |
 |----------------------------------------|--------|--------|
-| `prep-physique-moteurs` | empilements longs, 10³ à 10⁵ corps actifs, 16 piles de 10 poupées à moteurs, rafale de requêtes, pour Jolt, Rapier, Box3D ; PhysX en repère | le solveur ; la perte de parité web chiffrée |
-| `prep-physique-solveur` | stabilité et coût : un ou plusieurs sous-pas, piles, chaînes, rapports de masse, 60 et 120 Hz ; pas par îlot possible ou non | défauts de sous-pas, d'itérations ; voie des sous-pas par îlot |
-| `prep-physique-statique` | 10⁵, 10⁶, 2·10⁶ fixes, un arbre contre un arbre par cellule (dans le solveur) | repli de l'index |
-| `prep-physique-cellules` | précision `f32` par région contre double précision du solveur, à 10, 100, 1 000 km | `physics.region.max_ulp_m` |
+| `prep-physique-moteurs` | empilements longs, 10³ à 10⁵ corps actifs, 16 piles de 10 ragdolls à moteurs, rafale de requêtes ; Jolt (module partagé) dans notre moteur, Rapier et PhysX en repère ; Box3D hors du choix (DEC-346) | les chiffres publiés et les défauts ; jamais le moteur (DEC-296) |
+| `prep-physique-solveur` | stabilité et coût : un ou plusieurs sous-pas, piles, chaînes, rapports de masse, chaînes de ragdoll sans correction après le calcul, 60 et 120 Hz | défauts de sous-pas et d'itérations ; coût du pas isolé tant que le pas par îlot n'est pas dans le dépôt partagé |
+| `prep-physique-statique` | 10⁵, 10⁶, 2·10⁶ fixes, construction des sous-arbres de cellule (SAH « binned » contre PLOC) | méthode de construction |
+| `prep-physique-cellules` | précision `f32` par région contre double précision de Jolt, à 10, 100, 1 000 km | `physics.region.max_ulp_m` |
 | `prep-physique-scaling` | 1 à N cœurs, par notre ordonnanceur, un monde contre plusieurs régions | plafond, régions |
 | `prep-physique-determinisme` | empreinte par pas sur x86-64 et arm64, avec et sans l'option | coût de `cross_platform` |
 | `prep-physique-retour` | sauvegarde et restauration filtrées, 100 à 10 000 corps actifs | voie du rejeu par îlot |
@@ -67,8 +67,9 @@ Les tests sont nommés dans chaque partie : §3.7.13 (le pas), §3.8.18 (requêt
 | `physics_off_costs_nothing` | module éteint : aucun nœud, aucune allocation (DEC-101) |
 | `commands_all_dated_writes` | toute commande qui écrit un corps simulé exige un pas visé |
 | `settings_all_declared` | chaque réglage de §9 a défaut, bornes, unité, description (C-9) |
-| `test_solver_matches_contract` | le solveur d'essai passe les tests de contrat de `SolverBackend` |
-| `backend_matches_contract` | le solveur retenu passe les mêmes tests de contrat |
+| `test_solver_matches_contract` | le moteur d'essai passe les tests de contrat de `SolverBackend` |
+| `backend_matches_contract` | le module Jolt partagé, par le pont, passe les mêmes tests de contrat (rupture, déformation et mélange compris) |
+| `undated_placement_write_is_undone` | une écriture de `Placement` d'un corps dynamique sans action datée est défaite au même pas et comptée |
 | `cook_same_bytes_x86_arm` | octets cuits identiques sur les deux architectures (CI) |
 | `cook_parallel_same_bytes` | même résultat de cuisson à 1 et N tâches |
 | `uncooked_shape_refused_in_game` | refus et journal dans un jeu livré |
@@ -99,24 +100,24 @@ l'empreinte d'état à la fin (exigence du brief).
 | `EX-12` objet détruit dit | `physique-evenements-et-capteurs` | `destroy_emits_end_same_step` |
 | `EX-13` déclencheurs dans la simulation | `physique-evenements-et-capteurs` | `fast_body_never_crosses_sensor_silently` |
 | `EX-14` rappels purs | `physique-corps-et-pas` | `solver_never_waits_game_code` ; revue |
-| `EX-15` déterminisme réglable, coût dit | `physique-pont-solveur` | `prep-physique-determinisme` ; `cross_platform_requires_math_deterministic` |
+| `EX-15` déterminisme réglable, coût dit | `physique-pont-solveur` | `prep-physique-determinisme` ; `bridge_follows_math_deterministic` |
 | `EX-16` rejeu borné par îlot | `physique-rejeu-par-ilot` | `island_resim_touches_only_its_bodies` |
-| `EX-17` pause, pas, couper | P1, `physique-module` | `physics_disable_keeps_state` |
+| `EX-17` pause, pas, couper | P1 (`frame.pause`, `frame.step`, `module.disable`, `system.disable`) | `physics_disable_keeps_state` |
 | `EX-18` créations en masse sans bloquer | `physique-corps-et-pas` | `cell_entry_one_lot` |
 | `EX-19` positions `f64` | `physique-corps-et-pas` | `region_precision_at_10_000_km` |
 | `EX-20` tout par commande | tous | parité (C-8) |
-| `EX-21` filtrage sur couches | `physique-pont-solveur`, `physique-filtrage-et-materiaux` | `filter_three_responses` sur le solveur retenu |
+| `EX-21` filtrage sur couches | `physique-pont-solveur`, `physique-filtrage-et-materiaux` | `filter_three_responses` sur le module Jolt |
 | `EX-22` capacités dites | `physique-corps-et-pas` | `capacity_overflow_is_reported` |
 | `EX-23` détection continue par corps | `physique-corps-et-pas` | `ccd_auto_upgrade_is_replayed` ; `prep-physique-continu` |
 | `EX-24` capteurs, coût, balayage | `physique-evenements-et-capteurs` | `sensor_never_sleeps`, `sweep_no_double_entry` |
 | `EX-25` poupée par données | `physique-poupees`, `physique-cuisson` | `ragdoll_created_in_one_lot` |
-| `EX-26` rupture, plasticité, mélange | `physique-corps-et-pas`, `physique-poupees` | `joint_breaks_once`, `plastic_target_moves` |
+| `EX-26` rupture, plasticité, mélange | `physique-pont-solveur` (dépôt partagé) | `joint_breaks_once`, `plastic_target_moves` |
 | `EX-27` personnage à pas fixe | `physique-personnages` | `character_same_at_any_rate` |
 | `EX-28` modes, couches, effets | `physique-personnages` | `character_state_only_by_channels` |
 | `EX-29` données cuites | `physique-cuisson` | `cook_same_bytes_x86_arm` |
 | `EX-30` déclenchement des corrections | `physique-rejeu-par-ilot` | `resim_trigger_sees_velocity` |
 | `EX-31` synchronisation des pas | P9 | — |
-| `EX-32` instantané par corps utiles | `physique-rejeu-par-ilot` | `history_empty_at_rest`, `prep-physique-retour` |
+| `EX-32` instantané par corps utiles | `physique-rejeu-par-ilot` | `solver_state_empty_at_rest`, `prep-physique-retour` |
 | `EX-33` sommeil en unités physiques | `physique-corps-et-pas` | `sleep_time_same_at_any_rate`, `free_body_never_sleeps_at_apex` |
 | `EX-34` ordre indépendant de la création | `physique-corps-et-pas` | `same_set_any_creation_order_same_result` |
 | `EX-35` montée sur un seul îlot | `physique-pont-solveur` | `bench/physique-scaling` |
@@ -132,7 +133,7 @@ l'empreinte d'état à la fin (exigence du brief).
 | `kinematic_target_pushes` | un cinématique mené par cible pousse un dynamique avec la vitesse déduite |
 | `teleport_zeroes_velocity` | une téléportation sans vitesse donnée met les vitesses à zéro et publie le drapeau de P1 |
 | `contact_began_fields_complete` | chaque champ d'EX-11 est rempli et cohérent (normale unitaire, masses positives) |
-| `physics_disable_keeps_state` | couper puis rendre la physique laisse poses et vitesses intactes |
+| `physics_disable_keeps_state` | `system.disable physics.solve` puis `system.enable` laisse poses et vitesses intactes |
 | `cell_entry_one_lot` | 10⁴ corps fixes d'une cellule entrent en un seul lot, au pas daté |
 | `character_state_only_by_channels` | aucune écriture directe de `CharacterState` hors des modes, couches, effets et modificateurs |
 
@@ -142,39 +143,42 @@ l'empreinte d'état à la fin (exigence du brief).
 
 | Écart | Coût | Ce qui le lève |
 |-------|------|----------------|
-| Le banc `prep-physique-moteurs` n'a pas tourné : le solveur n'est pas encore choisi | les détails du pont, des sous-pas par îlot, de la restauration par parties attendent | le lot `physique-banc-moteurs`, avant `physique-pont-solveur` ; le reste se code sur le solveur d'essai |
-| Le dépôt partagé de DEC-296 épingle Jolt 5.6.1 en développement (spec flux F) ; la dernière version est 5.7.0 (2026-11-14) | le banc doit dire quelle version il mesure | le mainteneur met à jour le dépôt partagé (T3D-12) ; le banc mesure les deux si elles diffèrent |
-| La projection des liaisons de poupée n'est pas écrite | une promesse de la spec retirée | question 1 ci-dessous (DEC-264) |
-| Les sous-pas par îlot dépendent de ce que le solveur offre | repli : pas supplémentaire où les autres corps sont gelés, plus cher | mesuré par `prep-physique-solveur` |
-| Le rejeu par îlot demande la vue « au pas k » de l'ECS, prévue pour P9 | le lot `physique-rejeu-par-ilot` attend | demande au design de l'ECS (partie 010, §2.7) ; question 3 |
+| **Origine par région, pas par cellule.** DEC-330 dit « 32 bits dans chaque cellule, 64 bits pour placer les cellules ». Ce design met une origine par **région** (cellules actives voisines sous une origine, §3.5) | une région plus grande qu'une cellule porte des `f32` plus loin de son origine | **raison** : deux corps de deux cellules voisines doivent se heurter dans **un seul** repère du moteur ; une origine par cellule obligerait à simuler chaque cellule à part et à recoudre les contacts à leurs bords. Le rayon d'une région est borné par la même règle de précision (`physics.region.max_ulp_m`, 0,5 mm au bord) ; la précision visée par DEC-330 est donc tenue. `prep-physique-cellules` le mesure. Le mainteneur peut demander l'origine par cellule : ce serait un changement de promesse |
+| **Repli de l'index par les arbres de Jolt** (DEC-334) indisponible avant le 2028-06-18 | le repli n'existe pas en P5 | brevet US 7,940,265 (actif jusqu'au 2028-06-18, §8 de la tête) ; le repli s'ouvre à l'échéance ou sur l'avis du conseil |
+| **Pas par îlot** absent de Jolt (documentation lue) | pas supplémentaire où les autres corps sont gelés, plus cher | l'écrire dans le dépôt partagé du module Jolt (DEC-346 : les ajouts y vivent) ; le mainteneur l'y écrit (T3D-12) ; `prep-physique-solveur` mesure le repli |
+| Le dépôt partagé épingle Jolt 5.6.1 en développement (spec flux F) ; la dernière version est 5.7.0 (2026-11-14) | le banc doit dire quelle version il mesure | le mainteneur met à jour le dépôt partagé (T3D-12) |
+| Rupture, déformation et mélange vivent dans le dépôt partagé (DEC-346) | `physique-pont-solveur` attend qu'ils y soient | le mainteneur les écrit dans le dépôt partagé ; les tests de contrat du pont les vérifient |
 | Les seuils de correction (`physics.resim.*`) sont des valeurs d'attente | une correction trop ou pas assez fréquente | `prep-physique-retour`, puis mesure en P9 |
-| Box3D ne vise que les bureaux 64 bits (annonce du 2026-06-30) | s'il gagne, consoles et mobiles sont à porter | question 4 |
-| Rapier ne se parallélise que par `rayon`, qui crée ses fils | s'il gagne, monofil chez nous ou pont à écrire | mesuré par `prep-physique-scaling` |
-| La chaîne de licences des candidats n'est pas résolue paquet par paquet | une licence refusée découverte tard | `cargo deny` au lot du banc, options retenues (DEC-061) |
-| Aucune recherche de brevet n'a visé l'index, les événements, les matériaux, la cassure | risque non mesuré | question 2 (conseil de DEC-176) |
+| La chaîne de licences des outils de construction du pont n'est pas résolue paquet par paquet | une licence refusée découverte tard | `cargo deny` au lot du pont, options retenues (DEC-061) |
+| US 12,145,066 (relais d'avance du temps, actif jusqu'au 2041-12-27) touche la porte des actions datées de P1 et P9, pas la physique | — | signalé aux designs de P1 et de P9 et au conseil de DEC-176 |
 
 ### 13.2 Risques
 
 | Risque | Effet | Moyen de le lever |
 |--------|-------|-------------------|
-| l'index à nous est plus lent que l'arbre du solveur | requêtes plus chères | repli prévu (§3.8.8), mesuré |
+| l'index à une racine est plus lent que deux index séparés | requêtes plus chères | `prep-physique-requetes` ; à l'échéance du brevet, la forme à deux index redevient permise |
 | la fusion triée des paires coûte trop à 10⁵ paires changeantes | pas plus long | banc ; structure par blocs triés si le seuil est dépassé (précision du texte) |
-| les régions multiples séparent des corps qui devraient se toucher | contacts manqués à la frontière | fusion avant contact (`merge_margin_m`) ; test `region_merge_is_dated` ; banc |
-| la restauration par parties n'existe pas chez le solveur retenu | rejeu par îlot plus cher | région entière sauvée, seuls les corps de R remis (§3.12.12) |
-| la crate-frontière lie du C++ que le moteur web partage (DEC-296) | une mise à jour côté web casse le natif | version épinglée ; tests de contrat du pont en CI |
-| le crochet de sous-pas des véhicules ralentit le solveur | pas plus long | inscrit seulement si `vehicle` est actif ; mesuré par `prep-physique-vehicules` |
+| les régions séparent des corps qui devraient se toucher | contacts manqués à la frontière | fusion avant contact (`merge_margin_m`) ; test `region_merge_is_dated` ; banc |
+| la restauration par parties de Jolt coûte plus que prévu | rafales plus chères | budget de rafale (§3.12.4) ; `prep-physique-retour` |
+| une mise à jour du dépôt partagé côté web casse le natif | moteur cassé | version épinglée ; tests de contrat du pont en CI |
+| le crochet de sous-pas des véhicules ralentit le moteur | pas plus long | inscrit seulement si `vehicle` est actif ; `prep-physique-vehicules` |
 | la dégradation douce change trop le jeu loin du joueur | comportement visible | ordre réglable ; bancs de régularité |
+| le conseil juge une voie insuffisante pour un brevet du §8 | travail à refaire | les voies sont écrites hors des revendications lues ; le conseil de DEC-176 les relit avant les lots touchés |
 
 ### 13.3 Questions pour le mainteneur
 
-1. **Q — La projection des liaisons de poupée (une correction après la résolution) doit-elle être écrite ?** ; **A (recommandé)** : non, la retirer et tenir les chaînes par des sous-pas par îlot et des priorités de liaison ; **B** : l'écrire au-dessus du solveur, comme Unreal l'offre.
-2. **Q — Le conseil de brevets de DEC-176 lit-il aussi l'index des requêtes, les événements, les matériaux, la cassure et les brevets Roblox non lus, avant les lots concernés ?** ; **A (recommandé)** : oui, avant `physique-index-et-requetes`, `physique-evenements-et-capteurs`, `physique-filtrage-et-materiaux` et `physique-destruction` ; **B** : non, on code sur les recherches négatives.
-3. **Q — Avancer en P5 la vue « au pas k » de l'ECS, prévue pour P9, pour le rejeu par îlot ?** ; **A (recommandé)** : oui, un lot de l'ECS avant `physique-rejeu-par-ilot` ; **B** : la physique garde son propre historique des poses (un doublon de la photo).
-4. **Q — Si Box3D gagne le banc sur bureau, alors qu'il ne vise ni consoles ni mobiles ?** ; **A (recommandé)** : ne le retenir que s'il gagne aussi après le coût de portage chiffré, sinon Jolt (DEC-148) ; **B** : le retenir et porter ensuite.
-5. **Q — Les véhicules peuvent-ils avoir un crochet de sous-pas dans le solveur (code du moteur, pur, jamais du jeu) ?** ; **A (recommandé)** : oui, pour une suspension stable à haute vitesse ; **B** : non, forces constantes sur tout le pas, avec plus de sous-pas pour l'îlot du véhicule.
-6. **Q — Une contagion pendant un rejeu par îlot (un corps rejoué touche un corps suivi) ?** ; **A (recommandé)** : la compter et surveiller ce corps à la correction suivante, coût borné ; **B** : recommencer la rafale avec les îlots voisins.
+**Aucune question ouverte.** Les réponses du mainteneur sont reportées (DEC-345, DEC-346) :
 
-### 13.5 Les réponses du mainteneur, appliquées à la lettre
+| Question posée | Réponse appliquée | Où |
+|----------------|-------------------|-----|
+| correction des liaisons après le calcul (projection) | retirée (DEC-264) ; sous-pas par îlot | §3.14.3, §3.7.4 |
+| lecture « au pas k » du monde | avancée en P5 ; un seul historique, celui du monde | §3.12.3, §3.12.4 |
+| véhicules à chaque sous-pas | un appel du moteur du véhicule à chaque sous-pas du moteur physique | §3.15 |
+| contact entre corps rejoué et non rejoué | compté et surveillé ; la correction suivante le règle | §3.12.4 point 7 |
+| Box3D | hors du choix (DEC-346) | §10 de la tête |
+| conseil de brevets | les revendications ont été lues ; les voies sont écrites (§8 de la tête) ; la relecture du conseil (DEC-176) reste un risque, pas une question | §13.2 |
+
+### 13.4 Les réponses du mainteneur, appliquées à la lettre
 
 | Décision | Réponse | Où elle s'applique |
 |----------|---------|--------------------|
@@ -182,33 +186,35 @@ l'empreinte d'état à la fin (exigence du brief).
 | DEC-176 | déterminisme « même binaire » par défaut | §3.12.1 |
 | DEC-176 | contrôleur de personnage à nous | §3.13 |
 | DEC-176 | véhicules en module éteint | §3.15 |
-| DEC-296 (1) | lien qui casse, déformation qui reste, mélange par corps | §3.7.12, §3.14 |
+| DEC-296 | module Jolt du dépôt partagé ; lien qui casse, déformation qui reste, mélange par corps dans ce dépôt | §10 de la tête, §3.7.12, §3.14 |
 | DEC-296 (2) | trois réponses par canal, profils nommés | §3.10 |
 | DEC-296 (3) | deux mouvements de personnage | §3.13 |
 | DEC-296 (4) | prédiction active dans les modules réseau | §3.12.10 |
 | DEC-298 (1) | déterminisme de Jolt dans les modules qui prédisent ou rejouent, cuisson identique | §3.12.1, §3.19.2 |
-| DEC-330 | 32 bits dans la cellule, 64 bits pour la placer ; DEC-176 prime sur DEC-298 (2) | §3.5 |
+| DEC-330 | 32 bits dans la cellule, 64 bits pour la placer ; DEC-176 prime sur DEC-298 (2) | §3.5 (origine par région : écart §13.1) |
 | DEC-330 | un pas de retard, prédiction pour le joueur | §3.13.6 |
 | DEC-330 | deux copies légères, échangées par lots, lues sans verrou | §3.4 |
-| DEC-330 | requêtes des personnages en lots parallèles, budget par image | §3.8.5, §3.13.4 |
+| DEC-330 | requêtes des personnages en lots parallèles, budget par image | §3.8.5, §3.13.4, §3.7.10 |
 | DEC-330 | test de balayage pour les objets rapides | §3.10.4 |
 | DEC-330 | rejeu par îlot dès P5 | §3.12.4 |
 | DEC-330 | déplacement direct seulement par commande datée | §3.4.4 |
-| DEC-334 | index à nous à deux niveaux, arbre du solveur en repli | §3.8 |
+| DEC-334 | index à nous à deux niveaux, arbre du moteur en repli | §3.8 (repli : écart §13.1) |
 | DEC-334 | tableaux triés par paire, sans rappel, ensemble dans la photo, contact continu éteint | §3.9 |
 | DEC-334 | table de matériaux prouvée | §3.11 |
 | DEC-334 | grille de perception des foules en P6 | §3.8.9 |
 | DEC-332 | jamais une technique brevetée ; une autre voie | §8 « Brevets » de la tête |
+| DEC-345 | ragdolls par sous-pas ; lecture « au pas k » en P5 ; véhicules à chaque sous-pas ; contact rejoué et non rejoué compté | §3.14.3, §3.12, §3.15 |
+| DEC-346 | moteur sur toutes les plateformes ; module Jolt partagé ; Box3D hors du choix ; projection retirée | §10 de la tête, §3.14.3 |
 
-### 13.4 Ce qui n'a pas pu être vérifié
+### 13.5 Ce qui n'a pas pu être vérifié
 
 - Aucun chiffre de ce design n'est mesuré chez nous ; les tailles de §6 et §3.12.7 sont des calculs.
-- La restauration par parties et le pas par îlot n'ont été lus que pour Jolt (notes de version) ; non lus
-  pour Rapier et Box3D.
-- La méthode de déterminisme de Box3D n'est décrite que par une source tierce (étude `008-…`).
-- La valeur par défaut du seuil de choc de Box3D n'est pas lue (seul le seuil existe).
-- Les licences de la chaîne de `oxijolt-sys`, `rapier3d`, `parry3d` ne sont lues qu'à leur tête.
-- Les revendications de US 11,256,835, US 12,073,511, US 11,769,297 ne sont pas lues.
+- Le pas par îlot n'a été cherché que dans la documentation de Jolt.
+- La valeur par défaut du seuil de choc de Box3D n'est pas lue (seul le seuil existe) ; elle ne sert que
+  d'idée.
+- Les revendications **dépendantes** des brevets du §8 n'ont pas toutes été lues ; les indépendantes
+  l'ont été. Les recherches de brevets sur les matériaux sont négatives : l'absence n'est pas prouvée.
+- Les licences des outils de construction du pont ne sont pas résolues paquet par paquet.
 
 ## 14. Découpage en lots
 
@@ -218,29 +224,29 @@ seul à la fois, comme en P1. Noms en français, préfixés `physique-`.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| `physique-banc-moteurs` (agent de mesures, préparatoire) | §12.2 : Jolt, Rapier, Box3D, PhysX en repère, huit bancs | `bench/prep-physique-moteurs/**`, `bench/prep-physique-solveur/**`, `bench/prep-physique-statique/**`, `bench/prep-physique-cellules/**`, `bench/prep-physique-scaling/**`, `bench/prep-physique-determinisme/**`, `bench/prep-physique-retour/**`, `bench/prep-physique-continu/**` | — | résultats JSON et fiche ; le choix du solveur consigné par l'agent qui conduit |
+| `physique-banc-moteurs` (agent de mesures, préparatoire) | §12.2 : Jolt (module partagé) dans notre moteur, Rapier et PhysX en repère, huit bancs | `bench/prep-physique-moteurs/**`, `bench/prep-physique-solveur/**`, `bench/prep-physique-statique/**`, `bench/prep-physique-cellules/**`, `bench/prep-physique-scaling/**`, `bench/prep-physique-determinisme/**`, `bench/prep-physique-retour/**`, `bench/prep-physique-continu/**` | — | résultats JSON et fiche ; chiffres et défauts publiés (le moteur est fixé par DEC-296) |
 | `physique-squelettes` | inscrire les 12 crates neuves et changer la ligne de `t3dd_physics` ; créer les squelettes vides ; regénérer la carte des crates | `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` (généré), `crates/t3dd_physics_*/Cargo.toml` et `src/lib.rs` vides, `crates/t3dd_physics/Cargo.toml` | validation du design | `dev.crate_map.generate` ; `tools/check.sh` passe |
-| `physique-interface-solveur` | `SolverBackend`, types, solveur d'essai, tests de contrat | `crates/t3dd_physics_solver/**` | `physique-squelettes` | `test_solver_matches_contract` ; C-2 du solveur d'essai |
-| `physique-pont-solveur` | le solveur retenu derrière l'interface ; adaptateur de tâches ; arène ; si C ou C++ : la crate-frontière et son dossier d'`unsafe` | `crates/t3dd_physics_backend/**` | `physique-banc-moteurs`, `physique-interface-solveur` | `backend_matches_contract` ; `physics_creates_no_thread` ; `physics_hash_same_on_x86_and_arm` |
+| `physique-interface-solveur` | `SolverBackend`, types, moteur d'essai, tests de contrat | `crates/t3dd_physics_solver/**` | `physique-squelettes` | `test_solver_matches_contract` ; C-2 du moteur d'essai |
+| `physique-pont-solveur` | le module Jolt du dépôt partagé derrière l'interface, **avec sa rupture, sa déformation et son mélange** (seul lot de ce design qui les touche) ; adaptateur de tâches ; prêts `TaskScratch` ; empreinte du moteur ; la crate-frontière et son dossier d'`unsafe` ; toute ligne de `deny.toml` que ses outils de construction demandent (seul lot de ce design à toucher `deny.toml`) | `crates/t3dd_physics_backend/**`, les lignes de `deny.toml` de ses dépendances | `physique-interface-solveur` ; rupture, déformation, mélange présents dans le dépôt partagé ; `physique-banc-moteurs` pour les défauts | `backend_matches_contract` ; `physics_creates_no_thread` ; `fingerprint_same_on_x86_and_arm` ; `bridge_follows_math_deterministic` |
 | `physique-filtrage-et-materiaux` | canaux, profils, réponses, table de matériaux, combinaison, zones, commandes `physics.channel.*`, `physics.profile.*`, `physics.filter.check`, `physics.material*` | `crates/t3dd_physics_rules/**` | `physique-interface-solveur` | §3.10.5 et §3.11.6 |
 | `physique-index-et-requetes` | index à deux niveaux, instantanés, porte, commandes `physics.query.*` | `crates/t3dd_physics_query/**` | `physique-interface-solveur`, `physique-filtrage-et-materiaux` | §3.8.18 ; `prep-physique-requetes` |
 | `physique-evenements-et-capteurs` | événements, ensemble des paires, test de balayage, `physics.contact.list` | `crates/t3dd_physics_events/**` | `physique-index-et-requetes` | §3.9.8 ; `prep-physique-evenements` |
-| `physique-corps-et-pas` | composants, régions, entrée et sortie, sommeil, capacités, liaisons, rupture, plasticité, champ de hauteur, flottaison, collisionneurs d'effets, systèmes du pas, commandes `physics.body.*`, `physics.force.add`, `physics.impulse.add`, `physics.shape.*`, `physics.constraint.*`, `physics.region.*`, `physics.island.list`, `physics.heightfield.set` | `crates/t3dd_physics_bodies/**` | `physique-index-et-requetes`, `physique-evenements-et-capteurs` | §3.7.13 ; `sleeping_world_costs_nothing` (sur le solveur d'essai) |
-| `physique-rejeu-par-ilot` | historique, choix des îlots, corps suivis, empreinte, `physics.hash.get`, `physics.resim.*`, `physics.state.export` | `crates/t3dd_physics_replay/**` | `physique-corps-et-pas` ; vue « au pas k » de l'ECS (question 3) | §3.12.8 |
+| `physique-corps-et-pas` | composants, régions, entrée et sortie, écriture non datée défaite, sommeil, capacités, liaisons (commandes et seuils ; la rupture est exécutée par le module partagé), champ de hauteur, flottaison, collisionneurs d'effets, systèmes du pas, commandes `physics.body.*`, `physics.force.add`, `physics.impulse.add`, `physics.shape.*`, `physics.constraint.*`, `physics.region.*`, `physics.island.list`, `physics.heightfield.set` | `crates/t3dd_physics_bodies/**` | `physique-index-et-requetes`, `physique-evenements-et-capteurs` | §3.7.13 ; `sleeping_world_costs_nothing` ; `undated_placement_write_is_undone` (sur le moteur d'essai) |
+| `physique-rejeu-par-ilot` | `SolverState` et `RegionDigest`, choix des îlots, corps suivis, contacts entre rejoués et suivis comptés, `physics.resim.status`, `physics.state.export` | `crates/t3dd_physics_replay/**` | `physique-corps-et-pas` ; le lot de l'ECS qui livre la vue « au pas k » (DEC-345) | §3.12.8 |
 | `physique-personnages` | personnages rapide et simulé, présentation tardive, `physics.character.*` | `crates/t3dd_physics_character/**` | `physique-corps-et-pas` | §3.13.7 |
-| `physique-poupees` | asset, pilotage, mélange, niveaux de détail, `physics.ragdoll.*` | `crates/t3dd_physics_ragdoll/**` | `physique-corps-et-pas` | §3.18.1 (poupées) |
-| `physique-module` | déclaration du module `physics`, ordre des systèmes, réglages du module, `physics.status`, `physics.enable`, `physics.disable`, `physics.draw.set`, `physics.cook.check` ; documentation technique | `crates/t3dd_physics/**` (sauf `Cargo.toml` jusqu'à la fusion des squelettes, puis possédé), `docs/help/en/physics/**` | `physique-pont-solveur`, `physique-rejeu-par-ilot`, `physique-personnages`, `physique-poupees` | `physics_off_costs_nothing` ; parité de commande ; C-9 |
-| `physique-cuisson` | cuisson, clé, refus | `crates/t3dd_physics_cook/**` | `physique-pont-solveur`, `physique-filtrage-et-materiaux` | `cook_same_bytes_x86_arm`, `cook_parallel_same_bytes` |
+| `physique-poupees` | asset de ragdoll et sa classe, pilotage, poids de mélange (réglés ici, exécutés par le module partagé), niveaux de détail, `physics.ragdoll.*` | `crates/t3dd_physics_ragdoll/**` | `physique-corps-et-pas` | §3.18.1 (ragdolls) ; `ragdoll_chain_holds_without_projection` |
+| `physique-module` | déclaration du module `physics`, ordre des systèmes, réglages du module, catégories `debug.draw.physics_*` déclarées par la règle du module `debug`, `physics.status` ; documentation technique | `crates/t3dd_physics/**` (sauf `Cargo.toml` jusqu'à la fusion des squelettes, puis possédé), `docs/help/en/physics/**` | `physique-pont-solveur`, `physique-rejeu-par-ilot`, `physique-personnages`, `physique-poupees` | `physics_off_costs_nothing` ; parité de commande ; C-9 |
+| `physique-cuisson` | la sorte `physics` (`CookKind`) : pas `shape`, `cell_tree`, `ragdoll`, `support_graph`, refus des formes interdites | `crates/t3dd_physics_cook/**` | `physique-pont-solveur`, `physique-filtrage-et-materiaux` ; le lot de la spec 018 qui livre `CookKind` et la table des sortes | `cook_same_bytes_x86_arm`, `cook_parallel_same_bytes` |
 | `physique-vehicules` | module `vehicle` | `crates/t3dd_physics_vehicle/**` | `physique-module` | §3.18.1 (véhicules) ; `prep-physique-vehicules` |
-| `physique-destruction` | module `destruction` | `crates/t3dd_physics_destruction/**` | `physique-module`, `physique-cuisson` ; question 2 | §3.18.1 (destruction) ; `prep-physique-destruction` |
+| `physique-destruction` | module `destruction` | `crates/t3dd_physics_destruction/**` | `physique-module`, `physique-cuisson` | §3.18.1 (destruction) ; `prep-physique-destruction` |
 | `physique-editeur` | lignes d'inspecteur, outils de la vue 3D, panneaux (§9 « Dans l'éditeur ») | `crates/t3dd_editor_tools/src/physics/**` et la ligne qui déclare ce module dans `crates/t3dd_editor_tools/src/lib.rs` (seul lot de ce design à toucher ce fichier) | `physique-module` | parité : aucune action du panneau sans commande |
-| `physique-exemple-et-bancs` | exemple, bancs de §12.3 qui ne sont à aucun autre lot | `examples/p5-physique/**`, la ligne de l'exemple dans les membres du `Cargo.toml` racine, `bench/physique-scaling/**`, `bench/physique-memoire/**`, `bench/physique-repos/**`, `bench/cmp-objets-dynamiques/**` | `physique-module` | C-4, C-5, C-10, CMP-1 publiés ; rapport de P5 |
+| `physique-exemple-et-bancs` | exemple, bancs de §12.3 qui ne sont à aucun autre lot | `examples/p5-physique/**`, la ligne de l'exemple dans les membres du `Cargo.toml` racine (seul lot de ce design à toucher ce fichier), `bench/physique-scaling/**`, `bench/physique-memoire/**`, `bench/physique-repos/**`, `bench/cmp-objets-dynamiques/**` | `physique-module` | C-4, C-5, C-10, CMP-1 publiés ; rapport de P5 |
 
-**Ce qui part en parallèle** : après `physique-interface-solveur`, les lots `physique-filtrage-et-materiaux`
-et `physique-banc-moteurs` ; puis `physique-index-et-requetes` ; après `physique-corps-et-pas`, les lots
+**Ce qui part en parallèle** : `physique-banc-moteurs` dès maintenant ; après
+`physique-interface-solveur`, `physique-filtrage-et-materiaux` ; puis `physique-index-et-requetes` ; après `physique-corps-et-pas`, les lots
 `physique-rejeu-par-ilot`, `physique-personnages`, `physique-poupees` ensemble ; `physique-cuisson`
-dès le pont. Les couches du dessus se codent et se testent sur le solveur d'essai pendant que le banc
-tourne.
+dès le pont. Les couches du dessus se codent et se testent sur le moteur d'essai pendant que le pont attend les
+ajouts du dépôt partagé.
 
 **Relecture et conformité** : chaque lot passe la relecture complète puis la conformité avant sa
 fusion (DEC-078), et `tools/check.sh` (DEC-089).
@@ -249,7 +255,7 @@ fusion (DEC-078), et `tools/check.sh` (DEC-089).
 
 ```text
 physique-squelettes ──► physique-interface-solveur ──┬─► physique-filtrage-et-materiaux ──► physique-index-et-requetes ──► physique-evenements-et-capteurs ─┐
-physique-banc-moteurs ───────────────────────────────┴─► physique-pont-solveur ──┬─► physique-cuisson                                                     │
+physique-banc-moteurs (chiffres) ─────────────────────┴─► physique-pont-solveur ──┬─► physique-cuisson                                                     │
                                                                                  │                                                                        ▼
                                                                                  │                                              physique-corps-et-pas ◄────┘
                                                                                  │                         ┌──────────────────────┼──────────────────────┐
@@ -289,16 +295,16 @@ Règle de DEC-260 : la consigne d'un lot nomme la spec, l'étude et le design du
 | Lot | Commandes | Réglages |
 |-----|-----------|----------|
 | `physique-filtrage-et-materiaux` | `physics.channel.*`, `physics.profile.*`, `physics.filter.check`, `physics.material.*`, `physics.material_pair.*` | `physics.filter.profiles_max` |
-| `physique-index-et-requetes` | `physics.query.run`, `physics.query.status` | `physics.query.*`, `physics.index.*` |
+| `physique-index-et-requetes` | `physics.query.run`, `physics.query.status` | `physics.query.snapshots_kept`, `physics.index.*` ; défaut du budget de la famille `physics_queries` |
 | `physique-evenements-et-capteurs` | `physics.contact.list` | `physics.events.*`, `physics.sensor_sweep.*` |
 | `physique-corps-et-pas` | `physics.body.*`, `physics.force.add`, `physics.impulse.add`, `physics.shape.*`, `physics.constraint.*`, `physics.region.*`, `physics.island.list`, `physics.heightfield.set` | `physics.gravity_mps2`, `physics.solver.*`, `physics.island.*`, `physics.degrade.order`, `physics.sleep.*`, `physics.ccd.*`, `physics.region.*`, `physics.capacity.*` ; défaut du budget de la famille |
-| `physique-rejeu-par-ilot` | `physics.hash.get`, `physics.resim.status`, `physics.resim.simulate`, `physics.state.export` | `physics.determinism`, `physics.resim.*`, `physics.history.max_bytes` |
-| `physique-personnages` | `physics.character.*` | `physics.character.*` |
+| `physique-rejeu-par-ilot` | `physics.resim.status`, `physics.state.export` | `physics.resim.*`, `physics.solver_state.max_bytes` |
+| `physique-personnages` | `physics.character.*` | `physics.character.*` ; défaut du budget de la famille `physics_characters` |
 | `physique-poupees` | `physics.ragdoll.*` | `physics.ragdoll.*` |
-| `physique-module` | `physics.status`, `physics.enable`, `physics.disable`, `physics.draw.set`, `physics.cook.check` | `physics.draw.channels` |
+| `physique-module` | `physics.status` | catégories `debug.draw.physics_*` |
 | `physique-cuisson` | — | `physics.cook.face_tables_default` |
 | `physique-vehicules` | `vehicle.*` | `vehicle.*` |
-| `physique-destruction` | `destruction.*` | `destruction.*` |
+| `physique-destruction` | `destruction.*` | `destruction.*` ; défaut du budget de la famille `destruction_fracture` |
 
 ## 15. Précisions après validation
 
