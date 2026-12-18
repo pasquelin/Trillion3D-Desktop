@@ -1,7 +1,7 @@
 # Trillion3D Desktop: root of the workspace.
 #
 # Skeleton prepared before P0 (DEC-002): empty crates, no logic.
-# Rules: docs/regles/. How the engine is split into crates: docs/regles/crates.md.
+# Rules: docs/regles/. How the engine is split into crates: docs/regles/16-decoupage-en-crates.md.
 
 [workspace]
 resolver = "3"
