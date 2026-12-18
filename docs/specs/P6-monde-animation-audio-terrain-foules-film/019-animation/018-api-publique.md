@@ -58,8 +58,7 @@ pub struct AnimParams { pub values: [f32; PARAM_VALUES], pub flags: u64 }   // P
 pub struct RootTravel { pub translation: Vec3, pub rotation: Quat, pub mode: RootTravelMode }
 pub enum RootTravelMode { ToMovement, Direct, Ignored }
 
-#[derive(Component, Reflect, Clone, Copy)] #[component(predicted)]
-pub struct CombatBones { pub count: u8, pub bones: [CombatBone; MAX_COMBAT_BONES] } // placement in root space
+// CombatBones is defined in t3dd_physics (027, DEC-360); this crate only writes it (system anim_combat_bones).
 #[derive(Component, Reflect, Clone, Copy)] #[component(predicted)]
 pub struct WarpTarget { pub position: WorldPosition, pub rotation: Quat, pub arrive_tick: i64 }
 
@@ -279,7 +278,7 @@ pub fn cook_face(def: &NeutralFace, s: &FaceCookSettings) -> Result<CookedFace, 
 pub fn cook_match_database(clips: &[&ClipAsset], schema: &MatchSchema) -> Result<CookedMatch, CookError>;
 pub fn cook_retargeted_clips(map: &RetargetMap, clips: &[&ClipAsset], s: &RetargetCookSettings, progress: &JobProgress)
     -> Result<Vec<CookedClip>, CookError>;
-pub fn reduce_keys(raw: &RawClip, skeleton: &SkeletonAsset, tolerance_m: f32) -> RawClip;   // §3.37
+pub fn reduce_clip_keys(raw: &RawClip, skeleton: &SkeletonAsset, tolerance_m: f32) -> RawClip;   // §3.37: calls t3dd_scene's reduce_keys with the shell metric
 #[cfg(feature = "import_openriglogic")]
 pub fn import_openriglogic(bytes: &[u8]) -> Result<NeutralFace, CookError>;                 // DEC-339, off by default
 ```
@@ -294,10 +293,14 @@ octet pour octet (DEC-328).
 //   t3dd_physics (027, part 017): QueryGate::lease_published, QueryGate::run(QueryBatch), QueryKind::Ray { thickness },
 //     RagdollTargets (joint local rotation, body weight), RagdollMode { Animated, Driven, Limp }, RagdollState, CharacterState
 //   t3dd_terrain (030, §3.36): GroundQuery, GroundSample, in batches, one step late (its line R-TV-12)
-// Still asked of 027: the kinematic combat shapes read from CombatBones; contact impulses readable by the reflexes.
+//   CombatBones (defined there, DEC-360), RagdollBlendedPose (written by physics.collect, read only here),
+//   RagdollTargets.part_profile. All asks of 019 to 027 are granted (027, part 018, "Demandes de l'animation").
 
-// scene (t3dd_scene): the one evaluator of keyed curves (DEC-349)
-pub fn evaluate_curve(curve: &CurveView<'_>, at_ticks: i64) -> CurveValue;
+// scene (t3dd_scene): the one evaluator of keyed curves (DEC-349), written by lot animation-evaluateur-de-courbes;
+// asked by 367 (its part 012): a whole tick and a part in [0, 1); one shared key reduction for bones and properties
+pub fn evaluate_curve(curve: &CurveView<'_>, at_ticks: i64, part: f32) -> CurveValue;   // part in [0, 1)
+pub fn reduce_keys(track: &KeyTrackView<'_>, metric: &dyn ReductionMetric, tolerance: f32, out: &mut KeyTrackOut<'_>);
+// the animation passes a shell-distance metric (§3.37); the sequencer passes a value metric
 ```
 
 ### 4.11 Codes d'erreur du domaine `anim`

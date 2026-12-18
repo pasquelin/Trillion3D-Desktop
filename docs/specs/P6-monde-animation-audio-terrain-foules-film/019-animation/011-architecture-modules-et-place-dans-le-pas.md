@@ -38,7 +38,7 @@ crates (D14), aucun cycle. Toutes en couche 4 (« simulation et monde »,
 
 | Crate | Couche | Contenu | Dépend de (moteur) |
 |-------|-------:|---------|--------------------|
-| `t3dd_animation` (existe, vide) | 4 | module `anim` : formats d'exécution (squelette, clip, peau), décodeur, magasins de lots, programme compilé, transitions, courbes, événements, niveaux, budget, classes A et B, canal de pose, passes GPU de pose et de peau, commandes, réglages | `t3dd_base`, `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_ecs`, `t3dd_tasks`, `t3dd_frame`, `t3dd_settings`, `t3dd_command`, `t3dd_module`, `t3dd_asset`, `t3dd_streaming`, `t3dd_gpu`, `t3dd_render_graph`, `t3dd_shader` |
+| `t3dd_animation` (existe, vide) | 4 | module `anim` : formats d'exécution (squelette, clip, peau), décodeur, magasins de lots, programme compilé, transitions, courbes, événements, niveaux, budget, classes A et B, canal de pose, passes GPU de pose et de peau, commandes, réglages | `t3dd_base`, `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_ecs`, `t3dd_tasks`, `t3dd_frame`, `t3dd_settings`, `t3dd_command`, `t3dd_module`, `t3dd_asset`, `t3dd_streaming`, `t3dd_gpu`, `t3dd_render_graph`, `t3dd_shader`, `t3dd_physics` (pour `CombatBones`, DEC-360 ; la physique ne dépend jamais de l'animation : aucune boucle) |
 | `t3dd_animation_solve` (neuve) | 4 | sous-module `anim_solve` : modèle d'objectifs, solveurs, sol, retouches de pied, déformation de racine, rig procédural cuit, reciblage d'exécution, poupée active | `t3dd_animation`, `t3dd_physics` (interface de cibles et de requêtes, §13.3) |
 | `t3dd_animation_face` (neuve) | 4 | sous-module `anim_face` : définition de visage, évaluation creuse, formes factorisées, visèmes | `t3dd_animation` |
 | `t3dd_animation_match` (neuve) | 4 | sous-module `anim_match` : base de traits, recherche, sélection | `t3dd_animation` |
@@ -47,7 +47,9 @@ crates (D14), aucun cycle. Toutes en couche 4 (« simulation et monde »,
 
 Le manifeste de `t3dd_animation` pointe aujourd'hui vers `docs/design/animation.md` : le lot
 `animation-socle` le fait pointer vers la tête de ce design, et `tools/crates.tsv` de même (lignes
-partagées, §14). Les cinq crates neuves entrent dans `tools/crates.tsv` par leurs lots.
+partagées, §14). Le mot « ragdoll » de la ligne `t3dd_animation` de `tools/crates.tsv` est retiré par le
+lot `physique-squelettes` de `027` (sa partie 018, §13.3 et §14), qui possède ce fichier à ce moment : la
+poupée vit dans `t3dd_physics_ragdoll` ; ce design n'y touche pas. Les cinq crates neuves entrent dans `tools/crates.tsv` par leurs lots.
 
 **Pourquoi six crates et pas une.** Une seule crate à options compilerait les solveurs, le visage et la
 recherche à chaque retouche du socle (C-1) ; un jeu sans visage ne doit pas lier son code (DEC-101).
@@ -93,7 +95,8 @@ design sans code de plus.
 tick, §3.14), le déplacement de racine (piste cuite, §3.22) et les **os des boîtes de combat** : la
 cuisson marque une liste d'os (`combat_bones`) ; le système `anim_combat_bones` (`predicted`) échantillonne
 ces seuls os et leurs ancêtres, avec les maths de `t3dd_math` (option `deterministic` quand le projet
-la prend), et écrit leurs placements dans une colonne `CombatBones` (au plus `anim.combat.max_bones`
+la prend), et écrit leurs placements dans la colonne `CombatBones` (composant **défini par `t3dd_physics`**,
+`027` §3.14.7, DEC-360 ; l'animation l'écrit seulement ; au plus `anim.combat.max_bones`
 os) que la physique lit pour ses formes cinématiques de combat. La pose complète n'entre jamais dans la
 photo. Test `class_a_identical_across_architectures` (x86-64 et arm64, en CI, B5 d'`ecs.md`).
 
@@ -136,7 +139,7 @@ phases du pas (`frame.md` §3.7). Les familles portent cadence et budget (`frame
 |------:|---------|-------|:------:|------------------------------|-----|-------|
 | 1 | `anim_requests` | `simulate` | A | — (à chaque pas) | commandes et requêtes de jeu (jouer, transition, action) | file bornée de requêtes de la classe A |
 | 2 | `anim_authority` | `simulate` | A | `anim_authority` (`EveryStep`) | `AnimParams`, requêtes, `AnimAuthority` | `AnimAuthority` (état, lecteurs, ticks), `RootTravel` (déplacement de racine du pas), fenêtres actives |
-| 3 | `anim_combat_bones` | `simulate` | A | `anim_authority` | `AnimAuthority`, clips | `CombatBones` |
+| 3 | `anim_combat_bones` | `simulate` | A | `anim_authority` | `AnimAuthority`, clips | `CombatBones` (composant de `t3dd_physics`, DEC-360) |
 | 4 | mouvement de personnage | `simulate` | A | (027) | `RootTravel`, intentions | `Placement` de la racine, état de sol du mouvement |
 | 5 | `anim_levels` | `simulate` | B | `anim_levels` (`OneIn(4)` : 30 Hz, phase par graine) | placement, bornes cuites, vues (`AnimViewers`), importance | `AnimLevel` (niveau voulu), demandes de passage de niveau |
 | 6 | `anim_ground` | `simulate` | B | `anim_solve` | résultats des sondes du pas précédent (`QueryGate` de 027, `GroundQuery` de 030), prédiction | `GroundColumns`, demandes de sondes groupées (027) |

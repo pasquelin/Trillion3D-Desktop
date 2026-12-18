@@ -68,7 +68,9 @@ pose existe déjà : aucun calcul de plus). À l'arrêt, en tâche de fond :
    cinématique que le codec (la tolérance de l'enregistrement est celle du clip :
    `anim.record.tolerance_m`, défaut 0,0001 m) ; l'algorithme est une simplification gloutonne qui
    retire d'abord la clé dont le retrait coûte le moins, avec réévaluation locale (calcul en O(n log n)
-   par une file de priorité).
+   par une file de priorité). C'est **la fonction commune** `reduce_keys` de `t3dd_scene`, partagée avec
+   l'enregistrement des propriétés du séquenceur (demande de `367`) ; l'animation lui passe la métrique de
+   coque.
 2. **Codec** : le résultat est cuit par **le même codec** et le même critère que tout clip (EX-49).
 3. **Écriture** : nouvel asset, ou **réécriture** d'un clip existant qui **garde par défaut ses
    événements, courbes et marques** et ne remplace que les pistes d'os

@@ -202,7 +202,7 @@ quatre lecteurs, plus l'action), étendue par :
 
 - la portée maximale de ses chaînes de solveurs (cuite dans le modèle d'objectifs : longueur de chaîne
   plus étirement maximal) quand un solveur est actif ;
-- quand la poupée est active : la boîte des corps simulés, lue dans la pose mélangée du pas.
+- quand la poupée est active : la boîte des corps simulés, lue dans `RagdollBlendedPose` (`027`) du pas.
 
 Cette union est une série sur huit boîtes au plus (`t3dd_math` : `Aabb`), sans échantillonnage de la
 pose. Elle est publiée au rendu comme **borne de déplacement** de l'instance (réservée par

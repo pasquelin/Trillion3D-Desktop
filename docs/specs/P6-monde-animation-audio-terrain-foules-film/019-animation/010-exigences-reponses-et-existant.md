@@ -190,7 +190,7 @@ Rien de cette table n'est réécrit ici. Un manque se demande au design qui poss
 | pose locale, cases de courbes, poses du niveau 2 | **ce design** | possède ses magasins hors des entités (lignes de lot) |
 | placement de la racine | `ecs.md` (`Placement`) ; mouvement de personnage (`027`) | lit ; ne l'écrit que si le personnage suit son déplacement de racine sans mouvement physique (§3.22) |
 | entités attachées à un os | `ecs.md` (hiérarchie) | écrit leur `Placement` local, par lot (§3.26) |
-| corps de la poupée, modes, moteurs, poids par corps, contrat de retard, requêtes | `027-physique` (DEC-296, DEC-330) | écrit `RagdollTargets` ; **lit** la pose mélangée par corps que calcule le module Jolt partagé (DEC-296) ; ne la calcule jamais |
+| corps de la poupée, modes, moteurs, poids par corps, contrat de retard, requêtes | `027-physique` (DEC-296, DEC-330) | écrit `RagdollTargets` ; **lit** `RagdollBlendedPose`, la pose mélangée par corps que calcule le module Jolt partagé (DEC-296, écrite par `physics.collect`) ; ne la calcule jamais ; écrit `CombatBones`, composant défini par `t3dd_physics` (DEC-360) |
 | comportement de la poupée active (modes, muscles, réflexes) | **ce design** (DEC-133) | §3.25 |
 | scène de la carte, mobiles, culling, vecteurs de vitesse | `014-rendu-de-la-scene` | publie la pose ; écrit les sommets déformés dans les plages réservées |
 | passe de peau, passe de morphs, échantillonnage de foule | **ce design** | contributions au graphe de rendu |
