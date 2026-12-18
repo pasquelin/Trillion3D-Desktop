@@ -803,4 +803,4 @@ Questionnaire sur la mise à jour de l'état de l'art de `019-animation/` (parti
 | Contrôleurs appris | interface d'inférence par lots dès P6, repli sur le processeur ; modèles avec P8 |
 | OpenRigLogic | importeur facultatif (contre la recommandation « comparateur seulement ») ; licence MIT relue avant import |
 | Cadence des personnages secondaires | 30 ou 60 Hz, interpolés à 120 Hz |
-| Bases CMU et ACCAD | question réexpliquée au mainteneur ; réponse attendue |
+| Bases CMU et ACCAD | admises en plus de 100STYLE (complète DEC-178), avec mention des auteurs ; fichiers bruts jamais redistribués ; licence relue avant usage |
