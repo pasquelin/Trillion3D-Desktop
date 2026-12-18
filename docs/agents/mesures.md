@@ -19,7 +19,7 @@ ne vaut rien.
 |---------|---------|
 | `bench/<nom>/` | le banc et sa fiche `README.md` selon le gabarit |
 | `bench/resultats/<P#>/<nom>.json` | le résultat : machine, OS, commit, commande, date, paramètres, métriques |
-| `docs/rapports/RAPPORT-P#.md` | le rapport du chantier, selon le gabarit |
+| `docs/plan/RAPPORT-P#.md` | le rapport du chantier, selon le gabarit |
 | `bench/<nom>/`, avant un design | un banc préparatoire, à la demande d'un architecte : il ne mesure que des bibliothèques tierces ou des appels de la plateforme, ne contient aucune logique du moteur et n'entre dans aucune crate (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ») |
 
 ## Règles de mesure

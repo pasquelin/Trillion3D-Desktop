@@ -56,7 +56,7 @@ DEC-106). Ces règles l'emportent sur cette page. Les plus importantes, à ne ja
 ### P0 — terminé
 P0 est accepté par le mainteneur (DEC-091), fusionné dans `develop` et dans `main`
 (`main` = `origin/main` = `c544f6e`). Il ne reste que deux gestes **du mainteneur**, pas
-de toi : remplir le bloc « Validation » de `docs/rapports/RAPPORT-P0.md`, et (quand il le
+de toi : remplir le bloc « Validation » de `docs/plan/RAPPORT-P0.md`, et (quand il le
 veut) vérifier l'affichage de Tracy (`docs/help/en/tools/profiling.md`). Les 27 « choix faits en
 son absence » de P0 lui ont été reposés un par un : 25 gardés, 2 changés (voir §3.3).
 
@@ -353,7 +353,7 @@ seul écrit `Statut : VALIDÉ`.
 3. **Mesures** (sous-agent `mesures`) : bancs annoncés des designs, tests d'allocation, test
    de parité des commandes ; C-2 et C-8 par tests bloquants, C-4 et C-5 mesurés ; seuils du
    temps de compilation fixés (core Q5) ; les chiffres de C-1 refaits avec Rust 1.100.
-4. **Rapport** `docs/rapports/RAPPORT-P1.md` (gabarit `docs/gabarits/rapport.md`), puis
+4. **Rapport** `docs/plan/RAPPORT-P1.md` (gabarit `docs/gabarits/rapport.md`), puis
    fusion de `develop` dans `main`, push de `main`, lecture du résultat de la CI (corriger
    si elle échoue, l'écrire au rapport), `ETAT.md`, et **arrêt à STOP-chantier**. Ne
    démarre pas P2.

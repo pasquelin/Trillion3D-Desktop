@@ -132,7 +132,7 @@ commande.
    relire les specs ; lever les `[à vérifier]` décisifs.
 2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/rapports/RAPPORT-P8.md`, puis **STOP-chantier**.
+4. `docs/plan/RAPPORT-P8.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

@@ -284,7 +284,7 @@ seul lot : aucun conflit. `ecs-L8`, `frame-L7`, `frame-L9`, `scene-L7`, `reglage
 | C-4 mesuré | `ecs-L9` écrit `bench/ecs-scaling` ; mesuré seul (8 cœurs performance) ; `ordonnanceur-L6` l'éclaire | — |
 | C-5 mesuré | `frame-L8` écrit `bench/scene-immobile-cpu`, avec les scénarios de `core`, `commandes`, `reglages`, `scene` ; mesuré seul | — |
 | L'exemple tourne sans fenêtre et se pilote par commandes | `core-L7b` (l'exemple, son démarrage ; `core-L7a` en avance : `p1-settings-host` se pilote par MCP dès V15), `commandes-L8` (`t3dd`, MCP, UTCP ; `commandes-demo.jsonl` rejoué deux fois) ; démonstrations de `ecs-L8`, `frame-L7`, `reglages-L6`, `scene-L7` ; `core-LT6` (`module-presence`) | — |
-| `tools/check.sh` et la CI passent ; le rapport est déposé | les sept passes de `core-LT` (dont `hardcoded`, `settings-coverage`, `command-parity`, `module-presence`, CI dans `ci.yml`) ; l'agent qui conduit fusionne `develop` dans `main`, pousse, lit la CI (DEC-089) ; un agent de mesures écrit `docs/rapports/RAPPORT-P1.md` avec les bancs et les reçus de P0 (`P1-coeur.md:48-69`) | — (A2 tranchée par DEC-224) |
+| `tools/check.sh` et la CI passent ; le rapport est déposé | les sept passes de `core-LT` (dont `hardcoded`, `settings-coverage`, `command-parity`, `module-presence`, CI dans `ci.yml`) ; l'agent qui conduit fusionne `develop` dans `main`, pousse, lit la CI (DEC-089) ; un agent de mesures écrit `docs/plan/RAPPORT-P1.md` avec les bancs et les reçus de P0 (`P1-coeur.md:48-69`) | — (A2 tranchée par DEC-224) |
 
 C-9 : `reglages-L4a` sur les déclarations présentes, `reglages-L6` sur `p1-simulation`,
 `core-LT5` (étape `settings-coverage`).
@@ -320,7 +320,7 @@ Ce qui reste, dans l'ordre où cela se ferme ; le détail est aux vagues V12 à 
 5. **Le multijoueur et les deux bancs de la porte** : `frame-L9`, `ecs-L9` (C-4), `frame-L8` (C-5)
    (V21) ; puis `core-LT7` et `commandes-L10b` (V22).
 6. **La porte** : la série de mesures de nuit de `ecs-L9`, `frame-L8` et `ordonnanceur-banc-reprise` (DEC-235 ; le troisième par la décision du mainteneur du 2026-12-02, en brouillon, `ordonnanceur.md` amendement 34 point 34), `develop` fusionnée
-   dans `main` et poussée, la CI lue (DEC-089), le rapport `docs/rapports/RAPPORT-P1.md`, STOP-chantier.
+   dans `main` et poussée, la CI lue (DEC-089), le rapport `docs/plan/RAPPORT-P1.md`, STOP-chantier.
 7. **Après la porte** (DEC-235) : les sept autres lots de bancs (`core-L9`, `commandes-L9` après
    `commandes-L10b`, `ordonnanceur-L6`, `ecs-L11`, `frame-L10`, `reglages-L7`, `scene-L9`), écrits et
    mesurés quand la machine est libre ; le rapport de P1 les dit reportés.

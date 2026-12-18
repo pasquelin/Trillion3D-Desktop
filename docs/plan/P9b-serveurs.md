@@ -103,7 +103,7 @@ par commandes.
 1. Lire l'étude ; lever les questions décisives auprès du mainteneur.
 2. Rédiger `serveurs.md` avec `reseau.md` de P9, relecture de conformité, **STOP-design**.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/rapports/RAPPORT-P9b.md`, puis **STOP-chantier**.
+4. `docs/plan/RAPPORT-P9b.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

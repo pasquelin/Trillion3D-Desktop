@@ -231,7 +231,7 @@ commande.
 2. Rédiger `interface-de-jeu.md`, relecture de conformité, **STOP-design**.
 3. Rédiger `editeur.md`, relecture de conformité, **STOP-design**.
 4. Après validation : implémenter par lots, mesurer.
-5. `docs/rapports/RAPPORT-P3b.md`, puis **STOP-chantier**.
+5. `docs/plan/RAPPORT-P3b.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

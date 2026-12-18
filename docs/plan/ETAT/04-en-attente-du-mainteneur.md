@@ -7,7 +7,7 @@ Le 2026-11-19, le mainteneur a pris quatre décisions (DEC-219 à DEC-222). Ce q
 bloque pas les bancs préparatoires ; ce qui bloque un design ou un lot est dit avec lui.
 Toute question nouvelle lui est posée par un questionnaire (DEC-088).
 
-- Remplir le bloc « Validation » de `docs/rapports/RAPPORT-P0.md` : son accord est donné
+- Remplir le bloc « Validation » de `docs/plan/RAPPORT-P0.md` : son accord est donné
   et consigné (DEC-091), mais un agent n'écrit pas dans ce bloc.
 
 - Les 27 choix faits en son absence : relus le 2026-11-17, 25 gardés, deux changés (règle

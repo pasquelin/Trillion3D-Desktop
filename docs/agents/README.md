@@ -57,7 +57,7 @@ Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 | 6. Relire le code | conformité | branche du lot, après la relecture complète | remarques | oui |
 | 6 bis. Fusionner | l'agent qui conduit le chantier, sans attendre de demande (DEC-079) | lots relus : relecture complète, conformité, contrôles | `develop` à jour, contrôles repassés | un lot à la fois |
 | 7. Mesurer | mesures | code fusionné | bancs, résultats JSON | non : une mesure à la fois sur la machine |
-| 8. Rapport | mesures | résultats | `docs/rapports/RAPPORT-P#.md` | — |
+| 8. Rapport | mesures | résultats | `docs/plan/RAPPORT-P#.md` | — |
 | 9. **STOP-chantier** | mainteneur | rapport | accord pour le chantier suivant | — |
 
 ## La relecture complète d'une livraison
@@ -264,5 +264,5 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 > Tu es agent de mesures sur le projet Trillion3D Desktop. Lis `AGENTS.md`,
 > `docs/plan/<brief du chantier>.md` et `docs/agents/mesures.md`. Lance les bancs du
 > chantier <P#> sur la machine de mesure, un à la fois, et rédige
-> `docs/rapports/RAPPORT-<P#>.md` selon le gabarit. Un critère non mesuré s'écrit « non
+> `docs/plan/RAPPORT-<P#>.md` selon le gabarit. Un critère non mesuré s'écrit « non
 > mesuré ».

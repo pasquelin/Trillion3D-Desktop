@@ -8,7 +8,7 @@ Chantier à mesurer : $ARGUMENTS
 Confie le travail au sous-agent `mesures`, lancé avec le modèle `sonnet` pour lancer des
 bancs existants et rédiger le rapport ; `opus` seulement pour écrire un banc (DEC-084) :
 lancer les bancs du chantier sur la machine de mesure, **un à la fois**, puis rédiger
-`docs/rapports/RAPPORT-<P#>.md` selon `docs/gabarits/rapport.md`.
+`docs/plan/RAPPORT-<P#>.md` selon `docs/gabarits/rapport.md`.
 
 Le code des bancs est une livraison : fais-le passer par `/full-review` (DEC-078) avant de
 rendre le rapport. Si la relecture corrige un banc, fais-le relancer et remplacer ses

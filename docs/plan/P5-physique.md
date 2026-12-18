@@ -114,7 +114,7 @@ Voir `docs/specs/physique.md` pour le détail.
 1. Relire la spec ; lever les `[à vérifier]` décisifs.
 2. Rédiger le design, relecture de conformité, **STOP-design**.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/rapports/RAPPORT-P5.md`, puis **STOP-chantier**.
+4. `docs/plan/RAPPORT-P5.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

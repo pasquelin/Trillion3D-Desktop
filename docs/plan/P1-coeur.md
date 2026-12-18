@@ -47,7 +47,7 @@ Ordre conseillé : `core.md` et `commandes.md` d'abord (les autres en dépendent
 
 ## Reçu de P0
 
-Ce que le rapport de P0 demande d'inscrire ici (`docs/rapports/RAPPORT-P0.md`, section 9 ;
+Ce que le rapport de P0 demande d'inscrire ici (`docs/plan/RAPPORT-P0.md`, section 9 ;
 accord du mainteneur, DEC-091). Chaque point nomme le design de P1 qui le porte.
 
 | Reçu de P0 | Design de P1 |
@@ -378,7 +378,7 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
    attendent les sept validations, et tout lot qui en dépend aussi (`docs/plan/P1-lots.md`,
    §2.1, « Ce que chaque validation ouvre »).
 6. **Mesurer** : bancs, tests d'allocation, test de parité.
-7. **Rapport** `docs/rapports/RAPPORT-P1.md`, puis **STOP-chantier**.
+7. **Rapport** `docs/plan/RAPPORT-P1.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

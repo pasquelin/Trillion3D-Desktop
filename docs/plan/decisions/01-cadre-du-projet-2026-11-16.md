@@ -63,7 +63,7 @@ Index : [decisions.md](../decisions.md)
 - **DEC-009** : chemins et noms de symboles Unreal jamais versionnés (`.ue-ref/`, ignoré par git). Détail : archive.
 - **DEC-012** : le socle de commande (registre, terminal, MCP, UTCP) est conçu en P1 (`commandes.md`). Détail : archive.
 - **DEC-013** : les crates de P0 sont dispensées de la porte « design validé » ; toutes les autres y sont soumises. Détail : archive.
-- **DEC-014** : rapports dans `docs/rapports/RAPPORT-Px.md`. Détail : archive.
+- **DEC-014** : rapports dans `docs/plan/RAPPORT-Px.md`. Détail : archive.
 - **DEC-015** : `docs/architecture/crates.md` est provisoire, chaque design peut l'amender. Détail : archive.
 - **DEC-016** : wasmtime reste dans la stack comme cible possible pour du code de jeu Rust isolé ; le design P7 tranche. Détail : archive.
 - **DEC-030** : l'interface en jeu est à nous : éléments dans l'ECS, dessin par le renderer, rien redessiné sans changement ; `t3dd_ui`. Détail : archive.

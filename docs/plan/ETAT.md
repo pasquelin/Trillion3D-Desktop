@@ -115,7 +115,7 @@ Une entrée neuve s'écrit **ici, sous « Maintenant »** (en tête, une ligne p
 
 **En attente du mainteneur** → [ETAT/04-en-attente-du-mainteneur.md](ETAT/04-en-attente-du-mainteneur.md)
 
-- Remplir le bloc « Validation » de docs/rapports/RAPPORT-P0.md : son accord est donné
+- Remplir le bloc « Validation » de docs/plan/RAPPORT-P0.md : son accord est donné
 - Les 27 choix faits en son absence : relus le 2026-11-17, 25 gardés, deux changés (règle
 - Quand il le veut : ouvrir tracy-profiler, lancer l'exemple
 - Question à lui poser par questionnaire (DEC-088), 2026-12-05 : retirer ou non la promesse

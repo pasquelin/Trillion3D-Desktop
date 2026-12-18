@@ -42,7 +42,7 @@ elle n'est pas une porte.
 | 2 | Spécifier | `docs/specs/<systeme>.md` | lecteur-spec | relecture de conformité |
 | 3 | Concevoir | `docs/design/<systeme>.md` | architecte | relecture de conformité |
 | 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur uniquement** | statut `VALIDÉ` |
-| 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `docs/rapports/RAPPORT-Px.md` | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
+| 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `docs/plan/RAPPORT-Px.md` | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
 
 Règles de passage :
 
@@ -80,7 +80,7 @@ Conséquences pratiques :
 | Endroit | Unreal peut-il y être cité ? |
 |---------|------------------------------|
 | `docs/specs/` : l'étude | oui, c'est leur objet |
-| `docs/rapports/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
+| `docs/plan/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
 | `docs/regles/`, `docs/plan/`, `docs/agents/`, `AGENTS.md`, `README.md` : l'organisation de l'étude | oui |
 | `docs/design/` | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
 | `docs/references/` : l'étude de Trillion3D | seulement pour signaler ce que Trillion3D tient d'Unreal, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |

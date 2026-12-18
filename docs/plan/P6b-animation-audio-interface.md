@@ -210,7 +210,7 @@ séquenceur en arrivant à ce chantier**, études en main.
    visages, que DEC-024 demande : sa section 15 dit quoi compléter.
 2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/rapports/RAPPORT-P6b.md`, puis **STOP-chantier**.
+4. `docs/plan/RAPPORT-P6b.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

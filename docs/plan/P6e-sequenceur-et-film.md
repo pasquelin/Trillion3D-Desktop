@@ -129,7 +129,7 @@ et une caméra de cinéma, rendue image par image en EXR et en AV1, pilotée par
 1. Faire relire les brevets du séquenceur par un conseil ; relire l'étude ; lancer les bancs `prep-*`.
 2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/rapports/RAPPORT-P6e.md`, puis **STOP-chantier**.
+4. `docs/plan/RAPPORT-P6e.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

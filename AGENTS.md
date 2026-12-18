@@ -44,7 +44,7 @@ règle écrite par le mainteneur passe avant.
 
 | Porte | Quand | Condition pour continuer |
 |-------|-------|--------------------------|
-| STOP-P0 | fin de P0 | accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
+| STOP-P0 | fin de P0 | accord du mainteneur sur `docs/plan/RAPPORT-P0.md` |
 | STOP-design | chaque design terminé | le bloc « Validation » du design porte `Statut : VALIDÉ` |
 | STOP-chantier | fin de chaque chantier | accord du mainteneur sur le rapport |
 
@@ -108,7 +108,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
 | La documentation technique, rangée par langue (anglais d'abord) | `docs/help/` |
 | L'architecture Rust, système par système | `docs/design/<x>.md` (index) et ses parties dans `docs/design/<x>/` : **le design est le seul texte qui fait foi** ; les anciens amendements y sont reversés, puis supprimés (ordre du mainteneur du 2026-12-18) |
-| Les rapports de chantier | `docs/rapports/` |
+| Les rapports de chantier (un `RAPPORT-P#.md` écrit à chaque porte) | `docs/plan/` |
 | Le découpage en crates | `docs/architecture/crates.md` |
 | La machine de mesure | `docs/regles/08-machine-de-reference.md` |
 

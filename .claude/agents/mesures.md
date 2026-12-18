@@ -1,6 +1,6 @@
 ---
 name: mesures
-description: Écrit et lance les bancs de bench/ sur la machine de référence, puis rédige le rapport de chantier dans docs/rapports/. À utiliser à la fin de l'implémentation d'un chantier. Un seul banc à la fois.
+description: Écrit et lance les bancs de bench/ sur la machine de référence, puis rédige le rapport de chantier dans docs/plan/. À utiliser à la fin de l'implémentation d'un chantier. Un seul banc à la fois.
 tools: Read, Grep, Glob, Bash, Write, Edit
 model: opus
 ---

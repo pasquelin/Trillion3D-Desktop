@@ -113,7 +113,7 @@ ville peuplée de PNJ qui marchent, s'évitent et réagissent, pilotée par comm
 1. Faire relire les brevets relevés par un conseil ; relire l'étude.
 2. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots (sauf `pnj-langage`, après P8c), mesurer.
-4. `docs/rapports/RAPPORT-P6d.md`, puis **STOP-chantier**.
+4. `docs/plan/RAPPORT-P6d.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

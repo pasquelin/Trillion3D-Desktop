@@ -202,7 +202,7 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
    console ; il prévoit plusieurs GPU et la mémoire séparée d'une carte graphique.
 4. Relecture de conformité, puis **STOP-design** pour chacun.
 5. Après validation : implémenter par lots, mesurer, rédiger
-   `docs/rapports/RAPPORT-P2.md`, puis **STOP-chantier**.
+   `docs/plan/RAPPORT-P2.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

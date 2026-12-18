@@ -87,7 +87,7 @@ en P1.
    sur `main` et sur une demande de fusion : l'agent qui conduit le chantier fusionne
    `develop` dans `main` et pousse `main` à la fin du chantier, avant la porte ; il
    regarde le résultat, corrige si elle échoue, et l'écrit dans le rapport (DEC-089).
-5. Rédiger `docs/rapports/RAPPORT-P0.md` selon le gabarit.
+5. Rédiger `docs/plan/RAPPORT-P0.md` selon le gabarit.
 6. Mettre à jour `docs/plan/ETAT.md`.
 7. **STOP.** Rendre la main au mainteneur.
 
@@ -130,7 +130,7 @@ vocabulaire et de code propre.
 - [ ] Le temps de build est mesuré par une commande et publié.
 - [ ] Le choix d'itération en dev est fait, chiffres à l'appui.
 - [ ] Le test du graphe de crates passe.
-- [ ] `docs/design/workspace.md` et `docs/rapports/RAPPORT-P0.md` sont déposés.
+- [ ] `docs/design/workspace.md` et `docs/plan/RAPPORT-P0.md` sont déposés.
 - [ ] `tools/check.sh` passe ; la CI passe sur `main` à la fin du chantier, avant
       la porte (DEC-089).
 - [ ] Les choix du lot 3 (éditeur de liens, niveaux de CPU, profils, tâches 8 et 11) sont
