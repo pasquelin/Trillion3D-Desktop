@@ -22,9 +22,9 @@ use t3dd_command::JobStep;
 use t3dd_gpu::{GpuDevice, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased};
 use t3dd_module::test_support::SilentLoadingRelay;
 use t3dd_module::{
-    LoadingDepot, LoadingPhase, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput,
-    StopContext,
+    LoadingDepot, LoadingHold, LoadingPhase, ModuleDeclarations, ModuleDefinition, ModuleHost,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, ServiceRequester,
+    StartOutput, StopContext,
 };
 use t3dd_settings::SettingSetValue;
 use t3dd_shader_package::PACKAGE_EXTENSION;
@@ -32,8 +32,10 @@ use t3dd_tasks::{JobTraits, Scheduler, SteppedJob, TaskContext};
 
 use super::TestShaders;
 use super::load::{GPU, host_of_modules, package_of, serve};
+use super::system::{failing_none_shipped, triangle_of};
 use crate::module::ShaderState;
 use crate::module::tests::SHADER;
+use crate::recipe::{AxisValues, Need, OwnerKey};
 use crate::settings::ShaderPackageSettings;
 
 /// What a test of the window holds: its scheduler, its host, its world.
@@ -136,9 +138,18 @@ impl Loading {
 /// A folder of the test that holds the package of the test shaders, and the settings that name it
 /// as the folder of the packages of the module.
 fn package_folder(shaders: &TestShaders, name: &str) -> (TestFolder, Box<dyn SettingSetValue>) {
+    folder_of(&package_of(shaders), name)
+}
+
+/// A folder of the test that holds `package`, and the settings that name it as the folder of the
+/// packages of the module.
+fn folder_of(
+    package: &t3dd_shader_package::PackageBytes,
+    name: &str,
+) -> (TestFolder, Box<dyn SettingSetValue>) {
     let folder = TestFolder::new(name);
     let path: PathBuf = folder.path().join(format!("test.{PACKAGE_EXTENSION}"));
-    let Ok(()) = std::fs::write(&path, package_of(shaders).as_slice()) else {
+    let Ok(()) = std::fs::write(&path, package.as_slice()) else {
         panic!("the package of the test is written");
     };
     let settings = ShaderPackageSettings {
@@ -172,8 +183,12 @@ impl Shapes {
     }
 }
 
-/// A module of the tests that posts in the depot of the shapes, as the render graph does.
-struct ShapePoster(&'static Shapes);
+/// A module of the tests that posts in the depot of the shapes, as the render graph does; under
+/// `holds`, it takes a hold of the window and never says it done, so that the window stays open.
+struct ShapePoster {
+    shapes: &'static Shapes,
+    holds: bool,
+}
 
 impl ModuleDefinition for ShapePoster {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
@@ -187,10 +202,16 @@ impl ModuleDefinition for ShapePoster {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let opener = context.opener();
-        let _ = self.0.service.set(opener.service_requester());
+        let _ = self.shapes.service.set(opener.service_requester());
+        let hold = if self.holds {
+            Some(opener.loading_hold()?)
+        } else {
+            None
+        };
         Ok(Box::new(PosterRunning {
             depot: opener.loading_depot(SHAPE_PIPELINES_DEPOT)?,
-            shapes: self.0,
+            shapes: self.shapes,
+            _hold: hold,
         }))
     }
 }
@@ -199,6 +220,8 @@ impl ModuleDefinition for ShapePoster {
 struct PosterRunning {
     depot: LoadingDepot,
     shapes: &'static Shapes,
+    /// Its hold of the window, never said done: kept for the life of the module.
+    _hold: Option<LoadingHold>,
 }
 
 impl PreparedModule for PosterRunning {
@@ -224,7 +247,10 @@ impl RunningModule for PosterRunning {
 }
 
 static SHAPES: Shapes = Shapes::new();
-static POSTER: ShapePoster = ShapePoster(&SHAPES);
+static POSTER: ShapePoster = ShapePoster {
+    shapes: &SHAPES,
+    holds: false,
+};
 static P_POSTER: PresentModule = PresentModule::new(
     ModuleName("test_shapes"),
     &[],
@@ -287,7 +313,10 @@ fn shape_lists_reach_admit_shape() {
 const SHAPE_OWNER: u64 = 0xff << 56;
 
 static REFUSED: Shapes = Shapes::new();
-static REFUSED_POSTER: ShapePoster = ShapePoster(&REFUSED);
+static REFUSED_POSTER: ShapePoster = ShapePoster {
+    shapes: &REFUSED,
+    holds: false,
+};
 static P_REFUSED_POSTER: PresentModule = PresentModule::new(
     ModuleName("test_refused_shapes"),
     &[],
@@ -346,6 +375,102 @@ fn refused_shape_is_counted() {
 
 /// Fixed (test): the place of a pipeline no module made.
 const FOREIGN_PIPELINE: u32 = 7;
+
+static AFTER: Shapes = Shapes::new();
+static AFTER_POSTER: ShapePoster = ShapePoster {
+    shapes: &AFTER,
+    holds: true,
+};
+static P_AFTER_POSTER: PresentModule = PresentModule::new(
+    ModuleName("test_shapes_after"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &AFTER_POSTER,
+);
+
+/// Fixed (test): the owner of the request of the test, under the prefix of no module.
+const REQUEST_OWNER: u64 = 0xfe << 56;
+
+/// `shape_taken_after_the_loading_stays_out_of_the_gate` (spec 334, point 1; shaders and
+/// pipelines §3.8): a shape taken at the point of service where the module first reads the end of
+/// the loading of its device never enters the gate, even when its pipeline failed outside it. The
+/// window is held open by the poster of the test, the end of the loading said to the device by
+/// the test, so that the module follows it only at that point of service. Fault seen failing: the
+/// shapes taken before the end of the loading was followed, the failure counted in the gate, which
+/// closed again after the loading.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn shape_taken_after_the_loading_stays_out_of_the_gate() {
+    let Some(shaders) = TestShaders::read() else {
+        return;
+    };
+    let (_folder, package) = folder_of(&failing_none_shipped(&shaders), "shader_shape_after");
+    let mut loading = Loading::hosted(&[&GPU, &SHADER, &P_AFTER_POSTER], vec![package]);
+    let device = loading.device_after_first_service();
+    let read =
+        loading.serve_until(|loading| loading.state(|state| state.system.package_count()) > 0);
+    assert!(read, "the package is read");
+    let pipeline = {
+        let Ok(mut state) = loading.world.resource_mut::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        let recipe = triangle_of(&state.system);
+        let asked = state.system.request(
+            &device,
+            recipe,
+            AxisValues(0),
+            Need::OnDemand,
+            OwnerKey(REQUEST_OWNER),
+        );
+        let Ok(asked) = asked else {
+            panic!("the recipe is asked");
+        };
+        asked.pipeline
+    };
+    let failed =
+        loading.serve_until(|loading| loading.state(|state| state.system.counts().failed) == 1);
+    assert!(failed, "the creation fails outside the gate");
+    assert!(
+        matches!(loading.phase(), LoadingPhase::Open { epoch: 1 }),
+        "the poster of the test holds the window"
+    );
+    let gate = loading.state(|state| state.system.gate());
+    let before = (gate.progress(), gate.failed(), gate.closings());
+    let owners_of = |loading: &Loading| {
+        owners(loading)
+            .into_iter()
+            .find_map(|(made, owners)| (made == pipeline).then_some(owners))
+    };
+    let Some(owned_before) = owners_of(&loading) else {
+        panic!("the pipeline asked is made");
+    };
+    device.mark_loading_done();
+    AFTER.post(Box::new(ShapePipelines {
+        device: device.id(),
+        owner: SHAPE_OWNER,
+        pipelines: Box::new([pipeline]),
+    }));
+    let mut followed_first = false;
+    let admitted = loading.serve_until(|loading| {
+        let owned = owners_of(loading) == Some(owned_before + 1);
+        let done = loading.state(|state| state.system.loading_done());
+        followed_first |= done && !owned;
+        owned
+    });
+    assert!(admitted, "the shape is admitted");
+    assert!(
+        !followed_first,
+        "the end of the loading followed before the shape was taken: the test proves nothing"
+    );
+    assert!(loading.state(|state| state.system.loading_done()));
+    assert_eq!(
+        (gate.progress(), gate.failed(), gate.closings()),
+        before,
+        "a shape taken after the loading entered the gate"
+    );
+    drop(device);
+    loading.end();
+}
 
 /// `shader_holds_until_the_gate_is_empty` (core decision 090, row 5 (b) (iii)): while a
 /// creation of the gate has not ended, the window stays open; it closes once the gate is empty,

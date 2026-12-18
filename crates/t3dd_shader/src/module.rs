@@ -1112,9 +1112,6 @@ impl RunningModule for Running {
             });
         }
         self.post_reading(&mut state);
-        // The shapes compiled or let go since: admitted before the ends are read, so that a
-        // pipeline of a shape still pending enters the gate.
-        self.loading.take_shapes(&mut state.system);
         let mut changed = false;
         // A giving back is tried again only for a device served: without one, nothing gives back.
         let served = device.is_some();
@@ -1122,6 +1119,11 @@ impl RunningModule for Running {
             // The end of the loading is the layer's (amendment 78 line 3): read, never held apart.
             state.system.follow_loading(&device);
             state.system.serve_device(device.id());
+            // The shapes compiled or let go since: admitted once the end of the loading is
+            // followed, so that a shape taken after it never enters the gate; before the ends are
+            // read, so that a pipeline of a shape still pending during the loading enters it.
+            // Without a device they wait in the depot, whose places are bounded.
+            self.loading.take_shapes(&mut state.system);
             let reread = self.take_ends(&device);
             if self.take_given_back() {
                 state.system.note_given_back();
