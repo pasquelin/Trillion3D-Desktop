@@ -1459,9 +1459,7 @@ impl RenderGraphs {
                 continue;
             }
             if let Some(device) = output.desc.access.enter() {
-                for region in 0..device.upload_ring().regions() {
-                    let _ = device.begin_upload_region(region);
-                }
+                open_upload_regions(&device);
             }
         }
     }
@@ -2624,6 +2622,14 @@ fn shape_key(words: &[u64; SHAPE_WORDS]) -> u64 {
         *chunk = word.to_le_bytes();
     }
     t3dd_collections::ContentHash::of(&bytes).head_word()
+}
+
+/// Opens every region of the upload ring of `device` whose image ended: a region already open
+/// stays, one whose image has not ended waits.
+pub(crate) fn open_upload_regions(device: &GpuDevice) {
+    for region in 0..device.upload_ring().regions() {
+        let _ = device.begin_upload_region(region);
+    }
 }
 
 /// Gives back the heaps `heaps` on `device`.
