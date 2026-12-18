@@ -26,6 +26,7 @@ mod graphs_tests;
 pub mod image;
 #[cfg(test)]
 mod image_tests;
+mod loading;
 pub mod module;
 pub mod nodes;
 #[cfg(test)]

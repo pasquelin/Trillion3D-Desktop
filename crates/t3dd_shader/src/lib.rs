@@ -13,6 +13,7 @@ mod error;
 mod fill;
 mod gate;
 mod known;
+mod loading;
 mod module;
 mod order;
 mod recipe;
