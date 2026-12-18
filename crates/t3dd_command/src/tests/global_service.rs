@@ -146,10 +146,7 @@ pub(super) fn queued(ticket: CallTicket) -> Outcome<crate::ids::InvocationId> {
 fn immediate_reads_published_state() -> Outcome {
     let registry = gi_registry(Some(42))?;
     let mut source = interface();
-    let envelope = registry
-        .call(&mut source, CallRequest::json("gi.describe", "{}"))
-        .ready()
-        .ok_or("an immediate command answers at once")?;
+    let envelope = called_at_once(&registry, &mut source, "gi.describe", "{}")?;
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     assert_eq!(
         envelope
@@ -169,10 +166,7 @@ fn immediate_reads_published_state() -> Outcome {
     assert!(crate::context::published::<OtherState>(&registry).is_none());
     // Nothing published: the command says it cannot read it.
     let bare = gi_registry(None)?;
-    let envelope = bare
-        .call(&mut source, CallRequest::json("gi.describe", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let envelope = called_at_once(&bare, &mut source, "gi.describe", "{}")?;
     assert_eq!(envelope.error_code(), Some(codes::UNAVAILABLE));
     Ok(())
 }
@@ -271,13 +265,11 @@ fn global_dry_run_planned_at_service() -> Outcome {
         assert_eq!(answer_of(&out, invocation)?.status, Status::Done);
     }
     // The dry run of an immediate command is still planned at once.
-    let at_once = registry
-        .call(
-            &mut source,
-            CallRequest::json("gi.describe", "{}").dry_run(),
-        )
-        .ready()
-        .ok_or("planned at once")?;
+    let at_once = request_at_once(
+        &registry,
+        &mut source,
+        CallRequest::json("gi.describe", "{}").dry_run(),
+    )?;
     assert!(at_once.result_as::<Plan>().is_some());
     Ok(())
 }
@@ -1397,11 +1389,7 @@ fn refused_at_the_gate_leaves_no_wait() -> Outcome {
         host.save(i64::from(value), false)?;
     }
     let request = CallRequest::json("gi.save", "{\"value\":-1}").wait(60_000);
-    let refused = host
-        .registry
-        .call(&mut host.source, request)
-        .ready()
-        .ok_or("refused at once")?;
+    let refused = request_at_once(&host.registry, &mut host.source, request)?;
     assert_eq!(refused.error_code(), Some(codes::BUSY));
     assert!(host.source.waits.is_empty(), "{:?}", host.source.waits);
     // Its place among the waits is free for the next call that waits.
@@ -1936,10 +1924,7 @@ fn start_job(
     source: &mut CallSource,
     name: &str,
 ) -> Outcome<crate::ids::JobId> {
-    let started = registry
-        .call(source, CallRequest::json(name, "{}"))
-        .ready()
-        .ok_or("a job answers pending at once")?;
+    let started = called_at_once(registry, source, name, "{}")?;
     assert_eq!(started.status, Status::Pending, "{started:?}");
     Ok(started.job.ok_or("a job")?)
 }
@@ -2906,13 +2891,7 @@ fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
     }));
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
-    let started = registry
-        .call(
-            &mut source,
-            CallRequest::json("gi.track.import", "{\"value\":1}"),
-        )
-        .ready()
-        .ok_or("a job answers pending at once")?;
+    let started = called_at_once(&registry, &mut source, "gi.track.import", "{\"value\":1}")?;
     assert_eq!(started.status, Status::Pending);
     while runner.run_once(&registry) > 0 {}
     // Step N: the first slice of the end, carried to the next step.
@@ -3698,14 +3677,12 @@ fn preparation_refused_at_its_start_is_recorded_with_its_failure() -> Outcome {
 #[test]
 fn list_calls_refuses_a_track_with_the_global_record() -> Outcome {
     let mut host = Prepared3::new()?;
-    let refused = host
-        .registry
-        .call(
-            &mut host.source,
-            CallRequest::json("session.list_calls", r#"{"scope":"global","track":0}"#),
-        )
-        .ready()
-        .ok_or("answered at once")?;
+    let refused = called_at_once(
+        &host.registry,
+        &mut host.source,
+        "session.list_calls",
+        r#"{"scope":"global","track":0}"#,
+    )?;
     assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
     Ok(())
 }
@@ -3716,10 +3693,7 @@ fn ends_and_starts_left_two_passes_are_counted_once() -> Outcome {
     let mut host = Prepared3::new()?;
     for value in 1..=3 {
         let args = format!("{{\"value\":{value}}}");
-        host.registry
-            .call(&mut host.source, CallRequest::json("gi.import", &args))
-            .ready()
-            .ok_or("a job")?;
+        called_at_once(&host.registry, &mut host.source, "gi.import", &args)?;
     }
     host.runner.run_once(&host.registry);
     host.lot();
@@ -3758,13 +3732,11 @@ fn ends_in_slices_left_by_the_deadline_go_on_in_their_order() -> Outcome {
     let mut host = Prepared3::new()?;
     let import = |host: &mut Prepared3, value: i64| {
         let args = format!("{{\"value\":{value}}}");
-        host.registry
-            .call(&mut host.source, CallRequest::json("gi.import", &args))
-            .ready()
+        called_at_once(&host.registry, &mut host.source, "gi.import", &args)
             .map(|envelope| envelope.invocation)
     };
-    let first = import(&mut host, 1).ok_or("a job")?;
-    let second = import(&mut host, 2).ok_or("a job")?;
+    let first = import(&mut host, 1)?;
+    let second = import(&mut host, 2)?;
     drain(&host.registry);
     host.runner.run_once(&host.registry);
     // Both first slices; then, past the deadline, the first end goes on, the second waits.
@@ -3937,15 +3909,15 @@ fn no_global_record_at_a_capacity_of_zero() -> Outcome {
             .calls
             .is_empty()
     );
-    let global = host
-        .registry
-        .call(
-            &mut host.source,
-            CallRequest::json("session.list_calls", r#"{"scope":"global"}"#),
-        )
-        .ready()
-        .and_then(|envelope| envelope.result_as::<crate::commands::CallList>().cloned())
-        .ok_or("a page")?;
+    let global = called_at_once(
+        &host.registry,
+        &mut host.source,
+        "session.list_calls",
+        r#"{"scope":"global"}"#,
+    )?
+    .result_as::<crate::commands::CallList>()
+    .cloned()
+    .ok_or("a page")?;
     assert!(global.calls.is_empty());
     Ok(())
 }
@@ -3955,16 +3927,15 @@ fn list_calls_reads_the_global_record() -> Outcome {
     let mut host = Prepared3::new()?;
     let answered = host.save(0, false)?;
     host.lot();
-    let read = |host: &mut Prepared3, args: &str| {
-        host.registry
-            .call(
-                &mut host.source,
-                CallRequest::json("session.list_calls", args),
-            )
-            .ready()
-            .and_then(|envelope| envelope.result_as::<crate::commands::CallList>().cloned())
+    let read = |host: &mut Prepared3, args: &str| -> Outcome<crate::commands::CallList> {
+        let envelope =
+            called_at_once(&host.registry, &mut host.source, "session.list_calls", args)?;
+        Ok(envelope
+            .result_as::<crate::commands::CallList>()
+            .cloned()
+            .ok_or("a page")?)
     };
-    let global = read(&mut host, r#"{"scope":"global"}"#).ok_or("a page")?;
+    let global = read(&mut host, r#"{"scope":"global"}"#)?;
     let names: Vec<_> = global
         .calls
         .iter()
@@ -3972,7 +3943,7 @@ fn list_calls_reads_the_global_record() -> Outcome {
         .collect();
     assert_eq!(names, [(answered.to_string(), "gi.save".to_owned(), true)]);
     // A track by default: the global command is not there.
-    let track = read(&mut host, "{}").ok_or("a page")?;
+    let track = read(&mut host, "{}")?;
     assert!(
         track
             .calls
@@ -4088,21 +4059,9 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
             session.lot();
         }
     }
-    let (text, lost) = session
-        .registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", "{}"),
-        )
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| (result.script.clone(), result.lost_calls))
-        })
-        .ok_or("a script")?;
-    assert_eq!(lost, 0);
-    let script = crate::record::Script::parse(&text)?;
+    let exported = exported_with(&session.registry, &mut source, "{}")?;
+    assert_eq!(exported.lost_calls, 0);
+    let script = crate::record::Script::parse(&exported.script)?;
     // The global call is in the script at the step of the boundary that accepted it, after
     // the calls that boundary applied: the pass of node S2 orders it, not its rank.
     let lines: Vec<(String, Option<u64>)> = script
@@ -4123,19 +4082,7 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
         ]
     );
     // The export of another track leaves the global call aside, and says so.
-    let left = session
-        .registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", "{\"track\":1}"),
-        )
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| result.global_calls_left)
-        })
-        .ok_or("a script")?;
+    let left = exported_with(&session.registry, &mut source, "{\"track\":1}")?.global_calls_left;
     assert_eq!(left, 1);
     // Replayed twice, on two hosts born alike: the same results, the same state as the
     // session that was exported.
@@ -4498,10 +4445,7 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
         "job.finished said, failed"
     );
     // Its place given back: under a bound of one running job, another starts.
-    let again = registry
-        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
-        .ready()
-        .ok_or("an answer at once")?;
+    let again = called_at_once(&registry, &mut source, "gi.track.run", "{}")?;
     assert_eq!(again.status, Status::Pending, "{again:?}");
     Ok(())
 }
@@ -4570,10 +4514,7 @@ fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
     );
     // Its place given back: a third table opens, and a job of it starts under a bound of one.
     let _third = Track::open(&registry, TrackId::MAIN)?;
-    let again = registry
-        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
-        .ready()
-        .ok_or("an answer at once")?;
+    let again = called_at_once(&registry, &mut source, "gi.track.run", "{}")?;
     assert_eq!(again.status, Status::Pending, "{again:?}");
     Ok(())
 }
@@ -4636,10 +4577,7 @@ fn a_call_of_a_track_closed_since_never_goes_on_as_a_job() -> Outcome {
         Some(codes::NOT_FOUND)
     );
     // Its place given back: under a bound of one running job, another starts.
-    let again = registry
-        .call(&mut source, CallRequest::json("gi.run", "{}"))
-        .ready()
-        .ok_or("an answer at once")?;
+    let again = called_at_once(&registry, &mut source, "gi.run", "{}")?;
     assert_eq!(again.status, Status::Pending, "{again:?}");
     registry.close_track_for_good(main.commands, None);
     Ok(())
@@ -4670,9 +4608,8 @@ fn a_job_from_elsewhere_during_an_opening_is_applied_by_the_track_born() -> Outc
             });
             let job = opening
                 .then(|| {
-                    registry
-                        .call(&mut interface(), CallRequest::json("gi.track.run", "{}"))
-                        .ready()
+                    called_at_once(&registry, &mut interface(), "gi.track.run", "{}")
+                        .ok()
                         .and_then(|envelope| envelope.job)
                 })
                 .flatten();

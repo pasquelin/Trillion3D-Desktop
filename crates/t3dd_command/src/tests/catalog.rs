@@ -255,17 +255,7 @@ fn replay_twice_same_results_and_ids() -> Outcome {
         track.step(&registry);
     }
     let _ = drain(&registry);
-    let exported = registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", "{}"),
-        )
-        .ready()
-        .ok_or("now")?;
-    let text = exported
-        .result_as::<crate::scripts::ExportResult>()
-        .map(|text| text.script.clone())
-        .ok_or("a script")?;
+    let text = exported_script(&registry, &mut source)?;
     let script = Script::parse(&text)?;
     assert_eq!(script.lines.len(), 3);
     assert!(registry.validate_script(&script).is_empty());
