@@ -1576,13 +1576,7 @@ pub(crate) fn machine_run(
                 for (file, _, error) in &report.file_errors {
                     push_findings(file, error, &mut row.errors);
                 }
-                row.errors.extend(report.notes.iter().map(|note| Finding {
-                    code: note.code.to_string(),
-                    file: String::new(),
-                    line: 0,
-                    column: 0,
-                    message: String::from(&*note.message),
-                }));
+                row.errors.extend(report.notes.iter().map(Finding::of_note));
             }
             Err(error) => row.errors.push(Finding {
                 code: error

@@ -4482,7 +4482,7 @@ mod tests {
     }
 
     #[test]
-    fn the_launch_order_is_drawn_from_the_seed_and_samples_split() {
+    fn the_launch_order_is_drawn_from_the_seed() {
         let mut order: Vec<u32> = (0..8).collect();
         SplitMix64::new(1).shuffle(&mut order);
         let mut again: Vec<u32> = (0..8).collect();
@@ -4491,11 +4491,5 @@ mod tests {
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..8).collect::<Vec<_>>());
-        assert_eq!(
-            (0..3)
-                .map(|r| bench_runner::share_of_run(1000, 3, r))
-                .sum::<u64>(),
-            1000
-        );
     }
 }

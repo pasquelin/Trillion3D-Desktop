@@ -1003,6 +1003,37 @@ fn changes_of(registry: &Registry, track: TrackId) -> Option<&crate::play::Dated
         .map(|inbound| &inbound.dated_changes)
 }
 
+/// A thread that opens the main track of `registry` again, four players at most, `flag` raised
+/// when the opening waits for what it answers to: its handle.
+#[cfg(feature = "paired-tracks")]
+fn opener_pausing(
+    registry: &std::sync::Arc<Registry>,
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<Result<(), String>> {
+    let opening = std::sync::Arc::clone(registry);
+    std::thread::spawn(move || {
+        crate::boundary::WHILE_ANSWERING.with(|pause| {
+            *pause.borrow_mut() = Some(Box::new(move || {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+            }));
+        });
+        track_with(&opening, TrackId::MAIN, 4)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// The main track of `registry` opened again took no change of the table it replaced: nothing
+/// in its queue, none of its places taken.
+#[cfg(feature = "paired-tracks")]
+#[track_caller]
+fn assert_main_emptied(registry: &Registry) -> Outcome {
+    let changes = changes_of(registry, TrackId::MAIN).ok_or("the place")?;
+    assert!(!changes.any());
+    assert_eq!(changes.taken(), 0);
+    Ok(())
+}
+
 #[cfg(feature = "paired-tracks")]
 #[test]
 fn an_opening_waits_for_the_deposits_in_flight() -> Outcome {
@@ -1030,16 +1061,7 @@ fn an_opening_waits_for_the_deposits_in_flight() -> Outcome {
     flying.recv().map_err(|_| "the deposit in flight")?;
     // The opening of the track again, meanwhile: it waits for the deposit.
     let waited = std::sync::Arc::new(AtomicBool::new(false));
-    let seen = std::sync::Arc::clone(&waited);
-    let opening = std::sync::Arc::clone(&registry);
-    let opener = std::thread::spawn(move || {
-        crate::boundary::WHILE_ANSWERING.with(|pause| {
-            *pause.borrow_mut() = Some(Box::new(move || seen.store(true, Ordering::Release)));
-        });
-        track_with(&opening, TrackId::MAIN, 4)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    });
+    let opener = opener_pausing(&registry, std::sync::Arc::clone(&waited));
     let _came = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
         waited.load(Ordering::Acquire) || opener.is_finished()
     });
@@ -1049,10 +1071,7 @@ fn an_opening_waits_for_the_deposits_in_flight() -> Outcome {
     opener.join().map_err(|_| "the opener")??;
     // The change went with the table replaced, emptied by the opening: nothing of it in the
     // queue of the new one, no place of it taken.
-    let changes = changes_of(&registry, TrackId::MAIN).ok_or("the place")?;
-    assert!(!changes.any());
-    assert_eq!(changes.taken(), 0);
-    Ok(())
+    assert_main_emptied(&registry)
 }
 
 #[cfg(feature = "paired-tracks")]
@@ -1101,17 +1120,7 @@ fn an_opening_waits_for_a_boundary_that_takes() -> Outcome {
     );
     crate::boundary::WHILE_TAKING_DATED.with(|pause| {
         *pause.borrow_mut() = Some(Box::new(move || {
-            let flag = std::sync::Arc::clone(&seen);
-            let opening = std::sync::Arc::clone(&opening);
-            let thread = std::thread::spawn(move || {
-                crate::boundary::WHILE_ANSWERING.with(|pause| {
-                    *pause.borrow_mut() =
-                        Some(Box::new(move || flag.store(true, Ordering::Release)));
-                });
-                track_with(&opening, TrackId::MAIN, 4)
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-            });
+            let thread = opener_pausing(&opening, std::sync::Arc::clone(&seen));
             let _came = t3dd_base::test_support::until_within(
                 t3dd_base::test_support::TEST_WAIT_LIMIT,
                 core::time::Duration::ZERO,
@@ -1135,8 +1144,5 @@ fn an_opening_waits_for_a_boundary_that_takes() -> Outcome {
         "the opening waits for the boundary"
     );
     // The change went with the table replaced: nothing of it in the queue of the new one.
-    let changes = changes_of(&registry, TrackId::MAIN).ok_or("the place")?;
-    assert!(!changes.any());
-    assert_eq!(changes.taken(), 0);
-    Ok(())
+    assert_main_emptied(&registry)
 }

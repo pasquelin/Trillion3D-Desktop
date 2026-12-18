@@ -8,7 +8,8 @@ use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, LitBool, LitFloat, LitInt, LitStr, Token};
 use t3dd_macro_support::{
-    Words, doc_of, flag, quoted_word, refuse_twice, refuse_value, set_once, text_value,
+    Words, attributes_named, doc_of, flag, quoted_word, refuse_twice, refuse_value, set_once,
+    text_value,
 };
 
 /// The name of the attribute the derivation reads.
@@ -222,10 +223,8 @@ fn each_key(
     attrs: &[Attribute],
     mut read: impl FnMut(ParseNestedMeta) -> syn::Result<()>,
 ) -> syn::Result<()> {
-    for attr in attrs {
-        if attr.path().is_ident(ATTRIBUTE) {
-            attr.parse_nested_meta(&mut read)?;
-        }
+    for attr in attributes_named(attrs, ATTRIBUTE) {
+        attr.parse_nested_meta(&mut read)?;
     }
     Ok(())
 }

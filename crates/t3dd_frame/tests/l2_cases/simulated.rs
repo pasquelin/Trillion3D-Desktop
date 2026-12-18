@@ -10,17 +10,14 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
-use t3dd_frame::conductor::{
-    ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId, TrackClockSettings,
-};
+use t3dd_frame::conductor::{ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
 use t3dd_frame::ring::FrameRing;
 
 use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, images_made,
-    settle_but_held, wait_for, within,
+    ImageProbe, Probe, Rig, STEP_120, idle_service, images_made, settle_but_held, wait_for, within,
 };
 use t3dd_base::test_support::Lift;
 
@@ -158,25 +155,11 @@ fn long_images_in_simulated_time(stages: Stages) {
 /// A stage that must show every step never skips one, in simulated time (`frame.md`
 /// amendment 9, points 28 and 30): its slots are never taken back, and it holds the track by
 /// `max_pending_ticks` (`pending_blocked`) with slots to spare and few steps pending allowed,
-/// never by the want of a slot; with the defaults, by neither.
+/// never by the want of a slot; with the defaults, by neither. The want of a slot is checked by
+/// each try, whatever its settings: in simulated time, the recording's slots never run out.
 #[test]
 fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
-    within(|| {
-        let defaults = FrameSettings::default();
-        let status = every_step_in_simulated_time(&defaults);
-        assert_eq!(status.holds.pending_blocked, 0, "{status:?}");
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                max_pending_ticks: Some(4),
-                ..defaults.track_clock
-            },
-            pipeline_slots: 16,
-            ..defaults
-        };
-        let status = every_step_in_simulated_time(&settings);
-        assert_eq!(status.holds.slot_blocked, 0, "{status:?}");
-        assert!(status.holds.pending_blocked > 0, "{status:?}");
-    });
+    within(|| super::assert_every_step_kept(every_step_in_simulated_time));
 }
 
 /// A try of `recorded` with `settings`, its recording's images held `LONG_CYCLES` cycles: the
@@ -210,6 +193,10 @@ fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
         "nothing skipped"
     );
     let status = rig.conductor.status();
+    assert_eq!(
+        status.holds.slot_blocked, 0,
+        "held for want of a slot: {status:?}"
+    );
     // Paused, the track publishes nothing more: the recording shows every step played.
     let _ = rig.sim_mut(track).pause(Nanos(now));
     let played = probe.count_of(track) as u64;
@@ -263,9 +250,7 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
         // cycle before are there already), so that this cycle takes it back.
         if image_back.is_some_and(|back| back <= now) {
             drop(held.take());
-            wait_for("the image", || {
-                rig.conductor.lots_back() >= rig.conductor.in_flight()
-            });
+            rig.wait_lots_back("the image");
             held = Some(Lift::holding(&images.hold));
             image_back = None;
         }
@@ -365,9 +350,7 @@ fn image_awaited_with_a_stage_at(hz: u32) -> bool {
     let service = idle_service(&rig.scheduler);
     let _track = rig.add_track("l2.slow", Rate::whole(30), false, &probe, service);
     let start = rig.conductor.time();
-    let images = Arc::new(ImageProbe::default());
-    let graph = image_graph(&rig.scheduler, &images);
-    let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, hz, start));
+    let (images, output) = rig.add_image_stage(MAIN_OUTPUT, hz, start);
     let _lift = Lift::holding(&images.hold);
     settle_but_held(&mut rig, start, output, &images);
     assert_eq!(images_made(&rig, output), 1, "the image out");

@@ -1246,6 +1246,19 @@ mod tests {
             }
             submitted
         }
+
+        /// Submits on the native queue 0 a pass of the main queue that writes `buffer`: the
+        /// value signaled, what a read elsewhere waits for.
+        fn written_on_main(&mut self, buffer: NativeSlot) -> u64 {
+            let writes = [write(buffer)];
+            let wrote = [pass(0, &writes, &[])];
+            self.submit(0, &Flat::of(&wrote, &[]), &[]).must()
+        }
+    }
+
+    /// A declared wait towards the logical queue `queue` at `value`.
+    fn wait_on(queue: QueueRole, value: u64) -> [WaitEntry; 1] {
+        [WaitEntry { queue, value }]
     }
 
     /// One pass of the logical queue `queue` declaring `accesses`, with `cuts` at its border.
@@ -1349,15 +1362,10 @@ mod tests {
     fn cross_queue_access_without_wait_is_refused() {
         for (adapter, api) in paths() {
             let (mut checked, buffer) = Checked::with_buffer(adapter, api);
-            let (writes, reads) = ([write(buffer)], [read(buffer)]);
-            let wrote = [pass(0, &writes, &[])];
-            let wrote = Flat::of(&wrote, &[]);
-            let written = checked.submit(0, &wrote, &[]).must();
+            let reads = [read(buffer)];
+            let written = checked.written_on_main(buffer);
             let read_passes = [pass(1, &reads, &[])];
-            let lower = [WaitEntry {
-                queue: QueueRole::Main,
-                value: written - 1,
-            }];
+            let lower = wait_on(QueueRole::Main, written - 1);
             let native_lower = [checked.wait(0, written - 1)];
             for (waits, native) in [(&[][..], &[][..]), (&lower[..], &native_lower[..])] {
                 let declared = Flat::of(&read_passes, waits);
@@ -1367,10 +1375,7 @@ mod tests {
                     "{api:?}: {waits:?}"
                 );
             }
-            let waits = [WaitEntry {
-                queue: QueueRole::Main,
-                value: written,
-            }];
+            let waits = wait_on(QueueRole::Main, written);
             let declared = Flat::of(&read_passes, &waits);
             let native = [checked.wait(0, written)];
             checked.submit(1, &declared, &native).must();
@@ -1390,17 +1395,11 @@ mod tests {
             let first = Flat::of(&first, &[]);
             let written = checked.submit(0, &first, &[]).must();
             let elsewhere = [pass(1, &reads, &[])];
-            let waits = [WaitEntry {
-                queue: QueueRole::Main,
-                value: written,
-            }];
+            let waits = wait_on(QueueRole::Main, written);
             let elsewhere = Flat::of(&elsewhere, &waits);
             let native = [checked.wait(0, written)];
             let read_there = checked.submit(1, &elsewhere, &native).must();
-            let wait_there = [WaitEntry {
-                queue: QueueRole::Compute,
-                value: read_there,
-            }];
+            let wait_there = wait_on(QueueRole::Compute, read_there);
             let native_there = [checked.wait(1, read_there)];
             for (cuts, waits, last) in [
                 (&[READ_TO_WRITE][..], &[][..], reader(1, read_there)),
@@ -1554,15 +1553,10 @@ mod tests {
     fn declared_waits_and_queues_follow_the_native_submission() {
         for (adapter, api) in paths() {
             let (mut checked, buffer) = Checked::with_buffer(adapter, api);
-            let (writes, reads) = ([write(buffer)], [read(buffer)]);
-            let wrote = [pass(0, &writes, &[])];
-            let wrote = Flat::of(&wrote, &[]);
-            let written = checked.submit(0, &wrote, &[]).must();
+            let reads = [read(buffer)];
+            let written = checked.written_on_main(buffer);
             let read_passes = [pass(1, &reads, &[])];
-            let waits = [WaitEntry {
-                queue: QueueRole::Main,
-                value: written,
-            }];
+            let waits = wait_on(QueueRole::Main, written);
             let declared = Flat::of(&read_passes, &waits);
             let too_low = [checked.wait(0, written - 1)];
             let other_queue = [checked.wait(1, 0)];
@@ -1812,10 +1806,7 @@ mod tests {
             let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let writes = [write(buffer)];
             let passes = [pass(0, &writes, &[])];
-            let waits = [WaitEntry {
-                queue: QueueRole::Compute,
-                value: 0,
-            }];
+            let waits = wait_on(QueueRole::Compute, 0);
             let declared = Flat::of(&passes, &waits);
             let native = [checked.wait(1, 0)];
             checked.submit(0, &declared, &native).must();

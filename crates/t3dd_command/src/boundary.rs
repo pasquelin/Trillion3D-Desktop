@@ -2544,13 +2544,10 @@ pub(crate) fn play_error(admission: Admission, table_full: bool) -> CommandError
 
 /// Runs a game action.
 fn run_play(registry: &Registry, envelope: &mut Envelope, world: &mut dyn WorldAccess) {
-    let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
-        envelope.fail(crate::gate::internal());
+    let Some((decl, (args, mut result))) = call_to_run(registry, envelope) else {
         return;
     };
-    let (Some(args), Some(mut result), Some(stamp)) =
-        (envelope.args.take(), envelope.result.take(), envelope.stamp)
-    else {
+    let Some(stamp) = envelope.stamp else {
         envelope.fail(crate::gate::internal());
         return;
     };
@@ -2645,9 +2642,10 @@ fn apply_job_end(
     track: TrackId,
     ids: &mut IdSource,
 ) -> Ran {
-    let (Some(apply), Some(args), Some(mut result)) =
-        (decl.apply, envelope.args.take(), envelope.result.take())
-    else {
+    let Some((args, mut result)) = envelope.take_call_parts() else {
+        return Ran::Over;
+    };
+    let Some(apply) = decl.apply else {
         envelope.fail(crate::gate::internal());
         return Ran::Over;
     };
@@ -2660,22 +2658,16 @@ fn apply_job_end(
     };
     let mut ctx = EditCtx {
         site: CallSite {
-            registry,
-            track,
-            tick,
-            warnings: &mut warnings,
-            source: None,
-            gestures: None,
-            steps: None,
-            files: None,
-            invocation: envelope.invocation,
-            spawned: None,
             dry_run: envelope.dry_run,
             prepared: envelope.prepared.as_deref_mut(),
-            grants: envelope.grants,
-            ending: crate::context::EndingSlot::Closed,
-            owner_state: None,
-            hold: None,
+            ..CallSite::plain(
+                registry,
+                track,
+                tick,
+                &mut warnings,
+                envelope.invocation,
+                envelope.grants,
+            )
         },
         world,
         steps,
@@ -2740,8 +2732,7 @@ fn apply_one(
     owner_state: Option<&mut (dyn core::any::Any + Send)>,
     began: Option<u64>,
 ) -> Ran {
-    let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
-        envelope.fail(crate::gate::internal());
+    let Some((args, mut result)) = envelope.take_call_parts() else {
         return Ran::Over;
     };
     let mut warnings = core::mem::take(&mut envelope.warnings);
@@ -2766,30 +2757,26 @@ fn apply_one(
         let is_read = matches!(decl.entry, Entry::Observe(_));
         let mut steps: Option<&mut dyn StepSink> = Some(&mut *steps);
         let site = CallSite {
-            registry,
-            track,
-            tick,
-            warnings: &mut warnings,
-            source: None,
             gestures: if is_edit {
                 None
             } else {
                 Some(&mut commands.gestures)
             },
             steps: if is_read { steps.take() } else { None },
-            files: None,
-            invocation: envelope.invocation,
-            spawned: None,
-            dry_run: false,
-            prepared: None,
-            grants: envelope.grants,
-            ending: crate::context::EndingSlot::Closed,
             owner_state,
             hold: Some(crate::context::HoldLend {
                 table: &mut commands.held_answers,
                 place: &mut envelope.held_place,
                 asked: &mut asked,
             }),
+            ..CallSite::plain(
+                registry,
+                track,
+                tick,
+                &mut warnings,
+                envelope.invocation,
+                envelope.grants,
+            )
         };
         match decl.entry {
             Entry::Control(handler) => handler(
@@ -3124,12 +3111,7 @@ pub fn play_boundary_reads(
 /// Plays one read. A read gone on as a job carries its job, known, spawned once its `pending`
 /// is out (`Envelope::launch`).
 fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead) {
-    let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
-        envelope.fail(crate::gate::internal());
-        return;
-    };
-    let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
-        envelope.fail(crate::gate::internal());
+    let Some((decl, (args, mut result))) = call_to_run(registry, envelope) else {
         return;
     };
     let mut warnings = Warnings::default();
@@ -3138,29 +3120,48 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
             args.as_ref(),
             result.as_mut(),
             &mut ObserveCtx {
-                site: CallSite {
+                site: CallSite::plain(
                     registry,
-                    track: envelope.track,
-                    tick: envelope.applied_at_tick.unwrap_or(TickIndex(0)),
-                    warnings: &mut warnings,
-                    source: None,
-                    gestures: None,
-                    steps: None,
-                    files: None,
-                    invocation: envelope.invocation,
-                    spawned: None,
-                    dry_run: false,
-                    prepared: None,
-                    grants: envelope.grants,
-                    ending: crate::context::EndingSlot::Closed,
-                    owner_state: None,
-                    hold: None,
-                },
+                    envelope.track,
+                    envelope.applied_at_tick.unwrap_or(TickIndex(0)),
+                    &mut warnings,
+                    envelope.invocation,
+                    envelope.grants,
+                ),
                 world: Some(world),
             },
         ),
         _ => Err(crate::gate::internal()),
     };
+    close_ran(registry, envelope, decl, warnings, (args, result), outcome);
+}
+
+/// The declaration of the call of `envelope` and the parts its handler runs with
+/// (`Envelope::take_call_parts`). Its command unknown, or a part missing, the call is failed
+/// `internal`.
+fn call_to_run(
+    registry: &Registry,
+    envelope: &mut Envelope,
+) -> Option<(&'static CommandDecl, crate::envelope::CallParts)> {
+    let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
+        envelope.fail(crate::gate::internal());
+        return None;
+    };
+    Some((decl, envelope.take_call_parts()?))
+}
+
+/// Closes a call its handler ran at node 2 or at node S2: its warnings and its
+/// arguments given back, then, gone on as a job, its job readied, carried by its `pending` and
+/// spawned once that is out (`Envelope::launch`), so the end of the job never passes it;
+/// otherwise its result given back and its outcome said.
+fn close_ran(
+    registry: &Registry,
+    envelope: &mut Envelope,
+    decl: &'static CommandDecl,
+    warnings: Warnings,
+    (args, result): crate::envelope::CallParts,
+    outcome: crate::decl::HandlerResult,
+) {
     envelope.warnings = warnings;
     envelope.args = Some(args);
     if is_files_in_job(&outcome) {
@@ -4195,8 +4196,7 @@ impl<'w> ServicePass<'w> {
             self.out(envelope);
             return;
         };
-        let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
-            envelope.fail(crate::gate::internal());
+        let Some((args, mut result)) = envelope.take_call_parts() else {
             self.out(envelope);
             return;
         };
@@ -4232,22 +4232,16 @@ impl<'w> ServicePass<'w> {
             result.as_mut(),
             &mut ControlCtx {
                 site: CallSite {
-                    registry,
-                    track: TrackId::MAIN,
-                    tick: self.tick,
-                    warnings: &mut warnings,
-                    source: None,
-                    gestures: None,
-                    steps: None,
-                    files: None,
-                    invocation: envelope.invocation,
-                    spawned: None,
                     dry_run: envelope.dry_run,
                     prepared: envelope.prepared.as_deref_mut(),
-                    grants: envelope.grants,
-                    ending: crate::context::EndingSlot::Closed,
-                    owner_state: None,
-                    hold: None,
+                    ..CallSite::plain(
+                        registry,
+                        TrackId::MAIN,
+                        self.tick,
+                        &mut warnings,
+                        envelope.invocation,
+                        envelope.grants,
+                    )
                 },
                 world: Some(&mut *self.lent),
             },
@@ -4370,30 +4364,19 @@ impl<'w> ServicePass<'w> {
             self.out(envelope);
             return;
         }
-        let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
-            envelope.fail(crate::gate::internal());
+        let Some((args, mut result)) = envelope.take_call_parts() else {
             self.out(envelope);
             return;
         };
         let mut warnings = Warnings::default();
-        let site = CallSite {
+        let site = CallSite::plain(
             registry,
-            track: TrackId::MAIN,
-            tick: self.tick,
-            warnings: &mut warnings,
-            source: None,
-            gestures: None,
-            steps: None,
-            files: None,
-            invocation: envelope.invocation,
-            spawned: None,
-            dry_run: false,
-            prepared: None,
-            grants: envelope.grants,
-            ending: crate::context::EndingSlot::Closed,
-            owner_state: None,
-            hold: None,
-        };
+            TrackId::MAIN,
+            self.tick,
+            &mut warnings,
+            envelope.invocation,
+            envelope.grants,
+        );
         let lent = &mut *self.lent;
         let outcome = match decl.entry {
             Entry::Observe(handler) => handler(
@@ -4430,16 +4413,14 @@ impl<'w> ServicePass<'w> {
             ),
             _ => Err(crate::gate::internal()),
         };
-        envelope.warnings = warnings;
-        envelope.args = Some(args);
-        if is_files_in_job(&outcome) {
-            // Its job, known, goes with its `pending`, spawned once that is out
-            // (`Envelope::launch`): the end of the job never passes it.
-            envelope.launch = registry.ready_continued(&mut envelope, decl).map(Box::new);
-        } else {
-            envelope.result = Some(result);
-            finish(&mut envelope, outcome);
-        }
+        close_ran(
+            registry,
+            &mut envelope,
+            decl,
+            warnings,
+            (args, result),
+            outcome,
+        );
         self.out(envelope);
     }
 }
@@ -4700,24 +4681,17 @@ pub fn run_sent_erased(
                 args,
                 result,
                 &mut ControlCtx {
+                    // A command a system sent has no caller waiting: nothing to hold.
                     site: CallSite {
-                        registry,
-                        track,
-                        tick,
-                        warnings: &mut warnings,
-                        source: None,
-                        gestures: None,
-                        steps: None,
-                        files: None,
-                        invocation: crate::ids::InvocationId::NONE,
-                        spawned: None,
-                        dry_run: false,
-                        prepared: None,
-                        grants: crate::endpoint::Grants::NONE,
-                        ending: crate::context::EndingSlot::Closed,
                         owner_state,
-                        // A command a system sent has no caller waiting: nothing to hold.
-                        hold: None,
+                        ..CallSite::plain(
+                            registry,
+                            track,
+                            tick,
+                            &mut warnings,
+                            crate::ids::InvocationId::NONE,
+                            crate::endpoint::Grants::NONE,
+                        )
                     },
                     world: Some(world),
                 },

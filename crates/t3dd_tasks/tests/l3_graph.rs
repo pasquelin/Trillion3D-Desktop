@@ -11,7 +11,6 @@ use t3dd_base::test_support::{
 };
 use t3dd_topology::CpuTopology;
 mod bound;
-mod graph_slot;
 mod image_period;
 mod l3_common;
 mod poll;
@@ -25,7 +24,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use atomic_refcell::AtomicRefCell;
-use graph_slot::reserved_slot;
 use l3_common::{
     Back, FILL, FILLED, Harness, Par, Track, Versions, back_track, config, counter_at,
     drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
@@ -33,7 +31,7 @@ use l3_common::{
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::test_support::{
     AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, bound, compiled, current_worker_role,
-    installed, pumped_until,
+    installed, pumped_until, reserved_slot,
 };
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,

@@ -3847,10 +3847,7 @@ mod tests {
     #[test]
     fn the_settings_window_calls_only_setting_commands() {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let read = |name: &str| match std::fs::read_to_string(folder.join(name)) {
-            Ok(text) => text,
-            Err(error) => panic!("{name}: {error}"),
-        };
+        let read = |name: &str| crate::test_kit::text_of(&folder.join(name));
         // The window's client of the host, and where it keeps a value (the commands of each level).
         let code: String = ["engine_settings.rs", "settings_target.rs"]
             .into_iter()
@@ -3909,7 +3906,7 @@ mod tests {
         };
         files.retain(|file| !file.ends_with("engine_settings.rs"));
         for file in files {
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let text = crate::test_kit::text_of(&file);
             for [head, tail] in retired {
                 let named = format!("\"{head}.{tail}\"");
                 assert!(!text.contains(&named), "{} names {named}", file.display());
@@ -5222,10 +5219,7 @@ mod tests {
         assert_eq!(folders.len(), crate::engine_host::MODULES.len());
         for (folder, module) in folders.iter().zip(crate::engine_host::MODULES) {
             let path = crates.join(folder).join("Cargo.toml");
-            let text = match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(error) => panic!("{}: {error}", path.display()),
-            };
+            let text = crate::test_kit::text_of(&path);
             let section: Vec<&str> = text
                 .lines()
                 .skip_while(|line| line.trim() != "[package.metadata.t3dd.module]")

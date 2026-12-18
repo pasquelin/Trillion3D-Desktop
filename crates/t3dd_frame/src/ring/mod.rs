@@ -1482,15 +1482,7 @@ mod tests {
         };
         assert!(moved.close_tick(SimClock::default()).is_ok());
         // A step with neither a record nor a value changes nothing; a value in a channel does.
-        let account =
-            t3dd_alloc::declare_account("test.frame.ring").unwrap_or_else(|_| panic!("an account"));
-        let Ok(channel) = crate::publish::ChannelRegistry::new(1).declare::<u32>(
-            t3dd_base::test_support::name_key("test_channel"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        ) else {
-            panic!("a channel");
-        };
+        let channel = crate::test_support::test_channel("test.frame.ring");
         if let Some(lane) = moved.publication_mut().channels_mut().lane_mut(channel) {
             lane.push(7);
         }
@@ -1513,15 +1505,7 @@ mod tests {
     fn a_slot_of_nothing_never_passes_an_older_one() {
         let mut ring = ring_of(4, KEPT);
         let news_only = [true, false];
-        let account = t3dd_alloc::declare_account("test.frame.ring_order")
-            .unwrap_or_else(|_| panic!("an account"));
-        let Ok(channel) = crate::publish::ChannelRegistry::new(1).declare::<u32>(
-            t3dd_base::test_support::name_key("test_channel"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        ) else {
-            panic!("a channel");
-        };
+        let channel = crate::test_support::test_channel("test.frame.ring_order");
         let Some(mut moved) = ring.take_for_steps(TickIndex(0)) else {
             panic!("a slot for steps");
         };
@@ -1560,15 +1544,7 @@ mod tests {
             panic!("a slot for steps");
         };
         if moved {
-            let account = t3dd_alloc::declare_account("test.frame.ring_out")
-                .unwrap_or_else(|_| panic!("an account"));
-            let Ok(channel) = crate::publish::ChannelRegistry::new(1).declare::<u32>(
-                t3dd_base::test_support::name_key("test_channel"),
-                t3dd_base::ModuleName("frame_test"),
-                account,
-            ) else {
-                panic!("a channel");
-            };
+            let channel = crate::test_support::test_channel("test.frame.ring_out");
             if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(channel) {
                 lane.push(1);
             }

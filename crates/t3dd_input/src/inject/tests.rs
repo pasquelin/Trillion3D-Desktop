@@ -16,9 +16,9 @@ use crate::codes;
 use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::producer::ProducerKind;
 use crate::record::{InputKind, NO_WINDOW, RecordFlags, TouchPhase};
-use crate::ring::{EventTime, FocusRules, InputRings, InputShared, RingSizes, StampRules};
+use crate::ring::{FocusRules, InputRings, InputShared, RingSizes, StampRules};
 use crate::settings::Background;
-use crate::test_support::{drained, until};
+use crate::test_support::{attached, drained, until};
 
 /// Rings of `records` records over a board of four slots, two places of fingers, and a door
 /// of `injected` injected devices.
@@ -155,15 +155,14 @@ fn unknown_device_refused_by_name() -> Outcome {
     };
     // A real device, whose axes have one writer: never injected into.
     let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
-    let keyboard = window
-        .attach(
-            DeviceKind::Keyboard,
-            InputPath::WindowEvents,
-            intern("keyboard")?,
-            NO_WINDOW,
-            EventTime::received(Nanos(1)),
-        )
-        .map_err(|refusal| format!("{refusal:?}"))?;
+    let keyboard = attached(
+        &mut window,
+        DeviceKind::Keyboard,
+        InputPath::WindowEvents,
+        "keyboard",
+        NO_WINDOW,
+        1,
+    )?;
     // An injected device of another generation: the handle is stale.
     let raw = first.raw();
     let stale = AttachedDevice::from_raw(RawHandle::new(

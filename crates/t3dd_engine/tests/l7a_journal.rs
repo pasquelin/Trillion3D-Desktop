@@ -7,19 +7,20 @@
 
 mod common;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use t3dd_base::test_support::{Lift, held_until};
 
-use t3dd_engine::HostState;
 use t3dd_engine::settings::foundation::JournalSettings;
+use t3dd_engine::{HostState, RunningHost};
 use t3dd_journal::{JournalLevel, JournalSettingsValues};
 use t3dd_reflect::value_as;
 use t3dd_tasks::{Band, TaskContext, TaskError, TaskKind, TaskPayload};
 
 use self::common::{
     Project, RECORD_AT_REST, RecordAtRest, RestLook, Served, a_record_wakes_the_loop_at_rest,
-    alone, counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
+    alone, counts_at_rest, look_for, wait_for, wait_for_line, wait_for_value,
 };
 
 /// Waits for `record` in the history, failing as a loss, with what `state` shows, when it does
@@ -34,12 +35,10 @@ fn wait_in_history(record: RecordAtRest, state: &HostState, what: &str) {
     );
 }
 
-#[test]
-fn a_record_wakes_the_loop_asleep_and_is_drained_off_its_lots() {
-    let _alone = alone();
-    let project = Project::new(None);
-    let file = project.root().join("journal.log");
-    let journal = format!("journal.file={}", text(&file));
+/// A host started on `project`, its journal written to a file of the test, the pressure of the
+/// memory never read: that file, and the host.
+fn launched_with_journal(project: &Project) -> (PathBuf, RunningHost) {
+    let (file, journal) = project.journal_file();
     let host = project.launch(
         &[
             "--set",
@@ -49,6 +48,14 @@ fn a_record_wakes_the_loop_asleep_and_is_drained_off_its_lots() {
         ],
         &[],
     );
+    (file, host)
+}
+
+#[test]
+fn a_record_wakes_the_loop_asleep_and_is_drained_off_its_lots() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (file, host) = launched_with_journal(&project);
     let served = Served::start(host);
     // Asleep, the records of its start drained: nothing is due, no wake waits.
     let (before, record) = a_record_wakes_the_loop_at_rest(&served.state, "the sleep of the loop");
@@ -108,17 +115,7 @@ fn a_drain_refused_at_rest_is_posted_again() {
     let project = Project::new(Some(
         "format = \"t3dd.settings.v1\"\n[values]\n\"task.fixed_task_slots.per_participant\" = 1\n\"task.fixed_task_slots.least\" = 64\n",
     ));
-    let file = project.root().join("journal.log");
-    let journal = format!("journal.file={}", text(&file));
-    let host = project.launch(
-        &[
-            "--set",
-            &journal,
-            "--set",
-            "memory.pressure.poll_interval_ms=0",
-        ],
-        &[],
-    );
+    let (file, host) = launched_with_journal(&project);
     let values = match host
         .settings()
         .current(JournalSettings::DECL, None)

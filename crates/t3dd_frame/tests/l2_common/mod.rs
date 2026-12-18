@@ -108,6 +108,10 @@ pub const MS: u64 = 1_000_000;
 /// synthetic time by.
 pub const STEP_120: u64 = 8_333_334;
 
+/// The steps `Rig::fill_ring` plays at most before it says the ring never filled: far more
+/// than a ring holds slots.
+const RING_FILL_STEPS: u64 = 64;
+
 /// The period of an image at 60 per second, in nanoseconds, rounded up: what the tests of a
 /// host move its time by.
 pub const IMAGE_60: u64 = 16_666_667;
@@ -810,6 +814,28 @@ impl Rig {
         )
     }
 
+    /// One cycle at `now`, then every lot back before the next: the order of a cycle decides.
+    /// What the cycle did.
+    pub fn cycle_then_back(&mut self, now: Nanos) -> CycleReport {
+        let report = self.cycle(now);
+        self.wait_lots_back("the lots back");
+        report
+    }
+
+    /// Waits until every lot in flight came back, without a cycle: none is taken back yet.
+    /// `what` names the wait in the message of a test that waits too long.
+    pub fn wait_lots_back(&self, what: &str) {
+        wait_for(what, || {
+            self.conductor.lots_back() >= self.conductor.in_flight()
+        });
+    }
+
+    /// One cycle at the instant the clock of the scheduler reads.
+    pub fn cycle_now(&mut self) {
+        let now = self.scheduler.clock().now();
+        self.cycle(now);
+    }
+
     /// Cycles at `now` until no lot is in flight: what `now` makes due is played, and taken
     /// back.
     pub fn settle(&mut self, now: Nanos) {
@@ -853,6 +879,50 @@ impl Rig {
                 self.conductor.in_flight() == 0
             });
         assert!(back, "the lots never came back");
+    }
+
+    /// Plays and takes back the steps of `track` at 120 a second from `start` until no slot of
+    /// its ring is free, then `then` steps more: the instant of the last step played.
+    pub fn fill_ring(&mut self, track: TrackId, start: Nanos, then: u64) -> Nanos {
+        let mut now = start.0;
+        while self
+            .conductor
+            .ring(track)
+            .is_some_and(|ring| ring.free_slots() > 0)
+        {
+            now += STEP_120;
+            self.settle(Nanos(now));
+            assert!(
+                now < start.0 + RING_FILL_STEPS * STEP_120,
+                "the ring never filled"
+            );
+        }
+        for _ in 0..then {
+            now += STEP_120;
+            self.settle(Nanos(now));
+        }
+        Nanos(now)
+    }
+
+    /// A test stage at `hz` images a second from `start`, its image graph made on the
+    /// scheduler, not yet added: what its images record, and the stage, whose rules the test
+    /// may still set.
+    pub fn image_stage(&self, hz: u32, start: Nanos) -> (Arc<ImageProbe>, TestStage) {
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&self.scheduler, &images);
+        (images, TestStage::new(graph, hz, start))
+    }
+
+    /// Adds under `name` a test stage at `hz` images a second from `start`, of the default
+    /// rules: what its images record, and its place.
+    pub fn add_image_stage(
+        &mut self,
+        name: NameKey,
+        hz: u32,
+        start: Nanos,
+    ) -> (Arc<ImageProbe>, OutputId) {
+        let (images, stage) = self.image_stage(hz, start);
+        (images, self.add_stage(name, stage))
     }
 
     /// Adds the output stage `stage` under `name`, with the graph of its image, which the

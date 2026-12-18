@@ -9,18 +9,17 @@ use std::time::Instant;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    KeptOpener, Log, SPENT_LOT, Step, Witness, ask, closed, commands, install_launch,
-    prepared_host, prepared_host_on, present, result, said_host, scheduler, serve, serve_in, until,
-    witness, world,
+    Bench, KeptOpener, Log, SPENT_LOT, Step, Witness, ask, install_launch, present, result, serve,
+    serve_in, until, witness,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{EngineError, NanoDuration, Nanos};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{
-    ChangeCause, ModuleDefinition, ModuleDemand, ModuleHost, ModuleState, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext,
+    ModuleDefinition, ModuleDemand, ModuleHost, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext,
 };
 
 /// Asks every module of `names` off, for the invocation `invocation`.
@@ -45,26 +44,18 @@ const LOADED: [&str; 3] = ["loaded_a", "loaded_b", "loaded_c"];
 /// on, one unit per lot: three stops take three lots, each saying the work left.
 #[test]
 fn module_work_advances_under_a_loaded_lot() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(
-        &[&P_LOADED_A, &P_LOADED_B, &P_LOADED_C],
-        true,
-        &scheduler,
-        &commands,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    ask_off(&host, &LOADED, 17)?;
+    let mut bench = Bench::prepared(&[&P_LOADED_A, &P_LOADED_B, &P_LOADED_C], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    ask_off(&bench.host, &LOADED, 17)?;
     for lot in 1..=LOADED.len() {
-        let report = serve_in(&mut host, &mut ctx, SPENT_LOT);
+        let report = serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
         assert_eq!(report.stopped, 1, "lot {lot}: {report:?}");
         assert_eq!(LOADED_LOG.of(Step::Stop).len(), lot);
         let left = lot < LOADED.len();
         assert_eq!(report.unfinished, left, "lot {lot}");
         assert_eq!(
-            host.board().pending(),
+            bench.host.board().pending(),
             left,
             "lot {lot}: the next lot is asked"
         );
@@ -73,8 +64,7 @@ fn module_work_advances_under_a_loaded_lot() -> Outcome {
         LOADED_LOG.of(Step::Stop),
         ["loaded_c", "loaded_b", "loaded_a"]
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -99,32 +89,23 @@ const OWN: [&str; 3] = ["own_a", "own_b", "own_c"];
 /// is already past.
 #[test]
 fn module_deadline_counts_from_its_own_start() -> Outcome {
-    let clock = MonotonicClock::start();
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host_on(
-        &[&P_OWN_A, &P_OWN_B, &P_OWN_C],
-        true,
-        &scheduler,
-        &commands,
-        clock,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_OWN_A, &P_OWN_B, &P_OWN_C], true)?;
+    // The clock of the host: that of its registry.
+    let clock = bench.commands.clock();
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let age = NanoDuration::from_duration(LOT_AGE);
     assert!(until(|| clock.now().0 >= age.0));
-    ask_off(&host, &OWN, 18)?;
+    ask_off(&bench.host, &OWN, 18)?;
     let lot = LotBudget {
         started: Nanos(0),
         duration: NanoDuration(clock.now().0.saturating_mul(2)),
     };
-    let report = serve_in(&mut host, &mut ctx, lot);
+    let report = serve_in(&mut bench.host, &mut ctx, lot);
     assert_eq!(report.stopped, 3, "{report:?}");
     assert!(!report.unfinished, "{report:?}");
     assert_eq!(OWN_LOG.of(Step::Stop), ["own_c", "own_b", "own_a"]);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -177,24 +158,19 @@ const SHORT_LOT: NanoDuration = NanoDuration(1_000);
 /// said and counted, in the report of the pass and in `module.status`.
 #[test]
 fn an_overlong_unit_is_said_and_counted() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_OVERLONG], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::said(&[&P_OVERLONG])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     OVERLONG_OPENER.take()?.request_service();
     let lot = LotBudget {
         started: Nanos(0),
         duration: SHORT_LOT,
     };
-    let report = serve_in(&mut host, &mut ctx, lot);
+    let report = serve_in(&mut bench.host, &mut ctx, lot);
     assert_eq!((report.served, report.overran), (1, 1), "{report:?}");
-    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
+    let status: HostStatus = result(&bench.commands, ModuleStatusCommand::NAME, "{}")?;
     assert_eq!(status.service_overran, 1);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -211,17 +187,9 @@ static P_TRIM_C: PresentModule = present("trim_c", &[], &TRIM_C);
 /// clears the demand; a trim without an end trims them all from the first.
 #[test]
 fn module_trim_resumes_at_its_cursor() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(
-        &[&P_TRIM_A, &P_TRIM_B, &P_TRIM_C],
-        true,
-        &scheduler,
-        &commands,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_TRIM_A, &P_TRIM_B, &P_TRIM_C], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let mut report = TrimReport::new();
     let ended = Some(SPENT_LOT.end());
     let expected = [
@@ -230,18 +198,24 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
         (vec!["trim_a", "trim_b", "trim_c"], true),
     ];
     for (trimmed, finished) in expected {
-        assert_eq!(host.trim(TrimScope::All, &mut report, ended), finished);
+        assert_eq!(
+            bench.host.trim(TrimScope::All, &mut report, ended),
+            finished
+        );
         assert_eq!(TRIM_LOG.of(Step::Trim), trimmed);
         assert_eq!(
-            host.board().demand().contains(ModuleDemand::TRIM_LEFT),
+            bench
+                .host
+                .board()
+                .demand()
+                .contains(ModuleDemand::TRIM_LEFT),
             !finished
         );
     }
-    assert!(host.trim(TrimScope::All, &mut report, None));
+    assert!(bench.host.trim(TrimScope::All, &mut report, None));
     assert_eq!(TRIM_LOG.of(Step::Trim).len(), 6);
-    assert_eq!(host.board().state_of("trim_a"), Some(ModuleState::On));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(bench.host.board().state_of("trim_a"), Some(ModuleState::On));
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -258,19 +232,25 @@ const SKIP_OFF_INVOCATION: u64 = 41;
 /// after it is trimmed, and the trim, finished, says nothing left.
 #[test]
 fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_SKIP_OFF, &P_SKIP_ON], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    ask(&host, "skip_off", false, SKIP_OFF_INVOCATION)?;
-    assert_eq!(serve(&mut host, &mut ctx).stopped, 1);
+    let mut bench = Bench::prepared(&[&P_SKIP_OFF, &P_SKIP_ON], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    ask(&bench.host, "skip_off", false, SKIP_OFF_INVOCATION)?;
+    assert_eq!(serve(&mut bench.host, &mut ctx).stopped, 1);
     let mut report = TrimReport::new();
-    assert!(host.trim(TrimScope::All, &mut report, Some(SPENT_LOT.end())));
+    assert!(
+        bench
+            .host
+            .trim(TrimScope::All, &mut report, Some(SPENT_LOT.end()))
+    );
     assert_eq!(SKIP_LOG.of(Step::Trim), ["skip_on"]);
-    assert!(!host.board().demand().contains(ModuleDemand::TRIM_LEFT));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(
+        !bench
+            .host
+            .board()
+            .demand()
+            .contains(ModuleDemand::TRIM_LEFT)
+    );
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

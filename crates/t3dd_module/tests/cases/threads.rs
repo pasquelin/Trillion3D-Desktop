@@ -12,9 +12,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, allocations_of, held_until};
 
 use super::common::{
-    Heard, Holding, ask, behind, closed, commands, grace_service, head_of, history, long_grace_ms,
-    open_thread, past, place, prepared_host_with, present, result, said_host, scheduler, serve,
-    serve_until_with, serve_with, short_grace_ms, until, values, world,
+    Bench, Heard, Holding, ask, behind, grace_service, head_of, history, long_grace_ms,
+    open_thread, past, place, present, result, serve, serve_until_with, serve_with, short_grace_ms,
+    until, values,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -29,7 +29,7 @@ use t3dd_module::{
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
 use t3dd_settings::commands::SettingsService;
-use t3dd_tasks::{Scheduler, ThreadWatch};
+use t3dd_tasks::ThreadWatch;
 
 /// The settings of the lingering modules of the tests.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -171,22 +171,21 @@ fn outlived(heard: &mut Heard, commands: &Registry) -> u64 {
         .sum()
 }
 
-/// What the host of a test of a lingering module gives: the host, its registry, what it heard,
-/// its settings service.
-type LingeringParts = (ModuleHost, Arc<Registry>, Heard, SettingsService);
+/// What the host of a test of a lingering module gives: its bench, what it heard, its settings
+/// service.
+type LingeringParts = (Bench, Heard, SettingsService);
 
-/// The host of the lingering module `module`, asked on, the events of `topic` heard, the margin
+/// The bench of the lingering module `module`, asked on, the events of `topic` heard, the margin
 /// `grace_ms`.
 fn lingering(
     module: &'static PresentModule,
-    scheduler: &Scheduler,
     topic: &str,
     grace_ms: u64,
 ) -> Outcome<LingeringParts> {
-    let (host, commands) = said_host(&[module], true, scheduler)?;
-    let heard = Heard::of(&commands, &[topic])?;
+    let bench = Bench::said(&[module])?;
+    let heard = Heard::of(&bench.commands, &[topic])?;
     let service = service(grace_ms)?;
-    Ok((host, commands, heard, service))
+    Ok((bench, heard, service))
 }
 
 /// Waits past the margin `grace_ms` from now, the stop just served, then serves
@@ -215,38 +214,33 @@ static P_CLOSED: PresentModule = present("closed", &[], &CLOSED);
 /// while it runs and leaves the watch when it ends, never counted.
 #[test]
 fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
-    let scheduler = scheduler()?;
+    let (mut bench, mut heard, mut service) =
+        lingering(&P_CLOSED, "module.stop_left_over", long_grace_ms()?)?;
     let let_go = CLOSED_SEEN.let_go();
-    let (mut host, commands, mut heard, mut service) = lingering(
-        &P_CLOSED,
-        &scheduler,
-        "module.stop_left_over",
-        long_grace_ms()?,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "closed",
         ModuleState::On
     ));
-    ask(&host, "closed", false, 2)?;
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
-    assert_eq!(watched(&commands)?, 1, "the thread outlives the stop");
+    ask(&bench.host, "closed", false, 2)?;
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).stopped,
+        1
+    );
+    assert_eq!(watched(&bench.commands)?, 1, "the thread outlives the stop");
     drop(let_go);
     assert!(until(|| {
-        serve_with(&mut host, &mut ctx, &mut service);
-        watched(&commands).is_ok_and(|count| count == 0)
+        serve_with(&mut bench.host, &mut ctx, &mut service);
+        watched(&bench.commands).is_ok_and(|count| count == 0)
     }));
     assert_eq!(CLOSED_SEEN.ended.load(Ordering::Relaxed), 1);
     assert_eq!(CLOSED_SEEN.unreleased.load(Ordering::Relaxed), 0);
-    assert_eq!(outlived(&mut heard, &commands), 0);
-    scheduler.stop();
-    drop(commands);
+    assert_eq!(outlived(&mut heard, &bench.commands), 0);
     drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -265,31 +259,29 @@ const SERVICE_POINTS_PAST: usize = 3;
 /// alone, a thread of a module whose own time has not passed is still watched, not counted.
 #[test]
 fn stop_wait_extends_the_grace() -> Outcome {
-    let scheduler = scheduler()?;
-    let let_go = EXTENDED_SEEN.let_go();
     let grace_ms = short_grace_ms()?;
-    let (mut host, commands, mut heard, mut service) =
-        lingering(&P_EXTENDED, &scheduler, "module.stop_left_over", grace_ms)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut heard, mut service) =
+        lingering(&P_EXTENDED, "module.stop_left_over", grace_ms)?;
+    let let_go = EXTENDED_SEEN.let_go();
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "linger",
         ModuleState::On
     ));
-    ask(&host, "linger", false, 3)?;
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
-    served_past_the_grace(&mut host, &mut ctx, &mut service, grace_ms);
-    assert_eq!(watched(&commands)?, 1);
-    assert_eq!(outlived(&mut heard, &commands), 0);
+    ask(&bench.host, "linger", false, 3)?;
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).stopped,
+        1
+    );
+    served_past_the_grace(&mut bench.host, &mut ctx, &mut service, grace_ms);
+    assert_eq!(watched(&bench.commands)?, 1);
+    assert_eq!(outlived(&mut heard, &bench.commands), 0);
     drop(let_go);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
     drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -305,26 +297,27 @@ static P_OUTLIVING: PresentModule = present("outliving", &[], &OUTLIVING);
 /// leaves the watch: the next service points say nothing more.
 #[test]
 fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
-    let scheduler = scheduler()?;
-    let let_go = OUTLIVING_SEEN.let_go();
     let grace_ms = short_grace_ms()?;
-    let (mut host, commands, mut heard, mut service) =
-        lingering(&P_OUTLIVING, &scheduler, "module.stop_left_over", grace_ms)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut heard, mut service) =
+        lingering(&P_OUTLIVING, "module.stop_left_over", grace_ms)?;
+    let let_go = OUTLIVING_SEEN.let_go();
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "outliving",
         ModuleState::On
     ));
-    ask(&host, "outliving", false, 4)?;
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
-    served_past_the_grace(&mut host, &mut ctx, &mut service, grace_ms);
-    let place = place(&host, "outliving")?;
+    ask(&bench.host, "outliving", false, 4)?;
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).stopped,
+        1
+    );
+    served_past_the_grace(&mut bench.host, &mut ctx, &mut service, grace_ms);
+    let place = place(&bench.host, "outliving")?;
     let said: Vec<[u64; 3]> = heard
-        .said(&commands)
+        .said(&bench.commands)
         .iter()
         .map(|(_, words)| [words[0], words[2], words[3]])
         .collect();
@@ -333,12 +326,10 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
         [[place, head_of(THREAD_OUTLIVED), 1]],
         "said once, with its module, its kind and its count"
     );
-    assert_eq!(watched(&commands)?, 0);
+    assert_eq!(watched(&bench.commands)?, 0);
     drop(let_go);
-    scheduler.stop();
-    drop(commands);
     drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -355,30 +346,29 @@ static P_PANICKED: PresentModule = present("panicked_linger", &[], &PANICKED);
 /// is said once to outlive its stop.
 #[test]
 fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
-    let scheduler = scheduler()?;
-    let let_go = PANICKED_SEEN.let_go();
     let grace_ms = short_grace_ms()?;
-    let (mut host, commands, mut heard, mut service) =
-        lingering(&P_PANICKED, &scheduler, "module.stop_left_over", grace_ms)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut heard, mut service) =
+        lingering(&P_PANICKED, "module.stop_left_over", grace_ms)?;
+    let let_go = PANICKED_SEEN.let_go();
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "panicked_linger",
         ModuleState::On
     ));
     let mut trimmed = TrimReport::new();
-    host.trim(TrimScope::All, &mut trimmed, None);
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).failed, 1);
-    served_past_the_grace(&mut host, &mut ctx, &mut service, grace_ms);
-    assert_eq!(outlived(&mut heard, &commands), 1);
+    bench.host.trim(TrimScope::All, &mut trimmed, None);
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).failed,
+        1
+    );
+    served_past_the_grace(&mut bench.host, &mut ctx, &mut service, grace_ms);
+    assert_eq!(outlived(&mut heard, &bench.commands), 1);
     drop(let_go);
-    scheduler.stop();
-    drop(commands);
     drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -394,36 +384,37 @@ static P_RESTART: PresentModule = present("restart", &[], &RESTART);
 /// keeps node S3 at work; the thread ends, and the module is prepared and runs.
 #[test]
 fn a_restart_sees_the_earlier_thread_end() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said(&[&P_RESTART])?;
     let let_go = RESTART_SEEN.let_go();
-    let (mut host, commands) = said_host(&[&P_RESTART], true, &scheduler)?;
     let mut service = service(long_grace_ms()?)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "restart",
         ModuleState::On
     ));
-    ask(&host, "restart", false, 5)?;
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
-    ask(&host, "restart", true, 6)?;
+    ask(&bench.host, "restart", false, 5)?;
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).stopped,
+        1
+    );
+    ask(&bench.host, "restart", true, 6)?;
     for _ in 0..SERVICE_POINTS_PAST {
-        serve_with(&mut host, &mut ctx, &mut service);
+        serve_with(&mut bench.host, &mut ctx, &mut service);
         assert_eq!(
-            host.board().state_of("restart"),
+            bench.host.board().state_of("restart"),
             Some(ModuleState::Starting)
         );
         // Looked at again at a due of the host, never by the word of demand at each pass.
         assert!(
-            host.service_due().is_some() && !host.board().pending(),
+            bench.host.service_due().is_some() && !bench.host.board().pending(),
             "the wait for a thread is looked at again at a due"
         );
     }
     // A preparation posted by these passes would have run before this job.
-    assert!(behind(&scheduler)?);
+    assert!(behind(&bench.scheduler)?);
     assert_eq!(
         RESTART_SEEN.prepared(),
         1,
@@ -431,19 +422,16 @@ fn a_restart_sees_the_earlier_thread_end() -> Outcome {
     );
     drop(let_go);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "restart",
         ModuleState::On
     ));
     assert_eq!(RESTART_SEEN.prepared(), 2);
-    assert_eq!(watched(&commands)?, 0);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
+    assert_eq!(watched(&bench.commands)?, 0);
     drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -463,35 +451,35 @@ const LATE_INVOCATION: u64 = 8;
 /// and the module stays off, never prepared again.
 #[test]
 fn a_restart_past_its_delay_fails() -> Outcome {
-    let scheduler = scheduler()?;
-    let let_go = LATE_SEEN.let_go();
     let grace_ms = short_grace_ms()?;
-    let (mut host, commands, mut heard, mut service) =
-        lingering(&P_LATE, &scheduler, "module.start_failed", grace_ms)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut heard, mut service) = lingering(&P_LATE, "module.start_failed", grace_ms)?;
+    let let_go = LATE_SEEN.let_go();
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "late_restart",
         ModuleState::On
     ));
-    ask(&host, "late_restart", false, LATE_INVOCATION - 1)?;
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    ask(&bench.host, "late_restart", false, LATE_INVOCATION - 1)?;
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).stopped,
+        1
+    );
     let stopped = Instant::now();
     assert!(past(stopped, grace_ms));
-    ask(&host, "late_restart", true, LATE_INVOCATION)?;
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    ask(&bench.host, "late_restart", true, LATE_INVOCATION)?;
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(
-        host.board().state_of("late_restart"),
+        bench.host.board().state_of("late_restart"),
         Some(ModuleState::Off)
     );
     assert_eq!(LATE_SEEN.prepared(), 1);
-    let place = place(&host, "late_restart")?;
+    let place = place(&bench.host, "late_restart")?;
     let said: Vec<[u64; 4]> = heard
-        .said(&commands)
+        .said(&bench.commands)
         .iter()
         .map(|(_, words)| [words[0], words[1], words[2], words[3]])
         .collect();
@@ -505,10 +493,8 @@ fn a_restart_past_its_delay_fails() -> Outcome {
         ]]
     );
     drop(let_go);
-    scheduler.stop();
-    drop(commands);
     drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -524,23 +510,21 @@ static P_QUIET: PresentModule = present("quiet_stop", &[], &QUIET);
 /// the watch of the thread goes in the room the host reserved.
 #[test]
 fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
+    let (mut bench, mut heard, mut service) =
+        lingering(&P_QUIET, "module.stopped", long_grace_ms()?)?;
     let let_go = QUIET_SEEN.let_go();
-    let (mut host, commands, mut heard, mut service) =
-        lingering(&P_QUIET, &scheduler, "module.stopped", long_grace_ms()?)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "quiet_stop",
         ModuleState::On
     ));
-    ask(&host, "quiet_stop", false, 9)?;
+    ask(&bench.host, "quiet_stop", false, 9)?;
     let mut report = ServeReport::default();
     let counted = allocations_of!(|| {
-        report = serve_with(&mut host, &mut ctx, &mut service);
+        report = serve_with(&mut bench.host, &mut ctx, &mut service);
     });
     assert_eq!(report.stopped, 1, "{report:?}");
     assert_eq!(
@@ -549,13 +533,11 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
         "the thread outlives the stop"
     );
     assert_eq!(counted, 0);
-    assert_eq!(heard.said(&commands).len(), 1, "the stop is said");
-    assert_eq!(watched(&commands)?, 1, "its thread is watched");
+    assert_eq!(heard.said(&bench.commands).len(), 1, "the stop is said");
+    assert_eq!(watched(&bench.commands)?, 1, "its thread is watched");
     drop(let_go);
-    scheduler.stop();
-    drop(commands);
     drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -647,24 +629,25 @@ const STALLING_INVOCATION: u64 = 51;
 /// nothing more.
 #[test]
 fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_STALLING])?;
     // Raised as they fall, the test failed or not, before the scheduler: the preparation ends,
     // then its thread.
     let release = Lift::releasing(&STALLS.release);
     let go = Lift::releasing(&STALLS.go);
-    let (mut host, commands) = said_host(&[&P_STALLING], false, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "stalling", true, STALLING_INVOCATION)?;
-    serve(&mut host, &mut ctx);
+    let mut heard = Heard::of(&bench.commands, &["module.start_failed"])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "stalling", true, STALLING_INVOCATION)?;
+    serve(&mut bench.host, &mut ctx);
     assert!(until(|| STALLS.opened.load(Ordering::Acquire)));
-    let left = host.stop_all(&mut ctx, ChangeCause::HostStop);
+    let left = bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     assert_eq!(left, LeftOver::default(), "nothing was installed");
-    assert_eq!(host.board().state_of("stalling"), Some(ModuleState::Off));
-    let place = place(&host, "stalling")?;
+    assert_eq!(
+        bench.host.board().state_of("stalling"),
+        Some(ModuleState::Off)
+    );
+    let place = place(&bench.host, "stalling")?;
     let said: Vec<[u64; 4]> = heard
-        .said(&commands)
+        .said(&bench.commands)
         .iter()
         .map(|(_, words)| [words[0], words[1], words[2], words[3]])
         .collect();
@@ -677,22 +660,23 @@ fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
             head_of(codes::START_CANCELLED.as_str())
         ]]
     );
-    assert_eq!(history(&host), [(0, ChangeCause::HostStop)]);
-    assert_eq!(watched(&commands)?, 1, "its thread is watched");
+    assert_eq!(history(&bench.host), [(0, ChangeCause::HostStop)]);
+    assert_eq!(watched(&bench.commands)?, 1, "its thread is watched");
     assert!(until(|| STALLS.stop_seen.load(Ordering::Acquire)));
     // The preparation ends on the one worker of service: its outcome is given before this job
     // runs, and the next pass takes it.
     drop(go);
-    assert!(behind(&scheduler)?);
-    serve(&mut host, &mut ctx);
-    assert!(!host.board().pending(), "the late outcome is taken");
+    assert!(behind(&bench.scheduler)?);
+    serve(&mut bench.host, &mut ctx);
+    assert!(!bench.host.board().pending(), "the late outcome is taken");
     assert_eq!(STALLS.dropped.load(Ordering::Relaxed), 1, "the value drops");
-    assert_eq!(host.board().state_of("stalling"), Some(ModuleState::Off));
-    assert_eq!(history(&host), [(0, ChangeCause::HostStop)]);
+    assert_eq!(
+        bench.host.board().state_of("stalling"),
+        Some(ModuleState::Off)
+    );
+    assert_eq!(history(&bench.host), [(0, ChangeCause::HostStop)]);
     drop(release);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -716,47 +700,40 @@ static P_SECOND: PresentModule = present("second_stop", &[], &SECOND);
 /// reserved for one thread.
 #[test]
 fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let second_go = SECOND_SEEN.let_go();
-    let first_go = FIRST_SEEN.let_go();
-    let commands = commands()?;
     let one_thread = ModuleHostValues {
         max_dedicated_threads: 1,
         ..values()
     };
-    let mut host = prepared_host_with(
-        &[&P_FIRST, &P_SECOND],
-        true,
-        &scheduler,
-        &commands,
-        one_thread,
-    )?;
+    let mut bench = Bench::prepared_with(&[&P_FIRST, &P_SECOND], true, one_thread)?;
+    let second_go = SECOND_SEEN.let_go();
+    let first_go = FIRST_SEEN.let_go();
     let mut service = service(long_grace_ms()?)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "second_stop",
         ModuleState::On
     ));
-    ask(&host, "first_stop", false, 91)?;
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    ask(&bench.host, "first_stop", false, 91)?;
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).stopped,
+        1
+    );
     drop(first_go);
     // Ended as the host reads it, its watch still in the list: the body counts its end before
     // it returns.
     assert!(until(|| FIRST_SEEN.last_finished()));
-    ask(&host, "second_stop", false, 92)?;
+    ask(&bench.host, "second_stop", false, 92)?;
     let mut report = ServeReport::default();
     let counted = allocations_of!(|| {
-        report = serve_with(&mut host, &mut ctx, &mut service);
+        report = serve_with(&mut bench.host, &mut ctx, &mut service);
     });
     assert_eq!(report.stopped, 1, "{report:?}");
     assert_eq!(counted, 0);
     drop(second_go);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -774,29 +751,34 @@ static P_AGAIN: PresentModule = present("again_after_outlived", &[], &AGAIN);
 /// preparation read none.
 #[test]
 fn a_preparation_reads_the_threads_of_earlier_lives_still_alive() -> Outcome {
-    let scheduler = scheduler()?;
-    let let_go = AGAIN_SEEN.let_go();
     let grace_ms = short_grace_ms()?;
-    let (mut host, commands, mut heard, mut service) =
-        lingering(&P_AGAIN, &scheduler, "module.stop_left_over", grace_ms)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut heard, mut service) =
+        lingering(&P_AGAIN, "module.stop_left_over", grace_ms)?;
+    let let_go = AGAIN_SEEN.let_go();
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "again_after_outlived",
         ModuleState::On
     ));
     assert_eq!(AGAIN_SEEN.earlier_alive.load(Ordering::Relaxed), 0);
-    ask(&host, "again_after_outlived", false, 61)?;
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
-    served_past_the_grace(&mut host, &mut ctx, &mut service, grace_ms);
-    assert_eq!(outlived(&mut heard, &commands), 1, "the thread is said");
-    assert_eq!(watched(&commands)?, 0, "and left the watch");
-    ask(&host, "again_after_outlived", true, 62)?;
+    ask(&bench.host, "again_after_outlived", false, 61)?;
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).stopped,
+        1
+    );
+    served_past_the_grace(&mut bench.host, &mut ctx, &mut service, grace_ms);
+    assert_eq!(
+        outlived(&mut heard, &bench.commands),
+        1,
+        "the thread is said"
+    );
+    assert_eq!(watched(&bench.commands)?, 0, "and left the watch");
+    ask(&bench.host, "again_after_outlived", true, 62)?;
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         "again_after_outlived",
@@ -809,10 +791,7 @@ fn a_preparation_reads_the_threads_of_earlier_lives_still_alive() -> Outcome {
         "the second preparation reads the thread of the first life"
     );
     drop(let_go);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
     drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }

@@ -14,7 +14,7 @@ use t3dd_settings::{
 
 use crate::resolution::profile;
 use crate::sets::SHADOW_SET;
-use crate::{builder, file, file_origin, freeze, key, names, swap_in, value};
+use crate::{builder, file, file_origin, freeze, frozen, key, names, swap_in, value};
 use t3dd_settings::test_support::{interned, session_write};
 
 /// The path of the file for all the projects in the tests.
@@ -327,10 +327,7 @@ fn simulation_setting_refuses_all_projects() {
             ("gravity.on", SettingValue::Bool(false)),
         ],
     ));
-    let (registry, report) = match second.freeze() {
-        Ok(frozen) => frozen,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let (registry, report) = frozen(second);
     let refused: Vec<_> = report
         .file_errors
         .iter()
@@ -470,10 +467,7 @@ fn the_reading_bounds_never_come_from_the_all_projects_file() {
         )))
     );
     start.add_source_file(global);
-    let (_, report) = match start.freeze() {
-        Ok(frozen) => frozen,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let (_, report) = frozen(start);
     assert!(
         report
             .file_errors

@@ -346,16 +346,26 @@ mod tests {
         assert!((right + camera.framed_height()).abs() < 1e-4 && up == 0.0);
     }
 
+    /// A flight about to start now: the instant it starts, the instant `millis` milliseconds
+    /// after it, the default settings of navigation and a flight no key nor button holds.
+    fn flight_start() -> (Instant, impl Fn(u64) -> Instant, NavigationSettings, Flight) {
+        let start = Instant::now();
+        let later = move |millis| start + Duration::from_millis(millis);
+        (
+            start,
+            later,
+            NavigationSettings::default(),
+            Flight::default(),
+        )
+    }
+
     /// The keys fly only while a button holds the flight: out of it they are not taken (S kept
     /// then by a row the engine has not yet); held, they are, each image steps the ways held as
     /// far as the speed for the time passed (Shift faster, as held at the image, never more than
     /// the longest step); the flight ends with the button that holds it, not with another.
     #[test]
     fn the_keys_fly_only_while_a_button_holds_the_flight() {
-        let start = Instant::now();
-        let later = |millis| start + Duration::from_millis(millis);
-        let rules = NavigationSettings::default();
-        let mut flight = Flight::default();
+        let (start, later, rules, mut flight) = flight_start();
         assert!(
             !flight.key_down(Way::Back, KeyCode::KeyS, start),
             "S is the tool's"
@@ -415,10 +425,7 @@ mod tests {
     /// the keys were pressed.
     #[test]
     fn two_opposite_keys_play_no_step_and_the_flight_starts_when_one_is_let_go() {
-        let start = Instant::now();
-        let later = |millis| start + Duration::from_millis(millis);
-        let rules = NavigationSettings::default();
-        let mut flight = Flight::default();
+        let (start, later, rules, mut flight) = flight_start();
         flight.hold(ViewButton::Left);
         assert!(flight.key_down(Way::Forward, KeyCode::KeyW, start));
         assert!(flight.key_down(Way::Back, KeyCode::KeyS, start));

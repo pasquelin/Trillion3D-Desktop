@@ -600,11 +600,8 @@ mod tests {
     use t3dd_base::test_support::TestFolder;
     use t3dd_settings::Lookup;
 
-    use super::super::NO_MARK;
-    use super::super::tests::launch_in;
+    use super::super::tests::{launch_in, started_parts};
     use super::{pass_counts, with_conductor};
-    use crate::boot::files::host_storage;
-    use crate::boot::{ConductorLaunch, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
 
     /// Fixed (test): a count of passes of the propagation other than its declared default.
@@ -623,15 +620,7 @@ mod tests {
             "format = \"t3dd.settings.v1\"\n[values]\n\"ecs.spatial.depth_passes\" = {PASSES}\n"
         );
         let launch = launch_in(folder.path(), Some(&project));
-        let conductor = ConductorLaunch {
-            present: &[],
-            directory: t3dd_base::NO_MODULES,
-            mark: NO_MARK,
-            seed: None,
-            host_offers: Vec::new(),
-        };
-        let parts = start_parts(&launch, &conductor, host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let parts = started_parts(&launch, &super::super::conductor_without_modules());
         let registry = parts.service.registry();
         let Lookup::Found { key, .. } = registry
             .decl_index()

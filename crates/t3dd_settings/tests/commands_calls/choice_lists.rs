@@ -479,9 +479,9 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
     Ok(())
 }
 
-/// Writes the file of the project `text` and reads it again, alone.
+/// Writes the file of the project `text` and reads it again, alone; the answer of the reading.
 #[cfg(feature = "author-files")]
-fn reload_project(host: &mut Host, text: &str) -> Outcome {
+fn reload_project(host: &mut Host, text: &str) -> Outcome<Envelope> {
     use crate::host::project_path;
     use t3dd_settings::PROJECT_FILE;
     host.put(&project_path(PROJECT_FILE), text);
@@ -490,7 +490,7 @@ fn reload_project(host: &mut Host, text: &str) -> Outcome {
         &json!({ "path": format!("project:{PROJECT_FILE}") }).to_string(),
     );
     assert_eq!(reload.status, Status::Done, "{reload:?}");
-    Ok(())
+    Ok(reload)
 }
 
 #[cfg(feature = "author-files")]
@@ -597,9 +597,6 @@ fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcom
 #[cfg(feature = "author-files")]
 #[test]
 fn a_lowered_cap_names_the_last_file_that_imported_a_list() -> Outcome {
-    use crate::host::project_path;
-    use t3dd_settings::PROJECT_FILE;
-
     // Two files imported in turn give the session a list of 800 notes, the second after the
     // first: the path of each moves into the table of the files of the lists of the session.
     let mut host = capped_host(PROJECT_AT_2048);
@@ -613,12 +610,7 @@ fn a_lowered_cap_names_the_last_file_that_imported_a_list() -> Outcome {
     assert_eq!(count_of(&mut host, NOTES)?, 800);
     // The project lowers the cap: the list of the session is refused in the file it came from
     // last, and in no other.
-    host.put(&project_path(PROJECT_FILE), &capping_project(512));
-    let reload = host.run(
-        FileReloadCommand::NAME,
-        &json!({ "path": format!("project:{PROJECT_FILE}") }).to_string(),
-    );
-    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    let reload = reload_project(&mut host, &capping_project(512))?;
     let refused = refusals(&reload);
     assert!(
         refused.iter().any(|(name, code, message)| {

@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU64, Ordering as Order};
 use crate::error::BaseError;
 use crate::integer::{exact_u32_of_u64, greatest_common_divisor_u32, greatest_common_divisor_u128};
 use crate::text::{
-    DECIMAL_BASE, LeadingZeros, decimal_digits, parse_digits_wide, read_number, write_ascii,
+    DECIMAL_BASE, LeadingZeros, decimal_digits, display_written, parse_digits_wide, read_number,
     write_unsigned_decimal,
 };
 use crate::time::NS_PER_SECOND_SIGNED;
@@ -290,9 +290,7 @@ impl AtomicRate {
 
 impl fmt::Display for Rate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; RATE_TEXT_BYTES];
-        let len = self.write_text(&mut out);
-        write_ascii(&out[..len], f)
+        display_written(f, |out| self.write_text(out))
     }
 }
 

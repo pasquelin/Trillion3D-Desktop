@@ -6,7 +6,6 @@
 //! and the lane gives back its place, its flag and its case (amendment 48).
 
 mod bound;
-mod graph_slot;
 mod image_period;
 mod l4_common;
 mod l4_runs;

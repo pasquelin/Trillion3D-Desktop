@@ -11,8 +11,8 @@ use t3dd_settings::{
 };
 
 use crate::{
-    builder, entry, file, file_origin, freeze, key, names, position, prepared, run, swap_in, value,
-    write, write_in,
+    builder, entry, file, file_origin, freeze, frozen, key, names, position, prepared, run,
+    swap_in, value, write, write_in,
 };
 use t3dd_base::test_support::name_key;
 use t3dd_settings::test_support::{interned, memory_facts};
@@ -98,10 +98,8 @@ fn with_profiles(
     for parsed in files(&probe) {
         second.add_source_file(parsed);
     }
-    match second.freeze() {
-        Ok((registry, report)) => (registry, report.notes),
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    let (registry, report) = frozen(second);
+    (registry, report.notes)
 }
 
 #[test]
@@ -419,9 +417,7 @@ fn name_only_platform_reported() {
             max: None,
         },
     ));
-    let Ok((_, report)) = second.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (_, report) = frozen(second);
     let named: Vec<&str> = report
         .notes
         .iter()
@@ -804,10 +800,8 @@ fn limited_with(
     second.add_source_file(project);
     second.add_source_file(platform);
     more(&probe, &mut second);
-    match second.freeze() {
-        Ok((registry, report)) => (registry, report.notes),
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    let (registry, report) = frozen(second);
+    (registry, report.notes)
 }
 
 #[test]
@@ -888,9 +882,7 @@ fn file_value_refused_by_its_set_check() {
     ];
     let mut start = builder(HostProfile::Development);
     start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE, &lines));
-    let Ok((mut registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (mut registry, report) = frozen(start);
     let refused: Vec<(&str, t3dd_base::ErrorCode, u32)> = report
         .file_errors
         .iter()
@@ -954,9 +946,7 @@ fn profile_value_refused_by_its_set_check() {
     )];
     let mut start = builder(HostProfile::Development);
     start.add_source_file(parsed);
-    let Ok((mut registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (mut registry, report) = frozen(start);
     assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
     assert!(
         !report

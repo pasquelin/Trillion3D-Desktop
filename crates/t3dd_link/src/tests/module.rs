@@ -678,17 +678,24 @@ fn a_link_setting_change_allocates_nothing() -> Outcome {
     Ok(())
 }
 
+/// An endpoint opened with `settings`, what the opening left to read taken, the instant of that
+/// turn, and what tells the endpoint the changes of its settings.
+fn opened_and_told(settings: LinkSettings) -> Outcome<(Stepped, Told, Instant)> {
+    let mut stepped = Stepped::open(settings)?;
+    let start = Instant::now();
+    // What the opening left to read, taken.
+    stepped.turn_now(start)?;
+    let told = Told::over(&stepped.endpoint)?;
+    Ok((stepped, told, start))
+}
+
 /// Each value that takes effect without a restart changed alone — each list of scopes alone
 /// too —, then set back: each change is counted, rings the loop, and the loop holds it at its
 /// next turn.
 #[test]
 fn each_hot_link_setting_changed_alone_rings_the_loop() -> Outcome {
     let settings = LinkSettings::default();
-    let mut stepped = Stepped::open(settings.clone())?;
-    let start = Instant::now();
-    // What the opening left to read, taken.
-    stepped.turn_now(start)?;
-    let mut told = Told::over(&stepped.endpoint)?;
+    let (mut stepped, mut told, start) = opened_and_told(settings.clone())?;
     let alone = HOT_CHANGES.map(|change| {
         let mut changed = settings.clone();
         change(&mut changed);
@@ -718,11 +725,7 @@ fn each_hot_link_setting_changed_alone_rings_the_loop() -> Outcome {
 #[test]
 fn an_unchanged_link_set_rings_nothing() -> Outcome {
     let settings = LinkSettings::default();
-    let mut stepped = Stepped::open(settings.clone())?;
-    let start = Instant::now();
-    // What the opening left to read, taken.
-    stepped.turn_now(start)?;
-    let mut told = Told::over(&stepped.endpoint)?;
+    let (mut stepped, mut told, start) = opened_and_told(settings.clone())?;
     told.tell(&settings);
     assert_eq!(stepped.endpoint.hot_changes_written(), 0);
     stepped.turn_now(start)?;

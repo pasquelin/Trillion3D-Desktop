@@ -15,6 +15,7 @@ use holders::holders_of;
 use kinds::{Count, Follows, Mark, Note, Spot, Tally};
 use rounds::{MEASURED, WARM};
 use t3dd_base::test_support::allocations_of;
+use t3dd_ecs::deferred::SectionId;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::{test_rules, type_key, types_of};
 use t3dd_ecs::{
@@ -64,6 +65,21 @@ impl Keys {
             follows: type_key::<Follows>(world)?,
         })
     }
+}
+
+/// Pushes the counts `0..rows` in the column of `Count` of the section `section` of `batch`.
+fn push_counts(
+    batch: &mut CreationBatch,
+    section: SectionId,
+    keys: &Keys,
+    rows: u32,
+) -> Result<(), EcsError> {
+    for row in 0..rows {
+        batch
+            .column(section, keys.count)?
+            .push_reflected(&Count(row))?;
+    }
+    Ok(())
 }
 
 /// Fills `batch`, empty, with the shots of a step: a section of `rows` shots (a tally, a count
@@ -266,11 +282,7 @@ fn a_refused_batch_leaves_the_covered_rows_empty() -> Outcome {
     let keys = Keys::of(&world)?;
     let mut batch = CreationBatch::new(world.types());
     let counts = batch.section(&[keys.count])?;
-    for row in 0..4_u32 {
-        batch
-            .column(counts, keys.count)?
-            .push_reflected(&Count(row))?;
-    }
+    push_counts(&mut batch, counts, &keys, 4)?;
     batch.group(&[(counts, 0, 3)])?;
     assert_eq!(
         world.apply_creation_batch(&mut batch, BatchOrigin::World),
@@ -280,11 +292,7 @@ fn a_refused_batch_leaves_the_covered_rows_empty() -> Outcome {
     // rows the refused one covered never taken for rows of this one.
     batch.clear()?;
     let counts = batch.section(&[keys.count])?;
-    for row in 0..4_u32 {
-        batch
-            .column(counts, keys.count)?
-            .push_reflected(&Count(row))?;
-    }
+    push_counts(&mut batch, counts, &keys, 4)?;
     batch.group(&[(counts, 0, 2)])?;
     batch.group(&[(counts, 2, 2)])?;
     assert!(
@@ -314,11 +322,7 @@ fn a_batch_holding_reserved_handles_is_not_cleared() -> Outcome {
     let mut handles = [EntityHandle::DANGLING; 2];
     world.reserve_entities(&mut handles)?;
     batch.use_reserved(counts, &handles)?;
-    for row in 0..2 {
-        batch
-            .column(counts, keys.count)?
-            .push_reflected(&Count(row))?;
-    }
+    push_counts(&mut batch, counts, &keys, 2)?;
     batch.group(&[(counts, 0, 1)])?;
     batch.group(&[(counts, 1, 1)])?;
     assert_eq!(batch.clear(), Err(EcsError::Reserved));

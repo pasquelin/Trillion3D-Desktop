@@ -66,6 +66,26 @@ fn pass_tape(
     })
 }
 
+/// The tape of the pass 1 on `device`, writing `target` by a copy, then filling `scratch`.
+fn write_of(device: &GpuDevice, target: BufferId, scratch: BufferId) -> CommandTape {
+    pass_tape(device, 1, &[copy_access(target, true)], &[], scratch)
+}
+
+/// The tape of the pass 2 on `device`, reading `target` by a copy without a cut, then filling
+/// `scratch`.
+fn read_of(device: &GpuDevice, target: BufferId, scratch: BufferId) -> CommandTape {
+    pass_tape(device, 2, &[copy_access(target, false)], &[], scratch)
+}
+
+/// A device of the reference, the verifier on, with a target and a scratch buffer, and the tape
+/// of the pass 1 writing the target.
+fn written() -> (GpuDevice, BufferId, BufferId, CommandTape) {
+    let device = tracked_device();
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let write = write_of(&device, target, scratch);
+    (device, target, scratch, write)
+}
+
 /// A list on `device` declaring `tapes`, each with the mark of its head.
 fn list_of(device: &GpuDevice, tapes: &[(&CommandTape, PassKinds)]) -> BatchList {
     let mut list = BatchList::with_places(1, 0).declaring(PLACES);
@@ -83,6 +103,17 @@ fn judge(device: &GpuDevice, list: &BatchList, value: Option<u64>) -> Result<(),
         judged.sent(value);
     }
     Ok(())
+}
+
+/// Judges `list` on `device` while the next two borrows of the state are refused: the judgement
+/// answers `gpu.queue_busy`.
+#[track_caller]
+fn busy_after_two_refusals(device: &GpuDevice, list: &BatchList) {
+    device.verify.refuse_borrows(2);
+    assert_eq!(
+        device.verify.judge(device.queues(), list).err(),
+        Some(GpuError::QueueBusy)
+    );
 }
 
 /// The codes of the faults of the ring, since the opening.
@@ -110,10 +141,8 @@ const COPY_CUT: SyncCut = SyncCut::Stages {
 /// the refusal comes.
 #[test]
 fn verifier_refuses_missing_cut_on_every_backend() {
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
-    let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    let (device, target, scratch, write) = written();
+    let read = read_of(&device, target, scratch);
     let refused = judge(
         &device,
         &list_of(
@@ -176,10 +205,8 @@ fn verifier_refuses_missing_cut_on_every_backend() {
 /// after the write goes. Fault seen failing: the mark taken out, the read is refused.
 #[test]
 fn a_head_cut_counts_as_the_border_cut() {
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
-    let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    let (device, target, scratch, write) = written();
+    let read = read_of(&device, target, scratch);
     judge(
         &device,
         &list_of(
@@ -204,10 +231,8 @@ fn a_head_cut_counts_as_the_border_cut() {
 /// ordered after, and says it reads what nothing wrote (`gpu.read_before_written`).
 #[test]
 fn a_list_not_sent_is_undone() {
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
-    let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    let (device, target, scratch, write) = written();
+    let read = read_of(&device, target, scratch);
     judge(
         &device,
         &list_of(&device, &[(&write, PassKinds::NONE)]),
@@ -240,7 +265,7 @@ fn verifier_says_alias_read_and_retired_faults() {
         )
         .unwrap_or_else(|error| panic!("a read said: {error}"));
     }
-    let declared = pass_tape(&device, 2, &[copy_access(gone, false)], &[], scratch);
+    let declared = read_of(&device, gone, scratch);
     device
         .destroy(DeviceObject::Buffer(gone))
         .unwrap_or_else(|error| panic!("a destruction: {error}"));
@@ -365,9 +390,7 @@ fn declared_entry_full_refuses_its_image() {
 /// to reread once it is given back.
 #[test]
 fn a_judgement_while_held_is_busy() {
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let (device, _, _, write) = written();
     let list = list_of(&device, &[(&write, PassKinds::NONE)]);
     let held = device
         .verify
@@ -424,9 +447,7 @@ fn the_status_says_the_check_of_the_declared_accesses() {
 fn verifier_runs_with_parallel_recording() {
     /// Fixed (test): the threads that record.
     const RECORDERS: u32 = 4;
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let (device, target, scratch, write) = written();
     let reads: Vec<CommandTape> = std::thread::scope(|scope| {
         let recorders: Vec<_> = (0..RECORDERS)
             .map(|rank| {
@@ -497,7 +518,7 @@ fn verifier_sees_a_folded_wait_forgotten() {
     let write = crate::encode::tests::copy_tape(&device, &header, |recorder| {
         recorder.fill_buffer(whole(scratch, 16), 1);
     });
-    let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    let read = read_of(&device, target, scratch);
     let forgotten = list_of(
         &device,
         &[(&write, PassKinds::NONE), (&read, PassKinds::ALL)],
@@ -937,20 +958,14 @@ fn a_case_of_subresource_holds_eight_bytes() {
 /// withdrawn, a reread for nothing; the word cleared at a success, the refusal is lost.
 #[test]
 fn a_judgement_refused_once_tries_again_behind_its_mark() {
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let (device, _, _, write) = written();
     let list = list_of(&device, &[(&write, PassKinds::NONE)]);
     device.verify.refuse_borrows(1);
     let judged = device.verify.judge(device.queues(), &list);
     assert!(matches!(judged, Ok(Some(_))), "{:?}", judged.as_ref().err());
     drop(judged);
     assert!(!device.verify.take_contended(), "its own mark withdrawn");
-    device.verify.refuse_borrows(2);
-    assert_eq!(
-        device.verify.judge(device.queues(), &list).err(),
-        Some(GpuError::QueueBusy)
-    );
+    busy_after_two_refusals(&device, &list);
     device.verify.refuse_borrows(1);
     let judged = device.verify.judge(device.queues(), &list);
     assert!(matches!(judged, Ok(Some(_))), "{:?}", judged.as_ref().err());
@@ -965,16 +980,10 @@ fn a_judgement_refused_once_tries_again_behind_its_mark() {
 /// refusal returned at once, the mark is still there after it.
 #[test]
 fn a_refused_list_rereads_for_a_judgement_refused_meanwhile() {
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
-    let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    let (device, target, scratch, write) = written();
+    let read = read_of(&device, target, scratch);
     let alone = list_of(&device, &[(&write, PassKinds::NONE)]);
-    device.verify.refuse_borrows(2);
-    assert_eq!(
-        device.verify.judge(device.queues(), &alone).err(),
-        Some(GpuError::QueueBusy)
-    );
+    busy_after_two_refusals(&device, &alone);
     let mut faulty = list_of(
         &device,
         &[(&write, PassKinds::NONE), (&read, PassKinds::NONE)],
@@ -1132,8 +1141,8 @@ fn tracking_turned_on_while_running_judges_from_the_next_service_point() {
     let scratch = buffer(&device);
     let before = buffer(&device);
     let unordered = |target| {
-        let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
-        let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+        let write = write_of(&device, target, scratch);
+        let read = read_of(&device, target, scratch);
         list_of(
             &device,
             &[(&write, PassKinds::NONE), (&read, PassKinds::NONE)],
@@ -1257,15 +1266,9 @@ fn tracking_turned_on_again_forgets_what_it_did_not_judge() {
 /// the service point answers that nothing is to reread.
 #[test]
 fn giving_the_state_back_rereads_for_a_judgement_refused() {
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let (device, _, _, write) = written();
     let list = list_of(&device, &[(&write, PassKinds::NONE)]);
-    device.verify.refuse_borrows(2);
-    assert_eq!(
-        device.verify.judge(device.queues(), &list).err(),
-        Some(GpuError::QueueBusy)
-    );
+    busy_after_two_refusals(&device, &list);
     device.verify.want_tracking(false);
     assert!(
         device.verify.serve(),
@@ -1318,10 +1321,8 @@ fn tracking_waits_for_the_ring_read_by_a_command() {
 /// failing: the store left out, the verifier still says it judges, its state empty.
 #[test]
 fn a_service_point_turns_the_verifier_off() {
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
-    let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    let (device, target, scratch, write) = written();
+    let read = read_of(&device, target, scratch);
     let refused = judge(
         &device,
         &list_of(
@@ -1499,15 +1500,9 @@ fn a_refusal_while_reserved_gives_everything_back() {
 /// `take_contended` reading them no more, the list deposited never sent.
 #[test]
 fn a_refusal_while_reserved_rereads_for_a_judgement_refused() {
-    let device = tracked_device();
-    let (target, scratch) = (buffer(&device), buffer(&device));
-    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let (device, _, _, write) = written();
     let list = list_of(&device, &[(&write, PassKinds::NONE)]);
-    device.verify.refuse_borrows(2);
-    assert_eq!(
-        device.verify.judge(device.queues(), &list).err(),
-        Some(GpuError::QueueBusy)
-    );
+    busy_after_two_refusals(&device, &list);
     device.verify.want_tracking(false);
     device.verify.want_tracking(true);
     refuse_reservation_after(0);

@@ -13,7 +13,7 @@ use t3dd_frame::settings::FrameCommandSettings;
 use t3dd_frame::step::StepSystem;
 use t3dd_frame::track::TrackState;
 
-use super::bench::{Bench, result_of};
+use super::bench::{Bench, assert_failed, result_of};
 use super::tally::Tally;
 use crate::l2_common::within;
 
@@ -100,8 +100,7 @@ fn a_check_asks_a_pause_and_its_bound() {
         let track = bench.track_with("l6b.check.refused", false, &[]);
         let call = bench.call(track, FrameIdleCheckCommand::NAME, r#"{"ticks":4}"#);
         let answer = bench.final_answer(call);
-        assert_eq!(answer.status, Status::Failed, "{answer:?}");
-        assert_eq!(answer.error_code(), Some(control_codes::NOT_PAUSED));
+        assert_failed(&answer, control_codes::NOT_PAUSED);
         // Past `frame.command.idle_check_max_ticks`, within the range of the argument.
         let over = FrameCommandSettings::default().idle_check_max_ticks + 1;
         let call = bench.call(
@@ -110,11 +109,7 @@ fn a_check_asks_a_pause_and_its_bound() {
             &format!(r#"{{"ticks":{over}}}"#),
         );
         let answer = bench.final_answer(call);
-        assert_eq!(answer.status, Status::Failed, "{answer:?}");
-        assert_eq!(
-            answer.error_code(),
-            Some(t3dd_command::codes::INVALID_ARGUMENTS)
-        );
+        assert_failed(&answer, t3dd_command::codes::INVALID_ARGUMENTS);
     });
 }
 

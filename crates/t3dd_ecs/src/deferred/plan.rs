@@ -1520,6 +1520,49 @@ impl Planner<'_> {
         true
     }
 
+    /// Whether the check of the records keeps the change of `kind` to the component `key` of
+    /// `entity`, asked by `system` (`keeps`).
+    #[inline]
+    fn keeps_change(
+        &mut self,
+        system: SystemId,
+        kind: RecordKind,
+        entity: EntityHandle,
+        key: ComponentKey,
+    ) -> bool {
+        let record = DeferredRecord {
+            kind,
+            entity: Some(entity),
+            key: Some(key),
+        };
+        self.keeps(system, record)
+    }
+
+    /// Where the entity `entity`, found at `location` (`None` when it is not live), is when a
+    /// change of `kind` to its component `key` is admitted: refused and counted for an entity
+    /// not live, left for an entity of another machine (`foreign`), then as the check of the
+    /// records says (`keeps_change`); `None` for a change not admitted.
+    #[inline]
+    fn admitted(
+        &mut self,
+        system: SystemId,
+        location: Option<Location>,
+        kind: RecordKind,
+        entity: EntityHandle,
+        key: ComponentKey,
+    ) -> Result<Option<Location>, EcsError> {
+        let Some(location) = location else {
+            self.refused();
+            return Ok(None);
+        };
+        if self.foreign(location)? {
+            return Ok(None);
+        }
+        Ok(self
+            .keeps_change(system, kind, entity, key)
+            .then_some(location))
+    }
+
     /// Where the live entity `entity` is; `None` for an entity that is not live.
     fn live(&self, entity: EntityHandle) -> Option<Location> {
         self.entities.locate(entity).ok()
@@ -1812,12 +1855,7 @@ impl Planner<'_> {
                 if self.foreign(location)? {
                     return Ok(());
                 }
-                let record = DeferredRecord {
-                    kind: RecordKind::Remove,
-                    entity: Some(entity),
-                    key: Some(key),
-                };
-                if self.keeps(cx.system, record) {
+                if self.keeps_change(cx.system, RecordKind::Remove, entity, key) {
                     self.remove(cx, entity, location, key)?;
                 }
             }
@@ -2117,21 +2155,10 @@ impl Planner<'_> {
         copy: bool,
         kind: RecordKind,
     ) -> Result<(), EcsError> {
-        let Some(location) = self.live(target) else {
-            self.refused();
+        let live = self.live(target);
+        let Some(location) = self.admitted(cx.system, live, kind, target, key)? else {
             return Ok(());
         };
-        if self.foreign(location)? {
-            return Ok(());
-        }
-        let record = DeferredRecord {
-            kind,
-            entity: Some(target),
-            key: Some(key),
-        };
-        if !self.keeps(cx.system, record) {
-            return Ok(());
-        }
         self.insert_kept(
             cx,
             Insertion {
@@ -2462,21 +2489,11 @@ impl Planner<'_> {
         path: u32,
         handle: EntityHandle,
     ) -> Result<(), EcsError> {
-        let Some(location) = self.live(entity) else {
-            self.refused();
+        let live = self.live(entity);
+        let Some(location) = self.admitted(cx.system, live, RecordKind::SetRef, entity, key)?
+        else {
             return Ok(());
         };
-        if self.foreign(location)? {
-            return Ok(());
-        }
-        let record = DeferredRecord {
-            kind: RecordKind::SetRef,
-            entity: Some(entity),
-            key: Some(key),
-        };
-        if !self.keeps(cx.system, record) {
-            return Ok(());
-        }
         let decl = self.cells.types.decl(key)?;
         // A path that cannot lead to a reference to an entity of this type is refused here,
         // counted: the replay of the store never meets it (amendment 23 point 1).
@@ -2559,19 +2576,12 @@ impl Planner<'_> {
         key: ComponentKey,
         index: u32,
     ) -> Result<(), EcsError> {
-        let (Some(location), Some(_)) = (self.live(source), self.live(target)) else {
-            self.refused();
-            return Ok(());
-        };
-        if self.foreign(location)? {
-            return Ok(());
-        }
-        let record = DeferredRecord {
-            kind: RecordKind::Relate,
-            entity: Some(source),
-            key: Some(key),
-        };
-        if !self.keeps(cx.system, record) {
+        // Both ends live, or the link is refused.
+        let live = self.live(source).filter(|_| self.live(target).is_some());
+        if self
+            .admitted(cx.system, live, RecordKind::Relate, source, key)?
+            .is_none()
+        {
             return Ok(());
         }
         let decl = self.cells.types.decl(key)?;
@@ -2632,12 +2642,7 @@ impl Planner<'_> {
         {
             return Ok(());
         }
-        let record = DeferredRecord {
-            kind: RecordKind::Unrelate,
-            entity: Some(source),
-            key: Some(key),
-        };
-        if !self.keeps(cx.system, record) {
+        if !self.keeps_change(cx.system, RecordKind::Unrelate, source, key) {
             return Ok(());
         }
         let unlinked = self

@@ -972,6 +972,26 @@ fn token_of(registry: &Registry, envelope: &Envelope) -> Outcome<u64> {
     Ok(u64::from_str_radix(token, 16)?)
 }
 
+/// `source` subscribed directly to the topics `names`: their numbers, in the order of
+/// `names`, the subscription, and the sorter of the events.
+pub(crate) fn subscribed<const N: usize>(
+    registry: &Registry,
+    source: crate::ids::SourceId,
+    names: [&str; N],
+) -> Outcome<(
+    [crate::events::TopicId; N],
+    crate::events::SubscriptionId,
+    crate::events::EventSorter,
+)> {
+    let mut topics = [crate::events::TopicId(0); N];
+    for (topic, name) in topics.iter_mut().zip(names) {
+        *topic = registry.topic(name).ok_or(name)?;
+    }
+    let subscription = registry.subscribe(source, &topics).ok_or("subscribed")?;
+    let sorter = registry.event_sorter().ok_or("a sorter")?;
+    Ok((topics, subscription, sorter))
+}
+
 /// The interface of the editor.
 pub(crate) fn interface() -> CallSource {
     CallSource::interface(1)
@@ -1129,4 +1149,124 @@ pub(crate) fn count_service_wakes(
         "the registry had a waker of the service already"
     );
     wakes
+}
+
+/// The arguments of `event.subscribe` for the topic `job.finished` alone.
+pub(crate) const FINISHED_TOPICS: &str = r#"{"topics":["job.finished"]}"#;
+
+/// The answer of `request`, called by `source` and answered at once.
+pub(crate) fn request_at_once(
+    registry: &Registry,
+    source: &mut CallSource,
+    request: crate::gate::CallRequest<'_>,
+) -> Outcome<Box<Envelope>> {
+    Ok(crate::test_support::answered_now(
+        registry, source, request,
+    )?)
+}
+
+/// The answer of `name` with `args`, called by `source` and answered at once.
+pub(crate) fn called_at_once(
+    registry: &Registry,
+    source: &mut CallSource,
+    name: &str,
+    args: &str,
+) -> Outcome<Box<Envelope>> {
+    request_at_once(registry, source, crate::gate::CallRequest::json(name, args))
+}
+
+/// The answer of `request`, called by the local source `local` and answered at once.
+pub(crate) fn local_at_once(
+    registry: &Registry,
+    local: &mut crate::endpoint::LocalSource,
+    request: crate::gate::CallRequest<'_>,
+) -> Outcome<Box<Envelope>> {
+    let name = request.name;
+    Ok(crate::test_support::ready_now(
+        local.call(registry, request),
+        name,
+    )?)
+}
+
+/// Subscribes `source` to `topics` (the arguments of `event.subscribe`) by a call, answered at
+/// once and done.
+#[track_caller]
+pub(crate) fn subscribe_by_call(
+    registry: &Registry,
+    source: &mut CallSource,
+    topics: &str,
+) -> Outcome {
+    let subscribed = called_at_once(registry, source, crate::EVENT_SUBSCRIBE, topics)?;
+    assert_eq!(
+        subscribed.status,
+        crate::envelope::Status::Done,
+        "{subscribed:?}"
+    );
+    Ok(())
+}
+
+/// What `session.export_script` gives back to `source` for `args`: a result joined means the
+/// export was done.
+pub(crate) fn exported_with(
+    registry: &Registry,
+    source: &mut CallSource,
+    args: &str,
+) -> Outcome<crate::scripts::ExportResult> {
+    let envelope = called_at_once(registry, source, "session.export_script", args)?;
+    export_of(&envelope)
+}
+
+/// The result `envelope` of `session.export_script` carries: joined means the export was done.
+pub(crate) fn export_of(envelope: &Envelope) -> Outcome<crate::scripts::ExportResult> {
+    Ok(envelope
+        .result_as::<crate::scripts::ExportResult>()
+        .cloned()
+        .ok_or_else(|| format!("no script: {envelope:?}"))?)
+}
+
+/// The script `session.export_script` gives back to `source`, with no argument.
+pub(crate) fn exported_script(registry: &Registry, source: &mut CallSource) -> Outcome<String> {
+    Ok(exported_with(registry, source, "{}")?.script)
+}
+
+/// Runs jobs and steps, at most `rounds` times, until the envelope of `invocation` comes
+/// back over; gives it back.
+pub(crate) fn run_until_answered(
+    registry: &Registry,
+    runner: &HeldJobs,
+    track: &mut Track,
+    invocation: crate::ids::InvocationId,
+    rounds: usize,
+) -> Option<Box<Envelope>> {
+    let mut answers = KeptAnswers::default();
+    for _ in 0..rounds {
+        runner.run_once(registry);
+        track.step(registry);
+        if let Some(envelope) = answers.take_final(registry, invocation) {
+            return Some(envelope);
+        }
+    }
+    None
+}
+
+/// Runs `script` by `script.run` as soon as it can (`asap`), checked pending, then jobs and
+/// steps at most `rounds` times until its report: the report.
+#[track_caller]
+pub(crate) fn run_script_asap(
+    registry: &Registry,
+    runner: &HeldJobs,
+    track: &mut Track,
+    source: &mut CallSource,
+    script: &str,
+    rounds: usize,
+) -> Outcome<Box<Envelope>> {
+    let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
+    let pending = called_at_once(registry, source, "script.run", &args)?;
+    assert_eq!(
+        pending.status,
+        crate::envelope::Status::Pending,
+        "{pending:?}"
+    );
+    let report = run_until_answered(registry, runner, track, pending.invocation, rounds);
+    Ok(report.ok_or("a report")?)
 }

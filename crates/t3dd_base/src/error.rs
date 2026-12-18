@@ -98,9 +98,17 @@ pub struct CodeList {
 /// ```
 ///
 /// Written `error_codes! { list NAME; ... }`, it makes only the `CodeList` named `NAME`: a
-/// second list in the same module, outside `ALL` and `LIST`.
+/// second list in the same module, outside `ALL` and `LIST`. Written
+/// `error_codes! { codes NAME; ... }`, it makes only the list of the codes named `NAME`, without
+/// their descriptions: the codes of a domain no host registers.
 #[macro_export]
 macro_rules! error_codes {
+    (codes $all:ident; $(#[doc = $first:literal] $(#[doc = $more:literal])* $vis:vis $name:ident = $text:literal;)+) => {
+        $($crate::error_code!(#[doc = $first] $(#[doc = $more])* $vis $name = $text);)+
+
+        /// Every code of this list, in the order of its declaration.
+        pub static $all: &[&$crate::ErrorCode] = &[$(&$name),+];
+    };
     (list $list:ident; $(#[doc = $first:literal] $(#[doc = $more:literal])* $vis:vis $name:ident = $text:literal;)+) => {
         $($crate::error_code!(#[doc = $first] $(#[doc = $more])* $vis $name = $text);)+
 

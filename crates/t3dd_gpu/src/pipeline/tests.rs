@@ -77,6 +77,22 @@ fn device() -> GpuDevice {
     device_with(adapter_on(ApiFamily::Vulkan), &DeviceOptions::default())
 }
 
+/// A device of the reference of Vulkan's column whose watchers hold the fewest ends
+/// (`gpu.pipeline.ends_per_watcher` at its lowest), its creations run by the test.
+fn device_with_lowest_ends() -> GpuDevice {
+    let options = DeviceOptions {
+        pipelines: PipelineOptions {
+            pipeline: GpuPipelineSettings {
+                ends_per_watcher: crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST,
+                ..GpuPipelineSettings::default()
+            },
+            ..PipelineOptions::default()
+        },
+        ..DeviceOptions::default()
+    };
+    device_with(adapter_on(ApiFamily::Vulkan), &options)
+}
+
 /// Runs every creation waiting, as the works would.
 fn run_all(device: &GpuDevice) {
     while device.creation_step() == CreationStep::Ran {}
@@ -584,17 +600,7 @@ fn pipeline_end_wakes_its_watcher() {
 #[test]
 fn full_end_queue_asks_a_full_reread() {
     let sealed = package();
-    let options = DeviceOptions {
-        pipelines: PipelineOptions {
-            pipeline: GpuPipelineSettings {
-                ends_per_watcher: crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST,
-                ..GpuPipelineSettings::default()
-            },
-            ..PipelineOptions::default()
-        },
-        ..DeviceOptions::default()
-    };
-    let device = device_with(adapter_on(ApiFamily::Vulkan), &options);
+    let device = device_with_lowest_ends();
     let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
     let asked = crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST + 1;
     let ids: Vec<_> = (0..asked)
@@ -653,17 +659,7 @@ fn a_full_table_says_so_through_the_handle() {
 #[test]
 fn an_end_between_two_steps_of_take_is_never_lost() {
     let sealed = package();
-    let options = DeviceOptions {
-        pipelines: PipelineOptions {
-            pipeline: GpuPipelineSettings {
-                ends_per_watcher: crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST,
-                ..GpuPipelineSettings::default()
-            },
-            ..PipelineOptions::default()
-        },
-        ..DeviceOptions::default()
-    };
-    let device = Arc::new(device_with(adapter_on(ApiFamily::Vulkan), &options));
+    let device = Arc::new(device_with_lowest_ends());
     let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
     let full = crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST;
     for _ in 0..full {

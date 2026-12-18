@@ -1369,6 +1369,22 @@ mod tests {
         }
     }
 
+    /// The settings read with the one setting `setting` (its name without the prefix, as
+    /// `params::RUN_SETTING`) set to `value`, the others left to their defaults, in a trial or not
+    /// (`trial`); `None` when they are refused.
+    fn params_with(trial: bool, setting: &str, value: &str) -> Option<Params> {
+        let key = format!("{}{setting}", params::PREFIX);
+        params::read_in(trial, &|name| Ok((name == key).then(|| value.to_owned()))).ok()
+    }
+
+    /// The bench holding the settings of [`params_with`], as the launcher holds them once read.
+    fn bench_with(trial: bool, setting: &str, value: &str) -> PrepOrdonnanceur {
+        PrepOrdonnanceur {
+            params: params_with(trial, setting, value),
+            ..PrepOrdonnanceur::default()
+        }
+    }
+
     /// The command of `run`, as the bench writes it (`Bench::launch`), for settings that name it
     /// (`RUN`).
     fn launch_of(run: Run) -> String {
@@ -1376,14 +1392,7 @@ mod tests {
             .iter()
             .find(|(r, _, _)| *r == run)
             .map_or("", |(_, name, _)| *name);
-        let read = params::read_in(false, &|key| {
-            Ok((key == format!("{}RUN", params::PREFIX)).then(|| name.to_owned()))
-        });
-        PrepOrdonnanceur {
-            params: read.ok(),
-            ..PrepOrdonnanceur::default()
-        }
-        .launch()
+        bench_with(false, params::RUN_SETTING, name).launch()
     }
 
     /// The probe is built for the host read, at its level, never for a host written here.
@@ -1421,20 +1430,7 @@ mod tests {
 
     #[test]
     fn a_bridle_reads_as_its_run_says() {
-        let with_run = |run: &str| {
-            let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
-            let params = params::read_in(true, &move |name| {
-                Ok(table
-                    .iter()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.clone()))
-            })
-            .ok();
-            PrepOrdonnanceur {
-                params,
-                ..PrepOrdonnanceur::default()
-            }
-        };
+        let with_run = |run: &str| bench_with(true, params::RUN_SETTING, run);
         let utility = json!({ "class_of_the_main_thread": "utility" });
         let interactive = json!({ "class_of_the_main_thread": "interactive" });
         assert!(
@@ -1467,16 +1463,9 @@ mod tests {
     #[test]
     fn only_the_runs_that_refuse_say_they_refuse() {
         let said = |run: &str| {
-            let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
-            params::read_in(true, &move |name| {
-                Ok(table
-                    .iter()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.clone()))
-            })
-            .ok()
-            .and_then(|p| probe_args_with_reference(&p, Err("a test".to_owned())).err())
-            .and_then(|why| why.as_str().map(str::to_owned))
+            params_with(true, params::RUN_SETTING, run)
+                .and_then(|p| probe_args_with_reference(&p, Err("a test".to_owned())).err())
+                .and_then(|why| why.as_str().map(str::to_owned))
         };
         assert!(said("bridled-background").is_some_and(|w| w.contains("refuses to start")));
         assert!(said("low-power-on-mains").is_some_and(|w| w.contains("refuses to start")));
@@ -1511,17 +1500,8 @@ mod tests {
 
     #[test]
     fn only_the_calm_run_asks_the_comparison() {
-        let options = |run: &str| {
-            let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
-            params::read_in(true, &move |name| {
-                Ok(table
-                    .iter()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.clone()))
-            })
-            .ok()
-            .map(|p| aprobe_args(&p))
-        };
+        let options =
+            |run: &str| params_with(true, params::RUN_SETTING, run).map(|p| aprobe_args(&p));
         let asks = |run: &str| {
             options(run).map(|args| args.iter().any(|(o, _)| *o == probe_options::LEVEL_STARTS))
         };
@@ -1619,15 +1599,7 @@ mod tests {
             params::PREFIX,
             params::SECOND_PASS.join(",")
         )));
-        let bench = |parts: &str| {
-            let read = params::read_in(false, &|name| {
-                Ok((name == format!("{}PARTS", params::PREFIX)).then(|| parts.to_owned()))
-            });
-            PrepOrdonnanceur {
-                params: read.ok(),
-                ..PrepOrdonnanceur::default()
-            }
-        };
+        let bench = |parts: &str| bench_with(false, params::PARTS_SETTING, parts);
         let second = bench("C4,C5,D2nd");
         assert_eq!(second.default_output(), SECOND_PASS_OUTPUT);
         assert_eq!(second.launch(), second_pass);

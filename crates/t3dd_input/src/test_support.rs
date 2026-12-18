@@ -5,8 +5,9 @@ use t3dd_tasks::test_support::start_without_workers;
 use t3dd_tasks::{NativeThreads, Scheduler};
 use t3dd_topology::test_support::one_level_machine;
 
+use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::InputRecord;
-use crate::ring::InputRings;
+use crate::ring::{EventTime, InputRings, ProducerRing};
 
 use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
 
@@ -34,4 +35,24 @@ pub(crate) fn drained(rings: &mut InputRings, now: u64) -> Vec<InputRecord> {
     let mut seen = Vec::new();
     rings.drain(Nanos(now), &mut |record| seen.push(*record));
     seen
+}
+
+/// A device of `kind` named `name`, attached by `ring` for `window`, received at `ns`.
+pub(crate) fn attached(
+    ring: &mut ProducerRing,
+    kind: DeviceKind,
+    path: InputPath,
+    name: &str,
+    window: u32,
+    ns: u64,
+) -> Outcome<AttachedDevice> {
+    Ok(ring
+        .attach(
+            kind,
+            path,
+            t3dd_collections::intern(name)?,
+            window,
+            EventTime::received(Nanos(ns)),
+        )
+        .map_err(|refusal| format!("{refusal:?}"))?)
 }

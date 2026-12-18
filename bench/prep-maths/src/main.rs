@@ -900,19 +900,6 @@ mod tests {
     }
 
     #[test]
-    fn the_variants_take_turns() {
-        let order = |run| bench_runner::variant_order(3, run).collect::<Vec<_>>();
-        assert_eq!(order(0), vec![0, 1, 2]);
-        assert_eq!(order(1), vec![1, 2, 0]);
-        assert_eq!(order(2), vec![2, 0, 1]);
-        assert_eq!(order(3), vec![0, 1, 2]);
-        assert_eq!(
-            bench_runner::variant_order(1, 5).collect::<Vec<_>>(),
-            vec![0]
-        );
-    }
-
-    #[test]
     fn merging_refuses_runs_that_differ() {
         let run = |id: &str, n: u64| {
             json!({ "cases": [{ "id": id, "check_failed": [], "timings": [
@@ -1047,22 +1034,6 @@ mod tests {
                 &json!({ "cases": [{ "id": "k", "check_failed": [] }] })
             )
             .is_err()
-        );
-    }
-
-    #[test]
-    fn samples_are_split_over_the_runs() {
-        assert_eq!(
-            (0..3)
-                .map(|r| bench_runner::share_of_run(21, 3, r))
-                .sum::<u64>(),
-            21
-        );
-        assert_eq!(
-            (0..4)
-                .map(|r| bench_runner::share_of_run(21, 4, r))
-                .collect::<Vec<_>>(),
-            vec![6, 5, 5, 5]
         );
     }
 

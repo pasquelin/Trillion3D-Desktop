@@ -426,13 +426,10 @@ mod tests {
         ];
         let mut app = package("app", &[("render", &["graphics?/metal"]), ("default", &[])]);
         app.dependencies.push(Dependency {
-            name: "gpu".to_owned(),
             rename: Some("graphics".to_owned()),
-            kind: DependencyKind::Normal,
             optional: true,
-            features: Vec::new(),
             default_features: false,
-            target: None,
+            ..Dependency::of_test("gpu", DependencyKind::Normal, &[])
         });
         vec![gpu, app]
     }
@@ -554,16 +551,9 @@ mod tests {
         );
         gpu.platform_features = vec![mark("metal", &["macos"], Some(DESIGN))];
         let declaration = |features: &[&str], default_features, target: Option<&str>| Dependency {
-            name: "gpu".to_owned(),
-            rename: None,
-            kind: DependencyKind::Normal,
-            optional: false,
-            features: features
-                .iter()
-                .map(|feature| (*feature).to_owned())
-                .collect(),
             default_features,
             target: target.map(str::to_owned),
+            ..Dependency::of_test("gpu", DependencyKind::Normal, features)
         };
         let leaks = |dependency: Dependency| {
             let mut app = package("app", &[]);

@@ -7,8 +7,29 @@
 pub(crate) mod display;
 pub(crate) mod window;
 
+use t3dd_command::CommandError;
+
+use crate::client::{WindowChange, WindowId};
+use window::{SetArgs, SetValues, window_of};
+
 pub(crate) use set::{SET, TOPICS};
 pub(crate) use window::{STATE_RESOURCE, WINDOW_RESOURCES, WindowState};
+
+/// The checks of `window.set`, its command and its plan alike, in their order: the module
+/// serving, the window named, its view read after its waiting requests, the changes read from
+/// the arguments, then checked against the window and the displays. Gives the window, the
+/// changes and the values of before; nothing is sent.
+fn checked_window_set(
+    state: &WindowState,
+    args: &SetArgs,
+) -> Result<(WindowId, Vec<WindowChange>, SetValues), CommandError> {
+    state.serving()?;
+    let id = window_of(&args.id)?;
+    let (view, pending) = state.view_for_set(id)?;
+    let changes = args.changes(state)?;
+    let before = state.checked_set(&view, pending, &changes)?;
+    Ok((id, changes, before))
+}
 
 /// The commands and topics of the domain `window`.
 ///
@@ -21,13 +42,14 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
+    use super::checked_window_set;
     use super::display::{DisplayEntry, DisplayList};
     use super::window::{
         DisplayReread, SetArgs, SetValues, WindowCreated, WindowDestroyed, WindowEntry, WindowList,
         WindowSetResult, WindowState, WindowStatus, id_text, mode_arg, refused, spec_of,
         unknown_display, window_of,
     };
-    use crate::client::{WindowChange, WindowSpec};
+    use crate::client::WindowSpec;
     use crate::codes::{
         BUSY, FOCUS_REFUSED, LOOP_FAILED, NO_DISPLAY, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY,
     };
@@ -203,11 +225,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         *result = ctx.with_module_state::<WindowState, _>(|state| {
-            state.serving()?;
-            let id = window_of(&args.id)?;
-            let (view, pending) = state.view_for_set(id)?;
-            let changes = args.changes(state)?;
-            let before = state.checked_set(&view, pending, &changes)?;
+            let (id, changes, before) = checked_window_set(state, args)?;
             state
                 .client
                 .request_changes(id, &changes)
@@ -224,14 +242,8 @@ mod set {
     /// What `window.set` would ask: the changes checked, none sent.
     #[plan]
     fn window_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let changes = ctx.with_module_state::<WindowState, _>(|state| {
-            state.serving()?;
-            let id = window_of(&args.id)?;
-            let (view, pending) = state.view_for_set(id)?;
-            let changes = args.changes(state)?;
-            state.checked_set(&view, pending, &changes)?;
-            Ok::<Vec<WindowChange>, CommandError>(changes)
-        })??;
+        let (_, changes, _) =
+            ctx.with_module_state::<WindowState, _>(|state| checked_window_set(state, args))??;
         Ok(Plan {
             summary: format!("{} changes would be asked of the loop", changes.len()),
             ..Plan::default()

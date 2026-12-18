@@ -545,9 +545,7 @@ fn a_requested_image_the_scheduler_refuses_leaves_once_it_is_taken() {
         assert_eq!(shown.count(), 0);
         // The graph back: the stage, which took the request as answered, is asked again, and
         // one image leaves.
-        if let Err(refused) = rig.scheduler.install_graph(graph, kept) {
-            panic!("not installed again: {}", refused.error);
-        }
+        t3dd_tasks::test_support::install_bound(&rig.scheduler, graph, kept);
         rig.play_steps(start, 1, 9);
         assert_eq!(shown.count(), 1);
         // Once for the request, once again after the refusal, and no more.

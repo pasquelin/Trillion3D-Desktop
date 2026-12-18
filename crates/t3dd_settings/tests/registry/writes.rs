@@ -7,7 +7,8 @@ use t3dd_settings::{
     Address, CommandLineSetting, EntryValue, FieldBits, FieldIndex, FileEntry, FileLayer,
     ParsedSettingsFile, ProfileDef, PublishTarget, Refusal, ReloadTarget, Reloaded, ReplyOutcome,
     SettingTarget, SettingType, SettingValue, SettingsBatch, SettingsEntry, SettingsPublisher,
-    Source, SourceSnapshot, VersionOut, WriteRequest, WriteStatus, codes, prepare_source,
+    SettingsRegistry, Source, SourceSnapshot, VersionOut, WriteRequest, WriteStatus, codes,
+    prepare_source,
 };
 
 use t3dd_settings::test_support::frees_counted;
@@ -342,7 +343,14 @@ fn not_writable_by_player_in_shipped_game() {
 #[test]
 fn unknown_name_gets_close_names() {
     let mut registry = freeze(builder(HostProfile::Development));
-    let outcome = write(&mut registry, "shadow.cascdes", SettingValue::Unsigned(2));
+    assert_closest_cascades(&mut registry, "shadow.cascdes");
+}
+
+/// A write of 2 to `name`, a name no setting has, is refused as unknown, with the one close
+/// name `shadow.cascades`.
+#[track_caller]
+fn assert_closest_cascades(registry: &mut SettingsRegistry, name: &str) {
+    let outcome = write(registry, name, SettingValue::Unsigned(2));
     let Err(Refusal::Unknown { suggestions }) = outcome else {
         panic!("unknown: {outcome:?}");
     };
@@ -585,16 +593,7 @@ fn registry_settings_apply_to_the_registry() {
 #[test]
 fn a_badly_written_address_gets_close_names() {
     let mut registry = freeze(builder(HostProfile::Development));
-    let outcome = write(
-        &mut registry,
-        "shadow.cascdes@not a world",
-        SettingValue::Unsigned(2),
-    );
-    let Err(Refusal::Unknown { suggestions }) = outcome else {
-        panic!("unknown: {outcome:?}");
-    };
-    let names: Vec<&str> = suggestions.iter().map(|key| registry.name(key)).collect();
-    assert_eq!(names, ["shadow.cascades"]);
+    assert_closest_cascades(&mut registry, "shadow.cascdes@not a world");
 }
 
 #[test]

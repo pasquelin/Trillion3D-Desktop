@@ -4,7 +4,6 @@
 //! the lot emits. Every test ends within a bound of time, or fails.
 
 mod applied;
-mod graph_slot;
 mod l5_common;
 mod l5_events;
 mod l5_graphs;

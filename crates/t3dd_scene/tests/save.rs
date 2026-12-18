@@ -7,14 +7,11 @@
 
 #![cfg(feature = "engine")]
 
-#[path = "common/documents.rs"]
-mod documents;
 #[path = "common/written.rs"]
 mod written;
 
 use std::fmt::Write as _;
 
-use documents::{open_document, read_context};
 use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_base::{
     ErrorCode, HasErrorCode, IdSource, NanoDuration, RawHandle, SessionSeed, StableId,
@@ -44,6 +41,7 @@ use t3dd_scene::save::{
     snapshot_budget,
 };
 use t3dd_scene::settings::{SceneSaveSettingSets, SceneSaveSettings};
+use t3dd_scene::test_support::{open_document, read_context};
 use written::written;
 
 /// A crate: a text, a list of texts, and a reference to another object.

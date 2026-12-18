@@ -670,18 +670,24 @@ mod tests {
     use super::*;
     use crate::publish::{ConsumerKey, ConsumerTracks};
 
-    /// A reserve whose count of packages, images times slots, overflows the count of a list is
-    /// refused at its making, nothing made: the one guard of the building. What the counts may be
-    /// is judged at the inscription (`frame.tracks.limit`, the images a reserve may hold).
-    #[test]
-    fn a_reserve_whose_count_overflows_is_refused() {
-        let wants = ConsumerWants {
+    /// What the consumer of the tests of a reserve wants: every track, the placements, no
+    /// channel.
+    fn scene_wants() -> ConsumerWants {
+        ConsumerWants {
             key: ConsumerKey(name_key("scene")),
             module: ModuleName("reserve_unit"),
             tracks: ConsumerTracks::All,
             placements: true,
             channels: ChannelRanks::new(),
-        };
+        }
+    }
+
+    /// A reserve whose count of packages, images times slots, overflows the count of a list is
+    /// refused at its making, nothing made: the one guard of the building. What the counts may be
+    /// is judged at the inscription (`frame.tracks.limit`, the images a reserve may hold).
+    #[test]
+    fn a_reserve_whose_count_overflows_is_refused() {
+        let wants = scene_wants();
         let (Some(images), Some(slots)) = (NonZeroU32::new(u32::MAX), NonZeroU32::new(2)) else {
             panic!("counts");
         };
@@ -913,13 +919,7 @@ mod tests {
     /// lent is only counted: it says it once as it reaches the bound, and asks nothing more.
     #[test]
     fn at_its_bound_a_reserve_is_only_counted() {
-        let wants = ConsumerWants {
-            key: ConsumerKey(name_key("scene")),
-            module: ModuleName("reserve_unit"),
-            tracks: ConsumerTracks::All,
-            placements: true,
-            channels: ChannelRanks::new(),
-        };
+        let wants = scene_wants();
         let Some(one) = NonZeroU32::new(1) else {
             panic!("a reserve");
         };

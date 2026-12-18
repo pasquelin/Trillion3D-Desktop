@@ -163,11 +163,7 @@ fn the_head_of_the_panel_chosen_has_its_title_in_the_accent_and_its_note_after_i
     let tools = [Tool::new(crate::icons::Icon::Reset)];
     let (mut places, _) = PanelHead::buttons(&look, rect, tools.len());
     let tools_x = places.next().map_or(rect.right(), |tool| tool.x);
-    let title = PanelTitle {
-        words: "Reference",
-        chosen: true,
-        note: PanelNote::new(&text, "Not following the settings yet"),
-    };
+    let title = reference_title(&text);
     let mut canvas = canvas_at(&look);
     PanelHead::draw(&mut canvas, (&text, &look), rect, (title, &tools), None);
     let title_end = 12 + text.width(Style::Title, title.words);
@@ -235,17 +231,22 @@ fn drawing_the_head_of_a_panel_allocates_nothing() {
     let (look, text) = look_and_text();
     let rect = Rect::new(0, 0, 300, PanelHead::height(&look));
     let tools = [Tool::new(crate::icons::Icon::Reset)];
-    let title = PanelTitle {
-        words: "Reference",
-        chosen: true,
-        note: PanelNote::new(&text, "Not following the settings yet"),
-    };
+    let title = reference_title(&text);
     let mut canvas = canvas_at(&look);
     PanelHead::draw(&mut canvas, (&text, &look), rect, (title, &tools), Some(0));
     let counted = allocation_counter::measure(|| {
         PanelHead::draw(&mut canvas, (&text, &look), rect, (title, &tools), Some(0));
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+/// The title of the panel « Reference », chosen, with its note.
+fn reference_title(text: &Text) -> PanelTitle<'static> {
+    PanelTitle {
+        words: "Reference",
+        chosen: true,
+        note: PanelNote::new(text, "Not following the settings yet"),
+    }
 }
 
 /// A canvas of a head of a panel, filled with the panel.

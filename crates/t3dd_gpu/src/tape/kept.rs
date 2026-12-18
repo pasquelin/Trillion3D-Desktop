@@ -972,20 +972,21 @@ pub(crate) mod tests {
         let ring = device
             .create_readback_ring(2, 16)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
-        let tape = copy_tape(&device, &HEADER, |recorder| {
-            let ticket = recorder.read_back(&ring, ReadSource::Buffer(range));
-            assert!(ticket.is_ok(), "{ticket:?}");
-        });
+        // A tape that reads `range` back into `ring`.
+        let readback_tape = || {
+            copy_tape(&device, &HEADER, |recorder| {
+                let ticket = recorder.read_back(&ring, ReadSource::Buffer(range));
+                assert!(ticket.is_ok(), "{ticket:?}");
+            })
+        };
+        let tape = readback_tape();
         let before = device.tape_chunks().free;
         let parts = device.free_kept_parts();
         assert_eq!(tape.keep().err(), Some(GpuError::KeptTapeWritesReadback));
         assert!(device.tape_chunks().free > before, "its chunks come back");
         assert_eq!(device.free_kept_parts(), parts, "no part taken");
         // Nor does the realization keep one.
-        let tape = copy_tape(&device, &HEADER, |recorder| {
-            let ticket = recorder.read_back(&ring, ReadSource::Buffer(range));
-            assert!(ticket.is_ok(), "{ticket:?}");
-        });
+        let tape = readback_tape();
         let main = device.objects.queues.native(QueueRole::Main);
         let made = reference(&device).encode_kept(&tape, &device.handles(), main);
         assert_eq!(made.err(), Some(GpuError::KeptTapeWritesReadback));

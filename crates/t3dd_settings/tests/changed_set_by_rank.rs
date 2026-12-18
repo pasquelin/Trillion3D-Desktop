@@ -5,8 +5,8 @@
 use t3dd_base::{HostKind, Nanos};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    EntryValue, FactSet, SettingSetDecl, SettingValue, Settings, SettingsBatch, SettingsRegistry,
-    Source, VersionOut, test_support::registry_of_sets,
+    EntryValue, SettingSetDecl, SettingValue, Settings, SettingsBatch, SettingsRegistry, Source,
+    VersionOut, test_support::frozen_sets,
 };
 
 /// A first set of the test.
@@ -45,10 +45,7 @@ fn registry() -> SettingsRegistry {
         ("rank", FirstSettings::DECL),
         ("rank", SecondSettings::DECL),
     ];
-    match registry_of_sets(HostKind::Game, &sets, FactSet::new(), None) {
-        Ok(registry) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    frozen_sets(HostKind::Game, &sets)
 }
 
 /// Writes `value` to the setting `name`, and gives the ranks of the sets the batch changed.

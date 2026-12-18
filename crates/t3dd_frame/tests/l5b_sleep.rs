@@ -51,7 +51,7 @@ use t3dd_tasks::GraphSlot;
 use l2_common::facts::test_rules;
 use l2_common::journal::{journal_holds, journal_holds_after};
 use l2_common::source::lockstep;
-use l2_common::{ImageProbe, Rig, TestStage, image_graph, spec, wait_for, within, world_of};
+use l2_common::{ImageProbe, Rig, spec, wait_for, within, world_of};
 use trial::{TestSettings, add_track_in, bound_step, idle};
 
 /// The record of the systems called back: the step of the last call, and the calls.
@@ -585,16 +585,26 @@ fn deadline_sleep_allocates_nothing() {
     });
 }
 
-/// Cycles `rig` once at `now` and waits for every lot to come back.
-fn turn(rig: &mut Rig, now: Nanos) {
-    rig.cycle(now);
-    wait_for("the lots back", || {
-        rig.conductor.lots_back() >= rig.conductor.in_flight()
-    });
+/// Puts each of `tracks` of `rig` at a variable step from `start`.
+fn variable_steps(rig: &mut Rig, tracks: &[TrackId], start: Nanos) {
+    for &track in tracks {
+        rig.sim_mut(track)
+            .clock
+            .set_step_mode(StepMode::Variable, start);
+    }
+}
+
+/// Adds to `rig` the main stage at `IMAGES_HZ` images a second from `start`, which draws by
+/// `rule`: what its images record.
+fn drawn_by(rig: &mut Rig, start: Nanos, rule: OutputRedraw) -> Arc<ImageProbe> {
+    let (images, mut stage) = rig.image_stage(IMAGES_HZ, start);
+    stage.rule = rule;
+    rig.add_stage(MAIN_OUTPUT, stage);
+    images
 }
 
 /// Cycles `rig` at `now` until the lots of `tracks` are all at home, the images going on.
-fn home(rig: &mut Rig, now: Nanos, tracks: [TrackId; 2]) {
+fn home(rig: &mut Rig, now: Nanos, tracks: &[TrackId]) {
     wait_for("the tracks at home", || {
         if tracks
             .iter()
@@ -626,12 +636,10 @@ fn lockstep_skips_the_turns_slept() {
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, sleeps, "turns_sleep");
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, IMAGES_HZ, start));
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, IMAGES_HZ, start);
         let mut seen_asleep = false;
         wait_for("the turns played asleep", || {
-            turn(&mut rig, start);
+            rig.cycle_then_back(start);
             seen_asleep |= matches!(rig.track_state(sleeps), TrackState::Asleep { .. });
             images.images_count() >= TURNS_ASLEEP
         });
@@ -648,17 +656,17 @@ fn lockstep_skips_the_turns_slept() {
         );
         assert!(played_and_slept(&rig, sleeps).1 > 0, "no turn skipped");
         // Woken by a setting: it plays its next turn whole, the step of the awake track.
-        home(&mut rig, start, [sleeps, awake]);
+        home(&mut rig, start, &[sleeps, awake]);
         let name = FrameIdleSettings::SLEEP_NAME;
         settings.write(&mut rig, sleeps, name, SettingValue::Bool(false));
         let woken_at = images.images_count();
         wait_for("the turns played awake", || {
-            turn(&mut rig, start);
+            rig.cycle_then_back(start);
             images.images_count() >= woken_at + TURNS_AWAKE
         });
         wait_for("both turns back", || {
-            turn(&mut rig, start);
-            home(&mut rig, start, [sleeps, awake]);
+            rig.cycle_then_back(start);
+            home(&mut rig, start, &[sleeps, awake]);
             rig.track_clock(sleeps).next_tick() == rig.track_clock(awake).next_tick()
         });
         let (a, b) = (step_played(&mut rig, sleeps), step_played(&mut rig, awake));
@@ -733,14 +741,8 @@ fn a_variable_step_sleeps_to_the_next_image() {
             &[StepSystem::core(&QUIET_READER), StepSystem::core(&COUNTER)],
             0,
         );
-        for track in [sleeps, awake] {
-            rig.sim_mut(track)
-                .clock
-                .set_step_mode(StepMode::Variable, start);
-        }
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, IMAGES_HZ, start));
+        variable_steps(&mut rig, &[sleeps, awake], start);
+        let _ = rig.add_image_stage(MAIN_OUTPUT, IMAGES_HZ, start);
         // A cycle every half image: one step per image of the phase master, for the awake
         // track and for the asleep one, which sleeps between two images.
         let half = NanoDuration(IMAGE_NS / 2);
@@ -748,11 +750,11 @@ fn a_variable_step_sleeps_to_the_next_image() {
         let mut seen_asleep = false;
         for _ in 0..VARIABLE_CYCLES {
             now = now.saturating_add(half);
-            turn(&mut rig, now);
+            rig.cycle_then_back(now);
             seen_asleep |= matches!(rig.track_state(sleeps), TrackState::Asleep { .. });
         }
         assert!(seen_asleep, "never asleep between two images");
-        home(&mut rig, now, [sleeps, awake]);
+        home(&mut rig, now, &[sleeps, awake]);
         let (played, _) = played_and_slept(&rig, awake);
         assert!(played > 1, "{played} steps");
         let (a, b) = (step_played(&mut rig, sleeps), step_played(&mut rig, awake));
@@ -769,7 +771,7 @@ fn called_back_alone(rig: &mut Rig, start: Nanos, track: TrackId) -> Called {
     let mut seen_asleep = false;
     wait_for("the track called back", || {
         now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
-        turn(rig, now);
+        rig.cycle_then_back(now);
         seen_asleep |= matches!(rig.track_state(track), TrackState::Asleep { .. });
         rig.track_clock(track).next_tick().0 > CALLED_AT
     });
@@ -806,19 +808,13 @@ fn a_lone_track_asleep_until_a_deadline_is_woken_by_the_images() {
                     0,
                 );
                 if variable {
-                    rig.sim_mut(track)
-                        .clock
-                        .set_step_mode(StepMode::Variable, start);
+                    variable_steps(&mut rig, &[track], start);
                     // Its first step before the stage, one per cycle without one: it asks
                     // for its deadline there, so that a master on demand need not draw an
                     // awake track's first image.
-                    turn(&mut rig, start);
+                    rig.cycle_then_back(start);
                 }
-                let images = Arc::new(ImageProbe::default());
-                let graph = image_graph(&rig.scheduler, &images);
-                let mut stage = TestStage::new(graph, IMAGES_HZ, start);
-                stage.rule = rule;
-                rig.add_stage(MAIN_OUTPUT, stage);
+                drawn_by(&mut rig, start, rule);
                 let called = called_back_alone(&mut rig, start, track);
                 // The step it asked, as a track that never sleeps plays it.
                 assert_eq!(
@@ -882,29 +878,17 @@ fn a_deadline_at_a_variable_step_gets_its_images() {
                     let name = FrameIdleSettings::SLEEP_NAME;
                     settings.write(&mut rig, track, name, SettingValue::Bool(false));
                 }
-                rig.sim_mut(track)
-                    .clock
-                    .set_step_mode(StepMode::Variable, start);
+                variable_steps(&mut rig, &[track], start);
                 // Its first step before the stage, one per cycle without one: it asks for its
                 // deadline there.
-                turn(&mut rig, start);
-                let images = Arc::new(ImageProbe::default());
-                let graph = image_graph(&rig.scheduler, &images);
-                let mut stage = TestStage::new(graph, IMAGES_HZ, start);
-                stage.rule = OutputRedraw::OnDemand;
-                rig.add_stage(MAIN_OUTPUT, stage);
+                rig.cycle_then_back(start);
+                let images = drawn_by(&mut rig, start, OutputRedraw::OnDemand);
                 let mut now = start;
                 for _ in 0..DEADLINE_CYCLES {
                     now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
-                    turn(&mut rig, now);
+                    rig.cycle_then_back(now);
                 }
-                wait_for("the track at home", || {
-                    if !rig.conductor.in_flight_of(track) {
-                        return true;
-                    }
-                    rig.cycle(now);
-                    false
-                });
+                home(&mut rig, now, &[track]);
                 let called = resource_of::<Called>(&mut rig, track);
                 let case = format!("sleep {sleep}, in time {in_time}");
                 assert_eq!(called.runs, 1, "{case}: never called back");
@@ -942,23 +926,17 @@ fn a_wake_between_two_images_waits_for_the_next() {
         );
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, sleeps, "half_sleep");
-        for track in [sleeps, awake] {
-            rig.sim_mut(track)
-                .clock
-                .set_step_mode(StepMode::Variable, start);
-        }
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, IMAGES_HZ, start));
+        variable_steps(&mut rig, &[sleeps, awake], start);
+        let _ = rig.add_image_stage(MAIN_OUTPUT, IMAGES_HZ, start);
         let half = NanoDuration(IMAGE_NS / 2);
         let mut now = start;
         for cycle in 0..VARIABLE_CYCLES {
             now = now.saturating_add(half);
-            turn(&mut rig, now);
+            rig.cycle_then_back(now);
             if cycle == VARIABLE_CYCLES / 2 {
                 // A setting comes between two images: it wakes the asleep track, whose next
                 // step still waits for the next image.
-                home(&mut rig, now, [sleeps, awake]);
+                home(&mut rig, now, &[sleeps, awake]);
                 assert!(
                     matches!(rig.track_state(sleeps), TrackState::Asleep { .. }),
                     "{:?}",
@@ -966,10 +944,10 @@ fn a_wake_between_two_images_waits_for_the_next() {
                 );
                 let name = FrameIdleSettings::VERIFY_NAME;
                 settings.write(&mut rig, sleeps, name, SettingValue::Bool(true));
-                turn(&mut rig, now);
+                rig.cycle_then_back(now);
             }
         }
-        home(&mut rig, now, [sleeps, awake]);
+        home(&mut rig, now, &[sleeps, awake]);
         let (played, _) = played_and_slept(&rig, awake);
         assert_eq!(played_and_slept(&rig, sleeps), (played, 0));
         let (a, b) = (step_played(&mut rig, sleeps), step_played(&mut rig, awake));
@@ -998,23 +976,17 @@ fn verify_at_a_variable_step_says_nothing_false() {
         settings.born(&mut rig, watched, "variable_verify");
         let name = FrameIdleSettings::VERIFY_NAME;
         settings.write(&mut rig, watched, name, SettingValue::Bool(true));
-        for track in [watched, awake] {
-            rig.sim_mut(track)
-                .clock
-                .set_step_mode(StepMode::Variable, start);
-        }
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, IMAGES_HZ, start));
+        variable_steps(&mut rig, &[watched, awake], start);
+        let _ = rig.add_image_stage(MAIN_OUTPUT, IMAGES_HZ, start);
         let half = NanoDuration(IMAGE_NS / 2);
         let mut now = start;
         for _ in 0..VARIABLE_CYCLES {
             now = now.saturating_add(half);
-            turn(&mut rig, now);
+            rig.cycle_then_back(now);
         }
         // A change from outside the systems, which the step at the next image copies: asleep,
         // the track would have played that step too, woken by the image.
-        home(&mut rig, now, [watched, awake]);
+        home(&mut rig, now, &[watched, awake]);
         let after = t3dd_journal::newest_sequence();
         match rig.home_lot(watched).world.resource_mut::<Source>() {
             Ok(mut source) => source.value = VARIABLE_VALUE,
@@ -1022,9 +994,9 @@ fn verify_at_a_variable_step_says_nothing_false() {
         }
         for _ in 0..VARIABLE_CYCLES {
             now = now.saturating_add(half);
-            turn(&mut rig, now);
+            rig.cycle_then_back(now);
         }
-        home(&mut rig, now, [watched, awake]);
+        home(&mut rig, now, &[watched, awake]);
         assert_eq!(
             resource_of::<Mirrored>(&mut rig, watched).value,
             VARIABLE_VALUE
@@ -1063,24 +1035,14 @@ fn an_instant_under_a_source_at_a_variable_step_comes_at_its_step() {
         clock.set_mode(ClockMode::External, start);
         clock.set_step_mode(StepMode::Variable, start);
         // Its first step before the stage, where it asks for its deadline.
-        turn(&mut rig, start);
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let mut stage = TestStage::new(graph, IMAGES_HZ, start);
-        stage.rule = OutputRedraw::OnDemand;
-        rig.add_stage(MAIN_OUTPUT, stage);
+        rig.cycle_then_back(start);
+        drawn_by(&mut rig, start, OutputRedraw::OnDemand);
         let mut now = start;
         for _ in 0..SOURCE_CYCLES {
             now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
-            turn(&mut rig, now);
+            rig.cycle_then_back(now);
         }
-        wait_for("the track at home", || {
-            if !rig.conductor.in_flight_of(track) {
-                return true;
-            }
-            rig.cycle(now);
-            false
-        });
+        home(&mut rig, now, &[track]);
         assert_eq!(
             resource_of::<Called>(&mut rig, track),
             Called {
@@ -1159,12 +1121,8 @@ fn a_burst_keeps_the_images_its_track_asked() {
         if let Err(error) = rig.conductor.set_track_hook(track, Some(Box::new(hook))) {
             panic!("{error}");
         }
-        turn(&mut rig, start);
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let mut stage = TestStage::new(graph, IMAGES_HZ, start);
-        stage.rule = OutputRedraw::OnDemand;
-        rig.add_stage(MAIN_OUTPUT, stage);
+        rig.cycle_then_back(start);
+        drawn_by(&mut rig, start, OutputRedraw::OnDemand);
         let called = called_back_alone(&mut rig, start, track);
         assert_eq!(
             called,
@@ -1203,20 +1161,14 @@ fn a_failed_lot_keeps_the_images_its_wake_asked() {
         let track = add_track(&mut rig, "l5b.fails", &[StepSystem::core(&FAILS_ONCE)], 0);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "fails");
-        rig.sim_mut(track)
-            .clock
-            .set_step_mode(StepMode::Variable, start);
-        turn(&mut rig, start);
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let mut stage = TestStage::new(graph, IMAGES_HZ, start);
-        stage.rule = OutputRedraw::OnDemand;
-        rig.add_stage(MAIN_OUTPUT, stage);
+        variable_steps(&mut rig, &[track], start);
+        rig.cycle_then_back(start);
+        drawn_by(&mut rig, start, OutputRedraw::OnDemand);
         let half = NanoDuration(IMAGE_NS / 2);
         let mut now = start;
         for _ in 0..VARIABLE_CYCLES {
             now = now.saturating_add(half);
-            turn(&mut rig, now);
+            rig.cycle_then_back(now);
         }
         assert!(
             matches!(rig.track_state(track), TrackState::Asleep { .. }),
@@ -1231,14 +1183,14 @@ fn a_failed_lot_keeps_the_images_its_wake_asked() {
         settings.write(&mut rig, track, name, SettingValue::Bool(true));
         wait_for("the track paused by its failed step", || {
             now = now.saturating_add(half);
-            turn(&mut rig, now);
+            rig.cycle_then_back(now);
             matches!(rig.track_state(track), TrackState::Paused { .. })
         });
         let played = played_and_slept(&rig, track).0;
         rig.sim_mut(track).resume(now);
         for _ in 0..VARIABLE_CYCLES {
             now = now.saturating_add(half);
-            turn(&mut rig, now);
+            rig.cycle_then_back(now);
         }
         assert!(
             played_and_slept(&rig, track).0 > played,

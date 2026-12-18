@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
-use super::common::{closed, commands, prepared_host, present, scheduler};
+use super::common::{Bench, present};
 use super::facts::{GIVEN, OutboxKeeper};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_module::{FactOutbox, PresentModule};
@@ -23,10 +23,8 @@ static P_KEEPER: PresentModule = present("facade", &[], &KEEPER);
 /// publication allocates the name of the fact alone, the set of the box kept from the first.
 #[test]
 fn a_box_that_republishes_keeps_its_room() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let host = prepared_host(&[&P_KEEPER], true, &scheduler, &commands)?;
-    let board = host.board();
+    let bench = Bench::prepared(&[&P_KEEPER], true)?;
+    let board = bench.host.board();
     let outbox = KEPT.locked().pop().ok_or("the outbox was not kept")?;
     outbox.publish(GIVEN, FactValue::Text(Box::from("first")))?;
     let mut gathered = FactSet::new().with(HELD_FACT, FactValue::Bool(true));
@@ -44,7 +42,6 @@ fn a_box_that_republishes_keeps_its_room() -> Outcome {
     board.take_facts(&mut gathered);
     assert_eq!(gathered.get(GIVEN), &FactValue::Text(Box::from("again")));
     drop((outbox, board));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

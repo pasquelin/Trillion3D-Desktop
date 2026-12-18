@@ -9,8 +9,6 @@
 
 #![cfg(feature = "engine")]
 
-#[path = "common/documents.rs"]
-mod documents;
 #[path = "common/placement.rs"]
 mod placement;
 #[path = "common/written.rs"]
@@ -40,8 +38,8 @@ use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::settings::SceneDocumentsSettings;
 use t3dd_scene::state::SceneCatalog;
 
-use documents::open_document;
 use t3dd_scene::test_support::MemoryFiles;
+use t3dd_scene::test_support::open_document;
 use written::written;
 
 /// A crate: a label, a mass, a count, and a reference to another object.

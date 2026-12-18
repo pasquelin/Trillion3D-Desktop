@@ -182,6 +182,7 @@ fn unavailable(method: WaitMethod) -> FrameError {
 #[cfg(test)]
 mod tests {
     use t3dd_base::test_support::Outcome;
+    use t3dd_tasks::AttachedThread;
 
     use super::*;
     use crate::conductor::WakeCause;
@@ -203,6 +204,25 @@ mod tests {
     /// sleeps first.
     const WAKER_DELAY: core::time::Duration = core::time::Duration::from_millis(20);
 
+    /// What a test of a wait makes it from: a scheduler whose test thread does all the work (the
+    /// thread kept attached), its clock — the one the conductor reads its deadlines on — and the
+    /// default settings of the helpers of the wait.
+    fn wait_parts() -> Outcome<(
+        Scheduler,
+        AttachedThread,
+        MonotonicClock,
+        FrameWaitHelperSettings,
+    )> {
+        let (scheduler, attached, _, _) = crate::step::tests::scheduler()?;
+        let clock = scheduler.clock();
+        Ok((
+            scheduler,
+            attached,
+            clock,
+            FrameWaitHelperSettings::default(),
+        ))
+    }
+
     /// Waits on `waiter` until it returns woken, a spurious return allowed: whether it did
     /// before `FAR`, within `WOKEN_WITHIN`.
     fn woken_soon(waiter: &mut dyn ConductorWaiter, clock: MonotonicClock) -> bool {
@@ -216,9 +236,7 @@ mod tests {
     /// wait at once, and a handle given out before wakes it, whatever the new method.
     #[test]
     fn a_wake_not_taken_passes_to_the_wait_made_over_its_handle() -> Outcome {
-        let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;
-        let clock = scheduler.clock();
-        let helpers = FrameWaitHelperSettings::default();
+        let (scheduler, _attached, clock, helpers) = wait_parts()?;
         for method in [
             WaitMethod::Park,
             WaitMethod::ParkThenSpin,
@@ -267,9 +285,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_wake_left_in_the_futex_word_ends_the_wait_after_it() -> Outcome {
-        let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;
-        let clock = scheduler.clock();
-        let helpers = FrameWaitHelperSettings::default();
+        let (scheduler, _attached, clock, helpers) = wait_parts()?;
         let futex = FrameWaitSettings {
             method: WaitMethod::FutexDeadline,
             ..FrameWaitSettings::default()
@@ -312,10 +328,8 @@ mod tests {
 
     #[test]
     fn the_waiter_wakes_on_the_conductors_clock() -> Outcome {
-        let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;
+        let (scheduler, _attached, clock, helpers) = wait_parts()?;
         std::thread::sleep(ORIGIN_GAP);
-        let clock = scheduler.clock();
-        let helpers = FrameWaitHelperSettings::default();
         for method in [WaitMethod::Park, WaitMethod::ParkThenSpin] {
             let settings = FrameWaitSettings {
                 method,

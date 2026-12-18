@@ -627,7 +627,7 @@ pub(crate) mod tests {
     use crate::backend::surface::{
         FinalStep, OutputLastWrite, PresentedKind, SurfaceWindow, TargetTime,
     };
-    use crate::commands::read::tests::texture_sent;
+    use crate::commands::read::tests::texture_holding;
     use crate::memory::kinds::{TextureFormat, TextureUsage};
     use crate::model::error::codes;
     use crate::model::handles::TextureId;
@@ -679,18 +679,8 @@ pub(crate) mod tests {
 
     /// An output of `device`, of the size of the surfaces, each byte `byte`.
     pub(crate) fn output(device: &GpuDevice, byte: u8) -> TextureId {
-        service_point(device);
-        let mut leased = device
-            .begin_background_region()
-            .unwrap_or_else(|error| panic!("a lease: {error}"));
         let texels = vec![byte; usize::try_from(SIDE * SIDE * 4).unwrap_or(0)];
-        texture_sent(
-            device,
-            &mut leased,
-            [SIDE, SIDE],
-            TextureUsage::COPY_SOURCE,
-            &texels,
-        )
+        texture_holding(device, [SIDE, SIDE], TextureUsage::COPY_SOURCE, &texels)
     }
 
     /// An image acquired by `surface` of `device`.

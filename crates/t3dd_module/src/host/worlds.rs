@@ -160,6 +160,12 @@ impl ModuleHost {
         self.worlds.iter().position(|world| world.track == track)
     }
 
+    /// The world held on the track `recipe` was built for, when held.
+    #[inline]
+    fn world_of_recipe(&mut self, recipe: RecipeId) -> Option<&mut HeldWorld> {
+        self.world_at(recipe.1).map(|at| &mut self.worlds[at])
+    }
+
     /// Whether the main world is held: once the recipe of the launch is made.
     pub(super) fn holds_main_world(&self) -> bool {
         self.held_main().is_some()
@@ -291,7 +297,7 @@ impl ModuleHost {
     /// of authority that recipe was built for; for the main world, a mode it waited for is
     /// reached.
     pub(super) fn world_takes_mode(&mut self, recipe: RecipeId) {
-        let Some(world) = self.world_at(recipe.1).map(|at| &mut self.worlds[at]) else {
+        let Some(world) = self.world_of_recipe(recipe) else {
             return;
         };
         let Some(mode) = world.mode_of(recipe) else {
@@ -312,7 +318,7 @@ impl ModuleHost {
     /// The graphs of `recipe` are in force: when they hold the waits of its world, node S3 is
     /// woken to say them reloaded.
     pub(super) fn world_waits_in_force(&mut self, recipe: RecipeId) {
-        let Some(world) = self.world_at(recipe.1).map(|at| &mut self.worlds[at]) else {
+        let Some(world) = self.world_of_recipe(recipe) else {
             return;
         };
         if world.round.in_force(recipe) {
@@ -324,7 +330,7 @@ impl ModuleHost {
     /// world, they stay, and the next recipe built holds them. With `due`, a recipe is due again
     /// for them (a recipe dropped); none for a refusal, which would be refused again.
     pub(super) fn world_released(&mut self, recipe: RecipeId, due: bool) {
-        let Some(world) = self.world_at(recipe.1).map(|at| &mut self.worlds[at]) else {
+        let Some(world) = self.world_of_recipe(recipe) else {
             return;
         };
         world.forget(recipe);
@@ -440,8 +446,8 @@ impl ModuleHost {
         };
         let id = older.id;
         self.spare = Some(older);
-        if let Some(at) = self.world_at(id.1) {
-            self.worlds[at].forget(id);
+        if let Some(world) = self.world_of_recipe(id) {
+            world.forget(id);
         }
     }
 

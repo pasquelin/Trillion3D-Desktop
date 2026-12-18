@@ -18,7 +18,6 @@ use t3dd_tasks::{
     Scheduler, TaskContext, TaskFault, VersionBase, WorkPlan, graph_codes,
 };
 
-mod graph_slot;
 mod l5_graphs;
 mod switch_common;
 

@@ -16,16 +16,16 @@ use t3dd_base::test_support::allocations_of;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
 use t3dd_ecs::{
-    ApplyPoint, EcsError, EntityHandle, FingerprintForm, StorageBinding, StorageShare, World,
-    WorldId, WorldSeed, WriterId, apply_nodes, trim_nodes,
+    ApplyNodes, ApplyPoint, EcsError, EntityHandle, FingerprintForm, StorageBinding, StorageShare,
+    World, WorldId, WorldSeed, WriterId, apply_nodes, trim_nodes,
 };
 use t3dd_tasks::{
     BindError, ExclusiveOutcome, FrameTask, GraphSpec, NodeKind, NodeRank, NodeSpec, PlanInput,
     RunInput, RunOutcome, TaskContext, TaskFault, WorkPlan,
 };
 
-use crate::apply::{Shape, deferred_world, deferred_world_of, item_of, write_step};
-use crate::script::{Census, Keys, Mix, act, drawn, record};
+use crate::apply::{Shape, deferred_world, deferred_world_of, item_of, write_block, write_step};
+use crate::script::{Census, Keys, Mix, act, drawn};
 use crate::support::CHUNK_SIZES;
 use runner::{Machine, Runner, close_node, exclusive_node, fault, world_back};
 
@@ -77,27 +77,14 @@ impl FrameTask for ScriptNode {
         let random = share.random();
         let shape = self.shape;
         self.census.with_live(|known| {
+            let act_of = |at: u32| {
+                let item = item_of(self.system, at);
+                act(shape.mix, step, item, known, drawn(&random, step, item))
+            };
             for block in blocks {
-                let start = block * shape.rows;
-                let end = (start + shape.rows).min(shape.items);
-                let backwards = shape.backwards && block % 2 == 1;
                 share
                     .write_deferred(self.writer, participant, block, &mut |deferred| {
-                        let mut write = |at: u32| {
-                            let item = item_of(self.system, at);
-                            let word = drawn(&random, step, item);
-                            assert_eq!(deferred.at_row(at - start), Ok(()));
-                            record(
-                                deferred,
-                                &self.keys,
-                                act(shape.mix, step, item, known, word),
-                            );
-                        };
-                        if backwards {
-                            (start..end).rev().for_each(&mut write);
-                        } else {
-                            (start..end).for_each(&mut write);
-                        }
+                        write_block(deferred, &self.keys, shape, block, &act_of);
                     })
                     .map_err(fault)?;
             }
@@ -109,6 +96,16 @@ impl FrameTask for ScriptNode {
         self.share = Some(StorageBinding::for_node(binding, self.world, self.stamp)?.share());
         Ok(())
     }
+}
+
+/// The nodes of the application of `world` after the simulation.
+fn apply_after_simulate(world: &World) -> ApplyNodes {
+    apply_nodes(
+        world.id(),
+        world.types(),
+        ApplyPoint::AfterSimulate,
+        world.authority_check(),
+    )
 }
 
 /// The node that opens the step: its versions run from its own to the node `last`, the one
@@ -184,13 +181,7 @@ fn script_machine(runner: &mut Runner, setup: Setup) -> Outcome<(Machine<'_>, Ce
     let played = Arc::new(AtomicU64::new(0));
     let until = Arc::new(AtomicU64::new(0));
     let mut spec = GraphSpec::new("test.steps", Vec::new());
-    let types = world.types().clone();
-    let apply = apply_nodes(
-        world.id(),
-        &types,
-        ApplyPoint::AfterSimulate,
-        world.authority_check(),
-    );
+    let apply = apply_after_simulate(&world);
     // The rank of the node that closes the step: the last.
     let last = 1 + setup.systems + 1 + u32::try_from(apply.stores.len())? + 1;
     spec.nodes
@@ -522,13 +513,7 @@ fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
     world.set_world_seed(setup.world_seed)?;
     world.set_lanes(runner.lanes()?)?;
     let step = Arc::new(AtomicU64::new(0));
-    let types = world.types().clone();
-    let apply = apply_nodes(
-        world.id(),
-        &types,
-        ApplyPoint::AfterSimulate,
-        world.authority_check(),
-    );
+    let apply = apply_after_simulate(&world);
     // The open node, the systems, the node of plan, then a node that fails: the stores and
     // the log of the application are never reached by the graph.
     let last = 1 + setup.systems + 1;

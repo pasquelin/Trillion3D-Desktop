@@ -82,6 +82,32 @@ fn queue(registry: &Registry, source: &mut CallSource, name: &str, value: i64) -
     .map(|_| ())
 }
 
+/// Cuts the budget of the boundary of `track` to 1 per mille and sets the clock of the boundary
+/// a whole step ahead (`Registry::boundary_clock_advance`), then queues three values: the
+/// boundary leaves calls.
+fn queued_over_budget(registry: &Registry, track: &mut Track) -> Outcome {
+    track.budget.budget_permille = 1;
+    registry
+        .boundary_clock_advance
+        .store(track.budget.step_ns, Ordering::Relaxed);
+    for value in 0..3 {
+        queue(registry, &mut interface(), "demo.set", value)?;
+    }
+    Ok(())
+}
+
+/// Queues `count` reads.
+fn queue_reads(registry: &Registry, count: usize) -> Outcome {
+    for _ in 0..count {
+        let CallTicket::Queued(_) =
+            registry.call(&mut interface(), CallRequest::json("demo.get", "{}"))
+        else {
+            return Err("a read is queued".into());
+        };
+    }
+    Ok(())
+}
+
 /// A fresh registry, its main track open with its own wake held elsewhere, the wake of the
 /// service counted: the counts of the own wake and of the service.
 fn fresh() -> Outcome<(Registry, Track, Arc<AtomicUsize>, Arc<AtomicUsize>)> {
@@ -106,13 +132,7 @@ fn a_track_waker_wakes_the_holder_and_not_the_service() -> Outcome {
         queue(&registry, &mut interface(), "demo.set", value)?;
     }
     track.step(&registry);
-    track.budget.budget_permille = 1;
-    registry
-        .boundary_clock_advance
-        .store(track.budget.step_ns, Ordering::Relaxed);
-    for value in 0..3 {
-        queue(&registry, &mut interface(), "demo.set", value)?;
-    }
+    queued_over_budget(&registry, &mut track)?;
     let before = wakes_of(&own);
     let report = track.step_leaving_reads(&registry);
     assert!(report.deferred_by_budget > 0, "{report:?}");
@@ -120,13 +140,7 @@ fn a_track_waker_wakes_the_holder_and_not_the_service() -> Outcome {
 
     // Node 2 that leaves reads.
     let (registry, mut track, own, service) = fresh()?;
-    for _ in 0..2 {
-        let CallTicket::Queued(_) =
-            registry.call(&mut interface(), CallRequest::json("demo.get", "{}"))
-        else {
-            return Err("a read is queued".into());
-        };
-    }
+    queue_reads(&registry, 2)?;
     track.step_leaving_reads(&registry);
     let before = wakes_of(&own);
     let reads = crate::boundary::boundary_read_count(&track.world);
@@ -178,20 +192,8 @@ fn a_budget_cut_on_the_holder_thread_calls_no_waker() -> Outcome {
     // This thread holds the track.
     let (own, waker) = counted();
     assert!(registry.set_track_waker(TrackId::MAIN, waker));
-    track.budget.budget_permille = 1;
-    registry
-        .boundary_clock_advance
-        .store(track.budget.step_ns, Ordering::Relaxed);
-    for value in 0..3 {
-        queue(&registry, &mut interface(), "demo.set", value)?;
-    }
-    for _ in 0..2 {
-        let CallTicket::Queued(_) =
-            registry.call(&mut interface(), CallRequest::json("demo.get", "{}"))
-        else {
-            return Err("a read is queued".into());
-        };
-    }
+    queued_over_budget(&registry, &mut track)?;
+    queue_reads(&registry, 2)?;
     let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
     assert!(
         !inbound.wake_asked.load(Ordering::Acquire),

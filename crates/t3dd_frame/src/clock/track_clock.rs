@@ -686,6 +686,16 @@ mod tests {
         }
     }
 
+    /// A clock at a fixed step of `rate`, born at 0, following an external source.
+    fn external_clock(rate: Rate) -> TrackClock {
+        TrackClock::new(
+            rate,
+            StepMode::Fixed,
+            settings(ClockMode::External, rate),
+            Nanos(0),
+        )
+    }
+
     #[test]
     fn lockstep_imposes_a_whole_count_of_steps_per_image() {
         let film = Rate::new_const(24_000, 1_001);
@@ -728,12 +738,7 @@ mod tests {
     #[test]
     fn external_beats_drive_the_steps_without_drift() {
         let rate = Rate::new_const(24_000, 1_001);
-        let mut clock = TrackClock::new(
-            rate,
-            StepMode::Fixed,
-            settings(ClockMode::External, rate),
-            Nanos(0),
-        );
+        let mut clock = external_clock(rate);
         clock.set_external_source(rate);
         assert_eq!(clock.next_due(), Due::NextBeat);
         for beat in 0..10_000_u64 {
@@ -783,12 +788,7 @@ mod tests {
     #[test]
     fn external_source_that_goes_back_starts_again() {
         let rate = Rate::whole(120);
-        let mut clock = TrackClock::new(
-            rate,
-            StepMode::Fixed,
-            settings(ClockMode::External, rate),
-            Nanos(0),
-        );
+        let mut clock = external_clock(rate);
         clock.set_external_source(rate);
         let beat = |clock: &mut TrackClock, image: u64| {
             clock.external_beat(Some(image));
@@ -836,12 +836,7 @@ mod tests {
     #[test]
     fn kept_external_follows_every_change() {
         let rate = Rate::new_const(24_000, 1_001);
-        let mut clock = TrackClock::new(
-            rate,
-            StepMode::Fixed,
-            settings(ClockMode::External, rate),
-            Nanos(0),
-        );
+        let mut clock = external_clock(rate);
         // A source at another rate than the track's: the instant reached is not a step's.
         clock.set_external_source(Rate::whole(30));
         kept_external_is_fresh(&clock, "a source");
@@ -920,12 +915,7 @@ mod tests {
     #[test]
     fn kept_external_is_computed_at_a_fixed_step_only() {
         let rate = Rate::whole(3);
-        let mut clock = TrackClock::new(
-            rate,
-            StepMode::Fixed,
-            settings(ClockMode::External, rate),
-            Nanos(0),
-        );
+        let mut clock = external_clock(rate);
         // A beat 999 999 999 ns after the first: within step 2, a nanosecond before step 3.
         clock.set_external_source(Rate::new_const(1_000_000_000, 999_999_999));
         clock.external_beat(Some(0));
@@ -961,12 +951,7 @@ mod tests {
     fn a_beat_reaches_its_step_from_an_origin_off_the_whole_periods() {
         // A period of 41 708 333⅓ ns, for the track and its source: one step per beat.
         let rate = Rate::new_const(24_000, 1_001);
-        let mut clock = TrackClock::new(
-            rate,
-            StepMode::Fixed,
-            settings(ClockMode::External, rate),
-            Nanos(0),
-        );
+        let mut clock = external_clock(rate);
         clock.set_external_source(rate);
         // The steps due, played in as many lots as it takes: the last one played.
         let play_due = |clock: &mut TrackClock| {
@@ -1002,12 +987,7 @@ mod tests {
     #[test]
     fn a_burst_of_beats_is_computed_once() {
         let rate = Rate::new_const(24_000, 1_001);
-        let mut clock = TrackClock::new(
-            rate,
-            StepMode::Fixed,
-            settings(ClockMode::External, rate),
-            Nanos(0),
-        );
+        let mut clock = external_clock(rate);
         // A source at another rate than the track's, and a burst whose numbers go back once.
         clock.set_external_source(Rate::whole(30));
         let burst = [1_000, 1_001, 1_002, 7, 8, 9, 10, 11];
@@ -1051,12 +1031,7 @@ mod tests {
     #[test]
     fn dropped_time_computes_the_beats_under_the_source_only() {
         let rate = Rate::whole(120);
-        let mut clock = TrackClock::new(
-            rate,
-            StepMode::Fixed,
-            settings(ClockMode::External, rate),
-            Nanos(0),
-        );
+        let mut clock = external_clock(rate);
         clock.set_external_source(Rate::whole(30));
         // Far more beats than the lag allows, under the source: time is dropped, and what the
         // last beat reached is computed once, from the new origin at the step that follows.

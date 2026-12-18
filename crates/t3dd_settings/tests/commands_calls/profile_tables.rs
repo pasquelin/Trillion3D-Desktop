@@ -31,6 +31,20 @@ const BOTH: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.\"calls.tier\".lo
 const SET_HIGH: &str =
     r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
 
+/// On the project `text`, the profile `high` chosen in the session and its quality at 6: its
+/// quality written 7 edits the first table of `high` in place, and is read back.
+#[track_caller]
+fn high_edited_in_place(text: &'static str) -> Outcome {
+    let mut host = chosen_high(text);
+    assert_eq!(value(&mut host, "calls.quality")?, "6");
+    let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let written = project_text(&host)?;
+    assert_eq!(written, text.replacen("= 6", "= 7", 1), "{written}");
+    assert_eq!(value(&mut host, "calls.quality")?, "7");
+    Ok(())
+}
+
 /// A host on the project `text`, the profile `high` chosen in the session.
 fn chosen_high(text: &'static str) -> Host {
     let mut host = project_host(text);
@@ -141,14 +155,7 @@ fn a_profile_clear_removes_from_its_table_under_either_name() -> Outcome {
 /// taken in the order the file names its selector tables, not in the order of its lines.
 #[test]
 fn a_profile_written_twice_is_edited_where_the_reader_reads_it() -> Outcome {
-    let mut host = chosen_high(BOTH);
-    assert_eq!(value(&mut host, "calls.quality")?, "6");
-    let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let written = project_text(&host)?;
-    assert_eq!(written, BOTH.replacen("= 6", "= 7", 1), "{written}");
-    assert_eq!(value(&mut host, "calls.quality")?, "7");
-    Ok(())
+    high_edited_in_place(BOTH)
 }
 
 /// `setting.profile.remove` removes the profile under every name the file holds it by: no table
@@ -348,13 +355,7 @@ const INLINE_FIRST: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tie
 /// written under the header the reader sets aside.
 #[test]
 fn a_profile_written_without_a_header_first_is_the_one_edited() -> Outcome {
-    let mut host = chosen_high(DOTTED_FIRST);
-    assert_eq!(value(&mut host, "calls.quality")?, "6");
-    let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let written = project_text(&host)?;
-    assert_eq!(written, DOTTED_FIRST.replacen("= 6", "= 7", 1), "{written}");
-    assert_eq!(value(&mut host, "calls.quality")?, "7");
+    high_edited_in_place(DOTTED_FIRST)?;
     let mut host = chosen_high(INLINE_FIRST);
     assert_eq!(value(&mut host, "calls.quality")?, "6");
     let set = host.run(ProfileSetCommand::NAME, SET_HIGH);

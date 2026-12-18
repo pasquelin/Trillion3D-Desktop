@@ -43,6 +43,22 @@ use crate::queue::ApiPath;
 use crate::seal::SealedArtifact;
 use crate::table::NativeSlot;
 
+/// Sets the six factors and operations of `blend` (a [`BlendState`]) on `attachment`, a color
+/// attachment of a render pipeline descriptor: written once for Metal 4 and Metal 3, whose two
+/// attachment types share these setters but no trait.
+macro_rules! set_blend {
+    ($attachment:expr, $blend:expr) => {{
+        let attachment = &$attachment;
+        let blend: &BlendState = $blend;
+        attachment.setSourceRGBBlendFactor(native_factor(blend.color.source));
+        attachment.setDestinationRGBBlendFactor(native_factor(blend.color.destination));
+        attachment.setRgbBlendOperation(native_op(blend.color.op));
+        attachment.setSourceAlphaBlendFactor(native_factor(blend.alpha.source));
+        attachment.setDestinationAlphaBlendFactor(native_factor(blend.alpha.destination));
+        attachment.setAlphaBlendOperation(native_op(blend.alpha.op));
+    }};
+}
+
 /// A function of a sealed library: the artifact and the name of its entry.
 #[derive(Debug, Clone, Copy)]
 pub struct ShaderEntry<'a> {
@@ -354,13 +370,7 @@ impl BridgeDevice {
             match &color.blend {
                 Some(blend) => {
                     attachment.setBlendingState(MTL4BlendState::Enabled);
-                    attachment.setSourceRGBBlendFactor(native_factor(blend.color.source));
-                    attachment.setDestinationRGBBlendFactor(native_factor(blend.color.destination));
-                    attachment.setRgbBlendOperation(native_op(blend.color.op));
-                    attachment.setSourceAlphaBlendFactor(native_factor(blend.alpha.source));
-                    attachment
-                        .setDestinationAlphaBlendFactor(native_factor(blend.alpha.destination));
-                    attachment.setAlphaBlendOperation(native_op(blend.alpha.op));
+                    set_blend!(attachment, blend);
                 }
                 None => attachment.setBlendingState(MTL4BlendState::Disabled),
             }
@@ -394,12 +404,7 @@ impl BridgeDevice {
             attachment.setWriteMask(write_mask(color.write_mask));
             attachment.setBlendingEnabled(color.blend.is_some());
             if let Some(blend) = &color.blend {
-                attachment.setSourceRGBBlendFactor(native_factor(blend.color.source));
-                attachment.setDestinationRGBBlendFactor(native_factor(blend.color.destination));
-                attachment.setRgbBlendOperation(native_op(blend.color.op));
-                attachment.setSourceAlphaBlendFactor(native_factor(blend.alpha.source));
-                attachment.setDestinationAlphaBlendFactor(native_factor(blend.alpha.destination));
-                attachment.setAlphaBlendOperation(native_op(blend.alpha.op));
+                set_blend!(attachment, blend);
             }
         }
         pipeline.setDepthAttachmentPixelFormat(

@@ -786,16 +786,12 @@ impl SwitchRules {
             let needs =
                 (0..self.modules.len()).find(|&at| self.reach[at] && self.modules[at].needs_admin);
             if let Some(module) = needs {
-                self.name(place, module);
-                let head = self.failed(kind, self.codes.permission_denied);
-                self.answer(place, head, out);
+                self.refuse(place, module, kind, self.codes.permission_denied, out);
                 return;
             }
         }
         if phase != RulePhase::On && self.busy(x, kind) {
-            self.name(place, x);
-            let head = self.failed(kind, self.codes.switches_busy);
-            self.answer(place, head, out);
+            self.refuse(place, x, kind, self.codes.switches_busy, out);
             return;
         }
         let invocation = self.place(place).map_or(0, |it| it.invocation);
@@ -867,16 +863,12 @@ impl SwitchRules {
             let needs = (0..self.modules.len())
                 .find(|&at| self.reach[at] && self.modules[at].needs_admin && (at != x || asked));
             if let Some(module) = needs {
-                self.name(place, module);
-                let head = self.failed(kind, self.codes.permission_denied);
-                self.answer(place, head, out);
+                self.refuse(place, module, kind, self.codes.permission_denied, out);
                 return;
             }
         }
         if phase != RulePhase::Off && self.busy(x, kind) {
-            self.name(place, x);
-            let head = self.failed(kind, self.codes.switches_busy);
-            self.answer(place, head, out);
+            self.refuse(place, x, kind, self.codes.switches_busy, out);
             return;
         }
         let invocation = self.place(place).map_or(0, |it| it.invocation);
@@ -1545,6 +1537,21 @@ impl SwitchRules {
         }
     }
 
+    /// Refuses the request of `kind` at `place` with the code of head `code`, naming the module
+    /// at `module`, the reason of the refusal.
+    fn refuse(
+        &mut self,
+        place: u32,
+        module: usize,
+        kind: SwitchKind,
+        code: u64,
+        out: &mut Effects,
+    ) {
+        self.name(place, module);
+        let head = self.failed(kind, code);
+        self.answer(place, head, out);
+    }
+
     /// Answers the request at `place` with `head`.
     fn answer(&mut self, place: u32, head: OutcomeHead, out: &mut Effects) {
         let invocation = self.place(place).map_or(0, |it| it.invocation);
@@ -2019,16 +2026,22 @@ mod tests {
         );
     }
 
-    /// The dependents of a failed start end in the reverse order, then the module: C requires
-    /// B, which requires A; the three asked on, B and C prepared while A prepares; A falls: the
-    /// acts end C then B, and the switch-ons the host says failed name C, B, then A.
-    #[test]
-    fn the_dependents_of_a_failed_start_end_in_the_reverse_order() {
+    /// C requires B, which requires A; C asked on (1), the three preparations posted.
+    fn chain_preparing() -> (SwitchRules, Effects) {
         let (mut rules, mut out) = chain_of(3);
         rules.apply(0, 1, word_for(2, SwitchKind::Enable), &mut out);
         for module in 0..3 {
             rules.event(HostEvent::PreparationPosted(module), &mut out);
         }
+        (rules, out)
+    }
+
+    /// The dependents of a failed start end in the reverse order, then the module: C requires
+    /// B, which requires A; the three asked on, B and C prepared while A prepares; A falls: the
+    /// acts end C then B, and the switch-ons the host says failed name C, B, then A.
+    #[test]
+    fn the_dependents_of_a_failed_start_end_in_the_reverse_order() {
+        let (mut rules, mut out) = chain_preparing();
         rules.event(HostEvent::Prepared(1), &mut out);
         rules.event(HostEvent::Prepared(2), &mut out);
         rules.event(
@@ -2136,11 +2149,7 @@ mod tests {
     /// imposed on B its fall; B stays stopping after the act of C, and is off after its own.
     #[test]
     fn the_stop_of_the_host_shows_a_fallen_preparation_stopping() {
-        let (mut rules, mut out) = chain_of(3);
-        rules.apply(0, 1, word_for(2, SwitchKind::Enable), &mut out);
-        for module in 0..3 {
-            rules.event(HostEvent::PreparationPosted(module), &mut out);
-        }
+        let (mut rules, mut out) = chain_preparing();
         rules.event(
             HostEvent::Fell {
                 module: 0,

@@ -466,7 +466,8 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::{
-        FixedRecord, MemoryModel, ReadAfter, RingRead, SequencedRing, SlotRead, Slots, WriterCursor,
+        FixedRecord, MemoryModel, ReadAfter, RingRead, RingReader, SequencedRing, SlotRead, Slots,
+        WriterCursor,
     };
 
     /// A record whose two words say the same number in two ways: a record copied half from
@@ -554,13 +555,20 @@ mod tests {
         assert_eq!(reader.get(6), RingRead::NotYet);
     }
 
-    #[test]
-    fn a_late_reader_counts_what_it_missed() {
+    /// A ring of four records pushed the records 1 to 10, the first six overwritten, and a
+    /// reader of it.
+    fn overwritten_ring() -> (SequencedRing<Pair>, RingReader<Pair>) {
         let mut ring = SequencedRing::<Pair>::new(capacity(4));
         let reader = ring.reader();
         for value in 1..=10 {
             ring.push(Pair(value));
         }
+        (ring, reader)
+    }
+
+    #[test]
+    fn a_late_reader_counts_what_it_missed() {
+        let (_ring, reader) = overwritten_ring();
         let mut seen = Vec::new();
         let read = reader.read_after(2, |sequence, record| seen.push((sequence, record.0)));
         assert_eq!(
@@ -602,11 +610,7 @@ mod tests {
 
     #[test]
     fn a_read_stops_where_its_visit_breaks() {
-        let mut ring = SequencedRing::<Pair>::new(capacity(4));
-        let reader = ring.reader();
-        for value in 1..=10 {
-            ring.push(Pair(value));
-        }
+        let (_ring, reader) = overwritten_ring();
         let mut seen = Vec::new();
         // Records 1 to 6 were overwritten; the read stops on the second record it takes.
         let read = reader.read_after_while(0, |sequence, record| {

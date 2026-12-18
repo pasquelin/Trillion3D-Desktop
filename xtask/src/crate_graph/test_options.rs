@@ -509,22 +509,6 @@ mod tests {
         )
     }
 
-    /// A declaration of `kind` on `owner` that turns on `features`.
-    fn on_owner(kind: DependencyKind, features: &[&str]) -> Dependency {
-        Dependency {
-            name: "owner".to_owned(),
-            rename: None,
-            kind,
-            optional: false,
-            features: features
-                .iter()
-                .map(|feature| (*feature).to_owned())
-                .collect(),
-            default_features: true,
-            target: None,
-        }
-    }
-
     fn unknown_entries(violations: &[Violation]) -> Vec<String> {
         violations
             .iter()
@@ -551,7 +535,11 @@ mod tests {
             package(
                 "user",
                 &[],
-                vec![on_owner(DependencyKind::Normal, &["probe", "plain"])],
+                vec![Dependency::of_test(
+                    "owner",
+                    DependencyKind::Normal,
+                    &["probe", "plain"],
+                )],
             ),
             package("other", &[], Vec::new()),
         ];
@@ -602,23 +590,38 @@ mod tests {
         };
         assert!(!dead(
             &[],
-            vec![on_owner(DependencyKind::Normal, &["probe"])]
+            vec![Dependency::of_test(
+                "owner",
+                DependencyKind::Normal,
+                &["probe"]
+            )]
         ));
         assert!(!dead(
             &[],
-            vec![on_owner(DependencyKind::Build, &["probe"])]
+            vec![Dependency::of_test(
+                "owner",
+                DependencyKind::Build,
+                &["probe"]
+            )]
         ));
-        let mut optional = on_owner(DependencyKind::Normal, &[]);
+        let mut optional = Dependency::of_test("owner", DependencyKind::Normal, &[]);
         optional.optional = true;
         assert!(!dead(&[("shown", &["owner?/probe"])], vec![optional]));
-        assert!(dead(&[], vec![on_owner(DependencyKind::Normal, &[])]));
+        assert!(dead(
+            &[],
+            vec![Dependency::of_test("owner", DependencyKind::Normal, &[])]
+        ));
         // Asked by an option of the tests of the crate that asks, the exception is dead too.
-        let mut optional = on_owner(DependencyKind::Normal, &[]);
+        let mut optional = Dependency::of_test("owner", DependencyKind::Normal, &[]);
         optional.optional = true;
         assert!(dead(&[("test-support", &["owner?/probe"])], vec![optional]));
         assert!(dead(
             &[],
-            vec![on_owner(DependencyKind::Development, &["probe"])]
+            vec![Dependency::of_test(
+                "owner",
+                DependencyKind::Development,
+                &["probe"]
+            )]
         ));
         Ok(())
     }

@@ -1345,6 +1345,16 @@ fn the_service_point_comes_back_after_a_panic_that_held_it() {
     assert_eq!(metal.service.len(), 1, "the service point is back");
 }
 
+/// The buffer of the tests of placements into a heap, of `BUFFER_BYTES` copied from, and the step
+/// between two of them in a heap of `metal`: its footprint rounded up to its alignment.
+fn placed_buffer_step(metal: &MetalDevice) -> (BufferDesc, u64) {
+    let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+    let room = metal
+        .footprint(ResourceDesc::Buffer(&desc))
+        .unwrap_or_else(|error| panic!("a footprint: {error:?}"));
+    (desc, room.bytes.next_multiple_of(room.align.max(1)))
+}
+
 /// Fault posed: the lock of the placer replaced by a take that refuses while the placer is held;
 /// one of the two placements is refused, and the test falls.
 #[test]
@@ -1354,11 +1364,7 @@ fn two_placements_into_one_heap_both_land() {
         return;
     };
     let metal = metal(&device);
-    let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE);
-    let room = metal
-        .footprint(ResourceDesc::Buffer(&desc))
-        .unwrap_or_else(|error| panic!("a footprint: {error:?}"));
-    let step = room.bytes.next_multiple_of(room.align.max(1));
+    let (desc, step) = placed_buffer_step(metal);
     let heap = metal
         .create(&CreateRequest::Heap(&heap_desc(step * PER_THREAD * 2)))
         .unwrap_or_else(|error| panic!("a heap: {error:?}"));
@@ -1434,11 +1440,7 @@ fn a_placement_into_a_full_table_names_its_kind() {
         return;
     };
     let metal = metal(&device);
-    let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE);
-    let room = metal
-        .footprint(ResourceDesc::Buffer(&desc))
-        .unwrap_or_else(|error| panic!("a footprint: {error:?}"));
-    let step = room.bytes.next_multiple_of(room.align.max(1));
+    let (desc, step) = placed_buffer_step(metal);
     let places = u64::from(buffers) + 1;
     let heap = metal
         .create(&CreateRequest::Heap(&heap_desc(step * places)))
