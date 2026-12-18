@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 use t3dd_base::test_support::name_key;
 use t3dd_command::Registry;
-use t3dd_command::test_support::{result_at_once, test_registry};
-use t3dd_frame::commands::{FRAME_SET, FrameStatus, FrameStatusCommand, StatusBoard};
+use t3dd_command::test_support::result_at_once;
+use t3dd_frame::commands::{FrameStatus, FrameStatusCommand};
 use t3dd_frame::conductor::MAIN_OUTPUT;
 use t3dd_frame::settings::FrameOutputSettings;
 use t3dd_settings::SettingType;
 
 use super::home_settings::home_settings;
-use super::service::{served, two_tracks_of};
+use super::service::{served, status_registry, two_tracks_of};
 use crate::l2_common::facts::named_session_write;
 use crate::l2_common::{ImageProbe, Rig, TestStage, image_graph, within};
 
@@ -49,10 +49,7 @@ fn the_phase_master_follows_its_setting_in_play() {
     within(|| {
         let (mut rig, main, _) =
             two_tracks_of(&[("frame", FrameOutputSettings::DECL)], |_| {}, None);
-        let (board, reader) = StatusBoard::new();
-        rig.conductor.set_status_board(Some(Box::new(board)));
-        let registry = test_registry(&[&FRAME_SET], vec![Box::new(reader)])
-            .unwrap_or_else(|said| panic!("{said}"));
+        let registry = status_registry(&mut rig);
         let images = Arc::new(ImageProbe::default());
         let start = rig.conductor.time();
         let graph = image_graph(&rig.scheduler, &images);

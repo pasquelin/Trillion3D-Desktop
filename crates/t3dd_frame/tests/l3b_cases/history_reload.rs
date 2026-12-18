@@ -11,22 +11,22 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_base::NanoDuration;
 use t3dd_base::test_support::{
     TEST_MODULE, TEST_WAIT_LIMIT, allocations_of, name_key, until_within,
 };
+use t3dd_base::{NanoDuration, TrackId};
 use t3dd_command::Registry;
-use t3dd_frame::commands::{FRAME_SET, FrameHistoryReadCommand, HistoryPage, StatusBoard};
+use t3dd_frame::commands::{FrameHistoryReadCommand, HistoryPage};
 use t3dd_frame::service::{ServiceGraph, ServicePlace, ServiceTemplate};
 use t3dd_frame::settings::{FrameHistorySettings, FrameServiceSettings};
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{Address, SettingValue};
+use t3dd_settings::{Address, SettingSetDecl, SettingValue};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use super::clock::running_at;
 use super::commands::project_write;
-use super::service::{served, two_tracks_served, two_tracks_with};
+use super::service::{served, status_registry, two_tracks_of, two_tracks_served};
 use super::trial::{SECOND, service_graph};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::{ImageProbe, Rig, STEP_120, TestStage, image_graph, within};
@@ -60,6 +60,28 @@ fn write_spans(service: &mut t3dd_settings::commands::SettingsService) {
     }
 }
 
+/// `two_tracks_of` under the sets of the history, the settings service of the main track
+/// prepared by `prepare`.
+fn history_rig(prepare: impl FnOnce(&mut SettingsService)) -> (Rig, TrackId, TrackId) {
+    two_tracks_of(&[("frame", FrameHistorySettings::DECL)], prepare, None)
+}
+
+/// `two_tracks_of` under the sets `sets`, the settings service of the main track prepared by
+/// `prepare`, but the main graph of service the one `main_service_failing` makes with `fail`.
+fn failing_rig(
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    prepare: impl FnOnce(&mut SettingsService),
+    fail: &Arc<AtomicBool>,
+) -> (Rig, TrackId, TrackId) {
+    two_tracks_served(
+        sets,
+        (prepare, None),
+        &[StepSystem::core(&SECOND)],
+        |rig, template| main_service_failing(rig, template, fail),
+        |rig| service_graph(rig, ServiceTemplate::track()),
+    )
+}
+
 /// The running value of the common setting `name`, as the settings service of the main track
 /// says.
 fn running(rig: &mut Rig, name: &str) -> Option<SettingValue> {
@@ -75,18 +97,8 @@ fn read(status: &Registry, args: &str) -> HistoryPage {
 #[test]
 fn rings_are_reserved_anew_when_their_span_changes() {
     within(|| {
-        let (mut rig, main, _) = two_tracks_with(
-            &[("frame", FrameHistorySettings::DECL)],
-            write_spans,
-            None,
-            &[StepSystem::core(&SECOND)],
-            |rig| service_graph(rig, ServiceTemplate::track()),
-        );
-        let (board, reader) = StatusBoard::new();
-        let status =
-            t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
-                .unwrap_or_else(|said| panic!("{said}"));
-        rig.conductor.set_status_board(Some(Box::new(board)));
+        let (mut rig, main, _) = history_rig(write_spans);
+        let status = status_registry(&mut rig);
         let images = Arc::new(ImageProbe::default());
         let start = rig.conductor.time();
         let graph = image_graph(&rig.scheduler, &images);
@@ -141,13 +153,7 @@ fn rings_are_reserved_anew_when_their_span_changes() {
 #[test]
 fn a_reload_of_the_rings_allocates_nothing_on_the_conductor_thread() {
     within(|| {
-        let (mut rig, main, _) = two_tracks_with(
-            &[("frame", FrameHistorySettings::DECL)],
-            |_| {},
-            None,
-            &[StepSystem::core(&SECOND)],
-            |rig| service_graph(rig, ServiceTemplate::track()),
-        );
+        let (mut rig, main, _) = history_rig(|_| {});
         let images = Arc::new(ImageProbe::default());
         let start = rig.conductor.time();
         let graph = image_graph(&rig.scheduler, &images);
@@ -215,13 +221,8 @@ fn main_service_failing(
 fn rings_of_images_a_failed_lot_did_not_reserve_end_the_reload() {
     within(|| {
         let fail = Arc::new(AtomicBool::new(false));
-        let (mut rig, main, other) = two_tracks_served(
-            &[("frame", FrameHistorySettings::DECL)],
-            (|_: &mut SettingsService| {}, None),
-            &[StepSystem::core(&SECOND)],
-            |rig, template| main_service_failing(rig, template, &fail),
-            |rig| service_graph(rig, ServiceTemplate::track()),
-        );
+        let (mut rig, main, other) =
+            failing_rig(&[("frame", FrameHistorySettings::DECL)], |_| {}, &fail);
         let images = Arc::new(ImageProbe::default());
         let start = rig.conductor.time();
         let graph = image_graph(&rig.scheduler, &images);
@@ -270,18 +271,9 @@ const FAIL_WAIT_SAID: &str = "its next lot of service waits";
 fn a_lot_of_service_that_fails_waits_longer_each_time() {
     within(|| {
         let fail = Arc::new(AtomicBool::new(false));
-        let (mut rig, main, other) = two_tracks_served(
-            &[("frame", FrameHistorySettings::DECL)],
-            (|_: &mut SettingsService| {}, None),
-            &[StepSystem::core(&SECOND)],
-            |rig, template| main_service_failing(rig, template, &fail),
-            |rig| service_graph(rig, ServiceTemplate::track()),
-        );
-        let (board, reader) = StatusBoard::new();
-        let status =
-            t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
-                .unwrap_or_else(|said| panic!("{said}"));
-        rig.conductor.set_status_board(Some(Box::new(board)));
+        let (mut rig, main, other) =
+            failing_rig(&[("frame", FrameHistorySettings::DECL)], |_| {}, &fail);
+        let status = status_registry(&mut rig);
         let start = rig.conductor.time();
         served(&mut rig, &[main, other], start, 0..WARM);
         let failures = |rig: &Rig| rig.conductor.status().stage_failed[1];
@@ -343,29 +335,24 @@ const FAIL_WAIT_MS: u64 = 100;
 fn the_wait_after_a_failed_lot_follows_its_settings() {
     within(|| {
         let fail = Arc::new(AtomicBool::new(false));
-        let (mut rig, main, other) = two_tracks_served(
+        let (mut rig, main, other) = failing_rig(
             &[
                 ("frame", FrameHistorySettings::DECL),
                 ("frame", FrameServiceSettings::DECL),
             ],
-            (
-                |service: &mut SettingsService| {
-                    let value = SettingValue::Unsigned(FAIL_WAIT_MS);
-                    let entry = t3dd_settings::test_support::project_swap(
-                        service.registry().decl_index(),
-                        &[
-                            (FrameServiceSettings::FAIL_RETRY_MS_NAME, value.clone()),
-                            (FrameServiceSettings::FAIL_RETRY_MAX_MS_NAME, value),
-                        ],
-                        1,
-                    );
-                    assert!(service.push(entry).is_ok());
-                },
-                None,
-            ),
-            &[StepSystem::core(&SECOND)],
-            |rig, template| main_service_failing(rig, template, &fail),
-            |rig| service_graph(rig, ServiceTemplate::track()),
+            |service: &mut SettingsService| {
+                let value = SettingValue::Unsigned(FAIL_WAIT_MS);
+                let entry = t3dd_settings::test_support::project_swap(
+                    service.registry().decl_index(),
+                    &[
+                        (FrameServiceSettings::FAIL_RETRY_MS_NAME, value.clone()),
+                        (FrameServiceSettings::FAIL_RETRY_MAX_MS_NAME, value),
+                    ],
+                    1,
+                );
+                assert!(service.push(entry).is_ok());
+            },
+            &fail,
         );
         let start = rig.conductor.time();
         served(&mut rig, &[main, other], start, 0..WARM);
@@ -394,18 +381,8 @@ const READ_MOST: u64 = 100;
 #[test]
 fn the_limits_of_a_read_follow_a_main_track_that_plays_no_step() {
     within(|| {
-        let (mut rig, main, other) = two_tracks_with(
-            &[("frame", FrameHistorySettings::DECL)],
-            |_| {},
-            None,
-            &[StepSystem::core(&SECOND)],
-            |rig| service_graph(rig, ServiceTemplate::track()),
-        );
-        let (board, reader) = StatusBoard::new();
-        let status =
-            t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
-                .unwrap_or_else(|said| panic!("{said}"));
-        rig.conductor.set_status_board(Some(Box::new(board)));
+        let (mut rig, main, other) = history_rig(|_| {});
+        let status = status_registry(&mut rig);
         let start = rig.conductor.time();
         served(&mut rig, &[main, other], start, 0..WARM);
         super::service::pause(&mut rig, main);

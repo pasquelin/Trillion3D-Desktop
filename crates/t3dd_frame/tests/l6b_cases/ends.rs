@@ -12,7 +12,7 @@ use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::settings::FrameCommandSettings;
 use t3dd_frame::track::TrackState;
 
-use super::bench::{Bench, detail, result_of};
+use super::bench::{Bench, assert_failed, detail, result_of};
 use crate::l2_common::{STEP_120, within};
 
 /// Fixed (test): the steps of time played before a fault.
@@ -35,8 +35,7 @@ fn a_failed_lot_ends_the_control() {
         bench.steps_of_time(WARM);
         Bench::break_next(world);
         let answer = bench.final_answer(step);
-        assert_eq!(answer.status, Status::Failed, "{answer:?}");
-        assert_eq!(answer.error_code(), Some(control_codes::CONTROL_LOT_FAILED));
+        assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
         assert!(matches!(bench.state(alone), TrackState::Paused { .. }));
         // Its details, built by node 1: the fault, its step, its code, the step of pause of
         // the track, the steps played.
@@ -58,8 +57,7 @@ fn a_failed_lot_ends_the_control() {
         bench.steps_of_time(WARM);
         Bench::break_next(world);
         let answer = bench.final_answer(step);
-        assert_eq!(answer.status, Status::Failed, "{answer:?}");
-        assert_eq!(answer.error_code(), Some(control_codes::CONTROL_LOT_FAILED));
+        assert_failed(&answer, control_codes::CONTROL_LOT_FAILED);
         for track in [first, second] {
             assert!(
                 matches!(bench.state(track), TrackState::Paused { .. }),
@@ -149,8 +147,7 @@ fn a_stalled_control_ends() {
             "the conductor allocated for the stall of a track alone"
         );
         let answer = bench.final_answer(step);
-        assert_eq!(answer.status, Status::Failed, "{answer:?}");
-        assert_eq!(answer.error_code(), Some(control_codes::CONTROL_STALLED));
+        assert_failed(&answer, control_codes::CONTROL_STALLED);
         assert_eq!(bench.state(alone), TrackState::Paused { at: TickIndex(0) });
         // What it waited for: a beat of a source that is not there; no step played.
         assert_eq!(detail(&answer, "member_0_waited"), Some("beat".to_owned()));
@@ -167,8 +164,7 @@ fn a_stalled_control_ends() {
             "the conductor allocated for the stall of a group"
         );
         let answer = bench.final_answer(step);
-        assert_eq!(answer.status, Status::Failed, "{answer:?}");
-        assert_eq!(answer.error_code(), Some(control_codes::CONTROL_STALLED));
+        assert_failed(&answer, control_codes::CONTROL_STALLED);
         for track in [first, second] {
             assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(0) });
         }

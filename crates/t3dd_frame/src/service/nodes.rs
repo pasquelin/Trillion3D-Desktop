@@ -21,7 +21,7 @@ use crate::conductor::{
 };
 use crate::history::{FRAME_HISTORY, HistoryWaits};
 use crate::ring::{FrameRing, FrameSlot};
-use crate::settings::{FramePipelineSettings, FrameServiceSettings, read_copy};
+use crate::settings::{FrameServiceSettings, read_copy, trim_keep_permille};
 use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
 use crate::track::GROUP_TRACKS;
 
@@ -520,12 +520,7 @@ fn trim_slots(world: &World, slots: &mut [FrameSlot]) -> u64 {
     if slots.is_empty() {
         return 0;
     }
-    let keep = read_copy(world, FramePipelineSettings::DECL, |copy| {
-        copy.read(FramePipelineSettings::TRIM_KEEP_PERMILLE.field)
-            .as_unsigned()
-    })
-    .and_then(|keep| u32::try_from(keep).ok())
-    .unwrap_or(FramePipelineSettings::default().trim_keep_permille);
+    let keep = trim_keep_permille(world);
     slots.iter_mut().fold(0_u64, |given, slot| {
         let bytes = u64::try_from(slot.release_capacity_keeping(keep)).unwrap_or(u64::MAX);
         given.saturating_add(bytes)

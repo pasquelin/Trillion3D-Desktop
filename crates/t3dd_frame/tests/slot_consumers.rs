@@ -629,6 +629,17 @@ impl Shape {
         }
     }
 
+    /// A consumer of `key` that never gives a package back, its reserve for one image of one
+    /// slot: short from the start.
+    const fn never_given_back(key: &'static str) -> Self {
+        Self {
+            lag: None,
+            images: 1,
+            slots: 1,
+            ..Self::of(key)
+        }
+    }
+
     /// The same, which takes the channel of the rows `rows` too.
     const fn with_rows(self, rows: PublishChannel<RowSaid>) -> Self {
         Self {
@@ -636,6 +647,41 @@ impl Shape {
             ..self
         }
     }
+}
+
+/// Adds the stage `consumers_view`, that shows every step, drawn by `rule`, from `start`, as
+/// `add_stage` does.
+fn add_consumers_view(
+    rig: &mut Rig,
+    rule: OutputRedraw,
+    start: Nanos,
+) -> (OutputId, u32, Arc<StageProbe>) {
+    add_stage(rig, "consumers_view", true, rule, start)
+}
+
+/// Declares the channels `lights` and `bones` of `module` on the board of `rig`, in the account
+/// `account`.
+#[track_caller]
+fn lights_and_bones(
+    rig: &Rig,
+    account: &'static str,
+    module: ModuleName,
+) -> (PublishChannel<u32>, PublishChannel<u32>) {
+    let Ok(account) = t3dd_alloc::declare_account(account) else {
+        panic!("an account");
+    };
+    let board = rig.conductor.output_board();
+    let (Ok(lights), Ok(bones)) = (
+        board
+            .channels()
+            .declare::<u32>(name_key("lights"), module, account),
+        board
+            .channels()
+            .declare::<u32>(name_key("bones"), module, account),
+    ) else {
+        panic!("two channels");
+    };
+    (lights, bones)
 }
 
 /// Deposits a consumer of `shape` on the stage `output` of `generation`: its lease, and what it
@@ -740,13 +786,8 @@ fn consumer_receives_the_buffers_the_steps_wrote() {
     within(|| {
         let (world, _, _) = scene(16);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, probe) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, probe) =
+            add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         trial::play(&mut rig, start, 0..24);
         let written = probe.written.locked().clone();
@@ -773,13 +814,8 @@ fn consumer_feed_allocates_nothing_once_warm() {
     within(|| {
         let (world, _, _) = scene(64);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, probe) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, probe) =
+            add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let shape = Shape {
             record: false,
             ..Shape::of("scene")
@@ -809,13 +845,8 @@ fn consumer_is_called_once_per_image_even_without_a_slot() {
         let (world, _, _) = scene(0);
         // A paused track plays no step: no image takes a slot.
         let (mut rig, _, start) = rig_of(world, true);
-        let (output, generation, probe) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::Continuous,
-            start,
-        );
+        let (output, generation, probe) =
+            add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         let images = probe.images.load(Ordering::Acquire);
         let calls = consumer.seen().calls.len();
@@ -837,13 +868,7 @@ fn head_records_come_first_in_what_is_taken() {
     within(|| {
         let (world, _, entities) = scene(0);
         let (mut rig, track, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         trial::play(&mut rig, start, 0..6);
         // One entity destroyed, then one made, which takes its index again: one step publishes
@@ -896,13 +921,7 @@ fn step_numbers_and_complete_flags_reach_the_consumer() {
     within(|| {
         let (world, truth, _) = scene(8);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         trial::play(&mut rig, start, 0..24);
         let seen = consumer.seen();
@@ -932,13 +951,7 @@ fn taken_buffers_come_back_only_through_the_image_given() {
     within(|| {
         let (world, _, _) = scene(48);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let shape = Shape {
             lag: Some(3),
             images: 4,
@@ -965,20 +978,10 @@ fn short_reserve_lends_without_waiting_and_counts() {
     within(|| {
         let (world, _, _) = scene(48);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, probe) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, probe) =
+            add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         // A consumer that never gives a package back: its reserve is short from the start.
-        let shape = Shape {
-            lag: None,
-            images: 1,
-            slots: 1,
-            ..Shape::of("scene")
-        };
+        let shape = Shape::never_given_back("scene");
         let consumer = inscribe(&mut rig, output, generation, shape, start);
         let images = probe.images.load(Ordering::Acquire);
         trial::play(&mut rig, start, 0..40);
@@ -1052,13 +1055,7 @@ fn a_second_key_taking_the_same_lanes_is_refused() {
     within(|| {
         let (world, _, _) = scene(0);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let _scene = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         let mut other = deposit(&rig, output, generation, Shape::of("another_scene"));
         rig.settle(start);
@@ -1080,13 +1077,7 @@ fn a_consumer_added_late_gets_a_complete_publication() {
     within(|| {
         let (world, truth, _) = scene(8);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         trial::play(&mut rig, start, 0..30);
         // Nothing moves any more: without a complete publication, a consumer added now would
         // receive nothing of the scene.
@@ -1104,13 +1095,8 @@ fn late_channel_is_handed_to_every_consumer() {
     within(|| {
         let (world, _, _) = scene(0);
         let (mut rig, _, start) = rig_of(world, true);
-        let (output, generation, probe) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::Continuous,
-            start,
-        );
+        let (output, generation, probe) =
+            add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
         let render = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         let sound = inscribe(
             &mut rig,
@@ -1159,13 +1145,7 @@ fn dropped_consumer_lease_removes_it_between_cycles() {
     within(|| {
         let (world, _, _) = scene(0);
         let (mut rig, _, start) = rig_of(world, true);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::Continuous,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::Continuous, start);
         let consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         trial::play(&mut rig, start, 1..4);
         let Inscribed {
@@ -1192,13 +1172,7 @@ fn reserve_room_is_said_by_the_list() {
     within(|| {
         let (world, _, _) = scene(32);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let _consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         trial::play(&mut rig, start, 0..20);
         let registry = registry_of(&rig);
@@ -1299,13 +1273,8 @@ fn channel_values_come_in_block_order_whatever_the_workers() {
             let (world, _, _) = scene_under(&rules, 400, 200);
             let (mut rig, _, start, rows) =
                 rig_with_channel(&FrameSettings::default(), workers, world);
-            let (output, generation, _) = add_stage(
-                &mut rig,
-                "consumers_view",
-                true,
-                OutputRedraw::WhileAwake,
-                start,
-            );
+            let (output, generation, _) =
+                add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
             let consumer = inscribe(
                 &mut rig,
                 output,
@@ -1413,13 +1382,8 @@ fn a_module_channel_follows_the_resume() {
         drop(wall_consumer.lease);
         trial::play(&mut rig, start, end + 2..end + 3);
         let now = start.saturating_add(NanoDuration((end + 3) * STEP_120));
-        let (view, view_generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            now,
-        );
+        let (view, view_generation, _) =
+            add_consumers_view(&mut rig, OutputRedraw::WhileAwake, now);
         let late = inscribe(
             &mut rig,
             view,
@@ -1450,13 +1414,8 @@ fn channel_values_reach_the_consumer_without_a_copy() {
     within(|| {
         let (world, truth, _) = scene(16);
         let (mut rig, _, start, rows) = rig_with_channel(&FrameSettings::default(), 2, world);
-        let (output, generation, probe) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, probe) =
+            add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         *probe.channel.locked() = Some(rows);
         let consumer = inscribe(
             &mut rig,
@@ -1495,13 +1454,8 @@ fn a_consumer_of_a_channel_allocates_nothing_once_warm() {
     within(|| {
         let (world, _, _) = scene(64);
         let (mut rig, _, start, rows) = rig_with_channel(&FrameSettings::default(), 2, world);
-        let (output, generation, probe) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, probe) =
+            add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let shape = Shape {
             record: false,
             ..Shape::of("scene").with_rows(rows)
@@ -1584,19 +1538,13 @@ fn a_reserve_made_for_other_channels_is_refused() {
     within(|| {
         let (world, _, _) = scene(0);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let Ok(account) = t3dd_alloc::declare_account("test.frame.consumers_odd") else {
             panic!("an account");
         };
         let Ok(channel) = rig.conductor.output_board().channels().declare::<u32>(
             name_key("odd"),
-            t3dd_base::ModuleName("frame_test"),
+            ModuleName("frame_test"),
             account,
         ) else {
             panic!("a channel");
@@ -1626,24 +1574,8 @@ fn channels_are_compared_as_sets() {
         let (world, _, _) = scene(0);
         let (mut rig, _, start) = rig_of(world, false);
         let ((first, first_generation), (second, second_generation)) = two_stages(&mut rig, start);
-        let Ok(account) = t3dd_alloc::declare_account("test.frame.consumers_sets") else {
-            panic!("an account");
-        };
-        let board = rig.conductor.output_board();
-        let (Ok(lights), Ok(bones)) = (
-            board.channels().declare::<u32>(
-                name_key("lights"),
-                t3dd_base::ModuleName("frame_test"),
-                account,
-            ),
-            board.channels().declare::<u32>(
-                name_key("bones"),
-                t3dd_base::ModuleName("frame_test"),
-                account,
-            ),
-        ) else {
-            panic!("two channels");
-        };
+        let (lights, bones) =
+            lights_and_bones(&rig, "test.frame.consumers_sets", ModuleName("frame_test"));
         let reversed = Shape {
             two_channels: Some((lights, bones)),
             ..Shape::of("scene")
@@ -1700,19 +1632,8 @@ fn a_short_reserve_grows_no_further_than_its_bound() {
     within(|| {
         let (world, _, _) = scene(48);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
-        let shape = Shape {
-            lag: None,
-            images: 1,
-            slots: 1,
-            ..Shape::of("scene")
-        };
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
+        let shape = Shape::never_given_back("scene");
         let _consumer = inscribe(&mut rig, output, generation, shape, start);
         trial::play(&mut rig, start, 0..60);
         let list: ConsumerList =
@@ -1743,13 +1664,13 @@ fn a_slot_lent_is_taken_for_its_key() {
         let (world, _, _) = scene(48);
         let (mut rig, _, start) = rig_of(world, false);
         let ((first, first_generation), (second, second_generation)) = two_stages(&mut rig, start);
-        let short = Shape {
-            lag: None,
-            images: 1,
-            slots: 1,
-            ..Shape::of("scene")
-        };
-        let taker = inscribe(&mut rig, first, first_generation, short, start);
+        let taker = inscribe(
+            &mut rig,
+            first,
+            first_generation,
+            Shape::never_given_back("scene"),
+            start,
+        );
         let follower = inscribe(
             &mut rig,
             second,
@@ -1780,13 +1701,7 @@ fn the_list_of_a_stage_gone_says_it_unknown() {
     within(|| {
         let (world, _, _) = scene(0);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, _, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, _, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let registry = registry_of(&rig);
         let held = format!("{{\"output\":{}}}", output.to_raw());
         assert!(
@@ -1808,13 +1723,7 @@ fn the_list_says_each_lease_that_waits() {
     within(|| {
         let (world, _, _) = scene(0);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let registry = registry_of(&rig);
         let waiting = |registry: &t3dd_command::Registry| {
             let list: ConsumerList = result_at_once(registry, FrameConsumerListCommand::NAME, "{}");
@@ -1860,13 +1769,7 @@ fn a_reserve_past_the_tracks_limit_is_refused() {
     within(|| {
         let (world, _, _) = scene(0);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let limit = t3dd_base::saturated_u32(FrameSettings::default().tracks_limit);
         let mut past = deposit(
             &rig,
@@ -1959,7 +1862,7 @@ fn stage_written(
     let (world, _, _) = scene(STILL);
     let (mut rig, _, start) = rig_of(world, paused);
     written_for_the_stages(&mut rig, name, value);
-    let (output, generation, probe) = add_stage(&mut rig, "consumers_view", true, rule, start);
+    let (output, generation, probe) = add_consumers_view(&mut rig, rule, start);
     (rig, output, generation, probe, start)
 }
 
@@ -2040,20 +1943,7 @@ fn a_stage_takes_the_channels_of_a_consumer_from_its_copies() {
         let name = FrameConsumerSettings::MAX_CHANNELS_NAME;
         let (mut rig, output, generation, _, start) =
             stage_written(name, CHANNELS, false, OutputRedraw::WhileAwake);
-        let Ok(account) = t3dd_alloc::declare_account("test.frame.consumers_channels") else {
-            panic!("an account");
-        };
-        let board = rig.conductor.output_board();
-        let (Ok(lights), Ok(bones)) = (
-            board
-                .channels()
-                .declare::<u32>(name_key("lights"), MODULE, account),
-            board
-                .channels()
-                .declare::<u32>(name_key("bones"), MODULE, account),
-        ) else {
-            panic!("two channels");
-        };
+        let (lights, bones) = lights_and_bones(&rig, "test.frame.consumers_channels", MODULE);
         let mut both = deposit(
             &rig,
             output,
@@ -2087,13 +1977,7 @@ fn a_stage_takes_the_margin_of_a_reserve_from_its_copies() {
         // The same consumer under the margin by default.
         let (world, _, _) = scene(STILL);
         let (mut rig, _, start) = rig_of(world, false);
-        let (output, generation, _) = add_stage(
-            &mut rig,
-            "consumers_view",
-            true,
-            OutputRedraw::WhileAwake,
-            start,
-        );
+        let (output, generation, _) = add_consumers_view(&mut rig, OutputRedraw::WhileAwake, start);
         let _consumer = inscribe(&mut rig, output, generation, shape, start);
         trial::play(&mut rig, start, 0..20);
         let by_default = listed(&rig).bytes;
@@ -2118,12 +2002,7 @@ fn a_stage_takes_the_growth_of_a_reserve_from_its_copies() {
         let name = FrameConsumerSettings::RESERVE_GROWTH_MAX_IMAGES_NAME;
         let (mut rig, output, generation, _, start) =
             stage_written(name, GROWTH, false, OutputRedraw::WhileAwake);
-        let shape = Shape {
-            lag: None,
-            images: 1,
-            slots: 1,
-            ..Shape::of("scene")
-        };
+        let shape = Shape::never_given_back("scene");
         let _consumer = inscribe(&mut rig, output, generation, shape, start);
         trial::play(&mut rig, start, 0..60);
         let entry = listed(&rig);

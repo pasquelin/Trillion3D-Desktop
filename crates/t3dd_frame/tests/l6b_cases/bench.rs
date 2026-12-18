@@ -3,10 +3,10 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_base::{ErrorMessage, HostSet, KnownModule, ModuleName, Nanos, TrackId};
+use t3dd_base::{ErrorCode, ErrorMessage, HostSet, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
-use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry};
+use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry, Status};
 use t3dd_ecs::{EcsError, World, WorldId, system};
 use t3dd_frame::commands::{
     FRAME_SET, FrameHistoryReadCommand, FrameTrackDescribeCommand, HistoryPage, PauseResult,
@@ -349,6 +349,13 @@ pub(super) fn detail(answer: &Envelope, name: &str) -> Option<String> {
             Some(said)
         }
     }
+}
+
+/// Checks that `answer` failed with the error `code`.
+#[track_caller]
+pub(super) fn assert_failed(answer: &Envelope, code: ErrorCode) {
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    assert_eq!(answer.error_code(), Some(code));
 }
 
 /// The result of `answer`, of type `T`.
