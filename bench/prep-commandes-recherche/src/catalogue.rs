@@ -11,12 +11,12 @@ use std::collections::{HashMap, HashSet};
 const TABLE_HEAD: &str = "| Commande ou requête";
 
 /// The longest summary of a command, in characters: the contract of the catalogue of
-/// `docs/design/commandes.md` (§9.4, « longueur de `summary` », a constant of the design, not a
+/// `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/` (§9.4, « longueur de `summary` », a constant of the design, not a
 /// setting).
 pub const SUMMARY_MOST_CHARS: usize = 100;
 
 /// The most segments of a command's name (`setting.platform.match.set`), and the most
-/// characters (`docs/design/commandes.md` §9.3).
+/// characters (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/` §9.3).
 const NAME_MOST_SEGMENTS: usize = 4;
 const NAME_MOST_CHARS: usize = 64;
 
@@ -31,7 +31,7 @@ pub struct Command {
     pub text: String,
 }
 
-/// Whether `name` follows the grammar of `docs/design/commandes.md` §9.3: two to four segments of
+/// Whether `name` follows the grammar of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/` §9.3: two to four segments of
 /// lowercase ASCII letters, digits and `_`, each starting with a letter, at most 64 characters.
 pub fn is_command_name(name: &str) -> bool {
     let segments: Vec<&str> = name.split('.').collect();
@@ -346,9 +346,9 @@ pub fn mean_words(documents: &[Document]) -> f64 {
     words as f64 / documents.len() as f64
 }
 
-/// The domains of the synthetic commands: first the 18 domains that `docs/design/commandes.md`
+/// The domains of the synthetic commands: first the 18 domains that `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/`
 /// §9.3 reserves for modules to come, in its order; then 22 areas of the later chantiers of the
-/// plan (`docs/plan/plan-action.md`), in plain English words; none a domain of the real
+/// plan (`docs/regles/15-plan-d-action.md`), in plain English words; none a domain of the real
 /// catalogue. Data of the grammar, fixed before any measure (its domains were changed after the
 /// trials, before any measure, by the conformity review); the result writes the catalogue's
 /// fingerprint.
@@ -405,7 +405,7 @@ const OBJECTS: [&str; 60] = [
     "fog", "sky", "sun", "budget", "atlas", "font", "string", "slot", "recipe",
 ];
 
-/// The verbs of `docs/design/commandes.md` §9.3, each with the summary it gives a synthetic
+/// The verbs of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/` §9.3, each with the summary it gives a synthetic
 /// command, written from the sense the design gives the verb (`{d}` the domain, `{o}` the
 /// object). Data of the grammar.
 const VERBS: [(&str, &str); 52] = [

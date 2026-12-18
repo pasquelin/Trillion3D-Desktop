@@ -469,10 +469,17 @@ mod tests {
         directory.generate_lock_file()
     }
 
-    /// The workspace root as Cargo writes it, and the members.
-    fn members_of(directory: &TemporaryDirectory) -> Result<(PathBuf, Vec<Package>)> {
+    /// The games `games` of the workspace written in `directory` checked, from the root as
+    /// Cargo writes it: what was checked, and the violations said.
+    fn checked(
+        directory: &TemporaryDirectory,
+        games: &[&str],
+    ) -> Result<(GameCounts, Vec<Violation>)> {
         let (workspace, members) = manifest::read_workspace(directory.path())?;
-        Ok((workspace.root, members))
+        let games: Vec<PathBuf> = games.iter().map(PathBuf::from).collect();
+        let mut violations = Vec::new();
+        let counts = check(&workspace.root, &games, &members, &mut violations)?;
+        Ok((counts, violations))
     }
 
     /// The test the work package names: a program built for the server host that takes a
@@ -481,14 +488,7 @@ mod tests {
     fn server_graph_refuses_client_module() -> Result<()> {
         let directory = TemporaryDirectory::create("games-server");
         write_workspace(&directory)?;
-        let (root, members) = members_of(&directory)?;
-        let mut violations = Vec::new();
-        let counts = check(
-            &root,
-            &[PathBuf::from("games/server"), PathBuf::from("games/absent")],
-            &members,
-            &mut violations,
-        )?;
+        let (counts, violations) = checked(&directory, &["games/server", "games/absent"])?;
         assert_eq!(counts.checked, ["games/server"]);
         assert_eq!(counts.absent, ["games/absent"]);
         let game = "games/server".to_owned();
@@ -513,14 +513,7 @@ mod tests {
     fn a_game_takes_no_tool_and_no_module_wider_than_what_it_requires() -> Result<()> {
         let directory = TemporaryDirectory::create("games-client");
         write_workspace(&directory)?;
-        let (root, members) = members_of(&directory)?;
-        let mut violations = Vec::new();
-        check(
-            &root,
-            &[PathBuf::from("games/client")],
-            &members,
-            &mut violations,
-        )?;
+        let (_, violations) = checked(&directory, &["games/client"])?;
         let game = "games/client".to_owned();
         // The editor tools are optional and off by default: not in the graph. The picker
         // is kept for test and requires them, kept for development only. The window does
@@ -555,14 +548,7 @@ mod tests {
             .replace(", optional = true }\nt3dd_picker", " }\nt3dd_picker");
         directory.write("games/client/Cargo.toml", &manifest);
         directory.generate_lock_file()?;
-        let (root, members) = members_of(&directory)?;
-        let mut violations = Vec::new();
-        check(
-            &root,
-            &[PathBuf::from("games/client")],
-            &members,
-            &mut violations,
-        )?;
+        let (_, violations) = checked(&directory, &["games/client"])?;
         assert!(
             violations.contains(&Violation::EditorModuleInGame {
                 game: "games/client".to_owned(),
@@ -664,17 +650,9 @@ mod tests {
     fn macro_support_reached_by_a_game_is_refused() -> Result<()> {
         let directory = TemporaryDirectory::create("games-macro-support-refused");
         write_macro_workspace(&directory)?;
-        let (root, members) = members_of(&directory)?;
-        let mut violations = Vec::new();
-        check(
-            &root,
-            &[
-                PathBuf::from("games/leaky"),
-                PathBuf::from("games/mixed"),
-                PathBuf::from("games/on_windows"),
-            ],
-            &members,
-            &mut violations,
+        let (_, violations) = checked(
+            &directory,
+            &["games/leaky", "games/mixed", "games/on_windows"],
         )?;
         let path = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
         // Once per game, though every system sees it: the path of the first system that sees
@@ -705,14 +683,7 @@ mod tests {
     fn macro_support_behind_a_macro_crate_is_accepted() -> Result<()> {
         let directory = TemporaryDirectory::create("games-macro-support-accepted");
         write_macro_workspace(&directory)?;
-        let (root, members) = members_of(&directory)?;
-        let mut violations = Vec::new();
-        check(
-            &root,
-            &[PathBuf::from("games/client")],
-            &members,
-            &mut violations,
-        )?;
+        let (_, violations) = checked(&directory, &["games/client"])?;
         // Nor the tool the crate of macros takes: built for the machine that compiles, it never
         // enters the program.
         assert_eq!(violations, []);

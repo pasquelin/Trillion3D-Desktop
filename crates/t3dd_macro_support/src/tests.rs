@@ -61,6 +61,22 @@ fn doc_lines_keep_their_inner_spaces() -> syn::Result<()> {
 }
 
 #[test]
+fn only_the_attributes_of_the_name_are_read_in_their_order() {
+    let attrs: Vec<Attribute> = vec![
+        syn::parse_quote!(#[doc = " A line."]),
+        syn::parse_quote!(#[setting(default = 1)]),
+        syn::parse_quote!(#[reflect(rename = "other")]),
+        syn::parse_quote!(#[setting(group = "first")]),
+        syn::parse_quote!(#[settings::setting(name = "path")]),
+    ];
+    // Each attribute found, by its place among them all.
+    let named: Vec<_> = attributes_named(&attrs, "setting")
+        .filter_map(|found| attrs.iter().position(|attr| core::ptr::eq(attr, found)))
+        .collect();
+    assert_eq!(named, [1, 3]);
+}
+
+#[test]
 fn pass_over_skips_a_value_and_a_list() {
     let mut keys = Vec::new();
     let refused = refusals(

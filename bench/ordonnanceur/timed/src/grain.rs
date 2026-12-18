@@ -1,4 +1,4 @@
-//! The part `grain` (docs/design/ordonnanceur.md, amendment 40 point 6 (d)): the cost of a
+//! The part `grain` (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 40 point 6 (d)): the cost of a
 //! batch of a parallel node of fine grain. Each batch takes its blocks on the line of its node —
 //! today three read-modify-writes there, `unclaimed`, `batches` and `units_left`; point 6 leaves
 //! one where the rule of the last batches does not run.

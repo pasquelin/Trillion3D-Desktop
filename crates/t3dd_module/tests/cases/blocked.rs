@@ -10,9 +10,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
 use super::common::{
-    Heard, Inert, Log, Step, Witness, ask, call, closed, commands, head_of, install_launch,
-    open_thread, place, prepared_host, present, put_facts, result, said_host, scheduler, serve,
-    serve_until, serve_with, settings_service, until, witness, world,
+    Bench, Heard, Inert, Log, Step, Witness, ask, call, closed, head_of, install_launch,
+    open_thread, place, present, put_facts, result, scheduler, serve, serve_until,
+    serve_until_with, serve_with, settings_service, until, witness, world,
 };
 use t3dd_base::EngineError;
 use t3dd_command::{CallRequest, EVENT_PAYLOAD_WORDS, Registry};
@@ -26,7 +26,6 @@ use t3dd_module::{
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{FactSet, FactValue};
-use t3dd_tasks::Scheduler;
 
 /// What the capability the tests miss is named.
 const CARD: &str = "test_card";
@@ -144,21 +143,18 @@ static P_RESTART: PresentModule = present("restart_watch", &[], &RESTART);
 /// with what it kept, and the module is installed.
 #[test]
 fn a_blocked_preparation_restarts_on_request() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_RESTART], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_RESTART], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let blocked = Some(ModuleState::Blocked { capability: CARD });
     for _ in 0..5 {
-        serve(&mut host, &mut ctx);
-        assert_eq!(host.board().state_of("restart_watch"), blocked);
+        serve(&mut bench.host, &mut ctx);
+        assert_eq!(bench.host.board().state_of("restart_watch"), blocked);
     }
     assert_eq!(RESTART_SEEN.took_back(), [None]);
     RESTART_SEEN.card_arrives()?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "restart_watch",
         ModuleState::On
@@ -166,13 +162,12 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
     assert_eq!(RESTART_SEEN.took_back(), [None, Some(7)]);
     assert_eq!(RESTART_SEEN.dropped.load(Ordering::Relaxed), 1);
     // The stop of the host asks its watching thread to stop: nothing of the test runs on.
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     assert!(until(|| RESTART_SEEN
         .watchers_ended
         .load(Ordering::Relaxed)
         > 0));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -186,19 +181,16 @@ static P_DISABLED: PresentModule = present("disabled_watch", &[], &DISABLED);
 /// watching thread is asked to stop, and ends.
 #[test]
 fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_DISABLED], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_DISABLED], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     assert_eq!(
-        host.board().state_of("disabled_watch"),
+        bench.host.board().state_of("disabled_watch"),
         Some(ModuleState::Blocked { capability: CARD })
     );
-    ask(&host, "disabled_watch", false, 2)?;
+    ask(&bench.host, "disabled_watch", false, 2)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "disabled_watch",
         ModuleState::Off
@@ -208,8 +200,7 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
         until(|| DISABLED_SEEN.watchers_ended.load(Ordering::Relaxed) > 0),
         "the watching thread never ended"
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -225,29 +216,27 @@ static P_ASIDE: PresentModule = present("a_first", &[], &ASIDE);
 /// the hash of the capability it misses; `module.unblocked` the place alone.
 #[test]
 fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_ASIDE, &P_SAYING], false, &scheduler)?;
-    let place = place(&host, "saying_watch")?;
+    let mut bench = Bench::said_off(&[&P_ASIDE, &P_SAYING])?;
+    let place = place(&bench.host, "saying_watch")?;
     assert_eq!(place, 1);
-    let mut heard = Heard::of(&commands, &["module.blocked", "module.unblocked"])?;
+    let mut heard = Heard::of(&bench.commands, &["module.blocked", "module.unblocked"])?;
 
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "saying_watch", true, 3)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "saying_watch", true, 3)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "saying_watch",
         ModuleState::Blocked { capability: CARD }
     ));
-    let list: ModuleList = result(&commands, ModuleListCommand::NAME, "{}")?;
+    let list: ModuleList = result(&bench.commands, ModuleListCommand::NAME, "{}")?;
     let listed: Vec<(&str, &str)> = list
         .modules
         .iter()
         .map(|entry| (entry.state.as_str(), entry.capability.as_str()))
         .collect();
     assert_eq!(listed, [("off", ""), ("blocked", CARD)]);
-    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
+    let status: HostStatus = result(&bench.commands, ModuleStatusCommand::NAME, "{}")?;
     let blocked: Vec<(&str, &str, u64)> = status
         .blocked
         .iter()
@@ -262,28 +251,26 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     assert_eq!(blocked, [("saying_watch", CARD, head_of(CARD))]);
     SAYING_SEEN.card_arrives()?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "saying_watch",
         ModuleState::On
     ));
-    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
+    let status: HostStatus = result(&bench.commands, ModuleStatusCommand::NAME, "{}")?;
     assert!(status.blocked.is_empty(), "unblocked");
-    let said = heard.said(&commands);
+    let said = heard.said(&bench.commands);
     let mut blocked_words = [0; EVENT_PAYLOAD_WORDS];
     blocked_words[0] = place;
     blocked_words[1] = head_of(CARD);
     let mut unblocked_words = [0; EVENT_PAYLOAD_WORDS];
     unblocked_words[0] = place;
     assert_eq!(said, [(0, blocked_words), (1, unblocked_words)]);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     // Its watching thread holds the opener of its life until it ends.
     assert!(until(
         || SAYING_SEEN.watchers_ended.load(Ordering::Relaxed) > 0
     ));
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -319,25 +306,25 @@ static P_ONCE: PresentModule = present("once_blocked", &[], &ONCE);
 /// unblocking: the life that was blocked ended with its switch-off.
 #[test]
 fn unblocked_is_not_said_for_a_life_never_blocked() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_ONCE], false, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.unblocked"])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&[&P_ONCE])?;
+    let mut heard = Heard::of(&bench.commands, &["module.unblocked"])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let blocked = ModuleState::Blocked { capability: CARD };
     for (invocation, on, state) in [
         (4, true, blocked),
         (5, false, ModuleState::Off),
         (6, true, ModuleState::On),
     ] {
-        ask(&host, "once_blocked", on, invocation)?;
-        assert!(serve_until(&mut host, &mut ctx, "once_blocked", state));
+        ask(&bench.host, "once_blocked", on, invocation)?;
+        assert!(serve_until(
+            &mut bench.host,
+            &mut ctx,
+            "once_blocked",
+            state
+        ));
     }
-    assert!(heard.said(&commands).is_empty());
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(heard.said(&bench.commands).is_empty());
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -362,26 +349,21 @@ const NEEDED_FACT: &str = t3dd_settings::fact_names::OS;
 /// The invocation that asks the needy module on.
 const NEEDY_INVOCATION: u64 = 331;
 
-/// What `needy_blocked` gives: the host, its registry, its settings service.
-type NeedyParts = (ModuleHost, Arc<Registry>, SettingsService);
-
-/// Asks the needy module `needy` on, its fact absent, and serves until it waits blocked.
-fn needy_blocked(
-    needy: &'static PresentModule,
-    scheduler: &Scheduler,
-    ctx: &mut ServiceContext<'_>,
-) -> Outcome<NeedyParts> {
-    let (mut host, commands) = said_host(&[needy], false, scheduler)?;
+/// Asks the needy module of `host` on, its fact absent, and serves until it waits blocked: the
+/// settings service it is served with.
+fn needy_blocked(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Outcome<SettingsService> {
     let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
-    ask(&host, "needy", true, NEEDY_INVOCATION)?;
-    assert!(until(|| {
-        serve_with(&mut host, ctx, &mut service);
-        host.board().state_of("needy")
-            == Some(ModuleState::Blocked {
-                capability: NEEDED_FACT,
-            })
-    }));
-    Ok((host, commands, service))
+    ask(host, "needy", true, NEEDY_INVOCATION)?;
+    assert!(serve_until_with(
+        host,
+        ctx,
+        &mut service,
+        "needy",
+        ModuleState::Blocked {
+            capability: NEEDED_FACT,
+        }
+    ));
+    Ok(service)
 }
 
 /// The fact the needy module misses comes into `service`, and `host` is served until the module
@@ -411,12 +393,11 @@ fn fact_comes_then_on(
 /// switch-on is refused `module.blocked`, dry run included.
 #[test]
 fn blocked_module_says_why() -> Outcome {
-    let scheduler = scheduler()?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let (mut host, commands, mut service) = needy_blocked(&P_NEEDY, &scheduler, &mut ctx)?;
+    let mut bench = Bench::said_off(&[&P_NEEDY])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let mut service = needy_blocked(&mut bench.host, &mut ctx)?;
     assert!(NEEDY_LOG.of(Step::Prepare).is_empty(), "its code ran");
-    let list: ModuleList = result(&commands, ModuleListCommand::NAME, "{}")?;
+    let list: ModuleList = result(&bench.commands, ModuleListCommand::NAME, "{}")?;
     let entry = list
         .modules
         .iter()
@@ -428,7 +409,7 @@ fn blocked_module_says_why() -> Outcome {
     );
     // Its switch-on waits on it: it starts by itself once the fact comes.
     let outcome: SwitchOutcomeEntry = result(
-        &commands,
+        &bench.commands,
         ModuleGetSwitchOutcomeCommand::NAME,
         &format!(r#"{{"invocation":"{NEEDY_INVOCATION}"}}"#),
     )?;
@@ -436,7 +417,7 @@ fn blocked_module_says_why() -> Outcome {
         (outcome.status.as_str(), outcome.module.as_str()),
         ("waiting", "needy")
     );
-    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
+    let status: HostStatus = result(&bench.commands, ModuleStatusCommand::NAME, "{}")?;
     let blocked = status.blocked.first().ok_or("a module blocked")?;
     assert_eq!(
         (blocked.module.as_str(), blocked.capability.as_str()),
@@ -444,12 +425,12 @@ fn blocked_module_says_why() -> Outcome {
     );
     // A second switch-on is refused with the fact it misses and why, at the next pass.
     let second = call(
-        &commands,
+        &bench.commands,
         CallRequest::json(ModuleEnableCommand::NAME, r#"{"name":"needy"}"#),
     )?;
-    serve_with(&mut host, &mut ctx, &mut service);
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     let refused: SwitchOutcomeEntry = result(
-        &commands,
+        &bench.commands,
         ModuleGetSwitchOutcomeCommand::NAME,
         &format!(r#"{{"invocation":"{}"}}"#, second.invocation.number()),
     )?;
@@ -460,14 +441,11 @@ fn blocked_module_says_why() -> Outcome {
     assert_eq!(refused.capability, NEEDED_FACT);
     assert!(refused.reason.contains(NEEDED_FACT), "{refused:?}");
     let again = call(
-        &commands,
+        &bench.commands,
         CallRequest::json(ModuleEnableCommand::NAME, r#"{"name":"needy"}"#).dry_run(),
     )?;
     assert_eq!(again.error_code(), Some(codes::BLOCKED), "{again:?}");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -475,16 +453,12 @@ fn blocked_module_says_why() -> Outcome {
 /// on: prepared again, then installed.
 #[test]
 fn a_blocked_module_wakes_when_its_fact_comes() -> Outcome {
-    let scheduler = scheduler()?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let (mut host, commands, mut service) = needy_blocked(&P_WOKEN, &scheduler, &mut ctx)?;
-    fact_comes_then_on(&mut host, &mut ctx, &mut service, &commands);
+    let mut bench = Bench::said_off(&[&P_WOKEN])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let mut service = needy_blocked(&mut bench.host, &mut ctx)?;
+    fact_comes_then_on(&mut bench.host, &mut ctx, &mut service, &bench.commands);
     assert_eq!(WOKEN_LOG.of(Step::Install), ["needy"]);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -500,24 +474,22 @@ static P_LATE: PresentModule = PresentModule {
 /// looking at the facts of now as it takes the block.
 #[test]
 fn a_fact_that_comes_during_the_preparation_wakes_its_module() -> Outcome {
-    let scheduler = scheduler()?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let (mut host, commands) = said_host(&[&P_LATE], false, &scheduler)?;
+    let mut bench = Bench::said_off(&[&P_LATE])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
-    ask(&host, "needy", true, NEEDY_INVOCATION)?;
+    ask(&bench.host, "needy", true, NEEDY_INVOCATION)?;
     // The preparation is posted on the facts of now, without the one it needs.
-    assert!(until(|| {
-        serve_with(&mut host, &mut ctx, &mut service);
-        host.board().state_of("needy") == Some(ModuleState::Starting)
-    }));
+    assert!(serve_until_with(
+        &mut bench.host,
+        &mut ctx,
+        &mut service,
+        "needy",
+        ModuleState::Starting
+    ));
     // The fact comes before the host takes the outcome of that preparation.
-    fact_comes_then_on(&mut host, &mut ctx, &mut service, &commands);
+    fact_comes_then_on(&mut bench.host, &mut ctx, &mut service, &bench.commands);
     assert_eq!(LATE_LOG.of(Step::Install), ["needy"]);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -778,10 +750,12 @@ fn the_gate_says_a_module_starting() -> Outcome {
     assert_eq!(state(&commands)?, Some(t3dd_command::codes::MODULE_OFF));
     let held = SLOW_LATCH.held();
     ask(&host, "pinged", true, NEEDY_INVOCATION)?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("pinged") == Some(ModuleState::Starting)
-    }));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "pinged",
+        ModuleState::Starting
+    ));
     let starting = call(&commands, CallRequest::json("pinged.get_state", "{}"))?;
     assert_eq!(
         starting.error_code(),

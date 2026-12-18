@@ -11,9 +11,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Fault, HeldPlaces, Inert, Latch, Log, Witness, ask, board_registry, closed, commands,
-    install_launch, journal_lines_after, prepare_on, prepared_host, present, result, said_host,
-    scheduler, serve, serve_only, serve_until, until, values, witness, world,
+    Bench, Fault, HeldPlaces, Inert, Latch, Log, Witness, ask, board_registry, closed, commands,
+    install_launch, journal_lines_after, prepare_on, present, result, scheduler, serve, serve_only,
+    serve_until, until, values, witness,
 };
 use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::Registry;
@@ -101,30 +101,26 @@ static P_LATE: PresentModule = present("fused_late", &[], &LATE);
 /// panics; node S3 goes on, and the module is off.
 #[test]
 fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
-    let scheduler = scheduler()?;
+    let after = t3dd_journal::newest_sequence();
+    let mut bench = Bench::said_off(&[&P_LATE])?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let late_gate = LATE_GATE.held();
-    let after = t3dd_journal::newest_sequence();
-    let (mut host, commands) = said_host(&[&P_LATE], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "fused_late", true, 51)?;
-    serve(&mut host, &mut ctx);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "fused_late", true, 51)?;
+    serve(&mut bench.host, &mut ctx);
     assert!(until(|| LATE_BEGAN.load(Ordering::Acquire)));
-    ask(&host, "fused_late", false, 52)?;
-    serve(&mut host, &mut ctx);
+    ask(&bench.host, "fused_late", false, 52)?;
+    serve(&mut bench.host, &mut ctx);
     drop(late_gate);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "fused_late",
         ModuleState::Off
     ));
     assert_eq!(LATE_DROPS.load(Ordering::Relaxed), 1);
-    assert_eq!(drops_said(&commands, "fused_late", after)?, (1, 1));
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(drops_said(&bench.commands, "fused_late", after)?, (1, 1));
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -140,23 +136,22 @@ static P_CANCELLED: PresentModule = present("fused_cancelled", &[], &CANCELLED);
 /// module is off.
 #[test]
 fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
-    let scheduler = scheduler()?;
     let after = t3dd_journal::newest_sequence();
-    let (mut host, commands) = said_host(&[&P_CANCELLED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "fused_cancelled", false, 53)?;
+    let mut bench = Bench::said(&[&P_CANCELLED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "fused_cancelled", false, 53)?;
     // A lot with no graphs said in force: the module stays prepared until its switch-off.
-    serve_only(&mut host, &mut ctx);
+    serve_only(&mut bench.host, &mut ctx);
     assert_eq!(
-        host.board().state_of("fused_cancelled"),
+        bench.host.board().state_of("fused_cancelled"),
         Some(ModuleState::Off)
     );
     assert_eq!(CANCELLED_DROPS.load(Ordering::Relaxed), 1);
-    assert_eq!(drops_said(&commands, "fused_cancelled", after)?, (1, 1));
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(
+        drops_said(&bench.commands, "fused_cancelled", after)?,
+        (1, 1)
+    );
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -177,8 +172,8 @@ static P_FAILING: PresentModule = present("fused_failing", &["fused_first"], &FA
 /// the launch says its failure, and the first module is off.
 #[test]
 fn a_drop_that_panics_at_a_failed_launch_is_caught() -> Outcome {
-    let scheduler = scheduler()?;
     let after = t3dd_journal::newest_sequence();
+    let scheduler = scheduler()?;
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_FIRST, &P_FAILING], NO_MODULES, values(), clock)?;
     let commands = Arc::new(board_registry(&host, NO_MODULES)?);
@@ -234,26 +229,25 @@ static P_STEADY: PresentModule = present("bomb_steady", &[], &STEADY);
 /// value it offered panics; node S3 goes on, and the other module runs.
 #[test]
 fn an_offer_whose_drop_panics_leaves_the_host_up() -> Outcome {
-    let scheduler = scheduler()?;
     let after = t3dd_journal::newest_sequence();
-    let (mut host, commands) = said_host(&[&P_OFFERING, &P_STEADY], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    ask(&host, "bomb_offering", false, 81)?;
+    let mut bench = Bench::said(&[&P_OFFERING, &P_STEADY])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    ask(&bench.host, "bomb_offering", false, 81)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bomb_offering",
         ModuleState::Off
     ));
     assert_eq!(OFFERING_DROPS.load(Ordering::Relaxed), 1);
-    assert_eq!(serve(&mut host, &mut ctx).failed, 0);
-    assert_eq!(host.board().state_of("bomb_steady"), Some(ModuleState::On));
-    assert_eq!(drops_said(&commands, "bomb_offering", after)?, (1, 1));
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(serve(&mut bench.host, &mut ctx).failed, 0);
+    assert_eq!(
+        bench.host.board().state_of("bomb_steady"),
+        Some(ModuleState::On)
+    );
+    assert_eq!(drops_said(&bench.commands, "bomb_offering", after)?, (1, 1));
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -308,23 +302,25 @@ static P_BESIDE: PresentModule = present("bomb_beside", &[], &BESIDE);
 /// to run, whose drop panics: the switch-on fails, node S3 goes on, and the other module runs.
 #[test]
 fn a_withheld_value_whose_drop_panics_leaves_the_host_up() -> Outcome {
-    let scheduler = scheduler()?;
     let after = t3dd_journal::newest_sequence();
-    let (mut host, commands) = said_host(&[&P_WITHHOLDING, &P_BESIDE], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let report = serve(&mut host, &mut ctx);
+    let mut bench = Bench::said(&[&P_WITHHOLDING, &P_BESIDE])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let report = serve(&mut bench.host, &mut ctx);
     assert_eq!((report.installed, report.failed), (1, 1), "{report:?}");
     assert_eq!(WITHHOLDING_DROPS.load(Ordering::Relaxed), 1);
     assert_eq!(
-        host.board().state_of("bomb_withholding"),
+        bench.host.board().state_of("bomb_withholding"),
         Some(ModuleState::Off)
     );
-    assert_eq!(host.board().state_of("bomb_beside"), Some(ModuleState::On));
-    assert_eq!(drops_said(&commands, "bomb_withholding", after)?, (1, 1));
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(
+        bench.host.board().state_of("bomb_beside"),
+        Some(ModuleState::On)
+    );
+    assert_eq!(
+        drops_said(&bench.commands, "bomb_withholding", after)?,
+        (1, 1)
+    );
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -367,14 +363,12 @@ static P_NEAR: PresentModule = present("bomb_near", &[], &NEAR);
 /// panics; node S3 goes on, the module goes off, and the other module runs.
 #[test]
 fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
-    let scheduler = scheduler()?;
     let after = t3dd_journal::newest_sequence();
-    let (mut host, commands) = said_host(&[&P_KEEPS, &P_NEAR], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::said(&[&P_KEEPS, &P_NEAR])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     assert!(matches!(
-        host.board().state_of("bomb_keeper"),
+        bench.host.board().state_of("bomb_keeper"),
         Some(ModuleState::Blocked { .. })
     ));
     let requester = KEEPS_REQUESTER
@@ -383,19 +377,26 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
         .ok_or("the blocked module handed no requester")?;
     // Every place of the table of the jobs held: its next preparation is refused.
     let places = HeldPlaces::default();
-    let held = places.hold(&scheduler, scheduler.status().jobs.stepped_places)?;
+    let held = places.hold(
+        &bench.scheduler,
+        bench.scheduler.status().jobs.stepped_places,
+    )?;
     requester.request();
-    let report = serve(&mut host, &mut ctx);
+    let report = serve(&mut bench.host, &mut ctx);
     drop(held);
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(KEEPS_DROPS.load(Ordering::Relaxed), 1);
-    assert_eq!(host.board().state_of("bomb_keeper"), Some(ModuleState::Off));
-    assert_eq!(host.board().state_of("bomb_near"), Some(ModuleState::On));
-    assert_eq!(drops_said(&commands, "bomb_keeper", after)?, (1, 1));
+    assert_eq!(
+        bench.host.board().state_of("bomb_keeper"),
+        Some(ModuleState::Off)
+    );
+    assert_eq!(
+        bench.host.board().state_of("bomb_near"),
+        Some(ModuleState::On)
+    );
+    assert_eq!(drops_said(&bench.commands, "bomb_keeper", after)?, (1, 1));
     drop(requester);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -411,19 +412,20 @@ static P_RUNNING: PresentModule = present("bomb_running", &[], &RUNNING);
 /// with it once the registry that reads it lets it go.
 #[test]
 fn a_host_dropped_without_its_stop_catches_a_drop_that_panics() -> Outcome {
-    let scheduler = scheduler()?;
     let after = t3dd_journal::newest_sequence();
-    let (mut host, commands) = said_host(&[&P_RUNNING], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    assert_eq!(host.board().state_of("bomb_running"), Some(ModuleState::On));
-    scheduler.stop();
-    let board = Arc::downgrade(&host.board());
-    drop(host);
+    let mut bench = Bench::said(&[&P_RUNNING])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    assert_eq!(
+        bench.host.board().state_of("bomb_running"),
+        Some(ModuleState::On)
+    );
+    bench.scheduler.stop();
+    let board = Arc::downgrade(&bench.host.board());
+    drop(bench.host);
     assert_eq!(RUNNING_DROPS.load(Ordering::Relaxed), 1);
-    assert_eq!(drops_said(&commands, "bomb_running", after)?, (1, 1));
-    drop(commands);
+    assert_eq!(drops_said(&bench.commands, "bomb_running", after)?, (1, 1));
+    drop(bench.commands);
     assert!(
         until(|| board.upgrade().is_none()),
         "the host kept its board"
@@ -484,24 +486,15 @@ static P_NOTED_DEPENDENT: PresentModule =
 /// sort, as every teardown goes: a module before what it requires.
 #[test]
 fn a_host_dropped_without_its_stop_drops_dependents_first() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(
-        &[&P_NOTED_REQUIRED, &P_NOTED_DEPENDENT],
-        true,
-        &scheduler,
-        &commands,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::prepared(&[&P_NOTED_REQUIRED, &P_NOTED_DEPENDENT], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "noted_dependent",
         ModuleState::On
     ));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     assert_eq!(*DROP_ORDER.locked(), ["noted_dependent", "noted_required"]);
     Ok(())
 }

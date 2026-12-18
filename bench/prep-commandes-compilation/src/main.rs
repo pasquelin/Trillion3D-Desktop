@@ -1,7 +1,7 @@
 //! The command of the preparatory bench `prep-commandes-compilation`: what the dependencies of
 //! `commandes.md` cost to build, and what the forms of the host's entry point weigh in an
 //! executable (README.md of the bench; demand: bench 4 of
-//! `docs/plan/P1-bancs-preparatoires/commandes.md`).
+//! `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`).
 //!
 //! From the root of the repository:
 //!
@@ -36,7 +36,7 @@
 
 use bench_runner::{
     Bench, Context, Gap, IN_THE_NOISE, PINNED_DEV, REPOSITORY_CARGO_CONFIG, SplitMix64, Stop,
-    noise_rule_text, pinned_release_stripped, text_in, whole_setting,
+    floor_cpu, noise_rule_text, pinned_release_stripped, text_in, whole_setting,
 };
 use prep_commandes_common::{self as common, EmptyList, Level, Scratch, list_setting};
 use serde_json::{Value, json};
@@ -106,20 +106,6 @@ impl Levels {
             .collect();
         common::target_flags_config(&self.target, Some(&self.release_cpu), &flags)
     }
-}
-
-/// The floor of `target` in [`REPOSITORY_CARGO_CONFIG`] (`config`, its text): the `target-cpu`
-/// of its `[target.<target>]` table, comments left out; `None` when it has none.
-fn floor_cpu<'a>(config: &'a str, target: &str) -> Option<&'a str> {
-    let table = format!("[target.{target}]");
-    config
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#'))
-        .skip_while(|l| *l != table)
-        .skip(1)
-        .take_while(|l| !l.starts_with('['))
-        .find_map(|l| Some(l.split_once("target-cpu=")?.1.split_once('"')?.0))
 }
 
 /// The host-side leaves, by the form of the entry point they build: the leaves that use the
@@ -1008,6 +994,7 @@ fn host_forms(measured: &[(String, Vec<Trial>)], warm: &[(String, Vec<Trial>)]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::profile_table;
 
     #[test]
     fn the_leaves_are_the_members_of_the_workspace() {
@@ -1041,23 +1028,14 @@ mod tests {
         }
     }
 
-    /// The profiles given by `--config` are those of the root manifest, and the dev level is
-    /// the floor of `.cargo/config.toml`.
+    /// The profiles given by `--config` are those of the root manifest, and the dependencies of
+    /// the leaves are built at the level of the engine's. The dev level, the floor of
+    /// `.cargo/config.toml`, is not checked here: `bench_runner::floor_cpu` reads it, and its own
+    /// test reads it in that file.
     #[test]
-    fn the_profiles_and_the_dev_level_are_the_engine_s() {
+    fn the_profiles_are_the_engine_s() {
         let manifest = include_str!("../../../Cargo.toml");
-        let table = |name: &str| -> Vec<(String, String)> {
-            manifest
-                .split(&format!("[{name}]\n"))
-                .nth(1)
-                .and_then(|rest| rest.split("\n[").next())
-                .unwrap_or("")
-                .lines()
-                .map(|l| l.split('#').next().unwrap_or("").trim())
-                .filter_map(|l| l.split_once(" = "))
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .collect()
-        };
+        let table = |name: &str| profile_table(manifest, &format!("[{name}]"));
         for (name, prefix) in [
             ("profile.dev", "profile.dev."),
             ("profile.dev.package.\"*\"", "profile.dev.package.\"*\"."),
@@ -1079,15 +1057,6 @@ mod tests {
             let echo = format!("profile.dev.package.prep-commandes-echo.{key}={value}");
             assert!(ECHO_DEV.contains(&echo.as_str()), "{echo}");
         }
-        // The floor of each target is read in the repository's configuration: one for the
-        // aarch64 target of macOS, none for a target it does not name.
-        let config = include_str!("../../../.cargo/config.toml");
-        assert_eq!(floor_cpu(config, "aarch64-apple-darwin"), Some("apple-m1"));
-        assert_eq!(floor_cpu(config, "x86_64-unknown-linux-gnu"), None);
-        let commented = "# [target.t]\n# rustflags = [\"-C\", \"target-cpu=x\"]\n[target.u]\n\
-                         rustflags = [\"-C\", \"target-cpu=y\"]\n[target.t]\nrunner = \"r\"\n";
-        assert_eq!(floor_cpu(commented, "t"), None);
-        assert_eq!(floor_cpu(commented, "u"), Some("y"));
         let leaves = include_str!("../leaves/Cargo.toml");
         assert!(leaves.contains("[profile.dev.package.\"*\"]\nopt-level = 3\ndebug = false"));
     }

@@ -1,10 +1,10 @@
 # Banc — prep-reglages-lecture
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé pour `docs/design/reglages.md` (T-REG-5, §3.9, §3.19, §8, §12) par la seconde
-passe du 2026-11-18 (`docs/plan/P1-bancs-preparatoires/reglages.md`, « Seconde passe
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
+porte »), demandé pour `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (T-REG-5, §3.9, §3.19, §8, §12) par la seconde
+passe du 2026-11-18 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/020-bancs-preparatoires-reglages.md`, « Seconde passe
 (2026-11-18) : `bench/prep-reglages-lecture/` (T-REG-5) » : la demande fait foi ; ligne du banc
-dans `docs/plan/P1-lots.md` §1.8). Il ne mesure que la bibliothèque standard et une bibliothèque
+dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8). Il ne mesure que la bibliothèque standard et une bibliothèque
 tierce, `arc-swap` ; il ne contient aucune logique du moteur et n'entre dans aucune crate. La
 copie publiée y est **modélisée** : un champ ordinaire d'une structure, comme le design la décrit
 (§12) ; ce n'est pas le code du moteur, qui n'existe pas encore.
@@ -288,7 +288,7 @@ qu'elle mesure, et le résultat les écrit.
 | écritures (`writes`) | nombre, par seconde | celles de l'écrivain ou du meneur, sur la durée de l'exécution |
 | pas de l'horloge (`clock_step_ns`) | ns | lu au début de chaque lancement (`bench_runner::clock_step_ns`) |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : banc préparatoire.
 

@@ -1,7 +1,7 @@
 //! The command of the bench `gpu-plan`: the plan of an image of the crate `t3dd_gpu`
 //! (`ImageWork::plan`), the calls of its parts and its submission (the latter with the execution
 //! of the reference backend), measured on the crate of a head against that of its reference, and the rule that decides on the figures (README.md of the bench;
-//! docs/design/gpu.md, amendment 34, lines 7 and 8).
+//! docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/, amendment 34, lines 7 and 8).
 //!
 //! From the root of the repository, the head named:
 //!

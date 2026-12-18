@@ -54,7 +54,7 @@ const FORMAT_TABLES: [&str; 6] = [
 ];
 
 /// The key of the header that gives the count of shards of a document laid out in shards.
-const SHARDS_KEY: &str = "shards";
+pub(crate) const SHARDS_KEY: &str = "shards";
 
 /// The buffers of a reading of syntax, kept from one file to the next: a warm reader
 /// allocates nothing more than the tree it fills.

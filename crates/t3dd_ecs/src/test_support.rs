@@ -3,8 +3,9 @@
 //! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
 //! step closed by one node, a declaration of a system written by hand and never built, a value
 //! given to a bundle, bundles of one and two values and of none, the machine of the tests (with a cache of its own size or not) and a world of given types on
-//! it, or of none, the bytes the structure log of a world holds, and the global placement of an entity
-//! computed from its root (ecs.md amendment 61).
+//! it, or of none, the bytes the structure log of a world holds, the global placement of an entity
+//! computed from its root (ecs.md amendment 61), and, with the option `rollback`, the values the
+//! graveyard of a store keeps under a step.
 
 use t3dd_tasks::NodeRank;
 
@@ -207,4 +208,14 @@ pub struct Nothing;
 
 impl ComponentBundle for Nothing {
     fn visit(&mut self, _visitor: &mut dyn BundleVisitor) {}
+}
+
+/// The values the graveyard of the store of `key` keeps under the step `label`, not given back:
+/// 0 for a store without one.
+#[cfg(feature = "rollback")]
+pub fn grave_values(world: &World, key: ComponentKey, label: u64) -> u32 {
+    world
+        .cells
+        .grave(key)
+        .map_or(0, |grave| grave.count_label(label, &mut 0))
 }

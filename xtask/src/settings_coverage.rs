@@ -1,5 +1,5 @@
-//! `dev.settings_coverage.check`: the coverage of the settings, C-9 (docs/design/reglages.md
-//! §3.15, §12; docs/design/workspace.md §15.4). The step `settings-coverage` of
+//! `dev.settings_coverage.check`: the coverage of the settings, C-9 (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md
+//! §3.15, §12; docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.4). The step `settings-coverage` of
 //! `tools/check.sh` is its call, without logic.
 //!
 //! Four points, each said by the event `dev.settings_coverage.step_done` once done:
@@ -82,7 +82,7 @@ const BUILD_ARGUMENTS: &[&str] = &[
 ];
 
 /// Fixed (format): the argument of the facade that names the folder of the project, for the game
-/// and the tool alike (docs/design/core.md §3.2).
+/// and the tool alike (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §3.2).
 const PROJECT_FLAG: &str = "--project";
 
 /// The folders of a launch of a game, under its own folder: the project, then the folders of
@@ -108,7 +108,7 @@ const GAME_ERRORS_FILE: &str = "game.err";
 const RUN_FOLDER_PREFIX: &str = "t3dd-coverage-";
 
 /// Fixed (format): the words of the tool that call a command of the host it attaches to, by its
-/// name, its envelope written as JSON (docs/design/commandes.md §3.12.1).
+/// name, its envelope written as JSON (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.12.1).
 const ATTACH_OPTION: &str = "--attach";
 /// See [`ATTACH_OPTION`].
 const CALL_WORD: &str = "call";

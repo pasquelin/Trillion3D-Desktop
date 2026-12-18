@@ -710,6 +710,43 @@ mod tests {
             .unwrap_or_else(|error| panic!("a ring: {error}"))
     }
 
+    /// A read back of a source of `PATTERN` into a new ring, encoded alone and submitted on the
+    /// main queue.
+    struct Submitted {
+        /// The source read.
+        buffer: BufferId,
+        /// The ring read into.
+        ring: ReadbackRing,
+        /// The ticket of the read.
+        ticket: ReadTicket,
+        /// The value the submission signals.
+        value: u64,
+    }
+
+    /// A source of `PATTERN` and a ring of `slots` cases on `device`, the main queue held when
+    /// `held`, then a read of the source into the ring encoded alone and submitted.
+    #[track_caller]
+    fn read_submitted(device: &GpuDevice, slots: u32, held: bool) -> Submitted {
+        let buffer = source(device);
+        let ring = ring(device, slots);
+        if held {
+            reference(device).hold_queue(MAIN, true);
+        }
+        let (copy, ticket) = read_tape(device, &ring, buffer);
+        let (batch, report) = encoded(device, &[&copy]);
+        assert_eq!(report.commands, 1, "the read is encoded: {report:?}");
+        let value = match submitted(device, batch) {
+            Ok(value) => value,
+            Err(error) => panic!("{error}"),
+        };
+        Submitted {
+            buffer,
+            ring,
+            ticket,
+            value,
+        }
+    }
+
     /// Whether every word of `bytes` is `PATTERN`.
     fn is_pattern(bytes: &[u8]) -> bool {
         let (words, rest) = bytes.as_chunks::<{ size_of::<u32>() }>();
@@ -746,13 +783,12 @@ mod tests {
     #[test]
     fn a_slot_is_read_once_its_writer_is_done() {
         let device = device(&DeviceOptions::default());
-        let buffer = source(&device);
-        let ring = ring(&device, 4);
-        reference(&device).hold_queue(MAIN, true);
-        let (copy, ticket) = read_tape(&device, &ring, buffer);
-        let (batch, report) = encoded(&device, &[&copy]);
-        assert_eq!(report.commands, 1);
-        let value = submitted(&device, batch).unwrap_or_else(|error| panic!("{error}"));
+        let Submitted {
+            ring,
+            ticket,
+            value,
+            ..
+        } = read_submitted(&device, 4, true);
         let mut calls = 0;
         let mut read = Vec::new();
         let mut reader = |bytes: &[u8]| {
@@ -779,11 +815,8 @@ mod tests {
     fn a_refused_ticket_is_an_error_not_an_outcome() {
         let device = device(&DeviceOptions::default());
         let elsewhere = crate::retire::tests::device(&DeviceOptions::default());
-        let buffer = source(&device);
-        let (ring, other) = (ring(&device, 2), ring(&device, 2));
-        let (copy, ticket) = read_tape(&device, &ring, buffer);
-        let (batch, _) = encoded(&device, &[&copy]);
-        assert!(submitted(&device, batch).is_ok());
+        let other = ring(&device, 2);
+        let Submitted { ring, ticket, .. } = read_submitted(&device, 2, false);
         let calls = core::cell::Cell::new(0);
         let mut reader = |_: &[u8]| calls.set(calls.get() + 1);
         let free = (ring.free_slots(), other.free_slots());
@@ -813,11 +846,12 @@ mod tests {
     #[test]
     fn readback_borrow_blocks_writer() {
         let device = device(&DeviceOptions::default());
-        let buffer = source(&device);
-        let ring = ring(&device, 1);
-        let (copy, ticket) = read_tape(&device, &ring, buffer);
-        let (batch, _) = encoded(&device, &[&copy]);
-        assert!(submitted(&device, batch).is_ok());
+        let Submitted {
+            buffer,
+            ring,
+            ticket,
+            ..
+        } = read_submitted(&device, 1, false);
         let mut during = None;
         let slot = ticket.slot();
         let outcome = ring.try_take(&device, ticket, &mut |_| {
@@ -839,11 +873,12 @@ mod tests {
     #[test]
     fn a_panicking_reader_frees_its_slot() {
         let device = device(&DeviceOptions::default());
-        let buffer = source(&device);
-        let ring = ring(&device, 1);
-        let (copy, ticket) = read_tape(&device, &ring, buffer);
-        let (batch, _) = encoded(&device, &[&copy]);
-        assert!(submitted(&device, batch).is_ok());
+        let Submitted {
+            buffer,
+            ring,
+            ticket,
+            ..
+        } = read_submitted(&device, 1, false);
         let panicked = catch_unwind(AssertUnwindSafe(|| {
             ring.try_take(&device, ticket, &mut |_| panic!("a reader at fault"))
         }));
@@ -933,12 +968,12 @@ mod tests {
     #[test]
     fn an_abandoned_slot_is_freed_at_the_service_point() {
         let device = device(&DeviceOptions::default());
-        let buffer = source(&device);
-        let ring = ring(&device, 1);
-        reference(&device).hold_queue(MAIN, true);
-        let (copy, ticket) = read_tape(&device, &ring, buffer);
-        let (batch, _) = encoded(&device, &[&copy]);
-        let value = submitted(&device, batch).unwrap_or_else(|error| panic!("{error}"));
+        let Submitted {
+            ring,
+            ticket,
+            value,
+            ..
+        } = read_submitted(&device, 1, true);
         let slot = ticket.slot();
         assert!(ring.abandon(&device, ticket).is_ok());
         let state = || reference(&device).read_slot(ring.id(), slot, &mut |_| ());
@@ -963,12 +998,8 @@ mod tests {
         let mut options = DeviceOptions::default();
         options.watch.readback.max_rings = 1;
         let device = device(&options);
-        let buffer = source(&device);
-        let ring = ring(&device, 1);
+        let Submitted { ring, ticket, .. } = read_submitted(&device, 1, false);
         let reference = reference(&device);
-        let (copy, ticket) = read_tape(&device, &ring, buffer);
-        let (batch, _) = encoded(&device, &[&copy]);
-        assert!(submitted(&device, batch).is_ok());
         assert_eq!(
             ring.try_take(&device, ticket, &mut |_| ()),
             Ok(ReadOutcome::Ready)
@@ -998,13 +1029,13 @@ mod tests {
     #[test]
     fn readback_never_waits() {
         let device = device(&DeviceOptions::default());
-        let buffer = source(&device);
-        let ring = ring(&device, 1);
+        let Submitted {
+            ring,
+            ticket,
+            value,
+            ..
+        } = read_submitted(&device, 1, true);
         let reference = reference(&device);
-        reference.hold_queue(MAIN, true);
-        let (copy, ticket) = read_tape(&device, &ring, buffer);
-        let (batch, _) = encoded(&device, &[&copy]);
-        let value = submitted(&device, batch).unwrap_or_else(|error| panic!("{error}"));
         let (answer, answers) = std::sync::mpsc::channel();
         let ticket = std::thread::scope(|scope| {
             scope.spawn(|| {

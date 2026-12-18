@@ -14,8 +14,8 @@ use t3dd_settings::{
 };
 
 use crate::{
-    builder, entry, file, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
-    refusals, run, set, swap_held, under, value, write_in,
+    builder, entry, file, file_origin, freeze, frozen, frozen_refusing, in_world, key,
+    noted_refusals, position, prepared, refusals, run, set, swap_held, under, value, write_in,
 };
 use t3dd_base::test_support::name_key;
 use t3dd_settings::test_support::{ChainSettings, interned, memory_facts};
@@ -138,9 +138,7 @@ fn lines_2_and_3_refused() -> [(String, t3dd_base::ErrorCode, u32, u32); 2] {
 /// `start` frozen, its project file refused at lines 2 and 3 for a combination made false.
 #[track_caller]
 fn frozen_with_two_refusals(start: SettingsBuilder) -> SettingsRegistry {
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (registry, report) = frozen(start);
     assert_eq!(refusals(&report.file_errors), lines_2_and_3_refused());
     registry
 }
@@ -422,9 +420,7 @@ fn rules_at_freeze(lines: &[(&str, SettingValue)]) -> (usize, usize) {
     let probe = start.decl_index().clone();
     start.add_source_file(file(&probe, FileLayer::Project, PROJECT_FILE, lines));
     let before = ASIDE_RULES.load(Ordering::Relaxed);
-    let Ok((_, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
+    let (_, report) = frozen(start);
     (
         ASIDE_RULES.load(Ordering::Relaxed) - before,
         report.file_errors.len(),
@@ -581,17 +577,7 @@ fn a_dry_run_of_an_auto_is_judged_as_its_value() {
     // value of its rule, 12, over the top of 10. The write refuses it; its dry run too, outside
     // the task and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (a)).
     let mut registry = freeze(with(&[("dx", DxSettings::DECL)]));
-    for (name, held) in [("dx.base", 4), ("dx.x", 6)] {
-        let (replies, _, _) = run(
-            &mut registry,
-            vec![set(name, SettingValue::Unsigned(held))],
-            0,
-        );
-        assert!(
-            matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
-            "{name}: {replies:?}"
-        );
-    }
+    written_one_by_one(&mut registry, &[("dx.base", 4), ("dx.x", 6)]);
     let auto = t3dd_settings::WriteRequest {
         target: t3dd_settings::SettingTarget::Name(Box::from("dx.base")),
         value: t3dd_settings::EntryValue::Auto,
@@ -690,17 +676,10 @@ fn qx_waiting() -> SettingsRegistry {
         ),
         "{replies:?}"
     );
-    for (name, held) in [("qx.top", 10), ("qx.base", 2), ("qx.x", 3)] {
-        let (replies, _, _) = run(
-            &mut registry,
-            vec![set(name, SettingValue::Unsigned(held))],
-            0,
-        );
-        assert!(
-            matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
-            "{name}: {replies:?}"
-        );
-    }
+    written_one_by_one(
+        &mut registry,
+        &[("qx.top", 10), ("qx.base", 2), ("qx.x", 3)],
+    );
     registry
 }
 
@@ -1234,15 +1213,7 @@ fn a_value_imposed_nothing_mends_leaves_itself() {
     impose_over_the_cap(&mut registry);
     let (_, _, out) = run(&mut registry, vec![], 0);
     assert_eq!(noted_refusals(&out), [imposition_refused()]);
-    let (rate, cap) = pace_of_main(&registry);
-    assert_eq!(
-        (rate, cap),
-        (
-            Some(u64::from(PaceSettings::RATE_DEFAULT)),
-            Some(SESSION_CAP)
-        )
-    );
-    assert!(under(rate, cap, &[]).is_ok());
+    assert_pace_at_default(&registry);
     let (_, _, out) = run(&mut registry, vec![], 0);
     assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
     let copies = registry.track_born(TrackId::from_raw(2), Some(name_key("later")), None);
@@ -1262,6 +1233,20 @@ fn a_value_imposed_nothing_mends_leaves_itself() {
         pace_of_main(&registry),
         (Some(UNDER_THE_CAP), Some(SESSION_CAP))
     );
+}
+
+/// The pace of `main` back to its default, under the cap of the session, which stays.
+#[track_caller]
+fn assert_pace_at_default(registry: &SettingsRegistry) {
+    let (rate, cap) = pace_of_main(registry);
+    assert_eq!(
+        (rate, cap),
+        (
+            Some(u64::from(PaceSettings::RATE_DEFAULT)),
+            Some(SESSION_CAP)
+        )
+    );
+    assert!(under(rate, cap, &[]).is_ok());
 }
 
 /// The refusal of the pace imposed over the cap, the pace under it imposed before.
@@ -1381,13 +1366,7 @@ fn a_check_that_names_no_field_lets_every_field_leave() {
             ("sx.b", SettingValue::Unsigned(2)),
         ],
     ));
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
-    assert_eq!(
-        refusals(&report.file_errors),
-        [(String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1)]
-    );
+    let registry = frozen_refusing(start, (PROJECT_FILE, 2));
     assert_eq!(value(&registry, "sx.a"), SettingValue::Unsigned(3));
     assert_eq!(
         value(&registry, "sx.b"),
@@ -1798,6 +1777,18 @@ fn lean_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     )
 }
 
+/// Writes each of `values` in the session, one pass each, by name: each is accepted.
+#[track_caller]
+fn written_one_by_one(registry: &mut SettingsRegistry, values: &[(&str, u64)]) {
+    for &(name, held) in values {
+        let (replies, _, _) = run(registry, vec![set(name, SettingValue::Unsigned(held))], 0);
+        assert!(
+            matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+            "{name}: {replies:?}"
+        );
+    }
+}
+
 /// Imposes `values` on `main`, by name.
 fn impose_on_main(registry: &mut SettingsRegistry, values: &[(&str, u64)]) {
     let mut imposed = t3dd_settings::ImposedValues::new(TrackId::from_raw(1));
@@ -2138,15 +2129,7 @@ fn an_imposition_another_set_refuses_first_leaves_the_state_of_no_imposition() {
             &[left_alone("pace.rate", OVER_THE_CAP)]
         )]
     );
-    let (rate, cap) = pace_of_main(&registry);
-    assert_eq!(
-        (rate, cap),
-        (
-            Some(u64::from(PaceSettings::RATE_DEFAULT)),
-            Some(SESSION_CAP)
-        )
-    );
-    assert!(under(rate, cap, &[]).is_ok());
+    assert_pace_at_default(&registry);
     let (stride, limit) = gait_of_main(&registry);
     assert!(under(stride, limit, &[]).is_ok());
     same_state(&registry, &capped_three());

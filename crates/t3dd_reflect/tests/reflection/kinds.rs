@@ -12,7 +12,8 @@ use t3dd_reflect::{
 
 use crate::Outcome;
 use crate::frames::ntsc;
-use crate::reader::{path, read_into, span_of};
+use crate::reader::{path, read_into, span_of, the_only_refusal};
+use crate::refusals::{NTSC_EVENTS, one_field, with_format};
 use crate::trace::trace;
 use crate::types::{FILM, Kinds, Link, MIDNIGHT, TRACK_FIELDS};
 
@@ -54,7 +55,7 @@ pub fn kinds_sample() -> Outcome<Kinds> {
 
 /// The events of `kinds_sample`, the time code of `mark` before its format.
 fn kinds_events() -> Vec<E<'static>> {
-    vec![
+    let first = [
         E::TableStart,
         E::Key("target"),
         E::Text("17v3"),
@@ -67,12 +68,8 @@ fn kinds_events() -> Vec<E<'static>> {
         E::Key("mark"),
         E::Text("00:01:00;02"),
         E::Key("source_format"),
-        E::TableStart,
-        E::Key("rate"),
-        E::Text("30000/1001"),
-        E::Key("drop_frame"),
-        E::Bool(true),
-        E::TableEnd,
+    ];
+    let rest = [
         E::Key("cell"),
         E::Text("L3:12,-4,0"),
         E::Key("title"),
@@ -100,7 +97,8 @@ fn kinds_events() -> Vec<E<'static>> {
         E::Float(1.0),
         E::ListEnd,
         E::TableEnd,
-    ]
+    ];
+    [&first[..], &NTSC_EVENTS, &rest].concat()
 }
 
 #[test]
@@ -172,15 +170,11 @@ fn kinds_refuse_what_is_not_their_form() -> Outcome {
     ];
     for (name, event, refusal, rank) in cases {
         let mut kinds = Kinds::default();
-        let errors = read_into(
-            &mut kinds,
-            &[E::TableStart, E::Key(name), event, E::TableEnd],
-        );
-        assert_eq!(errors.len(), 1, "{name}: {event:?}");
+        let errors = read_into(&mut kinds, &one_field(name, &[event]));
         assert_eq!(
-            (errors[0].error, errors[0].path),
-            (refusal, path(&[rank])?),
-            "{name}"
+            the_only_refusal(&errors),
+            Some((refusal, path(&[rank])?)),
+            "{name}: {event:?}: {errors:?}"
         );
         assert_eq!(kinds, Kinds::default(), "{name}: nothing written");
     }
@@ -203,24 +197,16 @@ fn kinds_refuse_what_is_not_their_form() -> Outcome {
 fn a_time_code_checked_against_its_neighbor_format() -> Outcome {
     // 00:01:00;00 is a number the drop-frame rule skips, in the format read after it.
     let mut kinds = Kinds::default();
-    let events = [
-        E::TableStart,
-        E::Key("mark"),
-        E::Text("00:01:00;00"),
-        E::Key("source_format"),
-        E::TableStart,
-        E::Key("rate"),
-        E::Text("30000/1001"),
-        E::Key("drop_frame"),
-        E::Bool(true),
+    let events = with_format(
+        one_field("mark", &[E::Text("00:01:00;00")]),
+        "source_format",
         E::TableEnd,
-        E::TableEnd,
-    ];
+    );
     let errors = read_into(&mut kinds, &events);
-    assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TextInvalid, path(&[5])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TextInvalid, path(&[5])?)),
+        "{errors:?}"
     );
     assert_eq!(errors[0].span, span_of(2));
     // Refused, it was never written: the time code is the one before the reading.
@@ -228,15 +214,7 @@ fn a_time_code_checked_against_its_neighbor_format() -> Outcome {
     assert_eq!(kinds.source_format, ntsc()?);
     // Without the drop-frame rule, the semicolon is refused.
     let mut film = Kinds::default();
-    let errors = read_into(
-        &mut film,
-        &[
-            E::TableStart,
-            E::Key("mark"),
-            E::Text("00:00:01;00"),
-            E::TableEnd,
-        ],
-    );
+    let errors = read_into(&mut film, &one_field("mark", &[E::Text("00:00:01;00")]));
     assert_eq!(errors[0].error, ReflectError::TextInvalid);
     assert_eq!(film.source_format, FILM);
     assert_eq!(film.mark, MIDNIGHT);
@@ -256,24 +234,14 @@ fn a_time_code_is_checked_when_only_its_format_changes() -> Outcome {
         mark: minute,
         ..Kinds::default()
     };
-    let events = [
-        E::TableStart,
-        E::Key("source_format"),
-        E::TableStart,
-        E::Key("rate"),
-        E::Text("30000/1001"),
-        E::Key("drop_frame"),
-        E::Bool(true),
-        E::TableEnd,
-        E::TableEnd,
-    ];
+    let events = one_field("source_format", &NTSC_EVENTS);
     let errors = read_into(&mut kinds, &events);
-    assert_eq!(errors.len(), 1, "{errors:?}");
     // The format is refused, where it was given, and keeps the value it had; the time code
     // in place stays.
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TextInvalid, path(&[4])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TextInvalid, path(&[4])?)),
+        "{errors:?}"
     );
     assert_eq!(errors[0].span, span_of(2));
     assert_eq!((kinds.source_format, kinds.mark), (FILM, minute));

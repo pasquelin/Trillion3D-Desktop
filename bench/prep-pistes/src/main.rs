@@ -1,7 +1,7 @@
 //! The command of the preparatory bench `prep-pistes`: what evaluating curves costs per image
 //! when their time is in whole ticks of a rational rate, against float seconds, and whether the
 //! keys come back bit for bit from the text of a document (README.md of the bench; demand:
-//! `docs/plan/P1-bancs-preparatoires/scene.md`, « Banc neuf — `bench/prep-pistes/` »).
+//! `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/021-bancs-preparatoires-scene.md`, « Banc neuf — `bench/prep-pistes/` »).
 //!
 //! From the root of the repository:
 //!
@@ -419,7 +419,9 @@ impl Bench for PrepPistes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::{aarch64_level, pinned_profile_mismatch, x86_64_level};
+    use bench_runner::test_support::{
+        aarch64_level, pinned_profile_mismatch, toolchain_mismatch, x86_64_level,
+    };
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
@@ -433,26 +435,11 @@ mod tests {
     #[test]
     fn both_projects_take_the_toolchain_of_the_root_and_refuse_an_unused_dependency() {
         let toolchain = include_str!("../../../rust-toolchain.toml");
-        let channel = toolchain
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("channel = "))
-            .map(|c| c.trim_matches('"'))
-            .unwrap_or("");
-        // `1.100.0` gives `1.100`, the form of `rust-version`.
-        let minor: Vec<&str> = channel.split('.').take(2).collect();
-        assert_eq!(minor.len(), 2, "{channel}");
-        let rust_version = format!("\nrust-version = \"{}\"\n", minor.join("."));
         for (name, manifest) in [
             ("Cargo.toml", include_str!("../Cargo.toml")),
             ("timed/Cargo.toml", include_str!("../timed/Cargo.toml")),
         ] {
-            assert!(manifest.contains(&rust_version), "{name}: {rust_version}");
-            assert!(
-                manifest
-                    .lines()
-                    .any(|l| l.trim() == "unused_dependencies = \"deny\""),
-                "{name}"
-            );
+            assert_eq!(toolchain_mismatch(name, manifest, toolchain), None);
         }
     }
 

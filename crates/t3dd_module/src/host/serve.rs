@@ -1402,13 +1402,7 @@ impl ModuleHost {
             Some(SetOwner::Nobody) => return None,
             Some(SetOwner::Unread) | None => {}
         }
-        let found = self.modules.iter().position(|module| {
-            module
-                .declarations
-                .setting_sets()
-                .iter()
-                .any(|&declared| core::ptr::eq(declared, set))
-        });
+        let found = self.owner_of_set(set);
         if let Some(owner) = self.set_owner.get_mut(rank) {
             *owner = found.map_or(SetOwner::Nobody, SetOwner::Module);
         }

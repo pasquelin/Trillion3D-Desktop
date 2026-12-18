@@ -2,7 +2,7 @@
 //! everyday words, does the right command come among the first three results of a lexical
 //! search (BM25, and a table of synonyms when one is given), on the catalogue of P1 drawn from
 //! the designs and on a synthetic catalogue of 2 000 commands? (README.md of the bench; demand:
-//! bench 5 of `docs/plan/P1-bancs-preparatoires/commandes.md`.)
+//! bench 5 of `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`.)
 //!
 //! From the root of the repository:
 //!
@@ -79,7 +79,7 @@ macro_rules! synonyms_setting {
 }
 const SYNONYMS_SETTING: &str = synonyms_setting!();
 const DESIGNS_SETTING: &str = "T3DD_PREP_RECHERCHE_DESIGNS";
-/// The seven designs of P1 (`docs/plan/P1-coeur.md`), whose command tables are the real
+/// The seven designs of P1 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`), whose command tables are the real
 /// catalogue the demand names: the folder of each design's parts, in which the part of its §9
 /// holds its one command table ([`COMMAND_SURFACE_SUFFIX`]).
 const DEFAULT_DESIGNS: &str = "docs/design/commandes,docs/design/core,docs/design/ecs,\
@@ -377,7 +377,7 @@ fn command_surface_part(root: &Path, folder: &str) -> Result<SurfacePart, Stop> 
                 DESIGNS_SETTING,
                 folder,
                 "a file; the setting names the folder of the parts of a design \
-                 (docs/design/<x>), in which the bench reads the part of its command table",
+                 (docs/specs/P1-coeur-du-moteur/NNN-<x>/), in which the bench reads the part of its command table",
             )
         } else {
             read(e)
@@ -742,7 +742,7 @@ fn on_both(tables: &Map<String, Value>, real: &str, synthetic: &str) -> Value {
 /// The verdict that counts, on the engine's own search: written, blocked (DEC-142).
 fn engine_search_part() -> Value {
     json!({
-        "state": "blocked: the registry of commands and command.search do not exist yet; they are written by the lots commandes-L1 to commandes-L9 of docs/design/commandes.md, after its gate (DEC-142: the part is written and blocked, not left out)",
+        "state": "blocked: the registry of commands and command.search do not exist yet; they are written by the lots commandes-L1 to commandes-L9 of docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/, after its gate (DEC-142: the part is written and blocked, not left out)",
         "unblocked_by": "commandes-L9",
         "what_it_reads": "the same intentions, their fingerprint checked; each searched by the engine's command.search {query, limit: the depth} on a host of P1, over the real registry (its catalogue read by command.get_catalog, its fingerprint written) and over a test registry that declares, beside the real commands, the synthetic ones of the same seed; the ranks read as here, the same rule on each catalogue",
         "counts_for_the_rule": true,

@@ -59,7 +59,8 @@ use crate::commands::observe::{Aim, Said, written_states_of};
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::commands::session::{
-    MarkedChange, file_write_lines, many_writes, mark_plan, marked_plan, names_text, one_write,
+    MarkedChange, clear_one, file_write_lines, many_writes, mark_plan, marked_plan, names_text,
+    one_write,
 };
 use crate::decl::Source;
 use crate::file::{
@@ -70,7 +71,7 @@ use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
 #[cfg(feature = "author-files")]
 use crate::registry::types::Position;
-use crate::registry::types::{ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry};
+use crate::registry::types::{ReplyOutcome, SettingsEntry};
 use crate::registry::{ProfileCompiler, SettingsRegistry};
 use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
@@ -1134,15 +1135,9 @@ fn pose(
             continue;
         }
         let name = Box::from(registry.name(key));
-        let request = ClearRequest {
-            what: ClearWhat::One(SettingTarget::Name(name)),
-            source: Source::Session,
-        };
         // What its judgment refuses is the answer of the call, as the refusals of its swaps
         // (`docs/design/reglages.md`, amendment 19, point 51 (c)).
-        if let ReplyOutcome::Cleared(Ok(cleared)) =
-            service.apply_call(call, SettingsEntry::Clear(request))
-        {
+        if let Some(cleared) = clear_one(service, call, name, Source::Session) {
             let index = service.registry().decl_index();
             result.refused.extend(
                 cleared

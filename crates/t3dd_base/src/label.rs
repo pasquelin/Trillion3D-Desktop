@@ -4,7 +4,7 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::write_ascii;
+use crate::text::display_written;
 
 /// Fixed (structure): the most bytes of a `NameKey`, which keeps its text in place with a
 /// byte of length: 32 bytes in all.
@@ -424,9 +424,7 @@ impl ColorSpace {
 
 impl fmt::Display for ColorSpace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; COLOR_SPACE_TEXT_BYTES];
-        let len = self.write_text(&mut out);
-        write_ascii(&out[..len], f)
+        display_written(f, |out| self.write_text(out))
     }
 }
 

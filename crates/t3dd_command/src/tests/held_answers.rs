@@ -9,7 +9,7 @@ use super::*;
 use crate::boundary::{HeldCall, HeldEnd, HeldOutcome};
 use crate::codes;
 use crate::envelope::Status;
-use crate::gate::{CallRequest, CallTicket};
+use crate::gate::CallRequest;
 use crate::ids::InvocationId;
 
 /// Fixed (test): the places of the cell of the test for the receipts of the calls held, past
@@ -328,22 +328,9 @@ fn holder_registry_of(values: &CommandSettingsValues) -> Outcome<Registry> {
 
 /// Queues a call of `name` for the boundary of the main track: its invocation.
 fn queued(registry: &Registry, source: &mut CallSource, name: &str) -> Outcome<InvocationId> {
-    match registry.call(source, CallRequest::json(name, "{}")) {
-        CallTicket::Queued(invocation) => Ok(invocation),
-        CallTicket::Ready(envelope) => Err(format!("answered at once: {envelope:?}").into()),
-    }
-}
-
-/// What a call of `name` answers at once, at the gate.
-fn answered_now(
-    registry: &Registry,
-    source: &mut CallSource,
-    name: &str,
-) -> Outcome<Box<Envelope>> {
-    match registry.call(source, CallRequest::json(name, "{}")) {
-        CallTicket::Ready(envelope) => Ok(envelope),
-        CallTicket::Queued(_) => Err("queued for a boundary".into()),
-    }
+    Ok(crate::test_support::queued(
+        registry.call(source, CallRequest::json(name, "{}")),
+    ))
 }
 
 /// The value of the result of `envelope`.
@@ -468,13 +455,10 @@ fn a_dry_run_reads_the_owner_state() -> Outcome {
     let registry = holder_registry()?;
     let mut held = Held::open(&registry, 0)?;
     // Judged at the boundary that lends the cell: its plan reads it, and nothing is marked.
-    let call = match registry.call(
+    let call = crate::test_support::queued(registry.call(
         &mut held.source,
         CallRequest::json("holder.cell.set", "{}").dry_run(),
-    ) {
-        CallTicket::Queued(invocation) => invocation,
-        CallTicket::Ready(envelope) => return Err(format!("answered at once: {envelope:?}").into()),
-    };
+    ));
     held.step(&registry);
     let answer = held.final_answer(&registry, call)?;
     let plan = answer.result_as::<Plan>().ok_or("a plan")?;
@@ -489,7 +473,7 @@ fn owner_state_absent_off_the_boundary() -> Outcome {
     let jobs = held_jobs(&registry);
     let mut held = Held::open(&registry, LOOP_PLACES)?;
     // At the gate: nothing lent.
-    let read = answered_now(&registry, &mut held.source, "holder.cell.get")?;
+    let read = called_at_once(&registry, &mut held.source, "holder.cell.get", "{}")?;
     assert_eq!(value_of(&read)?, 0, "{read:?}");
     // At a boundary whose holder lends nothing: the command finds no cell.
     let call = queued(&registry, &mut held.source, "holder.cell.set")?;
@@ -497,7 +481,7 @@ fn owner_state_absent_off_the_boundary() -> Outcome {
     let answer = held.final_answer(&registry, call)?;
     assert_eq!(answer.error_code(), Some(codes::UNAVAILABLE), "{answer:?}");
     // No answer is held at the gate.
-    let refused = answered_now(&registry, &mut held.source, "holder.answer.wait_now")?;
+    let refused = called_at_once(&registry, &mut held.source, "holder.answer.wait_now", "{}")?;
     assert_eq!(
         refused.error_code(),
         Some(codes::UNAVAILABLE),
@@ -535,16 +519,13 @@ fn owner_state_absent_off_the_boundary() -> Outcome {
     let answer = held.final_answer(&registry, call)?;
     assert_eq!(answer.error_code(), Some(codes::UNAVAILABLE), "{answer:?}");
     // In a batch, at the boundary that lends the cell: its steps find none.
-    let call = match registry.call(
+    let call = crate::test_support::queued(registry.call(
         &mut held.source,
         CallRequest::json(
             crate::batch::RUN_BATCH,
             r#"{"return":[0],"steps":[{"name":"holder.cell.set","args":{}}]}"#,
         ),
-    ) {
-        CallTicket::Queued(invocation) => invocation,
-        CallTicket::Ready(envelope) => return Err(format!("answered at once: {envelope:?}").into()),
-    };
+    ));
     held.step(&registry);
     let answer = held.final_answer(&registry, call)?;
     let batch = answer
@@ -778,25 +759,46 @@ fn with_small_outbound() -> Outcome<(Registry, usize)> {
     ))
 }
 
-/// Fills the outbound queue at the next boundary with `room` answers, then holds a call, whose
-/// `pending` waits for room: its receipt.
-fn held_behind_a_full_queue(
+/// Puts `answers` answers in the outbound queue at the next boundary, then holds a call there,
+/// `waiting` answers of the boundary left waiting for room: the call and its receipt.
+fn held_behind_answers(
     registry: &Registry,
     held: &mut Held,
-    room: usize,
+    answers: usize,
+    waiting: usize,
 ) -> Outcome<(InvocationId, HeldCall)> {
-    for _ in 0..room {
+    for _ in 0..answers {
         queued(registry, &mut held.source, "holder.cell.set")?;
     }
     let invocation = queued(registry, &mut held.source, "holder.answer.wait")?;
     held.step(registry);
     assert_eq!(
         held.track.commands.waiting(),
-        1,
-        "its pending waits for room"
+        waiting,
+        "the answers left waiting for room"
     );
     let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
     Ok((invocation, receipt))
+}
+
+/// Fills the outbound queue of `room` places at the next boundary, then holds a call, whose
+/// `pending` waits for room: the call and its receipt.
+fn held_behind_a_full_queue(
+    registry: &Registry,
+    held: &mut Held,
+    room: usize,
+) -> Outcome<(InvocationId, HeldCall)> {
+    held_behind_answers(registry, held, room, 1)
+}
+
+/// Holds a call at the next boundary, whose answers, its `pending` last, fill the outbound queue
+/// of `room` places to the brim, nothing waiting: the call and its receipt.
+fn held_to_the_brim(
+    registry: &Registry,
+    held: &mut Held,
+    room: usize,
+) -> Outcome<(InvocationId, HeldCall)> {
+    held_behind_answers(registry, held, room.saturating_sub(1), 0)
 }
 
 /// The statuses of the answers of `invocation` among `out`, in their order.
@@ -828,18 +830,9 @@ fn held_end_never_passes_its_pending() -> Outcome {
 
 #[test]
 fn held_end_left_waiting_asks_a_lot() -> Outcome {
-    let (registry, room) = with_small_outbound()?;
-    let wakes = count_service_wakes(&registry);
-    let mut held = Held::open(&registry, LOOP_PLACES)?;
     // A boundary whose answers, its pending last, fill the outbound queue to the brim: nothing
     // waits, the track asks for nothing.
-    for _ in 1..room {
-        queued(&registry, &mut held.source, "holder.cell.set")?;
-    }
-    let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
-    held.step(&registry);
-    assert_eq!(held.track.commands.waiting(), 0);
-    let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+    let (registry, wakes, mut held, invocation, receipt) = full_after_hold()?;
     // Its end given while the track rests and the queue is full: it waits for room, and asks a
     // lot when room comes.
     held.give(&registry, receipt, HeldOutcome::Done)?;
@@ -956,13 +949,7 @@ fn held_end_on_a_track_of_its_own_wake_asks_a_lot() -> Outcome {
         TrackId::MAIN,
         Box::new(CountingWaker(std::sync::Arc::clone(&own)))
     ));
-    for _ in 1..room {
-        queued(&registry, &mut held.source, "holder.cell.set")?;
-    }
-    let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
-    held.step(&registry);
-    assert_eq!(held.track.commands.waiting(), 0);
-    let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+    let (invocation, receipt) = held_to_the_brim(&registry, &mut held, room)?;
     // Its end given on the thread of the track, the queue full: it waits, and the take of an
     // envelope by the endpoint, on its own thread, wakes the track.
     held.give(&registry, receipt, HeldOutcome::Done)?;
@@ -1004,13 +991,7 @@ fn full_after_hold() -> Outcome<FullAfterHold> {
     let registry = std::sync::Arc::new(registry);
     let wakes = count_service_wakes(&registry);
     let mut held = Held::open(&registry, LOOP_PLACES)?;
-    for _ in 1..room {
-        queued(&registry, &mut held.source, "holder.cell.set")?;
-    }
-    let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
-    held.step(&registry);
-    assert_eq!(held.track.commands.waiting(), 0);
-    let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+    let (invocation, receipt) = held_to_the_brim(&registry, &mut held, room)?;
     Ok((registry, wakes, held, invocation, receipt))
 }
 

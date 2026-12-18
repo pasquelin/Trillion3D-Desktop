@@ -1658,6 +1658,7 @@ mod tests {
     use t3dd_mcp::SettingsInbox;
 
     use super::*;
+    use crate::local_gate::tests::core_registry_and_finished;
 
     /// The words of `list`, as the system gives them.
     fn words(list: &[&str]) -> Vec<OsString> {
@@ -1997,12 +1998,7 @@ mod tests {
     #[test]
     fn an_event_followed_without_a_host_comes_before_the_end_of_the_pause() -> Outcome {
         use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
-        let registry = Arc::new(t3dd_command::test_support::test_registry(
-            &[&t3dd_command::CORE_SET],
-            Vec::new(),
-        )?);
-        let mut sorter = registry.event_sorter().ok_or("the sorter")?;
-        let topic = registry.topic("job.finished").ok_or("the topic")?;
+        let (registry, mut sorter, topic) = core_registry_and_finished()?;
         let gate = Arc::new(LocalGate::open(
             Arc::clone(&registry),
             CallOrigin::Local,

@@ -16,7 +16,7 @@ use t3dd_settings::commands::{
     SettingsService, TOPICS, WaitMoment, declare_sets, invocation_of, invocation_word,
 };
 use t3dd_settings::test_support::{
-    project_path, put_text, session_write, setting_key, test_settings_service, user_profile,
+    freeze, project_path, put_text, session_write, setting_key, test_settings_service, user_profile,
 };
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
@@ -138,10 +138,24 @@ fn registry(facts: FactSet) -> SettingsRegistry {
         panic!("the demo set is taken: {error}");
     }
     builder.add_facts(facts);
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    freeze(builder)
+}
+
+/// A registry with the worlds `main` and 1 born.
+fn two_track_registry() -> SettingsRegistry {
+    let mut registry = registry(FactSet::new());
+    registry.track_born(TrackId::MAIN, None, None);
+    registry.track_born(TrackId::from_raw(1), None, None);
+    registry
+}
+
+/// The version the pass open on `registry` closes into.
+#[track_caller]
+fn closed_version(registry: &mut SettingsRegistry, out: &mut VersionOut) -> SettingsVersion {
+    let Some(version) = registry.close_pass(out) else {
+        panic!("a version");
+    };
+    version
 }
 
 /// A write of `source` by name.
@@ -188,9 +202,7 @@ fn one_pass_one_version() {
         panic!("the write is done");
     };
     numbers.push(ratio.version);
-    let Some(mut version) = registry.close_pass(&mut out) else {
-        panic!("the pass gives a version");
-    };
+    let mut version = closed_version(&mut registry, &mut out);
     // Every write of the pass announces the number of its one version.
     assert!(
         numbers
@@ -312,9 +324,7 @@ fn pass_equals_batch() {
 
 #[test]
 fn pass_allocates_nothing_in_steady_state() {
-    let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::MAIN, None, None);
-    registry.track_born(TrackId::from_raw(1), None, None);
+    let registry = two_track_registry();
     let commands = command_registry();
     let (_, mut sorter) = listen(
         &commands,
@@ -403,9 +413,7 @@ fn track_born_in_pass_gets_later_changes_only() {
         session_write(demo_ref(0), Address::Common, SettingValue::Unsigned(31)),
         &mut out,
     );
-    let Some(mut version) = registry.close_pass(&mut out) else {
-        panic!("a version");
-    };
+    let mut version = closed_version(&mut registry, &mut out);
     // The world born before the pass takes every change; the one born in it only those
     // made after its birth: the ratio, and the count changed again.
     let Some((old_len, old)) = applied(&mut version, PublishTarget::Track(TrackId::MAIN)) else {
@@ -427,9 +435,7 @@ fn track_born_in_pass_gets_later_changes_only() {
         &mut out,
     );
     registry.track_born(TrackId::from_raw(2), None, None);
-    let Some(version) = registry.close_pass(&mut out) else {
-        panic!("a version");
-    };
+    let version = closed_version(&mut registry, &mut out);
     assert!(
         version
             .deltas()
@@ -961,9 +967,7 @@ fn imposed(
 
 #[test]
 fn imposed_values_reach_the_tracks_without_other_entry() {
-    let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::MAIN, None, None);
-    registry.track_born(TrackId::from_raw(1), None, None);
+    let registry = two_track_registry();
     let values = imposed(&registry, TrackId::from_raw(1), 7);
     let (mut service, commands, _saves) = service_of(registry);
     if let Err(error) =
@@ -993,9 +997,7 @@ fn imposed_values_reach_the_tracks_without_other_entry() {
 
 #[test]
 fn imposed_values_keep_their_step_when_imposed_after_the_last_entry() {
-    let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::MAIN, None, None);
-    registry.track_born(TrackId::from_raw(1), None, None);
+    let registry = two_track_registry();
     let values = imposed(&registry, TrackId::from_raw(1), 9);
     let (mut service, commands, _saves) = service_of(registry);
     service.begin_lot(Nanos(5), &commands);
@@ -1046,9 +1048,7 @@ fn track_removed_in_pass_keeps_births_right() {
         &mut out,
     );
     registry.track_removed(TrackId::from_raw(1));
-    let Some(mut version) = registry.close_pass(&mut out) else {
-        panic!("a version");
-    };
+    let mut version = closed_version(&mut registry, &mut out);
     let Some((len, copy)) = applied(&mut version, PublishTarget::Track(TrackId::from_raw(2)))
     else {
         panic!("the world born in the pass takes the change made after its birth");
@@ -1304,9 +1304,7 @@ fn skipped_number_is_never_given_twice() {
         session_write(demo_ref(0), Address::Common, SettingValue::Unsigned(9)),
         &mut out,
     );
-    let Some(version) = registry.close_pass(&mut out) else {
-        panic!("a version");
-    };
+    let version = closed_version(&mut registry, &mut out);
     assert_eq!(version.number(), skipped + 1);
 }
 
@@ -1741,9 +1739,7 @@ fn follow_off_poses_an_auto_of_the_project() {
 
 #[test]
 fn imposed_change_is_said_imposed() {
-    let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::MAIN, None, None);
-    registry.track_born(TrackId::from_raw(1), None, None);
+    let mut registry = two_track_registry();
     let speed = setting_key(registry.decl_index(), "demo.speed");
     let values = imposed(&registry, TrackId::from_raw(1), 7);
     let mut out = VersionOut::new();
@@ -2069,9 +2065,7 @@ fn removal_keeps_every_change(kind: &ThreeContexts) {
     );
     (kind.born)(&mut registry, 3);
     write_at(&mut registry, 1, 6, &mut out);
-    let Some(mut version) = registry.close_pass(&mut out) else {
-        panic!("a version");
-    };
+    let mut version = closed_version(&mut registry, &mut out);
     assert_eq!(
         field_in(&mut version, (kind.target)(2), kind.field),
         Some((kind.value)(5))
@@ -2087,9 +2081,7 @@ fn removal_keeps_every_change(kind: &ThreeContexts) {
     // The next pass: the third context still takes its changes.
     registry.open_pass(Nanos(2), false, &mut out);
     write_at(&mut registry, 2, 7, &mut out);
-    let Some(mut version) = registry.close_pass(&mut out) else {
-        panic!("a version");
-    };
+    let mut version = closed_version(&mut registry, &mut out);
     assert_eq!(
         field_in(&mut version, (kind.target)(2), kind.field),
         Some((kind.value)(7))

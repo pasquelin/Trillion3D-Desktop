@@ -209,10 +209,7 @@ mod with_files {
             &json!({"name": "sim.gravity", "value": "false"}).to_string(),
             codes::SOURCE_NOT_ALLOWED,
         )?;
-        let row = file_rows(&mut host)?
-            .into_iter()
-            .find(|row| row.source == "all_projects")
-            .ok_or("the row of the file for all the projects")?;
+        let row = global_row(&mut host)?;
         assert!(
             row.errors
                 .iter()
@@ -236,11 +233,7 @@ mod with_files {
     fn all_projects_file_keeps_comments() -> Outcome {
         let mut host = host_with(Some(GLOBAL), None);
         let kept = host.kept_copies();
-        let written = host.run(
-            AllProjectsSetCommand::NAME,
-            &json!({"name": "calls.count", "value": "5"}).to_string(),
-        );
-        assert_eq!(written.status, Status::Done, "{written:?}");
+        set_calls_count(&mut host);
         let text = global_text(&host)?;
         let before: Vec<&str> = GLOBAL.lines().collect();
         let after: Vec<&str> = text.lines().collect();
@@ -260,11 +253,7 @@ mod with_files {
         let mut host = host_with(Some(GLOBAL), None);
         let by_hand = GLOBAL.replace("\"mine\"", "\"by hand\"");
         host.put(&all_projects_path(), &by_hand);
-        let written = host.run(
-            AllProjectsSetCommand::NAME,
-            &json!({"name": "calls.count", "value": "5"}).to_string(),
-        );
-        assert_eq!(written.status, Status::Done, "{written:?}");
+        let written = set_calls_count(&mut host);
         assert!(
             written
                 .warnings
@@ -305,11 +294,7 @@ mod with_files {
         assert_eq!(shapes[1].0, 9, "{shapes:?}");
         // The profile is none of the project's: the choice of it is refused, the quality stays.
         assert_eq!(value(&mut host, "calls.quality")?, "2");
-        let written = host.run(
-            AllProjectsSetCommand::NAME,
-            &json!({"name": "calls.count", "value": "5"}).to_string(),
-        );
-        assert_eq!(written.status, Status::Done, "{written:?}");
+        set_calls_count(&mut host);
         let text = global_text(&host)?;
         assert!(text.contains("[profiles.calls_tier.top]") && text.contains("[limits]"));
         Ok(())
@@ -630,10 +615,7 @@ mod with_files {
             ..Start::default()
         });
         assert_eq!(value(&mut host, "pick.notes")?, "[]");
-        let row = file_rows(&mut host)?
-            .into_iter()
-            .find(|row| row.source == "all_projects")
-            .ok_or("the row of the file for all the projects")?;
+        let row = global_row(&mut host)?;
         assert!(
             row.errors
                 .iter()
@@ -786,6 +768,24 @@ mod with_files {
             .ok_or("the row of the file for all the projects")?)
     }
 
+    /// Sets `calls.count` to 5 in the file for all the projects, the write done; its answer.
+    fn set_calls_count(host: &mut Host) -> Envelope {
+        let written = host.run(
+            AllProjectsSetCommand::NAME,
+            &json!({"name": "calls.count", "value": "5"}).to_string(),
+        );
+        assert_eq!(written.status, Status::Done, "{written:?}");
+        written
+    }
+
+    /// Writes bytes that are not text into the file for all the projects.
+    fn spoil_all_projects(host: &mut Host) -> Outcome {
+        host.storage
+            .write(&all_projects_path(), &[0xff, 0xfe, 0x80])
+            .map_err(|error| format!("{error:?}"))?;
+        Ok(())
+    }
+
     /// The errors of the row of the file for all the projects.
     fn global_errors(host: &mut Host) -> Outcome<Vec<String>> {
         Ok(global_row(host)?.errors)
@@ -819,12 +819,7 @@ mod with_files {
     #[test]
     fn an_unreadable_all_projects_file_removed_is_absent() -> Outcome {
         let mut host = host_with(Some(GLOBAL), None);
-        if let Err(error) = host
-            .storage
-            .write(&all_projects_path(), &[0xff, 0xfe, 0x80])
-        {
-            return Err(format!("{error:?}").into());
-        }
+        spoil_all_projects(&mut host)?;
         let reloaded = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
         host.storage
@@ -832,10 +827,7 @@ mod with_files {
             .map_err(|error| format!("{error:?}"))?;
         let reloaded = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
-        let row = file_rows(&mut host)?
-            .into_iter()
-            .find(|row| row.source == "all_projects")
-            .ok_or("the row")?;
+        let row = global_row(&mut host)?;
         assert_eq!(row.state, FileState::Absent, "{row:?}");
         Ok(())
     }
@@ -846,12 +838,7 @@ mod with_files {
     #[test]
     fn an_unreadable_all_projects_file_never_stops_a_reading_again() -> Outcome {
         let mut host = host_with(Some(GLOBAL), Some(PROJECT));
-        if let Err(error) = host
-            .storage
-            .write(&all_projects_path(), &[0xff, 0xfe, 0x80])
-        {
-            return Err(format!("{error:?}").into());
-        }
+        spoil_all_projects(&mut host)?;
         host.put(
             &crate::host::project_path(t3dd_settings::PROJECT_FILE),
             &PROJECT.replace("= 7", "= 6"),

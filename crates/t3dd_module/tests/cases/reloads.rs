@@ -22,8 +22,8 @@ use t3dd_settings::{
 };
 
 use super::common::{
-    KeptOpener, ask, closed, commands, installed, launched, present, scheduler, serve_until_with,
-    serve_with, settings_lot, settings_service, until, write_setting,
+    Bench, KeptOpener, ask, present, serve_until_with, serve_with, settings_lot, settings_service,
+    until, write_setting,
 };
 
 /// The settings of the pooled module of the tests: its lanes take effect when its pool is made
@@ -186,24 +186,22 @@ static P_SAYING: PresentModule = present(POOLED, &[], &SAYING_MODULE);
 /// not push what the module said (the value waits for ever).
 #[test]
 fn a_resource_said_reloaded_makes_its_waiting_value_run() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = pooled_service()?;
-    let (mut host, mut world) = installed(&[&P_SAYING], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    write_lanes(&mut service, &commands, WRITTEN_LANES);
+    let mut bench = Bench::installed(&[&P_SAYING], &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    write_lanes(&mut service, &bench.commands, WRITTEN_LANES);
     assert_eq!(
         lanes(&service),
         (Some(default_lanes()), Some(WRITTEN_LANES)),
         "the lanes wait"
     );
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.waits_told, 1, "{report:?}");
     assert_eq!(SAYING.waiting(), Some(WRITTEN_LANES));
     let mut applied = Vec::new();
     for at in 1..4 {
-        applied.extend(settings_lot(&mut service, &commands, at, None));
-        serve_with(&mut host, &mut ctx, &mut service);
+        applied.extend(settings_lot(&mut service, &bench.commands, at, None));
+        serve_with(&mut bench.host, &mut ctx, &mut service);
     }
     assert_eq!(applied, [1], "one value made running, once");
     assert_eq!(lanes(&service), (Some(WRITTEN_LANES), Some(WRITTEN_LANES)));
@@ -214,8 +212,7 @@ fn a_resource_said_reloaded_makes_its_waiting_value_run() -> Outcome {
         "the module told the lanes wait no more"
     );
     SAYING.forget_opener();
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -228,13 +225,11 @@ static P_SILENT: PresentModule = present(POOLED, &[], &SILENT_MODULE);
 /// Fault seen failing: a host that says the target of each wait reloaded itself.
 #[test]
 fn a_silent_module_leaves_the_value_waiting() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = pooled_service()?;
-    let (mut host, mut world) = installed(&[&P_SILENT], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    write_lanes(&mut service, &commands, WRITTEN_LANES);
-    serve_with(&mut host, &mut ctx, &mut service);
+    let mut bench = Bench::installed(&[&P_SILENT], &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    write_lanes(&mut service, &bench.commands, WRITTEN_LANES);
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(
         SILENT.waiting(),
         Some(WRITTEN_LANES),
@@ -242,8 +237,8 @@ fn a_silent_module_leaves_the_value_waiting() -> Outcome {
     );
     let mut applied = Vec::new();
     for at in 1..6 {
-        applied.extend(settings_lot(&mut service, &commands, at, None));
-        serve_with(&mut host, &mut ctx, &mut service);
+        applied.extend(settings_lot(&mut service, &bench.commands, at, None));
+        serve_with(&mut bench.host, &mut ctx, &mut service);
     }
     assert!(applied.is_empty(), "nothing said reloaded: {applied:?}");
     assert_eq!(
@@ -258,10 +253,9 @@ fn a_silent_module_leaves_the_value_waiting() -> Outcome {
             String::from("resource pool")
         )]
     );
-    assert_eq!(host.board().state_of(POOLED), Some(ModuleState::On));
+    assert_eq!(bench.host.board().state_of(POOLED), Some(ModuleState::On));
     SILENT.forget_opener();
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -274,11 +268,9 @@ static P_KEPT: PresentModule = present(POOLED, &[], &KEPT_MODULE);
 /// once switched off, nothing, and node S3 pushes nothing.
 #[test]
 fn a_target_not_declared_or_a_past_life_says_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = pooled_service()?;
-    let (mut host, mut world) = installed(&[&P_KEPT], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::installed(&[&P_KEPT], &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let opener = KEPT.kept.take()?;
     assert!(!opener.say_reloaded(ReloadTarget::Scene));
     assert!(!opener.say_reloaded(ReloadTarget::Host));
@@ -288,22 +280,21 @@ fn a_target_not_declared_or_a_past_life_says_nothing() -> Outcome {
         "no setting waits for the module"
     );
     assert!(opener.say_reloaded(POOL));
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.reloads_said, 1, "{report:?}");
-    ask(&host, POOLED, false, 1)?;
+    ask(&bench.host, POOLED, false, 1)?;
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         POOLED,
         ModuleState::Off
     ));
     assert!(!opener.say_reloaded(POOL), "the life of the opener ended");
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.reloads_said, 0, "{report:?}");
     drop(opener);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -316,22 +307,20 @@ static P_LATE: PresentModule = present(POOLED, &[], &LATE_MODULE);
 /// an installation that tells only the values that run.
 #[test]
 fn a_module_switched_on_learns_the_values_that_wait() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = pooled_service()?;
-    let (mut host, mut world) = launched(&[&P_LATE], false, &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    write_lanes(&mut service, &commands, WRITTEN_LANES);
-    serve_with(&mut host, &mut ctx, &mut service);
+    let mut bench = Bench::launched(&[&P_LATE], false, &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    write_lanes(&mut service, &bench.commands, WRITTEN_LANES);
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(LATE.told.load(Ordering::Acquire), 0, "off, told nothing");
     // A lot later, the waits of the lot of the write are released: only the registry holds it.
-    settings_lot(&mut service, &commands, 1, None);
-    ask(&host, POOLED, true, 1)?;
+    settings_lot(&mut service, &bench.commands, 1, None);
+    ask(&bench.host, POOLED, true, 1)?;
     // The passes until the installation count what it told (`waits_told`).
     let mut waits_told = 0;
     assert!(until(|| {
-        waits_told += serve_with(&mut host, &mut ctx, &mut service).waits_told;
-        host.board().state_of(POOLED) == Some(ModuleState::On)
+        waits_told += serve_with(&mut bench.host, &mut ctx, &mut service).waits_told;
+        bench.host.board().state_of(POOLED) == Some(ModuleState::On)
     }));
     assert_eq!(waits_told, 1, "the installation told one wait, counted");
     assert_eq!(LATE.waiting(), Some(WRITTEN_LANES));
@@ -340,8 +329,7 @@ fn a_module_switched_on_learns_the_values_that_wait() -> Outcome {
         (Some(default_lanes()), Some(WRITTEN_LANES))
     );
     LATE.forget_opener();
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -358,30 +346,28 @@ const COUNTED_RELOADS: u64 = 4;
 /// module.
 #[test]
 fn saying_and_telling_a_reload_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = pooled_service()?;
-    let (mut host, mut world) = installed(&[&P_COUNTED], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::installed(&[&P_COUNTED], &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let opener = COUNTED.kept.take()?;
     let mut at = 0;
     for round in 0..COUNTED_RELOADS {
-        write_lanes(&mut service, &commands, WRITTEN_LANES + round);
+        write_lanes(&mut service, &bench.commands, WRITTEN_LANES + round);
         let mut told = ServeReport::default();
         let telling = allocations_of!(|| {
-            told = serve_with(&mut host, &mut ctx, &mut service);
+            told = serve_with(&mut bench.host, &mut ctx, &mut service);
         });
         assert_eq!(told.waits_told, 1, "{round}: {told:?}");
         at += 1;
-        settings_lot(&mut service, &commands, at, None);
+        settings_lot(&mut service, &bench.commands, at, None);
         let mut pushed = ServeReport::default();
         let pushing = allocations_of!(|| {
-            pushed = serve_with(&mut host, &mut ctx, &mut service);
+            pushed = serve_with(&mut bench.host, &mut ctx, &mut service);
         });
         assert_eq!(pushed.reloads_said, 1, "{round}: {pushed:?}");
         at += 1;
-        assert_eq!(settings_lot(&mut service, &commands, at, None), [1]);
-        serve_with(&mut host, &mut ctx, &mut service);
+        assert_eq!(settings_lot(&mut service, &bench.commands, at, None), [1]);
+        serve_with(&mut bench.host, &mut ctx, &mut service);
         if round > 0 {
             assert_eq!(telling, 0, "{round}");
             assert_eq!(pushing, 0, "{round}");
@@ -392,7 +378,6 @@ fn saying_and_telling_a_reload_allocates_nothing() -> Outcome {
     assert!(said);
     assert_eq!(saying, 0);
     drop(opener);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

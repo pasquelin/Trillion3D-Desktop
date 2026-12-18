@@ -506,14 +506,21 @@ mod tests {
         delta_of(ProbeSettings::DECL, ranks, value)
     }
 
-    #[test]
-    fn a_set_named_finds_its_copy_and_its_changed_fields_by_its_rank() {
-        // Two sets at ranks apart, holes between them: each named finds its own copy and its
-        // own changed fields; a set no copy holds finds nothing.
+    /// Two sets at ranks apart, holes between them: the probe set at rank 2, the other at rank
+    /// 5, changed to 9 by a buffer.
+    fn two_copies_apart() -> PublishedCopies {
         let mut copies = PublishedCopies::default();
         copies.push(2, copy_of(ProbeSettings::DECL));
         copies.push(5, copy_of(OtherSettings::DECL));
         copies.apply_delta(&mut delta_of(OtherSettings::DECL, &[5], 9));
+        copies
+    }
+
+    #[test]
+    fn a_set_named_finds_its_copy_and_its_changed_fields_by_its_rank() {
+        // Two sets at ranks apart, holes between them: each named finds its own copy and its
+        // own changed fields; a set no copy holds finds nothing.
+        let copies = two_copies_apart();
         let read = |set| copies.get(set).map(|copy| copy.read(FieldIndex(0)));
         assert!(matches!(
             read(ProbeSettings::DECL),
@@ -535,10 +542,7 @@ mod tests {
         // Two sets at ranks apart, holes between them, one changed by a buffer: the copies
         // taken are indexed by the rank of their set, each the copy placed there with the
         // values the buffer wrote, and nothing at a rank no copy was placed at.
-        let mut copies = PublishedCopies::default();
-        copies.push(2, copy_of(ProbeSettings::DECL));
-        copies.push(5, copy_of(OtherSettings::DECL));
-        copies.apply_delta(&mut delta_of(OtherSettings::DECL, &[5], 9));
+        let copies = two_copies_apart();
         let sets = copies.into_sets();
         assert_eq!(sets.len(), 6);
         for (at, copy) in sets.iter().enumerate() {

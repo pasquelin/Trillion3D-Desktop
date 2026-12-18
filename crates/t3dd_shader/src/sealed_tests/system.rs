@@ -72,6 +72,71 @@ pub(super) fn load(
     package
 }
 
+/// The package of the test recipes whose inventory holds the triangle's variant 0 alone.
+pub(super) fn one_shipped(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
+    package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)])
+}
+
+/// The package of the test recipes with an empty inventory.
+pub(super) fn none_shipped(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
+    package_with(shaders, test_recipes(shaders), Vec::new())
+}
+
+/// Loads `bytes` into `system`: the recipe of the triangle they declare.
+pub(super) fn loaded_triangle(
+    system: &mut ShaderSystem,
+    device: &GpuDevice,
+    bytes: t3dd_shader_package::PackageBytes,
+) -> RecipeId {
+    let _ = load(system, device, bytes);
+    triangle_of(system)
+}
+
+/// Loads `bytes` into `system`, then prepares its inventory and serves until the gate opens: the
+/// recipe of the triangle they declare.
+pub(super) fn opened_triangle(
+    system: &mut ShaderSystem,
+    device: &GpuDevice,
+    host: &mut dyn FnMut(),
+    bytes: t3dd_shader_package::PackageBytes,
+) -> RecipeId {
+    let triangle = loaded_triangle(system, device, bytes);
+    let _ = system.prepare_inventory();
+    until_open(system, device, host);
+    triangle
+}
+
+/// The recipe of the triangle declared by a package loaded into `system`.
+#[track_caller]
+pub(super) fn triangle_of(system: &ShaderSystem) -> RecipeId {
+    recipe_of(system, "test.triangle")
+}
+
+/// The recipe of the kernel declared by a package loaded into `system`.
+#[track_caller]
+pub(super) fn kernel_of(system: &ShaderSystem) -> RecipeId {
+    recipe_of(system, "test.kernel")
+}
+
+/// The recipe `name` declared by a package loaded into `system`; a failure of the test, said,
+/// when it is not declared.
+#[track_caller]
+fn recipe_of(system: &ShaderSystem, name: &str) -> RecipeId {
+    match system.recipe_named(name) {
+        Some(recipe) => recipe,
+        None => panic!("the recipe {name} is declared"),
+    }
+}
+
+/// The package of the one drawn recipe of the tests, its inventory empty.
+fn drawn_shipped(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
+    package_with(
+        shaders,
+        vec![slotted(shaders, "test.drawn", false)],
+        Vec::new(),
+    )
+}
+
 /// Runs `test` on the device the module `gpu` opens on the reference backend, with a point of
 /// service of the host to call; skipped, said, without the sealed test shaders.
 pub(super) fn on_device(test: impl FnOnce(&TestShaders, &GpuDevice, &mut dyn FnMut())) {
@@ -195,9 +260,7 @@ fn bytes_read_again_for_a_late_creation() {
             )
         };
         let package = load(&mut system, device, bytes());
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle = triangle_of(&system);
         assert_eq!(system.prepare_inventory(), 2);
         until_open(&mut system, device, host);
         system.mark_loading_done();
@@ -268,15 +331,7 @@ fn the_neutral_matter_of_another_package_stays() {
                 Vec::new(),
             ),
         );
-        let drawn = load(
-            &mut system,
-            device,
-            package_with(
-                shaders,
-                vec![slotted(shaders, "test.drawn", false)],
-                Vec::new(),
-            ),
-        );
+        let drawn = load(&mut system, device, drawn_shipped(shaders));
         assert_eq!(
             system.unload_package(neutral),
             Err(ShaderError::PackageInUse { holders: 1 })
@@ -338,14 +393,11 @@ fn no_reading_again_under_never() {
         });
         let inventory = vec![shipped(0, 0, 10), shipped(1, 0, 900)];
         let bytes = package_with(shaders, test_recipes(shaders), inventory);
-        let _ = load(&mut system, device, bytes);
+        let triangle = loaded_triangle(&mut system, device, bytes);
         assert_eq!(system.prepare_inventory(), 2);
         until_open(&mut system, device, host);
         system.mark_loading_done();
         assert_eq!(system.packages()[0].held_bytes, 0);
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
         // A variant declared and not made: the policy refuses it, its fallback answers.
         let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
         assert!(system.take_reread().is_empty());
@@ -389,15 +441,7 @@ fn another_neutral_matter_takes_over() {
         };
         let first = neutral(&mut system, "test.neutral_first");
         let second = neutral(&mut system, "test.neutral_second");
-        let _ = load(
-            &mut system,
-            device,
-            package_with(
-                shaders,
-                vec![slotted(shaders, "test.drawn", false)],
-                Vec::new(),
-            ),
-        );
+        let _ = load(&mut system, device, drawn_shipped(shaders));
         assert_eq!(system.unload_package(second), Ok(()));
         // The first took over: it now holds the fallback of the drawn recipe.
         assert_eq!(
@@ -437,19 +481,9 @@ fn the_neutral_matter_bytes_are_read_again() {
             ..config()
         };
         assert_eq!(system.configure(keep, true), Ok(()));
-        let _ = load(
-            &mut system,
-            device,
-            package_with(
-                shaders,
-                vec![slotted(shaders, "test.drawn", false)],
-                Vec::new(),
-            ),
-        );
+        let _ = load(&mut system, device, drawn_shipped(shaders));
         until_open(&mut system, device, host);
-        let Some(drawn) = system.recipe_named("test.drawn") else {
-            panic!("the drawn recipe is declared");
-        };
+        let drawn = recipe_of(&system, "test.drawn");
         let asked = system.request(device, drawn, AxisValues(0), Need::OnDemand, OwnerKey(4));
         assert_eq!(asked, Err(ShaderError::NotPrepared));
         assert_eq!(system.counts().failed, 0);
@@ -478,9 +512,7 @@ fn a_refused_reading_again_is_not_asked_again() {
             device,
             package_with(shaders, test_recipes(shaders), inventory()),
         );
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle = triangle_of(&system);
         assert_eq!(system.prepare_inventory(), 2);
         until_open(&mut system, device, host);
         system.mark_loading_done();
@@ -490,7 +522,7 @@ fn a_refused_reading_again_is_not_asked_again() {
         };
         assert_eq!(ask(&mut system), 1);
         // Another package at its path: its hash is not the one loaded.
-        let changed = package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)]);
+        let changed = one_shipped(shaders);
         assert!(
             system
                 .restore_bytes(package, reread_package(changed))
@@ -721,10 +753,7 @@ fn the_gate_sees_a_failure_made_before_it() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
         let package = failing_package(shaders, twin_triangles(shaders), Vec::new());
-        let _ = load(&mut system, device, package);
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle = loaded_triangle(&mut system, device, package);
         let gate = system.gate();
         let _ = failed_outside_gate(&mut system, device, host, triangle);
         assert_eq!((gate.pending(), gate.failed()), (0, 0));
@@ -748,11 +777,8 @@ fn the_gate_sees_a_failure_made_before_it() {
 fn a_request_for_the_loading_sees_a_failure_made_before() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let package = failing_package(shaders, test_recipes(shaders), Vec::new());
-        let _ = load(&mut system, device, package);
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let package = failing_none_shipped(shaders);
+        let triangle = loaded_triangle(&mut system, device, package);
         let gate = system.gate();
         let _ = failed_outside_gate(&mut system, device, host, triangle);
         assert_eq!(gate.failed(), 0);
@@ -771,13 +797,10 @@ fn a_request_for_the_loading_sees_a_failure_made_before() {
 fn the_needs_count_the_pipelines_asked_of_the_layer() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let mut twins = test_recipes(shaders);
-        twins[0].variants = vec![same_triangle(shaders, 0), same_triangle(shaders, 1)];
+        let twins = twin_triangles(shaders);
         let inventory = vec![shipped(0, 0, 10), shipped(0, 1, 10), shipped(1, 0, 10)];
-        let _ = load(&mut system, device, package_with(shaders, twins, inventory));
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle =
+            loaded_triangle(&mut system, device, package_with(shaders, twins, inventory));
         assert_eq!(system.prepare_inventory(), 3);
         until_open(&mut system, device, host);
         let asked = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(1));
@@ -815,6 +838,11 @@ fn the_recipes_are_found_by_their_names() {
     });
 }
 
+/// The package of the test recipes with an empty inventory, whose creations the layer refuses.
+fn failing_none_shipped(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
+    failing_package(shaders, test_recipes(shaders), Vec::new())
+}
+
 /// A package of `recipes` and `inventory` whose creations the layer refuses: more pushed bytes
 /// than any device carries.
 fn failing_package(
@@ -828,7 +856,7 @@ fn failing_package(
 }
 
 /// The recipes of the test shaders, the two variants of the triangle folded to one key.
-fn twin_triangles(shaders: &TestShaders) -> Vec<Recipe> {
+pub(super) fn twin_triangles(shaders: &TestShaders) -> Vec<Recipe> {
     let mut recipes = test_recipes(shaders);
     recipes[0].variants = vec![same_triangle(shaders, 0), same_triangle(shaders, 1)];
     recipes
@@ -891,9 +919,7 @@ fn a_run_and_a_request_after_the_loading_make_one_pipeline() {
                 vec![shipped(0, 0, 10)],
             );
             let _ = load(&mut system, device, drawn);
-            let Some(recipe) = system.recipe_named("test.drawn") else {
-                panic!("the drawn recipe is declared");
-            };
+            let recipe = recipe_of(&system, "test.drawn");
             let gate = system.gate();
             let request = |system: &mut ShaderSystem| {
                 let _ = system.request(device, recipe, AxisValues(0), Need::OnDemand, OwnerKey(1));
@@ -941,10 +967,7 @@ fn nothing_enters_the_gate_after_the_loading() {
             ..config()
         };
         let mut system = system_of(background);
-        let _ = load(&mut system, device, package_of(shaders));
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle = loaded_triangle(&mut system, device, package_of(shaders));
         system.mark_loading_done();
         assert_eq!(system.configure(background, true), Ok(()));
         let gate = system.gate();
@@ -994,11 +1017,8 @@ fn a_shared_pipeline_fails_once_in_the_gate() {
 fn a_shape_admitted_sees_a_failure_made_before() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let package = failing_package(shaders, test_recipes(shaders), Vec::new());
-        let _ = load(&mut system, device, package);
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let package = failing_none_shipped(shaders);
+        let triangle = loaded_triangle(&mut system, device, package);
         let pipeline = failed_outside_gate(&mut system, device, host, triangle);
         let gate = system.gate();
         assert_eq!(gate.failed(), 0);
@@ -1046,14 +1066,7 @@ fn the_pause_holds_a_request_for_the_loading_after_it() {
             policy: AfterLoadPolicy::Background,
             ..config()
         });
-        let _ = load(
-            &mut system,
-            device,
-            package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)]),
-        );
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle = loaded_triangle(&mut system, device, one_shipped(shaders));
         assert_eq!(system.prepare_inventory(), 1);
         until_open(&mut system, device, host);
         system.mark_loading_done();
@@ -1119,9 +1132,7 @@ fn a_late_neutral_matter_never_made_hides_nothing() {
                 Vec::new(),
             ),
         );
-        let Some(drawn) = system.recipe_named("test.drawn") else {
-            panic!("the drawn recipe is declared");
-        };
+        let drawn = recipe_of(&system, "test.drawn");
         let (builder, fallback, capture, _) = system.table_builder();
         let table = builder.build(fallback, capture, system.unforeseen_queue());
         let Some(resolved) = table.get(drawn, AxisValues(0)) else {
@@ -1203,15 +1214,7 @@ fn a_failed_neutral_matter_hides_nothing() {
                 vec![shipped(0, 0, 10)],
             ),
         );
-        let _ = load(
-            &mut system,
-            device,
-            package_with(
-                shaders,
-                vec![slotted(shaders, "test.drawn", false)],
-                Vec::new(),
-            ),
-        );
+        let _ = load(&mut system, device, drawn_shipped(shaders));
         assert_eq!(system.prepare_inventory(), 2);
         until_open(&mut system, device, host);
         assert_eq!(system.counts().failed, 1);
@@ -1262,7 +1265,7 @@ fn a_run_after_the_loading_reads_its_bytes_again() {
             assert_eq!(system.take_reread(), vec![(package, PathBuf::from(PATH))]);
             let back = if refused {
                 // Another package at its path: its hash is not the one loaded.
-                package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)])
+                one_shipped(shaders)
             } else {
                 bytes()
             };

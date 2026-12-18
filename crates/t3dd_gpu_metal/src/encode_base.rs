@@ -414,20 +414,6 @@ fn copy_into(target: NamedTexture) -> Result<(), SkippedCommand> {
     Ok(())
 }
 
-/// Whether a region at `place`, of `extent`, lies inside a texture of `whole`, on its one level
-/// and its one layer.
-fn region_inside(
-    place: [u32; PLACE_FIELDS],
-    extent: [u32; EXTENT_AXES],
-    whole: [u32; EXTENT_AXES],
-) -> bool {
-    let [level, layer, x, y] = place;
-    let fits = |start: u32, axis: usize| {
-        u64::from(start) + u64::from(extent[axis]) <= u64::from(whole[axis])
-    };
-    level == 0 && layer == 0 && fits(x, 0) && fits(y, 1)
-}
-
 /// The skip of a command the boundary does not encode yet.
 const fn later(capability: &'static str) -> SkippedCommand {
     (SkipReason::PathBlocked, blocked(capability))
@@ -548,6 +534,27 @@ impl MetalDevice {
         }
     }
 
+    /// The texture a handle word names (`texture`), refused unless a region at `place`, of
+    /// `extent`, lies inside it, on its one level and its one layer.
+    fn texture_holding(
+        &self,
+        handles: &HandleTable<'_>,
+        word: HandleWord,
+        place: [u32; PLACE_FIELDS],
+        extent: [u32; EXTENT_AXES],
+    ) -> Result<NamedTexture, SkippedCommand> {
+        let named = self.texture(handles, word)?;
+        let [level, layer, x, y] = place;
+        let fits = |start: u32, axis: usize| {
+            u64::from(start) + u64::from(extent[axis]) <= u64::from(named.extent[axis])
+        };
+        if level == 0 && layer == 0 && fits(x, 0) && fits(y, 1) {
+            Ok(named)
+        } else {
+            Err(SKIPPED_OUTSIDE_ITS_RESOURCE)
+        }
+    }
+
     /// The colour attachments of a render pass, `colours` of them in `words`, each resolved
     /// and checked, by everything a clear of the boundary refuses, before any is cleared, its
     /// residency included: a pass refused leaves nothing in the batch. A pass past the colour
@@ -653,14 +660,11 @@ impl MetalDevice {
                 let extent = [words.word(), words.word()];
                 let declared = TextureFormat::from_word(words.word());
                 let row_bytes = words.wide();
-                let named = self.texture(handles, texture)?;
                 // Every fault before a path blocked, in the order of the reference: the region
                 // inside the texture, of its one level and its one layer; the use; the format;
                 // the rows on a texel, each as long as a row of the region; the last one whole,
                 // inside the slot.
-                if !region_inside(place, extent, named.extent) {
-                    return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
-                }
+                let named = self.texture_holding(handles, texture, place, extent)?;
                 check_copy_source(named.usage.contains(TextureUsage::COPY_SOURCE))?;
                 if declared != Some(named.format) {
                     return Err(faulty_command(READ_OF_ANOTHER_FORMAT));
@@ -737,10 +741,7 @@ impl MetalDevice {
         let (rows, row_bytes) = words.texels().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let (texture, place) = words.region().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let extent = [words.word(), words.word()];
-        let destination = self.texture(handles, texture)?;
-        if !region_inside(place, extent, destination.extent) {
-            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
-        }
+        let destination = self.texture_holding(handles, texture, place, extent)?;
         let row_bytes = u64::from(row_bytes);
         let texel = destination.format.texel_bytes();
         let (source, shape) = self.rows_of(handles, rows, row_bytes, (extent, texel), true)?;
@@ -775,10 +776,7 @@ impl MetalDevice {
         let (texture, place) = words.region().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let (rows, row_bytes) = words.texels().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let extent = [words.word(), words.word()];
-        let source = self.texture(handles, texture)?;
-        if !region_inside(place, extent, source.extent) {
-            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
-        }
+        let source = self.texture_holding(handles, texture, place, extent)?;
         let row_bytes = u64::from(row_bytes);
         let texel = source.format.texel_bytes();
         let (destination, shape) =
@@ -816,14 +814,8 @@ impl MetalDevice {
         let (from, from_place) = words.region().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let (to, to_place) = words.region().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let extent = [words.word(), words.word()];
-        let source = self.texture(handles, from)?;
-        if !region_inside(from_place, extent, source.extent) {
-            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
-        }
-        let destination = self.texture(handles, to)?;
-        if !region_inside(to_place, extent, destination.extent) {
-            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
-        }
+        let source = self.texture_holding(handles, from, from_place, extent)?;
+        let destination = self.texture_holding(handles, to, to_place, extent)?;
         if source.format != destination.format {
             return Err(faulty_command(COPY_ACROSS_FORMATS));
         }

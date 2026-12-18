@@ -7,8 +7,6 @@
 
 mod common;
 #[cfg(feature = "engine")]
-#[path = "common/documents.rs"]
-mod documents;
 #[path = "common/written.rs"]
 mod written;
 
@@ -285,8 +283,8 @@ mod engine {
 
     use super::{Outcome, allocations_of};
     use crate::common;
-    use crate::documents::{open_document, read_context};
     use t3dd_scene::test_support::tree_of;
+    use t3dd_scene::test_support::{open_document, read_context};
 
     use t3dd_base::{RawHandle, StableId};
     use t3dd_ecs::{

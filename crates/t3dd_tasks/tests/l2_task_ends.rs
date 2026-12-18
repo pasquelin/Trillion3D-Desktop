@@ -4,7 +4,6 @@
 //! within a bound of time, never for a delay.
 
 mod attach_answer;
-mod graph_slot;
 mod journal_lines;
 mod l2_common;
 mod poll;
@@ -15,14 +14,13 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until, until_within};
 
 use attach_answer::AttachAnswer;
-use graph_slot::reserved_slot;
 use journal_lines::journal_lines;
 use l2_common::{one_level, quiet_config, until, within};
 use stop_by_a_task::stop_by_a_task;
 use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::{JobPriority, JobStep};
-use t3dd_tasks::test_support::{DOES_NOTHING, installed};
+use t3dd_tasks::test_support::{DOES_NOTHING, installed, reserved_slot};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, Family, FrameTask,
     GraphError, GraphSpec, JobTraits, NativeThreads, NoThreads, NodeKind, NodeOrigin, NodeSpec,

@@ -2541,23 +2541,19 @@ pub(super) mod tests {
     fn a_panic_caught_by_a_node_leaves_no_application_mark() -> Result<(), TaskError> {
         let _alone = FAULTS_ALONE.locked();
         let (scheduler, mut me) = one_frame_worker()?;
-        let compiled = scheduler
-            .compile_graph(crate::graph::GraphSpec::new(
+        let slot = crate::test_support::reserved_slot(&scheduler);
+        crate::test_support::installed(
+            &scheduler,
+            slot,
+            crate::graph::GraphSpec::new(
                 "test",
                 vec![crate::graph::NodeSpec::new(
                     "panics",
                     t3dd_base::test_support::TEST_MODULE,
                     crate::graph::NodeKind::Exclusive(Box::new(PanicsThroughAGuard)),
                 )],
-            ))
-            .map_err(|_| TaskError::Stopping)?;
-        let bound = compiled.bind(&mut ()).map_err(|_| TaskError::Stopping)?;
-        let slot = scheduler
-            .reserve_graph_slot()
-            .map_err(|_| TaskError::Stopping)?;
-        scheduler
-            .install_graph(slot, bound)
-            .map_err(|_| TaskError::Stopping)?;
+            ),
+        );
         let port = scheduler
             .register_port(std::sync::Arc::new(Forgets))
             .map_err(|_| TaskError::Stopping)?;

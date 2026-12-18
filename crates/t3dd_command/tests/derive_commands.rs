@@ -5,7 +5,9 @@
 
 use t3dd_base::{HostSet, IdSource, KnownModule, ModuleName};
 use t3dd_command::HostFacts;
-use t3dd_command::test_support::{CountingSink, OneResource, local_person, test_registry_after};
+use t3dd_command::test_support::{
+    CountingSink, OneResource, answered_now, local_person, test_registry_after,
+};
 use t3dd_command::{
     CallRequest, CommandRef, CommandSet, Effect, Entry, JobPriority, NoResult, Phase, PlayInput,
     PlayKind, Registry, Resumable, Scope, Status, SystemSendable, TypedCommand, UndoKind, codes,
@@ -387,25 +389,21 @@ fn typed_commands_follow_their_declaration() {
 fn gate_calls_the_typed_handler() -> Outcome {
     let registry = registry(true, None)?;
     let mut source = local_person(false);
-    let envelope = registry
-        .call(
-            &mut source,
-            CallRequest::json(SumCommand::NAME, r#"{"a": 20, "b": 22}"#),
-        )
-        .ready()
-        .ok_or("immediate")?;
+    let envelope = answered_now(
+        &registry,
+        &mut source,
+        CallRequest::json(SumCommand::NAME, r#"{"a": 20, "b": 22}"#),
+    )?;
     assert_eq!(envelope.status, Status::Done);
     assert_eq!(
         envelope.result_as::<Counter>(),
         Some(&Counter { value: 42 })
     );
-    let refused = registry
-        .call(
-            &mut source,
-            CallRequest::json(SumCommand::NAME, r#"{"a": 2000}"#),
-        )
-        .ready()
-        .ok_or("immediate")?;
+    let refused = answered_now(
+        &registry,
+        &mut source,
+        CallRequest::json(SumCommand::NAME, r#"{"a": 2000}"#),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
     Ok(())
 }

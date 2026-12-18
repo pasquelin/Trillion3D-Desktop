@@ -168,7 +168,7 @@ mod tests {
     use gdt_cpus::{AffinityMask, CacheInfo, CpuFeatures, L3Domain, Lp, Vendor};
 
     use super::*;
-    use crate::topology::CpuTopology;
+    use crate::fixture::machine;
 
     /// A processor of a listing.
     fn lp(os_id: u16, core: u16, kind: CoreKind, smt_index: u8) -> Lp {
@@ -239,9 +239,7 @@ mod tests {
     #[test]
     fn a_listing_of_windows_gives_its_levels_and_its_absent_facts() {
         let description = describe(&listing(), 64, 4096);
-        let Ok(topology) = CpuTopology::from_description(&description) else {
-            panic!("the listing is a machine");
-        };
+        let topology = machine(&description, "the listing is a machine");
         let levels = topology.levels();
         assert_eq!(levels.len(), 2);
         assert_eq!(levels[0].label.as_str(), "performance");
@@ -296,16 +294,12 @@ mod tests {
                 core_count: 8,
             },
         ];
-        let Ok(topology) = CpuTopology::from_description(&describe(&info, 64, 4096)) else {
-            panic!("the listing is a machine");
-        };
+        let topology = machine(&describe(&info, 64, 4096), "the listing is a machine");
         assert_eq!(topology.memory_nodes(), 2);
         assert_eq!(topology.domains()[1].memory_node, 1);
         // No last cache announced: a domain of each node.
         info.l3_domains.clear();
-        let Ok(topology) = CpuTopology::from_description(&describe(&info, 64, 4096)) else {
-            panic!("the listing is a machine");
-        };
+        let topology = machine(&describe(&info, 64, 4096), "the listing is a machine");
         assert_eq!((topology.domains().len(), topology.memory_nodes()), (2, 2));
         assert!(topology.absent_reason(TopologyFact::CacheDomains).is_some());
     }
@@ -319,9 +313,7 @@ mod tests {
             lp.numa_node = u8::from(lp.os_id >= 10);
         }
         info.numa_node_count = 2;
-        let Ok(topology) = CpuTopology::from_description(&describe(&info, 64, 4096)) else {
-            panic!("the listing is a machine");
-        };
+        let topology = machine(&describe(&info, 64, 4096), "the listing is a machine");
         let domains = topology.domains();
         assert_eq!(domains.len(), 2);
         assert_eq!(domains[0].units, UnitSet::range(0, 10));

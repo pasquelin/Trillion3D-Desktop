@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::BTreeMap;
 
-use t3dd_ecs::change::{LogRead, VersionRange};
+use t3dd_ecs::change::LogRead;
 use t3dd_ecs::{StorageShare, StructureRecord};
 
 use super::*;
@@ -53,32 +53,45 @@ fn says_no_loss(seen: &Seen) -> bool {
         .all(|record| record.flags & NOTICES == 0)
 }
 
-/// A consumer on the processor of the track of the bench, and the buffer it writes.
-fn consumer() -> Outcome<(CpuInterpolation, t3dd_alloc::FrameBuffer<InterpolatedAt>)> {
-    let account = t3dd_alloc::declare_account("test.frame.publish.vanished")?;
-    Ok((
-        CpuInterpolation::new(TrackId::MAIN, account, 8, 8),
-        t3dd_alloc::FrameBuffer::new(account, 8),
-    ))
-}
-
 /// What the consumer writes for an image.
 type InterpolatedAt = crate::interp::InterpolatedTransform;
 
-/// The last state the consumer holds after the slot of the last lot of `bench`: the instance
-/// and the first coordinate of each entity it follows.
-fn shown_after(
-    bench: &mut Bench,
-    consumer: &mut CpuInterpolation,
-    out: &mut t3dd_alloc::FrameBuffer<InterpolatedAt>,
-) -> Outcome<Vec<(u32, f64)>> {
-    consumer.apply(bench.lot()?.slot.as_ref().ok_or("the slot")?);
-    let latest = DisplayInstant {
-        tau: SimInstant(0),
-        fraction: 0.0,
-    };
-    consumer.sample(latest, InterpolationMode::Latest, out);
-    Ok(positions(out))
+/// A bench of the ordinary template, a consumer on the processor of its track, and the buffer
+/// that consumer writes.
+struct Followed {
+    bench: Bench,
+    consumer: CpuInterpolation,
+    out: t3dd_alloc::FrameBuffer<InterpolatedAt>,
+}
+
+impl Followed {
+    /// The bench on `world` played one step, its slot given to the consumer: and what the
+    /// consumer shows then.
+    fn first_step(world: World) -> Outcome<(Self, Vec<(u32, f64)>)> {
+        let account = t3dd_alloc::declare_account("test.frame.publish.vanished")?;
+        let mut followed = Self {
+            bench: Bench::new(world, StepTemplate::ordinary(), &[], None)?,
+            consumer: CpuInterpolation::new(TrackId::MAIN, account, 8, 8),
+            out: t3dd_alloc::FrameBuffer::new(account, 8),
+        };
+        let _ = followed.bench.step(|_| Ok(()))?;
+        let shown = followed.shown()?;
+        Ok((followed, shown))
+    }
+
+    /// The last state the consumer holds after the slot of the last lot of the bench: the
+    /// instance and the first coordinate of each entity it follows.
+    fn shown(&mut self) -> Outcome<Vec<(u32, f64)>> {
+        let slot = self.bench.lot()?.slot.as_ref().ok_or("the slot")?;
+        self.consumer.apply(slot);
+        let latest = DisplayInstant {
+            tau: SimInstant(0),
+            fraction: 0.0,
+        };
+        self.consumer
+            .sample(latest, InterpolationMode::Latest, &mut self.out);
+        Ok(positions(&self.out))
+    }
 }
 
 /// The instance and the first coordinate of each entity `out` shows.
@@ -130,13 +143,10 @@ fn publish_says_a_set_left_by_removal() -> Outcome {
     let late = world.types().key_of::<LatePresented>().ok_or("late")?;
     let cpu = world.types().key_of::<CpuInterpolated>().ok_or("cpu")?;
     let global = world.types().key_of::<GlobalPlacement>().ok_or("global")?;
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
-    let (mut consumer, mut out) = consumer()?;
-    let _ = bench.step(|_| Ok(()))?;
-    let shown = shown_after(&mut bench, &mut consumer, &mut out)?;
+    let (mut watch, shown) = Followed::first_step(world)?;
     assert_eq!(shown.len(), 2, "the two entities followed: {shown:?}");
     // Each loses a component: a set, the other set, its global placement.
-    let seen = bench.step(|world| {
+    let seen = watch.bench.step(|world| {
         world.remove_now(presented, late)?;
         world.remove_now(followed, cpu)?;
         world.remove_now(unplaced, global)?;
@@ -158,7 +168,7 @@ fn publish_says_a_set_left_by_removal() -> Outcome {
     assert!(told(&seen.transforms, flags::LATE_OUT).is_empty());
     assert!(told(&seen.transforms, flags::CPU_OUT).is_empty());
     // The consumer follows neither any more.
-    assert_eq!(shown_after(&mut bench, &mut consumer, &mut out)?, []);
+    assert_eq!(watch.shown()?, []);
     Ok(())
 }
 
@@ -167,16 +177,11 @@ fn a_vanished_index_comes_before_its_new_owner() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, 40)?;
     let old = spawn(&mut world, placed(1.0, [1.0; 3], 0.0), None, false, true)?;
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
-    let (mut consumer, mut out) = consumer()?;
-    let _ = bench.step(|_| Ok(()))?;
-    assert_eq!(
-        shown_after(&mut bench, &mut consumer, &mut out)?,
-        [(old.raw().index(), 1.0)]
-    );
+    let (mut watch, shown) = Followed::first_step(world)?;
+    assert_eq!(shown, [(old.raw().index(), 1.0)]);
     // The entity destroyed, another born at its index, far away, in the same step.
     let mut new = None;
-    let seen = bench.step(|world| {
+    let seen = watch.bench.step(|world| {
         world.destroy_now(old)?;
         new = Some(spawn(
             world,
@@ -200,6 +205,11 @@ fn a_vanished_index_comes_before_its_new_owner() -> Outcome {
         assert_eq!(at, [flags::VANISHED, flags::CPU_MEMBER]);
     }
     // Half the step in, the new owner is at its place, never slid from that of the one gone.
+    let Followed {
+        bench,
+        consumer,
+        out,
+    } = &mut watch;
     consumer.apply(bench.lot()?.slot.as_ref().ok_or("the slot")?);
     let step = bench
         .lot()?
@@ -214,8 +224,8 @@ fn a_vanished_index_comes_before_its_new_owner() -> Outcome {
         tau: SimInstant(step.start.0 + (step.end.0 - step.start.0) / 2),
         fraction: 0.5,
     };
-    consumer.sample(half, InterpolationMode::Interpolate, &mut out);
-    assert_eq!(positions(&out), [(index, 80.0)]);
+    consumer.sample(half, InterpolationMode::Interpolate, out);
+    assert_eq!(positions(out), [(index, 80.0)]);
     Ok(())
 }
 
@@ -228,17 +238,17 @@ fn a_member_without_entry_comes_for_an_entity_not_held() -> Outcome {
     let _ = row_of(&mut world, 40)?;
     let placed_again = spawn(&mut world, placed(5.0, [1.0; 3], 0.0), None, false, true)?;
     let global = world.types().key_of::<GlobalPlacement>().ok_or("global")?;
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
-    let (mut consumer, mut out) = consumer()?;
-    let _ = bench.step(|_| Ok(()))?;
-    let _ = shown_after(&mut bench, &mut consumer, &mut out)?;
+    let (mut watch, _) = Followed::first_step(world)?;
     // Its global placement removed: it is said gone, and the consumer lets it go.
-    let _ = bench.step(|world| Ok(world.remove_now(placed_again, global)?))?;
-    assert_eq!(shown_after(&mut bench, &mut consumer, &mut out)?, []);
+    let _ = watch
+        .bench
+        .step(|world| Ok(world.remove_now(placed_again, global)?))?;
+    assert_eq!(watch.shown()?, []);
     // Placed again: published a member of the set without an entry, its switch never flipped,
     // and the consumer does not hold it.
-    let seen =
-        bench.step(|world| Ok(world.insert_now(placed_again, GlobalPlacement::default())?))?;
+    let seen = watch
+        .bench
+        .step(|world| Ok(world.insert_now(placed_again, GlobalPlacement::default())?))?;
     let index = placed_again.raw().index();
     let record = seen
         .sets
@@ -249,10 +259,7 @@ fn a_member_without_entry_comes_for_an_entity_not_held() -> Outcome {
     assert!(!record.has(flags::CPU_IN), "without an entry");
     // Taken for held, its record would go uncounted, and a disappearance queued behind it
     // thrown: the consumer searches the entities it holds, and takes it in.
-    assert_eq!(
-        shown_after(&mut bench, &mut consumer, &mut out)?,
-        [(index, 0.0)]
-    );
+    assert_eq!(watch.shown()?, [(index, 0.0)]);
     Ok(())
 }
 
@@ -325,16 +332,11 @@ fn cpu_interpolation_drops_a_vanished_entity() -> Outcome {
     let _ = row_of(&mut world, 40)?;
     let followed = spawn(&mut world, placed(7.0, [1.0; 3], 0.0), None, false, true)?;
     let stays = spawn(&mut world, placed(9.0, [1.0; 3], 0.0), None, false, true)?;
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
-    let (mut consumer, mut out) = consumer()?;
-    let _ = bench.step(|_| Ok(()))?;
-    assert_eq!(shown_after(&mut bench, &mut consumer, &mut out)?.len(), 2);
-    let _ = bench.step(|world| Ok(world.destroy_now(followed)?))?;
-    assert_eq!(
-        shown_after(&mut bench, &mut consumer, &mut out)?,
-        [(stays.raw().index(), 9.0)]
-    );
-    assert_eq!(consumer.members(), 1);
+    let (mut watch, shown) = Followed::first_step(world)?;
+    assert_eq!(shown.len(), 2);
+    let _ = watch.bench.step(|world| Ok(world.destroy_now(followed)?))?;
+    assert_eq!(watch.shown()?, [(stays.raw().index(), 9.0)]);
+    assert_eq!(watch.consumer.members(), 1);
     Ok(())
 }
 
@@ -369,25 +371,8 @@ fn publish_by(
     world: &mut World,
     tick: u64,
 ) -> Outcome<Vec<TransformRecord>> {
-    let mut planned: Outcome<u64> = Err("the step was not played".into());
-    one_step(world, tick, |_, boundary| {
-        let version = boundary.0 + 1;
-        let parts = node.plan_at(WorldVersion(version)).blocks;
-        planned = match node.run_parts(0..parts) {
-            Ok(()) => Ok(version),
-            Err(fault) => Err(format!("{:?}", fault.code).into()),
-        };
-    })?;
-    let version = planned?;
-    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
-    let step = VersionRange {
-        start: WorldVersion(version),
-        end: WorldVersion(version + 2),
-    };
-    let _ = feed.hand_over(Some(&mut slot), Some(step))?;
-    slot.close_tick(crate::clock::SimClock::default())
-        .map_err(|_| "the index of the slot")?;
-    Ok(transforms_in(&slot))
+    let (version, _) = played(node, world, tick)?;
+    handed_over(feed, version)
 }
 
 #[test]
@@ -451,13 +436,11 @@ fn a_world_emptied_of_placed_rows_says_every_disappearance() -> Outcome {
             true,
         )?);
     }
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
-    let (mut consumer, mut out) = consumer()?;
-    let _ = bench.step(|_| Ok(()))?;
-    assert_eq!(shown_after(&mut bench, &mut consumer, &mut out)?.len(), 4);
+    let (mut watch, shown) = Followed::first_step(world)?;
+    assert_eq!(shown.len(), 4);
     // A level unloaded: every placed row destroyed. No row to walk, yet every disappearance is
     // handed over, in the first case alone.
-    let seen = bench.step(|world| {
+    let seen = watch.bench.step(|world| {
         for entity in &rows {
             world.destroy_now(*entity)?;
         }
@@ -467,10 +450,10 @@ fn a_world_emptied_of_placed_rows_says_every_disappearance() -> Outcome {
     assert_eq!(seen.lanes, 1);
     assert_eq!(told(&seen.transforms, flags::VANISHED), once(&rows));
     assert_eq!(seen.transforms.len(), rows.len());
-    assert_eq!(shown_after(&mut bench, &mut consumer, &mut out)?, []);
-    assert_eq!(consumer.members(), 0);
+    assert_eq!(watch.shown()?, []);
+    assert_eq!(watch.consumer.members(), 0);
     // Said once: nothing after.
-    assert_eq!(bench.step(|_| Ok(()))?, Seen::default());
+    assert_eq!(watch.bench.step(|_| Ok(()))?, Seen::default());
     Ok(())
 }
 

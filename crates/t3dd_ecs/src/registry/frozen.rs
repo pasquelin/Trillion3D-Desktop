@@ -62,6 +62,10 @@ pub enum ShapeRule {
     CosmeticNotLocal,
     /// A group key on a type that is keyed or a link.
     GroupKeyNotDense,
+    /// A type out of the fingerprints that is not `derived`, or that is `predicted` or
+    /// `replicated`: a state that cannot be rebuilt, or that a machine compares with another,
+    /// never leaves a fingerprint (docs/design/ecs.md amendment 75 point 21 (b)).
+    FingerprintOnlyRebuilt,
 }
 
 impl ShapeRule {
@@ -82,6 +86,9 @@ impl ShapeRule {
             }
             Self::GroupKeyNotDense => {
                 "a group key orders the rows of an archetype: it must be dense, neither keyed nor a link; take `group_key` off, or keep the type in the columns"
+            }
+            Self::FingerprintOnlyRebuilt => {
+                "only a type `derived`, rebuilt from others and neither `predicted` nor `replicated`, leaves the fingerprints: a state that cannot be rebuilt, or that a machine compares with another, is always fingerprinted; take `out_of_fingerprints` off"
             }
         }
     }
@@ -109,6 +116,11 @@ pub const fn shape_refusal(decl: &ComponentDecl) -> Option<ShapeRule> {
     }
     if decl.group_key && (keyed || link) {
         return Some(ShapeRule::GroupKeyNotDense);
+    }
+    if !decl.fingerprinted
+        && (!matches!(decl.role, Role::Derived) || decl.predicted || decl.replicated)
+    {
+        return Some(ShapeRule::FingerprintOnlyRebuilt);
     }
     None
 }
@@ -227,6 +239,12 @@ impl TypeRegistry {
             for &decl in set.components {
                 check_declaration(set.module, decl)?;
                 check_identity(decl.desc, (decl.ops().type_id)(), set.module)?;
+                // The photo `predicted::<T>()` made is of the type declared, never of another
+                // (docs/design/ecs.md amendment 82, draft).
+                #[cfg(feature = "rollback")]
+                if let Some(photo_type) = decl.ops().photo_type {
+                    check_identity(decl.desc, photo_type(), set.module)?;
+                }
                 let name = decl.desc.stable_name;
                 if let Some(&owner) = owners.get(name) {
                     return Err(EcsError::DuplicateType {
@@ -733,6 +751,7 @@ fn same_component(old: &TypeEntry, new: &TypeEntry) -> Result<(), EcsError> {
         && was.group_key == is.group_key
         && was.relation == is.relation
         && was.replace_recorded == is.replace_recorded
+        && was.fingerprinted == is.fingerprinted
         && was.companion.map(ComponentDecl::stable_name)
             == is.companion.map(ComponentDecl::stable_name);
     if !same_declaration {

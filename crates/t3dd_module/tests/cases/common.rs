@@ -37,7 +37,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
 use t3dd_settings::{
     CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, ReplyOutcome, SettingSetDecl,
-    SettingValue, SettingsBuilder, SettingsEntry, Source,
+    SettingValue, SettingsBuilder, SettingsEntry, SettingsRegistry, Source,
 };
 use t3dd_tasks::test_support::{start_with_service_held_before_its_class, test_config};
 use t3dd_tasks::{
@@ -692,54 +692,18 @@ pub fn prepared_host(
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
 ) -> Result<ModuleHost, EngineError> {
-    host_of(
-        present,
-        all_on,
-        scheduler,
-        commands,
-        values(),
-        commands.clock(),
-    )
+    prepared_host_with(present, all_on, scheduler, commands, values())
 }
 
 /// The host of `prepared_host`, running with `values`.
-pub fn prepared_host_with(
+fn prepared_host_with(
     present: &[&'static PresentModule],
     all_on: bool,
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
     values: ModuleHostValues,
 ) -> Result<ModuleHost, EngineError> {
-    host_of(
-        present,
-        all_on,
-        scheduler,
-        commands,
-        values,
-        commands.clock(),
-    )
-}
-
-/// The host of `prepared_host`, on the clock of the engine `clock`.
-pub fn prepared_host_on(
-    present: &[&'static PresentModule],
-    all_on: bool,
-    scheduler: &Scheduler,
-    commands: &Arc<Registry>,
-    clock: MonotonicClock,
-) -> Result<ModuleHost, EngineError> {
-    host_of(present, all_on, scheduler, commands, values(), clock)
-}
-
-/// The host of `prepared_host`, running with `values` on the clock of the engine `clock`.
-fn host_of(
-    present: &[&'static PresentModule],
-    all_on: bool,
-    scheduler: &Scheduler,
-    commands: &Arc<Registry>,
-    values: ModuleHostValues,
-    clock: MonotonicClock,
-) -> Result<ModuleHost, EngineError> {
+    let clock = commands.clock();
     let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
     prepare_and_attach(&mut host, all_on, scheduler, commands, clock)?;
     Ok(host)
@@ -801,22 +765,6 @@ fn registry_of_board(
     Ok(builder.freeze()?)
 }
 
-/// A host of `present` whose board is published with a registry of the commands that holds the
-/// set `module.*`, so that its events are said: declared, prepared on `scheduler` — every module
-/// asked on under `all_on`, none otherwise —, the registry attached.
-pub fn said_host(
-    present: &[&'static PresentModule],
-    all_on: bool,
-    scheduler: &Scheduler,
-) -> Outcome<(ModuleHost, Arc<Registry>)> {
-    let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(present, NO_MODULES, values(), clock)?;
-    // The registry on the clock of the host, as in the facade.
-    let commands = Arc::new(registry_of_board(&host, NO_MODULES, Some(clock))?);
-    prepare_and_attach(&mut host, all_on, scheduler, &commands, clock)?;
-    Ok((host, commands))
-}
-
 /// The switch on or off — under `cascade` too — of a test, for the invocation `invocation`, the
 /// scope `admin` held: a direct caller of the board.
 pub fn switch_of(on: bool, cascade: bool, invocation: u64) -> Switch {
@@ -852,10 +800,7 @@ pub fn place(host: &ModuleHost, name: &str) -> Outcome<u64> {
 
 /// Serves until nothing is pending: the rest of the host. Whether it came.
 pub fn rest(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> bool {
-    until(|| {
-        serve(host, ctx);
-        !host.board().pending()
-    })
+    serve_until_holds(host, ctx, |host| !host.board().pending())
 }
 
 /// Serves until `name` is in `state`: whether it came.
@@ -1295,42 +1240,6 @@ pub fn launch_in_force(host: &mut ModuleHost, world: &World) -> Outcome {
     Ok(())
 }
 
-/// A host of `present` and the world that reads the sets of `service`: every module asked on
-/// under `all_on`, none otherwise, and the recipe of the launch taken with those sets.
-pub fn launched(
-    present: &[&'static PresentModule],
-    all_on: bool,
-    service: &mut SettingsService,
-    scheduler: &Scheduler,
-    commands: &Arc<Registry>,
-) -> Outcome<(ModuleHost, World)> {
-    let mut world = world()?;
-    world.install_settings(
-        service.registry_mut().track_born(TrackId::MAIN, None, None),
-        service.registry().decl_index(),
-    )?;
-    let mut host = prepared_host(present, all_on, scheduler, commands)?;
-    let set_count = service.registry().set_count();
-    host.launch_recipe(launch_target(&world)?, set_count)?;
-    Ok((host, world))
-}
-
-/// The host of `launched`, every module asked on and installed with the service lent.
-pub fn installed(
-    present: &[&'static PresentModule],
-    service: &mut SettingsService,
-    scheduler: &Scheduler,
-    commands: &Arc<Registry>,
-) -> Outcome<(ModuleHost, World)> {
-    let (mut host, mut world) = launched(present, true, service, scheduler, commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let report = serve_with(&mut host, &mut ctx, service);
-    if report.installed != u32::try_from(present.len())? {
-        return Err(format!("the launch is not installed: {report:?}").into());
-    }
-    Ok((host, world))
-}
-
 /// The modules of the launch installed by the first service point, once the graphs of their
 /// generation are in force: an installation that failed is the error.
 pub fn install_launch(
@@ -1494,4 +1403,246 @@ pub fn declaring(
     let mut declared = ModuleDeclarations::new();
     declare(&mut declared);
     Ok(declared)
+}
+
+/// `world` reads the sets of `registry`, born for the track `track`.
+pub fn reads_track(world: &mut World, registry: &mut SettingsRegistry, track: TrackId) -> Outcome {
+    world.install_settings(
+        registry.track_born(track, None, None),
+        registry.decl_index(),
+    )?;
+    Ok(())
+}
+
+// --- The bench of a test: a host opened and closed in one writing -------------------------------
+
+/// A host of a test on its own scheduler, with its world and the registry of its commands: said
+/// (`said`, `said_off`), its board published with the commands `module.*` (`said_asking`) so
+/// that its events are said; or prepared on the registry of the tests without a command
+/// (`prepared`), its world reading the sets of a settings service (`launched`, `installed`,
+/// through `reads_settings`); or prepared on the registry given (`prepared_by`), or running with
+/// the values given (`prepared_with`).
+/// Each takes the scheduler of the tests; its form ending in `_on` (`said_on`, `said_off_on`,
+/// `prepared_on`) takes the scheduler given instead. The test serves it through
+/// `ServiceContext::main(&mut bench.world)`. Its fields are dropped in their order when a test
+/// stops early: the scheduler last, after the host.
+pub struct Bench {
+    pub world: World,
+    pub commands: Arc<Registry>,
+    pub host: ModuleHost,
+    pub scheduler: Scheduler,
+}
+
+impl Bench {
+    /// The bench of `present`, on the scheduler of the tests, with the values of the tests: every
+    /// module asked on.
+    pub fn said(present: &[&'static PresentModule]) -> Outcome<Self> {
+        Self::said_on(present, scheduler()?, values())
+    }
+
+    /// The bench of `present`, on `scheduler`, running with `values`: every module asked on.
+    pub fn said_on(
+        present: &[&'static PresentModule],
+        scheduler: Scheduler,
+        values: ModuleHostValues,
+    ) -> Outcome<Self> {
+        Self::said_asking(present, true, scheduler, values, true)
+    }
+
+    /// The bench of `said_on`, its registry reading the deadlines of its commands on a clock of
+    /// its own, not on the clock of the host.
+    pub fn said_on_own_clock(
+        present: &[&'static PresentModule],
+        scheduler: Scheduler,
+        values: ModuleHostValues,
+    ) -> Outcome<Self> {
+        Self::said_asking(present, true, scheduler, values, false)
+    }
+
+    /// The bench of `present` on the scheduler of the tests, no module asked on: each waits for
+    /// its switch.
+    pub fn said_off(present: &[&'static PresentModule]) -> Outcome<Self> {
+        Self::said_off_on(present, scheduler()?)
+    }
+
+    /// The bench of `said_off`, on `scheduler`.
+    pub fn said_off_on(present: &[&'static PresentModule], scheduler: Scheduler) -> Outcome<Self> {
+        Self::said_asking(present, false, scheduler, values(), true)
+    }
+
+    /// The bench of `present` on `scheduler`, running with `values`, its board published with a
+    /// registry of the commands that holds the set `module.*`, so that its events are said: every
+    /// module asked on under `all_on`, none otherwise, the registry attached. The registry reads
+    /// its deadlines on the clock of the host under `host_clock`, as in the facade, on a clock of
+    /// its own otherwise.
+    fn said_asking(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        scheduler: Scheduler,
+        values: ModuleHostValues,
+        host_clock: bool,
+    ) -> Outcome<Self> {
+        let clock = MonotonicClock::start();
+        let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
+        let commands = Arc::new(registry_of_board(
+            &host,
+            NO_MODULES,
+            host_clock.then_some(clock),
+        )?);
+        prepare_and_attach(&mut host, all_on, &scheduler, &commands, clock)?;
+        Ok(Self {
+            scheduler,
+            host,
+            world: world()?,
+            commands,
+        })
+    }
+
+    /// The bench of `present` on the scheduler of the tests, its host prepared on the registry of
+    /// the tests without a command (`prepared_host`): every module asked on under `all_on`, none
+    /// otherwise; its events said to nobody.
+    pub fn prepared(present: &[&'static PresentModule], all_on: bool) -> Outcome<Self> {
+        Self::prepared_on(present, all_on, scheduler()?)
+    }
+
+    /// The bench of `prepared`, on `scheduler`.
+    pub fn prepared_on(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        scheduler: Scheduler,
+    ) -> Outcome<Self> {
+        Self::prepared_of(present, all_on, scheduler, commands()?, values())
+    }
+
+    /// The bench of `prepared`, its host prepared on the registry `commands` and on its clock.
+    pub fn prepared_by(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        commands: Arc<Registry>,
+    ) -> Outcome<Self> {
+        Self::prepared_of(present, all_on, scheduler()?, commands, values())
+    }
+
+    /// The bench of `prepared`, its host running with `values`.
+    pub fn prepared_with(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        values: ModuleHostValues,
+    ) -> Outcome<Self> {
+        Self::prepared_of(present, all_on, scheduler()?, commands()?, values)
+    }
+
+    /// The bench of `present` on `scheduler`, its host prepared on the registry `commands` and on
+    /// its clock, running with `values`: every module asked on under `all_on`, none otherwise.
+    fn prepared_of(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        scheduler: Scheduler,
+        commands: Arc<Registry>,
+        values: ModuleHostValues,
+    ) -> Outcome<Self> {
+        let host = prepared_host_with(present, all_on, &scheduler, &commands, values)?;
+        Ok(Self {
+            scheduler,
+            host,
+            world: world()?,
+            commands,
+        })
+    }
+
+    /// The bench of `present` prepared on the scheduler and the registry of the tests, its world
+    /// reading the sets of `service`: every module asked on under `all_on`, none otherwise, the
+    /// recipe of the launch taken with those sets.
+    pub fn launched(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        service: &mut SettingsService,
+    ) -> Outcome<Self> {
+        let mut bench = Self::prepared(present, all_on)?;
+        bench.reads_settings(service)?;
+        let set_count = service.registry().set_count();
+        bench
+            .host
+            .launch_recipe(launch_target(&bench.world)?, set_count)?;
+        Ok(bench)
+    }
+
+    /// The world of the bench reads the sets of `service`, born for the main track.
+    pub fn reads_settings(&mut self, service: &mut SettingsService) -> Outcome {
+        reads_track(&mut self.world, service.registry_mut(), TrackId::MAIN)
+    }
+
+    /// The bench of `launched`, every module asked on and installed with `service` lent.
+    pub fn installed(
+        present: &[&'static PresentModule],
+        service: &mut SettingsService,
+    ) -> Outcome<Self> {
+        let mut bench = Self::launched(present, true, service)?;
+        let mut ctx = ServiceContext::main(&mut bench.world);
+        let report = serve_with(&mut bench.host, &mut ctx, service);
+        if report.installed != u32::try_from(present.len())? {
+            return Err(format!("the launch is not installed: {report:?}").into());
+        }
+        Ok(bench)
+    }
+
+    /// Ends the test: the host stopped, the openers `openers` kept by its modules let go, the
+    /// scheduler stopped, then the registry let go; whether the board went with the host, nothing
+    /// left holding it.
+    pub fn end(self, openers: &[&KeptOpener]) -> bool {
+        let Self {
+            scheduler,
+            mut host,
+            mut world,
+            commands,
+        } = self;
+        host.stop_all(&mut ServiceContext::main(&mut world), ChangeCause::HostStop);
+        for opener in openers {
+            drop(opener.take());
+        }
+        scheduler.stop();
+        drop(commands);
+        closed(host)
+    }
+
+    /// Drops the host without its stop, the registry let go before, then stops the scheduler:
+    /// whether the board went with the host.
+    pub fn close(self) -> bool {
+        let Self {
+            scheduler,
+            host,
+            commands,
+            ..
+        } = self;
+        drop(commands);
+        let gone = closed(host);
+        scheduler.stop();
+        gone
+    }
+
+    /// Stops the scheduler, then lets the registry go and drops the host without its stop: nothing
+    /// of the scheduler runs as the host goes. Whether the board went with the host.
+    pub fn close_idle(self) -> bool {
+        let Self {
+            scheduler,
+            host,
+            commands,
+            ..
+        } = self;
+        scheduler.stop();
+        drop(commands);
+        closed(host)
+    }
+}
+
+/// Serves `host` until `done`: whether it came.
+pub fn serve_until_holds(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    mut done: impl FnMut(&ModuleHost) -> bool,
+) -> bool {
+    until(|| {
+        serve(host, ctx);
+        done(host)
+    })
 }

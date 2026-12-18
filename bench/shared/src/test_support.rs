@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub use crate::profile::{pinned_profile_mismatch, profile_table};
+pub use crate::profile::{pinned_profile_mismatch, profile_table, toolchain_mismatch};
 
 /// A level `level` of `arch` on `host`, its name and `native` with the same `features` (no
 /// gap), the compiler's default with none, the compiler knowing that level alone.

@@ -443,6 +443,10 @@ pub(crate) struct ResumedJob {
     pub(crate) path: crate::persist::StoragePath,
 }
 
+/// The arguments and the result of a call, taken out of its envelope while its handler runs
+/// with them (`Envelope::take_call_parts`).
+pub(crate) type CallParts = (Box<dyn Reflect>, Box<dyn Reflect>);
+
 impl Envelope {
     /// An envelope for a call of `invocation`, not yet applied.
     pub(crate) fn new(
@@ -656,6 +660,17 @@ impl Envelope {
     pub(crate) fn fail(&mut self, error: CommandError) {
         self.status = Status::Failed;
         self.error = Some(error);
+    }
+
+    /// Takes the arguments and the result of the call, for its handler to run with. Either one
+    /// missing, nothing is given: the call is failed `internal`, and what was taken is let go.
+    #[inline]
+    pub(crate) fn take_call_parts(&mut self) -> Option<CallParts> {
+        if let (Some(args), Some(result)) = (self.args.take(), self.result.take()) {
+            return Some((args, result));
+        }
+        self.fail(crate::gate::internal());
+        None
     }
 
     /// What a prepared call holds goes, once it is answered: the wait of its caller is told,

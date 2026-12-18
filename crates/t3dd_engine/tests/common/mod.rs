@@ -122,6 +122,14 @@ impl Project {
         }
     }
 
+    /// The file of the journal of a launch on this project, in the folder of the test, and the
+    /// value of `--set` that writes the journal there.
+    pub fn journal_file(&self) -> (PathBuf, String) {
+        let file = self.root().join("journal.log");
+        let journal = format!("journal.file={}", text(&file));
+        (file, journal)
+    }
+
     /// A host started on this project with `more`, passing `sets`.
     pub fn launch(&self, more: &[&str], sets: &'static [&'static SettingSetDecl]) -> RunningHost {
         started(start(self.launching(more, sets)))

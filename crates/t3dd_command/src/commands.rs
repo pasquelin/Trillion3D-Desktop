@@ -137,6 +137,32 @@ mod declared {
             .map_or(TrackId::MAIN, TrackId::from_raw)
     }
 
+    /// Where an entry `command.list` keeps falls.
+    enum ListSlot {
+        /// Before the cursor asked: skipped.
+        BeforeCursor,
+        /// Past a page already full: the page ends, its next cursor set.
+        PageFull,
+        /// On the page.
+        OnPage,
+    }
+
+    /// Counts one more entry `command.list` keeps, the commands of the host first, then those
+    /// inscribed by providers outside it, and says where it falls; past a full page, the next
+    /// cursor of the page is the rank before it.
+    #[inline]
+    fn list_slot(rank: &mut u32, cursor: u32, page: &mut ListResult, limit: u32) -> ListSlot {
+        *rank += 1;
+        if *rank <= cursor {
+            return ListSlot::BeforeCursor;
+        }
+        if t3dd_base::noise::saturated_u32(page.commands.len()) >= limit {
+            page.next_cursor = *rank - 1;
+            return ListSlot::PageFull;
+        }
+        ListSlot::OnPage
+    }
+
     /// The size of a page asked: `default` when 0, at most `max`.
     pub(crate) fn page_limit(asked: u32, default: &AtomicU32, max: &AtomicU32) -> u32 {
         match asked {
@@ -263,13 +289,10 @@ mod declared {
             if !keep || (args.available_only && !available(decl, id)) {
                 continue;
             }
-            rank += 1;
-            if rank <= args.cursor {
-                continue;
-            }
-            if t3dd_base::noise::saturated_u32(page.commands.len()) >= limit {
-                page.next_cursor = rank - 1;
-                break;
+            match list_slot(&mut rank, args.cursor, &mut page, limit) {
+                ListSlot::BeforeCursor => continue,
+                ListSlot::PageFull => break,
+                ListSlot::OnPage => {}
             }
             let unavailable = if args.available_only {
                 None
@@ -311,13 +334,10 @@ mod declared {
                 if !keep {
                     continue;
                 }
-                rank += 1;
-                if rank <= args.cursor {
-                    continue;
-                }
-                if t3dd_base::noise::saturated_u32(page.commands.len()) >= limit {
-                    page.next_cursor = rank - 1;
-                    break;
+                match list_slot(&mut rank, args.cursor, &mut page, limit) {
+                    ListSlot::BeforeCursor => continue,
+                    ListSlot::PageFull => break,
+                    ListSlot::OnPage => {}
                 }
                 page.commands.push(IndexEntry {
                     name: command.name().to_owned(),

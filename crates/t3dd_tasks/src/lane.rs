@@ -1746,7 +1746,7 @@ mod panic_tests {
         CLOSING, FREE, Lane, LaneCase, LaneSpec, case_unwound, free_case, places_word, word,
     };
     use crate::participant::until;
-    use crate::test_support::{exclusive_node, installed, threadless_on};
+    use crate::test_support::{exclusive_node, installed, reserved_slot, threadless_on};
     use crate::{
         AttachedRole, Band, CoreOccupancy, ExclusiveOutcome, GraphSpec, RunTicket, Scheduler,
         SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, VersionBase,
@@ -1866,9 +1866,7 @@ mod panic_tests {
         );
         let inside = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
-        let slot = scheduler
-            .reserve_graph_slot()
-            .unwrap_or_else(|error| panic!("a slot: {error}"));
+        let slot = reserved_slot(&scheduler);
         let node = {
             let inside = Arc::clone(&inside);
             let release = Arc::clone(&release);

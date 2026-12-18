@@ -133,6 +133,24 @@ impl Dependency {
     pub fn local_name(&self) -> &str {
         self.rename.as_deref().unwrap_or(&self.name)
     }
+
+    /// A declaration of the tests, of `kind` on `name`, that turns on `features`, for every
+    /// platform, neither optional nor renamed, with the default features.
+    #[cfg(test)]
+    pub fn of_test(name: &str, kind: DependencyKind, features: &[&str]) -> Self {
+        Self {
+            name: name.to_owned(),
+            rename: None,
+            kind,
+            optional: false,
+            features: features
+                .iter()
+                .map(|feature| (*feature).to_owned())
+                .collect(),
+            default_features: true,
+            target: None,
+        }
+    }
 }
 
 /// A package, with what its manifest declares for this project.

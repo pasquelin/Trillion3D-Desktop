@@ -174,25 +174,23 @@ impl EventsLog {
 
     /// Writes `fact`, after the run of moves it ends, if one.
     pub(crate) fn fact(&mut self, fact: fmt::Arguments<'_>) {
-        let Some(open) = self.open.as_mut() else {
-            return;
-        };
-        if let Some(moves) = open.moves.take() {
-            send(open, format_args!("{}", RunOf(moves)));
-        }
-        send(open, fact);
+        self.fact_with(fact, RoomWait::Never);
     }
 
     /// Writes `fact` at the closing, waiting for a room if every one is out: for the journal of the
     /// images, written whole at the end, never during an image.
     pub(crate) fn fact_at_closing(&mut self, fact: fmt::Arguments<'_>) {
+        self.fact_with(fact, RoomWait::UntilFree);
+    }
+
+    /// Writes `fact`, after the run of moves it ends, if one, waiting for a room as `wait` says.
+    #[inline]
+    fn fact_with(&mut self, fact: fmt::Arguments<'_>, wait: RoomWait) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        if let Some(moves) = open.moves.take() {
-            send_waiting(open, format_args!("{}", RunOf(moves)));
-        }
-        send_waiting(open, fact);
+        end_moves(open, wait);
+        send(open, fact, wait);
     }
 
     /// The pointer moved to `at` over `window`: it joins the run of moves over that window, or
@@ -207,9 +205,7 @@ impl EventsLog {
                 moves.count += 1;
             }
             _ => {
-                if let Some(moves) = open.moves.take() {
-                    send(open, format_args!("{}", RunOf(moves)));
-                }
+                end_moves(open, RoomWait::Never);
                 open.moves = Some(Moves {
                     window,
                     first: at,
@@ -226,10 +222,12 @@ impl EventsLog {
         let Some(mut open) = self.open.take() else {
             return;
         };
-        if let Some(moves) = open.moves.take() {
-            send_waiting(&mut open, format_args!("{}", RunOf(moves)));
-        }
-        send_waiting(&mut open, format_args!("journal closed"));
+        end_moves(&mut open, RoomWait::UntilFree);
+        send(
+            &mut open,
+            format_args!("journal closed"),
+            RoomWait::UntilFree,
+        );
         // At the closing, the end waits for a place if it must: every line is written before it.
         let _ = open.out.send(Message::End);
         if let Some(writer) = open.writer.take() {
@@ -238,22 +236,38 @@ impl EventsLog {
     }
 }
 
-/// Writes `fact` into a free room of the ring of `open`, the milliseconds since the opening first,
-/// and hands it to the thread of the journal; every room out, the line is counted lost, and the
-/// next line written says how many were.
-///
-/// Cost: one receive, the line written into its room, one send. No allocation, no wait.
-fn send(open: &mut Open, fact: fmt::Arguments<'_>) {
-    match open.spare.take().or_else(|| open.free.try_recv().ok()) {
-        Some(room) => write_into(open, room, fact),
-        None => open.lost += 1,
+/// Whether a line waits for a free room when every one is out.
+#[derive(Debug, Clone, Copy)]
+enum RoomWait {
+    /// It does not: the line is counted lost. While the editor runs.
+    Never,
+    /// It does: at the closing only.
+    UntilFree,
+}
+
+/// Writes the run of moves not yet written, if one, waiting for a room as `wait` says.
+#[inline]
+fn end_moves(open: &mut Open, wait: RoomWait) {
+    if let Some(moves) = open.moves.take() {
+        send(open, format_args!("{}", RunOf(moves)), wait);
     }
 }
 
-/// [`send`], waiting for a room if every one is out: at the closing only. Its thread gone (its
-/// disk failed), the line is lost with it.
-fn send_waiting(open: &mut Open, fact: fmt::Arguments<'_>) {
-    match open.spare.take().or_else(|| open.free.recv().ok()) {
+/// Writes `fact` into a free room of the ring of `open`, the milliseconds since the opening first,
+/// and hands it to the thread of the journal. Every room out, the line is counted lost, and the
+/// next line written says how many were; waiting `UntilFree`, it waits for a room instead, and
+/// the line is lost with the thread of the journal gone (its disk failed). The
+/// hand-over to the thread never waits ([`write_into`]): a line it cannot take is kept spare.
+///
+/// Cost: one receive, the line written into its room, one send. No allocation; no wait unless
+/// `UntilFree`.
+#[inline]
+fn send(open: &mut Open, fact: fmt::Arguments<'_>, wait: RoomWait) {
+    let room = open.spare.take().or_else(|| match wait {
+        RoomWait::Never => open.free.try_recv().ok(),
+        RoomWait::UntilFree => open.free.recv().ok(),
+    });
+    match room {
         Some(room) => write_into(open, room, fact),
         None => open.lost += 1,
     }
@@ -474,11 +488,11 @@ mod tests {
             spare: None,
             rows_lost: Arc::new(AtomicU64::new(0)),
         };
-        send(&mut open, format_args!("lost one"));
-        send(&mut open, format_args!("lost two"));
+        send(&mut open, format_args!("lost one"), RoomWait::Never);
+        send(&mut open, format_args!("lost two"), RoomWait::Never);
         assert_eq!(open.lost, 2);
         assert!(given_back.try_send(Box::new(StackText::new())).is_ok());
-        send(&mut open, format_args!("written"));
+        send(&mut open, format_args!("written"), RoomWait::Never);
         let Ok(Message::Line(room)) = lines.try_recv() else {
             panic!("a line was written");
         };
@@ -512,13 +526,13 @@ mod tests {
         assert!(given_back.try_send(Box::new(StackText::new())).is_ok());
         // The way of the lines full: the line is lost, its room kept.
         tap.row_given("1.2");
-        send(&mut open, format_args!("refused"));
+        send(&mut open, format_args!("refused"), RoomWait::Never);
         assert!(open.spare.is_some() && open.lost == 1, "{open:?}");
         // The rows of the menu, their way full, counted.
         tap.row_given("1.3");
         assert_eq!(open.rows_lost.load(Ordering::Relaxed), 1);
         // A line refused again gives back what it said was lost: nothing is forgotten.
-        send(&mut open, format_args!("refused again"));
+        send(&mut open, format_args!("refused again"), RoomWait::Never);
         assert_eq!(open.lost, 2, "the line before and this one");
         assert_eq!(
             open.rows_lost.load(Ordering::Relaxed),
@@ -527,7 +541,7 @@ mod tests {
         );
         // The way free again: the room kept writes the next line, which says what was lost.
         assert!(matches!(lines.try_recv(), Ok(Message::Row(..))));
-        send(&mut open, format_args!("written"));
+        send(&mut open, format_args!("written"), RoomWait::Never);
         let Ok(Message::Line(room)) = lines.try_recv() else {
             panic!("a line was written");
         };

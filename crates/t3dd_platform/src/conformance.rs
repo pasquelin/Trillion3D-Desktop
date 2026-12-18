@@ -638,13 +638,16 @@ mod tests {
     }
 
     fn spec() -> WindowSpec {
-        WindowSpec {
-            title: "test".into(),
-            size_px: Some([640, 480]),
-            mode: WindowMode::Windowed,
-            decorations: true,
-            ime: false,
-        }
+        WindowSpec::windowed_for_tests("test", Some([640, 480]))
+    }
+
+    /// The window of `spec` asked of `client`; fails with `what` when refused.
+    #[track_caller]
+    fn asked(client: &WindowClient, what: &str) -> WindowId {
+        let Ok(id) = client.request_create(&spec()) else {
+            panic!("{what}");
+        };
+        id
     }
 
     /// The life of the tests: `client`, the ring of `producers`, nothing told.
@@ -697,9 +700,7 @@ mod tests {
                 ids: Vec::new(),
             };
             for _ in 0..count {
-                let Ok(id) = driven.client.request_create(&spec()) else {
-                    panic!("a window is asked");
-                };
+                let id = asked(&driven.client, "a window is asked");
                 driven.ids.push(id);
             }
             driven.turn();
@@ -714,6 +715,23 @@ mod tests {
                 end: &self.end,
             };
             host.take_requests(&mut self.natives);
+        }
+
+        /// The displays read again at the next passage, asked by the client, then that passage.
+        #[track_caller]
+        fn reread(&mut self) {
+            assert!(
+                self.client.request_display_reread().is_ok(),
+                "a new read of the displays is asked"
+            );
+            self.turn();
+        }
+
+        /// The system shows `displays` now, read again at the next passage.
+        #[track_caller]
+        fn shows(&mut self, displays: Vec<DisplayInfo>) {
+            self.natives.set_displays(displays);
+            self.reread();
         }
 
         fn event(&mut self, event: &PlatformEvent<'_>) {
@@ -966,9 +984,7 @@ mod tests {
         let mut driven = Driven::new(1);
         let (line, heard) = HearsWindows::new();
         registered(&mut driven, line);
-        let Ok(second) = driven.client.request_create(&spec()) else {
-            panic!("a second window is asked");
-        };
+        let second = asked(&driven.client, "a second window is asked");
         driven.turn();
         assert_eq!(
             heard_of(&heard),
@@ -1026,9 +1042,7 @@ mod tests {
         let (line, heard) = HearsWindows::new();
         registered(&mut driven, line);
         driven.event(&PlatformEvent::Suspended);
-        let Ok(id) = driven.client.request_create(&spec()) else {
-            panic!("a window is asked");
-        };
+        let id = asked(&driven.client, "a window is asked");
         driven.turn();
         assert_eq!(
             heard_of(&heard),
@@ -1396,9 +1410,7 @@ mod tests {
             .shared
             .link
             .hand_next(Box::new(life(&next, PumpProducers::none())));
-        let Ok(id) = next.request_create(&spec()) else {
-            panic!("a window is asked of the next life");
-        };
+        let id = asked(&next, "a window is asked of the next life");
         driven.turn();
         assert!(next.window(id).is_ok_and(|view| view.created));
         assert_eq!(next.shared.pixels_per_line(), 8.0);
@@ -1500,9 +1512,7 @@ mod tests {
     #[test]
     fn a_window_asked_before_the_first_read_without_a_display_is_refused() {
         let client = client();
-        let Ok(id) = client.request_create(&spec()) else {
-            panic!("the displays are not read yet: asked");
-        };
+        let id = asked(&client, "the displays are not read yet: asked");
         let mut driven = Driven::on(0, Vec::new(), 1.0);
         driven.client = client.clone();
         let (_rings, producers) = rings();
@@ -1637,13 +1647,11 @@ mod tests {
         }
     }
 
-    /// A display whose cadence changes, its window staying on it, raises the version of the list
-    /// and is told to each line, once; a read that finds the same list raises nothing and tells
-    /// nothing; a display plugged in is told the same way. Faults seen failing: no version raised
-    /// (a reader that keeps the version never reads the new cadence); no line told (the module
-    /// that presents is not served for it).
-    #[test]
-    fn a_display_that_changes_its_cadence_raises_the_version_and_tells_the_lines() {
+    /// The loop with one window, a line counting the changes of the displays it is told
+    /// registered and its first passage made: the loop, the count, and the version of the list of
+    /// the displays then.
+    #[track_caller]
+    fn counting_displays() -> (Driven, Arc<AtomicU32>, u64) {
         let mut driven = Driven::new(1);
         let told = Arc::new(AtomicU32::new(0));
         assert!(
@@ -1653,10 +1661,20 @@ mod tests {
                 .is_ok()
         );
         driven.turn();
-        let before = driven.client.displays().version();
+        let version = driven.client.displays().version();
+        (driven, told, version)
+    }
+
+    /// A display whose cadence changes, its window staying on it, raises the version of the list
+    /// and is told to each line, once; a read that finds the same list raises nothing and tells
+    /// nothing; a display plugged in is told the same way. Faults seen failing: no version raised
+    /// (a reader that keeps the version never reads the new cadence); no line told (the module
+    /// that presents is not served for it).
+    #[test]
+    fn a_display_that_changes_its_cadence_raises_the_version_and_tells_the_lines() {
+        let (mut driven, told, before) = counting_displays();
         // The same list read again: nothing raised, nothing told.
-        assert!(driven.client.request_display_reread().is_ok());
-        driven.turn();
+        driven.reread();
         assert_eq!(driven.client.displays().version(), before);
         assert_eq!(told.load(Ordering::Relaxed), 0);
         // The same display, at 120 Hz now (a cadence the person changed).
@@ -1664,9 +1682,7 @@ mod tests {
             nominal: Some(t3dd_base::Rate::whole(120)),
             ..display()
         };
-        driven.natives.set_displays(vec![faster]);
-        assert!(driven.client.request_display_reread().is_ok());
-        driven.turn();
+        driven.shows(vec![faster]);
         let after = driven.client.displays().version();
         assert_ne!(after, before, "the version raised");
         assert_eq!(told.load(Ordering::Relaxed), 1, "the line told once");
@@ -1686,9 +1702,7 @@ mod tests {
             key: DisplayKey(2),
             ..display()
         };
-        driven.natives.set_displays(vec![faster, second]);
-        assert!(driven.client.request_display_reread().is_ok());
-        driven.turn();
+        driven.shows(vec![faster, second]);
         assert_ne!(driven.client.displays().version(), after);
         assert_eq!(told.load(Ordering::Relaxed), 2);
     }
@@ -1702,16 +1716,7 @@ mod tests {
     /// not a number a change at each read).
     #[test]
     fn the_headroom_now_alone_raises_the_version_and_one_not_a_number_does_not() {
-        let mut driven = Driven::new(1);
-        let told = Arc::new(AtomicU32::new(0));
-        assert!(
-            driven
-                .client
-                .register_line(Box::new(CountsDisplays(Arc::clone(&told))))
-                .is_ok()
-        );
-        driven.turn();
-        let before = driven.client.displays().version();
+        let (mut driven, told, before) = counting_displays();
         let brighter = DisplayInfo {
             hdr: crate::display::HdrCaps {
                 current_headroom: Some(2.0),
@@ -1719,9 +1724,7 @@ mod tests {
             },
             ..display()
         };
-        driven.natives.set_displays(vec![brighter]);
-        assert!(driven.client.request_display_reread().is_ok());
-        driven.turn();
+        driven.shows(vec![brighter]);
         let after = driven.client.displays().version();
         assert_ne!(after, before, "the version raised");
         assert_eq!(
@@ -1740,13 +1743,10 @@ mod tests {
             },
             ..brighter
         };
-        driven.natives.set_displays(vec![unknown]);
-        assert!(driven.client.request_display_reread().is_ok());
-        driven.turn();
+        driven.shows(vec![unknown]);
         let unknown_at = driven.client.displays().version();
         assert_ne!(unknown_at, after);
-        assert!(driven.client.request_display_reread().is_ok());
-        driven.turn();
+        driven.reread();
         assert_eq!(
             driven.client.displays().version(),
             unknown_at,
@@ -1761,9 +1761,7 @@ mod tests {
             },
             ..unknown
         };
-        driven.natives.set_displays(vec![peaked]);
-        assert!(driven.client.request_display_reread().is_ok());
-        driven.turn();
+        driven.shows(vec![peaked]);
         assert_eq!(
             told.load(Ordering::Relaxed),
             1,
@@ -1799,9 +1797,7 @@ mod tests {
         };
         let mut driven = Driven::on(0, vec![display(), second], 1.0);
         driven.natives.gives_display = Some(DisplayKey(2));
-        let Ok(id) = driven.client.request_create(&spec()) else {
-            panic!("a window is asked");
-        };
+        let id = asked(&driven.client, "a window is asked");
         driven.turn();
         assert!(
             driven
@@ -1832,9 +1828,7 @@ mod tests {
         driven.turn();
         assert!(driven.client.request_create(&spec()).is_ok());
         // Gone again, read, then the life ends: nothing read for it any more.
-        driven.natives.set_displays(Vec::new());
-        assert!(driven.client.request_display_reread().is_ok());
-        driven.turn();
+        driven.shows(Vec::new());
         driven.client.shared.ask_close_all();
         driven.turn();
         let ended = driven.display_reads();
@@ -2003,9 +1997,7 @@ mod tests {
         let end = CountingEnd::default();
         let mut natives = ReferenceNatives::new(NativeLog::default(), vec![display()]);
         natives.created_minimized = Some(true);
-        let Ok(id) = client.request_create(&spec()) else {
-            panic!("a window is asked");
-        };
+        let id = asked(&client, "a window is asked");
         RunningHost {
             core: &mut core,
             end: &end,
@@ -2060,9 +2052,7 @@ mod tests {
         let client = client();
         let (main, main_id, _passages) =
             running(&client, log.clone(), None, MonotonicClock::start());
-        let Ok(id) = client.request_create(&spec()) else {
-            panic!("a window is asked");
-        };
+        let id = asked(&client, "a window is asked");
         assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
             client.window(id).is_ok_and(|view| view.created)
         }));
@@ -2225,9 +2215,7 @@ mod tests {
         let clock = MonotonicClock::start();
         let (main, _main_id, passages) =
             running(&client, NativeLog::default(), Some(writer), clock);
-        let Ok(id) = client.request_create(&spec()) else {
-            panic!("a window is asked");
-        };
+        let id = asked(&client, "a window is asked");
         let first = clock.now().saturating_add(TURN_GAP);
         assert!(client.ask_turn_for_tests(id, first).is_ok());
         assert!(

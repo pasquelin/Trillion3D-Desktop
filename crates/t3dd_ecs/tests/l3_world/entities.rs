@@ -87,6 +87,14 @@ fn reserved_handles_same_in_two_runs_and_read_reserved() -> Outcome {
     Ok(())
 }
 
+/// Each of `entities` still has its own position: its rank among them.
+fn positions_kept(world: &World, entities: &[EntityHandle]) -> Outcome {
+    for (value, entity) in (0_u8..).zip(entities) {
+        assert_eq!(reflected::<Position>(world, *entity)?, at(f32::from(value)));
+    }
+    Ok(())
+}
+
 #[test]
 fn insert_remove_move_between_archetypes_keep_values() -> Outcome {
     let mut world = test_world()?;
@@ -105,12 +113,7 @@ fn insert_remove_move_between_archetypes_keep_values() -> Outcome {
     let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
     assert!(world.has(moved, velocity)?);
     // Every entity keeps its own position, the moved one and those that took a row.
-    for (value, entity) in (0_u8..).zip(&entities) {
-        assert_eq!(
-            reflected::<Position>(&world, *entity)?,
-            at(f32::from(value))
-        );
-    }
+    positions_kept(&world, &entities)?;
     assert_eq!(
         reflected::<Velocity>(&world, moved)?,
         Velocity {
@@ -125,12 +128,7 @@ fn insert_remove_move_between_archetypes_keep_values() -> Outcome {
         world.remove_now(moved, velocity),
         Err(EcsError::NoComponent)
     );
-    for (value, entity) in (0_u8..).zip(&entities) {
-        assert_eq!(
-            reflected::<Position>(&world, *entity)?,
-            at(f32::from(value))
-        );
-    }
+    positions_kept(&world, &entities)?;
     // A marker without a column is only in the archetype.
     world.insert_now(moved, Frozen)?;
     let frozen = world.types().key_of::<Frozen>().ok_or("frozen")?;

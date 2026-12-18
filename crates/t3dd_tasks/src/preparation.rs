@@ -1572,16 +1572,22 @@ mod tests {
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// Waits until the three helpers of `set` live and sleep.
-    fn until_asleep(set: &helpers::HelperSetState) -> bool {
-        crate::participant::until(|| {
+    /// Opens a window of the screen of loading on `scheduler` and waits until the three helpers
+    /// of its set live and sleep: the window, and its set.
+    fn loading_window_asleep(
+        scheduler: &crate::Scheduler,
+    ) -> (PreparationWindow, &helpers::HelperSetState) {
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let set = &scheduler.shared.preparation.sets[HelperSet::LoadingScreen.rank()];
+        assert!(crate::participant::until(|| {
             set.alive() == 3
                 && set
                     .asleep
                     .iter()
                     .take(3)
                     .all(|asleep| asleep.load(Ordering::SeqCst))
-        })
+        }));
+        (window, set)
     }
 
     /// The set of the screen of loading renewed, its births refused: every helper gone and the ask
@@ -1867,10 +1873,7 @@ mod tests {
         config.service_class = Some(ThreadClass::Standard);
         config.preparation.helper_class = Some(ThreadClass::Economy);
         let scheduler = started_as(&config);
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        assert!(until_asleep(
-            &scheduler.shared.preparation.sets[HelperSet::LoadingScreen.rank()]
-        ));
+        let (window, _) = loading_window_asleep(&scheduler);
         (scheduler, window)
     }
 
@@ -1955,9 +1958,7 @@ mod tests {
     fn a_kept_birth_is_asked_again_at_the_end_of_a_creation() {
         let scheduler = started(InPlayMode::Off);
         let shared = &scheduler.shared;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
-        assert!(until_asleep(set));
+        let (window, set) = loading_window_asleep(&scheduler);
         let refused = renewed_with_birth_kept(shared);
         drop(refused);
         // A step of preparation, taken by the worker of service: its end asks the birth again.
@@ -1977,10 +1978,7 @@ mod tests {
     fn an_ask_never_lowers_a_mark_it_did_not_take() {
         let scheduler = started(InPlayMode::Off);
         let shared = &scheduler.shared;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        assert!(until_asleep(
-            &shared.preparation.sets[HelperSet::LoadingScreen.rank()]
-        ));
+        let (window, _) = loading_window_asleep(&scheduler);
         // The set full; a helper that left kept its ask just now.
         shared.preparation.keep_birth();
         ask_birth(shared);
@@ -1998,9 +1996,7 @@ mod tests {
     fn an_ask_that_finds_a_birth_pending_stays_kept() {
         let scheduler = started(InPlayMode::Off);
         let shared = &scheduler.shared;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
-        assert!(until_asleep(set));
+        let (window, set) = loading_window_asleep(&scheduler);
         let refused = renewed_with_birth_kept(shared);
         drop(refused);
         // Another `BIRTH` said posted, and not begun: an ask that finds it posts nothing and keeps
@@ -2049,9 +2045,7 @@ mod tests {
     fn a_kept_birth_is_asked_while_a_place_misses() {
         let scheduler = started(InPlayMode::Off);
         let shared = &scheduler.shared;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
-        assert!(until_asleep(set));
+        let (window, set) = loading_window_asleep(&scheduler);
         let refused = renewed_with_birth_kept(shared);
         // Two of the three born again by births taken; the last ask refused, kept.
         helpers::spawn_helpers_of(shared, HelperSet::LoadingScreen, 2);
@@ -2105,9 +2099,7 @@ mod tests {
         let shared = &scheduler.shared;
         // Every class taken as asked, none posed on a thread.
         shared.class_test.take_every_class();
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
-        assert!(until_asleep(set));
+        let (window, set) = loading_window_asleep(&scheduler);
         let old = helper_threads(shared, HelperSet::LoadingScreen);
         assert_eq!(old.len(), 3);
         let held = t3dd_base::test_support::Lift::holding(&shared.preparation.hold_woken);
@@ -2167,9 +2159,7 @@ mod tests {
     fn a_renewed_set_posts_one_birth_at_a_time() {
         let scheduler = started(InPlayMode::Off);
         let shared = &scheduler.shared;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
-        assert!(until_asleep(set));
+        let (window, set) = loading_window_asleep(&scheduler);
         // The worker of service held: the births posted wait.
         let began = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
@@ -2228,10 +2218,7 @@ mod tests {
     fn one_waited_step_wakes_no_helper() {
         let scheduler = with_a_waited_worker();
         let shared = &scheduler.shared;
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        assert!(until_asleep(
-            &shared.preparation.sets[HelperSet::LoadingScreen.rank()]
-        ));
+        let (window, _) = loading_window_asleep(&scheduler);
         assert!(crate::participant::until(|| shared
             .waited_free
             .load(Ordering::SeqCst)

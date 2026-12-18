@@ -196,6 +196,16 @@ mod tests {
         ]
     }
 
+    /// The rectangle of the run `segments` at the origin, as wide and as high as the run.
+    fn run_rect(look: &Look, segments: &[Segment<'_>]) -> Rect {
+        Rect::new(
+            0,
+            0,
+            Segmented::width(look, segments),
+            Segmented::height(look),
+        )
+    }
+
     /// The fault: segments that overlap, leave the trough or drift from its measure; a trough
     /// whose width is not the sum of its parts.
     #[test]
@@ -230,12 +240,7 @@ mod tests {
     fn the_chosen_segment_is_on_the_accent_and_the_one_under_the_pointer_is_lit_with_its_bubble() {
         let (look, text) = test_kit::look_and_text();
         let segments = run(&text, &look);
-        let rect = Rect::new(
-            0,
-            0,
-            Segmented::width(&look, &segments),
-            Segmented::height(&look),
-        );
+        let rect = run_rect(&look, &segments);
         let blank = || test_kit::filled_canvas(side(rect.w), side(rect.h), look.chassis);
         let mut run_state = Segmented::default();
         let mut canvas = blank();
@@ -284,12 +289,7 @@ mod tests {
     fn a_run_is_played_by_a_click_and_walked_by_the_keys_as_the_web_switch() {
         let (look, text) = test_kit::look_and_text();
         let segments = run(&text, &look);
-        let rect = Rect::new(
-            0,
-            0,
-            Segmented::width(&look, &segments),
-            Segmented::height(&look),
-        );
+        let rect = run_rect(&look, &segments);
         let places: Vec<Rect> = Segmented::places(&look, rect, &segments).collect();
         let mut state = Segmented::default();
         let mut click = |place: Rect, chosen| {
@@ -314,12 +314,7 @@ mod tests {
     fn drawing_a_run_allocates_nothing() {
         let (look, text) = test_kit::look_and_text();
         let segments = run(&text, &look);
-        let rect = Rect::new(
-            0,
-            0,
-            Segmented::width(&look, &segments),
-            Segmented::height(&look),
-        );
+        let rect = run_rect(&look, &segments);
         let mut canvas = test_kit::canvas(side(rect.w), side(rect.h));
         let state = Segmented::default();
         // Once, so that the words are laid and kept.

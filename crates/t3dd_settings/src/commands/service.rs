@@ -1138,6 +1138,7 @@ mod tests {
     use crate::commands::declare_sets;
     use crate::registry::SettingsBuilder;
     use crate::source::{FileError, FileLayer, FilePosition};
+    use crate::test_support::{freeze, frozen_sets};
 
     /// The refusal of a line no answer takes, as a judgment gives it.
     fn refusal(message: &str) -> (Box<str>, FileLayer, FileError) {
@@ -1159,9 +1160,7 @@ mod tests {
     fn the_notes_of_a_series_are_read_after_it() {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         assert!(declare_sets(&mut builder).is_ok(), "the sets of the files");
-        let Ok((registry, _)) = builder.freeze() else {
-            panic!("the registry freezes");
-        };
+        let registry = freeze(builder);
         let compiler = registry.profile_compiler();
         let mut service = SettingsService::new(registry, compiler, SourceId::live(1));
         assert!(service.notes().is_empty(), "no series yet");
@@ -1231,15 +1230,7 @@ mod tests {
     /// A service of the settings of `ProbeReloads`, in which the worlds `ONE` and `TWO` are
     /// born under their names.
     fn probe_service() -> SettingsService {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        assert!(
-            builder
-                .add_set(t3dd_base::ModuleName("probe"), ProbeReloads::DECL)
-                .is_ok()
-        );
-        let Ok((registry, _)) = builder.freeze() else {
-            panic!("the registry freezes");
-        };
+        let registry = frozen_sets(HostKind::Game, &[("probe", ProbeReloads::DECL)]);
         let compiler = registry.profile_compiler();
         let mut service = SettingsService::new(registry, compiler, SourceId::live(1));
         for (track, name) in [(ONE, "one"), (TWO, "two")] {

@@ -28,12 +28,7 @@ fn one_in_flight_one_waiting(
 #[test]
 fn a_full_queue_answers_busy_naming_the_provider() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial
-        .launch()
-        .description
-        .as_mut()
-        .map_err(|reason| reason.clone())?
-        .queue_capacity = NonZeroU32::MIN;
+    trial.change_description(|description| description.queue_capacity = NonZeroU32::MIN)?;
     trial.enabled()?;
     let (first, second) = one_in_flight_one_waiting(&mut trial)?;
     // One waiting fills a queue of one: one more answers busy at once, naming the provider.
@@ -225,12 +220,7 @@ fn the_launch_description_is_read_again_at_each_catalogue_read() -> Outcome {
     let mut trial = Trial::of("plain")?;
     let described = trial.launch().description.clone();
     let missing = trial.dir().join("no-such-program");
-    trial
-        .launch()
-        .description
-        .as_mut()
-        .map_err(|reason| reason.clone())?
-        .program = missing;
+    trial.change_description(|description| description.program = missing)?;
     let refused = trial.enable()?;
     assert_eq!(
         refused.error_code(),

@@ -65,6 +65,14 @@ pub fn path(ranks: &[u32]) -> Result<FieldPath, t3dd_base::FieldPathFull> {
     Ok(path)
 }
 
+/// The error and the path of the refusal of `errors` when it holds exactly one; `None` otherwise.
+pub fn the_only_refusal(errors: &[ReadError]) -> Option<(ReflectError, FieldPath)> {
+    match errors {
+        [only] => Some((only.error, only.path)),
+        _ => None,
+    }
+}
+
 /// The events of a full `Spawn`.
 pub fn spawn_events() -> Vec<E<'static>> {
     vec![
@@ -583,10 +591,10 @@ fn lists_arrays_and_optional_values() -> Outcome {
         E::TableEnd,
     ];
     let errors = read_into(&mut handles, &events);
-    assert_eq!(errors.len(), 1);
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TextInvalid, path(&[0, 1])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TextInvalid, path(&[0, 1])?)),
+        "{errors:?}"
     );
     let indices: Vec<u32> = handles
         .targets
@@ -612,8 +620,9 @@ fn lists_arrays_and_optional_values() -> Outcome {
     let errors = read_into(&mut handles, &events);
     // A table where a reference is read whole: refused as such, nothing created.
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TypeMismatch, path(&[0, 0])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TypeMismatch, path(&[0, 0])?)),
+        "{errors:?}"
     );
     assert!(handles.targets.is_empty());
     Ok(())

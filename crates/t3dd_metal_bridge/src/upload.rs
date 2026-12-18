@@ -569,6 +569,7 @@ mod tests {
     use crate::encode::{BufferToTexture, NativeBatch};
     use crate::epoch::BatchKind;
     use crate::memory::{BufferUsage, TextureDesc, TextureUsage};
+    use crate::queue::ApiPath;
     use crate::test_support::{Must, RaiseOnDrop, wait_until};
     use core::sync::atomic::AtomicBool;
     use objc2_metal::MTLSharedEvent;
@@ -597,9 +598,14 @@ mod tests {
         }
     }
 
+    /// A ring of the tests, none of its regions opened yet.
+    fn new_ring(device: &BridgeDevice) -> UploadRing {
+        device.create_upload_ring(&ring_desc(), REGIONS).must()
+    }
+
     /// A ring of the tests, each of its regions opened for its first turn.
     fn open_ring(device: &BridgeDevice) -> UploadRing {
-        let ring = device.create_upload_ring(&ring_desc(), REGIONS).must();
+        let ring = new_ring(device);
         for region in 0..REGIONS.get() {
             assert_eq!(
                 ring.begin_region(device, region, None),
@@ -607,6 +613,23 @@ mod tests {
             );
         }
         ring
+    }
+
+    /// A device of each path, given to `play` with its path.
+    fn each_device(mut play: impl FnMut(ApiPath, &BridgeDevice)) {
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            play(api, &opened.device);
+        }
+    }
+
+    /// A ring made by `make` on a device of each path, given to `play` with its path and its
+    /// device; the ring dropped before its device.
+    fn each_ring(
+        make: fn(&BridgeDevice) -> UploadRing,
+        mut play: impl FnMut(ApiPath, &BridgeDevice, &UploadRing),
+    ) {
+        each_device(|api, device| play(api, device, &make(device)));
     }
 
     /// A value submitted on the first queue of `device` and reached by the GPU: what a region waits
@@ -630,10 +653,7 @@ mod tests {
     /// its first slice is at its start again. On each path.
     #[test]
     fn upload_region_never_reopens_under_a_live_slice() {
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
-            let ring = device.create_upload_ring(&ring_desc(), REGIONS).must();
+        each_ring(new_ring, |api, device, ring| {
             assert_eq!(
                 ring.upload_slice(0, SLICE).err(),
                 Some(SliceRefused::NotOpen),
@@ -666,7 +686,7 @@ mod tests {
                 first,
                 "{api:?}"
             );
-        }
+        });
     }
 
     /// `a_refused_slice_gives_its_count_back` (F12, P190): a slice refused by a region full gives
@@ -675,10 +695,7 @@ mod tests {
     /// and its next slice is at its start. On each path.
     #[test]
     fn a_refused_slice_gives_its_count_back() {
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
-            let ring = open_ring(device);
+        each_ring(open_ring, |api, device, ring| {
             let whole = ring.upload_slice(0, ring.region_bytes()).must();
             let first = whole.offset();
             drop(whole);
@@ -697,7 +714,7 @@ mod tests {
                 "{api:?}: the refused slice kept its count"
             );
             assert_eq!(ring.upload_slice(0, SLICE).must().offset(), first);
-        }
+        });
     }
 
     /// The rounds of `begin_region_racing_a_slice_never_overlaps`: each holds a slice while the
@@ -722,10 +739,7 @@ mod tests {
     /// of a fault. On each path.
     #[test]
     fn begin_region_racing_a_slice_never_overlaps() {
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
-            let ring = open_ring(device);
+        each_ring(open_ring, |api, device, ring| {
             let after = Some(reached_value(device));
             let (tried, opens, done) =
                 (AtomicU64::new(0), AtomicU64::new(0), AtomicBool::new(false));
@@ -766,7 +780,7 @@ mod tests {
                     );
                 }
             });
-        }
+        });
     }
 
     /// `upload_slices_never_overlap` (P190): threads take slices of one region at once and fill
@@ -776,9 +790,7 @@ mod tests {
     /// write (`Device`, `Readback`), is refused. On each path.
     #[test]
     fn upload_slices_never_overlap() {
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
+        each_device(|api, device| {
             let unmarked = BufferDesc {
                 upload_ring: false,
                 ..ring_desc()
@@ -856,7 +868,7 @@ mod tests {
                 "{api:?}: a refusal does not move the position"
             );
             assert!(ring.upload_slice(REGIONS.get(), 1).is_err());
-        }
+        });
     }
 
     /// The alignment of a slice is a least common multiple, not the largest of its terms (§3.8;
@@ -878,12 +890,7 @@ mod tests {
     #[test]
     fn upload_regions_hold_a_line_of_cache_each() {
         let line = core::mem::align_of::<CachePadded<()>>();
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let ring = opened
-                .device
-                .create_upload_ring(&ring_desc(), REGIONS)
-                .must();
+        each_ring(new_ring, |api, _, ring| {
             let starts: Vec<usize> = ring
                 .regions
                 .iter()
@@ -897,7 +904,7 @@ mod tests {
                 starts.windows(2).all(|pair| pair[1] - pair[0] >= line),
                 "{api:?}: two regions on one line of {line} bytes"
             );
-        }
+        });
     }
 
     /// `upload_slice_feeds_a_wide_texture_copy` (§3.8): a slice is the source of a copy to a
@@ -950,10 +957,7 @@ mod tests {
     /// first slice is at its start again. On each path.
     #[test]
     fn upload_region_opens_only_after_its_value() {
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
-            let ring = open_ring(device);
+        each_ring(open_ring, |api, device, ring| {
             let first = ring.upload_slice(0, SLICE).must().offset();
             assert_eq!(
                 ring.begin_region(device, 0, None),
@@ -995,7 +999,7 @@ mod tests {
                 "{api:?}"
             );
             pool.recycle(spent.pop().must()).must();
-        }
+        });
     }
 
     /// `a_retired_ring_waits_for_its_slices` (F12, P190; `docs/design/gpu.md` amendment 21 line
@@ -1007,10 +1011,7 @@ mod tests {
     /// refused).
     #[test]
     fn a_retired_ring_waits_for_its_slices() {
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
-            let ring = open_ring(device);
+        each_ring(open_ring, |api, device, ring| {
             let last = REGIONS.get() - 1;
             let live = ring.upload_slice(last, SLICE).must();
             assert_eq!(ring.retire(device), Ok(RetireOutcome::NotYet), "{api:?}");
@@ -1033,7 +1034,7 @@ mod tests {
                 );
             }
             assert_eq!(ring.retire(device), Ok(RetireOutcome::Retired), "{api:?}");
-        }
+        });
     }
 
     /// `a_failed_retire_never_refuses_a_reopening` (F12; `docs/design/gpu.md` amendment 21 line
@@ -1045,10 +1046,7 @@ mod tests {
     fn a_failed_retire_never_refuses_a_reopening() {
         /// The openings tried, at least, once the retirements run.
         const OPENINGS: usize = 20_000;
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
-            let ring = open_ring(device);
+        each_ring(open_ring, |api, device, ring| {
             let live = ring.upload_slice(REGIONS.get() - 1, SLICE).must();
             let reached = Some(reached_value(device));
             let done = AtomicBool::new(false);
@@ -1085,7 +1083,7 @@ mod tests {
                 retiring.join().must();
             });
             drop(live);
-        }
+        });
     }
 
     /// `a_closed_region_is_told_from_a_full_one` (F12; `docs/design/gpu.md` amendment 21 line 3):
@@ -1094,10 +1092,7 @@ mod tests {
     /// ring's, out of bounds. On each path. Fault seen failing: a region not open refused as full.
     #[test]
     fn a_closed_region_is_told_from_a_full_one() {
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
-            let ring = device.create_upload_ring(&ring_desc(), REGIONS).must();
+        each_ring(new_ring, |api, device, ring| {
             let closed = ring.upload_slice(0, SLICE).err();
             assert_eq!(closed, Some(SliceRefused::NotOpen), "{api:?}");
             assert_eq!(
@@ -1128,7 +1123,7 @@ mod tests {
                 Some(SliceRefused::OutOfBounds),
                 "{api:?}"
             );
-        }
+        });
     }
 
     /// `taken_counts_the_padded_bytes` (F12; `docs/design/gpu.md` amendment 21 line 3): a slice
@@ -1136,10 +1131,7 @@ mod tests {
     /// ring's is refused. On each path.
     #[test]
     fn taken_counts_the_padded_bytes() {
-        for (adapter, api) in paths() {
-            let opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
-            let ring = open_ring(device);
+        each_ring(open_ring, |api, _, ring| {
             assert_eq!(ring.taken(0), Ok(0), "{api:?}");
             drop(ring.upload_slice(0, 1).must());
             assert_eq!(ring.taken(0), Ok(UPLOAD_SLICE_ALIGNMENT), "{api:?}");
@@ -1149,6 +1141,6 @@ mod tests {
                 Err(BridgeError::OutOfBounds),
                 "{api:?}"
             );
-        }
+        });
     }
 }

@@ -1,5 +1,5 @@
 //! What a call of `pump` gives, read in one form whatever the crate `t3dd_tasks` this program is
-//! built against (docs/design/ordonnanceur.md, amendment 34, point 10 (2) and point 30 (c)). The
+//! built against (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 34, point 10 (2) and point 30 (c)). The
 //! reference's crate gives a `PumpReport`; the head's crate, which refuses a pump from inside a
 //! task, gives a `Result<PumpReport, TaskError>`. Both types exist in both crates, so the same
 //! source compiles as it is against either: each build uses the implementation of its own form.

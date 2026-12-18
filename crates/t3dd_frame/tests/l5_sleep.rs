@@ -292,6 +292,35 @@ fn write_dated(
     assert!(mailbox.push(delta, TickIndex(at.0 + ahead)).is_ok());
 }
 
+/// A rig in real time with a track `l5.<name>` of `systems`, in a world of the tests born
+/// `name` with the settings of the sleep: the rig, the instant it starts at, the track and
+/// its settings.
+fn idle_track(name: &str, systems: &[StepSystem]) -> (Rig, Nanos, TrackId, TestSettings) {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let start = rig.conductor.time();
+    let track = add_track(&mut rig, &format!("l5.{name}"), systems);
+    let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
+    settings.born(&mut rig, track, name);
+    (rig, start, track, settings)
+}
+
+/// A rig under `settings` with a track `l5.<name>` of the probe at 120 steps a second, its
+/// service idle: the rig, the instant it starts at, the probe and the track.
+fn probed_idle_track(name: &str, settings: &FrameSettings) -> (Rig, Nanos, Arc<Probe>, TrackId) {
+    let mut rig = Rig::new(2, settings);
+    let probe = Arc::new(Probe::default());
+    let service = idle_service(&rig.scheduler);
+    let track = rig.add_track(
+        &format!("l5.{name}"),
+        Rate::whole(120),
+        false,
+        &probe,
+        service,
+    );
+    let start = rig.conductor.time();
+    (rig, start, probe, track)
+}
+
 #[test]
 fn clock_reader_keeps_awake() {
     within(|| {
@@ -372,11 +401,8 @@ fn sleep_waits_for_the_last_write() {
 #[test]
 fn sleep_off_keeps_awake() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.sleep_off", &[StepSystem::core(&LEVEL_READER)]);
-        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
-        settings.born(&mut rig, track, "sleep_off");
+        let (mut rig, start, track, mut settings) =
+            idle_track("sleep_off", &[StepSystem::core(&LEVEL_READER)]);
         settings.write(
             &mut rig,
             track,
@@ -393,18 +419,13 @@ fn sleep_off_keeps_awake() {
 #[test]
 fn verify_says_a_skipped_step_that_wrote() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(
-            &mut rig,
-            "l5.verify",
+        let (mut rig, start, track, mut settings) = idle_track(
+            "verify",
             &[
                 StepSystem::core(&ECHO_LEVEL),
                 StepSystem::core(&RAISE_LEVEL),
             ],
         );
-        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
-        settings.born(&mut rig, track, "verify");
         settings.write(
             &mut rig,
             track,
@@ -476,15 +497,8 @@ fn verify_says_a_skipped_step_that_wrote() {
 #[test]
 fn an_entry_dated_at_the_next_step_keeps_awake() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(
-            &mut rig,
-            "l5.dated_next",
-            &[StepSystem::core(&LEVEL_READER)],
-        );
-        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
-        settings.born(&mut rig, track, "dated_next");
+        let (mut rig, start, track, mut settings) =
+            idle_track("dated_next", &[StepSystem::core(&LEVEL_READER)]);
         // Its first step writes nothing, but an entry waits for the step after it: the track
         // stays awake for that step, which plays at its instant and applies it.
         write_dated(
@@ -506,11 +520,8 @@ fn an_entry_dated_at_the_next_step_keeps_awake() {
 #[test]
 fn asleep_track_plays_its_deadline_step_on_time() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l5.deadline", Rate::whole(120), false, &probe, service);
-        let start = rig.conductor.time();
+        let (mut rig, start, probe, track) =
+            probed_idle_track("deadline", &FrameSettings::default());
         rig.settle(start);
         assert_eq!(probe.steps_of(track), vec![0]);
         // Asleep after its first step, until the step 9, set by hand: the closing node of the
@@ -543,11 +554,7 @@ fn asleep_track_jumps_at_once_as_fast_as_possible() {
             clock_mode: ClockMode::AsFastAsPossible,
             ..FrameSettings::default()
         };
-        let mut rig = Rig::new(2, &settings);
-        let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l5.fast", Rate::whole(120), false, &probe, service);
-        let start = rig.conductor.time();
+        let (mut rig, start, probe, track) = probed_idle_track("fast", &settings);
         // Put asleep at home, before its first lot, until the step 50.
         let until = TickIndex(50);
         let _ = put_to_sleep(&mut rig, track, Some(until));
@@ -562,11 +569,8 @@ fn asleep_track_jumps_at_once_as_fast_as_possible() {
 #[test]
 fn an_early_wake_plays_the_last_step_due() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.early", &[StepSystem::core(&LEVEL_READER)]);
-        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
-        settings.born(&mut rig, track, "early");
+        let (mut rig, start, track, mut settings) =
+            idle_track("early", &[StepSystem::core(&LEVEL_READER)]);
         rig.play_steps(start, 0, 1);
         let clock = put_to_sleep(&mut rig, track, Some(TickIndex(EARLY_UNTIL)));
         // Its mailbox wakes it halfway through a step it slept through: it plays that step,
@@ -745,11 +749,8 @@ fn a_failed_lot_pauses_an_asleep_track_at_its_step() {
 #[test]
 fn a_sleep_without_deadline_keeps_game_time() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.game_time", &[StepSystem::core(&LEVEL_READER)]);
-        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
-        settings.born(&mut rig, track, "game_time");
+        let (mut rig, start, track, mut settings) =
+            idle_track("game_time", &[StepSystem::core(&LEVEL_READER)]);
         rig.play_steps(start, 0, 1);
         assert_eq!(
             rig.track_state(track),
@@ -788,11 +789,8 @@ fn a_sleep_without_deadline_keeps_game_time() {
 fn a_very_long_sleep_is_skipped_at_once() {
     within(|| {
         // In real time, woken by its mailbox halfway through its sleep of 2⁴⁰ steps.
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.long", &[StepSystem::core(&LEVEL_READER)]);
-        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
-        settings.born(&mut rig, track, "long");
+        let (mut rig, start, track, mut settings) =
+            idle_track("long", &[StepSystem::core(&LEVEL_READER)]);
         rig.play_steps(start, 0, 1);
         let clock = put_to_sleep(&mut rig, track, Some(TickIndex(LONG_UNTIL)));
         let half = LONG_UNTIL / 2;
@@ -810,11 +808,7 @@ fn a_very_long_sleep_is_skipped_at_once() {
             clock_mode: ClockMode::AsFastAsPossible,
             ..FrameSettings::default()
         };
-        let mut rig = Rig::new(2, &fast);
-        let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l5.long_fast", Rate::whole(120), false, &probe, service);
-        let start = rig.conductor.time();
+        let (mut rig, start, probe, track) = probed_idle_track("long_fast", &fast);
         let _ = put_to_sleep(&mut rig, track, Some(TickIndex(LONG_UNTIL)));
         rig.cycle(start);
         wait_for("the first lot back", || probe.count_of(track) > 0);
@@ -826,11 +820,8 @@ fn a_very_long_sleep_is_skipped_at_once() {
 #[test]
 fn sleep_and_wake_allocate_nothing() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l5.allocation", Rate::whole(120), false, &probe, service);
-        let start = rig.conductor.time();
+        let (mut rig, start, _probe, track) =
+            probed_idle_track("allocation", &FrameSettings::default());
         rig.settle(start);
         let mut now = start;
         let mut rounds = 0_u64;

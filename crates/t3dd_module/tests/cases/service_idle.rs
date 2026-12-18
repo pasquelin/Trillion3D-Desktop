@@ -12,9 +12,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 
 use super::common::{
-    Holding, ask, closed, commands, grace_service, install_launch, journal_lines_after,
-    long_grace_ms, open_thread, prepared_host, present, result, said_host, scheduler, serve,
-    serve_until_with, serve_with, short_grace_ms, switch_and_serve_with, world,
+    Bench, Holding, ask, grace_service, install_launch, journal_lines_after, long_grace_ms,
+    open_thread, present, result, serve, serve_until_with, serve_with, short_grace_ms,
+    switch_and_serve_with,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use super::service_due::{DueRule, DueSeen, Timed};
@@ -47,18 +47,16 @@ static P_PAST: PresentModule = present("due_in_past", &[], &PAST);
 /// journal says it once.
 #[test]
 fn a_due_in_the_past_is_served_once_per_gap() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_PAST], true, &scheduler)?;
-    host.set_main_step(STEP);
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::said(&[&P_PAST])?;
+    bench.host.set_main_step(STEP);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let after = t3dd_journal::newest_sequence();
     let opener = PAST_SEEN.opener.take()?;
     opener.request_service();
     let began = Instant::now();
     while began.elapsed() < SERVED_FOR {
-        serve(&mut host, &mut ctx);
+        serve(&mut bench.host, &mut ctx);
     }
     let gaps = SERVED_FOR.as_nanos() / u128::from(STEP.0);
     let most = usize::try_from(gaps).unwrap_or(usize::MAX) + 2;
@@ -68,7 +66,7 @@ fn a_due_in_the_past_is_served_once_per_gap() -> Outcome {
         "{} services in {SERVED_FOR:?}, at most {most}",
         served
     );
-    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
+    let status: HostStatus = result(&bench.commands, ModuleStatusCommand::NAME, "{}")?;
     let counted: u64 = status.dues_in_past.iter().map(|entry| entry.count).sum();
     assert!(counted >= 1, "{status:?}");
     assert_eq!(
@@ -76,10 +74,7 @@ fn a_due_in_the_past_is_served_once_per_gap() -> Outcome {
         1
     );
     drop(opener);
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -94,21 +89,21 @@ static P_SOON: PresentModule = present("due_soon", &[], &SOON);
 /// served at its instant, never one gap later.
 #[test]
 fn a_due_still_to_come_is_kept() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_SOON], true, &scheduler, &commands)?;
-    host.set_main_step(STEP);
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_SOON], true)?;
+    bench.host.set_main_step(STEP);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let opener = SOON_SEEN.opener.take()?;
     opener.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
     let due = SOON_SEEN.last_due().ok_or("the service gave a due")?;
-    assert_eq!(host.service_due(), Some(due), "kept as the module gave it");
+    assert_eq!(
+        bench.host.service_due(),
+        Some(due),
+        "kept as the module gave it"
+    );
     drop(opener);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -196,34 +191,35 @@ static P_LINGERING: PresentModule = present("idle_linger", &[], &LINGERING);
 /// never kept at work by the word of demand.
 #[test]
 fn a_switch_on_waiting_for_an_earlier_thread_costs_no_spin() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_LINGERING], true, &scheduler)?;
-    host.set_main_step(STEP);
+    let mut bench = Bench::said(&[&P_LINGERING])?;
+    bench.host.set_main_step(STEP);
     let mut service = grace_service(long_grace_ms()?, &[])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let name = "idle_linger";
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         name,
         ModuleState::On
     ));
-    switch_and_serve_with(&mut host, &mut ctx, &mut service, name, false)?;
-    ask(&host, name, true, 3)?;
+    switch_and_serve_with(&mut bench.host, &mut ctx, &mut service, name, false)?;
+    ask(&bench.host, name, true, 3)?;
     // The pass that finds the wait.
-    serve_with(&mut host, &mut ctx, &mut service);
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     let waited = Instant::now();
-    assert_eq!(host.board().state_of(name), Some(ModuleState::Starting));
+    assert_eq!(
+        bench.host.board().state_of(name),
+        Some(ModuleState::Starting)
+    );
     let passes = conduct(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         TEST_WAIT_LIMIT,
         &mut |host, _| host.board().state_of(name) == Some(ModuleState::On),
     );
-    assert_eq!(host.board().state_of(name), Some(ModuleState::On));
+    assert_eq!(bench.host.board().state_of(name), Some(ModuleState::On));
     assert_eq!(
         LINGER_ENDED.load(Ordering::Acquire),
         1,
@@ -236,11 +232,7 @@ fn a_switch_on_waiting_for_an_earlier_thread_costs_no_spin() -> Outcome {
     let looks = ran.as_nanos() / u128::from(STEP.0);
     let most = usize::try_from(looks).unwrap_or(usize::MAX) + 2 + 2;
     assert!(passes <= most, "{passes} passes, at most {most}");
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -259,36 +251,37 @@ static P_HELD_TAKER: PresentModule = present("idle_window", &["idle_ring"], &HEL
 /// pass between two looks.
 #[test]
 fn a_held_offer_past_its_wait_is_refused_on_time() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_HELD_OFFERER, &P_HELD_TAKER], true, &scheduler)?;
-    host.set_main_step(STEP);
+    let mut bench = Bench::said(&[&P_HELD_OFFERER, &P_HELD_TAKER])?;
+    bench.host.set_main_step(STEP);
     let grace_ms = short_grace_ms()?;
     let mut service = grace_service(grace_ms, &[])?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let window = "idle_window";
     assert!(serve_until_with(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         window,
         ModuleState::On
     ));
-    switch_and_serve_with(&mut host, &mut ctx, &mut service, window, false)?;
-    ask(&host, window, true, 93)?;
+    switch_and_serve_with(&mut bench.host, &mut ctx, &mut service, window, false)?;
+    ask(&bench.host, window, true, 93)?;
     // The pass that starts the wait for the lease: the wait begins at the latest with it.
     let waited = Instant::now();
-    serve_with(&mut host, &mut ctx, &mut service);
-    assert_eq!(host.board().state_of(window), Some(ModuleState::Starting));
+    serve_with(&mut bench.host, &mut ctx, &mut service);
+    assert_eq!(
+        bench.host.board().state_of(window),
+        Some(ModuleState::Starting)
+    );
     let passes = conduct(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut service,
         TEST_WAIT_LIMIT,
         &mut |_, report| report.failed > 0,
     );
     let took = waited.elapsed();
-    assert_eq!(host.board().state_of(window), Some(ModuleState::Off));
+    assert_eq!(bench.host.board().state_of(window), Some(ModuleState::Off));
     let wait = Duration::from_millis(grace_ms);
     let look = Duration::from_nanos(STEP.0);
     let looks = wait.as_nanos() / look.as_nanos();
@@ -299,9 +292,6 @@ fn a_held_offer_past_its_wait_is_refused_on_time() -> Outcome {
         "refused {took:?} after the wait began, before its time {wait:?}"
     );
     HELD_SEEN.release();
-    scheduler.stop();
-    drop(commands);
-    drop(service);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

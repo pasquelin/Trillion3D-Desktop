@@ -805,6 +805,14 @@ mod tests {
         at
     }
 
+    /// A readout over a window of 200 ms, and the room of its words: nothing read yet.
+    fn fresh() -> (Readout, Words) {
+        (
+            Readout::new(Duration::from_millis(200)),
+            Words::with_room(512),
+        )
+    }
+
     fn ms(tenths: u64) -> Duration {
         Duration::from_micros(tenths * 100)
     }
@@ -831,8 +839,7 @@ mod tests {
 
     #[test]
     fn image_by_image_the_header_writes_the_last_image_and_never_more_than_the_screen() {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let mode = ReadoutMode::Image;
         let work = [ms(12), ms(6), ms(3), ms(3)];
         let start = Instant::now();
@@ -881,8 +888,7 @@ mod tests {
 
     #[test]
     fn image_by_image_a_slow_image_changes_its_own_rate_and_the_time_only_by_its_mean() {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let mode = ReadoutMode::Image;
         let look = crate::test_kit::look(1.0);
         let fast = [ms(20), ms(0), ms(0), ms(0)];
@@ -928,8 +934,7 @@ mod tests {
     #[test]
     fn images_longer_than_the_screen_leaves_tint_the_rate_and_the_time_as_a_refusal() {
         for mode in [ReadoutMode::Image, ReadoutMode::Period] {
-            let mut readout = Readout::new(Duration::from_millis(200));
-            let mut words = Words::with_room(512);
+            let (mut readout, mut words) = fresh();
             let look = crate::test_kit::look(1.0);
             // Images of 11.6 ms, the screen leaving 8.3: late, 86 a second.
             images(
@@ -954,8 +959,7 @@ mod tests {
     fn the_tint_compares_the_work_to_the_budget_of_an_image_shown_unrounded() {
         let look = crate::test_kit::look(1.0);
         let tint_of = |gap: u64, work: u64| {
-            let mut readout = Readout::new(Duration::from_millis(200));
-            let mut words = Words::with_room(512);
+            let (mut readout, mut words) = fresh();
             images(
                 (&mut readout, &mut words, ReadoutMode::Image),
                 (Instant::now(), Duration::from_micros(gap), 60),
@@ -987,8 +991,7 @@ mod tests {
     /// period of the screen alone: a screen of 120 showing one image in two leaves 16,7 ms.
     #[test]
     fn the_bubble_says_the_budget_of_an_image_shown_not_the_period_of_the_screen() {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         images(
             (&mut readout, &mut words, ReadoutMode::Image),
             (Instant::now(), Duration::from_micros(16_667), 60),
@@ -1007,8 +1010,7 @@ mod tests {
     /// was busy, and never before.
     #[test]
     fn the_bubble_says_what_the_busy_queue_cost() {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let (image, english) = ((SCREEN_MS, ReadoutMode::Image), Language::English);
         let now = Instant::now();
         readout.follow(&mut words, now, image, english);
@@ -1031,8 +1033,7 @@ mod tests {
     /// window of that click.
     #[test]
     fn a_click_alone_is_held_to_the_period_of_the_screen_and_its_budget_leaves_at_rest() {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let look = crate::test_kit::look(1.0);
         let (image, french) = ((SCREEN_MS, ReadoutMode::Image), Language::French);
         let hover = [ms(0), ms(10), ms(0), ms(0)];
@@ -1072,8 +1073,7 @@ mod tests {
     /// it.
     #[test]
     fn an_ask_is_spent_by_the_image_composed_for_it_presented_or_not() {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let counted = (SCREEN_MS, ReadoutMode::Image);
         let work = [ms(30), ms(0), ms(0), ms(0)];
         let rested = images(
@@ -1096,8 +1096,7 @@ mod tests {
     /// written again in it; a figure alone changing writes neither again.
     #[test]
     fn the_bubble_and_the_usual_readings_follow_the_language() {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let at = images(
             (&mut readout, &mut words, ReadoutMode::Image),
             (Instant::now(), Duration::from_micros(8_333), 40),
@@ -1122,8 +1121,7 @@ mod tests {
     fn the_bubble_says_the_rate_of_the_budget_unrounded_on_fast_screens() {
         for hz in [144_u32, 240] {
             let period_ms = 1000.0 / hz as f32;
-            let mut readout = Readout::new(Duration::from_millis(200));
-            let mut words = Words::with_room(512);
+            let (mut readout, mut words) = fresh();
             let gap = Duration::from_secs_f64(1.0 / f64::from(hz));
             let mut at = Instant::now();
             for _ in 0..2 * hz {
@@ -1142,8 +1140,7 @@ mod tests {
     #[test]
     fn after_a_rest_an_image_counts_from_its_own_ask_and_a_slow_one_shows() {
         let start = Instant::now();
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let rested = images(
             (&mut readout, &mut words, ReadoutMode::Image),
             (start, Duration::from_micros(8_333), 30),
@@ -1175,8 +1172,7 @@ mod tests {
     /// The rate alone changing rewrites the header, never the bubble, which does not say it.
     #[test]
     fn the_bubble_is_not_written_again_when_the_rate_alone_changes() {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let mode = ReadoutMode::Image;
         let at = images(
             (&mut readout, &mut words, mode),
@@ -1198,9 +1194,8 @@ mod tests {
 
     #[test]
     fn a_click_changes_how_the_rate_is_counted_and_nothing_else() {
-        let period = Duration::from_millis(200);
-        let (mut by_image, mut by_window) = (Readout::new(period), Readout::new(period));
-        let (mut image_words, mut window_words) = (Words::with_room(512), Words::with_room(512));
+        let ((mut by_image, mut image_words), (mut by_window, mut window_words)) =
+            (fresh(), fresh());
         let mut at = Instant::now();
         let mut differ = false;
         for (index, gap) in [8_u64, 20, 11].iter().cycle().take(120).enumerate() {
@@ -1227,8 +1222,7 @@ mod tests {
 
     #[test]
     fn over_a_window_the_figures_are_its_means_and_the_mode_is_said() {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let mode = ReadoutMode::Period;
         let mut at = Instant::now();
         let mut works = Vec::new();
@@ -1263,8 +1257,7 @@ mod tests {
     #[test]
     fn at_rest_the_header_writes_the_memory_alone_after_one_wake_and_nothing_wakes_any_more() {
         for mode in [ReadoutMode::Image, ReadoutMode::Period] {
-            let mut readout = Readout::new(Duration::from_millis(200));
-            let mut words = Words::with_room(512);
+            let (mut readout, mut words) = fresh();
             let start = Instant::now();
             // At rest from the start: the memory alone, nothing to wake for.
             readout.follow(&mut words, start, (SCREEN_MS, mode), Language::French);
@@ -1295,8 +1288,7 @@ mod tests {
     #[test]
     fn hovers_of_the_interface_alone_never_show_a_rate_and_a_rest_before_an_image_is_not_its_time()
     {
-        let mut readout = Readout::new(Duration::from_millis(200));
-        let mut words = Words::with_room(512);
+        let (mut readout, mut words) = fresh();
         let mode = ReadoutMode::Image;
         let start = Instant::now();
         let mut at = start;
@@ -1319,8 +1311,7 @@ mod tests {
     #[test]
     fn the_words_are_written_only_when_a_figure_changes_and_nothing_is_allocated() {
         for mode in [ReadoutMode::Image, ReadoutMode::Period] {
-            let mut readout = Readout::new(Duration::from_millis(200));
-            let mut words = Words::with_room(512);
+            let (mut readout, mut words) = fresh();
             let gap = Duration::from_micros(8_333);
             let mut at = images(
                 (&mut readout, &mut words, mode),

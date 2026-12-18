@@ -12,7 +12,7 @@ use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate, TrackId};
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
-use t3dd_settings::test_support::{atlas_edge_rule, frees_counted, memory_facts};
+use t3dd_settings::test_support::{atlas_edge_rule, frees_counted, freeze, memory_facts};
 use t3dd_settings::{
     BoundTexts, DeclaredKey, DefaultContext, DefaultRule, FactSet, FieldIndex, GroupName,
     KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingList, SettingSetValue, SettingType,
@@ -118,10 +118,7 @@ fn registry_of(
         panic!("the derived set is taken: {error}");
     }
     builder.add_facts(facts);
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    freeze(builder)
 }
 
 #[test]
@@ -561,10 +558,7 @@ fn set_of_one_setting_per_key_derives() {
     if let Err(error) = builder.add_set(ModuleName("journal"), JournalSettings::DECL) {
         panic!("the derived set is taken: {error}");
     }
-    let registry = match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let registry = freeze(builder);
     assert_eq!(
         value(&registry, "journal.level.audio"),
         SettingValue::Unsigned(2)

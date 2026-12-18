@@ -11,9 +11,9 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/design/commandes.md"
+design = "docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md"
 kind = "socle"
-# Compiled and analysed for the browser (docs/design/workspace.md §15.18): its files go
+# Compiled and analysed for the browser (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.18): its files go
 # through `StorageBackend`, its clock through the foundation; `std::fs` only in the native
 # backend, behind `cfg(not(target_family = "wasm"))`.
 web-target = true
@@ -21,15 +21,15 @@ web-target = true
 # its types. t3dd_collections through the content hash of the catalogue and the interned
 # names; t3dd_reflect through the descriptors and the values every command reads and
 # writes. t3dd_command_macros is public: its macros are re-exported, so that a crate that
-# declares commands depends on this crate alone (docs/design/commandes.md, amendment 20).
+# declares commands depends on this crate alone (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, amendment 20).
 public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_command_macros"]
 
 [features]
 # The journal of applied game actions that a resimulation replays (`PlayLog`,
-# `replay_logged_inputs`; docs/design/commandes.md §3.16). Off by default: a game without
+# `replay_logged_inputs`; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.16). Off by default: a game without
 # prediction pays nothing. Marker: t3dd-option:t3dd_command:rollback.
 rollback = []
-# The in-process shortcut of paired tracks (`PairQueue`; docs/design/commandes.md §3.16).
+# The in-process shortcut of paired tracks (`PairQueue`; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.16).
 # Off by default. Marker: t3dd-option:t3dd_command:paired-tracks.
 paired-tracks = []
 # The federation of a provider outside the host (the tooling, the tool `t3dd`): its commands
@@ -39,12 +39,12 @@ paired-tracks = []
 # Marker: t3dd-option:t3dd_command:federation.
 federation = []
 # The aids the tests of other crates share (`test_support`: the two forms of a world of the
-# tests; docs/design/commandes.md amendment 50 point 2). Asked only by a `[dev-dependencies]`;
+# tests; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md amendment 50 point 2). Asked only by a `[dev-dependencies]`;
 # what it opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so
 # no shipped build holds it (docs/regles/07-conventions-rust.md).
 test-support = []
 
-# The registry of commands (docs/design/commandes.md §4): the foundation types, the
+# The registry of commands (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §4): the foundation types, the
 # engine's containers (bounded queues, rings, tables, content hashes, interned names) and
 # the reflection, whose two serde adapters read the arguments and write the results over
 # `serde_json` (§3.3.1). No derivation of serde: only its traits, through the adapters.
@@ -69,7 +69,7 @@ t3dd_math = { path = "../t3dd_math" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # The queues and the wake of a place of a local source, read by one load without a lock and
-# made again at an opening only (docs/design/commandes.md, amendment 88).
+# made again at an opening only (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, amendment 88).
 arc-swap = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
@@ -78,7 +78,7 @@ arc-swap = { workspace = true }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 allocation-counter = { workspace = true }
 jsonschema = { workspace = true }
-# The model checker of the protocol of a wait of an end (docs/design/commandes.md, amendment 44
+# The model checker of the protocol of a wait of an end (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, amendment 44
 # point 2 (d)): the code of the protocol run under its atomics.
 loom = { workspace = true }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency

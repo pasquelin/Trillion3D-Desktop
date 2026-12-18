@@ -421,11 +421,34 @@ fn arrange_open(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::Writ;
+
+    /// The web editor's window, in pixels: the zones are laid in it at one pixel to the point.
+    const WEB_WINDOW: (u32, u32) = (1440, 900);
+
+    /// A window of `size` logical points at `scale`, in pixels.
+    fn scaled(size: (f64, f64), scale: f64) -> (u32, u32) {
+        ((size.0 * scale) as u32, (size.1 * scale) as u32)
+    }
+
+    /// The zones of `editor` in the web editor's window, at one pixel to the point.
+    fn arranged(editor: &Editor, sizes: Sizes) -> Zones {
+        arrange(WEB_WINDOW, 1.0, editor, sizes)
+    }
+
+    /// Moves `panel` to the head of `zone` in the layout of `editor`, then opens it.
+    fn move_open(editor: &mut Editor, panel: PanelId, zone: PanelZone) {
+        editor
+            .kept_mut(Writ::for_tests())
+            .layout
+            .place(panel, zone, 0);
+        editor.set_open(Writ::for_tests(), panel, true);
+    }
 
     #[test]
     fn the_zone_a_carried_panel_would_open_in_is_the_one_aimed_at_for_each_of_the_eight() {
         let editor = Editor::new(crate::history::DEPTH);
-        let size = ((1440, 900), 1.0);
+        let size = (WEB_WINDOW, 1.0);
         // The palette, open on the left, carried to each zone in turn.
         for zone in PanelZone::ALL {
             let veil = arrival(size, &editor, PanelId::Palette, zone);
@@ -434,26 +457,22 @@ mod tests {
             };
             // The place it would take: the zone of the layout with the palette moved there open.
             let mut moved = Editor::new(crate::history::DEPTH);
-            moved
-                .kept_mut(crate::command::Writ::for_tests())
-                .layout
-                .place(PanelId::Palette, zone, 0);
-            moved.set_open(crate::command::Writ::for_tests(), PanelId::Palette, true);
-            let zones = arrange(size.0, 1.0, &moved, moved.kept().layout.sizes);
+            move_open(&mut moved, PanelId::Palette, zone);
+            let zones = arranged(&moved, moved.kept().layout.sizes);
             assert_eq!(Some(veil), zones.of(zone), "{zone:?}");
             assert_eq!(zones.zone_at(veil.centre()), Some(zone), "{zone:?}");
         }
         // To the left column's second half, the column holding nothing else open: it takes the
         // column whole, as it would.
         let whole = arrival(size, &editor, PanelId::Palette, PanelZone::LeftBottom);
-        let now = arrange(size.0, 1.0, &editor, editor.kept().layout.sizes);
+        let now = arranged(&editor, editor.kept().layout.sizes);
         assert_eq!(
             whole.map(|rect| (rect.y, rect.h)),
             now.left.map(|rect| (rect.y, rect.h))
         );
         // The generation carried under the palette open: the column in two halves, the second.
         let mut both = Editor::new(crate::history::DEPTH);
-        both.set_open(crate::command::Writ::for_tests(), PanelId::Palette, true);
+        both.set_open(Writ::for_tests(), PanelId::Palette, true);
         let half = arrival(size, &both, PanelId::Generation, PanelZone::LeftBottom);
         let column = now.left.unwrap_or_default();
         assert!(half.is_some_and(|rect| rect.y > column.y && rect.bottom() == column.bottom()));
@@ -462,18 +481,14 @@ mod tests {
     #[test]
     fn the_zones_fit_at_every_size_tried_and_the_document_is_the_largest() {
         let editor = Editor::new(crate::history::DEPTH);
+        const LARGEST: (f64, f64) = (1600.0, 1000.0);
         for scale in [1.0, 2.0] {
-            for (width, height) in [
-                (1600.0, 1000.0),
-                (640.0, 400.0),
-                (777.0, 555.0),
-                (160.0, 100.0),
-            ] {
-                let size = ((width * scale) as u32, (height * scale) as u32);
+            for logical in [LARGEST, (640.0, 400.0), (777.0, 555.0), (160.0, 100.0)] {
+                let size = scaled(logical, scale);
                 let zones = arrange(size, scale, &editor, Sizes::opening());
                 assert_eq!(zones.check(size.0, size.1), Ok(()), "{size:?}");
             }
-            let size = ((1600.0 * scale) as u32, (1000.0 * scale) as u32);
+            let size = scaled(LARGEST, scale);
             let zones = arrange(size, scale, &editor, Sizes::opening());
             let (Some(palette), Some(tree), Some(low)) =
                 (zones.left, zones.right_top, zones.low_start)
@@ -494,12 +509,8 @@ mod tests {
     #[test]
     fn a_panel_moved_under_the_left_column_s_first_shares_the_column_in_two_halves() {
         let mut editor = Editor::new(crate::history::DEPTH);
-        editor
-            .kept_mut(crate::command::Writ::for_tests())
-            .layout
-            .place(PanelId::Files, PanelZone::LeftBottom, 0);
-        editor.set_open(crate::command::Writ::for_tests(), PanelId::Files, true);
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
+        move_open(&mut editor, PanelId::Files, PanelZone::LeftBottom);
+        let zones = arranged(&editor, Sizes::opening());
         let (Some(first), Some(second)) = (zones.left, zones.left_bottom) else {
             panic!("the two halves of the left column");
         };
@@ -508,10 +519,10 @@ mod tests {
         assert!((first.h - second.h).abs() <= 1, "two halves");
         assert_eq!(zones.low_start, None, "the files left the low band");
         assert_eq!(zones.document.x, first.right() + 6);
-        assert_eq!(zones.check(1440, 900), Ok(()));
+        assert_eq!(zones.check(WEB_WINDOW.0, WEB_WINDOW.1), Ok(()));
         // The palette closed: the files take the column whole.
-        editor.set_open(crate::command::Writ::for_tests(), PanelId::Palette, false);
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
+        editor.set_open(Writ::for_tests(), PanelId::Palette, false);
+        let zones = arranged(&editor, Sizes::opening());
         assert_eq!(zones.left, None);
         assert_eq!(zones.left_bottom.map(|rect| rect.y), Some(first.y));
     }
@@ -519,12 +530,8 @@ mod tests {
     #[test]
     fn each_end_of_the_low_band_shows_its_two_halves_side_by_side_its_first_on_the_left() {
         let mut editor = Editor::new(crate::history::DEPTH);
-        editor
-            .kept_mut(crate::command::Writ::for_tests())
-            .layout
-            .place(PanelId::Library, PanelZone::LowStartSecond, 0);
-        editor.set_open(crate::command::Writ::for_tests(), PanelId::Library, true);
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
+        move_open(&mut editor, PanelId::Library, PanelZone::LowStartSecond);
+        let zones = arranged(&editor, Sizes::opening());
         let (Some(files), Some(library)) = (zones.low_start, zones.low_start_second) else {
             panic!("the two halves of the start of the low band");
         };
@@ -541,19 +548,15 @@ mod tests {
             zones.low_start_whole().map(|rect| rect.w),
             Some(library.right() - 48)
         );
-        assert_eq!(zones.check(1440, 900), Ok(()));
+        assert_eq!(zones.check(WEB_WINDOW.0, WEB_WINDOW.1), Ok(()));
         // The end of the band in its two halves too: the band the whole width, in four.
-        editor
-            .kept_mut(crate::command::Writ::for_tests())
-            .layout
-            .place(PanelId::History, PanelZone::LowEndSecond, 0);
-        editor.set_open(crate::command::Writ::for_tests(), PanelId::Log, true);
-        editor.set_open(crate::command::Writ::for_tests(), PanelId::History, true);
+        editor.set_open(Writ::for_tests(), PanelId::Log, true);
+        move_open(&mut editor, PanelId::History, PanelZone::LowEndSecond);
         let sizes = Sizes {
             start_split: 0.3,
             ..Sizes::opening()
         };
-        let zones = arrange((1440, 900), 1.0, &editor, sizes);
+        let zones = arranged(&editor, sizes);
         let halves = [
             zones.low_start,
             zones.low_start_second,
@@ -570,10 +573,10 @@ mod tests {
         let start = zones.low_start_whole().unwrap_or_default();
         assert_eq!(first.w, ((start.w - 6) as f64 * 0.3) as i64);
         assert!((third.w - fourth.w).abs() <= 1);
-        assert_eq!(zones.check(1440, 900), Ok(()));
+        assert_eq!(zones.check(WEB_WINDOW.0, WEB_WINDOW.1), Ok(()));
         // The first half of an end closed: its second takes the end whole.
-        editor.set_open(crate::command::Writ::for_tests(), PanelId::Files, false);
-        let zones = arrange((1440, 900), 1.0, &editor, sizes);
+        editor.set_open(Writ::for_tests(), PanelId::Files, false);
+        let zones = arranged(&editor, sizes);
         assert_eq!(zones.low_start, None);
         assert_eq!(zones.low_start_second, Some(start));
     }
@@ -597,7 +600,7 @@ mod tests {
     fn the_panels_the_rails_and_the_document_start_right_under_the_band_of_the_header() {
         let editor = Editor::new(crate::history::DEPTH);
         for scale in [1.0, 2.0] {
-            let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+            let size = scaled((f64::from(WEB_WINDOW.0), f64::from(WEB_WINDOW.1)), scale);
             let zones = arrange(size, scale, &editor, Sizes::opening());
             let under = zones.header.bottom();
             // The band of the header is the head of the main window, whole.
@@ -617,17 +620,18 @@ mod tests {
     #[test]
     fn a_closed_panel_gives_its_room() {
         let mut editor = Editor::new(crate::history::DEPTH);
-        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::Palette.rank()] = false;
-        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::Files.rank()] = false;
-        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::opening());
+        let twice =
+            |editor: &Editor| arrange(scaled((1600.0, 1000.0), 2.0), 2.0, editor, Sizes::opening());
+        editor.kept_mut(Writ::for_tests()).panels[PanelId::Palette.rank()] = false;
+        editor.kept_mut(Writ::for_tests()).panels[PanelId::Files.rank()] = false;
+        let zones = twice(&editor);
         assert_eq!(zones.left, None);
         assert_eq!(zones.low_start, None);
         assert_eq!(zones.document.x, zones.left_rail.right());
         let padding = px(theme::chart().columns_padding, 2.0);
         assert_eq!(zones.document.bottom(), zones.status.y - padding);
-        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::SceneTree.rank()] =
-            false;
-        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::opening());
+        editor.kept_mut(Writ::for_tests()).panels[PanelId::SceneTree.rank()] = false;
+        let zones = twice(&editor);
         assert_eq!(zones.right_top, None);
         assert_eq!(
             zones.right_bottom.map(|rect| rect.h),
@@ -639,9 +643,8 @@ mod tests {
     #[test]
     fn the_log_opened_takes_the_whole_width_of_the_low_band_its_half_and_the_right_column_stops_above()
      {
-        // The web editor's window of 1440 by 900, at one pixel to the point.
         let mut editor = Editor::new(crate::history::DEPTH);
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
+        let zones = arranged(&editor, Sizes::opening());
         let (Some(palette), Some(low), Some(tree), Some(properties)) = (
             zones.left,
             zones.low_start,
@@ -666,8 +669,8 @@ mod tests {
             "the right column down to the bottom"
         );
         assert_eq!(low.bottom(), zones.status.y - 6);
-        editor.kept_mut(crate::command::Writ::for_tests()).panels[PanelId::Problems.rank()] = true;
-        let zones = arrange((1440, 900), 1.0, &editor, Sizes::opening());
+        editor.kept_mut(Writ::for_tests()).panels[PanelId::Problems.rank()] = true;
+        let zones = arranged(&editor, Sizes::opening());
         let (Some(low), Some(log), Some(properties)) =
             (zones.low_start, zones.low_end, zones.right_bottom)
         else {
@@ -686,7 +689,7 @@ mod tests {
             low_split: 0.3,
             ..Sizes::opening()
         };
-        let zones = arrange((1440, 900), 1.0, &editor, sizes);
+        let zones = arranged(&editor, sizes);
         let (Some(low), Some(log)) = (zones.low_start, zones.low_end) else {
             panic!("the files and the problems");
         };

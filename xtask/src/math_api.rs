@@ -1,5 +1,5 @@
 //! `dev.math_api.check`: no public signature of the maths crate names the library it wraps
-//! (docs/design/core.md §3.11.4, docs/design/workspace.md §15.8).
+//! (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §3.11.4, docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.8).
 //!
 //! The maths crate keeps its libraries inside: its wrappers hold them in private fields, and
 //! no other crate may name them. This check reads its source and refuses every public item
@@ -69,7 +69,7 @@ pub struct Exposed {
     pub item: String,
     /// The line of the signature, from 1: that of its keyword, past its documentation and its
     /// attributes (`proc-macro2` keeps the positions, its option `span-locations`:
-    /// docs/design/workspace.md, amendment 15).
+    /// docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15).
     pub line: u32,
     /// The library named.
     pub library: String,
@@ -744,6 +744,15 @@ mod tests {
             .collect())
     }
 
+    /// What the check finds in the source of `directory`: each item exposed and its line.
+    fn exposed_lines(directory: &TemporaryDirectory) -> Result<Vec<(String, u32)>> {
+        Ok(check(directory.path())?
+            .exposed
+            .into_iter()
+            .map(|exposed| (exposed.item, exposed.line))
+            .collect())
+    }
+
     /// Each signature refused says the line its item starts on, a method the line of the
     /// method, not of its implementation.
     #[test]
@@ -757,11 +766,7 @@ mod tests {
              \x20   pub fn two(&self) -> wide::f32x4 { wide::f32x4::ZERO }\n\
              }\n",
         );
-        let lines: Vec<(String, u32)> = check(directory.path())?
-            .exposed
-            .into_iter()
-            .map(|exposed| (exposed.item, exposed.line))
-            .collect();
+        let lines = exposed_lines(&directory)?;
         assert_eq!(lines, [("fn one".to_owned(), 3), ("fn two".to_owned(), 5)]);
         Ok(())
     }
@@ -809,11 +814,7 @@ mod tests {
              /// Five.\n\
              pub struct Five(pub glam::Vec4);\n",
         );
-        let lines: Vec<(String, u32)> = check(directory.path())?
-            .exposed
-            .into_iter()
-            .map(|exposed| (exposed.item, exposed.line))
-            .collect();
+        let lines = exposed_lines(&directory)?;
         assert_eq!(
             lines,
             [

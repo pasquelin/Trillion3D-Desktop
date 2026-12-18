@@ -3,11 +3,30 @@
 
 use std::time::Duration;
 
-use t3dd_command::Status;
 use t3dd_command::codes;
+use t3dd_command::{Envelope, Status};
 
 use super::probe::{Probe, TreeStep};
 use super::{CALL_WAIT_SETTING, Outcome, Trial};
+
+/// The call `pending` cancelled and answered: neither its child nor its grandchild lives after.
+fn cancelled_tree(trial: &mut Trial, pending: &Envelope) -> Outcome {
+    trial.cancel(pending)?;
+    trial.answer(pending)?;
+    trial.dir.ended("child")?;
+    trial.dir.ended("grandchild")?;
+    Ok(())
+}
+
+/// A call that ends leaving its grandchild alive: done, and the grandchild ended after.
+#[track_caller]
+fn grandchild_left(trial: &mut Trial) -> Outcome {
+    let pending = trial.call("leave_grandchild", "child")?;
+    let done = trial.answer(&pending)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    trial.dir.ended("grandchild")?;
+    Ok(())
+}
 
 #[test]
 fn a_stopped_call_leaves_no_process_of_its_tree() -> Outcome {
@@ -16,12 +35,8 @@ fn a_stopped_call_leaves_no_process_of_its_tree() -> Outcome {
     let pending = trial.call("hang", "child")?;
     trial.dir.ready("child")?;
     trial.dir.ready("grandchild")?;
-    trial.cancel(&pending)?;
-    trial.answer(&pending)?;
     // Neither the child nor the grandchild lives.
-    trial.dir.ended("child")?;
-    trial.dir.ended("grandchild")?;
-    Ok(())
+    cancelled_tree(&mut trial, &pending)
 }
 
 #[test]
@@ -65,10 +80,7 @@ fn a_call_past_its_wait_answers_provider_timed_out_and_its_tree_is_stopped() -> 
 fn a_grandchild_alive_after_its_leader_ends_is_stopped_before_the_reaping() -> Outcome {
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
-    let pending = trial.call("leave_grandchild", "child")?;
-    let done = trial.answer(&pending)?;
-    assert_eq!(done.status, Status::Done, "{done:?}");
-    trial.dir.ended("grandchild")?;
+    grandchild_left(&mut trial)?;
     // The last signal of the call came before its reaping.
     let call = Probe::count(&trial.probe.launches);
     let steps: Vec<TreeStep> = trial
@@ -165,11 +177,7 @@ fn the_launched_child_is_held_in_its_job() -> Outcome {
     // checked: the grandchild it launches is in the job too, and the stop ends both.
     let pending = trial.call("hang", "child")?;
     trial.dir.ready("grandchild")?;
-    trial.cancel(&pending)?;
-    trial.answer(&pending)?;
-    trial.dir.ended("child")?;
-    trial.dir.ended("grandchild")?;
-    Ok(())
+    cancelled_tree(&mut trial, &pending)
 }
 
 #[test]
@@ -179,11 +187,7 @@ fn the_error_stream_ends_with_the_job() -> Outcome {
     trial.enabled()?;
     // The grandchild holds the error stream after its leader ended: the last signal to the job
     // ends it, and the call ends before its deadline.
-    let pending = trial.call("leave_grandchild", "child")?;
-    let done = trial.answer(&pending)?;
-    assert_eq!(done.status, Status::Done, "{done:?}");
-    trial.dir.ended("grandchild")?;
-    Ok(())
+    grandchild_left(&mut trial)
 }
 
 #[test]

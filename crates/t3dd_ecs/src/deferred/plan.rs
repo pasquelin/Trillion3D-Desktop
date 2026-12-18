@@ -643,11 +643,16 @@ fn held_queue<'h, 'v: 'h, O: Copy + PartialEq>(
         .ok_or(EcsError::NoComponent)
 }
 
-/// What an inline replay reads: the lane being applied.
+/// What an inline replay reads: the lane being applied, and the sink of the store when the
+/// world has sinks (docs/design/ecs.md amendment 75 point 4 (1)): a row the replay at once drops
+/// goes to it, as a node of store hands it; its cell borrowed only by a step that drops a row.
 struct LaneSource<'l> {
     lane: &'l Lane,
     paths: &'l [FieldPath],
     held: Option<(ComponentKey, HeldQueue<'l>)>,
+    /// The cells of the world, the store replayed and whether the world has sinks.
+    sinks: (&'l WorldCells, ComponentKey, bool),
+    sink: Option<AtomicRefMut<'l, Option<crate::storage::SinkSlot>>>,
 }
 
 impl<'l> LaneSource<'l> {
@@ -675,9 +680,61 @@ impl ReplaySource for LaneSource<'_> {
             .ok_or(EcsError::NoSuchRow)
     }
 
-    fn sink(&mut self) -> Option<SinkParts<'_>> {
-        None
+    fn sink(&mut self) -> Result<Option<SinkParts<'_>>, EcsError> {
+        if self.sink.is_none() {
+            let (cells, key, any_sink) = self.sinks;
+            self.sink = sink_of(cells, any_sink, key)?;
+        }
+        Ok(self
+            .sink
+            .as_mut()
+            .and_then(|slot| slot.as_mut())
+            .map(crate::storage::SinkSlot::parts))
     }
+}
+
+/// The sink of the store of `key` in `cells`, borrowed for a replay, when the world has sinks
+/// (`any_sink`): none otherwise, and no borrow.
+fn sink_of(
+    cells: &WorldCells,
+    any_sink: bool,
+    key: ComponentKey,
+) -> Result<Option<AtomicRefMut<'_, Option<crate::storage::SinkSlot>>>, EcsError> {
+    if !any_sink {
+        return Ok(None);
+    }
+    match cells.deferred.sinks.get(key.index()) {
+        Some(cell) => {
+            let slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            Ok(slot.is_some().then_some(slot))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Takes the value of `entity` out of the keyed store of `key` and hands it to the sink of that
+/// store, when it has one; drops it otherwise. Whether the entity had a value.
+fn take_keyed(
+    cells: &WorldCells,
+    any_sink: bool,
+    key: ComponentKey,
+    entity: EntityHandle,
+) -> Result<bool, EcsError> {
+    let mut store = cells
+        .keyed(key)?
+        .try_borrow_mut()
+        .map_err(|_| EcsError::Busy)?;
+    let mut sink = sink_of(cells, any_sink, key)?;
+    let Some(slot) = sink.as_mut().and_then(|slot| slot.as_mut()) else {
+        return Ok(store.remove(entity));
+    };
+    slot.scratch.clear();
+    let had = store.take_into(entity, &mut *slot.scratch)?;
+    if had {
+        slot.sink.as_sink().take_row(entity, &mut *slot.scratch, 0);
+    }
+    slot.scratch.clear();
+    Ok(had)
 }
 
 /// The plan of one application, with everything it holds.
@@ -892,13 +949,23 @@ impl World {
                     continue;
                 };
                 let sent = writer.sent.load(Ordering::Acquire);
+                // The room each lane reached, noted before it is emptied: the lanes are evened
+                // when a mark rose (docs/design/ecs.md amendment 84).
+                let mut marks = writer.marks();
+                let mut rose = marks.as_ref().is_some_and(|(_, uneven)| *uneven);
                 for lane in &writer.lanes {
                     if let Ok(mut log) = lane.log.try_borrow_mut() {
+                        if let Some((marks, _)) = marks.as_mut() {
+                            rose |= marks.note_lane(lane, &log);
+                        }
                         lane.clear_filled(&mut log);
                         if !sent {
                             log.clear();
                         }
                     }
+                }
+                if rose && let Some((marks, _)) = &marks {
+                    writer.raise_lanes(marks, self.types());
                 }
                 if !sent {
                     writer.state.store(round::IDLE, Ordering::Release);
@@ -1058,11 +1125,12 @@ impl ReplaySource for NodeSource<'_> {
             .ok_or(EcsError::NoSuchRow)
     }
 
-    fn sink(&mut self) -> Option<SinkParts<'_>> {
-        self.sink
+    fn sink(&mut self) -> Result<Option<SinkParts<'_>>, EcsError> {
+        Ok(self
+            .sink
             .as_mut()
             .and_then(|slot| slot.as_mut())
-            .map(crate::storage::SinkSlot::parts)
+            .map(crate::storage::SinkSlot::parts))
     }
 }
 
@@ -1452,6 +1520,49 @@ impl Planner<'_> {
         true
     }
 
+    /// Whether the check of the records keeps the change of `kind` to the component `key` of
+    /// `entity`, asked by `system` (`keeps`).
+    #[inline]
+    fn keeps_change(
+        &mut self,
+        system: SystemId,
+        kind: RecordKind,
+        entity: EntityHandle,
+        key: ComponentKey,
+    ) -> bool {
+        let record = DeferredRecord {
+            kind,
+            entity: Some(entity),
+            key: Some(key),
+        };
+        self.keeps(system, record)
+    }
+
+    /// Where the entity `entity`, found at `location` (`None` when it is not live), is when a
+    /// change of `kind` to its component `key` is admitted: refused and counted for an entity
+    /// not live, left for an entity of another machine (`foreign`), then as the check of the
+    /// records says (`keeps_change`); `None` for a change not admitted.
+    #[inline]
+    fn admitted(
+        &mut self,
+        system: SystemId,
+        location: Option<Location>,
+        kind: RecordKind,
+        entity: EntityHandle,
+        key: ComponentKey,
+    ) -> Result<Option<Location>, EcsError> {
+        let Some(location) = location else {
+            self.refused();
+            return Ok(None);
+        };
+        if self.foreign(location)? {
+            return Ok(None);
+        }
+        Ok(self
+            .keeps_change(system, kind, entity, key)
+            .then_some(location))
+    }
+
     /// Where the live entity `entity` is; `None` for an entity that is not live.
     fn live(&self, entity: EntityHandle) -> Option<Location> {
         self.entities.locate(entity).ok()
@@ -1520,6 +1631,8 @@ impl Planner<'_> {
                 lane: cx.lane,
                 paths: cx.paths,
                 held: None,
+                sinks: (self.cells, key, self.hooks.any_sink),
+                sink: None,
             };
             return self.change.replay_now(key, op, &mut source);
         }
@@ -1742,12 +1855,7 @@ impl Planner<'_> {
                 if self.foreign(location)? {
                     return Ok(());
                 }
-                let record = DeferredRecord {
-                    kind: RecordKind::Remove,
-                    entity: Some(entity),
-                    key: Some(key),
-                };
-                if self.keeps(cx.system, record) {
+                if self.keeps_change(cx.system, RecordKind::Remove, entity, key) {
                     self.remove(cx, entity, location, key)?;
                 }
             }
@@ -2047,21 +2155,10 @@ impl Planner<'_> {
         copy: bool,
         kind: RecordKind,
     ) -> Result<(), EcsError> {
-        let Some(location) = self.live(target) else {
-            self.refused();
+        let live = self.live(target);
+        let Some(location) = self.admitted(cx.system, live, kind, target, key)? else {
             return Ok(());
         };
-        if self.foreign(location)? {
-            return Ok(());
-        }
-        let record = DeferredRecord {
-            kind,
-            entity: Some(target),
-            key: Some(key),
-        };
-        if !self.keeps(cx.system, record) {
-            return Ok(());
-        }
         self.insert_kept(
             cx,
             Insertion {
@@ -2247,11 +2344,7 @@ impl Planner<'_> {
             return Ok(());
         }
         if matches!(decl.storage, Storage::Keyed) {
-            let removed = cells
-                .keyed(key)?
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .remove(entity);
+            let removed = take_keyed(cells, self.hooks.any_sink, key, entity)?;
             if removed {
                 self.change.touch(&[key]);
                 self.record(entity, Some(key), StructureKind::Remove);
@@ -2396,21 +2489,11 @@ impl Planner<'_> {
         path: u32,
         handle: EntityHandle,
     ) -> Result<(), EcsError> {
-        let Some(location) = self.live(entity) else {
-            self.refused();
+        let live = self.live(entity);
+        let Some(location) = self.admitted(cx.system, live, RecordKind::SetRef, entity, key)?
+        else {
             return Ok(());
         };
-        if self.foreign(location)? {
-            return Ok(());
-        }
-        let record = DeferredRecord {
-            kind: RecordKind::SetRef,
-            entity: Some(entity),
-            key: Some(key),
-        };
-        if !self.keeps(cx.system, record) {
-            return Ok(());
-        }
         let decl = self.cells.types.decl(key)?;
         // A path that cannot lead to a reference to an entity of this type is refused here,
         // counted: the replay of the store never meets it (amendment 23 point 1).
@@ -2493,19 +2576,12 @@ impl Planner<'_> {
         key: ComponentKey,
         index: u32,
     ) -> Result<(), EcsError> {
-        let (Some(location), Some(_)) = (self.live(source), self.live(target)) else {
-            self.refused();
-            return Ok(());
-        };
-        if self.foreign(location)? {
-            return Ok(());
-        }
-        let record = DeferredRecord {
-            kind: RecordKind::Relate,
-            entity: Some(source),
-            key: Some(key),
-        };
-        if !self.keeps(cx.system, record) {
+        // Both ends live, or the link is refused.
+        let live = self.live(source).filter(|_| self.live(target).is_some());
+        if self
+            .admitted(cx.system, live, RecordKind::Relate, source, key)?
+            .is_none()
+        {
             return Ok(());
         }
         let decl = self.cells.types.decl(key)?;
@@ -2566,12 +2642,7 @@ impl Planner<'_> {
         {
             return Ok(());
         }
-        let record = DeferredRecord {
-            kind: RecordKind::Unrelate,
-            entity: Some(source),
-            key: Some(key),
-        };
-        if !self.keeps(cx.system, record) {
+        if !self.keeps_change(cx.system, RecordKind::Unrelate, source, key) {
             return Ok(());
         }
         let unlinked = self
@@ -2734,6 +2805,16 @@ impl Planner<'_> {
         let Some(location) = self.live(entity) else {
             return Ok(());
         };
+        // What the sinks say of its index, read before anything changes: a sink borrowed
+        // elsewhere refuses the destruction whole (docs/design/ecs.md amendment 82, draft). The
+        // switches of its rows are read by the node of each store, at its replay, where the row
+        // really is.
+        let fate = if self.hooks.any_sink {
+            let columns = self.graph.get(location.archetype)?.columns();
+            self.hooks.sinks(self.cells).fate(columns, entity)?
+        } else {
+            IndexFate::Free
+        };
         self.record(entity, None, StructureKind::Destroy);
         let node = self.node;
         // Only the stores that hold a pair or a value (`find_occupied_stores`).
@@ -2788,12 +2869,7 @@ impl Planner<'_> {
             {
                 *store_turns += 1;
             }
-            let removed = cells
-                .keyed(key)?
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .remove(entity);
-            if removed {
+            if take_keyed(cells, self.hooks.any_sink, key, entity)? {
                 self.change.touch(&[key]);
             }
         }
@@ -2828,10 +2904,14 @@ impl Planner<'_> {
             }
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
-        let fate = self.fate(entity, archetype)?;
         match fate {
             IndexFate::Free => self.entities.release(entity)?,
             IndexFate::Hold => self.entities.hold(entity)?,
+        }
+        if self.hooks.any_sink {
+            self.hooks
+                .sinks(self.cells)
+                .note_death(entity, location.archetype, fate);
         }
         self.st.report.destroyed = self.st.report.destroyed.saturating_add(1);
         Ok(())
@@ -2851,31 +2931,6 @@ impl Planner<'_> {
             at += 1;
         }
         Ok(())
-    }
-
-    /// What the sinks of the stores of `archetype` say of the index of `entity`: held when one
-    /// holds it. No read without a sink.
-    fn fate(
-        &mut self,
-        entity: EntityHandle,
-        archetype: ArchetypeId,
-    ) -> Result<IndexFate, EcsError> {
-        if !self.hooks.any_sink {
-            return Ok(IndexFate::Free);
-        }
-        let mut fate = IndexFate::Free;
-        for &key in self.graph.get(archetype)?.columns() {
-            let Some(cell) = self.cells.deferred.sinks.get(key.index()) else {
-                continue;
-            };
-            let mut slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-            if let Some(slot) = slot.as_mut()
-                && slot.sink.on_destroy(entity) == IndexFate::Hold
-            {
-                fate = IndexFate::Hold;
-            }
-        }
-        Ok(fate)
     }
 
     /// Takes, before anything changes, the entities `filter` matches, in the order a query

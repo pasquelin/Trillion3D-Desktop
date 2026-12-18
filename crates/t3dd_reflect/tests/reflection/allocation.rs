@@ -518,24 +518,24 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
     let mut branch = Branch::default();
     let dot = [E::Text("dot")];
     let mut stacks = ReaderStacks::new();
+    // The spawn read from `events`, then each of the other values: the failures met.
+    let mut read_all = |events: &[E<'static>]| {
+        read_reusing(&mut spawn, events, &mut stacks, 1)
+            + read_reusing(&mut labelled, &LABELLED, &mut stacks, 0)
+            + read_reusing(&mut outline, &POINTS, &mut stacks, 0)
+            + read_reusing(&mut outline, &dot, &mut stacks, 0)
+            + read_reusing(&mut branch, &BRANCHES, &mut stacks, 0)
+    };
+    let mut failures = 0;
     // The first values grow the stacks, make the copies of the array and of the shape, intern
     // the name, and give the values read their texts.
-    let mut failures = 0;
     for events in [&sphere, &segment] {
-        failures += read_reusing(&mut spawn, events, &mut stacks, 1);
-        failures += read_reusing(&mut labelled, &LABELLED, &mut stacks, 0);
-        failures += read_reusing(&mut outline, &POINTS, &mut stacks, 0);
-        failures += read_reusing(&mut outline, &dot, &mut stacks, 0);
-        failures += read_reusing(&mut branch, &BRANCHES, &mut stacks, 0);
+        failures += read_all(events);
     }
     let counted = allocations_of!(|| {
         for value in 0..VALUES {
             let events = if value % 2 == 0 { &sphere } else { &segment };
-            failures += read_reusing(&mut spawn, events, &mut stacks, 1);
-            failures += read_reusing(&mut labelled, &LABELLED, &mut stacks, 0);
-            failures += read_reusing(&mut outline, &POINTS, &mut stacks, 0);
-            failures += read_reusing(&mut outline, &dot, &mut stacks, 0);
-            failures += read_reusing(&mut branch, &BRANCHES, &mut stacks, 0);
+            failures += read_all(events);
         }
     });
     assert_eq!((counted, failures), (0, 0));

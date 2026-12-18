@@ -67,6 +67,12 @@ fn tree(world: &mut World, nodes: u32, children: u32) -> Result<EntityHandle, Ec
         .ok_or(EcsError::NoSuchRow)
 }
 
+/// A root with `pages` pages of children, made in one application; its root.
+fn wide_tree(world: &mut World, pages: u32) -> Outcome<EntityHandle> {
+    let children = pages * u32::try_from(room(world)?)?;
+    Ok(tree(world, children + 1, children)?)
+}
+
 /// The entities of the slots of `world` in the order of the walk.
 fn walk(world: &World) -> Result<Vec<EntityHandle>, EcsError> {
     Ok(world
@@ -463,8 +469,7 @@ fn appending_past_a_full_page_moves_no_slot() -> Outcome {
 fn a_page_merges_with_the_next_one() -> Outcome {
     let mut world = world()?;
     let room = room(&world)?;
-    let children = 3 * u32::try_from(room)?;
-    let root = tree(&mut world, children + 1, children)?;
+    let root = wide_tree(&mut world, 3)?;
     let order = walk(&world)?;
     let page = usize::try_from(room)?;
     // The slots of the pages: the root and the first children on the first, then a page each,
@@ -501,8 +506,7 @@ fn a_page_merges_with_the_next_one() -> Outcome {
 #[test]
 fn trim_gives_back_the_empty_pages() -> Outcome {
     let mut world = world()?;
-    let children = 5 * u32::try_from(room(&world)?)?;
-    let root = tree(&mut world, children + 1, children)?;
+    let root = wide_tree(&mut world, 5)?;
     world.destroy_now(root)?;
     let (spare, counted) = {
         let table = world.resource::<HierarchyTable>()?;
@@ -535,8 +539,7 @@ fn trim_gives_back_the_empty_pages() -> Outcome {
 #[test]
 fn the_empty_pages_go_back_in_the_scope_of_the_blocks() -> Outcome {
     let mut world = world()?;
-    let children = 5 * u32::try_from(room(&world)?)?;
-    let root = tree(&mut world, children + 1, children)?;
+    let root = wide_tree(&mut world, 5)?;
     world.destroy_now(root)?;
     let spare = world.resource::<HierarchyTable>()?.spare_with_room();
     assert!(spare >= 5, "{spare}");
@@ -563,8 +566,7 @@ fn spare_pages_rules_what_a_trim_keeps() -> Outcome {
         let mut world = world()?;
         world.resource_mut::<HierarchyTable>()?.rules.spare_pages = keep;
         let small = tree(&mut world, 10, 9)?;
-        let children = 5 * u32::try_from(room(&world)?)?;
-        let large = tree(&mut world, children + 1, children)?;
+        let large = wide_tree(&mut world, 5)?;
         let keep = usize::try_from(keep)?;
         world.destroy_now(large)?;
         world.trim(TrimScope::All, &mut TrimReport::new())?;
@@ -917,8 +919,7 @@ fn a_tree_destroyed_leaves_first_moves_no_more_than_its_size() -> Outcome {
 fn leaves_destroyed_together_close_each_page_once() -> Outcome {
     let mut world = doomed_world()?;
     let room = room(&world)?;
-    let children = 3 * u32::try_from(room)?;
-    let root = tree(&mut world, children + 1, children)?;
+    let root = wide_tree(&mut world, 3)?;
     let run = run_of(&world, root)?;
     for (at, &(leaf, _)) in run.iter().enumerate().skip(1).step_by(2) {
         world.insert_now(

@@ -308,16 +308,15 @@ fn a_selector_and_a_value_each_in_its_section() {
 #[test]
 fn an_author_file_refuses_by_build_then_by_source() {
     let index = index();
+    // The same refusals for both files: by the build on line 4, by the source on line 5.
+    let expected = [
+        (String::from("setting.build_time"), 4, 1),
+        (String::from("setting.source_not_allowed"), 5, 1),
+    ];
     // The project: a setting of the build, and one of the player only.
     let text = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.compiled\" = true\n\"ui_access.text_scale\" = 2.0\n\"shadow.cascades\" = 3\n";
     let parsed = project(text, &index);
-    assert_eq!(
-        errors_at(&parsed.errors),
-        [
-            (String::from("setting.build_time"), 4, 1),
-            (String::from("setting.source_not_allowed"), 5, 1),
-        ]
-    );
+    assert_eq!(errors_at(&parsed.errors), &expected);
     assert_eq!(
         &*parsed.errors[0].message,
         "`shadow.compiled` is fixed by the build (a test of a setting of the build): it changes through the configuration of the build, never in a file"
@@ -335,13 +334,7 @@ fn an_author_file_refuses_by_build_then_by_source() {
         &index,
         &own(),
     );
-    assert_eq!(
-        errors_at(&parsed.errors),
-        [
-            (String::from("setting.build_time"), 4, 1),
-            (String::from("setting.source_not_allowed"), 5, 1),
-        ]
-    );
+    assert_eq!(errors_at(&parsed.errors), &expected);
     assert_eq!(
         &*parsed.errors[1].message,
         "`shadow.label` takes no value from the session: it comes from all_projects, project, user"

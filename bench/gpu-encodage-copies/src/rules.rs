@@ -46,7 +46,7 @@ pub const OWN_RULE: &str = "the step given is the resolution of one value: the l
 
 /// The figures per command of each encoding path among `paths`: the median of each build, in ns
 /// per image, divided by the commands of an image, `commands`; what the design names (« ns par
-/// commande », docs/design/gpu.md amendment 34, line 1 (f)). Read again from the launches by the
+/// commande », docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/ amendment 34, line 1 (f)). Read again from the launches by the
 /// rule of the bench; a path that cannot be read says so. The decision reads the values per
 /// image: the division by a count fixed by the settings changes no issue.
 pub fn per_command(launches: &[Launch], paths: &[&str], commands: u64) -> Value {

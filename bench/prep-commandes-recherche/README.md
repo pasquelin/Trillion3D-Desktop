@@ -1,9 +1,9 @@
 # Banc — prep-commandes-recherche
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), banc 5 de la demande de l'architecte de `docs/design/commandes.md`
-(`docs/plan/P1-bancs-preparatoires/commandes.md`, « Seconde passe (2026-11-18) : banc 5 »,
-qui fait foi ; `docs/plan/P1-lots.md` §1.8, ses deux lignes). Il ne contient aucune logique du
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
+porte »), banc 5 de la demande de l'architecte de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`, « Seconde passe (2026-11-18) : banc 5 »,
+qui fait foi ; `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8, ses deux lignes). Il ne contient aucune logique du
 moteur et n'entre dans aucune crate : le classement qu'il mesure est une **boucle de référence**
 écrite d'après la formule publique de BM25, pas le code de `command.search`.
 
@@ -126,7 +126,7 @@ dans les questions à l'architecte (question 6).
 Tiré, à chaque lancement, des tables « Commande ou requête » des sept designs de P1
 (`commandes.md`, `core.md`, `ecs.md`, `frame.md`, `ordonnanceur.md`, `reglages.md`,
 `scene.md`). Chaque design est un index et des parties : le réglage
-`T3DD_PREP_RECHERCHE_DESIGNS` nomme le dossier des parties de chacun (`docs/design/<x>`, par
+`T3DD_PREP_RECHERCHE_DESIGNS` nomme le dossier des parties de chacun (`docs/specs/P1-coeur-du-moteur/NNN-<x>/`, par
 défaut les sept), et le banc y lit la seule partie dont le nom finit par
 `-surface-de-commande.md`, celle de son §9, qui porte sa table ; un dossier qui n'en a aucune,
 ou plusieurs, arrête le banc avec une erreur qui les nomme :
@@ -152,7 +152,7 @@ courant ou la table de `commandes.md` §9.2 cite (`project.validate`, les comman
 dans le résultat, avec la provenance de chaque commande, le design qui la nomme le premier
 (`real_catalogue.first_named_in`). Un design y est nommé par la partie lue, écrite avec `/` sur
 tout système (`designs[].file` et `real_catalogue.first_named_in`, par exemple
-`docs/design/core/09-01-p1-9-surface-de-commande.md`), et l'empreinte d'un design porte sur
+`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/014-core-surface-de-commande.md`), et l'empreinte d'un design porte sur
 cette partie seule, pas sur son index ni sur ses autres parties.
 
 ### Les résumés anglais (`data/summaries.tsv`)
@@ -198,7 +198,7 @@ réel) :
 La grammaire est une donnée du banc ; le catalogue se regénère par sa graine et n'est pas gardé ;
 son empreinte est dans le résultat. **Ses domaines ont changé après les essais à blanc**, avant
 toute mesure, à la demande de la conformité : un domaine reprenait un mot que
-`docs/references/trillion3d-actions-et-mcp.md` range parmi les noms qui ne se reprennent pas ;
+`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/` range parmi les noms qui ne se reprennent pas ;
 il est devenu `vegetation`, et les domaines réservés de §9.3 ont remplacé leurs formes longues
 (`animation`, `navigation`, `network`, `interface` devenus `anim`, `nav`, `net`, `ui` ; un nom
 de classe trop proche d'un moteur existant devenu `npc` ; trois domaines remplacés par `debug`,
@@ -335,7 +335,7 @@ partie « machine » ne changent pas le nom non plus ; ils sont écrits dans le 
 | `search_ns` | ns | durée d'une recherche d'une intention dans le catalogue synthétique (lecture de la requête, élargissement, score, ordre des premiers) |
 | `synonyms_cost.verdict` | mots | règle du bruit entre les médianes des deux séries, pour information |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet.
 

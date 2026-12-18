@@ -24,14 +24,14 @@
 #     the card of the realization of Metal, under the validation of Metal (`MTL_DEBUG_LAYER=1`,
 #     set by its command), which slows every call; on a machine without an adapter at the floor
 #     each test says "skipped", and off Apple's systems the crate is empty
-#     (docs/design/gpu.md amendment 21 line 8 (a));
+#     (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 21 line 8 (a));
 #   - `build-settings` runs only when named, in a job of its own in the CI: it builds the
 #     crates that read a numeric build setting twice more, with what their tests take, in a
 #     build directory of its own;
 #   - the CI also runs on Linux and Windows, which only it sees.
 # The CI calls this script step by step; it does not restate the command lines. A step that is
 # not a command of Cargo is a call of a command of the tooling, `cargo xtask call dev.<name>`
-# (docs/design/workspace.md §15.8): this script is a list of steps, its logic is in Rust.
+# (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.8): this script is a list of steps, its logic is in Rust.
 #
 # Usage:
 #   tools/check.sh              run the default steps; report at the end the ones that
@@ -66,7 +66,7 @@ export CARGO_BUILD_WARNINGS=deny
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit, but
 # `bench-locks`, which reads the index of the registry through the network when the cache
-# lacks an entry a bench needs (docs/design/workspace.md, amendment 56, point 7).
+# lacks an entry a bench needs (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 56, point 7).
 default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph bench-locks math-api bridge-alloc sealed-draw hardcoded release shipped-build test-optimized"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
@@ -88,7 +88,7 @@ on_demand_steps="advisories build-time-tool bench web-target mobile-targets prof
 # takes it: the seal runs once, just before the first of them a run asks, and its two variables
 # are exported for them: `T3DD_GPU_SHADER_TRUST_KEY`, the public key of development of the
 # machine, which the boundary reads at compile time, and `T3DD_TEST_SHADERS`, the folder of the
-# sealed package the tests of drawing read (docs/design/workspace.md, amendment 49, point 5;
+# sealed package the tests of drawing read (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 5;
 # amendment 50, point 9). Every step that builds takes the same key: a variable read at compile
 # time that changes rebuilds the crates that read it, and a key turned on and off from one step to
 # the next would rebuild them in turn. `fmt`, `conformity`, `deny` and `advisories` build nothing,
@@ -103,8 +103,8 @@ sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader"
 # Those of `sealed_crates` that must have sealed tests: on a host of Apple where the seal compiled,
 # such a crate with none fails the step, never passes it with nothing run. `metal-pont-dessin`
 # wrote the first sealed tests and added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
-# (docs/design/workspace.md, amendment 50, point 16); `shader-L1` adds `t3dd_shader` to both
-# (docs/design/shaders-et-pipelines.md, amendment 3).
+# (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 16); `shader-L1` adds `t3dd_shader` to both
+# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3).
 sealed_required_crates="t3dd_metal_bridge t3dd_shader"
 
 # What the seal gave: empty until it ran, then `passed` or `failed`; the code of its failure; why
@@ -189,7 +189,7 @@ with_permitted_features() {
 
 # The full recording of the profiler: with every feature on, `instrumentation-on-demand`
 # is on too, and the `-all-features` steps only test the recording on demand
-# (docs/design/workspace.md, §15.9). The feature of the example turns on the one of
+# (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.9). The feature of the example turns on the one of
 # t3dd_profiling, and its own tests with it: the exchange with a profiler among them.
 profiling_full() {
     cargo clippy --package t3dd_profiling --package p0-profilage --all-targets \
@@ -251,7 +251,7 @@ mobile_targets() {
 }
 
 # The features of the example under which a capture by Tracy's tool, started once the run
-# is under way, is checked: the recording on demand (docs/design/workspace.md, §15.9).
+# is under way, is checked: the recording on demand (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.9).
 capture_features="p0-profilage/instrumentation,t3dd_profiling/instrumentation-on-demand"
 
 # A capture by tracy-capture, started after the example of P0 has started, in a build that
@@ -305,7 +305,7 @@ frame_realtime() {
 
 # The parity of the commands of the tooling: the catalogue follows its schema
 # (crates/t3dd_command/schema/catalog-v1.schema.json), each command is in it, in its help and
-# in its gate (criterion C-8; docs/design/workspace.md §15.8, request D2). The parity tests of the
+# in its gate (criterion C-8; docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.8, request D2). The parity tests of the
 # surfaces of the tool `t3dd` join this list with the lots that write them.
 command_parity() {
     run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool \
@@ -317,18 +317,18 @@ command_parity() {
 # The boundary crates and the realizations on them, one test at a time: first without the debug
 # assertions (profile `bridge-alloc`), then the bounds of time of a stop in slices of the
 # realization of Metal, which need them for the brake of the boundary (profile `dev`; the
-# option `hold-on-gpu`, docs/design/gpu.md amendment 30 line 6): the first build does not hold
+# option `hold-on-gpu`, docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 30 line 6): the first build does not hold
 # their module, so the two commands never play a test twice. The second fails unless its three
 # tests ran and passed, as `run_ignored_test` does for one test: a module renamed would otherwise
 # leave the step passing with nothing run. Those three tests exist only on a host of Apple's
 # systems (the line `host:` of `rustc -vV`, read once, names `apple`): off them the library of
 # the realization of Metal is empty, and the second command must pass saying "0 passed"
-# (docs/design/gpu.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
 # out every test under a module named `by_hand`: the measures, ignored too, run by their name
 # alone, never by a check; and every test under a module named `sealed_tests`, which the step
 # `sealed-draw` runs, so that no test runs twice. Like `sealed-draw`, the first fails on a line
 # `skipped:`: a test that read no package, or found no adapter, never passes the step without
-# having run (docs/design/gpu.md amendment 65 line 2).
+# having run (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 65 line 2).
 bridge_alloc() {
     local host expected_passed=0 output
     host="$(rustc -vV | sed -n 's/^host: //p')"
@@ -430,7 +430,7 @@ sealed_for_steps() {
 # `skipped:`. N is never written here: a lot that adds a sealed test does not touch this script.
 # Off Apple's systems the modules are empty: N is 0, said, and the step passes. On a host of Apple
 # where the seal found no `slangc`, nothing runs, and the step says so and passes: it never claims
-# that the tests ran (docs/design/workspace.md, amendment 49, point 6).
+# that the tests ran (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6).
 sealed_draw() {
     local crate listed count output status
     if [ "$seal_skipped" = no_slangc ]; then
@@ -506,7 +506,7 @@ step() {
             set -- profiling_full ;;
         conformity)
             # The binary of the conformity package, which depends on nothing of the engine: it
-            # runs on a lot that does not compile (docs/design/workspace.md, §15.7). The
+            # runs on a lot that does not compile (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.7). The
             # licences are the step `deny`.
             description="rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code"
             set -- cargo run --quiet --package conformity-check ;;
@@ -522,7 +522,7 @@ step() {
             set -- cargo xtask call dev.crate_graph.check ;;
         bench-locks)
             # The part of `dev.bench.check` on the locks alone: nothing built, no cargo-deny, so a
-            # default step, which `bench` is not (docs/design/workspace.md, amendment 56).
+            # default step, which `bench` is not (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 56).
             description="the lock of each project of bench/, outside the workspace, read with --locked (offline first): a stale lock is named with the command that writes it again; a project without its link to the maths library of Trillion3D is not verified"
             set -- cargo xtask call dev.bench.check --arg locks_only true ;;
         math-api)
@@ -530,7 +530,7 @@ step() {
             set -- cargo xtask call dev.math_api.check ;;
         hardcoded)
             # Blocking from its entry (DEC-108, DEC-224): no argument, so the values of the
-            # project, versioned and reviewed (docs/design/workspace.md §15.4).
+            # project, versioned and reviewed (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.4).
             description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths (the engine, the tooling, the examples, the benches but the sixteen preparatory ones of dev.hardcoded.excluded_paths), the tests left out"
             set -- cargo xtask call dev.hardcoded.check ;;
         settings-coverage)
@@ -544,7 +544,7 @@ step() {
         bridge-alloc)
             # The boundary crates that exist and the realizations on them; each chooses its
             # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor,
-            # which fails the step (docs/design/gpu.md, amendment 2, line 23; amendment 22,
+            # which fails the step (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, amendment 2, line 23; amendment 22,
             # line 2; amendment 65 line 2).
             description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty; a line skipped: fails the step"
             shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped:; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
@@ -562,7 +562,7 @@ step() {
         shipped-build)
             # The proof that the aids of the tests stay out of what is shipped, each program
             # analysed alone in the release profile, in a build directory of its own
-            # (docs/design/workspace.md, amendment 46).
+            # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 46).
             description="no shipped program holds a test or an aid of the tests, the test pattern excepted (tools/hors-livre.tsv): the graph Cargo resolves for each, then the files its own analysis in the release profile read"
             set -- env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo xtask call dev.shipped_build.check ;;
         test-optimized)

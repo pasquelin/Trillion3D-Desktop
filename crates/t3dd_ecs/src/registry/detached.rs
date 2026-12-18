@@ -27,6 +27,11 @@ pub trait DetachedColumn: Any + Send + Sync {
     fn row_mut(&mut self, row: u32) -> Option<&mut dyn Reflect>;
     /// Removes `row`, the last row taking its place.
     fn swap_remove(&mut self, row: u32) -> Result<(), EcsError>;
+    /// Removes `row` as `swap_remove` does, its value moved to the end of `dest`, a column of the
+    /// same type, never dropped: its buffers leave with `dest`, to be freed where `dest` is
+    /// (another thread). `WrongType` for a column of another type; nothing moved on a refusal.
+    fn swap_remove_into(&mut self, row: u32, dest: &mut dyn DetachedColumn)
+    -> Result<(), EcsError>;
     /// Removes every row in one call, keeping the capacity: a column used again is emptied
     /// without a call per row.
     fn clear(&mut self);
@@ -186,6 +191,22 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
             return Err(EcsError::NoSuchRow);
         }
         drop(self.rows.swap_remove(at));
+        Ok(())
+    }
+
+    fn swap_remove_into(
+        &mut self,
+        row: u32,
+        dest: &mut dyn DetachedColumn,
+    ) -> Result<(), EcsError> {
+        let dest = (dest as &mut dyn Any)
+            .downcast_mut::<Self>()
+            .ok_or(EcsError::WrongType)?;
+        if u32::try_from(dest.rows.len()).is_err() {
+            return Err(EcsError::Full);
+        }
+        let value = self.take_row(row)?;
+        dest.rows.push(value);
         Ok(())
     }
 
@@ -450,6 +471,45 @@ mod tests {
         });
         assert_eq!(column.len(), 100);
         assert_eq!(counted, 0);
+        Ok(())
+    }
+
+    /// A value with a buffer of its own.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.label")]
+    struct Label {
+        text: String,
+    }
+
+    /// A row removed into another column moves there, its buffer with it: nothing freed, the
+    /// last row in its place; a column of another type is refused, nothing moved.
+    #[test]
+    fn a_row_removed_into_another_column_is_moved_not_freed() -> Result<(), EcsError> {
+        let mut column = detached_cloned_for::<Label>();
+        let mut dest = detached_cloned_for::<Label>();
+        for text in ["a", "b", "c"] {
+            column.push_reflected(&Label {
+                text: text.repeat(64),
+            })?;
+        }
+        // Room for the row moved, so that the count is of frees alone.
+        dest.push_reflected(&Label::default())?;
+        dest.clear();
+        let info = allocation_counter::measure(|| {
+            let _ = column.swap_remove_into(0, &mut *dest);
+        });
+        assert_eq!(info.count_total, 0);
+        assert_eq!(info.count_current, 0);
+        assert_eq!(column.len(), 2);
+        assert_eq!(dest.len(), 1);
+        let moved = dest.row(0).and_then(Label::from_reflected);
+        assert_eq!(moved.map(|label| label.text), Some("a".repeat(64)));
+        let mut other = detached_cloned_for::<Level>();
+        assert_eq!(
+            column.swap_remove_into(0, &mut *other).err(),
+            Some(EcsError::WrongType)
+        );
+        assert_eq!(column.len(), 2);
         Ok(())
     }
 }

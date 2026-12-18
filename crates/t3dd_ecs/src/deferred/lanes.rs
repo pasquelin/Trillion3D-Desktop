@@ -10,13 +10,13 @@
 use crate::held::held_by;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use atomic_refcell::AtomicRefCell;
+use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{FieldPath, RawHandle};
 use t3dd_tasks::BlockOutput;
 
 use crate::deferred::hooks::SystemId;
 use crate::deferred::sent::SentQueue;
-use crate::deferred::values::ValueQueue;
+use crate::deferred::values::{ValueQueue, raise_room};
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
@@ -331,6 +331,25 @@ pub(crate) type ValueCell = AtomicRefCell<Option<Box<dyn ValueQueue>>>;
 /// The queue of the events of one type in a lane, made at its first use.
 pub(crate) type EventCell = AtomicRefCell<Option<Box<dyn EventValues>>>;
 
+/// Empties the queue of `cell` by `clear`, for `clear_filled`; returns whether the queue
+/// stays named: a cell that does not exist is forgotten, one borrowed elsewhere is kept for
+/// the next call, an emptied one is forgotten.
+fn clear_queue<Q: ?Sized>(
+    cell: Option<&AtomicRefCell<Option<Box<Q>>>>,
+    clear: impl FnOnce(&mut Q),
+) -> bool {
+    let Some(cell) = cell else {
+        return false;
+    };
+    let Ok(mut queue) = cell.try_borrow_mut() else {
+        return true;
+    };
+    if let Some(queue) = queue.as_mut() {
+        clear(queue);
+    }
+    false
+}
+
 /// One lane: the records of one participant for one system, and a cell per type of value and
 /// per type of event, made at their first use.
 pub(crate) struct Lane {
@@ -362,30 +381,10 @@ impl Lane {
     /// test of two empty lists. A queue borrowed elsewhere, which an exclusive node never
     /// meets, stays named, for the next call.
     pub(crate) fn clear_filled(&self, log: &mut LaneLog) {
-        log.filled_values.retain(|key| {
-            let Some(cell) = self.values.get(key.index()) else {
-                return false;
-            };
-            let Ok(mut queue) = cell.try_borrow_mut() else {
-                return true;
-            };
-            if let Some(queue) = queue.as_mut() {
-                queue.clear();
-            }
-            false
-        });
-        log.filled_events.retain(|event| {
-            let Some(cell) = self.events.get(event.index()) else {
-                return false;
-            };
-            let Ok(mut queue) = cell.try_borrow_mut() else {
-                return true;
-            };
-            if let Some(queue) = queue.as_mut() {
-                queue.clear();
-            }
-            false
-        });
+        log.filled_values
+            .retain(|key| clear_queue(self.values.get(key.index()), |queue| queue.clear()));
+        log.filled_events
+            .retain(|event| clear_queue(self.events.get(event.index()), |queue| queue.clear()));
     }
 
     /// The bytes the lane holds.
@@ -472,9 +471,140 @@ pub(crate) struct Writer {
     pub(crate) opened: AtomicU64,
     /// Whether a command was sent this round: its lanes wait for the boundary.
     pub(crate) sent: AtomicBool,
+    /// The room of the largest of each list among its lanes, which every lane is raised to
+    /// (`Writer::raise_lanes`): borrowed by the node of application alone.
+    pub(crate) marks: AtomicRefCell<LaneMarks>,
+}
+
+/// The room of the largest of each list, and of each queue of values, among the lanes of a
+/// writer (docs/design/ecs.md amendment 84): what every lane is raised to, so that a task of the
+/// system run by a participant that never wrote as much (the share of the blocks between the
+/// participants changes from one step to the next) finds the room it needs. A mark only rises
+/// with what a lane held; a trim of the lanes forgets the marks.
+#[derive(Default)]
+pub(crate) struct LaneMarks {
+    records: usize,
+    items: usize,
+    paths: usize,
+    pending: usize,
+    /// By type, the room of its queues of values.
+    values: Vec<(ComponentKey, usize)>,
+    /// Whether a lane may be below the marks without any rising: lanes added, keys given anew.
+    uneven: bool,
+}
+
+impl LaneMarks {
+    /// Raises `mark` to `room`; whether it rose.
+    #[inline]
+    fn note(mark: &mut usize, room: usize) -> bool {
+        let rose = room > *mark;
+        if rose {
+            *mark = room;
+        }
+        rose
+    }
+
+    /// Notes the room of the lists of `log` and of `pending`; whether a mark rose.
+    #[inline]
+    fn note_lists(&mut self, log: &LaneLog, pending: usize) -> bool {
+        let records = Self::note(&mut self.records, log.records.capacity());
+        let items = Self::note(&mut self.items, log.items.capacity());
+        let paths = Self::note(&mut self.paths, log.paths.capacity());
+        let handles = Self::note(&mut self.pending, pending);
+        records | items | paths | handles
+    }
+
+    /// Notes the room `lane` reached this round, read in its log `log` before it is
+    /// emptied: its lists, and the queues of values it filled; whether a mark rose. A lane that
+    /// wrote nothing reached nothing: one test. Otherwise four comparisons, and one per queue
+    /// it filled.
+    #[inline]
+    pub(crate) fn note_lane(&mut self, lane: &Lane, log: &LaneLog) -> bool {
+        if log.records.is_empty() {
+            return false;
+        }
+        let pending = if log.next_pending > 0 {
+            lane.pending
+                .try_borrow()
+                .map_or(0, |pending| pending.capacity())
+        } else {
+            0
+        };
+        let mut rose = self.note_lists(log, pending);
+        for &key in &log.filled_values {
+            let room = lane
+                .values
+                .get(key.index())
+                .and_then(|cell| cell.try_borrow().ok())
+                .and_then(|queue| queue.as_ref().map(|queue| queue.room()))
+                .unwrap_or(0);
+            rose |= self.note_values(key, room);
+        }
+        rose
+    }
+
+    /// Notes the room of a queue of values of `key`; whether its mark rose. A type met for the
+    /// first time takes a place in the marks: out of the tasks of the systems.
+    #[inline]
+    fn note_values(&mut self, key: ComponentKey, room: usize) -> bool {
+        match self.values.iter_mut().find(|(held, _)| *held == key) {
+            Some((_, mark)) => Self::note(mark, room),
+            None => {
+                self.values.push((key, room));
+                true
+            }
+        }
+    }
 }
 
 impl Writer {
+    /// The marks of its lanes, by the node of application alone (docs/design/ecs.md amendment
+    /// 84), and whether a lane may be below them without any rising (lanes added, keys given
+    /// anew), which `raise_lanes` then evens: taken once.
+    pub(crate) fn marks(&self) -> Option<(AtomicRefMut<'_, LaneMarks>, bool)> {
+        let mut marks = self.marks.try_borrow_mut().ok()?;
+        let uneven = core::mem::take(&mut marks.uneven);
+        Some((marks, uneven))
+    }
+
+    /// Raises every lane to `marks`, a queue of values made where a lane has none: when a mark
+    /// rose, or lanes were added. The share of the blocks between the participants changes from
+    /// one step to the next: without it, a participant that never wrote as much grows its lane
+    /// in the task of the system (docs/design/ecs.md amendment 84). By the node of application.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn raise_lanes(&self, marks: &LaneMarks, types: &FrozenTypes) {
+        for lane in &self.lanes {
+            if let Ok(mut pending) = lane.pending.try_borrow_mut() {
+                raise_room(&mut pending, marks.pending);
+            }
+            let Ok(mut log) = lane.log.try_borrow_mut() else {
+                continue;
+            };
+            raise_room(&mut log.records, marks.records);
+            raise_room(&mut log.items, marks.items);
+            raise_room(&mut log.paths, marks.paths);
+            for &(key, room) in &marks.values {
+                let Some(cell) = lane.values.get(key.index()) else {
+                    continue;
+                };
+                let Ok(mut queue) = cell.try_borrow_mut() else {
+                    continue;
+                };
+                if queue.is_none() {
+                    let Ok(decl) = types.decl(key) else {
+                        continue;
+                    };
+                    *queue = Some((decl.ops().queue)());
+                    log.made_value_queues(1);
+                }
+                if let Some(queue) = queue.as_mut() {
+                    queue.reserve_room(room);
+                }
+            }
+        }
+    }
+
     /// Its state, read once: a round left `OPEN` that a point closed reads `IDLE`. `points` is
     /// the count of the points passed (`DeferredCells::points_passed`).
     fn state_at(&self, points: u64) -> u32 {
@@ -637,6 +767,11 @@ impl DeferredCells {
             if !writer.at_rest(points) {
                 continue;
             }
+            // The room given back is forgotten by the marks: the lanes grow again to what the
+            // steps after the trim need.
+            if let Ok(mut marks) = writer.marks.try_borrow_mut() {
+                *marks = LaneMarks::default();
+            }
             for lane in &writer.lanes {
                 if let Ok(mut log) = lane.log.try_borrow_mut() {
                     given_back = given_back.saturating_add(log.trim());
@@ -760,6 +895,19 @@ impl DeferredCells {
         map.take_components(&mut self.sinks, sinks);
         self.any_references = any_references;
         let table = self.writers.get_mut();
+        for writer in &mut table.writers {
+            let marks = writer.marks.get_mut();
+            marks
+                .values
+                .retain_mut(|(key, _)| match map.component(*key) {
+                    Some(new) => {
+                        *key = new;
+                        true
+                    }
+                    None => false,
+                });
+            marks.uneven = true;
+        }
         let old_lanes = table
             .writers
             .iter_mut()
@@ -892,6 +1040,7 @@ impl World {
             state: AtomicU32::new(round::IDLE),
             opened: AtomicU64::new(0),
             sent: AtomicBool::new(false),
+            marks: AtomicRefCell::new(LaneMarks::default()),
         };
         // The place of a writer retired is taken first: the table never grows past the writers
         // the graphs name at once.
@@ -995,6 +1144,7 @@ impl World {
         {
             while writer.lanes.len() < wanted {
                 writer.lanes.push(Lane::new(types, events));
+                writer.marks.get_mut().uneven = true;
             }
         }
         Ok(())

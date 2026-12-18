@@ -4,35 +4,21 @@
 
 ## Propre à Claude Code
 
-Les règles sont dans `AGENTS.md` (ci-dessus) et dans `docs/`. Cette section ne dit que ce
-qui concerne l'outil.
+Les règles sont dans `AGENTS.md` (ci-dessus) et dans `docs/`. Cette section dit seulement ce qui concerne l'outil et le conducteur (la session principale).
 
-### Sous-agents
+### Sous-agents et modèles (DEC-084)
 
-Définis dans `.claude/agents/`. Chacun renvoie à son brief dans `docs/agents/`.
+Définis dans `.claude/agents/`. Nomme le modèle à chaque lancement. Cette table est la seule du dépôt. Lancement : `docs/regles/12-lancer-les-agents.md`.
 
-| Sous-agent | Rôle | Modèle |
-|------------|------|--------|
-| `recherche` | recherche et développement : l'état de l'art d'un sujet sur internet, une étude sourcée (DEC-140) | `sonnet` |
-| `lecteur-spec` | lit Unreal et écrit une spec ; lit Trillion3D et écrit une étude | `sonnet` |
-| `architecte` | écrit un design, que tu relis et contestes avant la porte | `opus` |
-| `implementeur` | code un lot d'un design validé | `opus` |
-| `conformite` | relit specs, designs et code | `opus` |
-| `mesures` | bancs et rapport de chantier | `opus` pour écrire un banc ; `sonnet`, nommé au lancement, pour lancer des bancs existants et rédiger le rapport |
+| Modèle | Pour quoi | Sous-agents |
+|--------|-----------|-------------|
+| `opus` | le code et ses relectures | `architecte` (tu le relis et le contestes avant la porte), `implementeur`, `conformite`, `mesures` quand il écrit un banc |
+| `sonnet` | recherche, travail mécanique (un rebase, une correction déjà décrite), tout texte qu'une personne lit | `recherche`, `lecteur-spec`, `mesures` quand il lance des bancs existants et rédige le rapport |
+| `haiku` | une petite tâche qui ne juge rien : liste, compte, tri | aucun |
 
-Modèles fixés par le mainteneur (DEC-084), les mêmes règles que dans l'éditeur web.
-Chaque lancement nomme son modèle :
-
-| Modèle | Pour quoi |
-|--------|-----------|
-| `opus` | le code et ses relectures |
-| `sonnet` | la recherche, le travail mécanique (un rebase, une correction déjà décrite), et tout texte qu'une personne lit |
-| `haiku` | seulement une petite tâche qui ne juge rien : une liste, un compte, un tri |
-
-Jamais le modèle de la session principale (`fable`) pour un sous-agent, donc jamais de
-fork, qui prend le plan de la session pour le sien : un relecteur est un agent neuf, à qui
-l'on dit de relire seulement. Le réglage `CLAUDE_CODE_SUBAGENT_MODEL=opus` de
-`.claude/settings.json` rattrape un lancement sans modèle nommé.
+- Jamais `fable` pour un sous-agent (DEC-322). Jamais de fork non plus : un relecteur est un agent neuf, à qui tu dis de relire seulement.
+- `CLAUDE_CODE_SUBAGENT_MODEL=opus` dans `.claude/settings.json` rattrape un lancement sans modèle nommé.
+- Dans OpenCode, un sous-agent est une session neuve : `opus` est Opus 5.5, `sonnet` Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 
 ### Commandes
 
@@ -41,81 +27,29 @@ Définies dans `.claude/commands/`.
 | Commande | Effet |
 |----------|-------|
 | `/etat` | résume l'état du projet et la prochaine action possible |
-| `/chantier P#` | déroule l'étape suivante du chantier (P0 à P10, P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c, P11), jusqu'à la prochaine porte |
+| `/chantier P#` | déroule l'étape suivante du chantier (P1 à P11), jusqu'à la prochaine porte |
 | `/spec <systeme>` | relit ou complète une spec |
 | `/design <systeme>` | rédige un design |
 | `/implementer <design> <lot>` | implémente un lot d'un design validé |
 | `/mesurer P#` | lance les bancs et rédige le rapport |
 | `/conformite [fichier]` | contrôle de conformité |
-| `/recherche <sujet>` | étude de recherche et développement sur internet : l'état de l'art d'un sujet |
+| `/recherche <sujet>` | étude de recherche et développement sur internet |
 
-`/full-review`, la relecture complète d'une livraison (DEC-078), n'est pas dans ce dépôt :
-c'est un skill du poste du mainteneur (`~/.claude/skills/full-review/`). S'il manque sur
-la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplace pas.
+`/full-review` (DEC-078) est un skill du poste du mainteneur (`~/.claude/skills/full-review/`), pas de ce dépôt. S'il manque, dis-le et arrête-toi : une relecture « à la main » ne le remplace pas.
 
-### Rappels
+### Rappels du conducteur
 
-- Avant toute chose : lire `docs/plan/ETAT.md`.
-- Les portes STOP s'appliquent à toi : tu t'arrêtes et tu rends la main.
-- Le source Unreal se lit, il ne se modifie pas ; son chemin est dans `.ue-ref/chemins.md`.
-- Trillion3D se lit, il ne se modifie pas ; son chemin est dans le même fichier.
-- Un seul banc à la fois sur la machine.
-- Jamais plus de dix sous-agents en même temps dans cette session (DEC-310, qui remplace les
-  huit de DEC-238) : tu comptes ceux qui tournent avant d'en lancer ou d'en réveiller un ;
-  au-delà de dix, le suivant attend. Une autre session ne compte pas : chacune mène sa
-  mission, et les messages entre sessions servent seulement à informer. Une neuvième place existe pour les seuls specs et designs de P2 pendant
-  la fin de P1 (DEC-240) : un agent à la fois, qui ne compile rien, jamais pour P1. Deux
-  places de plus existent pour le code des seules crates-frontière de `gpu.md` (DEC-242) :
-  un auteur, ou une relecture ; jamais pour P1.
-- La fenêtre d'abord (DEC-258) : les lots du chemin de la première fenêtre (liste et ordre dans
-  `docs/plan/P2-lots.md`) passent avant tout autre pour les places, les relecteurs et le
-  contrôle complet ; ceux de P2 partent avant la porte de P1 et prennent une des huit places ;
-  le reste de P1 continue derrière.
-- On sèche ce qui est commencé (DEC-266, qui remplace le partage des places de DEC-261) : aucun lot
-  ni design neuf ne part tant que ce qui est en cours n'est pas fini, dans l'ordre du plan ; un agent
-  place toute l'interface (la fenêtre de configuration et tous les onglets, même vides ou avec des
-  données d'exemple) ; un ou deux agents corrigent tous les retours (le contrôle des specs, les
-  relectures), chaque écart suivi dans `docs/plan/ETAT.md` jusqu'à sa fermeture ; chaque code, aperçu
-  compris, passe sa relecture complète. L'interface s'écrit en composants, sans doublon (DEC-265).
-  Un amendement d'agent ne retire jamais une promesse d'un design validé : un retrait se demande au
-  mainteneur (DEC-264).
-- Les specs se respectent, aperçu compris (DEC-260) : chaque consigne d'un agent qui code nomme la
-  spec, l'étude et le design de son sujet ; avant de montrer une fenêtre au mainteneur ou de
-  fusionner, tu compares toi-même le résultat à la spec et tu essaies ce que fait chaque commande.
-- Tu conduis le chantier en autonomie (DEC-079) : tu committes sur `develop` ce qui s'y écrit
-  (règles, plan, état, designs, rapports), tu fusionnes un lot dans `develop` dès qu'il a
-  passé sa relecture complète, la conformité et les contrôles, puis tu lances le lot
-  suivant. Tu ne rends pas la main pour demander un commit ou une fusion.
-- Un implémenteur ne committe que sur la branche de son lot, dans son arbre de travail
-  (DEC-062) : ni sur `develop` ni sur `main`, jamais de fusion.
-- Tu pousses `develop` après chaque lot relu et fusionné, contrôles repassés (DEC-085,
-  DEC-089), et rien d'autre entre deux portes : ni `main`, ni branche de lot, ni push
-  forcé, ni réécriture d'historique. Le dépôt est privé.
-- À la fin de chaque chantier, juste avant la porte STOP, tu fusionnes `develop` dans
-  `main` et tu pousses `main` (DEC-089). La CI tourne alors une fois : tu regardes son
-  résultat, tu corriges si elle échoue, et tu l'écris dans le rapport. Entre deux portes,
-  tu ne surveilles pas la CI.
-- Une question pour le mainteneur se pose toujours par un questionnaire, avec des options
-  et ta recommandation en premier (DEC-088) ; le travail qui n'en dépend pas continue.
-  Quand le mainteneur dit qu'il s'absente, tu ne poses plus de question (DEC-090) : tu
-  cherches dans les specs, à défaut tu regardes comment font les autres applications 3D,
-  tu choisis et tu consignes dans `docs/plan/ETAT.md` et dans le rapport.
-- Les implémenteurs se lancent avec l'isolation par arbre de travail git (`worktree`) :
-  un lot, un arbre, une branche.
-- Chaque livraison de code passe par `/full-review` avant d'être rendue au mainteneur
-  (DEC-078). C'est toi qui le lances, pas le sous-agent qui a écrit le code : dans l'arbre
-  du lot, avec `--base` au commit de `develop` d'où le lot est parti. Ses corrections
-  reviennent à l'implémenteur, qui les vérifie et les committe sur sa branche. Le
-  sous-agent `conformite` relit ensuite le code final. Les performances y sont
-  prioritaires (DEC-080) : un défaut de performance relevé se corrige, il ne se note pas.
-- Le source Unreal se lit ; l'application Unreal peut aussi être lancée sur la machine
-  quand la lecture ne suffit pas à comprendre (DEC-068). Jamais pendant un banc.
-- Aucun `unsafe` hors d'une crate-frontière autorisée. Quand tu conduis le chantier,
-  c'est toi qui inscris la crate dans `tools/frontieres-autorisees.txt`, une fois le
-  dossier fait, et le rapport de chantier le dit (DEC-086) ; un sous-agent n'y écrit
-  jamais.
-- `unsafe` n'est admis que si l'on ne peut pas faire autrement, et justifié (DEC-083).
-  Avant d'en écrire, d'en demander ou d'en proposer un, tu cherches sur le web une
-  solution qui s'en passe, et tu écris ce que tu as cherché, tes sources et pourquoi
-  rien ne convient. Un gain de vitesse ne le justifie qu'en dernier recours, mesure à
-  l'appui (DEC-086).
+- Lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` avant toute chose. Les portes STOP s'appliquent à toi.
+- Tu conduis en autonomie (DEC-079) : tu committes sur `develop` ce qui s'y écrit (règles, plan, état, designs, rapports) ; tu fusionnes un lot dès qu'il a passé relecture complète, conformité et contrôles ; tu lances le lot suivant, sans demander.
+- Tu pousses `develop` après chaque lot relu, fusionné, contrôles repassés (DEC-085, DEC-089). Rien d'autre entre deux portes. Le dépôt est privé.
+- Fin de chantier, avant la porte : tu fusionnes `develop` dans `main` et tu pousses `main` (DEC-089). Tu regardes la CI, tu corriges si elle échoue, tu écris son résultat dans le rapport. Entre deux portes, tu ne la surveilles pas.
+- Question pour le mainteneur : toujours par un questionnaire, options et ta recommandation en premier (DEC-088) ; le travail qui n'en dépend pas continue. S'il s'absente : plus de question (DEC-090).
+- `/full-review` : c'est toi qui le lances, jamais l'auteur. Lance-le dans l'arbre du lot, avec `--base` au commit de `develop` d'où le lot est parti. Ses corrections reviennent à l'implémenteur, qui les committe sur sa branche. Ensuite `conformite` relit le code final. Les performances priment (DEC-080).
+- Lance `implementeur` avec l'isolation `worktree` : un lot, un arbre, une branche (DEC-062).
+- Un seul banc à la fois ; jamais l'app de référence pendant un banc.
+- Tu inscris toi-même la crate dans `tools/frontieres-autorisees.txt`, une fois le dossier de l'`unsafe` fait ; le rapport de chantier le dit (DEC-086). Un sous-agent n'y écrit jamais.
+- Jamais plus de dix sous-agents en même temps (DEC-310, qui remplace les huit de DEC-238). Compte ceux qui tournent avant d'en lancer ou d'en réveiller un ; au-delà, le suivant attend. Une autre session ne compte pas : ses messages informent seulement. Places en plus, jamais pour P1 : une pour les specs et designs de P2 pendant la fin de P1, un agent à la fois, sans compiler (DEC-240) ; deux pour le code des crates-frontière du design de la carte graphique, un auteur ou une relecture (DEC-242).
+- La fenêtre d'abord (DEC-258) : les lots du chemin de la première fenêtre passent avant tout autre (places, relecteurs, contrôle complet) ; le reste de P1 continue derrière.
+- On sèche ce qui est commencé (DEC-266, qui remplace DEC-261) : aucun lot ni design neuf tant que ce qui est en cours n'est pas fini, dans l'ordre du plan. Un agent place toute l'interface (fenêtre de configuration et tous les onglets, même vides ou avec des données d'exemple). Un ou deux agents corrigent tous les retours ; chaque écart reste suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` jusqu'à sa fermeture. Chaque code, aperçu compris, passe sa relecture complète.
+- Les specs se respectent, aperçu compris (DEC-260) : chaque consigne d'un agent qui code nomme la spec, l'étude et le design de son sujet. Avant de montrer une fenêtre ou de fusionner, compare toi-même le résultat à la spec et essaie ce que fait chaque commande.
+- Un agent ne retire jamais une promesse d'un design validé : un retrait se demande au mainteneur (DEC-264).

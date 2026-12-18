@@ -356,18 +356,6 @@ fn given_back_in_order<'a>(
     Ok(())
 }
 
-/// The script of `session.export_script`, answered at once by `ticket`.
-pub(super) fn exported_script(ticket: CallTicket) -> Outcome<String> {
-    Ok(ticket
-        .ready()
-        .and_then(|envelope| {
-            envelope
-                .result_as::<crate::scripts::ExportResult>()
-                .map(|result| result.script.clone())
-        })
-        .ok_or("a script")?)
-}
-
 /// Replays `script` by `script.run`, as fast as it can, called from `source`, `runner` and
 /// `track` turned until its report, which says it done: the lines it played, and the call of
 /// the run.
@@ -379,20 +367,12 @@ pub(super) fn replayed_asap(
     source: &mut CallSource,
     script: &str,
 ) -> Outcome<(usize, crate::ids::InvocationId)> {
-    let replay = serde_json::json!({"script": script, "timing": "asap"}).to_string();
-    let pending = registry
-        .call(source, CallRequest::json("script.run", &replay))
-        .ready()
-        .ok_or("now")?;
-    assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    let (report, _) =
-        super::lot::run_until_answered(registry, runner, track, pending.invocation, 400);
-    let report = report.ok_or("a report")?;
+    let report = run_script_asap(registry, runner, track, source, script, 400)?;
     let lines = report
         .result_as::<crate::scripts::ScriptReport>()
         .ok_or("the report")?;
     assert_eq!(lines.status, "done", "{report:?}");
-    Ok((lines.lines.len(), pending.invocation))
+    Ok((lines.lines.len(), report.invocation))
 }
 
 /// Calls `name` with `args` lent, plays the boundary, and takes its answer.
@@ -824,10 +804,7 @@ fn export_script_replays_a_gesture_written_in_place() -> Outcome {
     }
     let reached = track.world.value;
     assert!(source.reserve_counts().hits >= 99);
-    let script = exported_script(registry.call(
-        &mut source,
-        CallRequest::json("session.export_script", "{}"),
-    ))?;
+    let script = exported_script(&registry, &mut source)?;
     track.world.value = 0;
     let (lines, _) = replayed_asap(&registry, &runner, &mut track, &mut source, &script)?;
     assert_eq!(lines, 100);
@@ -917,10 +894,11 @@ fn an_unknown_name_takes_no_kept_envelope() -> Outcome {
     let request = CallRequest::lent("gi.view.set", &drag_args);
     gesture_step(&registry, &mut track, &mut source, &mut answers, request)?;
     let misses = source.reserve_counts().misses;
-    let refused = registry
-        .call(&mut source, CallRequest::lent("gi.nothing.set", &drag_args))
-        .ready()
-        .ok_or("refused at once")?;
+    let refused = request_at_once(
+        &registry,
+        &mut source,
+        CallRequest::lent("gi.nothing.set", &drag_args),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::UNKNOWN_COMMAND));
     let counts = source.reserve_counts();
     assert_eq!(counts.kept, 1, "{counts:?}");
@@ -1029,13 +1007,11 @@ fn a_call_refused_after_its_arguments_keeps_their_box() -> Outcome {
     ) else {
         return Err("the held call runs".into());
     };
-    let refused = registry
-        .call(
-            &mut source,
-            CallRequest::lent("gi.view.set", &args).key("shared"),
-        )
-        .ready()
-        .ok_or("refused at once")?;
+    let refused = request_at_once(
+        &registry,
+        &mut source,
+        CallRequest::lent("gi.view.set", &args).key("shared"),
+    )?;
     assert_eq!(
         refused.error_code(),
         Some(codes::INVALID_ARGUMENTS),
@@ -1070,10 +1046,11 @@ fn a_call_refused_before_its_name_is_checked_keeps_its_command() -> Outcome {
     let request = CallRequest::lent("gi.view.set", &args);
     gesture_step(&registry, &mut track, &mut source, &mut answers, request)?;
     // An empty key is refused before any step of the gate: the envelope keeps its command.
-    let refused = registry
-        .call(&mut source, CallRequest::lent("gi.view.set", &args).key(""))
-        .ready()
-        .ok_or("refused at once")?;
+    let refused = request_at_once(
+        &registry,
+        &mut source,
+        CallRequest::lent("gi.view.set", &args).key(""),
+    )?;
     assert_eq!(
         refused.error_code(),
         Some(codes::INVALID_ARGUMENTS),
@@ -1277,13 +1254,11 @@ fn a_call_answered_by_its_key_copies_nothing() -> Outcome {
         which: 0,
         value: 5000,
     };
-    let refused = registry
-        .call(
-            &mut source,
-            CallRequest::lent("gi.mark.set", &wrong).key("mark-1"),
-        )
-        .ready()
-        .ok_or("refused at once")?;
+    let refused = request_at_once(
+        &registry,
+        &mut source,
+        CallRequest::lent("gi.mark.set", &wrong).key("mark-1"),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
     assert_eq!(copies(), before + 1);
     Ok(())

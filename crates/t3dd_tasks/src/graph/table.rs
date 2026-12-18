@@ -1286,7 +1286,7 @@ pub(crate) fn run_retirement(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
-    use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::one_level_machine;
 
     use t3dd_base::NanoDuration;
 
@@ -1302,7 +1302,8 @@ mod tests {
     };
     use crate::queue::Band;
     use crate::test_support::{
-        FinishingNode, IdleBlocks, start_without_workers, threadless_on_one_core,
+        FinishingNode, IdleBlocks, installed, reserved_slot, start_without_workers,
+        threadless_on_one_core,
     };
     use crate::threads::CoreOccupancy;
 
@@ -1316,20 +1317,18 @@ mod tests {
 
     /// Installs in `slot` a graph of one node that finishes.
     fn install_finishes(scheduler: &Scheduler, slot: GraphSlot) {
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "finishes",
-                t3dd_base::test_support::TEST_MODULE,
-                NodeKind::Exclusive(Box::new(FinishingNode)),
-            )],
-        )) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+        installed(
+            scheduler,
+            slot,
+            GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "finishes",
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Exclusive(Box::new(FinishingNode)),
+                )],
+            ),
+        );
     }
 
     #[test]
@@ -1351,9 +1350,7 @@ mod tests {
         const GRAPHS: u32 = 300;
         let scheduler = threadless(|_| {});
         for _ in 0..GRAPHS {
-            let Ok(slot) = scheduler.reserve_graph_slot() else {
-                panic!("no slot");
-            };
+            let slot = reserved_slot(&scheduler);
             install_finishes(&scheduler, slot);
         }
         let graphs = &scheduler.shared.graphs;
@@ -1408,12 +1405,7 @@ mod tests {
             Err(error) => panic!("not attached: {error}"),
         };
         let mut resting = attach("test.resting");
-        let (Ok(slot), Ok(empty)) = (
-            scheduler.reserve_graph_slot(),
-            scheduler.reserve_graph_slot(),
-        ) else {
-            panic!("no slots");
-        };
+        let (slot, empty) = (reserved_slot(&scheduler), reserved_slot(&scheduler));
         // The body replaced is retired, and its task of retirement posted.
         install_finishes(&scheduler, slot);
         install_finishes(&scheduler, slot);
@@ -1476,24 +1468,20 @@ mod tests {
     fn sentinel_installed(
         scheduler: &Scheduler,
     ) -> (GraphSlot, std::sync::Arc<core::sync::atomic::AtomicBool>) {
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = reserved_slot(scheduler);
         let dropped = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "sentinel",
-                t3dd_base::test_support::TEST_MODULE,
-                NodeKind::Exclusive(Box::new(Sentinel(std::sync::Arc::clone(&dropped)))),
-            )],
-        )) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+        installed(
+            scheduler,
+            slot,
+            GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "sentinel",
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Exclusive(Box::new(Sentinel(std::sync::Arc::clone(&dropped)))),
+                )],
+            ),
+        );
         (slot, dropped)
     }
 
@@ -1503,9 +1491,7 @@ mod tests {
     /// point 1 (e)).
     #[test]
     fn stop_here_frees_the_retired_graphs_on_its_thread() {
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(1);
         let Ok(scheduler) =
             start_without_workers(&topology, Box::new(crate::threads::NativeThreads))
         else {
@@ -1535,9 +1521,7 @@ mod tests {
     ) {
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_helps_frame = crate::participant::Choice::On;
-        let Ok(topology) = CpuTopology::given_one_level(2) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(2);
         let Ok(scheduler) =
             Scheduler::start_with(&config, &topology, Box::new(crate::threads::NativeThreads))
         else {
@@ -1671,12 +1655,7 @@ mod tests {
             Ok(attached) => attached,
             Err(error) => panic!("not attached: {error}"),
         };
-        let (Ok(slot), Ok(empty)) = (
-            scheduler.reserve_graph_slot(),
-            scheduler.reserve_graph_slot(),
-        ) else {
-            panic!("no slots");
-        };
+        let (slot, empty) = (reserved_slot(&scheduler), reserved_slot(&scheduler));
         install_finishes(&scheduler, slot);
         install_finishes(&scheduler, slot);
         let graphs = &scheduler.shared.graphs;
@@ -1776,12 +1755,7 @@ mod tests {
             panic!("W not attached");
         };
         assert_eq!(Some(w.id()), left);
-        let (Ok(slot), Ok(empty)) = (
-            scheduler.reserve_graph_slot(),
-            scheduler.reserve_graph_slot(),
-        ) else {
-            panic!("no slots");
-        };
+        let (slot, empty) = (reserved_slot(&scheduler), reserved_slot(&scheduler));
         assert!(
             install_blocks(&scheduler, slot),
             "the first graph not installed"

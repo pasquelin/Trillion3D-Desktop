@@ -25,6 +25,17 @@ fn refused(input: &DeriveInput) -> Result<String, String> {
     }
 }
 
+/// Each choice of `cases` refused by its derivation, with its refusal.
+fn choices_refused(cases: &[(DeriveInput, &str)]) -> Result<(), String> {
+    for (input, refusal) in cases {
+        match choice::derive(input) {
+            Ok(_) => return Err(format!("`{}` was accepted", input.ident)),
+            Err(error) => holds(&error.to_string(), refusal)?,
+        }
+    }
+    Ok(())
+}
+
 /// How many times `text` holds `part`, spaces aside.
 fn count(text: &str, part: &str) -> usize {
     compact(text).matches(&compact(part)).count()
@@ -1514,7 +1525,7 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
     }
     // A word unknown, a word twice, and `read`, `byte`, `wide` or `crate` without `table` are
     // refused.
-    for (input, refusal) in [
+    choices_refused(&[
         (
             parse_quote! { #[setting_choice(list)] enum Policy { Clamp } },
             "`setting_choice` takes `table`, `read`, `byte`, `wide` and `crate`",
@@ -1539,19 +1550,12 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
             parse_quote! { #[setting_choice(crate)] enum Policy { Clamp } },
             "`read`, `byte`, `wide` and `crate` speak of the table: they come with `table`",
         ),
-    ] {
-        let input: DeriveInput = input;
-        match choice::derive(&input) {
-            Ok(_) => return Err(format!("`{}` was accepted", input.ident)),
-            Err(error) => holds(&error.to_string(), refusal)?,
-        }
-    }
-    Ok(())
+    ])
 }
 
 #[test]
 fn choice_shapes_refused() -> Result<(), String> {
-    for (input, refusal) in [
+    choices_refused(&[
         (
             parse_quote! { enum Mode { Off, Level(u8) } },
             "the variant `Level` of the closed choice `Mode` holds fields",
@@ -1568,14 +1572,7 @@ fn choice_shapes_refused() -> Result<(), String> {
             parse_quote! { enum Mode<T> { Off, On(T) } },
             "a closed choice has no parameter",
         ),
-    ] {
-        let input: DeriveInput = input;
-        match choice::derive(&input) {
-            Ok(_) => return Err(format!("`{}` was accepted", input.ident)),
-            Err(error) => holds(&error.to_string(), refusal)?,
-        }
-    }
-    Ok(())
+    ])
 }
 
 #[test]

@@ -26,7 +26,8 @@ mod l2_common;
 #[path = "l2_common/rest.rs"]
 mod rest;
 
-/// The settings service of the main track at home, shared with the cases of l3b.
+/// The settings service of the main track at home, the calibrated wake and the measure of the
+/// costs of the facade, shared with the cases of l3b.
 #[path = "l3b_cases/home_settings.rs"]
 mod home_settings;
 
@@ -87,10 +88,11 @@ use t3dd_settings::{
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::commands::{commands_on, test_settings_service};
+use crate::home_settings::{FACADE_MEASURE, wait_calibrated};
 use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TrialTrack, as_u32, world_value};
-use crate::l2_common::{Rig, config, wait_for, wakes, within, within_alone, world_of};
+use crate::l2_common::{Rig, config, wakes, within, within_alone, world_of};
 use crate::rest::{SeenWaiter, WaitsSeen};
 use crate::tally::{
     SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_spent,
@@ -997,18 +999,11 @@ fn a_lot_that_gives_the_costs_is_not_idle() {
         let mut lent = Lent::default();
         lot_with_an_entry(&mut bench, &mut lent, 5);
         lots_of_nothing(&mut bench, &mut lent, 1);
-        wait_for("the calibrated wake", || {
-            bench.rig.scheduler.wake_cost().is_some()
-        });
+        wait_calibrated(&bench.rig);
         let idle = bench.idle_lots();
         let lots = bench.lots(LotKind::Service);
         // A measure of the costs of the propagation: one lot of service gives it to the world.
-        bench.rig.conductor.set_propagation_costs(PropagationCosts {
-            dirty_trees_ns: 1.0,
-            levels_ns: 1.0,
-            workers: 0,
-            wake_ns: 0.0,
-        });
+        bench.rig.conductor.set_propagation_costs(FACADE_MEASURE);
         let at = now(&bench);
         bench.rig.settle_with(&mut lent, at);
         assert_eq!(bench.lots(LotKind::Service), lots + 1);
@@ -1026,9 +1021,7 @@ fn costs_a_world_cannot_take_are_nothing_done() {
         let mut lent = Lent::default();
         lot_with_an_entry(&mut bench, &mut lent, 5);
         lots_of_nothing(&mut bench, &mut lent, 1);
-        wait_for("the calibrated wake", || {
-            bench.rig.scheduler.wake_cost().is_some()
-        });
+        wait_calibrated(&bench.rig);
         let idle = bench.idle_lots();
         let lots = bench.lots(LotKind::Service);
         bench.rig.conductor.set_propagation_costs(PropagationCosts {

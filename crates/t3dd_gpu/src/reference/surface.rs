@@ -696,25 +696,32 @@ mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::backend::submit::{BatchKind, BatchList};
+    use crate::device::GpuDevice;
     use crate::handle_table::Resolved;
     use crate::queue::QueueRole;
     use crate::retire::tests::{device, reference};
     use crate::surface::tests::{SIDE, desc, output};
     use crate::tape::format::{HandleKind, HandleWord};
 
-    #[test]
-    fn the_presented_image_holds_the_bytes_of_the_output() {
-        let device = device(&DeviceOptions::default());
-        let target = output(&device, 9);
+    /// An offscreen surface of the reference on `device`, finished by a copy, keeping
+    /// `history_images` images of history.
+    fn offscreen_surface(device: &GpuDevice, history_images: NonZeroU32) -> ReferenceSurface {
         let making = SurfaceMaking {
-            history_images: NonZeroU32::MIN,
+            history_images,
             clock: device.clock,
             presented: crate::settings::metal::PresentedTimes::Keep,
             present_reserves: NonZeroU32::MIN,
         };
-        let mut surface = reference(&device)
+        reference(device)
             .make_surface(&SurfaceTarget::Offscreen, &desc(), FinalPath::Copy, making)
-            .unwrap_or_else(|error| panic!("a surface: {error}"));
+            .unwrap_or_else(|error| panic!("a surface: {error}"))
+    }
+
+    #[test]
+    fn the_presented_image_holds_the_bytes_of_the_output() {
+        let device = device(&DeviceOptions::default());
+        let target = output(&device, 9);
+        let mut surface = offscreen_surface(&device, NonZeroU32::MIN);
         let image = surface
             .acquire(&SurfaceTarget::Offscreen, NanoDuration(0))
             .ok()
@@ -762,15 +769,8 @@ mod tests {
         let device = device(&DeviceOptions::default());
         let cases = checked(&desc(), &REFERENCE_FORMATS)
             .unwrap_or_else(|error| panic!("a description: {error}"));
-        let making = SurfaceMaking {
-            history_images: NonZeroU32::new(cases).unwrap_or(NonZeroU32::MIN),
-            clock: device.clock,
-            presented: crate::settings::metal::PresentedTimes::Keep,
-            present_reserves: NonZeroU32::MIN,
-        };
-        let mut surface = reference(&device)
-            .make_surface(&SurfaceTarget::Offscreen, &desc(), FinalPath::Copy, making)
-            .unwrap_or_else(|error| panic!("a surface: {error}"));
+        let mut surface =
+            offscreen_surface(&device, NonZeroU32::new(cases).unwrap_or(NonZeroU32::MIN));
         for frame in 0..u64::from(cases) + PAST {
             surface.chain.write_time(PresentedTime {
                 frame: FrameIndex(frame),

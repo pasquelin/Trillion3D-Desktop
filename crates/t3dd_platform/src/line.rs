@@ -330,6 +330,16 @@ mod tests {
         WindowId::from_raw(t3dd_base::test_support::handle_at(index))
     }
 
+    /// A ring of `places` notices, one at least.
+    fn ring_of(places: usize) -> NoticeRing {
+        NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN))
+    }
+
+    /// Every notice `ring` holds, read in order, until it is empty.
+    fn drained(ring: &NoticeRing) -> Vec<WindowNotice> {
+        core::iter::from_fn(|| ring.pop()).collect()
+    }
+
     /// A reader that lags far behind a resize with the mouse never makes the ring lose a notice:
     /// the notices of size past its places are merged, the last winning; the notice of the
     /// destruction that follows is kept. Fault seen failing: a notice of size past the places
@@ -337,7 +347,7 @@ mod tests {
     #[test]
     fn notice_ring_never_fills_when_present_thread_lags() {
         let places = 4;
-        let ring = NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN));
+        let ring = ring_of(places);
         let id = window(3);
         let sizes = 1_000_u32;
         for width in 0..sizes {
@@ -347,10 +357,7 @@ mod tests {
                 scale: 2.0,
             });
         }
-        let mut read = Vec::new();
-        while let Some(notice) = ring.pop() {
-            read.push(notice);
-        }
+        let read = drained(&ring);
         assert_eq!(ring.lost(), 0, "no notice lost");
         assert_eq!(
             ring.merged(),
@@ -377,7 +384,7 @@ mod tests {
     #[test]
     fn the_last_size_written_is_the_last_read() {
         let places = 2;
-        let ring = NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN));
+        let ring = ring_of(places);
         let id = window(5);
         let resized = |width: u32| WindowNotice::Resized {
             id,
@@ -390,11 +397,11 @@ mod tests {
         // The reader takes one; the writer writes a newer size.
         assert!(ring.pop().is_some());
         ring.push(resized(9));
-        let mut last = None;
-        while let Some(notice) = ring.pop() {
-            last = Some(notice);
-        }
-        assert_eq!(last, Some(resized(9)), "the newest size read last");
+        assert_eq!(
+            drained(&ring).last(),
+            Some(&resized(9)),
+            "the newest size read last"
+        );
     }
 
     /// A notice of destruction that finds the ring full is kept, never lost. Fault seen failing:
@@ -402,16 +409,13 @@ mod tests {
     #[test]
     fn a_destruction_is_never_lost() {
         let places = 2;
-        let ring = NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN));
+        let ring = ring_of(places);
         let id = window(6);
         for _ in 0..places {
             ring.push(WindowNotice::Moved { id });
         }
         ring.push(WindowNotice::Destroyed { id });
-        let mut read = Vec::new();
-        while let Some(notice) = ring.pop() {
-            read.push(notice);
-        }
+        let read = drained(&ring);
         assert_eq!(read.last(), Some(&WindowNotice::Destroyed { id }));
         assert_eq!(ring.lost(), 0);
     }
@@ -422,7 +426,7 @@ mod tests {
     #[test]
     fn a_destruction_is_read_after_a_merged_size() {
         let places = 2;
-        let ring = NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN));
+        let ring = ring_of(places);
         let id = window(7);
         let resized = |width: u32| WindowNotice::Resized {
             id,
@@ -435,10 +439,7 @@ mod tests {
         // The reader takes one: the ring has room again.
         assert!(ring.pop().is_some());
         ring.push(WindowNotice::Destroyed { id });
-        let mut read = Vec::new();
-        while let Some(notice) = ring.pop() {
-            read.push(notice);
-        }
+        let read = drained(&ring);
         assert_eq!(
             read,
             [resized(1), resized(2), WindowNotice::Destroyed { id }]
@@ -458,7 +459,7 @@ mod tests {
         let places = 2;
         let id = window(8);
         for _ in 0..RACES {
-            let ring = NoticeRing::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN));
+            let ring = ring_of(places);
             let read = std::thread::scope(|scope| {
                 let writer = scope.spawn(|| {
                     for width in 0..4 {
@@ -477,7 +478,7 @@ mod tests {
                     }
                 }
                 let _ = writer.join();
-                read.extend(core::iter::from_fn(|| ring.pop()));
+                read.extend(drained(&ring));
                 read
             });
             assert_eq!(

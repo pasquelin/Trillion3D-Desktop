@@ -1040,6 +1040,15 @@ mod tests {
         (slots, slot, SharedValues::new(2), QueueTimelines::new(2, 0))
     }
 
+    /// The slot of `setup(1)`, written by a batch submitted on the first queue at `value`, with
+    /// that queue.
+    fn written_once(value: u64) -> (Arc<ReadbackSlots>, ReadSlot, SharedValues, NativeQueue) {
+        let (slots, slot, values, timelines) = setup(1);
+        let queue = timelines.queue(0).must();
+        submit(&slots, write(&slots, slot, &values).must(), queue, value);
+        (slots, slot, values, queue)
+    }
+
     fn is_ready(outcome: &Result<ReadOutcome<'_>, BridgeError>) -> bool {
         matches!(outcome, Ok(ReadOutcome::Ready(_)))
     }
@@ -1069,9 +1078,7 @@ mod tests {
     /// encoded, and the slot cannot be given up; its death frees it.
     #[test]
     fn readback_borrow_blocks_writer() {
-        let (slots, slot, values, timelines) = setup(1);
-        let queue = timelines.queue(0).must();
-        submit(&slots, write(&slots, slot, &values).must(), queue, 1);
+        let (slots, slot, values, _) = written_once(1);
         values.complete(0, 1);
         let borrow = slots.try_take(slot, &values).must();
         assert!(matches!(borrow, ReadOutcome::Ready(_)));
@@ -1105,9 +1112,7 @@ mod tests {
     /// tries until it gets the slot, and when it does, queue 0 has reached the value.
     #[test]
     fn dropped_slot_waits_for_its_writer_on_another_queue() {
-        let (slots, slot, values, timelines) = setup(1);
-        let first = timelines.queue(0).must();
-        submit(&slots, write(&slots, slot, &values).must(), first, 5);
+        let (slots, slot, values, first) = written_once(5);
         slots.abandon(slot).must();
         values.complete(1, 100);
         slots.reclaim(&values);
@@ -1253,9 +1258,7 @@ mod tests {
     #[test]
     fn borrows_and_writers_in_every_interleaving() {
         interleavings::each(&[2, 3, 1, 1], &mut |schedule| {
-            let (slots, slot, values, timelines) = setup(1);
-            let queue = timelines.queue(0).must();
-            submit(&slots, write(&slots, slot, &values).must(), queue, 1);
+            let (slots, slot, values, queue) = written_once(1);
             let mut writer = 0;
             let mut mark = None;
             let mut reader = 0;

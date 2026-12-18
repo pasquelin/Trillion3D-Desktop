@@ -8,9 +8,9 @@ publish.workspace = true
 
 [package.metadata.t3dd]
 chantier = "P2"
-design = "docs/design/presentation.md"
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
 
-# A game started by the facade (docs/design/presentation.md §12, §14, amendment 25): the modules
+# A game started by the facade (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §12, §14, amendment 25): the modules
 # `gpu`, `input`, `window` and `present` of the engine, `link` in a build for development, and the
 # module of the example, which gives each output the test pattern; the test pattern itself comes
 # from the library of `p2-image-d-essai`, written once.
@@ -50,7 +50,7 @@ t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module", features = ["referenc
 # system.
 t3dd_platform = { path = "../../crates/t3dd_platform", features = ["conformance"] }
 
-# The outputs of a game (docs/design/core.md §3.2): `t3dd-development` for a build for
+# The outputs of a game (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §3.2): `t3dd-development` for a build for
 # development, which implies `t3dd-test`, the output "test", with the module `link`; neither for
 # "production". The options `module-*` take each module of the engine the example shows with
 # (DEC-101): without one, it is not in the binary, which the weight of each module is read by.

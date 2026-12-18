@@ -1,8 +1,8 @@
 # Banc — prep-memoire
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par l'architecte de `docs/design/core.md` le 2026-11-17
-(`docs/plan/P1-bancs-preparatoires/core.md`, « Banc 2 »). Il mesure ce que coûtent le Rust
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
+porte »), demandé par l'architecte de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` le 2026-11-17
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Banc 2 »). Il mesure ce que coûtent le Rust
 sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_collections` et
 `t3dd_journal` ; il ne contient aucune logique du moteur et n'entre dans aucune crate.
 
@@ -15,7 +15,7 @@ sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_col
 | **Durée** | la première mesure, mesurée : **2 087 s de mesure** (34 min 47 s, `seconds.run` de `bench/resultats/P1/prep-memoire.json`) et 256 s de builds, de pause et d'attente (4 min 16 s, `seconds.build_cooldown_and_wait`), sous l'estimation de 50 à 65 min de mesure (voir « Durée ») ; les compléments, estimés, pas mesurés : environ 2 min de builds, 1 min de pause, l'attente, puis **20 à 30 min de mesure** |
 
 **Résultats.** La première mesure est faite (2026-11-18, commit `4979a19`, machine pas au
-repos : `bench/resultats/P1/prep-memoire.json`, lue au §12 de `docs/design/core.md`). Les deux
+repos : `bench/resultats/P1/prep-memoire.json`, lue au §12 de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`). Les deux
 compléments ne sont **pas encore mesurés** : aucun chiffre n'en est publié avant la mesure
 réelle, lancée après la relecture complète de leur code (DEC-078), sur une machine au repos.
 
@@ -452,8 +452,8 @@ threads.
 ## Les deux compléments de la mesure du 2026-11-18 (DEC-129)
 
 Demandés par la section « Suite de la mesure du 2026-11-18 » de
-`docs/plan/P1-bancs-preparatoires/core.md`, après les réponses du mainteneur aux questions 10 (a)
-et 11 (a) de `docs/design/core.md` (DEC-129), et lus avec DEC-130. Même banc, mêmes contraintes,
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, après les réponses du mainteneur aux questions 10 (a)
+et 11 (a) de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (DEC-129), et lus avec DEC-130. Même banc, mêmes contraintes,
 même partie « machine » ; ils ne refont pas la première mesure et n'écrasent pas son résultat.
 
 Depuis la racine, sur un commit, l'arbre propre, **sur une machine au repos** :
@@ -1200,7 +1200,7 @@ demande.
   lignes » annoncée, parce qu'ils offrent aussi le parcours, la capacité et les tests ; leur
   forme est celle de la demande.
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

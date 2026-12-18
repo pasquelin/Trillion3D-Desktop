@@ -857,16 +857,34 @@ fn passes_of(world: &World, passes: u32) -> Result<Vec<PropagationState>, EcsErr
         .collect()
 }
 
+/// A world that computes by levels, the entities `make` creates in it, its share and the
+/// states of a system compiled in `passes` passes.
+fn levels_world(
+    make: impl FnOnce(&mut World) -> Result<Vec<EntityHandle>, EcsError>,
+    passes: u32,
+) -> Result<
+    (
+        World,
+        Vec<EntityHandle>,
+        StorageShare,
+        Vec<PropagationState>,
+    ),
+    EcsError,
+> {
+    let mut world = world()?;
+    world.set_propagation_costs(LEVELS)?;
+    let made = make(&mut world)?;
+    let share = share_of(&world)?;
+    let states = passes_of(&world, passes)?;
+    Ok((world, made, share, states))
+}
+
 /// A pass after the first plans only on a decision its own step took (docs/design/ecs.md
 /// amendment 31 point 12): played before the first pass of its step, it plans nothing; after
 /// it, it gives the chunks of its depth. The step abandoned, the next one computes all.
 #[test]
 fn a_pass_plans_only_on_the_decision_of_its_step() -> Result<(), EcsError> {
-    let mut world = world()?;
-    world.set_propagation_costs(LEVELS)?;
-    let made = forest(&mut world)?;
-    let share = share_of(&world)?;
-    let mut four = passes_of(&world, 4)?;
+    let (mut world, made, share, mut four) = levels_world(forest, 4)?;
     play(&mut world, &share, &mut four, &[], 0, true)?;
     let moved: Vec<EntityHandle> = made.iter().step_by(3).copied().collect();
     let step = open_moved_step(&mut world, &moved, 1)?;
@@ -907,11 +925,7 @@ fn shallow_trees(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
 /// next one.
 #[test]
 fn the_comparison_counts_the_passes_with_work() -> Result<(), EcsError> {
-    let mut world = world()?;
-    world.set_propagation_costs(LEVELS)?;
-    let made = shallow_trees(&mut world)?;
-    let share = share_of(&world)?;
-    let mut eight = passes_of(&world, 8)?;
+    let (mut world, made, share, mut eight) = levels_world(shallow_trees, 8)?;
     let blocks = play(&mut world, &share, &mut eight, &[], 0, true)?;
     assert!(
         blocks
@@ -1012,15 +1026,16 @@ fn play_shared(
 fn propagation_same_on_any_count_of_workers() -> Result<(), EcsError> {
     for scene in 0..2 {
         for workers in [1_u32, 2, 3, 8, 64] {
-            let mut world = world()?;
-            world.set_propagation_costs(LEVELS)?;
-            let made = if scene == 0 {
-                one_tree(&mut world, 11, 3000)?
-            } else {
-                shared::forest(&mut world, 13, 200, 2000)?
-            };
-            let share = share_of(&world)?;
-            let mut passes = passes_of(&world, 8)?;
+            let (mut world, made, share, mut passes) = levels_world(
+                |world| {
+                    if scene == 0 {
+                        one_tree(world, 11, 3000)
+                    } else {
+                        shared::forest(world, 13, 200, 2000)
+                    }
+                },
+                8,
+            )?;
             play_shared(&mut world, &share, &mut passes, &[], 0, workers)?;
             assert!(is_exact(&mut world, &made)?, "{scene} {workers}");
             for turn in 1..4_u16 {
@@ -1213,11 +1228,7 @@ fn the_node_of_the_propagation_allocates_nothing() -> Result<(), EcsError> {
 /// computed, every placement exact (docs/design/ecs.md amendment 31 point 12).
 #[test]
 fn every_pass_plans_at_the_version_of_its_node() -> Result<(), EcsError> {
-    let mut world = world()?;
-    world.set_propagation_costs(LEVELS)?;
-    let made = forest(&mut world)?;
-    let share = share_of(&world)?;
-    let mut four = passes_of(&world, 4)?;
+    let (mut world, made, share, mut four) = levels_world(forest, 4)?;
     for turn in 0..3_u16 {
         let moved: Vec<EntityHandle> = made
             .iter()
