@@ -29,7 +29,7 @@ use crate::graphs::RenderGraphs;
 /// (`render-graph.md` amendment 2 point 3 (a)).
 pub(crate) const OWNER_PREFIX_RENDER_GRAPH: u64 = 0x01;
 /// Fixed (format): the bits of the owner under its prefix.
-const OWNER_BITS: u32 = 56;
+pub(crate) const OWNER_BITS: u32 = 56;
 /// Fixed (format): the bits of the number of the form, under the place of its output.
 const FORM_BITS: u32 = 36;
 /// Fixed (format): the mask of the number of the form.
@@ -115,7 +115,7 @@ impl ShapeLedger {
                 pipelines: pipelines.collect(),
             }));
             if let Some(replaced) = replaced {
-                self.owe_release(replaced);
+                self.owed.push_back(released(replaced));
             }
         }
     }
@@ -125,16 +125,8 @@ impl ShapeLedger {
         if let Some(live) = self.live.get_mut(slot).and_then(Option::take)
             && self.taken
         {
-            self.owe_release(live);
+            self.owed.push_back(released(live));
         }
-    }
-
-    /// Owes the release of `live`.
-    fn owe_release(&mut self, live: LiveShape) {
-        self.owed.push_back(Owed::Released(ShapeReleased {
-            device: live.device,
-            owner: live.owner,
-        }));
     }
 
     /// Whether the interrupted compilation of the output at `slot` starts again of itself: during a
@@ -157,37 +149,19 @@ impl ShapeLedger {
         }
     }
 
-    /// The places of the outputs a form is in place on, in their order.
-    fn live_places(&self) -> impl Iterator<Item = usize> + '_ {
-        self.live
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, live)| live.map(|_| slot))
-    }
-
-    /// Owes again every form in place, in the order of the outputs, for a taker that starts:
-    /// `listed` holds the pipelines of the form in place of each output, by its place.
-    fn owe_every_live(&mut self, listed: Vec<(usize, Box<[PipelineId]>)>) {
-        self.owed.clear();
-        for (slot, pipelines) in listed {
-            let Some(Some(live)) = self.live.get(slot).copied() else {
-                continue;
-            };
-            self.owed.push_back(Owed::Placed(ShapePipelines {
-                device: live.device,
-                owner: live.owner,
-                pipelines,
-            }));
-        }
-    }
-
     /// Owes the release of every form in place: the module stops.
     fn owe_every_release(&mut self) {
-        let live: Vec<LiveShape> = self.live.iter_mut().filter_map(Option::take).collect();
-        for live in live {
-            self.owe_release(live);
-        }
+        self.owed
+            .extend(self.live.iter_mut().filter_map(Option::take).map(released));
     }
+}
+
+/// The release of the form `live`, as it is owed to the depot.
+fn released(live: LiveShape) -> Owed {
+    Owed::Released(ShapeReleased {
+        device: live.device,
+        owner: live.owner,
+    })
 }
 
 /// What the module reads and says of the window of loading and its depot: the host's, by its
@@ -281,27 +255,36 @@ impl GraphLoading {
             graphs.shapes.owed.clear();
             return;
         }
-        let listed = graphs
-            .shapes
-            .live_places()
-            .filter_map(|slot| Some((slot, graphs.pipelines_in_place(slot)?)))
-            .collect();
-        graphs.shapes.owe_every_live(listed);
+        // A new taker is owed every form in place again, in the order of the outputs.
+        graphs.shapes.owed.clear();
+        for slot in 0..graphs.shapes.live.len() {
+            let Some(Some(live)) = graphs.shapes.live.get(slot).copied() else {
+                continue;
+            };
+            let Some(pipelines) = graphs.pipelines_in_place(slot) else {
+                continue;
+            };
+            graphs.shapes.owed.push_back(Owed::Placed(ShapePipelines {
+                device: live.device,
+                owner: live.owner,
+                pipelines,
+            }));
+        }
     }
 
     /// After the outputs of `graphs` are served: what is owed posted in its order, until the depot
     /// is full; then, the window open, the outputs that still compile or wait said, and the window
     /// said done once none does and nothing is owed.
     pub(crate) fn after(&mut self, graphs: &mut RenderGraphs) {
-        let compiling = graphs.compiling();
-        let ledger = &mut graphs.shapes;
-        self.post_owed(ledger);
-        let Some(epoch) = ledger.window else {
+        self.post_owed(&mut graphs.shapes);
+        let Some(epoch) = graphs.shapes.window else {
             return;
         };
+        // Counted only with a window open: the outputs are not walked when none is.
+        let compiling = graphs.compiling();
         self.side.set_pending(compiling);
         if compiling == 0
-            && ledger.owed.is_empty()
+            && graphs.shapes.owed.is_empty()
             && self.given_back.is_none()
             && self.said != epoch
         {

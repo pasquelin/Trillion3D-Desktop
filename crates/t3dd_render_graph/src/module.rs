@@ -140,8 +140,8 @@ impl ModuleDefinition for RenderGraphModule {
             device_footprints(),
             clock,
         );
-        graphs.set_service(context.opener().service_requester());
         let opener = context.opener();
+        graphs.set_service(opener.service_requester());
         let loading = GraphLoading::new(Box::new(HostSide {
             hold: opener.loading_hold()?,
             watch: opener.loading_watch(),
@@ -154,7 +154,7 @@ impl ModuleDefinition for RenderGraphModule {
                 settings,
                 clock,
             },
-            opener: context.opener().clone(),
+            opener: opener.clone(),
             clock,
             emitters: Emitters {
                 compiled: context.emitter(crate::commands::COMPILED.name)?,

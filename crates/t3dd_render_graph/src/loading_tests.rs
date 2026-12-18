@@ -12,7 +12,7 @@ use t3dd_gpu::{
 };
 use t3dd_module::{DepotFull, LoadingPhase};
 
-use super::{GraphLoading, LoadingSide, OWNER_PREFIX_RENDER_GRAPH};
+use super::{GraphLoading, LoadingSide, OWNER_BITS, OWNER_PREFIX_RENDER_GRAPH};
 use crate::compile_work::CompileEnd;
 use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::declare::{PassSet, ReadStage};
@@ -26,8 +26,6 @@ use crate::version::VersionCell;
 const PLACES: usize = 4;
 /// Fixed (test): no room counted: the depot takes everything.
 const ROOMY: usize = usize::MAX;
-/// Fixed (test): the bits of the owner under its prefix.
-const UNDER_PREFIX: u32 = 56;
 
 /// The window and the depot as the test plays them: shared with the module's side.
 struct Played {
@@ -230,7 +228,7 @@ fn compiled_shape_is_posted_with_its_pipelines() {
         panic!("one shape posted: {posted:?}");
     };
     assert_eq!(pipelines, &[pipeline(3), pipeline(5)]);
-    assert_eq!(owner >> UNDER_PREFIX, OWNER_PREFIX_RENDER_GRAPH);
+    assert_eq!(owner >> OWNER_BITS, OWNER_PREFIX_RENDER_GRAPH);
 }
 
 /// `dropped_variant_is_posted_released` (amendment 2 point 3 (b)): a form replaced — no variant is
