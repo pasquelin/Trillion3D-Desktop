@@ -176,7 +176,7 @@ modèles arrivent avec P8 (DEC-180, DEC-339).
 |-------|-------|
 | `BatchedNetwork` | poids partagés (fichier cuit : en-tête, couches pleines, activations, échelles), exécuté sur un **lot de N personnages** : chaque couche devient un produit matrice × matrice (N colonnes) au lieu de N produits matrice × vecteur |
 | chemin CPU | Rust, séries SIMD de `t3dd_math` sur des tuiles de la matrice des poids ; aucune bibliothèque d'inférence dans le jeu |
-| chemin GPU | **demande ouverte à `032`** (§13.3), avec repli : le chemin CPU sert seul, le chemin GPU est bloqué et visible ; cible : les trois chemins de produit de matrices de `032-image-temporelle-et-montee-en-resolution` §3.33 (`matrix` par matrices coopératives, `vector`, repli), écrits une fois et partagés (demande, §13.3) ; résultat au pas suivant |
+| chemin GPU | **accordé par `032`** (§13.3 bis de sa partie 017 : module Slang commun `t3dd_matmul.slang`, lot L13 de 032) ; tant que ce lot n'est pas fusionné, le chemin CPU sert seul et le chemin GPU est bloqué et visible ; cible : les trois chemins de produit de matrices de `032-image-temporelle-et-montee-en-resolution` §3.33 (`matrix` par matrices coopératives, `vector`, repli), écrits une fois et partagés (demande, §13.3) ; résultat au pas suivant |
 | `LearnedController` | un contrôleur : entrées (traits comme §3.28, trajectoire), sortie (pose locale du lot, ou choix d'échantillon pour l'apprentissage de recherche), niveaux de réseaux par distance, programme de repli déclaré |
 | budget | nœuds enfants du nœud de famille `anim_pose` (`ordonnanceur.md` §3.7), comptés dans son budget (EX-48) |
 | classe | **toujours B** : un réseau en virgule flottante n'est pas identique entre CPU, GPU et architectures (étude 004 §3.4) |
