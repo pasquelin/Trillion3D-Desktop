@@ -106,7 +106,7 @@ capteur, visité par deux clients, piloté par commandes.
 1. Relire l'étude ; lancer les bancs `prep-*` ; choisir par banc les bibliothèques de liaison.
 2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-suivi/RAPPORT-P11.md`, puis **STOP-chantier**.
+4. `docs/specs/000-etudes/suivi/RAPPORT-P11.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

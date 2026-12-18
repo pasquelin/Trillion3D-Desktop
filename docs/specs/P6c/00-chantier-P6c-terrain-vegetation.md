@@ -4,7 +4,7 @@
 |---|---|
 | **But** | Un terrain à la taille d'un monde ouvert et une végétation par millions d'instances, qui tiennent dans le budget d'une frame, se modifient dans l'éditeur et se streament avec le monde. |
 | **Spec d'entrée** | `terrain-et-vegetation.md` — **à écrire** au début du chantier (lecture de l'app de référence, selon le gabarit ; elle peut être scindée en deux) ; à connaître : `monde.md`, `renderer-shading-et-eclairage.md` |
-| **Référence Trillion3D** | `docs/specs/000-etudes-generales/trillion3d-terrain-et-vegetation.md` (terrain, végétation, monde découpé, journal des difficultés) ; `trillion3d-geometrie-et-lod.md` (LOD, HLOD), `trillion3d-niveaux-de-rendu.md` (groupe `foliage`) |
+| **Référence Trillion3D** | `docs/specs/000-etudes/trillion3d-terrain-et-vegetation.md` (terrain, végétation, monde découpé, journal des difficultés) ; `trillion3d-geometrie-et-lod.md` (LOD, HLOD), `trillion3d-niveaux-de-rendu.md` (groupe `foliage`) |
 | **Designs à produire** | `terrain.md`, `vegetation.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6 validé ; s'appuie sur P3 (rendu), P3c (ombres, lumière indirecte, ciel), P4 (cook, streaming, niveaux de détail) et P6 (partition du monde, `f64`, rendu relatif à la caméra) |
@@ -52,7 +52,7 @@ provisoire (DEC-015).
 Première étape du chantier, par un agent lecteur-spec : `docs/specs/P6c/030-terrain-et-vegetation/etude-reference.md`,
 selon le gabarit. Modules à lire : voir `docs/regles/carte-lecture-reference.md`. Lancer de l'app de référence est
 permis pour observer un comportement visible (DEC-068). Aucune spec de l'app de référence n'existe encore
-pour ces sujets (`docs/specs/000-etudes-generales/trillion3d-terrain-et-vegetation.md`, section 11).
+pour ces sujets (`docs/specs/000-etudes/trillion3d-terrain-et-vegetation.md`, section 11).
 
 Ce qu'elle doit établir, côté de l'app de référence : comment le terrain est représenté, découpé et
 streamé, et ce qui est refait à chaque frame ; ce que coûtent les niveaux de détail et les
@@ -148,7 +148,7 @@ indirects et instanciation pour les millions d'instances.
    `trillion3d-terrain-et-vegetation.md` (T3D-11).
 2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer, comparer avec l'app de référence.
-4. `docs/specs/000-suivi/RAPPORT-P6c.md`, puis **STOP-chantier**.
+4. `docs/specs/000-etudes/suivi/RAPPORT-P6c.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

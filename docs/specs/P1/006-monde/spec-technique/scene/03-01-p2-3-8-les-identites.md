@@ -187,7 +187,7 @@ quatre choses.
    document.
 4. **Document partiel** : le modèle du document sait qu'une tranche n'est pas chargée ; éditer un
    objet d'une tranche absente la charge d'abord. Le calendrier (quelles tranches, quand) est à
-   P6, avec la question « éditer un monde plus grand que ce qui est chargé » de `docs/specs/000-suivi/ETAT.md`.
+   P6, avec la question « éditer un monde plus grand que ce qui est chargé » de `docs/specs/000-etudes/suivi/ETAT.md`.
 
 La disposition des sources (tranches par identifiant) et celle du monde cuit (cellules par
 position) sont **indépendantes** : un objet qui bouge change de cellule à la cuisson, jamais de

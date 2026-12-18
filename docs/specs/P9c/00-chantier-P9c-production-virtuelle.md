@@ -116,7 +116,7 @@ simulée envoyée en OpenTrackIO et lisent un code temporel enregistré, piloté
 1. Faire relire les brevets de la production virtuelle par un conseil ; relire l'étude ; lancer les bancs `prep-*`.
 2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-suivi/RAPPORT-P9c.md`, puis **STOP-chantier**.
+4. `docs/specs/000-etudes/suivi/RAPPORT-P9c.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

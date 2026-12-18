@@ -113,7 +113,7 @@ commandes.
 1. Relire la spec ; lever les `[à vérifier]` décisifs.
 2. Rédiger le design, relecture de conformité, **STOP-design**.
 3. Après validation : implémenter par lots, mesurer, comparer avec l'app de référence.
-4. `docs/specs/000-suivi/RAPPORT-P6.md`, puis **STOP-chantier**.
+4. `docs/specs/000-etudes/suivi/RAPPORT-P6.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

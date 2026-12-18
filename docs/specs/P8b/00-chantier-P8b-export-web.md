@@ -130,7 +130,7 @@ Exemple : l'export de `examples/p7-jeu`.
    **STOP-design**.
 3. Après validation, et après accord du mainteneur sur les demandes à Trillion3D :
    implémenter par lots, mesurer.
-4. `docs/specs/000-suivi/RAPPORT-P8b.md`, puis **STOP-chantier**.
+4. `docs/specs/000-etudes/suivi/RAPPORT-P8b.md`, puis **STOP-chantier**.
 
 ## Engagements reçus d'autres designs
 

@@ -40,7 +40,7 @@ Le brief ne donnait aucun chantier à ces trois sujets, alors qu'il en citait de
 | Design | Contenu | Crate |
 |--------|---------|-------|
 | `animation.md` | Squelettes, clips et leur compression, évaluation de pose en parallèle, mélange, machines d'état décrites en données, événements d'animation, cinématique inverse, reciblage entre squelettes, animation procédurale, ragdoll couplé à la physique, inerte et actif (DEC-133), avec pour défauts les réglages du ragdoll de Trillion3D au moment du chantier et un banc qui rejoue les mêmes scènes dans les deux moteurs (DEC-134), visages, skinning calculé sur GPU, vecteurs de mouvement, niveaux de détail des personnages animés (DEC-138 : ce que la géométrie virtualisée de P10 ne prend pas ; maillages simplifiés au cook de P4, réduction du nombre d'os et de la fréquence d'évaluation avec la distance, sans saut visible). Le squelette et les poids de peau automatiques partent d'un algorithme ; un modèle de P8c ne le remplace qu'à la mesure (DEC-135) | `t3dd_animation` |
-| `particules.md` (DEC-139) | Émetteurs et simulation des particules sur GPU, rendu en peu de lots (billboards, maillages, rubans), tri et transparence raccordés à `image-finale.md` (P3c), collisions et forces (physique de P5, vent de P6c), éclairage par la lumière de P3c, événements vers le son et le jeu, budgets par niveau de rendu ; ce que le web accepte à l'export. Entrée : l'étude `docs/specs/000-etudes-generales/trillion3d-particules.md` ; la spec de l'app de référence `particules.md` est à écrire au début du chantier | `t3dd_particles` |
+| `particules.md` (DEC-139) | Émetteurs et simulation des particules sur GPU, rendu en peu de lots (billboards, maillages, rubans), tri et transparence raccordés à `image-finale.md` (P3c), collisions et forces (physique de P5, vent de P6c), éclairage par la lumière de P3c, événements vers le son et le jeu, budgets par niveau de rendu ; ce que le web accepte à l'export. Entrée : l'étude `docs/specs/000-etudes/trillion3d-particules.md` ; la spec de l'app de référence `particules.md` est à écrire au début du chantier | `t3dd_particles` |
 | `audio.md` | Lecture de sons et de musiques, mixage par bus, spatialisation 3D, streaming des fichiers longs, thread dédié à faible latence, contrat entre le jeu et l'audio | `t3dd_audio` |
 | `interface-de-jeu.md` (validé en P3b) | Les lots propres aux jeux, que P3b a laissés : menus et HUD d'un jeu, liaison avec le code de jeu, interface placée dans le monde, modèle convertible vers le web à l'export. Si ces lots demandent de modifier le design, c'est par amendement validé. | `t3dd_ui` |
 
@@ -210,7 +210,7 @@ séquenceur en arrivant à ce chantier**, études en main.
    visages, que DEC-024 demande : sa section 15 dit quoi compléter.
 2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-suivi/RAPPORT-P6b.md`, puis **STOP-chantier**.
+4. `docs/specs/000-etudes/suivi/RAPPORT-P6b.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

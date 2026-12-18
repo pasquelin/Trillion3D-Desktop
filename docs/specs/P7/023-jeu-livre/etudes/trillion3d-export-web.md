@@ -235,8 +235,8 @@ moteur ; ce que dit l'éditeur du moteur reste donc vrai du commit épinglé, pa
 
 ## 8. Correspondance Trillion3D Desktop → Trillion3D
 
-Du côté Trillion3D Desktop, je n'ai lu que `AGENTS.md`, `docs/specs/000-suivi/decisions.md`, `risques.md`, `P7-code-de-jeu.md`,
-`docs/regles/04-stack-imposee.md` et `docs/specs/000-suivi/ETAT.md` : le détail des specs (`docs/specs/`)
+Du côté Trillion3D Desktop, je n'ai lu que `AGENTS.md`, `docs/specs/000-etudes/suivi/decisions.md`, `risques.md`, `P7-code-de-jeu.md`,
+`docs/regles/04-stack-imposee.md` et `docs/specs/000-etudes/suivi/ETAT.md` : le détail des specs (`docs/specs/`)
 n'est pas lu. Les lignes « côté Trillion3D Desktop » sont donc génériques `[à vérifier contre les designs
 quand ils existent]`. « Sous-ensemble exportable » = ce qui a un équivalent à gauche de « Forme ».
 

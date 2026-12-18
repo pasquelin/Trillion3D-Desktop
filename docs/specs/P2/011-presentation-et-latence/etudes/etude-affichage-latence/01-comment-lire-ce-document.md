@@ -23,7 +23,7 @@ Mots expliqués une fois : **latence** (du geste du joueur au premier pixel qui 
 
 ## 1. Ce que le mainteneur a décidé, et la question que l'étude tranche
 
-Décisions qui bornent le sujet (`docs/specs/000-suivi/decisions.md`) :
+Décisions qui bornent le sujet (`docs/specs/000-etudes/suivi/decisions.md`) :
 
 - **DEC-148** : la machine du mainteneur n'est pas une référence. Windows, Xbox, Linux, Android,
   macOS, iOS, PlayStation sont des cibles à égalité, avec tous les écrans et tous les matériels ;

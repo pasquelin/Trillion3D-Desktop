@@ -3,7 +3,7 @@ Index : [etude-p1-ecs.md](../etude-p1-ecs.md)
 
 ## 1. Ce que le mainteneur a décidé, et la question
 
-Décisions qui touchent ce sujet [source : `docs/specs/000-suivi/decisions.md`, lues ce jour] :
+Décisions qui touchent ce sujet [source : `docs/specs/000-etudes/suivi/decisions.md`, lues ce jour] :
 
 - DEC-101 : tout est un module ; un module éteint ne coûte rien, un module non choisi n'est pas
   dans le jeu livré. Le monde, la réflexion et le placement sont le socle.

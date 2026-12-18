@@ -15,4 +15,4 @@ Source : `docs/specs/P1/00-tableaux-des-lots/04-01-4-incoherences-entre-les-14.m
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

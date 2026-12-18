@@ -80,7 +80,7 @@ Index : [renderer.md](../renderer.md)
 
 Le mainteneur, absent la nuit du 2026-12-13 au 14, a délégué la validation de ce design à l'agent qui
 conduit (DEC-317). **L'agent qui conduit a tranché chaque question par la recommandation (a)**
-(DEC-090) ; ces choix sont consignés ici et dans `docs/specs/000-suivi/ETAT.md`, et le mainteneur peut les
+(DEC-090) ; ces choix sont consignés ici et dans `docs/specs/000-etudes/suivi/ETAT.md`, et le mainteneur peut les
 reprendre à son retour. **La question 10 reste posée au mainteneur** : elle porte sur une porte, que
 seul le mainteneur franchit. **La question 12** (la tonalité par défaut, P-R3) lui est posée dans le
 même questionnaire. **Le mainteneur doit aussi revoir**, même tranchée : la question 8 (une perte

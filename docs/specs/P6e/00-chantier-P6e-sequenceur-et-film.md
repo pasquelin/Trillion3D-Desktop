@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Faire du moteur un outil de cinéma et de vidéo : un séquenceur à pistes, des caméras de cinéma, un rendu image par image hors du temps réel, une file de rendu, l'export (images EXR, suites d'images, vidéo), des passes de composition et une gestion des couleurs de bout en bout, avec la ferme de calcul pour les longs rendus. |
-| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md`. À connaître : `docs/specs/000-etudes-generales/trillion3d-sequenceur-et-navigation.md` (partie A : notions du séquenceur web) |
+| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md`. À connaître : `docs/specs/000-etudes/trillion3d-sequenceur-et-navigation.md` (partie A : notions du séquenceur web) |
 | **Études d'entrée** | `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-image-temporelle.md`, `etude-animation.md`, `etude-multijoueur.md` |
 | **Designs à produire** | `sequenceur.md`, `rendu-film.md`, `sorties-et-couleur.md` |
 | **Porte** | **STOP-design** après chaque design, et un **conseil en brevets du séquenceur avant le premier design** (DEC-184). |
@@ -129,7 +129,7 @@ et une caméra de cinéma, rendue image par image en EXR et en AV1, pilotée par
 1. Faire relire les brevets du séquenceur par un conseil ; relire l'étude ; lancer les bancs `prep-*`.
 2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-suivi/RAPPORT-P6e.md`, puis **STOP-chantier**.
+4. `docs/specs/000-etudes/suivi/RAPPORT-P6e.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

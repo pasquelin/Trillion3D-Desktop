@@ -6,7 +6,7 @@ ne vaut rien.
 
 ## À lire
 
-1. `AGENTS.md` et `docs/specs/000-suivi/ETAT.md`.
+1. `AGENTS.md` et `docs/specs/000-etudes/suivi/ETAT.md`.
 2. Le brief du chantier : critères à mesurer et bancs attendus.
 3. `docs/regles/05-criteres-chiffres.md` : critères, méthodes, règles de mesure.
 4. `docs/regles/08-machine-de-reference.md` : la machine et le protocole sur portable.
@@ -19,7 +19,7 @@ ne vaut rien.
 |---------|---------|
 | `bench/<nom>/` | le banc et sa fiche `README.md` selon le gabarit |
 | `bench/resultats/<P#>/<nom>.json` | le résultat : machine, OS, commit, commande, date, paramètres, métriques |
-| `docs/specs/000-suivi/RAPPORT-P#.md` | le rapport du chantier, selon le gabarit |
+| `docs/specs/000-etudes/suivi/RAPPORT-P#.md` | le rapport du chantier, selon le gabarit |
 | `bench/<nom>/`, avant un design | un banc préparatoire, à la demande d'un architecte : il ne mesure que des bibliothèques tierces ou des appels de la plateforme, ne contient aucune logique du moteur et n'entre dans aucune crate (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ») |
 
 ## Règles de mesure

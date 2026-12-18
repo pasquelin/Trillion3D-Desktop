@@ -11,7 +11,7 @@
 
 Sources de ce design, lues le 2026-11-17 : les specs ci-dessus ; `docs/specs/P1/00-chantier-P1-coeur.md` (y
 compris « Reçu de P0 » et « Des modules que le projet choisit », DEC-101) ;
-`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` et `docs/specs/000-suivi/RAPPORT-P0.md` ; les décisions DEC-091 à
+`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` et `docs/specs/000-etudes/suivi/RAPPORT-P0.md` ; les décisions DEC-091 à
 DEC-101 ; le source des candidates (registre de Cargo, versions citées en §10) ; le source
 de la bibliothèque de maths de Trillion3D (`packages/math/rust` du dépôt du moteur web,
 commit `4daee7ff4c`, lecture seule) ; des recherches sur le web citées là où elles servent.

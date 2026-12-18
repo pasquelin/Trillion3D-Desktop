@@ -13,4 +13,4 @@ Source : `docs/specs/P1/00-tableaux-des-lots/02-01-2-ordre-de-lancement.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

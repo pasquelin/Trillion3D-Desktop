@@ -17,4 +17,4 @@ Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p10-1-3-ordonnanceur-md-14.md
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

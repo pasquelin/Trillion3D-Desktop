@@ -19,7 +19,7 @@
 ## 16. Actions et états pilotables
 
 ### case the-index-and-the-head-of-the-specs-are-no-specs | tool: -
-=== docs/specs/000-etudes-generales/index-des-etudes.md
+=== docs/specs/000-etudes/index-des-etudes.md
 # Index
 === docs/specs/P1/001-core/etude-reference.md
 # Head
@@ -108,7 +108,7 @@
 ## 16. Validation
 
 ### case the-index-of-the-designs-is-no-design | tool: -
-=== docs/specs/000-etudes-generales/index-des-designs.md
+=== docs/specs/000-etudes/index-des-designs.md
 # Designs
 
 ### case a-study-with-its-note | tool: - | report: studies

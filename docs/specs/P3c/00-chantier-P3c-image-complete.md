@@ -176,7 +176,7 @@ sortie à grande plage dynamique sur l'écran de la machine (T-RND-16, `[à vér
    `trillion3d-lumiere-et-reflets.md` (T3D-11).
 2. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, en parallèle, mesurer, comparer avec l'app de référence.
-4. `docs/specs/000-suivi/RAPPORT-P3c.md`, puis **STOP-chantier**.
+4. `docs/specs/000-etudes/suivi/RAPPORT-P3c.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

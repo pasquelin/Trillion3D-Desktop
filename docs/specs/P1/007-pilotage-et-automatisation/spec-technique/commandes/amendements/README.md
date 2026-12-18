@@ -128,7 +128,7 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [099.md](099.md) | 5 | Amendement 99, « L'outil t3dd tel que la première passe de commandes-L6 l'écrit » — validé par l'agent qui conduit le 2026-12-14 (DEC-233), après … |
 | [099-2.md](099-2.md) | 32 | suite : 1 / L'outil prend la façade (t3dd_engine::start, genre tool, profil headless, option federation de la façade), comme l'hôte de réglages … |
 | [099-3.md](099-3.md) | 8 | suite : 28 / La conformité de la tête e09e64108 (décisions de l'agent qui conduit, 2026-12-14) : (a) la documentation de la crate ne lie plus d'élément … |
-| [099-4.md](099-4.md) | 5 | suite : Reste au lot, et le lot qui le porte (suivi dans docs/specs/000-suivi/ETAT.md) : le branchement des project.* sur t3dd_project (treize commandes, leurs … |
+| [099-4.md](099-4.md) | 5 | suite : Reste au lot, et le lot qui le porte (suivi dans docs/specs/000-etudes/suivi/ETAT.md) : le branchement des project.* sur t3dd_project (treize commandes, leurs … |
 | [101.md](101.md) | 13 | Amendement 101, « Un sujet nommé par le chemin de sa constante (note jumelle) » — Validé par la session des doublons le 2026-12-14, pendant l'absence … |
 | [102.md](102.md) | 15 | Amendement 102, « Le dossier du moteur chez l'utilisateur et les statuts de sortie du terminal, écrits une fois plus bas » — Validé par la session … |
 | [103.md](103.md) | 14 | Amendement 103, « Le nom de l'outil écrit une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, … |

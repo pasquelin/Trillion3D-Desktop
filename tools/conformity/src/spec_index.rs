@@ -1,4 +1,4 @@
-//! The index of the specs, `docs/specs/000-etudes-generales/index-des-etudes.md`, and the head of
+//! The index of the specs, `docs/specs/000-etudes/index-des-etudes.md`, and the head of
 //! the specs of P1, `docs/specs/P1/001-core/etude-reference.md`, written from the specs themselves (`dev.spec_index.generate`): their
 //! defects, how serious, the defaults D1 to D16 they cite. Their fixed texts are the templates
 //! `templates/spec-index.md` and `templates/spec-head.md`, and the specs they list, in their
@@ -13,7 +13,7 @@ use crate::layout::{REFERENCE_STUDY, SPECS_FOLDER};
 use crate::text::numbered_lines;
 
 /// The index, relative to the root of the repository.
-pub const SPEC_INDEX: &str = "docs/specs/000-etudes-generales/index-des-etudes.md";
+pub const SPEC_INDEX: &str = "docs/specs/000-etudes/index-des-etudes.md";
 
 /// The head of the specs of P1, relative to the root of the repository.
 pub const SPEC_HEAD: &str = "docs/specs/P1/001-core/etude-reference.md";

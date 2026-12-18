@@ -14,4 +14,4 @@ Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p6-suite-passes-de-lt-core-md
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

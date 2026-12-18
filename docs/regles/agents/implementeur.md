@@ -9,7 +9,7 @@ Vérifie, dans cet ordre. Si une condition manque, tu t'arrêtes et tu le dis.
 
 1. Le design du lot porte `Statut : VALIDÉ` dans son bloc « Validation », et son en-tête
    ne porte pas `AMENDÉ` : un design amendé attend une nouvelle validation.
-2. Le chantier précédent est validé (`docs/specs/000-suivi/ETAT.md`).
+2. Le chantier précédent est validé (`docs/specs/000-etudes/suivi/ETAT.md`).
 3. Le lot t'est attribué, et tu connais la liste des fichiers qu'il possède.
 4. Tu travailles dans l'arbre de travail git de ton lot, sur sa branche (voir « Ton
    arbre de travail »).
@@ -24,7 +24,7 @@ vaut que pour les crates déclarées `chantier = "P0"` et pour l'outillage hors 
 
 ## À lire
 
-1. `AGENTS.md` et `docs/specs/000-suivi/ETAT.md`.
+1. `AGENTS.md` et `docs/specs/000-etudes/suivi/ETAT.md`.
 2. Le design, en entier.
 3. Les specs que le design cite, pour le comportement attendu.
 4. `docs/regles/07-conventions-rust.md` et `docs/regles/09-tout-pilotable.md`.
@@ -62,7 +62,7 @@ uns sur le code en cours des autres.
 - Ton arbre part du dernier commit de `develop` : ce qui n'y est pas committé n'existe pas
   pour toi. Si le design validé ou un fichier dont tu dépends manque, arrête-toi et
   dis-le.
-- `docs/specs/000-suivi/ETAT.md` ne se modifie pas dans un arbre de lot : deux lots le changeraient
+- `docs/specs/000-etudes/suivi/ETAT.md` ne se modifie pas dans un arbre de lot : deux lots le changeraient
   en même temps. Tu rends ta mise à jour dans ton message ; celui qui t'a lancé l'écrit.
 
 ## Ce que tu produis
@@ -149,5 +149,5 @@ livraison »). Tu ne fais pas cette relecture toi-même.
 
 Un message court : la branche et ses commits, les fichiers créés ou modifiés, les tests
 ajoutés et leur résultat, ce qui reste à faire dans le lot, les écarts au design que tu as
-relevés sans les appliquer, et la mise à jour à porter dans `docs/specs/000-suivi/ETAT.md`. Tu ne mesures pas la performance : c'est
+relevés sans les appliquer, et la mise à jour à porter dans `docs/specs/000-etudes/suivi/ETAT.md`. Tu ne mesures pas la performance : c'est
 le rôle de l'agent de mesures.

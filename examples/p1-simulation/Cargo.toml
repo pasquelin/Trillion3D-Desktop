@@ -20,7 +20,7 @@ requires = []
 initial-state = { development = "on", shipped = "on" }
 definition = "world_demo::MODULE"
 
-# Every dependency the lots that write in this example need, written once here (docs/specs/000-suivi/
+# Every dependency the lots that write in this example need, written once here (docs/specs/000-etudes/suivi/
 # P1-lots.md §3.3): the facade and the contract of the modules, the allocator its generated list
 # installs, the world (`world_demo`), the loop and its output stages (`output_stage`), the
 # commands, the settings, the reflection, the maths of the moves of the world and the journal

@@ -24,7 +24,7 @@ Design et lot : $ARGUMENTS
 4. Confie ensuite la relecture du code final au sous-agent `conformite`.
 5. Lance `tools/check.sh` dans l'arbre du lot.
 6. Si tout passe, fusionne la branche du lot dans `develop` (DEC-079, DEC-089), repasse les
-   contrôles sur `develop`, mets `docs/specs/000-suivi/ETAT.md` à jour dans le dossier principal et committe.
+   contrôles sur `develop`, mets `docs/specs/000-etudes/suivi/ETAT.md` à jour dans le dossier principal et committe.
    Rends compte : la branche du lot et ses commits, fichiers touchés, tests, compte rendu
    de la relecture complète, écarts au design relevés sans être appliqués. Pousse
    ensuite `develop` (DEC-085, DEC-089) : `develop` seulement, jamais une branche de lot,
