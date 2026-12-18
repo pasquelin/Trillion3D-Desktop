@@ -147,7 +147,7 @@ par `frame.md` ; ce module n'en pose que le défaut (table de §3.17 : `anim_pos
 | `anim.warp.max_speed_ratio` | `f32` | 1,5 ; 0 = sans borne | 0 à 10 | — | projet ; `simulation` | immédiat | — |
 | `anim.warp.max_turn_rate_dps` | `f32` | 360 | 0 à 3 600 | °/s | projet ; `simulation` | immédiat | — |
 | `anim.retarget.confidence_threshold` | `f32` | 0,7 | 0 à 1 | — | utilisateur | immédiat | — |
-| `anim.ragdoll.*` (profils de réflexes : gains par partie, durées de fondu, seuils ; le retard avec la physique est `physics.ragdoll.*` de `027`) | profils nommés | **Trillion3D au moment du chantier** (DEC-134) | déclarées par réglage | — | projet | immédiat | — |
+| `anim.ragdoll.*` (profils de réflexes : choix d'un profil de pilotage de `027` par partie du corps, durées de fondu, seuils ; le retard avec la physique est `physics.ragdoll.*` de `027`) | profils nommés | **Trillion3D au moment du chantier** (DEC-134) | déclarées par réglage | — | projet | immédiat | — |
 | `anim.face.zero_threshold` | `f32` | 1/1024 | 0 à 0,1 | — | projet | immédiat | — |
 | `anim.match.neighbourhood_s` | `f32` | 0,333 (Traverse 2026, Holden) | 0 à 2 | s | projet | immédiat | — |
 | `anim.match.continue_bias` | `f32` | 0,01, à mesurer | 0 à 1 | coût | projet | immédiat | — |

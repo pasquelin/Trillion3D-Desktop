@@ -78,7 +78,7 @@ fonctions compilées ; il n'y a rien à interpréter (D9).
 |--------|-------|
 | états | `u16` ; chaque état référence une sous-liste d'opérations du programme (sa pose) ou rien (un état de passage, l'équivalent d'un conduit) |
 | transitions | rangées par état source ; chacune : cible, condition, genre, durée (ticks), priorité, interruptible |
-| conditions | une conjonction de comparaisons `Compare { param, op, value }` sur `AnimParams` (16 `f32` et 64 drapeaux), ou une **règle Rust** enregistrée par le jeu (`RuleId`, une fonction `fn(&ParamsView) -> bool` compilée, appelée **par lot**) ; une disjonction s'écrit par deux transitions |
+| conditions | une conjonction de comparaisons `Compare { param, op, value }` sur `AnimParams` (16 `f32` et 64 drapeaux), ou une **règle Rust** enregistrée par le jeu (`TransitionRuleId`, une fonction `fn(&ParamsView) -> bool` compilée, appelée **par lot**) ; une disjonction s'écrit par deux transitions |
 | requêtes nommées | une transition peut demander une requête (`RequestId`) : la file de requêtes de la classe A (au plus `anim.state.request_queue` = 8 par personnage), chacune expirée après `anim.state.request_expiry_ms` (défaut 200 ms, converti en ticks de la piste) |
 
 **L'évaluation** a lieu dans `anim_authority` (classe A) : pour chaque personnage, les conditions de

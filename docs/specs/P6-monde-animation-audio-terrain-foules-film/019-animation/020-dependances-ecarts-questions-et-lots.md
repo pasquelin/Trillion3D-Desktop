@@ -205,19 +205,20 @@ second de deux lots qui fusionnent reprend `develop` et accorde ces lignes.
 | modules de la crate | `A/src/lib.rs` (`animation-socle`) | la ligne `mod` de ses modules |
 | systèmes et familles du module | `A/src/module.rs` (`animation-socle`) | une ligne par système ou famille déclaré |
 | réglages, commandes | `A/src/settings/mod.rs`, `A/src/commands/mod.rs` (`animation-socle`) | la ligne `mod` ; ses réglages et commandes dans ses fichiers neufs |
-| opérations du programme | `A/src/program/ops.rs` (`animation-programme-et-etats`) | une variante d'`OpKind` et sa ligne de table |
+| opérations du programme | `A/src/program/ops.rs` (`animation-programme-et-etats`) | une variante d'`AnimOpKind` et sa ligne de table |
 | recettes des shaders | `A/shaders/manifest.toml` (`animation-gpu-pose-et-peau`) | ses entrées |
 | contributions de passes | `A/src/gpu/passes.rs` (`animation-gpu-pose-et-peau`) | une ligne par passe ajoutée |
 | cuisson par type | `C/src/lib.rs` (`animation-cuisson-codec`) | la ligne `mod` et l'inscription de son type |
 | manifeste du cuiseur | `C/Cargo.toml` (`animation-cuisson-codec`) | l'option `import_openriglogic` (`animation-import-openriglogic`) |
 | modules de la crate des solveurs | `S/src/lib.rs` (`animation-solveurs`) | la ligne `mod` de ses modules (`animation-sol`, `animation-reciblage`, `animation-physique-et-poupee`) |
+| modules de la crate des scènes | `crates/t3dd_scene/src/lib.rs` (`scene.md`) | la ligne `pub mod curve_eval;` (`animation-evaluateur-de-courbes`) |
 | séries des maths | `crates/t3dd_math/src/lib.rs` (`core.md`) | la ligne `pub mod pose_lanes;` (`animation-series-de-maths`) |
 | table des crates | `tools/crates.tsv` (outillage) | la ligne de chaque crate neuve, par le lot qui la crée ; la ligne de `t3dd_animation` pointe vers la tête de ce design (`animation-socle`) |
 | manifeste de l'espace de travail | `Cargo.toml` (racine) | le membre de chaque crate neuve |
 | manifeste de `t3dd_animation` | `A/Cargo.toml` (`animation-socle`) | les options de compilation `crowd` (`animation-foule`) |
 | prise des changements du rendu | `crates/t3dd_renderer/src/scene/intake.rs` (`rendu-L1`, couture de `014`) | une ligne d'appel : prendre `PoseSampleChannel` (`animation-gpu-pose-et-peau`) |
 | section des passes du rendu | `crates/t3dd_renderer/src/view/sections.rs` (`rendu-L1`, couture de `014`) | une ligne : rang des passes de l'animation avant `Geometry`, si la contribution ne suffit pas à l'ordre (`animation-gpu-pose-et-peau`) |
-| panneaux de l'éditeur | registre des panneaux de `t3dd_editor` (fichier nommé par le lot de l'éditeur qui le possède) | une ligne par panneau (`animation-outils-et-editeur`) |
+| panneaux de l'éditeur | `crates/t3dd_editor/src/panels/mod.rs` (lot de l'éditeur qui le possède) | une ligne par panneau (`animation-outils-et-editeur`) |
 | manuel | `H/index.md` (`animation-socle`) | un lien par page neuve |
 
 `animation-socle` ne pose **aucun point d'accroche vide** : sans les lots suivants, le module n'a que ce

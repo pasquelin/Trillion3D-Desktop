@@ -174,9 +174,9 @@ pub struct OpContext<'a> {
 }
 pub type OpFn = fn(&mut OpContext<'_>, &OpArgs);
 /// Filled by the sub-modules at install; a program referencing an absent op is refused (anim.module_missing).
-pub struct OpTable { /* OpKind -> OpFn */ }
-impl OpTable { pub fn provide(&mut self, kind: OpKind, f: OpFn) -> Result<(), AnimError>; }
-pub enum OpKind { Solve(SolverKind), Rig(RigOpKind), Face, Match, Learned, RetargetRuntime, Custom(RustOpId) }
+pub struct OpTable { /* AnimOpKind -> OpFn */ }
+impl OpTable { pub fn provide(&mut self, kind: AnimOpKind, f: OpFn) -> Result<(), AnimError>; }
+pub enum AnimOpKind { Solve(SolverKind), Rig(RigOpKind), Face, Match, Learned, RetargetRuntime, Custom(RustOpId) }
 ```
 
 `OpTable` est la seule couture entre `t3dd_animation` et les crates des sous-modules : un pointeur de
@@ -200,9 +200,10 @@ impl ProgramBuilder {
     pub fn solve(&mut self, solver: SolverKind, goals: &[GoalId], max_level: u8) -> OpRef;
     pub fn compile(self) -> Result<ProgramSource, ProgramError>;     // same bytes as the TOML path once cooked
 }
-pub enum TransitionKind { Inertial, DeadBlend, Crossfade, Custom(RuleId) }
-pub enum Condition { Always, All(Vec<Compare>), Rule(RuleId) }
-pub struct Compare { pub param: ParamRef, pub op: CompareOp, pub value: f32 }
+pub enum TransitionKind { Inertial, DeadBlend, Crossfade, Custom(TransitionRuleId) }
+pub enum Condition { Always, All(Vec<Compare>), Rule(TransitionRuleId) }
+pub struct Compare { pub param: ParamRef, pub op: ParamCompare, pub value: f32 }
+pub enum ParamCompare { Less, LessOrEqual, Greater, GreaterOrEqual, Equal, NotEqual }
 ```
 
 ### 4.7 Module, familles, systèmes (`t3dd_animation::module`)
