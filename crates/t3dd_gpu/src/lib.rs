@@ -162,6 +162,7 @@ pub use pipeline::desc::{
     TargetShape, VerifiedPackage,
 };
 pub use pipeline::key::{DynamicStates, PipelineKey};
+pub use pipeline::shape_list::{SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased};
 pub use pipeline::state::{PipelineCountsReading, PipelineEnds, PipelineState};
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};

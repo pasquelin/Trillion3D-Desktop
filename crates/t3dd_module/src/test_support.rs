@@ -14,7 +14,9 @@ use t3dd_ecs::TypeRegistry;
 use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::Scheduler;
 
-use crate::{ModuleHost, ModuleHostValues, ModuleStateSettings, PrepareInputs};
+use crate::{
+    LoadingHeld, LoadingRelay, ModuleHost, ModuleHostValues, ModuleStateSettings, PrepareInputs,
+};
 
 /// Fixed (structure): the records of the history of a host of the tests.
 const HISTORY_RECORDS: usize = 256;
@@ -111,4 +113,32 @@ pub fn lot_without_host(
 /// host alone makes the tickets of a shipped build.
 pub const fn ticket(case: u32, sequence: u32) -> crate::BackgroundTicket {
     crate::BackgroundTicket::new(case, sequence)
+}
+
+/// Fixed (structure): the delay past which the window of loading of a host of the tests is said
+/// late, longer than any test: the tests that hear the window late are in this crate.
+const TEST_LOADING_LATE_AFTER: NanoDuration = NanoDuration(3_600_000_000_000);
+
+/// What a host of the tests of another crate tells of its window of loading: nothing, the window
+/// never said late within a test. The facade gives its own relay (`engine.loading_*`).
+#[derive(Debug, Default)]
+pub struct SilentLoadingRelay;
+
+impl LoadingRelay for SilentLoadingRelay {
+    fn opened(
+        &mut self,
+        _epoch: u64,
+        _kind: t3dd_tasks::WindowKind,
+        _registry: Option<&t3dd_settings::SettingsRegistry>,
+    ) -> NanoDuration {
+        TEST_LOADING_LATE_AFTER
+    }
+
+    fn late(&mut self, _epoch: u64, _held: &[LoadingHeld]) {}
+
+    fn late_after(&self) -> NanoDuration {
+        TEST_LOADING_LATE_AFTER
+    }
+
+    fn closed(&mut self, _epoch: u64, _kind: t3dd_tasks::WindowKind, _lasted: NanoDuration) {}
 }

@@ -20,8 +20,9 @@ use t3dd_collections::NameId;
 use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::codes::PREPARE_INTERRUPTED;
 use t3dd_module::{
-    BackgroundDone, FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener,
-    PrepareContext, PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    BackgroundDone, FactOutbox, HeldResource, LoadingPhase, LoadingWatch, ModuleDeclarations,
+    ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext,
+    StartOutput, StopContext,
 };
 use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION, USER_CACHE_DIR};
 use t3dd_settings::{DeclaredKey, FactSet, FactValue, FieldBits, SettingSetDecl, SettingSetValue};
@@ -879,6 +880,9 @@ impl ModuleDefinition for GpuModule {
                     adapter_count,
                     objects,
                     pipelines,
+                    // Registered to the wakes of the window of loading: its first closing wakes
+                    // the module, which says the loading ended to its device (C-3).
+                    loading: context.opener().loading_watch(),
                 };
                 Ok(Box::new(Prepared {
                     live: Some(live),
@@ -917,6 +921,9 @@ struct Live {
     objects: ObjectService,
     /// The service of its pipelines.
     pipelines: PipelineService,
+    /// What the module reads of the window of loading of the host (`docs/design/core.md`
+    /// amendment 90 point 2 (e), `gpu.md` amendment 67 line 11).
+    loading: LoadingWatch,
 }
 
 impl Drop for Live {
@@ -964,6 +971,19 @@ impl Live {
                 );
             }
         }
+    }
+}
+
+/// Says the loading ended to `device` (C-3) once the first window of loading of the host closed,
+/// as `loading` reads it: once, a second call changing nothing; one atomic load and the flag of
+/// the device otherwise. The closing wakes the module, which watches the window: no other service
+/// is needed (`gpu.md` amendment 67 line 11).
+fn follow_loading(loading: &LoadingWatch, device: &GpuDevice) {
+    if let LoadingPhase::Closed { epoch } = loading.phase()
+        && epoch > 0
+        && !device.loading_done()
+    {
+        device.mark_loading_done();
     }
 }
 
@@ -1055,6 +1075,7 @@ impl RunningModule for Running {
         device.serve_timing();
         live.objects.serve(device, state.as_mut());
         live.pipelines.serve(device);
+        follow_loading(&live.loading, device);
         if let Some(state) = &mut state
             && let Some(number) = state.reread_due()
         {
@@ -1077,3 +1098,6 @@ pub(crate) mod tests;
 // The tests of the gate of the image through the module (`docs/design/gpu.md` amendment 47).
 #[cfg(test)]
 mod tests_gate;
+// The tests of the window of loading through the module (`docs/design/core.md` amendment 90).
+#[cfg(test)]
+mod tests_loading;

@@ -30,6 +30,7 @@
 pub(crate) mod cache;
 pub(crate) mod desc;
 pub(crate) mod key;
+pub(crate) mod shape_list;
 pub(crate) mod state;
 
 use core::mem;
