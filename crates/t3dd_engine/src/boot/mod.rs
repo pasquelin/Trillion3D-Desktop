@@ -520,7 +520,7 @@ fn facts_of_text(
 
 /// `read` with the facts `given` written over it: a fact given wins over every reading made
 /// after it, one rule for every reading of the start.
-fn over_given(mut read: FactSet, given: &FactSet) -> FactSet {
+pub(crate) fn over_given(mut read: FactSet, given: &FactSet) -> FactSet {
     for (name, value) in given.iter() {
         if !matches!(read.get(name), FactValue::Absent) {
             read.set(name, value.clone());
@@ -1126,9 +1126,9 @@ pub(crate) struct StartParts {
     pub(crate) play: t3dd_command::PlayLimits,
     pub(crate) base: crate::settings::Foundation,
     pub(crate) topology: CpuTopology,
-    /// Whether the person gives `cpu.levels` (`--fact`, a file of facts): it wins over every
-    /// reading, the frame workers the facade counts included.
-    pub(crate) levels_given: bool,
+    /// The facts the person gives (`--fact`, a file of facts): they win over every reading,
+    /// those of a rereading and the frame workers the facade counts included.
+    pub(crate) given: FactSet,
     pub(crate) resolution_ns: u64,
     pub(crate) reads: MachineReads,
     pub(crate) state: Arc<HostState>,
@@ -1483,7 +1483,7 @@ fn common_start(
         budget,
         play,
         base,
-        levels_given: !matches!(machine.given.get(CPU_LEVELS), FactValue::Absent),
+        given: machine.given,
         topology: machine.topology,
         resolution_ns: machine.resolution_ns,
         reads: machine.reads,
@@ -1514,7 +1514,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         energy,
         pressure,
         memory_values: _,
-        levels_given: _,
+        given: _,
         next_pressure,
         record,
         global,

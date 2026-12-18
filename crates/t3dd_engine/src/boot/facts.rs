@@ -109,9 +109,16 @@ pub fn topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
 /// placed on it: `frame_units`, the unit the plan applied gives each frame worker that runs
 /// (`SchedulerControl::frame_worker_units`), each counted on the level that holds it — a domain
 /// over several levels splits its workers as their units do. A unit no level permits counts
-/// nowhere. Never supposed of a machine (DEC-148): counted from the plan applied. Off the frame:
-/// it allocates.
-pub fn frame_worker_facts(facts: &mut FactSet, topology: &CpuTopology, frame_units: &[u16]) {
+/// nowhere. `given`, the levels the person gives without their frame workers: they stay the
+/// fact, each given the frame workers of the level of `topology` of its name (none for a name
+/// `topology` does not hold). Never supposed of a machine (DEC-148): counted from the plan
+/// applied. Off the frame: it allocates.
+pub fn frame_worker_facts(
+    facts: &mut FactSet,
+    topology: &CpuTopology,
+    frame_units: &[u16],
+    given: Option<&[CpuLevel]>,
+) {
     let counts: Vec<u32> = topology
         .levels()
         .iter()
@@ -125,7 +132,50 @@ pub fn frame_worker_facts(facts: &mut FactSet, topology: &CpuTopology, frame_uni
             )
         })
         .collect();
-    facts.set(CPU_LEVELS, levels_of(topology, &counts));
+    let levels = match given {
+        None => levels_of(topology, &counts),
+        Some(given) => FactValue::Levels(
+            given
+                .iter()
+                .map(|level| CpuLevel {
+                    frame_workers: topology
+                        .levels()
+                        .iter()
+                        .zip(&counts)
+                        .filter(|(read, _)| read.label.as_str() == level.name.as_str())
+                        .map(|(_, count)| *count)
+                        .sum(),
+                    ..*level
+                })
+                .collect(),
+        ),
+    };
+    facts.set(CPU_LEVELS, levels);
+}
+
+/// What the person gives of `cpu.levels` (`--fact`, a file of facts), as the frame workers the
+/// engine writes read it (docs/design/core.md amendment 118 point 2 (d)).
+#[derive(Clone, Copy, Debug)]
+pub enum LevelsGiven<'a> {
+    /// No level given: the levels of the topology read.
+    None,
+    /// Levels given, none with `frame_workers` (0 read as absent): the engine fills them.
+    Levels(&'a [CpuLevel]),
+    /// Levels given, one at least with `frame_workers`: they win, the engine never writes them.
+    WithFrameWorkers,
+}
+
+impl<'a> LevelsGiven<'a> {
+    /// What `given`, the facts the person gives, holds of `cpu.levels`.
+    pub fn of(given: &'a FactSet) -> Self {
+        match given.get(CPU_LEVELS) {
+            FactValue::Levels(levels) if levels.iter().any(|level| level.frame_workers > 0) => {
+                Self::WithFrameWorkers
+            }
+            FactValue::Levels(levels) => Self::Levels(levels),
+            _ => Self::None,
+        }
+    }
 }
 
 /// What the host is, as facts.
@@ -286,12 +336,10 @@ pub fn energy_of(facts: &FactSet, read: &EnergyState) -> EnergyState {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::Placement;
     use t3dd_settings::fact_names::CPU_LEVELS;
     use t3dd_settings::{FactSet, FactValue};
     use t3dd_topology::{
         CpuTopology, DomainDescription, LevelDescription, TopologyDescription, UnitSet, WorkerPlan,
-        worker_placement,
     };
 
     /// Fixed (test): the cores of each of the two levels of the machine of the test.
@@ -350,24 +398,24 @@ mod tests {
         levels.iter().map(|level| level.frame_workers).collect()
     }
 
-    /// The frame workers of each level `cpu.levels` says, the frame workers of `plan` on their
-    /// units, as `SchedulerControl::frame_worker_units` gives them.
-    fn frame_workers(topology: &CpuTopology, plan: &WorkerPlan) -> Vec<u32> {
-        let units: Vec<u16> = (0..plan.frame_domains.len())
+    /// The frame workers of each level `cpu.levels` says, the `workers` frame workers of `plan`
+    /// on their units, as `SchedulerControl::frame_worker_units` gives them.
+    fn frame_workers(topology: &CpuTopology, plan: &WorkerPlan, workers: usize) -> Vec<u32> {
+        let units: Vec<u16> = (0..workers)
             .filter_map(|rank| {
-                worker_placement(topology, plan, Placement::Core, true, rank)?
-                    .units
-                    .first()
+                t3dd_tasks::SchedulerControl::frame_worker_unit(topology, plan, rank)
             })
             .collect();
+        assert_eq!(units.len(), workers, "every frame worker has a unit");
         let mut facts = FactSet::new();
-        super::frame_worker_facts(&mut facts, topology, &units);
+        super::frame_worker_facts(&mut facts, topology, &units, None);
         said(&facts)
     }
 
     /// `cpu.levels` says, for each level, the frame workers the scheduler placed there: none
-    /// before a plan, on one level, then on both; a domain over both levels splits its workers
-    /// as their units do; a unit no level permits counts nowhere.
+    /// before a plan, on one level, then on both; more workers than units of the frame, each
+    /// counted; a domain over both levels splits its workers as their units do; a unit no level
+    /// permits counts nowhere.
     #[test]
     fn cpu_levels_say_the_frame_workers_of_each_level() {
         let split = two_levels(true);
@@ -377,12 +425,19 @@ mod tests {
         let fast = UnitSet::range(0, CORES);
         let all = UnitSet::range(0, CORES * 2);
         assert_eq!(
-            frame_workers(&split, &plan(&[0, 0, 0], fast)),
+            frame_workers(&split, &plan(&[0, 0, 0], fast.clone()), 3),
             [3, 0],
             "on one level"
         );
+        // More workers than units of the frame (`task.frame_workers` written past them): the
+        // workers past them are given the units of the frame again, from the first.
         assert_eq!(
-            frame_workers(&split, &plan(&[0, 0, 1], all.clone())),
+            frame_workers(&split, &plan(&[0, 0], fast), 6),
+            [6, 0],
+            "more workers than units of the frame, each counted"
+        );
+        assert_eq!(
+            frame_workers(&split, &plan(&[0, 0, 1], all.clone()), 3),
             [2, 1],
             "on both"
         );
@@ -390,12 +445,12 @@ mod tests {
         // workers past the fast cores are on the slow ones.
         let shared = two_levels(false);
         assert_eq!(
-            frame_workers(&shared, &plan(&[0; 6], all)),
+            frame_workers(&shared, &plan(&[0; 6], all), 6),
             [4, 2],
             "a domain over both levels splits its workers by their units"
         );
         let mut facts = FactSet::new();
-        super::frame_worker_facts(&mut facts, &split, &[0, u16::MAX]);
+        super::frame_worker_facts(&mut facts, &split, &[0, u16::MAX], None);
         assert_eq!(
             said(&facts),
             [1, 0],

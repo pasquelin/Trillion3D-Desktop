@@ -42,7 +42,7 @@ use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
 use super::source::{ConductorRest, FacadeServices, FacadeSorter, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_world};
 use super::{ExitCause, LocalEngine, Running};
-use crate::boot::facts::frame_worker_facts;
+use crate::boot::facts::{LevelsGiven, frame_worker_facts};
 use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
 use crate::engine_commands::tracks::TrackAsks;
@@ -280,7 +280,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         record,
         global,
         topology,
-        levels_given,
+        given,
         resolution_ns,
         memory_values,
         journal_wake,
@@ -306,10 +306,20 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     // The frame workers of each level, from the plan the scheduler applied, in `cpu.levels` before
     // any module reads the facts or the main world is made (docs/design/core.md amendment 49
     // point 3); never over the levels the person gives, which win over every reading.
-    let frame_units = (!levels_given).then(|| scheduler.control().frame_worker_units());
+    let levels_given = LevelsGiven::of(&given);
+    let frame_units = match levels_given {
+        LevelsGiven::WithFrameWorkers => None,
+        LevelsGiven::None | LevelsGiven::Levels(_) => {
+            Some(scheduler.control().frame_worker_units())
+        }
+    };
     if let Some(units) = &frame_units {
         let mut workers = FactSet::new();
-        frame_worker_facts(&mut workers, &topology, units);
+        let levels = match levels_given {
+            LevelsGiven::Levels(levels) => Some(levels),
+            LevelsGiven::None | LevelsGiven::WithFrameWorkers => None,
+        };
+        frame_worker_facts(&mut workers, &topology, units, levels);
         apply_facts(service.registry_mut(), workers);
     }
     let registry = service.registry();
@@ -401,6 +411,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         board: Arc::clone(&board),
         wake: conductor.wake_handle(),
         frame_units,
+        given,
     });
     // Until the facade holds the pump: a start refused from here takes it from its cell, with its
     // holds of the scheduler and of the registry.

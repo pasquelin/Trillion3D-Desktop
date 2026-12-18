@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
-use t3dd_command::test_support::{KeptAnswers, envelope_json, interface_person};
+use t3dd_command::test_support::{Heard, KeptAnswers, envelope_json, interface_person};
 use t3dd_command::{CallRequest, CallTicket, Registry};
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, FrozenTypes, TypeRegistry};
 use t3dd_engine::EngineStopCommand;
@@ -313,9 +313,63 @@ fn a_running_host_says_its_frame_workers_in_its_levels() {
 /// Fixed (test): the frame workers the person gives in `cpu.levels`, more than the host runs.
 const GIVEN_FRAME_WORKERS: u64 = 13;
 
-/// Fixed (test): one level of sixteen cores given by the person, with `GIVEN_FRAME_WORKERS` frame
-/// workers on it.
-const GIVEN_LEVELS: &str = r#"--fact=cpu.levels=[{"name":"p","available":16,"max":16,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4,"frame_workers":13}]"#;
+/// Fixed (test): the name of the one level the person gives, which no machine reads.
+const GIVEN_LEVEL: &str = "given";
+
+/// The argument that gives one level of sixteen cores named `GIVEN_LEVEL`, with `frame_workers`
+/// frame workers on it when given.
+fn given_levels(frame_workers: Option<u64>) -> String {
+    let workers =
+        frame_workers.map_or_else(String::new, |count| format!(r#","frame_workers":{count}"#));
+    format!(
+        r#"--fact=cpu.levels=[{{"name":"{GIVEN_LEVEL}","available":16,"max":16,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4{workers}}}]"#
+    )
+}
+
+/// The levels `cpu.levels` says, in the answer of `setting.fact.list` `facts`: name and frame
+/// workers.
+fn levels_said(facts: &serde_json::Value) -> Vec<(String, u64)> {
+    let levels = facts["result"]["facts"]
+        .as_array()
+        .and_then(|facts| facts.iter().find(|fact| fact["name"] == "cpu.levels"))
+        .unwrap_or_else(|| panic!("cpu.levels is listed: {facts}"));
+    serde_json::from_str::<serde_json::Value>(levels["value"].as_str().unwrap_or_default())
+        .ok()
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_else(|| panic!("cpu.levels is a list: {levels}"))
+        .iter()
+        .map(|level| {
+            (
+                level["name"].as_str().unwrap_or_default().to_owned(),
+                level["frame_workers"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect()
+}
+
+/// Writes `task.frame_workers` to `count` in the host of `registry`, and waits until the pump
+/// of the scheduler told the change (`task.workers.changed`): the pass of the pump that would
+/// push the frame workers of `cpu.levels` is over.
+fn frame_workers_written(registry: &Registry, count: u64) {
+    let mut heard = Heard::sorted_by_the_host(registry, &["task.workers.changed"])
+        .unwrap_or_else(|said| panic!("the topic is heard: {said}"));
+    let written = answered(
+        registry,
+        "setting.set",
+        &format!(r#"{{"name":"task.frame_workers","value":"{count}"}}"#),
+    );
+    assert_eq!(written["status"], "done", "{written}");
+    wait_for_value("task.workers.changed", || {
+        (!heard.all(registry, EVENTS_AT_MOST).is_empty()).then_some(())
+    });
+    wait_for_value("the frame workers written", || {
+        (frame_workers_running(&answered(registry, "task.worker.list", "{}")) == count)
+            .then_some(())
+    });
+}
+
+/// Fixed (test): the most events a test reads at once.
+const EVENTS_AT_MOST: usize = 64;
 
 /// The frame workers the person gives in `cpu.levels` win over those the scheduler placed: at
 /// the start, and after `task.frame_workers` written in a running host.
@@ -323,32 +377,58 @@ const GIVEN_LEVELS: &str = r#"--fact=cpu.levels=[{"name":"p","available":16,"max
 fn frame_workers_given_by_the_person_are_kept() {
     let _alone = alone();
     let project = Project::new(None);
-    let (engine, lent) = engine(&project, &[GIVEN_LEVELS]);
+    let (engine, lent) = engine(&project, &[&given_levels(Some(GIVEN_FRAME_WORKERS))]);
     let (at_start, after_write) = during_run(engine, lent, |registry| {
         let at_start = answered(registry, "setting.fact.list", "{}");
-        let written = answered(
-            registry,
-            "setting.set",
-            r#"{"name":"task.frame_workers","value":"1"}"#,
-        );
-        assert_eq!(written["status"], "done", "{written}");
-        wait_for_value("one frame worker", || {
-            (frame_workers_running(&answered(registry, "task.worker.list", "{}")) == 1)
-                .then_some(())
-        });
-        // Two passes of service after the workers changed: any fact the pump would push is
-        // taken by then.
-        let _first = answered(registry, "setting.fact.list", "{}");
+        frame_workers_written(registry, 1);
         (at_start, answered(registry, "setting.fact.list", "{}"))
     });
+    let given = vec![(GIVEN_LEVEL.to_owned(), GIVEN_FRAME_WORKERS)];
+    assert_eq!(levels_said(&at_start), given, "{at_start}");
+    assert_eq!(levels_said(&after_write), given, "{after_write}");
+}
+
+/// Levels the person gives without their frame workers stay the levels, the engine filling the
+/// frame workers it runs on them (docs/design/core.md amendment 118 point 2 (d)).
+#[test]
+fn levels_given_without_frame_workers_are_filled() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent) = engine(&project, &[&given_levels(None)]);
+    let (facts, workers) = during_run(engine, lent, |registry| {
+        (
+            answered(registry, "setting.fact.list", "{}"),
+            answered(registry, "task.worker.list", "{}"),
+        )
+    });
     assert_eq!(
-        frame_workers_said(&at_start),
-        GIVEN_FRAME_WORKERS,
-        "{at_start}"
+        levels_said(&facts),
+        vec![(GIVEN_LEVEL.to_owned(), frame_workers_running(&workers))],
+        "{facts}"
     );
+}
+
+/// A rereading of the topology keeps the levels the person gives: they win over those read
+/// again, as at the start.
+#[test]
+fn a_reread_keeps_the_levels_given() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent) = engine(&project, &[&given_levels(Some(GIVEN_FRAME_WORKERS))]);
+    let after = during_run(engine, lent, |registry| {
+        let reread = answered(registry, "task.topology.reread", "{}");
+        assert_eq!(reread["status"], "done", "{reread}");
+        // The machine read differs from the level given: the scheduler takes it once its facts
+        // passed through the registry.
+        wait_for_value("the scheduler runs on the topology read", || {
+            (answered(registry, "task.topology.get", "{}")["result"]["source"] == "read")
+                .then_some(())
+        });
+        answered(registry, "setting.fact.list", "{}")
+    });
     assert_eq!(
-        frame_workers_said(&after_write),
-        GIVEN_FRAME_WORKERS,
-        "{after_write}"
+        levels_said(&after),
+        vec![(GIVEN_LEVEL.to_owned(), GIVEN_FRAME_WORKERS)],
+        "{after}"
     );
 }

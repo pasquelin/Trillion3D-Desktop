@@ -1967,6 +1967,7 @@ mod tests {
             board: Arc::clone(&board),
             wake: counter.handle.clone(),
             frame_units: Some(scheduler.control().frame_worker_units()),
+            given: FactSet::new(),
         });
         let sink = CoreSink {
             socle,
@@ -3343,22 +3344,53 @@ mod tests {
         );
     }
 
+    /// `count` frame workers written, as the job of `task.*` applies them.
+    fn frame_workers_applied(harness: &Harness, count: u32) {
+        let written = t3dd_tasks::SchedulerConfig {
+            frame_workers: t3dd_tasks::Count::Set(count),
+            ..t3dd_tasks::SchedulerConfig::default()
+        };
+        crate::tasks::upkeep::apply_task_values(
+            &harness.services.scheduler.control(),
+            Some(written),
+        );
+    }
+
     /// While a topology read again waits for the scheduler, an application of `task.*` that does
     /// not take it says no frame worker over its levels: the application that takes it says them
-    /// (`core.md` amendment 118 point 2).
+    /// (`core.md` amendment 118 point 2 (c)).
     #[test]
     fn a_waiting_reread_is_not_told_over() {
         let harness = harness();
-        crate::tasks::upkeep::trial_refused_read();
-        let fewer = t3dd_tasks::SchedulerConfig {
-            frame_workers: t3dd_tasks::Count::Set(1),
-            ..t3dd_tasks::SchedulerConfig::default()
-        };
-        crate::tasks::upkeep::apply_task_values(&harness.services.scheduler.control(), Some(fewer));
+        frame_workers_applied(&harness, 2);
         assert_eq!(
-            crate::tasks::upkeep::trial_levels_pending(),
+            crate::tasks::upkeep::trial_take_frame_workers_pending(),
+            Some(2),
+            "the frame workers applied are said"
+        );
+        crate::tasks::upkeep::trial_waiting_read();
+        frame_workers_applied(&harness, 1);
+        assert_eq!(
+            crate::tasks::upkeep::trial_take_frame_workers_pending(),
             None,
             "no frame worker said while the topology read waits"
+        );
+    }
+
+    /// A topology read again that the scheduler refused may wait for ever: an application of
+    /// `task.*` meanwhile says the frame workers on the topology the scheduler runs on
+    /// (`core.md` amendment 118 point 2 (c)).
+    #[test]
+    fn a_refused_reread_lets_the_frame_workers_be_told() {
+        let harness = harness();
+        frame_workers_applied(&harness, 2);
+        let _said = crate::tasks::upkeep::trial_take_frame_workers_pending();
+        crate::tasks::upkeep::trial_refused_read();
+        frame_workers_applied(&harness, 1);
+        assert_eq!(
+            crate::tasks::upkeep::trial_take_frame_workers_pending(),
+            Some(1),
+            "the frame workers are said past a refused rereading"
         );
     }
 

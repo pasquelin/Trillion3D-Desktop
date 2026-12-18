@@ -231,11 +231,9 @@ impl SchedulerControl {
     }
 
     /// The unit each frame worker in its place and not asked to leave is given by the plan of
-    /// workers as it is applied: the one its domain and its rank give it among the units of the
-    /// frame (`WorkerPlan::frame_domains`, `WorkerPlan::frame_units`), as the placement `core`
-    /// fixes it (`worker_placement`); under another placement, the unit it stands for. What
-    /// tells the level of each frame worker. The plan, then the topology, read under their locks
-    /// in the order of every reader; off the frame: it allocates.
+    /// workers as it is applied (`frame_worker_unit`): what tells the level of each frame worker.
+    /// The plan, then the topology, read under their locks in the order of every reader, nothing
+    /// copied but the list given back; off the frame: it allocates.
     pub fn frame_worker_units(&self) -> Vec<u16> {
         let shared = &self.shared;
         let plan = shared.plan.locked();
@@ -247,11 +245,42 @@ impl SchedulerControl {
             })
             .filter_map(|slot| {
                 let rank = usize::try_from(slot.state.rank.load(Ordering::Relaxed)).ok()?;
-                worker_placement(&topology, &plan, Placement::Core, true, rank)?
-                    .units
-                    .first()
+                Self::frame_worker_unit(&topology, &plan, rank)
             })
             .collect()
+    }
+
+    /// The unit the frame worker of rank `rank` is given by `plan` on `topology`, as the
+    /// placement `core` fixes it (`worker_placement`): in the domain its rank gives it
+    /// (`WorkerPlan::frame_domains`), the next unit of the frame (`WorkerPlan::frame_units`)
+    /// after those of the workers of the same domain before it; else the unit of its rank among
+    /// the units of the frame, taken again from the first past their count (more workers than
+    /// units of the frame: `task.frame_workers` written, or a share of the frame past the fast
+    /// units). `None` only when the plan has no unit of the frame. Reads the units of the frame
+    /// in place, without a copy.
+    pub fn frame_worker_unit(
+        topology: &CpuTopology,
+        plan: &WorkerPlan,
+        rank: usize,
+    ) -> Option<u16> {
+        let pool = &plan.frame_units;
+        let in_domain = plan.frame_domains.get(rank).and_then(|domain| {
+            let before = plan.frame_domains[..rank]
+                .iter()
+                .filter(|other| *other == domain)
+                .count();
+            topology
+                .domains()
+                .get(usize::from(*domain))?
+                .units
+                .iter()
+                .filter(|unit| pool.contains(*unit))
+                .nth(before)
+        });
+        in_domain.or_else(|| {
+            let count = usize::try_from(pool.len()).ok()?;
+            pool.iter().nth(rank.checked_rem(count)?)
+        })
     }
 
     /// Starts `count` more workers of `family`, in free places, each with its domain and
