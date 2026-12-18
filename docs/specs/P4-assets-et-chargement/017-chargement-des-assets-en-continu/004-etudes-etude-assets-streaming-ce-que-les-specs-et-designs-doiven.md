@@ -64,8 +64,8 @@ copie, matrices coopératives, décompression mémoire). Licences : aucune nouve
 | **P2** | capacités dans `gpu.md` (éparse, retour d'échantillonnage, file de copie, matrices coopératives, décompression mémoire) ; interface de lecture de fichiers de la plateforme |
 | **P3** | échantillonneur virtuel unique ; biais de mip ; trilinéaire explicite |
 | **P4** | registre, cuisson hermétique, conteneur, E/S, gestionnaire de résidence, texture virtuelle disque, rechargement à chaud, paquet de démarrage, listes de pipelines |
-| **P6, P6c** | texture virtuelle de terrain (production par rendu), HLOD : même producteur |
-| **P8, P8b** | navigateur d'assets, état du cache, commandes `cook.*` et `asset.*` ; export web (format universel) |
+| **P6, P6** | texture virtuelle de terrain (production par rendu), HLOD : même producteur |
+| **P8, P8** | navigateur d'assets, état du cache, commandes `cook.*` et `asset.*` ; export web (format universel) |
 | **P10** | pages de géométrie de 64 Kio ; neuronal « à l'échantillon » si le banc le permet ; `T-RND-14` de NICE à SHOULD si les bancs 2 et 3 le justifient |
 
 ---

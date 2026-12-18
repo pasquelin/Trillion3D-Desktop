@@ -120,9 +120,9 @@ d'autre choix. Il :
 
 Un chargement bloquant **dans un pas d'image** (appelé par un système) bloque l'image : c'est permis, et
 c'est pourquoi c'est une erreur nommée ; `bench/stream-coupure` échoue si un `stream.blocking_load`
-apparaît pendant son trajet. Un réglage `stream.blocking.policy` = `log_error` (défaut, DEC-327),
-`refuse` (rend `stream.blocking_refused` sans charger), `allow_quiet` (refusé dans une sortie
-« production » : la règle du mainteneur est l'erreur journalisée).
+apparaît pendant son trajet. Un réglage `stream.blocking.policy` = `log_error` (défaut, DEC-327) ou
+`refuse` (rend `stream.blocking_refused` sans charger, journalisé lui aussi). Aucune valeur ne fait
+taire l'erreur : DEC-327 veut un chargement bloquant journalisé comme erreur.
 
 ### 3.22 Les références imprévues, les événements, l'annulation (Q-2, EX-12)
 
@@ -146,8 +146,14 @@ apparaît pendant son trajet. Un réglage `stream.blocking.policy` = `log_error`
 
 ### 3.23 Le rechargement à chaud d'un asset cuit (EX-8, Q-5, D10, T-IO-11)
 
-**Déclencheurs** : l'événement de 018 « paquet réécrit » (recuisson après un changement de source) ;
-la commande `stream.reload {asset | package}` ; le remontage d'un conteneur dont la table a changé.
+**Qui possède quoi** : `tools/crates.tsv` donne le rechargement à chaud à `t3dd_cook` (couche 5, design de
+018). L'**orchestration** y vit : écouter les déclencheurs, comparer les empreintes, choisir les paquets,
+appeler la primitive. Ce design livre la **primitive** dans `t3dd_streaming` : `AssetLoader::replace`
+(étapes 2 à 5 ci-dessous), seule à toucher la table des résidents. Si le mainteneur veut toute la chaîne
+ici, question 10.
+
+**Déclencheurs** (écoutés par `t3dd_cook`) : l'événement de 018 « paquet réécrit » (recuisson après un changement de source) ;
+la commande de rechargement de `t3dd_cook` (018), qui appelle `stream.replace` ; le remontage d'un conteneur dont la table a changé.
 
 **Déroulé** :
 
@@ -204,10 +210,15 @@ Chaque état garde l'instant d'entrée (horloge monotone) : `stream.request.get`
 
 ### 3.24.2 Le raccord avec la scène et le monde
 
-- **Scène** (`scene.md` §3.10, §3.12) : à la projection d'un document, chaque `AssetRef` nouveau donne une
-  demande de chargement (classe `Visible` pour le niveau ouvert, `Soon` pour une charge différée) ; le
-  composant reçoit l'`AssetHandle` dès le dépôt, à l'état « non chargé » jusqu'à la publication (jamais une
-  erreur). La lecture des fichiers de la scène passe par `t3dd_io` (lot `raccord-scene`).
+- **Scène** (`scene.md` §3.10, §3.12) : `t3dd_scene` est en couche 1 et ne dépend ni de `t3dd_io` ni de
+  `t3dd_streaming`. Deux raccords, sans toucher la scène : (1) **lecture** : la scène garde son interface
+  (`DocumentFiles`, puis `StorageBackend` de `t3dd_command`, précision A10.4 de `scene.md`) ; le module
+  `io` la **remplit** par `IoDocumentFiles` (`IO/src/scene_reader.rs`), qui dépose des demandes de classe
+  `Visible` et rend les octets ; la façade l'installe quand `io` est pris ; (2) **poignées** : un système
+  du module `streaming` (`AssetRefTracker`) lit dans le monde les composants `AssetRef` ajoutés et retirés
+  (changements différés de l'ECS, `ecs.md`), dépose une demande (classe `Visible` pour le niveau ouvert,
+  `Soon` pour une charge différée), et pose l'`AssetHandle` dans son composant `ResolvedAsset`, à l'état
+  « non chargé » jusqu'à la publication (jamais une erreur) ; retirer l'`AssetRef` rend le détenteur.
 - **Monde** (P6) : une cellule est un paquet ; son chargement suit le même chemin ; la priorité d'une
   cellule vient du design du monde.
 - **Paquet de démarrage** : monté et chargé avant la première image du jeu ; il contient les traces, le

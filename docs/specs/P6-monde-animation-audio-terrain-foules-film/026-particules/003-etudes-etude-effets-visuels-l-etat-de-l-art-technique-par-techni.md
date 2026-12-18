@@ -75,7 +75,7 @@ l'ordre : naissance, simulation, événements, dessin.
 **Pour nous (inférence).** Quatre sources de collision, branchées sur un **contrat unique** : la
 particule appelle « distance et normale en ce point », et la machine choisit : profondeur de la
 vue (toujours disponible), carte de hauteur du dessus (pluie), champ de distance mondial (si
-P3c le construit), rayons (si le matériel les porte, DEC-142, bloqué sinon et visible). Aucune
+P3 le construit), rayons (si le matériel les porte, DEC-142, bloqué sinon et visible). Aucune
 n'est absente. La collision n'a qu'un effet **visuel** : elle ne renvoie jamais d'information au
 jeu (DEC-174).
 
@@ -239,7 +239,7 @@ matériel de station. **source** (page Puget ; matériel non relevé : **ne pas 
 **Pour nous (inférence).** Fluides en particules (MLS-MPM) comme **module d'effet** (gouttes,
 éclaboussures, liquide dans un récipient) : écrit en Rust avec shaders WGSL/Slang, deux versions
 (GPU, processeur à budget réduit), pas de retour vers le jeu. Pas de grand océan par particules :
-l'océan est dans P6c. Un réseau de neurones pour l'éclairage de fumée : **à ne pas faire en
+l'océan est dans P6. Un réseau de neurones pour l'éclairage de fumée : **à ne pas faire en
 chemin principal** (dépendance d'un entraînement, tenseurs, recul de qualité inconnu), à garder en
 option de recherche.
 
@@ -353,7 +353,7 @@ raisonnement.
   dans la grille de lumières ; on en plafonne le nombre ; on les fusionne au loin. L'app de référence propose
   un moteur de rendu de lumières de particules (3.5). **inférence** : pas de lumière individuelle
   au-delà d'un plafond réglable ; au-delà, fusion en une lumière de grappe. Le tirage de lumières
-  stochastique de P3c (DEC-149, T-RND-4) absorbe les milliers de petites lumières ; c'est la voie
+  stochastique de P3 (DEC-149, T-RND-4) absorbe les milliers de petites lumières ; c'est la voie
   à tester par un banc (`prep-lumieres-effets`).
 
 ### 3.13 Distorsion et chaleur
@@ -393,7 +393,7 @@ une apparence, pas une logique ; AGENTS.md) :
    compilé en shader au chargement, **jamais pendant une image** (règle « rien ne bloque une
    frame »).
 
-Les deux se dessinent dans l'éditeur (P3b, P8) et se pilotent par commande. **Aucune logique de
+Les deux se dessinent dans l'éditeur (P3, P8) et se pilotent par commande. **Aucune logique de
 jeu dans un graphe d'effet** : un effet réagit à des événements, il n'a pas de blueprint (AGENTS.md :
 tout en Rust). Rechargement à chaud : la compilation se fait en arrière-plan, le pool attend ses
 programmes (Trillion3D le fait déjà, **source**).
@@ -426,7 +426,7 @@ dépôt).
 
 - Un effet n'est **jamais** répliqué particule par particule. On réplique **l'événement** (« explosion de type X à t, en p, graine s ») ; chaque client rejoue localement. Le coût réseau est celui d'un message court.
 - La graine est tirée du tick du serveur ; deux clients voient le **même type** d'effet, pas la même particule (ce n'est pas exigé), sauf si le jeu veut la même forme (éclair) : alors même graine, même résultat (3.18).
-- Les effets n'ont **aucune autorité** : ils ne blessent pas, ne bloquent pas ; ce qui blesse (une zone de feu) est un volume de jeu sur CPU, déclaré à part, qui commande l'effet. Un serveur dédié (P9b) n'exécute aucun effet visuel : le module d'effets est absent de son build (DEC-101).
+- Les effets n'ont **aucune autorité** : ils ne blessent pas, ne bloquent pas ; ce qui blesse (une zone de feu) est un volume de jeu sur CPU, déclaré à part, qui commande l'effet. Un serveur dédié (P9) n'exécute aucun effet visuel : le module d'effets est absent de son build (DEC-101).
 - Le retour en arrière (DEC-136) rejoue les événements de gameplay ; les effets déjà joués ne se réexécutent pas, ils se coupent proprement (fondu).
 
 ### 3.18 Effets déterministes pour le séquenceur et le rendu image par image
@@ -455,7 +455,7 @@ dépôt).
   saut-aval. Pour les effets avec état (fumée sur grille), le séquenceur pose des **repères**
   (instantanés de la grille) et rejoue depuis le repère le plus proche. Le saut à une image
   quelconque ne réexécute pas toute l'histoire.
-- Rendu image par image (P6e, DEC-181) : pas de temps imposé par l'image du film, **même résultat**
+- Rendu image par image (P6, DEC-181) : pas de temps imposé par l'image du film, **même résultat**
   quelle que soit la vitesse du rendu ; l'option `deterministic` (DEC-154) fixe largeur de lot,
   pas de FMA choisi par la machine, un seul chemin transcendant. **Sur GPU, l'identité bit à bit
   entre matériels n'est pas garantie** (les atomiques et l'ordre des fils ne sont pas stables) :

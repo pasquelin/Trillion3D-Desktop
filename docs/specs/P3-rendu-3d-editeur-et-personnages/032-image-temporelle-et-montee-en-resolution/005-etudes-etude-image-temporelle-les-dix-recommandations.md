@@ -3,7 +3,7 @@ Index : [etude-image-temporelle.md](002-etudes-etude-image-temporelle.md)
 
 ## 8. Les dix recommandations
 
-**R1. Deux étages d'agrandissement à nous, sur tous les matériels** (P3 puis P3c). Étage 1 analytique
+**R1. Deux étages d'agrandissement à nous, sur tous les matériels** (P3 puis P3). Étage 1 analytique
 partout ; étage 2 réseau de poids (S, M, L) quantifié INT8, mêmes poids sur tous les chemins. Les
 fabricants sont des options (DEC-146). *Pourquoi* : seule façon d'être « le meilleur partout » sans
 dépendre d'un matériel (DEC-148). *Mesure* : bancs B1 à B3.
@@ -29,7 +29,7 @@ les capacités, P3 pour le réseau) : produit scalaire empaqueté, matrices coop
 (Vulkan, D3D12, Metal). Validées à chaque contrôle sans le matériel (DEC-142 (3)). *Pourquoi* : c'est
 le chemin de XeSS et de FSR pour « tout matériel » [S13] et celui des mobiles ARM par émulation [S26].
 
-**R6. Entraînement et données à nous** (P3c, lot « réseau »). Données capturées de nos scènes (jitter
+**R6. Entraînement et données à nous** (P3, lot « réseau »). Données capturées de nos scènes (jitter
 de Halton, biais de mip, cible 8×) ; pertes L1 puis perceptuelle ; entraînement conscient de la
 quantification ; mesures de qualité par FLIP (BSD-3) [S44] et ColorVideoVDP (MIT) [S45] en plus de
 PSNR et LPIPS. *Pourquoi* : la littérature donne la recette [S19, S21]. *Pari* : la qualité sur nos
@@ -41,7 +41,7 @@ séparée, pas de temps ; trois voies d'interface prévues [S15, S30]. D'abord l
 fabricants en options ; la nôtre après les bancs et la relecture des brevets (§3.4). Les images
 **rendues** et **affichées** sont comptées séparément (R8 de l'étude d'affichage).
 
-**R8. Chaîne finale, ordre et coûts** (P3c, `image-finale.md`) : exposition par histogramme sur copies
+**R8. Chaîne finale, ordre et coûts** (P3, `image-finale.md`) : exposition par histogramme sur copies
 réduites ; bloom pyramidal sans seuil avec pondération anti-points-brillants [S37] ; tonage et
 étalonnage par table 3D portable avec une base neutre à nous et deux ou trois courbes ; bruit de
 lissage après l'agrandisseur ; aucun effet de style (grain, éclats) dans l'historique. Chaque effet
@@ -66,10 +66,10 @@ ne recalcule rien quand rien ne change » (règle de code) ne doit pas faire exc
 | `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` (P3) | vitesse universelle, masques, tampon de données de débruitage, indicateur de pré-exposition |
 | `docs/design/eclairage.md` (P3) | réserve de la place de l'agrandisseur après le rendu, avant le bloom ; vitesse et exposition fournies |
 | `docs/design/niveaux-de-rendu.md` (P3) | paliers A à D du §6.2 ; une valeur de chaque réglage par palier |
-| `docs/design/image-finale.md` (P3c) | R6 (lot réseau), R8 ; budget de 8,33 ms du §4.12 ; modules profondeur de champ, flou, grain, éclats ; tonage par table 3D |
+| `docs/design/image-finale.md` (P3) | R6 (lot réseau), R8 ; budget de 8,33 ms du §4.12 ; modules profondeur de champ, flou, grain, éclats ; tonage par table 3D |
 | `docs/design/presentation-et-latence.md` (P2) | point d'accroche de génération d'images après le tonage ; compteurs « rendues » et « affichées » |
 | `docs/regles/03-techniques-de-pointe/00-sommaire.md` | y inscrire R1 à R10 à la verrouillage de l'étude |
-| `docs/specs/P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/001-chantier-renderer.md`, `P3c-image-complete.md` | inscrire cette étude comme entrée obligatoire ; P3c : ajouter profondeur de champ, flou, grain, lentille, réseau |
+| `docs/specs/P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/001-chantier-renderer.md`, `P3-image-complete.md` | inscrire cette étude comme entrée obligatoire ; P3 : ajouter profondeur de champ, flou, grain, lentille, réseau |
 | `docs/specs/000-suivi/060-risques.md` | ajouter le risque « brevets d'agrandissement et de génération d'images » (§3) |
 | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `reglages.md` | commandes : choisir l'agrandisseur, la qualité, lire l'état de l'historique, forcer une coupure ; réglages : paliers, bornes, vitesses d'adaptation |
 
@@ -96,7 +96,7 @@ mesuré » (DEC-148).
 ## 11. Questions pour le mainteneur (recommandation en premier)
 
 **Q1. Ordre de construction de l'agrandisseur.** *Recommandation* : **P3 livre l'étage 1 analytique et
-le contrat ; le réseau arrive dans P3c comme lot du design `image-finale.md`, après les bancs B1 à B3.**
+le contrat ; le réseau arrive dans P3 comme lot du design `image-finale.md`, après les bancs B1 à B3.**
 Autres options : (b) réseau dès P3 ; (c) jamais de réseau à nous, seulement les produits de fabricants.
 
 **Q2. Brevets d'agrandissement et de génération d'images.** *Recommandation* : **suivre les deux règles
@@ -123,7 +123,7 @@ actifs d'office.** Autre option : flou de mouvement actif par défaut.
 
 **Q7. Génération d'images.** *Recommandation* : **module optionnel, compté à part ; nous n'écrivons pas la
 nôtre avant les bancs et la relecture des brevets ; en attendant, MetalFX et ceux de fabricants.**
-Autre option : écrire la nôtre en P3c.
+Autre option : écrire la nôtre en P3.
 
 ## 12. Ce qui n'est pas vérifié
 

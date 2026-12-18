@@ -1,4 +1,4 @@
-# etude-effets-visuels — 6. Ce que les designs écrits et à venir doivent prévoir … 6.9 P3b, P8, P9b, P11 (pour mémoire)
+# etude-effets-visuels — 6. Ce que les designs écrits et à venir doivent prévoir … 6.9 P3, P8, P9, P11 (pour mémoire)
 Index : [etude-effets-visuels.md](002-etudes-etude-effets-visuels.md)
 
 ## 6. Ce que les designs écrits et à venir doivent prévoir
@@ -38,7 +38,7 @@ pas encore ; ce qui suit se range par chantier.
   (`etude-image-temporelle.md`).
 - Décalques à grappes dans la passe de matière du tampon de visibilité, **un seul niveau de grille**.
 
-### 6.4 P3c : image complète
+### 6.4 P3 : image complète
 
 - Transparence à voxels adaptatifs (B7) avec **lecture des brevets avant** (2.2).
 - Ombres portées des effets par le volume de froxels.
@@ -51,16 +51,16 @@ pas encore ; ce qui suit se range par chantier.
 - Le champ de vitesses du vent et des explosions écrit par le jeu, lu par les effets.
 - Débris à très petite taille : jamais des corps rigides (DEC-174).
 
-### 6.6 P6b : animation, audio, interface, particules
+### 6.6 P6 : animation, audio, interface, particules
 
 - La **spec `particules.md`** à écrire au début du chantier (DEC-139) doit partir de cette étude :
   moteur de particules, événements, collision à quatre sources, rubans, lumières, budget.
 - Décalques sur personnages en espace UV (partage avec l'animation).
 - Son des effets : un événement d'effet peut déclencher un son (liaison par événement, jamais par
   boucle de scrutation).
-- Outil d'auteur : modules et graphe de valeurs, avec l'éditeur de P3b/P8.
+- Outil d'auteur : modules et graphe de valeurs, avec l'éditeur de P3/P8.
 
-### 6.7 P6e : séquenceur et film
+### 6.7 P6 : séquenceur et film
 
 - Effets déterministes par graine, repères d'état, rendu image par image identique à tolérance
   près ; pistes d'effets (déclencher, arrêter, régler) comme pistes de séquenceur.
@@ -73,7 +73,7 @@ pas encore ; ce qui suit se range par chantier.
   global des volumes ; simulation de fumée haute résolution pour les plans de cinéma.
 - Brevets de la lumière (DEC-149) avant toute autre technique.
 
-### 6.9 P3b, P8, P9b, P11 (pour mémoire)
+### 6.9 P3, P8, P9, P11 (pour mémoire)
 
 - Éditeur : aperçu d'effets, scène d'essai, enregistrement de graine.
 - Réseau : événements d'effets (3.17) dans le protocole.

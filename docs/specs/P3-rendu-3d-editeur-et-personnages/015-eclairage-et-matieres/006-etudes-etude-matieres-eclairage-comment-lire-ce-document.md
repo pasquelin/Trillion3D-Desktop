@@ -39,7 +39,7 @@ en entier ; la section 10 le dit.
 très nombreuses lumières et les matières difficiles (peau, cheveux et fourrure, yeux, tissu, eau
 et surfaces mouillées, verre), quelle combinaison, sur tous les matériels à égalité, bat l'app de référence
 en vitesse et en beauté, vise les 120 images par seconde, évite les brevets, et que doivent
-prévoir P3 et P3c pour ne pas la fermer ?
+prévoir P3 et P3 pour ne pas la fermer ?
 
 **La réponse en une phrase.** Un modèle de matière à couches compatible avec la norme OpenPBR,
 évalué par matière sur un visibility buffer (avec un chemin « mémoire de tuile » pour les GPU à

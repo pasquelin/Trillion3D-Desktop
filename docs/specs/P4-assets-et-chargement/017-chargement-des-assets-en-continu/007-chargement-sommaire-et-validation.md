@@ -16,7 +16,7 @@ règles `docs/regles/02` à `05` et `07` à `11` ; les designs validés listés 
 citées dans la partie 008 ; les manifestes de `crates/t3dd_io`, `crates/t3dd_streaming`,
 `crates/t3dd_asset` (vides : aucune ligne de code) et la table `tools/crates.tsv` ; le manifeste de
 l'espace de travail (`Cargo.toml`, clés `blake3`, `ed25519-compact`, `hyper`, `tokio`, `rustix`,
-`crossbeam-queue`). Vérifié sur internet le 2026-12-18 (DEC-313) : licences et versions par l'interface
+`crossbeam-queue`), et l'API du socle (`BoundedQueue<T>`, `ContentHash`, `core.md` §3.4). Vérifié sur internet le 2026-12-18 (DEC-313) : licences et versions par l'interface
 de crates.io (§10) ; état d'`io_uring` sous Android ; mesures publiques récentes de la file
 d'entrées-sorties de Metal (§8, « État de l'art »). **Rien ici ne vient du source de l'app de
 référence** : les constats sur elle sont ceux de la spec (`STR-F#`, `CL-#`, §4 à §13 de `001-…`).
@@ -60,7 +60,8 @@ Ce design rend disponible en mémoire, au bon moment et dans le budget, ce que l
 - **l'étage froid sur SSD**, écrit dès P4 (DEC-329, Q3), après la lecture des brevets (DEC-214) ;
 - **le contenu téléchargé pendant le jeu**, complet dans P4 : cache disque, installation d'avance,
   lecture par bloc avec priorité et annulation (DEC-327) ;
-- **le rechargement à chaud d'un asset cuit**, au runtime, par permutation à la frontière d'image ;
+- **la primitive du rechargement à chaud d'un asset cuit**, au runtime, par permutation à la frontière
+  d'image ; l'orchestration est à `t3dd_cook` (`tools/crates.tsv`) ;
 - **les commandes, les événements et les réglages** de tout ce qui précède (règles n°3 et n°4).
 
 **Non-objectifs, et où ils sont traités.**
@@ -70,12 +71,12 @@ Ce design rend disponible en mémoire, au bon moment et dans le budget, ce que l
 | Format des paquets et des conteneurs, écriture, ordre sur le disque, dictionnaires, clés, signature à l'écriture, registre, cuisson, import | design de `018-registre-et-preparation-des-assets/` (§3.3 de la partie 008 : ce que ce design exige du format) |
 | Géométrie dense : format, hiérarchie, parcours, codage de disque | `014-rendu-de-la-scene/`, parties 013 à 016 (validées) ; ce design n'en reprend que la lecture et le budget (partie 012, §3.32) |
 | Textures virtuelles : table de pages, rétroaction, échantillonneur | `P10-rendu-avance/031-textures-virtuelles/` ; ce design leur offre un client de résidence (partie 012, §3.29) |
-| Lecture d'un son, mélangeur | design audio (P6b) ; ce design livre la source de morceaux (partie 012, §3.31) |
+| Lecture d'un son, mélangeur | design audio (P6) ; ce design livre la source de morceaux (partie 012, §3.31) |
 | Cellules du monde, partition | design du monde (P6) ; il demande des paquets par ce chargeur |
 | Compression neuronale | bloquée (DEC-167) ; le codec reste réservé (T-IO-6) |
 
 **En quoi ce système fait mieux que l'app de référence.** Ce chantier ne change pas l'image (DEC-074) :
-C-10 se lit face au C-11 de P3c (`docs/regles/05-criteres-chiffres.md`). Il apporte à C-10 l'absence
+C-10 se lit face au C-11 de P3 (`docs/regles/05-criteres-chiffres.md`). Il apporte à C-10 l'absence
 d'image bloquée par un chargement et un coût au repos nul ; il apporte à C-11 des textures et des
 maillages au bon niveau plus tôt (moins de flou de chargement), mesuré par le compteur d'unités en
 retard.
@@ -126,7 +127,7 @@ partie 012 §3.27) et l'installation au lot de service (bornée).
 
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
-| dépôt d'une demande de chargement ou de lecture | le fil appelant, n'importe lequel | à la demande | une entrée dans un anneau multi-producteurs borné (`crossbeam-queue`, déjà dans l'espace de travail) ; aucune allocation, aucun verrou ; anneau plein : refus `io.submit_full` rendu à l'appelant, compté |
+| dépôt d'une demande de chargement ou de lecture | le fil appelant, n'importe lequel | à la demande | une entrée dans une file multi-producteurs bornée `BoundedQueue<T>` du socle (`t3dd_collections`, `core.md` §3.4, EX-14 de sa spec) ; aucune allocation, aucun verrou ; anneau plein : refus `io.submit_full` rendu à l'appelant, compté |
 | répartiteur de lecture | un fil dédié `t3dd-io-dispatch`, classe `io.thread.dispatch_class` (défaut `Prompt`) | réveillé par un dépôt, une fin de lecture ou une échéance d'attente | il possède seul les files par classe (aucun verrou) ; il dort sur l'attente du système quand rien n'est en vol |
 | lectures bloquantes (repli) | groupe de fils dédiés `t3dd-io-read-N`, classe `io.thread.read_class` (défaut `Standard`) | une lecture par fil à la fois | un anneau par fil, rempli par le répartiteur |
 | lectures natives (Metal IO, `io_uring`, anneau de Windows, DirectStorage, kit) | la file du système ; le répartiteur soumet et récolte | en continu | fins lues par le répartiteur (événement partagé, file de complétion) |
@@ -182,7 +183,7 @@ de `gpu.md` §3.9).
 | D7 | non | Sans objet : ce système ne dessine pas. | — |
 | D8 | oui | Copies et décodages sur la carte passent par les files et les coupures de `gpu.md` (§3.9) ; aucune synchronisation écrite à la main ici. | revue ; essai `block_is_written_before_its_slot_is_resident` (repris de la géométrie dense) |
 | D9 | non | Sans objet : aucun script. | — |
-| D10 | oui | Rechargement à chaud d'un asset cuit au runtime, permutation à la frontière d'image, contrôle par empreinte (partie 011, §3.23). | `bench/rechargement` (ex-`prep-rechargement`) ; essai `reload_swaps_at_boundary` |
+| D10 | oui | Rechargement à chaud d'un asset cuit au runtime : la primitive de permutation à la frontière d'image est ici, l'orchestration dans `t3dd_cook` (`tools/crates.tsv`, partie 011, §3.23). | `bench/rechargement` (ex-`prep-rechargement`) ; essai `reload_swaps_at_boundary` |
 | D11 | non | Sans objet : le mode Play est à P8 ; ce système vit dans le processus du jeu. | — |
 | D12 | oui | Le chargeur sert les cellules du monde par les mêmes demandes ; aucune hypothèse d'un seul niveau ; identités de 128 bits. | revue ; essai `many_packages_load_concurrently` |
 | D13 | oui | Lecture asynchrone partout, format lu sans désérialisation (018), décompression sur la carte pendant les chargements ; un chargement bloquant est une erreur nommée (DEC-327). | essai `blocking_load_logs_named_error` ; `bench/chargement-niveau` (C-S2) |
@@ -227,7 +228,7 @@ Identifiants de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
 | `T-IO-2` formats lisibles sans désérialisation, streaming par priorité de distance et de visibilité | MUST | oui (pour sa part) | lecture en place : 018 ; priorité par taille projetée et visibilité : partie 012 | mesurable |
 | `T-IO-6` conteneur à blocs de 64 Kio, un codec par bloc, sans Oodle | MUST | oui (lecture) | lecteur d'étendues (offset, taille, codec) ; bloc de 64 Kio = unité d'adresse ; trame zstd de 1 à 4 blocs (DEC-329, Q2) ; l'écart de la géométrie dense (DEC-320) lu tel quel | mesurable |
 | `T-IO-8` interface de lecture unique, file profonde, priorités, annulation | MUST | oui | partie 010, §3.7 à §3.11 | mesuré ici (fils, Metal IO) ; autres conçus |
-| `T-IO-9` gestionnaire de résidence unique, budget en millisecondes, texture à deux chemins | MUST | oui | partie 012 ; deux chemins de texture : éparse matérielle, recréation placée ; la texture virtuelle (P10) en client | éparse Metal : mesurable ici (Apple6 et plus) ; D3D12, Vulkan : conçus |
+| `T-IO-9` gestionnaire de résidence unique, budget en millisecondes, texture à deux chemins | MUST | oui (le chemin éparse : selon la question 11, `tools/crates.tsv` le range dans `t3dd_virtual_texture`) | partie 012 ; deux chemins de texture : éparse matérielle, recréation placée ; la texture virtuelle (P10) en client | éparse Metal : mesurable ici (Apple6 et plus) ; D3D12, Vulkan : conçus |
 | `T-IO-10` rétroaction à coût nul au repos | SHOULD | plus tard (P10) | appartient à la texture virtuelle (`031-…`) ; ce design livre l'entrée « demandes du GPU » du client (partie 012, §3.29) et le repos par époques | conçu |
 | `T-IO-11` rechargement par poignées, permutation à la frontière, libération par compte d'images | SHOULD | oui | partie 011, §3.23 | mesurable |
 | `T-CPU-7` grandes pages pour les gros tas d'assets | SHOULD | oui (réglage éteint) | les tas de streaming du processeur demandent les grandes pages quand `core.md` les offre (`memory.large_pages`) | conçu ; Apple : sans grandes pages exposées (`T-CPU-7`) |
@@ -243,14 +244,14 @@ ce design la reprend, la recoupe et l'a complétée le 2026-12-18 (trois points 
 | Technique récente | Source et date | Gain attendu ici (images par seconde, qualité d'image) | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
 |-------------------|----------------|----------------------------------------------------------|:---:|---------------------------------------------------|
 | Groupe de fils `pread` sans cache du système, 4 à 8 lectures en vol, alignées sur 16 Kio (Apple) | `005-…` §13.1 : [S76] 2026-05-02, [S77] 2026-12-09, [S79] 2026-10-09 (communauté) | débit ×2,6 au plus contre une lecture à la fois (calcul) ; moins d'images en retard (C-11) | oui | `bench/io-lecture` |
-| ★ File d'entrées-sorties de Metal en lot : 23,67 Gio/s (cache chaud) en lot de 16 lectures, contre 6,29 Gio/s en une seule ; sa décompression va à la vitesse du décodeur du processeur | `pkg.go.dev/github.com/tmc/apple/examples/metal/fast-weight-loader` (2026-12-12) et `…/compressed-weight-stream` (2026-12-04), M4 Max, macOS 26.6.2 ; `github.com/shunnag/KaitoAccelLab` (2026-11-05) : « l'expansion de MTLIO tourne sur le processeur seul » ; communauté, non recoupé | lot de lectures natif sans copie dans un tampon partagé ; décompression laissée à nos tâches (aucune perte) | oui (en lot, sans sa décompression) | `bench/io-lecture` (Metal IO contre fils, cache froid) |
+| ★ File d'entrées-sorties de Metal en lot : 23,67 Gio/s (cache chaud) en lot de 16 lectures, contre 6,29 Gio/s en une seule ; sa décompression va à la vitesse du décodeur du processeur | exemples `fast-weight-loader` et `compressed-weight-stream` du module Go `github.com/tmc/apple` (pkg.go.dev ; dernière version v0.7.4 du 2026-12-17, lue au proxy Go le 2026-12-18), M4 Max, macOS 26.6.2 ; `github.com/shunnag/KaitoAccelLab` (2026-11-05) : « l'expansion de MTLIO tourne sur le processeur seul » ; communauté, non recoupé | lot de lectures natif sans copie dans un tampon partagé ; décompression laissée à nos tâches (aucune perte) | oui (en lot, sans sa décompression) | `bench/io-lecture` (Metal IO contre fils, cache froid) |
 | DirectStorage 1.4 et GACL 1.2 (zstd sur processeur ou carte ; mélange des textures BCn) | `005-…` §13.2, [S82] 2026-12-01 | 13,7 à 23,5 Go/s disque vers carte avec GDeflate sur carte séparée ; risque de 18 à 25 % sur le 1 % bas pendant le jeu | oui, carte pendant les chargements seulement (DEC-329) | `bench/decodage-carte` (conçu sans être mesuré hors Metal) |
 | Diagnostic BypassIO de Windows | `005-…` §13.2, [S92] 2026-11-24 | lecture sans filtres ; diagnostic affiché | oui | `bench/bypassio-etat` (conçu) |
 | `io_uring` avec tampons et fichiers enregistrés, sans interrogation | `005-…` §13.3, [S71] 2026-06-30, [S72] 2023-05-31 | file profonde sans cœur bloqué | oui (Linux) | conçu sans être mesuré |
-| ★ `io_uring` interdit aux applications Android (filtre seccomp depuis Android 12, politique SELinux) ; Linux 7.0 ajoute des restrictions par tâche (CVE-2026-80713 corrigée en 7.1.8) | `005-…` §13.4 [S74] ; `kernel-internals.org/io-uring/security` (lu le 2026-12-18) ; `mustafaerbay.com.tr`, 2026-09-10 ; `libxev` commit `d398cba`, 2026-03-09 | aucun : le repli par fils est la voie Android ; la lecture de l'état au démarrage décide aussi sous Linux | oui (repli obligatoire, essai de création au démarrage) | essai `uring_refused_falls_back_to_threads` |
+| ★ `io_uring` interdit aux applications Android (filtre seccomp depuis Android 12, d'après `kernel-internals.org` ; règle SELinux « jamais d'inode anonyme pour une application non fiable », d'après AOSP `app_neverallows.te`, [S74] de `005-…` §13.4) ; Linux 7.0 ajoute des restrictions par tâche (CVE-2026-80713 corrigée en 7.1.8) | `005-…` §13.4 [S74] ; `kernel-internals.org/io-uring/security` (lu le 2026-12-18) ; `mustafaerbay.com.tr`, 2026-09-10 ; `libxev` commit `d398cba`, 2026-03-09 | aucun : le repli par fils est la voie Android ; la lecture de l'état au démarrage décide aussi sous Linux | oui (repli obligatoire, essai de création au démarrage) | essai `uring_refused_falls_back_to_threads` |
 | Mappage mémoire 2 à 20 fois plus lent qu'une lecture explicite une fois le cache plein | `005-…` §13.5, [S75] CIDR 2022 ; [S76], [S78] | aucun blocage de page, aucun `SIGBUS` | oui (règle : aucun mappage sur le chemin du streaming) | `bench/io-mmap` |
 | Décodeurs zstd en Rust : `libzstd-rs-sys` (quelques % sous C), `rusty_zstd` (1,2 à 2,4 fois plus lent que C), `ruzstd` | `005-…` §14.5, [S89] 2026-06-01 et 2026-10-19 ; ★ crates.io lu le 2026-12-18 : `libzstd-rs-sys` sous **BSD-3-Clause**, seulement en préversion `0.0.1-prerelease.2` ; `rusty_zstd` 0.5.2 (2026-12-09, MIT OU Apache-2.0, sans dépendance) | débit de décompression ; moins de cœurs occupés | oui, choisi par banc (DEC-329, Q4) | `bench/codecs-blocs` |
-| Décodeurs zstd en Rust pur récents : `lamelle-zstd` (décodeur « identique octet pour octet à libzstd »), `shiguredo_zstd` (sans `unsafe`, sans dépendance) ; `petunia-zstd` (MPL-2.0) | DEC-331 : `BENCH.md` de `lamelle-zstd` (AMD EPYC 7R13) ; Trifecta Tech, 2026-06-01 ; crates.io lu le 2026-12-18 (versions du 2026-12-08 et du 2026-12-14) | débit de décompression sans C ni `unsafe` chez nous | oui au banc (les deux premiers) ; `petunia-zstd` non (licence) | `bench/codecs-blocs` |
+| Décodeurs zstd en Rust récents : `lamelle-zstd` (sortie vérifiée contre libzstd ; noyaux en assembleur et vecteurs choisis à l'exécution sur x86-64 et aarch64 : ×1,15 à ×1,39 de libzstd 1.6.0 sur EPYC 7R13, ×1,08 à ×1,36 sur Graviton3 ; son code portable sûr : ×0,57 à ×0,74 ; images de lames, pas nos données), `shiguredo_zstd` (sans `unsafe`, sans dépendance) ; `petunia-zstd` (MPL-2.0 ; ×0,77 à ×0,98 de libzstd dans la même mesure) | DEC-331 ; `BENCH.md` de `lamelle-zstd` (dépôt `AzAvalon/lamelle-zstd`, relu le 2026-12-18 : AWS m6a.2xlarge et m7g.2xlarge, Rust 1.99.0, un cœur, médiane de 7 tours) ; Trifecta Tech, 2026-06-01 ; crates.io lu le 2026-12-18 (versions du 2026-12-08 et du 2026-12-14) | débit de décompression sans C ; aucun `unsafe` dans notre code (celui de `lamelle-zstd` est interne, comme `zerocopy`) | oui au banc (les deux premiers) ; `petunia-zstd` non (licence) | `bench/codecs-blocs` |
 | Préparation sans perte des textures BCn avant zstd (réordonner les champs des blocs) ; GACL 1.2 en étalon | DEC-331 ; Microsoft DirectX blog, 2026-12-01 ([S82]) : jusqu'à −10 % contre zstd seul (chiffre du vendeur) | disque plus petit, donc moins à lire par image | oui, format à nous (018), inversion ici, au banc | `bench/codecs-blocs` (taille après zstd, débit d'inversion, contre GACL) |
 | Trame zstd de 1 à 4 blocs logiques (≤ 256 Kio décompressés par requête) | `005-…` §13.6, [S82] | taux de compression meilleur que la trame de 64 Kio, unité d'adresse gardée | oui (DEC-329, Q2) | `bench/codecs-blocs` |
 | Le SSD comme étage de mémoire (*Gears of War: E-Day*) | `006-…` §16.1, [S90] 2026-10-01 et 2026-11-14 | environ 1 Go de mémoire utilisable pour quelques Go de SSD (studio) | oui (DEC-329, Q3), après les brevets | `bench/etage-froid` |
@@ -261,7 +262,7 @@ ce design la reprend, la recoupe et l'a complétée le 2026-12-18 (trois points 
 
 Sans objet : le dossier de cette spec ne contient aucune étude de Trillion3D. Le brief cite
 `trillion3d-export-web.md` pour les formats que le web accepte : ce point appartient à 018 et à l'export
-(P8b).
+(P8).
 
 ### Export web
 
@@ -286,7 +287,7 @@ Le moteur natif n'est jamais bridé : c'est l'export qui réduit.
 ## 10. Stack et dépendances
 
 `t3dd_io` dépend de `t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_tasks`, `t3dd_journal`,
-`t3dd_settings`, `t3dd_command`, `t3dd_gpu` (destinations de la carte, couche 2 comme lui), et des
+`t3dd_settings`, `t3dd_command`, `t3dd_gpu` (destinations de la carte, couche 2 comme lui), `t3dd_scene` (couche 1 : l'interface de lecture `DocumentFiles` que le lecteur `IoDocumentFiles` remplit), et des
 crates tierces ci-dessous. `t3dd_streaming` dépend de `t3dd_io`, `t3dd_asset` (lecture du format, 018),
 `t3dd_gpu`, `t3dd_frame`, `t3dd_ecs` (poignées dans les composants), et des mêmes crates du socle.
 
@@ -314,7 +315,7 @@ la chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé.
 | `lamelle-zstd` | 0.1.0 | défaut (décodeur seul) | MIT OU Apache-2.0 | aucune dépendance (crates.io, 2026-12-18) | admise, au banc |
 | `shiguredo_zstd` | 2026.1.0 | défaut | Apache-2.0 | aucune dépendance ; sans `unsafe` (README) | admise, au banc |
 | `petunia-zstd` | 0.1.2 | — | **MPL-2.0** | aucune | **refusée** (DEC-061) ; hors du banc ; question 6 |
-| `libzstd-rs-sys` | 0.0.1-prerelease.2 | décompression | BSD-3-Clause | à lire au lot | admise si la chaîne passe ; préversion : au banc seulement jusqu'à une version stable |
+| `libzstd-rs-sys` | 0.0.1-prerelease.2 | décompression | BSD-3-Clause | à lire au lot | admise si la chaîne passe ; préversion ; la livrer ou non est la question 9 |
 | `blake3` | 1.8.7 (clé de l'espace de travail) | `std` | CC0-1.0 OU Apache-2.0 | dans la liste blanche (clé existante) | admise |
 | `ed25519-compact` | 2.6.1 (clé existante) | aucune | MIT | dans la liste blanche | admise |
 | `aes-gcm` | 0.11.1 | `aes`, `alloc` éteinte | Apache-2.0 OU MIT | famille RustCrypto, à lire au lot | admise sous réserve du lot |
@@ -325,6 +326,7 @@ la chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé.
 | `rustls-graviola` | 0.4.6 | — | Apache-2.0 OU ISC OU MIT-0 | `graviola` (même licence) ; assembleur en `core::arch`, `unsafe` interne | question 3 |
 | `rustls-platform-verifier` | 0.7.1 | — | MIT OU Apache-2.0 | `security-framework` (Apple), `jni` (Android) : à lire | question 3 |
 | `io-uring` | 0.7.17 | — | MIT OU Apache-2.0 | `libc`, `bitflags` | admise, dans la crate-frontière seulement |
+| `zstd` (référence C du banc) | 0.14.5 | `zstd-sys` lié à la libzstd du système par `pkg-config`, sans compiler de C | BSD-3-Clause | `zstd-safe`, `zstd-sys` (MIT OU Apache-2.0), libzstd du système (BSD) | admise **au banc seulement**, dans `t3dd_zstd_reference_bridge` ; livraison : question 8 |
 | `windows` | 0.101.0 (famille déjà tirée par `gdt-cpus`) | `Win32_Storage_FileSystem` (anneau d'E/S) | MIT OU Apache-2.0 | dans la liste blanche | admise, dans la crate-frontière seulement |
 
 Aucune dépendance de streaming n'est sous GPL, LGPL, MPL ou CDLA. `memmap2` n'est **pas** employée
@@ -336,6 +338,7 @@ Aucune dépendance de streaming n'est sous GPL, LGPL, MPL ou CDLA. `memmap2` n'e
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
 | `t3dd_metal_bridge` (existe ; lot `io-metal`, fichiers neufs `src/io/**`) | file d'entrées-sorties de Metal (`MTLIOCommandQueue`, `MTLIOFileHandle`, `MTLIOCommandBuffer`, événement partagé) | `objc2-metal` 0.3.2 (lu le 2026-12-18) : les appels portent des octets, des tailles et une synchronisation marqués `unsafe` (`003-…` §2.8, [S68]) ; aucune enveloppe sûre trouvée | la frontière Metal existe déjà (`gpu.md` §10) ; une seconde frontière Metal doublerait la propriété des objets natifs | créer la file, ouvrir un fichier, encoder `load_buffer`, `load_texture`, `load_bytes`, valider, annuler, lire l'état |
 | `t3dd_uring_bridge` (neuve) | `io_uring` du noyau Linux, par la crate `io-uring` 0.7.17 | `compio` 0.19.2 (MIT, lu le 2026-12-18) : porte l'`unsafe` lui-même, mais impose son exécuteur un fil par cœur, contraire à l'ordonnanceur unique (`07-conventions-rust.md` : aucun fil hors de l'ordonnanceur) ; `rustix` 1.1.6 : ses appels `io_uring` restent `unsafe` ; `io-uring` : chaque soumission est `unsafe` ([S23]) | aucune enveloppe sûre compatible avec un répartiteur à nous | créer l'anneau (et lire son refus), enregistrer tampons et fichiers, soumettre une lecture, récolter, annuler |
+| `t3dd_zstd_reference_bridge` (neuve, **banc seulement**, hors du jeu livré : `publish = false`, ligne de `tools/hors-livre.tsv`) ; lot `io-banc-zstd-c` | libzstd (C), par la crate `zstd` 0.14.5, liée à la bibliothèque du système (`pkg-config`) : aucun script de build ne compile de C (`workspace.md`) | DEC-083, recherche du 2026-12-18 sur crates.io et dans les dépôts : cinq décodeurs en Rust existent (`ruzstd`, `rusty_zstd`, `lamelle-zstd`, `shiguredo_zstd`, `libzstd-rs-sys`, lus §10) ; ils **sont** la solution sans C ; la version C n'est demandée que comme **référence** du banc (DEC-329 Q4) | aucune piste en Rust n'est la bibliothèque C elle-même : DEC-329 la nomme ; la crate `zstd` offre une API sûre : **aucun `unsafe` dans notre crate**, la frontière n'existe que pour isoler le C lié | `decompress_to(dst, src, dict)` (une trame), `decoder_with_dict(dict)` ; rien d'autre |
 | `t3dd_directstorage_bridge` (neuve, Windows et Xbox) | DirectStorage 1.4 (bibliothèque chargée au lancement, `gpu.md` table `[file_to_gpu]`) et l'anneau d'E/S de Windows | `windows` 0.101 : appels COM `unsafe` ; aucune crate sûre de DirectStorage trouvée (recherche « directstorage rust crate safe », 2026-12-18) | interface COM seule | fabrique, file, requête vers tampon, vers texture, état BypassIO, statut ; anneau : créer, soumettre, récolter |
 
 Les crates tierces à `unsafe` interne admises : `zerocopy`, `graviola` (si la question 3 le prend),

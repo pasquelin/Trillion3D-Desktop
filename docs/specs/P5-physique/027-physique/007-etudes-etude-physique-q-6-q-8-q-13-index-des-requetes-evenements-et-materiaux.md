@@ -57,7 +57,7 @@ Ce qui manque : **aucune mesure publiée ne compare un BVH à nous au BVH de Jol
 1. **Porte unique** de requêtes en lots (T-PHY-10) : rayons, balayages, recouvrements, perception, roues, tissu. Les appelants ignorent la structure derrière.
 2. **Derrière la porte, par défaut : option B** (arbres à nous, instantané versionné) **[inférence]**. Raisons prouvées : séparation statique et dynamique ; verrous coûteux (GDC 2022) ; recopie au repos de l'app de référence (PHY-F7) ; fusion par blocs (PhysX). Raison propre à nous : l'ordre des résultats doit être canonique (trié par identifiant stable) pour que deux machines et un rejeu donnent la même suite **[inférence]**.
 3. **Repli mesuré : option A** si le banc montre qu'elle égale B à 1 et à N cœurs. Alors l'arbre du moteur sert la porte, et seule la sortie est triée.
-4. **Option C** seulement comme module de **perception de foule** (P6d), au-dessus de la porte, pour les voisins dans un rayon. Cases triées par clé, jamais une table de hachage standard.
+4. **Option C** seulement comme module de **perception de foule** (P6), au-dessus de la porte, pour les voisins dans un rayon. Cases triées par clé, jamais une table de hachage standard.
 
 **Comment on bat l'app de référence.** Aucune recopie au repos : seuls les corps actifs mettent l'arbre à jour. Instantané sans verrou. Statique par cellule, construit hors de l'image. Ordre canonique. Mesure : µs par pas à 0 corps actif ; ns par rayon à 1 et N cœurs ; pire pas d'une publication.
 

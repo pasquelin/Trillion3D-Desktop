@@ -258,7 +258,7 @@ Traité pour la lumière dans `etude-rendu.md`. Ici ce qui touche l'agrandisseur
 **Recommandation** (inférence) : l'agrandisseur reçoit un **tampon de données de débruitage**
 (albédos, normales, rugosité) prévu depuis P3 comme le dit `etude-rendu.md` (reco. 9) ; un
 agrandisseur-débruiteur à nous est un **troisième étage possible** du même réseau (mêmes entrées que
-MetalFX) mais ne se décide qu'après les bancs de lumière indirecte (P3c, P10).
+MetalFX) mais ne se décide qu'après les bancs de lumière indirecte (P3, P10).
 
 ### 4.6 Flou de mouvement
 
@@ -299,7 +299,7 @@ MetalFX) mais ne se décide qu'après les bancs de lumière indirecte (P3c, P10)
   échantillons par 1/(1 + luma) au premier sous-échantillonnage pour **supprimer les points brillants
   isolés** (« fireflies ») ; tente 3×3 au remontage.
 - **Inférence** : c'est aujourd'hui la base de presque tous les bloom de jeu ; le bloom de Trillion3D à
-  six flous vient de l'app de référence (brief P3c) et ne se reprend pas. Les copies réduites à 1/2, 1/4, 1/8 existent
+  six flous vient de l'app de référence (brief P3) et ne se reprend pas. Les copies réduites à 1/2, 1/4, 1/8 existent
   déjà pour l'exposition ; les partager avec l'agrandisseur évite de les recalculer (spec EX-12).
 - **Physique** : **non vérifié** ici : le bloom par convolution avec la forme de la pupille (diffraction)
   donne un halo plus réaliste mais coûte plus ; à mesurer en niveau haut.
@@ -380,7 +380,7 @@ budget d'essai pour les bancs de la section 10.
 | **macOS, iOS, iPadOS, Metal** | étage 1 ; étage 2 par primitives de performance et tenseurs de Metal 4 | **MetalFX** (spatial, temporel, débruitant, interpolation) | MetalFX interpolation | les accélérateurs neuronaux sont une particularité des M5 Pro et M5 Max [S29] ; le M2 Max n'en a pas (**non vérifié** par page) |
 | **PlayStation** | l'agrandisseur à nous reste possible | **PSSR** par l'interface de Sony | non vérifié | accord du constructeur |
 | **Mobile (Android, iOS)** | étage 1 optimisé tuiles ; réseau seulement si accélérateurs | **ARM ASR** (MIT), **SGSR 1 et 2** (BSD-3), Arm NSS (poids sous licence propre) | NFRU (poids sous licence propre) | coûts publiés sur 2 GPU ARM [S7] |
-| **Web (WebGPU)** | étage 1 ; étage 2 : **non vérifié** (aucune source lue sur les matrices ou le produit scalaire en WebGPU) | aucun produit connu | non | réduction à l'export (P8b) |
+| **Web (WebGPU)** | étage 1 ; étage 2 : **non vérifié** (aucune source lue sur les matrices ou le produit scalaire en WebGPU) | aucun produit connu | non | réduction à l'export (P8) |
 
 **Inférence** : sur toutes les lignes, l'étage 1 est écrit et mesuré partout ; l'étage 2 est **bloqué visible**
 quand la capacité manque, jamais retiré (DEC-142).
@@ -423,7 +423,7 @@ La limite entre paliers est une **règle sur les capacités lues au démarrage**
 | Résolution dynamique | TSR-F3, EX-9, EX-10, INV-12 | retard d'une image ; règle des huit images | tailles d'entrée **dynamiques** (MetalFX le fait en Metal 4 [S15]) ; mesure GPU par horodatages |
 | Fournisseurs | Q-10, EX-17 | contrats différents ; conflits par assertion (TSR-F10) | contrat unique à nous + adaptateurs (reco. 4) |
 | Génération d'images | Q-7, TSR-F11 | aucun point d'accroche | point d'accroche **après le tonage**, interface séparée de l'agrandisseur (reco. 7) |
-| Chaîne finale | P3c `image-finale.md` | pas de coût publié, pas de profondeur de champ, flou, grain | §4.6 à 4.11 |
+| Chaîne finale | P3 `image-finale.md` | pas de coût publié, pas de profondeur de champ, flou, grain | §4.6 à 4.11 |
 | Cible de 120 i/s | C-10 | pas de budget par poste | §4.12 |
 | Permutations | EX-15, TSR-F4 | taille d'onde × précision × alpha × qualité | **une seule** variante de shader par famille GPU, choisie au démarrage ; spécialisation par constantes |
 | États d'échantillonneur | TSR-F9 | un état par fraction fine | quantifier le biais de mip en 16 pas, états créés à l'avance |

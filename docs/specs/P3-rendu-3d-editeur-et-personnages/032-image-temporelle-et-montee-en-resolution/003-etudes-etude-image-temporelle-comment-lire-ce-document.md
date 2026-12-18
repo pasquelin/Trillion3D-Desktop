@@ -43,7 +43,7 @@ comprises.
 
 **La question que l'étude tranche.** Comment obtenir une image réaliste et stable à 120 images par
 seconde en rendant moins de pixels que l'écran n'en montre, **sans dépendre d'un fabricant, d'un
-brevet ou d'un matériel** ; et que faut-il changer dans la spec et les briefs P3 et P3c.
+brevet ou d'un matériel** ; et que faut-il changer dans la spec et les briefs P3 et P3.
 
 ## 2. Ce que nos documents prévoient aujourd'hui
 
@@ -59,9 +59,9 @@ pose dix-huit exigences (EX-1 à EX-18) et douze questions (Q-1 à Q-12).
 **Le brief P3** (`P3-renderer.md`) demande un « upscaler maison », l'intégration des upscalers des
 constructeurs, la résolution dynamique et les vecteurs de mouvement ; statut : maison et MetalFX
 mesurés, DLSS et XeSS « conçus sans être mesurés », un portage de FSR vers Metal « à évaluer ».
-Il laisse la chaîne finale (au-delà de l'agrandissement) à P3c.
+Il laisse la chaîne finale (au-delà de l'agrandissement) à P3.
 
-**Le brief P3c** (`P3c-image-complete.md`) range dans `image-finale.md` : transparence, exposition,
+**Le brief P3** (`P3-image-complete.md`) range dans `image-finale.md` : transparence, exposition,
 tonalité, bloom, effets d'image en option, composition ; techniques T-RND-16 (grande plage jusqu'à
 l'écran) et T-RND-17 (transparence indépendante de l'ordre). Il ne dit rien de la profondeur de
 champ, du flou de mouvement, du grain, de la lentille, ni d'un agrandisseur à réseau de neurones.

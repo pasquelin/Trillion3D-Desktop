@@ -52,12 +52,13 @@ valeurs fixes du code (`001-…` §4.8 point 2). Nous fusionnons selon **le coû
 - **Connexions** : `io.net.connections_per_host` (défaut 2 : une pour les classes hautes, une pour
   `Prefetch` et `Background`, pour que les grosses plages d'installation ne retardent pas une étendue
   visible dans la file TCP) ; **flux par connexion** : `io.net.max_streams` (défaut `auto`, de 4 à 64 :
-  la sonde monte tant que le débit gagne plus de 5 % par doublement) ; **requêtes totales en vol** :
+  la sonde double le nombre de flux tant que le débit gagne plus de `io.net.stream_probe_gain` par doublement, défaut 0,05) ; **requêtes totales en vol** :
   `io.net.max_in_flight` (défaut `auto` = somme des flux).
 - **Priorité** : par classe puis échéance (la même file que le disque, §3.9 de la partie 010) ; les
   plages `Visible` et `Blocking` prennent la connexion haute ; la priorité de flux HTTP/2 n'est pas
-  comptée comme garantie (les serveurs l'ignorent souvent `[à vérifier : RFC 9218 et la pratique des
-  réseaux de distribution, au lot]`).
+  comptée comme garantie : RFC 9113 (juin 2022, §5.3.2) déclare dépréciée la signalisation de priorité de
+  HTTP/2 d'origine, et RFC 9218 (juin 2022) la remplace par un indice que le serveur peut ne pas suivre
+  (rfc-editor.org, lus le 2026-12-18) ; d'où la connexion séparée par classe.
 - **Annulation** : une plage dont toutes les étendues sont annulées est fermée (réinitialisation de flux
   HTTP/2, ou fermeture de la connexion HTTP/1.1 si le reste à lire dépasse `io.net.cancel_close_bytes`,
   défaut 1 Mio) ; une plage partiellement annulée continue, les étendues annulées sont jetées à l'arrivée.
@@ -87,9 +88,16 @@ valeurs fixes du code (`001-…` §4.8 point 2). Nous fusionnons selon **le coû
   conteneurs n'est gardé qu'une fois), dans le dossier de données de l'application (`t3dd_user_folders`) ;
   un **journal** en écriture seule (ajout, puis validation par empreinte) qui survit à un arrêt brutal ; au
   démarrage, le journal est rejoué, toute entrée sans validation est jetée.
+- **Formats sur disque** (dossier `<données de l'application>/t3dd/install/`) : `blocks-NNNN.bin`, blocs
+  rangés bout à bout, chacun aligné sur `F_ALIGN` ; `journal.bin`, enregistrements fixes de 64 octets
+  ajoutés en fin de fichier : sorte (1 octet : `append` ou `commit` ou `evict`), réservé (3), fichier (2),
+  réservé (2), décalage dans le fichier (8), taille (4), réservé (4), `ContentHash` de l'étendue (32),
+  numéro d'ordre (8) ; un `commit` n'est écrit qu'après l'écriture et la relecture d'empreinte du bloc ;
+  le journal se compacte (réécrit en `journal.bin.tmp`, renommé) quand il dépasse
+  `io.download.journal_compact_bytes` (défaut 16 Mio).
 - **Quota** : `io.download.cache_quota_bytes` (réglage de projet ; défaut `auto` = taille totale des
-  conteneurs à la demande, donc « tout installé » quand la place le permet, plafonné à 50 % de la place
-  libre lue au démarrage) ; au-delà, éviction par dernier usage parmi les étendues que l'installation
+  conteneurs à la demande, donc « tout installé » quand la place le permet, plafonné à `io.download.cache_free_fraction`
+  (défaut 0,5) de la place libre lue au démarrage) ; au-delà, éviction par dernier usage parmi les étendues que l'installation
   d'avance ne protège pas.
 - **Distinct de l'étage froid** : le cache d'installation garde le **contenu du jeu** (même octets que la
   source, empreinte de la table signée) ; l'étage froid garde des **données de runtime** (partie 012,

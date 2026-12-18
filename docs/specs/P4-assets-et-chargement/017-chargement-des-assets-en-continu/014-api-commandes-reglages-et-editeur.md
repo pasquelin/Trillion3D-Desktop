@@ -14,7 +14,7 @@ pub struct ReadService { /* owned by the module `io` */ }
 pub struct ReadTicket(RawHandle);
 pub struct SourceId(u32);
 pub struct CancelToken { /* shared atomic word */ }
-pub struct Digest32(pub [u8; 32]);
+// ContentHash (BLAKE3, 32 bytes) comes from t3dd_collections (core.md §3.4); BoundedQueue<T> too.
 pub enum ReadClass { Blocking, Visible, Soon, Prefetch, Background }
 pub enum BlockCodec { None, Lz4, Zstd { dict: Option<u16> }, Gdeflate, ReservedNeural }
 pub enum Conditioning { None, Bcn { version: u8 } }          // DEC-331: our format, defined by 018
@@ -25,7 +25,8 @@ pub struct Requester { pub module: NameKey, pub name: NameKey }   // who asked (
 
 pub enum Destination {
     Owned(BufferLease),                 // a lease from the service's pool, returned with the result
-    Upload(UploadSlice<'static>),       // gpu.md upload ring slice, lent for the read
+    Upload { bytes: u32 },              // written in the upload ring by gpu.md's `upload_write` callback
+                                        // (§3.8, line 110): no slice leaves the ring; the outcome gives the range
     HeapRange(HeapRangeId),             // a range in a streaming heap of the GPU
     TextureRegion(TextureRegionId),     // a tile or mip region
 }
@@ -33,12 +34,29 @@ pub enum Destination {
 pub struct ReadRequest {
     pub source: SourceId, pub offset: u64, pub disk_len: u32, pub decoded_len: u32,
     pub codec: BlockCodec, pub conditioning: Conditioning,
-    pub digest: Option<Digest32>, pub seal: Option<SealRef>,
+    pub digest: Option<ContentHash>, pub seal: Option<SealRef>,
     pub dest: Destination, pub class: ReadClass, pub deadline: Nanos,
     pub requester: Requester, pub cancel: CancelToken,
 }
 
-pub enum ReadOutcome { Done { dest: Destination }, Failed { code: ErrorCode, dest: Destination }, Cancelled { dest: Destination } }
+pub enum ReadOutcome {
+    Done { dest: Destination, upload_range: Option<BufferRange> },   // BufferRange: gpu.md, for Destination::Upload
+    Failed { code: ErrorCode, dest: Destination },
+    Cancelled { dest: Destination },
+}
+
+pub struct BufferLease { /* index of a buffer of the ReadBufferPool, its generation, its length; no pointer */ }
+impl BufferLease { pub fn bytes(&self, service: &ReadService) -> &[u8]; }      // read after Done; given back by drop_lease
+pub struct SealRef { pub key_id: u16, pub algorithm: SealAlgorithm, pub nonce: [u8; 12], pub tag: [u8; 16] }  // F-8
+pub enum SealAlgorithm { Aes256Gcm, ChaCha20Poly1305 }
+pub struct MountSpec { pub location: MountLocation, pub kind: SourceKind, pub expected_signer: Option<[u8; 32]> } // Ed25519 public key
+pub enum MountLocation { Path(PathBuf), Url { hosts: Vec<String> } }           // built outside a frame
+pub struct RawReadId(u32);
+pub struct RawRead { pub id: RawReadId, pub file: PathFile, pub offset: u64, pub len: u32, pub into: RawTarget }  // aligned on F_ALIGN
+pub enum RawTarget { Pool(BufferLease), Gpu(Destination) }                    // Gpu only when can_write_gpu
+pub struct RawReadDone { pub id: RawReadId, pub result: Result<u32, ErrorCode> } // bytes read
+pub struct PathFile(u32);                                                     // a file opened by a path
+pub struct PlatformFile { /* the system handle, owned by the service */ }
 
 impl ReadService {
     pub fn submit(&self, request: ReadRequest) -> Result<ReadTicket, SubmitFull>;           // any thread, O(1), no allocation
@@ -83,7 +101,7 @@ impl AssetLoader {
     pub fn cancel(&self, ticket: LoadTicket);
     pub fn hold(&self, handle: AssetHandle);                  // detentor count +1
     pub fn release(&self, handle: AssetHandle);               // detentor count -1
-    pub fn reload(&self, target: LoadTarget, requester: Requester) -> Result<LoadTicket, SubmitFull>;
+    pub fn replace(&self, handle: AssetHandle, requester: Requester) -> Result<LoadTicket, SubmitFull>; // primitive of hot reload; orchestrated by t3dd_cook
 }
 
 pub struct ResidentView<'a> { /* published copy, read without lock */ }
@@ -91,6 +109,13 @@ impl ResidentView<'_> {
     pub fn version(&self, handle: AssetHandle) -> Option<u32>;
     pub fn level(&self, handle: AssetHandle) -> Option<ResidentLevel>;
 }
+
+pub struct PrepareInput<'a> { pub asset: AssetId, pub inline: &'a [BufferLease], pub service: &'a ReadService, pub format_version: u16 }
+pub enum PrepareStep { Continue, Done(PreparedAsset), Failed(ErrorCode) }   // one step per call, resumable cursor kept by the kind
+pub struct PreparedAsset { /* owned, 'static + Send: CPU objects, GPU descriptions, reserved heap ranges */ }
+pub struct InstallContext<'a> { /* gpu device (create placed, copy, bind), resident table entry, deadline of the node, event writer */ _p: PhantomData<&'a ()> }
+impl InstallContext<'_> { pub fn time_left(&self) -> NanoDuration; }
+pub enum InstallOutcome { Installed { copies_done_at: GpuWaitValue }, Again, Failed(ErrorCode) }  // Again: budget spent, retry next point
 
 pub trait RuntimeKind: Send + Sync {                          // the runtime half of the per-type contract (DEC-328)
     fn kind(&self) -> NameKey;
@@ -109,6 +134,12 @@ pub trait ResidencyClient: Send {
     fn gpu_requests(&mut self, _out: &mut dyn FnMut(UnitId, UnitLevel)) {}                // texture virtuelle (P10)
     fn cold_eligible(&self, _unit: UnitId) -> Option<ColdHint> { None }
 }
+
+pub struct UnitId { pub client: ClientId, pub index: u32, pub generation: u32 }   // generational, per client
+pub struct UnitLevel(pub u8);                                                     // 0 = finest
+pub struct LevelWish { pub unit: UnitId, pub wanted: UnitLevel, pub level: UnitLevel, pub priority: f32,
+                       pub class: ReadClass, pub deadline: Nanos, pub bytes: [u64; 2] /* cpu, gpu */, pub extents: ExtentSpan }
+pub struct ColdHint { pub recompute_ns: u64, pub bytes: u32 }                    // measured at first production
 
 impl ResidencyManager {
     pub fn register_client(&mut self, client: Box<dyn ResidencyClient>) -> ClientId;      // module install, not in a frame
@@ -150,7 +181,7 @@ viennent pas de l'app de référence.
 | `stream.request.get` | `ticket` | idem pour un ticket, avec la clôture | `observe` | non | — |
 | `stream.request.set_priority` | `ticket`, `class` | ancienne et nouvelle | `control` | non | — |
 | `stream.request.cancel` | `ticket` | annulé ou déjà publié | `control` | non | `stream.load_cancelled` |
-| `stream.reload` | `asset` ou `package`, `dry_run?` (dit si l'empreinte a changé) | ticket | `control` | non | `stream.reloaded` |
+| `stream.replace` | `asset`, `dry_run?` (dit si l'empreinte a changé) | ticket | `control` ; la primitive de permutation ; l'orchestration du rechargement (déclencheurs, choix des paquets) est une commande de `t3dd_cook` (018) | non | `stream.reloaded` |
 | `stream.resident.list` | `kind?`, `client?`, `limit?` | assets résidents : version, niveau, mémoire par genre, détenteurs | `observe` | non | — |
 | `stream.unit.explain` | `asset` | pour chaque unité : niveau voulu, résident, priorité, raison (vue, visibilité, prédiction, trace, biais), budget | `observe` | non | — |
 | `stream.budget.get` | — | budgets par genre : système, non diffusé, marge, cible, occupé, pression, paliers de temps | `observe` | non | — |
@@ -182,12 +213,12 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `io.read.threads` | entier ou `auto` | `auto` : profondeur utile mesurée (95 % du meilleur débit), départ 4 ; `to_measure: bench/io-lecture` | 1 à `io.read.threads_max` | fils | plateforme, utilisateur | `reload(threads)` | — |
+| `io.read.threads` | entier ou `auto` | `auto` : profondeur utile mesurée (`io.calibration.depth_target_fraction` du meilleur débit), départ 4 ; `to_measure: bench/io-lecture` | 1 à `io.read.threads_max` | fils | plateforme, utilisateur | `reload(threads)` | — |
 | `io.read.threads_max` | entier | 32 ; `reasoning:` au-delà, aucun SSD publié ne gagne ([S76] : saturation à 4-8) | 1 à 256 | fils | plateforme | `reload(threads)` | — |
 | `io.read.max_in_flight` | entier ou `auto` | `auto` = 4 × fils ou capacité du chemin natif ; plafond 64 | 1 à 1 024 | lectures | plateforme | `next_boundary` | — |
 | `io.read.max_raw_bytes` | octets | 1 Mio ; `to_measure: bench/io-lecture` | 16 Kio à 16 Mio | octets | plateforme | `reload(pool)` | — |
 | `io.read.buffer_bytes` | octets | = `io.read.max_raw_bytes` | idem | octets | plateforme | `reload(pool)` | — |
-| `io.read.pool_bytes` | octets ou `auto` | `auto` = 2 × `max_in_flight` × `buffer_bytes`, au plus 1 % de la mémoire permise | 1 Mio à 1 Gio | octets | plateforme | `reload(pool)` | — |
+| `io.read.pool_bytes` | octets ou `auto` | `auto` = 2 × `max_in_flight` × `buffer_bytes`, au plus `io.read.pool_memory_fraction` de la mémoire permise | 1 Mio à 1 Gio | octets | plateforme | `reload(pool)` | — |
 | `io.read.merge_gap_bytes` | octets ou `auto` | `auto` = débit × latence mesurés, au moins 16 Kio | 0 à 16 Mio | octets | plateforme | `next_boundary` | — |
 | `io.read.retry_count` | entier | 3 ; `reasoning:` une erreur passagère se lève en un ou deux essais | 0 à 20 | essais | moteur | `next_boundary` | — |
 | `io.read.no_system_cache` | booléen | vrai ; `reasoning:` `005-…` §13.1 | — | — | plateforme | à l'ouverture suivante | — |
@@ -203,6 +234,9 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 | `io.decode.gpu_staging_bytes` | octets | 64 Mio ; `reasoning:` §3.13 | 8 Mio à 1 Gio | octets | plateforme | `reload(gpu_staging)` | — |
 | `io.decode.zstd_decoder` | choix | `auto` (banc, DEC-329, DEC-331) ; avant banc : `ruzstd` | décodeurs admis | — | moteur | `build` | — |
 | `io.decode.conditioning_on` | choix | `auto` : inversion sur le processeur en jeu, sur la carte en chargement si la calibration le permet | `auto`, `cpu`, `gpu` | — | plateforme | `next_boundary` | — |
+| `io.calibration.depth_target_fraction` | réel | 0,95 ; `reasoning:` au-delà, un fil de plus gagne moins qu'il ne coûte en mémoire de tampons ; `to_measure: bench/io-lecture` | 0,5 à 1 | — | plateforme | à la calibration suivante | — |
+| `io.calibration.latency_probes`, `.latency_probe_bytes` | entier ; octets | 64 ; 16 Kio (`F_ALIGN`) | 8 à 4 096 ; 4 Kio à 1 Mio | lectures ; octets | moteur | à la calibration suivante | — |
+| `io.read.pool_memory_fraction` | réel | 0,01 ; `reasoning:` la réserve ne doit pas peser sur une petite machine | 0,001 à 0,25 | mémoire permise | plateforme | `reload(pool)` | — |
 | `io.calibration.budget_ms` | entier | 200 | 0 à 10 000 | ms | moteur | au démarrage suivant | — |
 | `io.calibration.probe_bytes` | octets | 64 Mio | 1 Mio à 1 Gio | octets | moteur | au démarrage suivant | — |
 | `io.verify.policy` | choix | `untrusted` ; §3.14 | `untrusted`, `all`, `none` | — | projet | `next_boundary` | — |
@@ -216,9 +250,15 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 | `io.net.max_streams` | entier ou `auto` | `auto` (4 à 64, sonde) | 1 à 256 | flux | projet | `next_boundary` | — |
 | `io.net.request_timeout_ms` | entier ou `auto` | `auto`, au moins 2 000 | 500 à 120 000 | ms | projet | `next_boundary` | — |
 | `io.net.max_retries`, `.retry_base_ms`, `.retry_max_ms` | entiers | 5, 100, 5 000 | 0 à 50 ; 10 à 10 000 ; 100 à 600 000 | — ; ms | projet | `next_boundary` | — |
+| `io.net.max_in_flight` | entier ou `auto` | `auto` = somme des flux de toutes les connexions | 1 à 4 096 | requêtes | projet | `next_boundary` | — |
+| `io.net.estimate_window` | entier | 32 ; `reasoning:` assez de requêtes pour lisser une rafale, assez peu pour suivre un lien qui change | 4 à 1 024 | requêtes | projet | `next_boundary` | — |
+| `io.net.cancel_close_bytes` | octets | 1 Mio | 0 à 64 Mio | octets | projet | `next_boundary` | — |
+| `io.net.stream_probe_gain` | réel | 0,05 | 0 à 1 | gain relatif | projet | `next_boundary` | — |
 | `io.net.integrity_retries` | entier | 2 | 0 à 10 | essais | projet | `next_boundary` | — |
 | `io.net.host_min_health`, `.host_cooldown_ms` | réel ; entier | 0,5 ; 10 000 | 0 à 1 ; 0 à 600 000 | — ; ms | projet | `next_boundary` | — |
 | `io.download.cache_quota_bytes` | octets ou `auto` | `auto` : §3.40 | 0 à la place libre | octets | projet, utilisateur | `next_boundary` | — |
+| `io.download.cache_free_fraction` | réel | 0,5 | 0 à 0,95 | place libre | utilisateur | `next_boundary` | — |
+| `io.download.journal_compact_bytes` | octets | 16 Mio | 1 Mio à 1 Gio | octets | moteur | `next_boundary` | — |
 | `io.download.install_mb_per_s`, `.install_share_in_play` | `auto` ; réel | `auto` ; 0,5 | 0 à 10 000 ; 0 à 1 | Mo/s ; — | projet, utilisateur | `next_boundary` | — |
 | `io.download.progress_hz` | réel | 2 | 0 à 60 | Hz | projet | `next_boundary` | — |
 | `stream.enabled` | booléen | vrai | — | — | projet, utilisateur | `next_boundary` | — |
@@ -226,6 +266,8 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 | `stream.residency.budget_fraction` | fraction | 1/64 | 1/4 096 à 1/2 | période | projet | `next_boundary` | — |
 | `stream.gpu.budget_fraction`, `.loading_fraction` | fraction | 1/32 ; 1/2 | 1/1 024 à 1 | période | projet | `next_boundary` | par niveau de rendu possible |
 | `stream.budget.overrun_frames`, `.recover_frames`, `.min_fraction` | entiers ; fraction | 3 ; 120 ; 1/256 | 1 à 1 000 ; 1 à 10⁵ ; 1/65 536 à 1 | images ; période | moteur | `next_boundary` | — |
+| `stream.budget.throttle_divisor` | réel | 2 | 1,1 à 16 | — | moteur | `next_boundary` | — |
+| `stream.requests.capacity` | entier ou `auto` | `auto` = 4 × `io.queue.capacity` ÷ 64, au moins 4 096 | 256 à 10⁶ | tickets | projet | `reload(loader)` | — |
 | `stream.budget.gpu_reserve_fraction`, `.cpu_reserve_fraction` | fraction | 0,08 ; 0,15 ; `to_measure: bench/stream-pression` | 0 à 0,9 | budget | plateforme | `next_boundary` | — |
 | `stream.budget.grow_hold_ms`, `.grow_margin_fraction` | entier ; fraction | 2 000 ; 0,05 | 0 à 60 000 ; 0 à 0,5 | ms ; budget | moteur | `next_boundary` | — |
 | `stream.pressure.warning_scale`, `.critical_scale` | réels | 0,85 ; 0,6 | 0,1 à 1 | — | plateforme | `next_boundary` | — |
@@ -236,18 +278,20 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 | `stream.texture.mip_bias` | entier | 0 | −4 à 16 | mips | projet, utilisateur | `next_boundary` | par niveau de rendu |
 | `stream.texture.min_step_mips`, `.drop_hold_ms` | entier ; entier | 2 ; 1 000 | 1 à 16 ; 0 à 60 000 | mips ; ms | plateforme | `next_boundary` | — |
 | `stream.mesh.max_error_px` | réel | 1,0 | 0,1 à 64 | px | projet | `next_boundary` | par niveau de rendu |
-| `stream.sound.ahead_ms`, `.behind_ms`, `.starve_ms`, `.min_voices` | entiers | 2 000 ; 250 ; 100 ; 32 | — | ms ; voix | projet | `next_boundary` | — |
+| `stream.sound.ahead_ms`, `.behind_ms`, `.starve_ms`, `.min_voices` | entiers | 2 000 ; 250 ; 100 ; 32 (018 EX-35) | 0 à 60 000 ; 0 à 10 000 ; 0 à 5 000 ; 1 à 4 096 | ms ; ms ; ms ; voix | projet | `next_boundary` | — |
 | `stream.gpu.heap_block_bytes` | octets | 64 Mio ; `to_measure: bench/stream-montee-mips` | 4 Mio à 1 Gio | octets | plateforme | `reload(heaps)` | — |
 | `stream.unref_keep_ms` | entier | 10 000 | 0 à 3 600 000 | ms | projet | `next_boundary` | — |
 | `stream.thrash.max_cycles`, `.window_ms` | entiers | 3 ; 2 000 | 1 à 100 ; 100 à 60 000 | cycles ; ms | moteur | `next_boundary` | — |
 | `stream.degrade.step`, `.max_bias`, `.recover_ms` | entiers | 1 ; 2 ; 5 000 | 0 à 8 ; 0 à 16 ; 0 à 600 000 | niveaux ; ms | projet | `next_boundary` | — |
-| `stream.blocking.policy` | choix | `log_error` (DEC-327) | `log_error`, `refuse`, `allow_quiet` (refusé en « production ») | — | projet | `next_boundary` | — |
+| `stream.blocking.policy` | choix | `log_error` (DEC-327) ; les deux valeurs journalisent l'erreur | `log_error`, `refuse` | — | projet | `next_boundary` | — |
 | `stream.soft_reference.class` | classe | `Soon` | classes | — | projet | `next_boundary` | — |
 | `stream.stall_warn_ms` | entier | 5 000 | 100 à 600 000 | ms | moteur | `next_boundary` | — |
 | `stream.trace.lead_ms` | entier | 1 000 | 0 à 60 000 | ms | projet | `next_boundary` | — |
 | `stream.late_units.report_hz` | réel | 1 | 0 à 60 | Hz | moteur | `next_boundary` | — |
 | `stream.cold.enabled` | booléen | vrai là où le volume le permet, bloqué jusqu'aux brevets | — | — | plateforme, utilisateur | `next_boundary` | — |
-| `stream.cold.quota_bytes` | octets ou `auto` | `auto` : min(8 Gio, 5 % de la place libre) | 0 à la place libre | octets | utilisateur | `next_boundary` | — |
+| `stream.cold.quota_bytes` | octets ou `auto` | `auto` : min(`stream.cold.quota_max_bytes`, `stream.cold.quota_free_fraction` × place libre) | 0 à la place libre | octets | utilisateur | `next_boundary` | — |
+| `stream.cold.quota_max_bytes`, `.quota_free_fraction` | octets ; réel | 8 Gio ; 0,05 | 0 à 1 Tio ; 0 à 0,5 | octets ; place libre | utilisateur | `next_boundary` | — |
+| `stream.cold.index_flush_ms` | entier | 30 000 | 1 000 à 3 600 000 | ms | moteur | `next_boundary` | — |
 | `stream.cold.file_bytes` | octets | 1 Gio | 64 Mio à 64 Gio | octets | moteur | `reload(cold)` | — |
 | `stream.cold.write_mb_per_s` | `auto` ou réel | `auto` = 1/4 du débit d'écriture mesuré | 0 à 10 000 | Mo/s | plateforme | `next_boundary` | — |
 | `stream.cold.max_write_gb_per_day` | réel | 20 ; `reasoning:` usure bornée | 0 à 10 000 | Go/jour | utilisateur | `next_boundary` | — |

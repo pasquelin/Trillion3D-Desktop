@@ -16,7 +16,7 @@ Les bancs `prep-*` des études sont repris sous les noms ci-dessous.
 | C-2 zéro allocation | allocateur qui compte, sur 1 000 images avec streaming actif | essais d'allocation ci-dessous | 0 |
 | C-5 coût au repos | temps processeur et carte du streaming, scène immobile, 1 000 images | `bench/stream-repos` | aucune tâche, aucune lecture, aucun réveil ; temps sous la résolution de l'horloge |
 | C-6 et « aucune image bloquée » | trajet de caméra scripté, textures 8K, 120 Hz : 99,9e centile du temps d'image streaming allumé contre éteint | `bench/stream-coupure` | allumé ≤ éteint + 0,5 ms ; aucun `stream.blocking_load` |
-| C-10 avance sur l'app de référence | images par seconde moyenne et 1 % bas sur la traversée | `bench/cmp-traversee` (premier volet, brief) | plancher : strictement plus ; cible : le double ; lu face au C-11 de P3c |
+| C-10 avance sur l'app de référence | images par seconde moyenne et 1 % bas sur la traversée | `bench/cmp-traversee` (premier volet, brief) | plancher : strictement plus ; cible : le double ; lu face au C-11 de P3 |
 | débit de lecture | Go/s par chemin, profondeur 1 à 16, blocs 256 Kio, 1 et 4 Mio, aligné ou non, avec et sans cache, cache froid, pendant un rendu à 120 Hz, sur chaque SSD présent ; temps processeur par Go | `bench/io-lecture` (ex-`prep-es-lecture`) | publié ; contre la lecture à profondeur 1 (forme de l'app de référence) : gain visé jusqu'à ×2,6 (à mesurer) |
 | attente bornée (EX-13) | 99,9e centile de l'attente par classe sous charge saturante ; les trois ordres de file ; coût par opération à 10³, 10⁴, 10⁵ demandes | `bench/io-file-attente` | `visible` ≤ 50 ms (son plafond) ; coût de choix ≤ O(log n) mesuré |
 | décodeurs | débit et taille par codec, par décodeur zstd (`libzstd-rs-sys`, `ruzstd`, `rusty_zstd`, `lamelle-zstd`, `shiguredo_zstd`, C en frontière de banc), 1, 2 et 4 blocs par trame, avec et sans dictionnaire, avec et sans préparation des textures (format à nous contre GACL 1.2), BC7, ASTC, géométrie, son, par type de cœur | `bench/codecs-blocs` (ex-`prep-codecs-blocs`, DEC-329, DEC-331) | le plus rapide à licence admise gagne ; taille finale publiée contre GACL |
@@ -58,7 +58,7 @@ Les bancs `prep-*` des études sont repris sous les noms ci-dessous.
 | `soft_reference_never_blocks` | une référence imprévue part en fond (DEC-327) | `stream-chargeur` |
 | `unload_is_deterministic` | même déroulé, même ordre de départ (EX-7) | `stream-chargeur` |
 | `stalled_request_is_reported` | demande sans progrès dite | `stream-chargeur` |
-| `reload_swaps_at_boundary` | poignée inchangée, version +1, ancien après images en vol (EX-8) | `stream-rechargement` |
+| `reload_swaps_at_boundary` | poignée inchangée, version +1, ancien après images en vol (EX-8) | `stream-remplacement` |
 | `idle_streaming_does_no_work` | repos : compteurs nuls (D16) | `stream-residence` |
 | `residency_reads_previous_visible_set` | une image de retard voulue | `stream-residence` |
 | `budget_overshoot_is_one_unit` | dépassement borné | `stream-residence` |
@@ -95,8 +95,8 @@ commandes ; ce design en livre la moitié « chargement » (lot `stream-exemple`
 |----|--------|-------------------|
 | R-1 | Un brevet du chargement en flux (US 2024/0335746, US 10,987,579, et ceux de l'étage froid) couvre un mécanisme écrit ici | lots `io-telechargement` et `stream-etage-froid` gardés jusqu'à la lecture du conseil (DEC-214, DEC-329) ; revue du design après |
 | R-2 | Metal IO, en lot, bat le groupe de fils sur une machine et perd sur une autre | le choix est par machine (calibration), pas par plateforme |
-| R-3 | Le décodeur zstd le plus rapide est une préversion (`libzstd-rs-sys`) | il n'est livré qu'en version stable ; d'ici là, le meilleur des stables |
-| R-4 | Les tuiles éparses de Metal coûtent plus à lier que la recréation placée pour de petites textures | `bench/stream-montee-mips` ; `stream.path.force` et un seuil de taille par réglage si le banc le demande (amendement de valeur) |
+| R-3 | Le décodeur zstd le plus rapide est une préversion (`libzstd-rs-sys`) ou la version C | DEC-329 dit « le plus rapide à licence admise gagne » ; exiger une version stable, ou garder la version C au banc, n'y est pas : questions 8 et 9 au mainteneur |
+| R-4 | Les tuiles éparses de Metal coûtent plus à lier que la recréation placée pour de petites textures | `bench/stream-montee-mips` ; `stream.path.force` et un seuil de taille par réglage si le banc le demande (une précision dans le texte du design, DEC-322) |
 | R-5 | 018 refuse une exigence `F-#` | question au mainteneur ; ce design ne choisit pas pour 018 |
 | R-6 | Les sources communautaires sur macOS (S76 à S79, ★) se trompent | tous les défauts qui en viennent sont `to_measure` |
 | R-7 | La décompression sur la carte pendant un chargement prend un temps que l'écran de chargement montre mal | `stream.gpu.loading_fraction` ; `bench/decodage-carte` mesure les images de l'écran de chargement |
@@ -105,12 +105,14 @@ commandes ; ce design en livre la moitié « chargement » (lot `stream-exemple`
 
 | Design | Demande | Comment |
 |--------|---------|---------|
-| 018 (à écrire) | les exigences F-1 à F-16 ; `AssetHandle` ; la table d'enregistrement des types avec la moitié `RuntimeKind` ; l'événement « paquet réécrit » ; la cuisson des traces ; le format de préparation des textures et ses vecteurs d'essai | dans son design |
-| `gpu.md` | remplir les lignes `[sparse]` et `[file_to_gpu]` : liaison de tuiles groupée, mip minimal dans la table des ressources, création placée hors fil de rendu, fonctions Metal IO dans `t3dd_metal_bridge` | précision dans son texte, sur la branche du lot (DEC-322), relue par la conformité |
+| 018 (à écrire) | les exigences F-1 à F-17 (dont le jeu d'étendues témoin, F-17) ; `AssetHandle` ; la table d'enregistrement des types avec la moitié `RuntimeKind` ; l'événement « paquet réécrit » ; la cuisson des traces ; le format de préparation des textures et ses vecteurs d'essai | dans son design |
+| `gpu.md` | ligne `[file_to_gpu]` : fonctions Metal IO dans `t3dd_metal_bridge`, DirectStorage vers la carte ; création placée hors fil de rendu, mip minimal dans la table des ressources (pour la recréation placée) | précision dans son texte, sur la branche du lot **`io-metal`** (la part Metal IO) et du lot **`stream-textures`** (création placée, mip minimal), relue par la conformité ; la ligne `[sparse]` suit `t3dd_virtual_texture` (question 11) |
 | `renderer.md` (géométrie dense) | lecture par `t3dd_io`, codecs déplacés, réserve dans le budget unique (partie 012, §3.32) | précision dans son texte, lot `raccord-geometrie-dense` |
-| `scene.md` | lecture des fichiers par `t3dd_io` ; `AssetHandle` posé à la projection | une ligne de `t3dd_scene`, lot `raccord-scene` |
+| `scene.md` | rien : la scène garde son interface de lecture (`DocumentFiles`, puis `StorageBackend`) ; le module `io` la remplit ; les poignées sont posées par un système de `streaming` (partie 011, §3.24.2) | lot `raccord-scene`, fichiers de `t3dd_io` et de `t3dd_streaming` seulement |
+| `tools/crates.tsv` | rien tant que le mainteneur ne répond pas aux questions 10 et 11 | — |
+| `tools/frontieres-autorisees.txt` | trois lignes neuves (`t3dd_uring_bridge`, `t3dd_directstorage_bridge`, `t3dd_zstd_reference_bridge`) et la mise à jour de l'entrée de `t3dd_metal_bridge` (Metal IO) : **demandées** par les lots `io-uring`, `io-windows`, `io-banc-zstd-c`, `io-metal`, écrites par l'agent qui conduit seul (DEC-086), dossier fait (§10 de la tête) | demande dans le rapport du lot |
 | `interface-de-jeu` (`016-interface-en-jeu`, brouillon) | polices et images par le chargeur (brief P4) | dans son design, avant sa validation |
-| audio (P6b) | lire la source de morceaux du client « sons » | dans son design |
+| audio (P6) | lire la source de morceaux du client « sons » | dans son design |
 
 ### 13.4 Questions pour le mainteneur
 
@@ -135,6 +137,19 @@ commandes ; ce design en livre la moitié « chargement » (lot `stream-exemple`
    (recommandé) : garder le nôtre et reprendre l'idée qui gagne, sans son code (DEC-331). B : prendre le
    format de GACL (MIT) pour que DirectStorage l'inverse.
 
+8. **Q — Si la version C de zstd gagne le banc, la livrer dans le jeu ?** A (recommandé) : non, la garder
+   comme référence de banc et livrer le meilleur décodeur en Rust (règle « tout en Rust ») ; B : oui,
+   DEC-329 à la lettre (« le plus rapide à licence admise gagne »), par `t3dd_zstd_reference_bridge`.
+9. **Q — Livrer un décodeur en préversion (`libzstd-rs-sys` 0.0.1-prerelease.2) s'il gagne ?** A
+   (recommandé) : non, attendre une version stable et livrer d'ici là le meilleur des stables ; B : oui.
+10. **Q — `tools/crates.tsv` donne le rechargement à chaud à `t3dd_cook` : le garder ainsi ?** A
+    (recommandé) : oui, l'orchestration dans `t3dd_cook`, la primitive `stream.replace` ici ; B : tout le
+    rechargement dans `t3dd_streaming` (changer `crates.tsv`).
+11. **Q — `tools/crates.tsv` donne le streaming des textures éparses à `t3dd_virtual_texture` (P10) :
+    DEC-167 veut deux chemins dès P4.** A (recommandé) : déplacer ce chemin dans `t3dd_streaming` (changer
+    `crates.tsv`), livré en P4 par le lot `stream-textures-eparse` ; B : le laisser en P10, et seulement la
+    recréation placée en P4 (écart à DEC-167).
+
 ### 13.5 Ce qui n'a pas pu être vérifié
 
 - Aucun chiffre n'est mesuré sur ce moteur ; la machine de mesure (M2 Max) n'est nommée par aucune source.
@@ -142,40 +157,48 @@ commandes ; ce design en livre la moitié « chargement » (lot `stream-exemple`
   ne le dit pas.
 - La chaîne complète des licences de `hyper` client, `rustls-graviola`, `rustls-platform-verifier`,
   `aes-gcm` : lue au niveau de la crate seule ; `cargo deny` au lot.
-- `BENCH.md` de `lamelle-zstd` : cité par DEC-331, non relu ici.
-- La priorité des flux HTTP/2 chez les réseaux de distribution (`[à vérifier]` de la partie 013).
+- Les mesures du `BENCH.md` de `lamelle-zstd` (relu) portent sur des images de lames, pas sur nos données.
+- La pratique réelle des réseaux de distribution pour l'indice de priorité de RFC 9218.
 - Le coût de liaison des tuiles éparses sous Metal 4 contre Metal 3.
 - Les interfaces de budget de Windows et de Vulkan au-delà de ce que `gpu.md` lit.
 
 ## 14. Découpage en lots
 
-Chaque lot vit dans son arbre et sur sa branche (DEC-062) ; deux lots ne possèdent jamais le même fichier.
-`IO` = `crates/t3dd_io`, `ST` = `crates/t3dd_streaming`. Le lot `io-socle` met à jour la colonne design de
-`tools/crates.tsv` pour `t3dd_io` et `t3dd_streaming` vers la tête de ce design.
+Chaque lot vit dans son arbre et sur sa branche (DEC-062) ; deux lots ne possèdent jamais le même fichier ;
+un dossier `**` possédé par un lot ne contient aucun fichier d'un autre lot. `IO` = `crates/t3dd_io`,
+`ST` = `crates/t3dd_streaming`, `R` = `crates/t3dd_renderer`. **Chaque lot a son fichier de réglages et son
+fichier de commandes** ; le lot `io-socle` crée les deux points d'entrée (`IO/src/settings/mod.rs`,
+`IO/src/commands/mod.rs`, et leurs pareils sous `ST` pour `stream-chargeur`) qui portent une ligne par
+lot, écrite par le lot qui en a besoin (une ligne `mod`, sur le modèle de `renderer.md`). Le lot
+`io-socle` met à jour la colonne design de `tools/crates.tsv` pour `t3dd_io` et `t3dd_streaming` vers la tête
+de ce design. **`tools/frontieres-autorisees.txt` n'est écrit que par l'agent qui conduit** (DEC-086) : un
+lot de frontière le **demande** dans son rapport, avec son dossier (§10 de la tête).
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| `io-socle` | service, anneau de dépôt, files par classe, âge, ordres, partage, annulation, réserve de tampons, chemin `ThreadPool` (Unix et Windows), sources `LocalFile`, montage, intégrité (BLAKE3, Ed25519, AEAD), calibration disque, commandes `io.*` sauf téléchargement, réglages | `IO/Cargo.toml`, `IO/src/lib.rs`, `IO/src/service/**`, `IO/src/queue/**`, `IO/src/paths/mod.rs`, `IO/src/paths/thread_pool.rs`, `IO/src/sources/**` (sauf `download/`), `IO/src/integrity/**`, `IO/src/calibration/**`, `IO/src/commands/**`, `IO/src/settings.rs`, `IO/tests/socle/**`, ligne de `tools/crates.tsv` | designs validés de P1 et P2 ; 018 validé pour F-1 à F-11 | essais du §12.2 de ce lot ; `bench/io-lecture` (fils), `bench/io-file-attente` |
-| `io-codecs` | décodage en tâches, LZ4, zstd (décodeurs au banc), dictionnaires, inversion de la préparation des textures, déplacement des codecs du rendu | `IO/src/decode/**`, `IO/src/condition/**`, `IO/tests/decode/**`, `bench/codecs-blocs/**` | `io-socle` ; `flux-gdeflate` du rendu fusionné (pour GDeflate) | `bench/codecs-blocs` publié ; décodeur zstd choisi et écrit dans le rapport |
-| `io-gdeflate` | décodeur GDeflate du rendu déplacé dans `IO/src/decode/gdeflate/**` | `IO/src/decode/gdeflate/**` ; les lignes de `t3dd_renderer` qui l'appellent | `io-codecs`, `flux-gdeflate` | `gdeflate_matches_external_vectors` repris |
-| `io-metal` | chemin `MetalQueue` | `crates/t3dd_metal_bridge/src/io/**`, `IO/src/paths/metal.rs`, `IO/tests/metal/**` | `io-socle` ; précision de `gpu.md` | `every_path_reads_the_same_bytes` ; `bench/io-lecture` (Metal IO contre fils) |
-| `io-uring` | crate-frontière et chemin `Uring` | `crates/t3dd_uring_bridge/**`, `IO/src/paths/uring.rs`, ligne de `tools/frontieres-autorisees.txt` (par l'agent qui conduit) | `io-socle` | essais sous Linux en CI ; conçu sans être mesuré |
-| `io-windows` | crate-frontière, `WindowsRing`, `DirectStorage`, état BypassIO | `crates/t3dd_directstorage_bridge/**`, `IO/src/paths/windows_ring.rs`, `IO/src/paths/directstorage.rs` | `io-socle` | CI Windows ; `bench/bypassio-etat` conçu |
-| `io-decodage-carte` | décodage sur la carte pendant les chargements, calibration de la carte | `IO/src/decode/gpu/**`, `IO/tests/gpu_decode/**`, `bench/decodage-carte/**` | `io-gdeflate` ; file de fond de `gpu.md` | `gpu_decode_only_while_loading` ; banc Metal publié |
-| `io-telechargement` | source `Download`, plages, connexions, hôtes, cache d'installation, plans | `IO/src/sources/download/**`, `IO/tests/download/**`, `bench/telechargement/**` | `io-socle` ; **lecture des brevets** (DEC-214) ; question 3 pour HTTPS | essais du §12.2 ; `bench/telechargement` |
-| `stream-chargeur` | chargeur, tickets, clôtures, préparation, installation, publication, déchargement, chargement bloquant, références imprévues, événements, commandes `stream.*` du chargeur, module et options | `ST/Cargo.toml`, `ST/src/lib.rs`, `ST/src/loader/**`, `ST/src/resident/**`, `ST/src/kinds/**`, `ST/src/commands/loader.rs`, `ST/src/settings/loader.rs`, `ST/tests/loader/**`, `bench/chargement-niveau/**` | `io-socle` ; 018 (`t3dd_asset` lu) | essais ; C-S2 mesuré |
-| `stream-rechargement` | rechargement à chaud | `ST/src/reload/**`, `ST/tests/reload/**`, `bench/rechargement/**` | `stream-chargeur` ; événement de 018 | `reload_swaps_at_boundary` ; banc |
-| `stream-residence` | gestionnaire, budgets, pression, priorité, époques, emballement, commandes `stream.*` de la résidence | `ST/src/residency/**`, `ST/src/commands/residency.rs`, `ST/src/settings/residency.rs`, `ST/tests/residency/**`, `bench/stream-repos/**`, `bench/stream-reaction/**`, `bench/stream-pression/**` | `stream-chargeur` | C-5 ; essais |
-| `stream-textures` | client des textures, deux chemins | `ST/src/clients/textures/**`, `ST/tests/textures/**`, `bench/stream-montee-mips/**` ; précision de `gpu.md` (lignes `[sparse]`) | `stream-residence` ; `io-metal` pour l'écriture directe | `mip_raise_allocates_nothing` ; banc |
+| `io-socle` | service, file `BoundedQueue`, files par classe, âge, ordres, partage, annulation, réserve, chemin `ThreadPool`, sources `LocalFile`, montage, intégrité (`ContentHash`, Ed25519, AEAD), calibration disque et son fichier, commandes `io.*` de base | `IO/Cargo.toml`, `IO/src/lib.rs`, `IO/src/service/**`, `IO/src/queue/**`, `IO/src/paths/mod.rs`, `IO/src/paths/thread_pool.rs`, `IO/src/sources/mod.rs`, `IO/src/sources/local.rs`, `IO/src/integrity/**`, `IO/src/calibration/**`, `IO/src/settings/mod.rs`, `IO/src/settings/socle.rs`, `IO/src/commands/mod.rs`, `IO/src/commands/socle.rs`, `IO/tests/socle/**`, ligne de `tools/crates.tsv` | designs validés de P1 et P2 ; 018 validé pour F-1 à F-11 | essais du §12.2 de ce lot ; `bench/io-lecture` (fils), `bench/io-file-attente` |
+| `io-codecs` | décodage en tâches, LZ4, zstd (décodeurs au banc), dictionnaires, inversion de la préparation des textures | `IO/src/decode/mod.rs`, `IO/src/decode/tasks.rs`, `IO/src/decode/lz4.rs`, `IO/src/decode/zstd.rs`, `IO/src/condition/**`, `IO/src/settings/decode.rs`, `IO/tests/decode/**`, `bench/codecs-blocs/**` | `io-socle` | `bench/codecs-blocs` publié ; choix du décodeur écrit au rapport (questions 8 et 9 si besoin) |
+| `io-banc-zstd-c` | crate-frontière de banc `t3dd_zstd_reference_bridge` (libzstd du système par `pkg-config`, aucun C compilé, aucun `unsafe` chez nous) | `crates/t3dd_zstd_reference_bridge/**`, sa ligne de `tools/hors-livre.tsv` ; **demande** sa ligne de `tools/frontieres-autorisees.txt` | `io-socle` | ses essais ; branchée dans `bench/codecs-blocs` par un fichier à elle, `bench/codecs-blocs/src/c_reference.rs` |
+| `io-gdeflate` | décodeur GDeflate du rendu déplacé | `IO/src/decode/gdeflate/**` ; dans le rendu : `R/src/dense/gdeflate/mod.rs` (devient une réexportation) | `io-codecs`, `flux-gdeflate` du rendu | `gdeflate_matches_external_vectors` repris |
+| `io-metal` | chemin `MetalQueue` ; précision `[file_to_gpu]` (part Metal IO) de `gpu.md` | `crates/t3dd_metal_bridge/src/io/**`, `IO/src/paths/metal.rs`, `IO/src/settings/metal.rs`, `IO/tests/metal/**` ; la ligne `[file_to_gpu]` de `010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` ; **demande** la mise à jour de l'entrée `t3dd_metal_bridge` de `tools/frontieres-autorisees.txt` | `io-socle` | `every_path_reads_the_same_bytes` ; `bench/io-lecture` (Metal IO contre fils) |
+| `io-uring` | crate-frontière et chemin `Uring` | `crates/t3dd_uring_bridge/**`, `IO/src/paths/uring.rs` ; **demande** sa ligne de `tools/frontieres-autorisees.txt` | `io-socle` | essais sous Linux en CI ; conçu sans être mesuré |
+| `io-windows` | crate-frontière, `WindowsRing`, `DirectStorage`, état BypassIO | `crates/t3dd_directstorage_bridge/**`, `IO/src/paths/windows_ring.rs`, `IO/src/paths/directstorage.rs`, `IO/src/settings/windows.rs`, `bench/bypassio-etat/**` ; **demande** sa ligne de `tools/frontieres-autorisees.txt` | `io-socle` | CI Windows ; conçu sans être mesuré |
+| `io-decodage-carte` | décodage sur la carte pendant les chargements, sa calibration | `IO/src/gpu_decode/**`, `IO/tests/gpu_decode/**`, `bench/decodage-carte/**` | `io-gdeflate` ; file de fond de `gpu.md` | `gpu_decode_only_while_loading` ; banc Metal publié |
+| `io-telechargement` | source `Download`, plages, connexions, hôtes, cache d'installation et son journal, plans, commandes `io.download.*` | `IO/src/sources/download/**`, `IO/src/settings/download.rs`, `IO/src/commands/download.rs`, `IO/tests/download/**`, `bench/telechargement/**` | `io-socle` ; **lecture des brevets** (DEC-214) ; question 3 pour HTTPS | essais du §12.2 ; `bench/telechargement` |
+| `raccord-scene` | lecteur `IoDocumentFiles` qui remplit l'interface de lecture de la scène | `IO/src/scene_reader.rs`, `IO/tests/scene_reader.rs` | `io-socle` | essais de `scene.md` passent sur ce lecteur ; aucune tâche bloquante restante |
+| `stream-chargeur` | chargeur, tickets, clôtures, préparation, installation, publication, déchargement, chargement bloquant, références imprévues, `AssetRefTracker`, événements, commandes du chargeur, module et options | `ST/Cargo.toml`, `ST/src/lib.rs`, `ST/src/loader/**`, `ST/src/resident/**`, `ST/src/kinds/**`, `ST/src/tracker/**`, `ST/src/settings/mod.rs`, `ST/src/settings/loader.rs`, `ST/src/commands/mod.rs`, `ST/src/commands/loader.rs`, `ST/tests/loader/**`, `bench/chargement-niveau/**` | `io-socle` ; 018 (`t3dd_asset` lu) | essais ; C-S2 mesuré |
+| `stream-remplacement` | la primitive de permutation (`replace`, `stream.replace`) ; l'orchestration est un lot de 018 dans `t3dd_cook` | `ST/src/replace/**`, `ST/src/commands/replace.rs`, `ST/tests/replace/**`, `bench/rechargement/**` | `stream-chargeur` | `reload_swaps_at_boundary` ; banc (avec le lot de 018) |
+| `stream-residence` | gestionnaire, budgets, pression, priorité, époques, emballement | `ST/src/residency/**`, `ST/src/settings/residency.rs`, `ST/src/commands/residency.rs`, `ST/tests/residency/**`, `bench/stream-repos/**`, `bench/stream-reaction/**`, `bench/stream-pression/**` | `stream-chargeur` | C-5 ; essais |
+| `stream-textures` | client des textures, chemin recréation placée ; précision de `gpu.md` (création placée hors fil de rendu, mip minimal) | `ST/src/clients/textures/**`, `ST/src/settings/textures.rs`, `ST/tests/textures/**`, `bench/stream-montee-mips/**` ; le paragraphe « Placement et alias » de `010-carte-graphique/004-gpu-memoire-gpu-genres-tas-sous-allo.md` (précision) | `stream-residence` | `mip_raise_allocates_nothing` ; banc |
+| `stream-textures-eparse` | chemin éparse | selon la question 11 : `ST/src/clients/textures_sparse/**` (A) ou `crates/t3dd_virtual_texture/src/mip_tiles/**` (B, après son design) ; la ligne `[sparse]` du fichier `003-gpu-table-des-chemins-…` de `gpu.md` | `stream-textures` ; question 11 | `sparse_and_placed_show_same_texels` |
 | `stream-maillages` | client des maillages | `ST/src/clients/meshes/**`, `ST/tests/meshes/**` | `stream-residence` | essais |
-| `stream-sons` | source de morceaux | `ST/src/clients/sounds/**`, `ST/tests/sounds/**` | `stream-residence` | essais |
-| `stream-traces` | enregistrement, repères, rejeu | `ST/src/traces/**`, `ST/tests/traces/**`, `bench/stream-coupure/**` | `stream-residence` | `bench/stream-coupure` |
-| `stream-etage-froid` | étage froid | `ST/src/cold/**`, `ST/tests/cold/**`, `bench/etage-froid/**` | `stream-residence` ; **lecture des brevets** (DEC-214, DEC-329) | essais ; banc |
-| `raccord-geometrie-dense` | géométrie dense cliente | lignes de `crates/t3dd_renderer/src/dense/stream.rs`, `stream_paths.rs`, `residency.rs` ; précision du texte de `014-geometrie-dense-parcours-residence-et-disque.md` | `stream-residence`, `io-codecs`, `io-gdeflate` | ses essais d'origine passent ; `every_stream_path_decodes_the_same_bytes` |
-| `raccord-scene` | lecture de la scène par `t3dd_io`, `AssetHandle` à la projection | lignes de `crates/t3dd_scene/src/` (lecture des fichiers, projection des liens) | `stream-chargeur` | essais de `scene.md` passent ; aucune tâche bloquante restante |
-| `stream-editeur` | panneaux de §9 « Dans l'éditeur » | `crates/t3dd_editor/src/panels/streaming/**` | `stream-residence`, `stream-traces` | parité des commandes (PIL-11) |
-| `stream-exemple` | moitié chargement de `examples/p4-assets` | `examples/p4-assets/src/loading.rs` et ses essais | `stream-rechargement` | l'exemple se pilote au terminal |
+| `stream-sons` | source de morceaux | `ST/src/clients/sounds/**`, `ST/src/settings/sounds.rs`, `ST/tests/sounds/**` | `stream-residence` | essais |
+| `stream-traces` | enregistrement, repères, rejeu | `ST/src/traces/**`, `ST/src/commands/traces.rs`, `ST/tests/traces/**`, `bench/stream-coupure/**` | `stream-residence` | `bench/stream-coupure` |
+| `stream-etage-froid` | étage froid, son index | `ST/src/cold/**`, `ST/src/settings/cold.rs`, `ST/src/commands/cold.rs`, `ST/tests/cold/**`, `bench/etage-froid/**` | `stream-residence` ; **lecture des brevets** (DEC-214, DEC-329) | essais ; banc |
+| `raccord-geometrie-dense` | géométrie dense cliente | `R/src/dense/stream.rs`, `R/src/dense/stream_paths.rs`, `R/src/dense/residency.rs`, `R/src/settings/dense_stream.rs`, `R/tests/dense_stream.rs` ; précision du texte de `014-rendu-de-la-scene/014-geometrie-dense-parcours-residence-et-disque.md` §4.8 | `stream-residence`, `io-codecs`, `io-gdeflate` | ses essais d'origine passent ; `every_stream_path_decodes_the_same_bytes` |
+| `stream-editeur` | panneaux de « Dans l'éditeur » | `crates/t3dd_editor/src/panels/streaming/**` | `stream-residence`, `stream-traces` | parité des commandes (PIL-11) |
+| `stream-exemple` | moitié chargement de `examples/p4-assets` | `examples/p4-assets/src/loading.rs`, `examples/p4-assets/tests/loading.rs` | `stream-remplacement` | l'exemple se pilote au terminal |
 
-Ordre conseillé : `io-socle` → (`io-codecs`, `io-metal`, `io-uring`, `io-windows`, `stream-chargeur` en
-parallèle) → `stream-residence` → clients et raccords en parallèle → `stream-editeur`, `stream-exemple`.
-Les lots gardés par les brevets partent à la fin de la lecture.
+Ordre conseillé : `io-socle` → (`io-codecs`, `io-metal`, `io-uring`, `io-windows`, `raccord-scene`,
+`stream-chargeur` en parallèle) → `stream-residence` → clients et raccords en parallèle → `stream-editeur`,
+`stream-exemple`. Les lots gardés par les brevets ou par une question partent à la réponse.

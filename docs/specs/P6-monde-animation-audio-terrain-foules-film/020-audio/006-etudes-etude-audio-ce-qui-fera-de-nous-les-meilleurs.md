@@ -31,10 +31,10 @@ et vitesse des décodeurs Opus jeunes ; FDN contre convolution partielle ; rayon
 
 | Design | Section | À prévoir `[inférence]` |
 |--------|---------|--------------------------|
-| `ordonnanceur.md` | §3.4, §3.11, §3.19 | une classe « temps réel » déclarée par `audio.md` (contrainte de temps, groupe de travail, classe de service Windows), sans worker de frame sur son cœur ; le dossier d'`unsafe` est à faire en P6b (`audio_thread_priority` est refusée, MPL-2.0 ; `thread-priority` à essayer) |
+| `ordonnanceur.md` | §3.4, §3.11, §3.19 | une classe « temps réel » déclarée par `audio.md` (contrainte de temps, groupe de travail, classe de service Windows), sans worker de frame sur son cœur ; le dossier d'`unsafe` est à faire en P6 (`audio_thread_priority` est refusée, MPL-2.0 ; `thread-priority` à essayer) |
 | `ordonnanceur.md` | §3.12 | une file sans attente un-à-un (`rtrb`, MIT ou Apache-2.0) offerte par le socle : réseau, audio et entrée en ont besoin |
 | `frame.md` | §3.3, §3.12 | l'horloge audio comme source d'horloge extérieure ; la dérive entre horloge image et horloge audio se corrige sur le début des sons, jamais en rééchantillonnant en jeu (B-AUD-10) |
-| `frame.md` | réglage `frame.effects.late_max_ms` | 100 ms est proche du seuil de détection (§2.1) : « à mesurer en P6b », plus un réglage du fondu de correction d'un son annulé |
+| `frame.md` | réglage `frame.effects.late_max_ms` | 100 ms est proche du seuil de détection (§2.1) : « à mesurer en P6 », plus un réglage du fondu de correction d'un son annulé |
 | `core.md`, `commandes.md` | temps (DEC-181) | commande datée en échantillons et sur le temps de séquence ; durée de bloc en cadence rationnelle (§2.15) |
 | `reglages.md` | types | réglages par plateforme (bloc de départ, bloc maximal, cible de sonie) ; unités décibels et échantillons |
 | `ecs.md`, `scene.md` | composants, pistes | émetteur, auditeur, zone et matériau acoustiques en données, sans `Arc` ; une piste « son » est cible + propriété + courbe |
@@ -54,7 +54,7 @@ Voir §7 : la liste, chantier par chantier, tient lieu de table de rangement.
 2. **Remplacer l'échange de tampons par des files sans attente de petites structures copiables** (`rtrb`) dans les deux sens ; l'audio ne détruit jamais ce
    qu'il a reçu (§2.2).
 3. **Rendre dans le rappel du périphérique ; tout le lourd dans des fils de fond avec tampon d'avance** ; taille de bloc lue au démarrage, adaptée aux
-   sous-alimentations, jamais figée (§2.1). Le dossier d'`unsafe` de la priorité temps réel est écrit en P6b (§2.1).
+   sous-alimentations, jamais figée (§2.1). Le dossier d'`unsafe` de la priorité temps réel est écrit en P6 (§2.1).
 4. **Dater chaque commande sonore** (échantillon exact, temps de séquence) ; l'horloge du périphérique est l'horloge de l'audio ; le jeu ne dit jamais « maintenant »
    (§2.8, §4).
 5. **Opus pour tout** (musique, dialogue, voix réseau) ; décodeurs en Rust sûr, choisis par un banc de conformité et de débit ; `lewton` et `claxon` pour
@@ -80,15 +80,15 @@ Voir §7 : la liste, chantier par chantier, tient lieu de table de rangement.
 - **P3, P10** : scène de rayons partagée avec l'acoustique.
 - **P4** : transcodage Opus au cook, segments audio dans le conteneur, sondes acoustiques cuites, paramètres modaux, matériaux acoustiques.
 - **P5** : rayons groupés pour l'audio, événements de contact (force, matériau, vitesse), matériaux acoustiques liés aux matériaux physiques.
-- **P6b** : `audio.md` complet ; bancs de latence, rappel, voix, allocations, décodeurs ; dossier d'`unsafe` de la priorité temps réel ; décision rappel contre fil séparé.
-- **P6c** : zones sonores d'ambiance, vent, eau.
-- **P6d** : graphe de zones partagé, événements de bruit, délai de réaction (T-IA-7).
-- **P6e** : mode hors temps réel, suite de longueurs de bloc, export multipiste, LTC, IAMF.
+- **P6** : `audio.md` complet ; bancs de latence, rappel, voix, allocations, décodeurs ; dossier d'`unsafe` de la priorité temps réel ; décision rappel contre fil séparé.
+- **P6** : zones sonores d'ambiance, vent, eau.
+- **P6** : graphe de zones partagé, événements de bruit, délai de réaction (T-IA-7).
+- **P6** : mode hors temps réel, suite de longueurs de bloc, export multipiste, LTC, IAMF.
 - **P7** : jouer par événement nommé, jamais par fichier.
 - **P8** : éditeur de mixage, auditeur, rayons visibles, sonie.
-- **P8b** : `AudioWorklet` (bloc de 128), spatial Web, limites des fils partagés.
-- **P9, P9b** : événements de présentation à clé stable ; voix Opus et suppression de bruit.
-- **P9c** : LTC, horloge de studio, audio sur IP en module éteint `[non vérifié pour les normes]`.
+- **P8** : `AudioWorklet` (bloc de 128), spatial Web, limites des fils partagés.
+- **P9, P9** : événements de présentation à clé stable ; voix Opus et suppression de bruit.
+- **P9** : LTC, horloge de studio, audio sur IP en module éteint `[non vérifié pour les normes]`.
 - **P11** : audio minimal des configurateurs.
 
 ---

@@ -12,7 +12,7 @@ pas ces sortes : il parle à des **clients** (trait objet, aucune généricité 
 |--------|--------|-------|--------|-----------|
 | textures à mips | rendu (matières) | une texture | nombre de mips résidents, du plus petit au plus grand | lot `stream-textures` |
 | maillages à niveaux de détail | rendu | un maillage | niveau de détail le plus fin résident | lot `stream-maillages` |
-| sons diffusés | audio (P6b) | un son | morceaux résidents autour de la tête de lecture | lot `stream-sons` (la source) ; le lecteur : P6b |
+| sons diffusés | audio (P6) | un son | morceaux résidents autour de la tête de lecture | lot `stream-sons` (la source) ; le lecteur : P6 |
 | géométrie dense | rendu (`014-rendu-de-la-scene`) | un groupe | résident ou non | lot `raccord-geometrie-dense` |
 | texture virtuelle | P10 (`031-…`) | une page | résidente ou non | P10 ; l'interface est écrite ici |
 | cellules du monde, sondes, navigation | P6 | selon le client | selon le client | leurs chantiers |
@@ -63,7 +63,7 @@ que le reste du budget passe seule, comptée `stream.budget_overshoot`.
 | décodage sur le processeur | celui des pas de fond (`ordonnanceur.md` §3.13) | — | par pas |
 
 **Pilotées par la charge mesurée** : si le temps d'image dépasse la cible `stream.budget.overrun_frames`
-images de suite (défaut 3), les trois fractions baissent d'un palier (÷ 2, plancher
+images de suite (défaut 3), les trois fractions baissent d'un palier (divisées par `stream.budget.throttle_divisor`, défaut 2, plancher
 `stream.budget.min_fraction`, défaut 1/256) ; elles remontent d'un palier après
 `stream.budget.recover_frames` (défaut 120) images tenues. Un palier baissé est dit
 (`stream.budget_throttled`).
@@ -118,7 +118,10 @@ nécessaire), contre au moins sept chez l'app de référence (`STR-F12`). Mesure
 
 ### 3.29 Les textures : deux chemins (Q-7, EX-18, `STR-F11`, T-RND-8)
 
-**Chemin éparse** (capacité `[sparse]` de `gpu.md`, lue) : la texture est créée **une fois**, à son nombre
+**Chemin éparse** (capacité `[sparse]` de `gpu.md`, lue ; **son code vit dans `t3dd_virtual_texture`**, que
+`tools/crates.tsv` charge du « sparse texture streaming » : c'est une crate de P10, codée seulement après la
+validation de son design ; jusque-là le client des textures de `t3dd_streaming` sert le chemin recréation
+placée partout, et DEC-167 (« deux chemins dès P4 ») n'est tenu qu'à la décision du mainteneur, question 11) : la texture est créée **une fois**, à son nombre
 complet de mips, comme ressource éparse ; ses mips sont adossés à des **tuiles** prises dans les tas de
 streaming (bloc de 64 Kio = une tuile Vulkan et Metal ; palier Direct3D lu) ; la queue de mips (les petits
 mips groupés que le matériel ne découpe pas) est toujours adossée. Monter le mip k : lire ses étendues
@@ -165,7 +168,7 @@ Le premier morceau est dans le paquet (DEC-329) : un son démarre sans lecture. 
 est l'instant où la tête de lecture les atteint (classe `Visible` pour un son qui joue, `Blocking` si le
 morceau suivant manque à moins de `stream.sound.starve_ms` de la tête). Le cache de morceaux est le budget
 `Cpu` du client ; il se dimensionne au moins pour `stream.sound.min_voices` voix (défaut 32, 018 EX-35).
-Le lecteur, le mélangeur et la décision de ce qui joue sont à P6b.
+Le lecteur, le mélangeur et la décision de ce qui joue sont à P6.
 
 ### 3.32 La géométrie dense, premier client (`renderer.md` §4.8)
 
@@ -223,7 +226,7 @@ refaire. Cas visés :
 
 | Données | Pourquoi l'étage froid gagne |
 |---------|------------------------------|
-| données faites au runtime : pages de texture virtuelle produites par rendu (P6c, P10), contenu procédural, formes de collision cuites au runtime | les refaire coûte du calcul |
+| données faites au runtime : pages de texture virtuelle produites par rendu (P6, P10), contenu procédural, formes de collision cuites au runtime | les refaire coûte du calcul |
 | unités d'une source lente : contenu téléchargé non encore installé, disque à plateau, disque réseau, carte SD | la latence mesurée de la source dépasse celle du SSD |
 | décodages chers (transcodage, et plus tard le neuronal « à la charge ») | le décodage coûte plus que la lecture sans codec |
 | données du processeur peu lues (*Gears of War: E-Day*, `006-…` §16.1) | la mémoire libérée sert ailleurs |
@@ -236,10 +239,21 @@ calibration). **Format** : un fichier de blocs de 64 Kio (`stream.cold.file_byte
 par `stream.cold.write_mb_per_s` (défaut `auto` = 1/4 du débit d'écriture mesuré, `reasoning:` laisser le
 volume aux lectures) ; jamais pendant une classe `Visible` en attente. **Lecture** : classe de l'unité,
 vérifiée par empreinte (politique `untrusted`, §3.14 de la partie 010) ; un écart jette le bloc et relit à
-la source. **Quota** : `stream.cold.quota_bytes` (défaut `auto` = le plus petit de 8 Gio et 5 % de la place
-libre du volume, relu au démarrage) ; éviction par dernier usage ; vidé par `stream.cold.clear`.
+la source. **Quota** : `stream.cold.quota_bytes` (défaut `auto` = le plus petit de `stream.cold.quota_max_bytes`, défaut
+8 Gio, et de `stream.cold.quota_free_fraction`, défaut 0,05, de la place libre du volume, relu au démarrage) ; éviction par dernier usage ; vidé par `stream.cold.clear`.
 **Usure** : écritures comptées et publiées (`stream.cold.status`), plafond journalier
 `stream.cold.max_write_gb_per_day` (défaut 20).
+
+**Formats sur disque de l'étage froid** (dossier `<cache de l'utilisateur>/t3dd/cold/`) :
+
+| Fichier | Forme |
+|---------|-------|
+| `blocks-NNNN.bin` | suite de blocs de 64 Kio ; un bloc porte une unité ou un morceau d'unité ; aucun en-tête (l'index dit tout) |
+| `index.bin` | en-tête : magique `T3DDCOLD` (8 octets), version (2), nombre d'entrées (4), `ContentHash` de l'empreinte de la machine et du projet (32) ; puis des entrées fixes de 64 octets : identité d'unité (`AssetId`, 16), client (`NameKey` réduit à un rang de 2 octets), niveau (2), fichier (2), premier bloc (4), nombre de blocs (4), taille utile (4), `ContentHash` du contenu (32), dernier usage en secondes depuis l'ouverture du cache (4), réservé (2) ; lu par `zerocopy` |
+| `index.bin.tmp` | l'index neuf, écrit au `stop` du module et toutes les `stream.cold.index_flush_ms` (défaut 30 000) en fond, puis renommé ; un index illisible ou d'une autre empreinte vide l'étage froid, dit |
+
+Une entrée n'existe dans l'index qu'après l'écriture complète de ses blocs ; un arrêt brutal perd au plus
+les écritures depuis le dernier renommage, jamais la cohérence (les blocs non indexés sont réutilisés).
 
 **Ce qu'il ne fait pas** : il ne remplace pas la mémoire virtuelle du système ; il ne garde rien qui se
 relit aussi vite à sa source (un conteneur sur le même SSD n'y entre pas).

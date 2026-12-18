@@ -289,7 +289,7 @@ non cherché : **non vérifié**.
 
 **Ce que nos specs prévoient.** La spec cite les cheveux comme consommateurs de la grille de
 lumières et une « diffusion des cheveux » après l'éclairage, sans les lire ; aucun brief de P3 ni
-de P3c ne les porte. **source** **Écart** : aucun chantier ne porte le rendu des cheveux, leur
+de P3 ne les porte. **source** **Écart** : aucun chantier ne porte le rendu des cheveux, leur
 niveau de détail, leur ombre propre.
 
 **Recommandation.**
@@ -371,7 +371,7 @@ flaque est un miroir plat ; au séchage, le spéculaire disparaît avant l'assom
 physiquement fondé est donc **un vernis d'eau** (indice 1,33, rugosité faible) sur une base
 poreuse. **inférence**
 
-**Specs.** L'eau « à couche unique » est « non lue » ; P6 et P6c portent les rivières ; rien sur le
+**Specs.** L'eau « à couche unique » est « non lue » ; P6 et P6 portent les rivières ; rien sur le
 mouillé. **source**
 
 **Recommandation.**
@@ -415,7 +415,7 @@ profondeur arrière ou table), et pour le verre épais un chemin par rayons au p
 (D3D12), une transparence exacte ordonnée par pixel, sans quitter la tuile, est possible pour peu
 de couches ; conçu sans être mesuré (B7). **inférence**
 
-**Ce que nos specs prévoient.** T-RND-17 (SHOULD, P3c) ; SHG-F11 ; `image-finale.md` porte
+**Ce que nos specs prévoient.** T-RND-17 (SHOULD, P3) ; SHG-F11 ; `image-finale.md` porte
 ordre, éclairage, interaction avec le visibility buffer et l'upscaler. **source**
 
 **Recommandation.**

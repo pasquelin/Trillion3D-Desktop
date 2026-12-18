@@ -27,7 +27,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [03-01-3-l-etat-de-l-art-technique-par-techni.md](003-etudes-etude-effets-visuels-l-etat-de-l-art-technique-par-techni.md) | 466 | 3. L'état de l'art, technique par technique … 3.18 Effets déterministes pour le séquenceur et le rendu image par image |
-| [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md) | 81 | 6. Ce que les designs écrits et à venir doivent prévoir … 6.9 P3b, P8, P9b, P11 (pour mémoire) |
+| [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md) | 81 | 6. Ce que les designs écrits et à venir doivent prévoir … 6.9 P3, P8, P9, P11 (pour mémoire) |
 
 ## 1. Ce que le mainteneur a décidé, et la question que l'étude tranche
 
@@ -39,7 +39,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | DEC-142 | aucun effet n'est absent parce qu'une machine ne le porte pas : tous les chemins sont écrits, le choix se fait au démarrage d'après les capacités lues, un chemin sans matériel est bloqué et visible |
 | DEC-173 | un répartiteur CPU/GPU déplace le travail qui sait tourner des deux côtés ; une tâche de l'ordonnanceur peut déclarer une version GPU ; jamais de relecture d'un résultat GPU dans la même image |
 | DEC-174 | physique de jeu sur processeur ; physique d'effets (tissu, cheveux, débris, fluides) sur GPU, sans retour vers le processeur, avec repli visible |
-| DEC-139 | les particules ont un design (`particules.md`) dans P6b, sous une spec à écrire |
+| DEC-139 | les particules ont un design (`particules.md`) dans P6, sous une spec à écrire |
 | DEC-162 | transparence sans ordre à voxels adaptatifs en chemin principal, WBOIT en repli, après le banc B7 ; FLIP écrit par nous (BSD-3) |
 | DEC-162, DEC-167 | brevets des études lus par un conseil en propriété industrielle avant la sortie commerciale |
 | DEC-136 | retour en arrière et réplication : le jeu garde un résultat identique pour tous ; les effets sont cosmétiques |
@@ -62,7 +62,7 @@ répartiteur), T-GPU et T-NON pour les familles voisines (couche GPU, détermini
   « effets GPU » (§ 2.8, § 2.13). Je ne refais pas la physique de destruction.
 - `etude-monde-ouvert.md` : eau, océan, particules en repère monde dans un grand monde
   (origine flottante).
-- `etude-usages-hors-jeu.md` : séquenceur et rendu image par image (P6e).
+- `etude-usages-hors-jeu.md` : séquenceur et rendu image par image (P6).
 - `trillion3d-particules.md` : ce que fait Trillion3D, la cible de l'export web, avec ses
   limites : pools GPU, sprites, rubans, maillages, collision avec la profondeur, tri ; **pas**
   d'éclairage par les lumières de la scène, pas d'événements, pas de sous-émetteurs, pas de
@@ -118,7 +118,7 @@ recherche, non preuve d'absence) :
 **Brevet manquant à lire avant tout** : la transparence à voxels adaptatifs (AVBOIT) a été
 publiée par Activision au SIGGRAPH 2025 (voir 3.4). Je n'ai pas cherché si Activision ou
 d'autres ont déposé sur la technique. DEC-162 en a fait notre chemin principal. **Le conseil
-doit relire ce point avant P3c** : non tranché. Le brevet sur les décalques ci-dessus vient du
+doit relire ce point avant P3** : non tranché. Le brevet sur les décalques ci-dessus vient du
 même titulaire, ce qui rend la question plus pressante (**inférence**).
 
 ### 2.3 Règle que je propose
@@ -226,7 +226,7 @@ particle »). Même sigle, deux sens ; dans les designs, écrire « FLIP-image �
 
 ### 5.3 Ce qui reste un pari (à mesurer)
 
-- La transparence à voxels adaptatifs sur des nappes de fumée denses : mesurée par B7 (P3c).
+- La transparence à voxels adaptatifs sur des nappes de fumée denses : mesurée par B7 (P3).
 - Le calcul par tuiles contre la rastérisation : le seuil de recouvrement n'est pas connu.
 - La grille creuse allouée côté GPU sans prédiction du processeur : coût de l'indirection et
   risque de brevet.
@@ -244,17 +244,17 @@ particle »). Même sigle, deux sens ; dans les designs, écrire « FLIP-image �
 [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md)
 ### 6.3 P3 : rendu
 [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md)
-### 6.4 P3c : image complète
+### 6.4 P3 : image complète
 [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md)
 ### 6.5 P5 : physique
 [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md)
-### 6.6 P6b : animation, audio, interface, particules
+### 6.6 P6 : animation, audio, interface, particules
 [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md)
-### 6.7 P6e : séquenceur et film
+### 6.7 P6 : séquenceur et film
 [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md)
 ### 6.8 P10 : rendu avancé
 [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md)
-### 6.9 P3b, P8, P9b, P11 (pour mémoire)
+### 6.9 P3, P8, P9, P11 (pour mémoire)
 [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md)
 ## 7. Où le reste se range dans le plan
 
@@ -263,15 +263,15 @@ particle »). Même sigle, deux sens ; dans les designs, écrire « FLIP-image �
 | socle de temps, graine, pas fixe d'effet | P1 | services du socle |
 | dessin et calcul indirect, horodatages, tri GPU | P2 | |
 | volume de froxels, grille de lumières, décalques à grappes | P3 | |
-| transparence sans ordre, ombres des effets, collision par champ de distance | P3c | brevets avant |
+| transparence sans ordre, ombres des effets, collision par champ de distance | P3 | brevets avant |
 | décalques cuits dans la texture virtuelle | P4 | cuisine d'assets |
 | liste d'éclats, vents et explosions | P5 | |
-| pluie, neige, océan et rivières | P6c | partage le vent et les cartes de hauteur |
-| moteur de particules, rubans, lumières d'effets, outils | P6b | spec `particules.md` |
-| pistes d'effets, déterminisme film | P6e | |
+| pluie, neige, océan et rivières | P6 | partage le vent et les cartes de hauteur |
+| moteur de particules, rubans, lumières d'effets, outils | P6 | spec `particules.md` |
+| pistes d'effets, déterminisme film | P6 | |
 | lancer de rayons, volumes de cinéma | P10 | |
 | événements d'effets réseau | P9 | |
-| aperçu d'effets, éditeur | P3b, P8 | |
+| aperçu d'effets, éditeur | P3, P8 | |
 
 ---
 
@@ -357,24 +357,24 @@ trouvée n'en donne qui soit comparable.
 
 ## 11. Dix recommandations
 
-1. **Un seul moteur de particules GPU, avec listes mortes/vivantes, dessin indirect et événements en liste, et sa version processeur à grille réduite**, sous le répartiteur de DEC-173. Chantier : P6b (spec), P2 (indirect). Banc : `prep-particules-gpu`.
-2. **Un contrat de collision à quatre sources** (profondeur de vue, carte du dessus, champ de distance, rayons), purement visuel, jamais de retour vers le jeu. Chantier : P3c, P6b. Banc : `prep-collision-effets`.
-3. **Un seul volume de froxels pour brouillard, translucidité sans ordre et ombres portées des effets ; un seul empaquetage de lumières lisible par les effets.** P3, P3c. Banc : reprise de B7 et B9.
-4. **Transparence sans ordre en chemin principal, WBOIT en repli ; lecture des brevets d'Activision sur la technique avant P3c.** P3c. Banc : `prep-particules-transparence`.
-5. **Décalques en trois étages** (cuits dans la texture virtuelle ; à grappes à **un seul niveau de grille** ; espace UV sur personnages), pour rester loin du brevet de subdivision hiérarchique. P3, P4, P6b. Banc : `prep-decalques`.
-6. **Fumée et feu en trois paliers** (flipbooks à mouvement et cartes de lumière ; sprites éclairés ; grille 3D creuse allouée côté GPU), explosions héros précalculées à la cuisine. P4, P6b, P10. Bancs : `prep-flipbook-mouvement`, `prep-fumee-grille`.
-7. **Fluides d'effet par MLS-MPM et rendu en espace écran, en module éteint par défaut, deux versions, sans retour**. P6b. Banc : `prep-fluide-mpm`.
-8. **Météo en trois étages** (couches, particules proches avec carte du dessus, impacts et flaques), mise à jour seulement quand une cellule ou un objet mobile change. P6b, P6c. Banc : `prep-meteo`.
-9. **Budget d'effets en millisecondes mesurées par horodatage GPU, avec quatre niveaux de détail à hystérésis et plafonds signalés.** P2, P6b. Banc : `prep-budget-effets`.
-10. **Effets déterministes : graine par hachage, pas fixe, position sans historique quand c'est possible, repères d'état sinon ; événements (jamais particules) sur le réseau.** P1 (services), P6e, P9. Banc : `prep-effets-determinisme`.
+1. **Un seul moteur de particules GPU, avec listes mortes/vivantes, dessin indirect et événements en liste, et sa version processeur à grille réduite**, sous le répartiteur de DEC-173. Chantier : P6 (spec), P2 (indirect). Banc : `prep-particules-gpu`.
+2. **Un contrat de collision à quatre sources** (profondeur de vue, carte du dessus, champ de distance, rayons), purement visuel, jamais de retour vers le jeu. Chantier : P3, P6. Banc : `prep-collision-effets`.
+3. **Un seul volume de froxels pour brouillard, translucidité sans ordre et ombres portées des effets ; un seul empaquetage de lumières lisible par les effets.** P3, P3. Banc : reprise de B7 et B9.
+4. **Transparence sans ordre en chemin principal, WBOIT en repli ; lecture des brevets d'Activision sur la technique avant P3.** P3. Banc : `prep-particules-transparence`.
+5. **Décalques en trois étages** (cuits dans la texture virtuelle ; à grappes à **un seul niveau de grille** ; espace UV sur personnages), pour rester loin du brevet de subdivision hiérarchique. P3, P4, P6. Banc : `prep-decalques`.
+6. **Fumée et feu en trois paliers** (flipbooks à mouvement et cartes de lumière ; sprites éclairés ; grille 3D creuse allouée côté GPU), explosions héros précalculées à la cuisine. P4, P6, P10. Bancs : `prep-flipbook-mouvement`, `prep-fumee-grille`.
+7. **Fluides d'effet par MLS-MPM et rendu en espace écran, en module éteint par défaut, deux versions, sans retour**. P6. Banc : `prep-fluide-mpm`.
+8. **Météo en trois étages** (couches, particules proches avec carte du dessus, impacts et flaques), mise à jour seulement quand une cellule ou un objet mobile change. P6, P6. Banc : `prep-meteo`.
+9. **Budget d'effets en millisecondes mesurées par horodatage GPU, avec quatre niveaux de détail à hystérésis et plafonds signalés.** P2, P6. Banc : `prep-budget-effets`.
+10. **Effets déterministes : graine par hachage, pas fixe, position sans historique quand c'est possible, repères d'état sinon ; événements (jamais particules) sur le réseau.** P1 (services), P6, P9. Banc : `prep-effets-determinisme`.
 
 ### Questions pour le mainteneur (recommandation en premier)
 
-1. **Brevets des effets : confier au conseil la liste de 2.1 (cinq brevets) et l'AVBOIT avant P3c ?**
+1. **Brevets des effets : confier au conseil la liste de 2.1 (cinq brevets) et l'AVBOIT avant P3 ?**
    *Recommandé : oui, avec la règle de 2.3 comme restriction de conception en attendant.* Autre
    option : ne rien restreindre avant l'avis.
-2. **Fumée en grille 3D : l'écrire (palier haut) dès P6b ou la reporter à P10 ?**
-   *Recommandé : l'écrire en P6b avec sa version processeur à grille réduite, bloquée là où le matériel manque (DEC-142), allocation côté GPU.* Autre : P10 seulement.
+2. **Fumée en grille 3D : l'écrire (palier haut) dès P6 ou la reporter à P10 ?**
+   *Recommandé : l'écrire en P6 avec sa version processeur à grille réduite, bloquée là où le matériel manque (DEC-142), allocation côté GPU.* Autre : P10 seulement.
 3. **Éclairage des particules : par la grille de lumières partagée (mêmes plafonds que les décalques), ou par un chemin à part ?**
    *Recommandé : grille partagée.* Autre : chemin à part plus simple mais qui double le coût.
 4. **Décalques sur personnages en espace UV : accepter la mémoire par personnage avec plafond visible ?**

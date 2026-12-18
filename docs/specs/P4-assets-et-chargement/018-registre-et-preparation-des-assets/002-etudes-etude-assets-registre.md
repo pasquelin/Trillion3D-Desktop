@@ -92,10 +92,10 @@ Les quatre premières lignes portent presque tout le gain. Les lignes 5 à 8 son
 |---|---|
 | P1 | rien de nouveau ; vérifier l'empreinte d'objet (ci-dessus) |
 | P2 | capacités GPU pour l'encodage de calcul (Metal, Vulkan, D3D12) ; aperçu de texture sur GPU |
-| P3b | panneaux : état de la cuisson, « pourquoi recuit ? », niveau de texture affiché |
+| P3 | panneaux : état de la cuisson, « pourquoi recuit ? », niveau de texture affiché |
 | **P4** | tout ce qui précède ; démon, index, cuiseurs, cache, import, surveillance |
-| P8, P8b | navigateur d'assets sur l'index ; export web (Basis, DEC-214) ; XUASTC à attendre |
-| P6, P6c | cuisson par cellule : mêmes actions, même cache (T-MON-7, `prep-monde-cook`) |
+| P8, P8 | navigateur d'assets sur l'index ; export web (Basis, DEC-214) ; XUASTC à attendre |
+| P6, P6 | cuisson par cellule : mêmes actions, même cache (T-MON-7, `prep-monde-cook`) |
 | P7 | mises à jour du jeu livré : découpage par contenu à étudier là (partie 003 §9) |
 | P9 | serveur dédié : plateforme de cuisson sans rendu, son ni animation (001, CL-25) |
 

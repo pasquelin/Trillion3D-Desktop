@@ -1,7 +1,7 @@
 # Étude — l'audio d'un moteur : état de l'art et recommandations (DEC-150, vague 3) — partie 3/4
 Index : [etude-audio.md](002-etudes-etude-audio.md)
 
-### 2.15 Le son pour le cinéma (P6e) et la production
+### 2.15 Le son pour le cinéma (P6) et la production
 
 Un rendu **hors temps réel** produit le son bloc par bloc, sans périphérique, plus ou moins vite que le temps réel, calé sur l'horloge image par image (DEC-181), avec export multipiste et code temporel.
 Le **code temporel linéaire (LTC)** est un signal audio de 80 bits par image `[source : etude-usages-hors-jeu.md §4.4, lu]` : il se lit et se génère comme une piste. AES67 et SMPTE ST 2110-30

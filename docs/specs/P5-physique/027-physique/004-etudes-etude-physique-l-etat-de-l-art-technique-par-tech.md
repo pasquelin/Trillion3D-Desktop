@@ -461,7 +461,7 @@ XPBD), sur processeur à petit budget sinon ; **sans retour** vers la physique d
 **Cordes, chaînes, câbles qui comptent pour le jeu** : tiges de Cosserat (comme Jolt) ou chaîne de
 corps rigides à liaisons, dans le même solveur que les corps rigides, parce qu'un joueur peut s'y
 accrocher ; (c) **corps mous de gameplay** (gelée, ballon) : modèle de pression et de volume ;
-rare, au choix du projet. Le tissu et les cheveux se rangent à P6b (animation et effets), pas à
+rare, au choix du projet. Le tissu et les cheveux se rangent à P6 (animation et effets), pas à
 P5 ; mais P5 fixe le **contrat** : un tissu lit les formes de collision par un lot de requêtes et
 n'écrit rien dans la physique de jeu.
 
@@ -475,7 +475,7 @@ fluides, milieux granulaires et tissu **[source : résultats de recherche]**. Je
 chiffre fiable de PBF contre SPH ou MPM à grande échelle **[non vérifié]**.
 
 **Pour nous.** **[inférence]** La flottaison est une **requête** : on échantillonne la hauteur de
-l'eau (module d'eau de P6c, `etude-monde-ouvert.md`) sous quelques points du corps, et on applique
+l'eau (module d'eau de P6, `etude-monde-ouvert.md`) sous quelques points du corps, et on applique
 force d'Archimède et traînée ; coût proportionnel au nombre de corps dans l'eau, rien pour les
 autres. Les fluides en particules sont des **effets GPU** (2.8), jamais de la physique de jeu ;
 un jeu qui veut de l'eau qui pousse des objets passe par la flottaison et des courants dans un

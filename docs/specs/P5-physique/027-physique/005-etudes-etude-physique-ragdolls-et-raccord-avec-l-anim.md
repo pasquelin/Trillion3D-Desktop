@@ -16,7 +16,7 @@ papiers : non vérifié pour leurs chiffres]**.
 **Pour nous.** **[inférence]** Le ragdoll actif de DEC-133 se bâtit sur ce que le solveur doit
 déjà offrir : des **moteurs à ressort amorti** (réglage fréquence et amortissement, comme les
 contraintes molles de 2.2), des sous-pas par îlot, des limites d'articulation stables et un sommeil
-par îlot. Chose à prévoir dans P5 pour que P6b réussisse : (a) une interface « pose cible par
+par îlot. Chose à prévoir dans P5 pour que P6 réussisse : (a) une interface « pose cible par
 articulation » qui ne passe pas par une copie par os et par image ; (b) des **niveaux de détail**
 de ragdoll (squelette réduit loin du joueur, comme la correspondance de squelettes de Jolt) ; (c)
 une limite de budget de ragdolls actifs (les autres se figent ou s'endorment). Les approches
@@ -37,7 +37,7 @@ nombres non donnés, voir 2.7).
 
 **L'écart.** La spec pose Q-4 (verrou ou instantané), Q-5 (politique pour les composants de
 mouvement), Q-6 (qui possède l'accélérateur). P5 liste « requêtes depuis plusieurs threads et leurs
-verrous » comme point d'attention. T-IA-7 de P6d ajoute « perception en lots à budget (rayons
+verrous » comme point d'attention. T-IA-7 de P6 ajoute « perception en lots à budget (rayons
 groupés) ».
 
 **Recommandation.** **[inférence]** Une interface **en lots** faite pour les données : une entrée en
@@ -61,5 +61,5 @@ activables et d'enregistrement relisible hors du jeu (spec, section 13).
 pas) relisible dans l'éditeur, pas à pas, en arrière ; un hash d'état par pas, publié par la
 commande de diagnostic et comparé entre machines en CI (T-ECS-6) ; l'affichage de débogage
 (formes, contacts, îlots, axes, vitesses, couleur « endormi ») comme un module de dessin de
-débogage commun avec P3b. Tout cela se pilote par commande (règle n°3).
+débogage commun avec P3. Tout cela se pilote par commande (règle n°3).
 

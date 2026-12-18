@@ -53,7 +53,7 @@ Les sources du point 4 viennent de la partie 2, section 2.5 ; le point 5 de `001
 | P1 (`ecs.md`) | Ressource « ensemble de paires en contact » dans la photo ; flux d'événements de contact avec capacité et compteur de pertes ; table de matériaux comme ressource versionnée. Aucun index spatial dans le monde : il vit dans la physique (précision 27 point 17). |
 | P4 | Cuisson des identifiants de matériau par triangle, par cellule de champ de hauteur et par zone de surface ; cuisson des arbres statiques par cellule. |
 | P5 | La porte de requêtes à structure interchangeable ; les trois bancs ci-dessous ; le design des matériaux et du flux d'événements. |
-| P6, P6d | Arbres statiques par cellule ; grille triée de perception pour la foule, au-dessus de la porte. |
+| P6, P6 | Arbres statiques par cellule ; grille triée de perception pour la foule, au-dessus de la porte. |
 | P7 | Lecture des événements par curseur, par code de jeu ; commandes de matériaux. |
 | P8 | Panneau de matériaux et de zones ; « pourquoi ce frottement ? » ; vue des événements. |
 | P9 | Photo avec l'ensemble de paires ; clés des événements de présentation. |
@@ -81,7 +81,7 @@ Les sources du point 4 viennent de la partie 2, section 2.5 ; le point 5 de `001
 ### 6.7 Questions pour le mainteneur (la recommandation en premier)
 
 1. **Q-6 : qui lit l'index des requêtes ?** (a) **La porte unique, avec un index à nous à deux niveaux (statique par cellule, dynamique par corps actifs), arbre du moteur en repli selon le banc** (recommandé : verrous coûteux, recopie au repos de l'app de référence, ordre canonique) ; (b) l'arbre du moteur seul, sous verrou partagé ; (c) une grille partout.
-2. **Q-6 : une grille pour la foule ?** (a) **Oui, module de perception de P6d, cases triées, au-dessus de la porte** (recommandé : voisins dans un rayon, mise à jour O(1)) ; (b) non, tout par l'arbre.
+2. **Q-6 : une grille pour la foule ?** (a) **Oui, module de perception de P6, cases triées, au-dessus de la porte** (recommandé : voisins dans un rayon, mise à jour O(1)) ; (b) non, tout par l'arbre.
 3. **Q-8 : forme des événements ?** (a) **Tableaux triés par paire, sans rappel, ensemble de paires dans la photo, lus par curseur dans l'anneau du monde** (recommandé : Box2D v3, Unity Physics, déterminisme) ; (b) rappels comme Jolt ; (c) observateurs immédiats comme Bevy.
 4. **Q-8 : le contact persistant (« reste ») ?** (a) **Éteint par défaut, activé par forme** (recommandé : volume élevé ; Box2D l'éteint depuis 3.1) ; (b) toujours actif.
 5. **Q-13 : combinaison du frottement et du rebond ?** (a) **Moyenne pondérée par matériau, avec modes explicites et exceptions par paire** (recommandé : symétrique, sans table N × N) ; (b) quatre modes comme l'app de référence ; (c) racine du produit comme Jolt et Box2D.

@@ -11,9 +11,9 @@ fonction n'est absente, un chemin qui manque de matériel est écrit et bloqué,
 en arrière et resimule (DEC-136) ; le calcul identique sur toutes les machines reste une option
 (`math.deterministic`), pas le défaut, et DEC-172 retient « même binaire, même machine » par
 défaut. Les positions du monde sont en `f64` ordinaire, avec les seules maths de `t3dd_math`
-dans les systèmes prédits (DEC-154, T-ECS-6). Les PNJ arrivent en P6d (DEC-170) et demandent des
+dans les systèmes prédits (DEC-154, T-ECS-6). Les PNJ arrivent en P6 (DEC-170) et demandent des
 requêtes de scène en lots et un contrôleur léger (T-IA-7). Un ragdoll actif à nous est prévu en
-P6b (DEC-133, DEC-134). Le choix de P5 : Jolt, branché sur notre ordonnanceur, mesuré d'abord
+P6 (DEC-133, DEC-134). Le choix de P5 : Jolt, branché sur notre ordonnanceur, mesuré d'abord
 contre PhysX 5 et Rapier (DEC-134). Les licences sont permissives seulement : MIT, Apache-2.0,
 BSD-2/3, ISC, Zlib, BSL-1.0, CC0, Unicode (`deny.toml`, DEC-061). Tout ce qui est écrit en C ou
 C++ demande une crate-frontière autorisée à la main (DEC-042, DEC-083, DEC-086).

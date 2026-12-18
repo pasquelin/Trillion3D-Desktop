@@ -71,13 +71,13 @@ change cette colonne pour ce fichier de tête).
 | Type | Rôle | Propriétaire |
 |------|------|--------------|
 | `ReadService` | le service : anneau de dépôt, files par classe, chemins, réserve de tampons, comptes | le module `io` ; ses files, le fil `t3dd-io-dispatch` seul |
-| `ReadRequest` | une demande d'étendue : `SourceId`, `offset: u64`, `disk_len: u32`, `decoded_len: u32`, `codec: BlockCodec`, `digest: Option<Digest32>`, `seal: Option<SealRef>`, `dest: Destination`, `class: ReadClass`, `deadline: Nanos`, `requester: Requester`, `cancel: CancelToken` | l'appelant jusqu'au dépôt, puis le service |
+| `ReadRequest` | une demande d'étendue : `SourceId`, `offset: u64`, `disk_len: u32`, `decoded_len: u32`, `codec: BlockCodec`, `digest: Option<ContentHash>` (`ContentHash` de `t3dd_collections`, BLAKE3 de 32 octets, `core.md` §3.4), `seal: Option<SealRef>`, `dest: Destination`, `class: ReadClass`, `deadline: Nanos`, `requester: Requester`, `cancel: CancelToken` | l'appelant jusqu'au dépôt, puis le service |
 | `ReadTicket` | poignée générationnelle d'une demande déposée | l'appelant ; copie libre |
 | `ReadClass` | `Blocking`, `Visible`, `Soon`, `Prefetch`, `Background` | — |
 | `SourceId`, `SourceKind` | une source montée : `LocalFile`, `Download`, `ColdStore` | le service (table des sources) |
 | `ReadPath` | le chemin natif : `ThreadPool`, `MetalQueue`, `Uring`, `WindowsRing`, `DirectStorage`, `ConsoleKit`, `BrowserFetch` | choisi au démarrage, relu par commande |
 | `BlockCodec` | `None`, `Lz4`, `Zstd { dict: Option<u16> }`, `Gdeflate`, `ReservedNeural` | — |
-| `Destination` | `Owned(BufferLease)`, `Upload(UploadSlice)`, `HeapRange(HeapRangeId)`, `TextureRegion(TextureRegionId)` | l'appelant prête, le service écrit, l'appelant reprend à la fin |
+| `Destination` | `Owned(BufferLease)`, `Upload { bytes }` (écrit dans l'anneau d'envoi par le rappel `upload_write` de `gpu.md` §3.8 ligne 110 : aucune tranche ne sort de l'anneau ; le résultat rend la plage `BufferRange`), `HeapRange(HeapRangeId)`, `TextureRegion(TextureRegionId)` | l'appelant prête, le service écrit, l'appelant reprend à la fin |
 | `ReadBufferPool` | tampons de lecture alignés, réservés au démarrage | le service |
 | `DecodePlacement` | `Cpu`, `Gpu` : où se décode une étendue | décidé par demande, d'après `io.decode.gpu_when` et la calibration |
 | `IoCalibration` | les mesures du démarrage : latence aléatoire, profondeur utile, débit des décodeurs, débit du décodage sur la carte | le service ; gardées dans le dossier de cache de l'utilisateur, par empreinte de la machine |
@@ -117,7 +117,7 @@ Exemple : la caméra tourne ; une texture à mi-distance devient visible ; son m
 |---------|----|-----------------|------|
 | image N, simulation | systèmes de jeu | la caméra bouge ; `ViewSet` neuf publié | — |
 | image N, rendu | rendu | le tri des visibles de l'image N−1 est publié (version v) | déjà payé par le rendu |
-| image N, lot de service | nœud parallèle « résidence » | l'époque des vues a changé (déplacement > seuil) : chaque client recalcule ses unités touchées (liste des visibles v, vues N, prédiction) ; la texture veut le mip 2 ; le budget le permet | borné par `stream.residency.budget_us` ; parallèle par client |
+| image N, lot de service | nœud parallèle « résidence » | l'époque des vues a changé (déplacement > seuil) : chaque client recalcule ses unités touchées (liste des visibles v, vues N, prédiction) ; la texture veut le mip 2 ; le budget le permet | borné par `stream.residency.budget_fraction` de la période ; parallèle par client |
 | image N, même nœud | `ResidencyManager` | une demande de niveau, classe `Visible`, échéance = maintenant + `stream.deadline.visible_ms` ; dépôt dans l'anneau de `t3dd_io` | aucune allocation |
 | image N, aussitôt | fil `t3dd-io-dispatch` | réveil ; la demande entre dans le tas `Visible` ; un tampon libre ; le chemin soumet la lecture de l'étendue du mip 2 (alignée sur 16 Kio) | quelques µs |
 | image N à N+1 | disque | lecture (environ 0,1 ms pour 256 Kio sur un SSD rapide, `005-…` §13.1) | aucun cœur sur les chemins natifs ; un fil bloqué sur le repli |
@@ -138,7 +138,7 @@ Tout se lit au démarrage (DEC-148) : nombre et niveaux de cœurs (`t3dd_topolog
 | Trait lu | Très petite machine (1 à 4 cœurs, un niveau, pages de 4 Kio, 2 à 4 Gio, disque lent, téléphone) | Très grosse machine (64 cœurs et plus, plusieurs nœuds mémoire, plusieurs GPU, SSD de 14 Go/s, écrans à 240 Hz) | Comment le système monte |
 |-----------|-----------|-----------|--------------------------|
 | cœurs | décodage par la famille de service (un cœur au moins) et par la famille d'image entre deux exécutions ; aucun fil de décodage dédié | autant de décodages que de travailleurs ; aucun plafond à quatre (EX-19) | suit `ordonnanceur.md` §3.3 |
-| fils de lecture (repli) | `io.read.threads` `auto` = profondeur utile mesurée, au moins 1 ; sur un cœur, 1 fil, le répartiteur dort | jusqu'à `io.read.threads_max` (défaut 32) | la calibration mesure le débit à 1, 2, 4… lectures en vol et garde le plus petit nombre qui atteint 95 % du meilleur |
+| fils de lecture (repli) | `io.read.threads` `auto` = profondeur utile mesurée, au moins 1 ; sur un cœur, 1 fil, le répartiteur dort | jusqu'à `io.read.threads_max` (défaut 32) | la calibration mesure le débit à 1, 2, 4… lectures en vol et garde le plus petit nombre qui atteint `io.calibration.depth_target_fraction` (défaut 0,95) du meilleur |
 | page | tampons alignés sur 4 Kio | 16 Kio (Apple), 64 Kio (certains ARM) | `page_bytes` lu ; l'alignement d'une étendue est `F_ALIGN` = 16 Kio, multiple de chaque page connue ; une page lue plus grande que 16 Kio (64 Kio) fait lire le bord en plus, compté (`io.read.align_waste_bytes`) |
 | mémoire | budget processeur petit ; étage froid utile si le SSD existe ; réserve de tampons réduite par la règle (`io.read.pool_bytes` dérivé de la mémoire permise) | gros budgets ; nœuds mémoire : les tampons d'un fil de lecture sont pris dans la réserve du nœud de ce fil quand l'ordonnanceur expose les nœuds (`ordonnanceur.md` §3.15) | règles en fraction de la mémoire permise lue |
 | GPU | GPU intégré : décodage sur la carte **perdant** en général ([S83] : 0,66 Go/s contre 6,21 sans compression) : la calibration le refuse | plusieurs GPU : un tas de streaming par appareil, un budget par appareil ; une ressource demandée par deux appareils est lue une fois, envoyée deux fois | `gpu.md` §3.8 (`multi_gpu`) |
@@ -161,7 +161,7 @@ dit**, jamais retiré. Le repli est toujours compilé et testé.
 | lecture sans cache du système | DirectStorage : sans tampon (BypassIO quand il passe, état lu et dit) ; repli : `FILE_FLAG_NO_BUFFERING` | `O_DIRECT` si le système de fichiers l'accepte (essai à l'ouverture) | `F_NOCACHE` | kit | — | lecture avec cache, comptée (`io.read.cached_bytes`) | macOS : mesuré ici ; autres : conçus |
 | lecture d'un fichier droit dans la carte (`[file_to_gpu]` de `gpu.md`) | DirectStorage vers tampon ou texture | aucune | Metal IO `load_texture`, `load_buffer` (pour les étendues sans codec) | kit | — | lecture vers la mémoire du processeur puis envoi par l'anneau | Metal : mesurable ici ; DirectStorage : conçu |
 | décompression sur la carte, pendant les chargements | DirectStorage : GDeflate et zstd sur la carte | `VK_EXT_memory_decompression` si lue ; sinon le noyau de calcul GDeflate du rendu (`gdeflate.slang`) | le noyau de calcul GDeflate du rendu (Metal) ; la décompression de Metal IO **n'est pas employée** (§8 de la tête) | décompresseur matériel du kit | aucune | décodage sur le processeur | conçu sans être mesuré ; Metal : noyau mesurable ici |
-| texture à résidence partielle (`[sparse]`) | ressources réservées, palier lu | liaison éparse (`sparseResidencyImage2D`), tuiles standard de 64 Kio | textures éparses (Apple6 et plus) ; éparse à placement (Metal 4, Apple8 et plus) | kit | aucune | recréation placée dans un tas de streaming, copie sur la file de copie | Metal : mesurable ici ; autres : conçus |
+| texture à résidence partielle (`[sparse]`) | ressources réservées, palier lu | liaison éparse (`sparseResidencyImage2D`), tuiles standard de 64 Kio | textures éparses (Apple6 et plus) ; éparse à placement (Metal 4, Apple8 et plus) | kit | aucune | recréation placée dans un tas de streaming, copie sur la file de copie (code dans `t3dd_streaming`) | **le chemin éparse vit dans `t3dd_virtual_texture`** (`tools/crates.tsv` : « sparse texture streaming »), crate de P10 dont le design n'est pas validé : il n'est codé qu'avec ce design (question 11) ; Metal : mesurable ici ; autres : conçus |
 | file de copie | file de copie | famille de transfert | encodeur de copie sur une file à part | kit | — | file principale | selon `gpu.md` |
 | signal de pression mémoire | budget de `QueryVideoMemoryInfo` et sa notification (`gpu.md`) ; pression du processeur (`core.md`) | `VK_EXT_memory_budget` si présent ; pression du processeur | `recommendedMaxWorkingSetSize` ; signal de pression d'Apple (`t3dd_apple_pressure_signal`) | kit | stockage du navigateur | budget fixe dérivé de la mémoire permise, relu par intervalle | macOS : mesuré ici |
 | SSD écrivable pour l'étage froid | dossier de cache de l'utilisateur, volume lu | idem ; Android : stockage interne de l'application | dossier de cache de l'utilisateur (`t3dd_user_folders`) | kit (stockage de sauvegarde ou de cache du constructeur) | stockage du navigateur : refusé, dit | étage froid éteint, dit | conçu ; macOS : mesurable ici |
@@ -177,7 +177,7 @@ Les chemins de PlayStation et de Xbox vivent dans des dépôts à part, sous la 
    d'une file Metal IO, d'une fabrique DirectStorage), système de fichiers du dossier du jeu
    (`O_DIRECT` accepté ?), état BypassIO.
 2. Il lit la calibration gardée pour l'empreinte de la machine (modèle de processeur, carte, pilote,
-   volume du jeu) ; si elle manque ou si l'empreinte a changé, il la refait **après la première image**,
+   volume du jeu) ; si elle manque ou si l'empreinte a changé, il la refait **à la première phase de chargement qui suit la première image** (`stream.loading` vrai : écran de chargement, pistes en pause ou endormies ; toutes les mesures, carte comprise, au même moment),
    en tâche de fond, sous `io.calibration.budget_ms` (défaut 200 ms au total, en pas) ; d'ici là, il prend
    les défauts écrits (profondeur 4, ordre `priority_only`, décodage sur le processeur).
 3. Il choisit le chemin le mieux classé par la calibration parmi les chemins disponibles ; un chemin
@@ -190,10 +190,24 @@ dossier de cache s'il n'y en a pas) :
 
 | Mesure | Comment | Sert à |
 |--------|---------|--------|
-| latence aléatoire à profondeur 1 | 64 lectures de 16 Kio à des places tirées dans les conteneurs | `io.queue.order = auto` |
+| latence aléatoire à profondeur 1 | `io.calibration.latency_probes` lectures (défaut 64) de `io.calibration.latency_probe_bytes` (défaut 16 Kio, `F_ALIGN`) à des places tirées dans les conteneurs | `io.queue.order = auto` |
 | débit à profondeur 1, 2, 4, 8, 16 | lectures de 256 Kio en vol | `io.read.threads` et `io.read.max_in_flight` `auto` |
-| débit de chaque décodeur | décodage d'un jeu d'étendues témoin (BC7, ASTC, géométrie, son) embarqué dans le paquet de démarrage | choix du chemin de décodage, prévision du budget |
-| débit du décodage sur la carte | même jeu, sur la file de fond, pendant qu'aucune image ne rend (avant le premier niveau) | `DecodePlacement::Gpu` permis ou non |
+| débit de chaque décodeur | décodage d'un jeu d'étendues témoin (BC7, ASTC, géométrie, son) du paquet de démarrage, produit par la cuisson de 018 (F-17) | choix du chemin de décodage, prévision du budget |
+| débit du décodage sur la carte | même jeu, sur la file de fond, dans la même phase de chargement | `DecodePlacement::Gpu` permis ou non |
+
+**Le fichier de calibration** (`<cache de l'utilisateur>/t3dd/io-calibration.bin`, un par empreinte de
+machine ; écrit d'un bloc dans un fichier temporaire puis renommé ; relu au démarrage) :
+
+| Champ | Taille | Contenu |
+|-------|--------|---------|
+| magique, version | 8 + 2 octets | `T3DDIOCAL`, version du format |
+| empreinte de la machine | 32 octets | `ContentHash` de (processeur, carte, version du pilote, identifiant du volume du jeu) |
+| date | 8 octets | `UtcTime` (audit seulement) |
+| latence aléatoire | 4 octets | µs, médiane |
+| débits par profondeur | 5 × 4 octets | Mo/s à 1, 2, 4, 8, 16 lectures en vol |
+| débits par décodeur | n × (2 + 4) octets | identifiant du décodeur, Mo/s décodés |
+| débit de la carte | 4 octets | Mo/s, 0 si refusée |
+| empreinte du contenu | 32 octets | `ContentHash` des champs ci-dessus ; un écart fait refaire la calibration |
 
 ### 3.6.2 Ce qui n'est pas supposé (DEC-148)
 

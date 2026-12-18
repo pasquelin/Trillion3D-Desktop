@@ -107,16 +107,16 @@ engagées). Je propose les prévisions suivantes, sans toucher à rien :
 |---|---|
 | **P1** | état prédit des corps ; photo qui supporte la restauration complète ; tâches externes de l'ordonnanceur ; hash d'état comparé en CI (déjà T-ECS-6) |
 | **P2** | détection des capacités de calcul GPU, avec les deux chemins par effet ; module de tâches de calcul partagé avec la physique d'effets |
-| **P3b** | affichage de débogage physique (formes, contacts, îlots) dans la vue 3D ; pause et pas à pas |
+| **P3** | affichage de débogage physique (formes, contacts, îlots) dans la vue 3D ; pause et pas à pas |
 | **P4** | cuisson des formes (enveloppes convexes, maillages à arbre précalculé), des graphes de support de destruction, des carreaux de collision de terrain |
 | **P5** | design : un banc élargi (Jolt, Rapier, Box3D, PhysX) ; budget en ms ; sous-pas par îlot ; requêtes en lots ; contrôleur léger ; véhicules ; sommeil à zéro coût ; photo complète |
 | **P6** | arbres statiques par cellule, construits en arrière-plan ; décalage local de la physique |
-| **P6b** | ragdoll actif (moteurs, niveaux de détail), tissu, cheveux, débris sur GPU, fluides d'effet |
-| **P6c** | flottaison par hauteur d'eau, collision de terrain à carreaux |
-| **P6d** | perception par lots de rayons, contrôleur léger de foule, déterminisme de la foule |
+| **P6** | ragdoll actif (moteurs, niveaux de détail), tissu, cheveux, débris sur GPU, fluides d'effet |
+| **P6** | flottaison par hauteur d'eau, collision de terrain à carreaux |
+| **P6** | perception par lots de rayons, contrôleur léger de foule, déterminisme de la foule |
 | **P7** | interface de code de jeu pour la physique : événements, requêtes, commandes de corps |
 | **P8** | panneau physique de l'éditeur ; enregistrement et rejeu |
-| **P9, P9b** | retour en arrière limité aux îlots touchés ; plusieurs mondes par processus de serveur ; réplication des événements de destruction |
+| **P9, P9** | retour en arrière limité aux îlots touchés ; plusieurs mondes par processus de serveur ; réplication des événements de destruction |
 | **P10** | bancs de comparaison, mesure à 120 Hz sur plusieurs plates-formes |
 
 ## 8. Les dix recommandations

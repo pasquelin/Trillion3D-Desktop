@@ -257,7 +257,7 @@ et Xbox Series X (étude, partie 2, §4.1, [S5]).
 | CL-13 orthographique | mêmes formats : la profondeur est déjà en flottant 32 bits ; la désocclusion compare des profondeurs linéaires en orthographique (branche par constante de vue) | §3.22 |
 | CL-14 canal alpha | `upscale.history.format = rgba16f` ; axe de recette ; coupure annoncée au changement | §3.14, §3.26 |
 | CL-15 vues multiples | une mémoire par vue ; capture qui emprunte l'indice de gigue | §3.17, §3.11 |
-| CL-16 distorsion d'objectif | hors de ce design : `014` la range à l'image finale de P6e (§3.8 de `014`, projection `Physical`) ; aucune table dans l'agrandisseur | — |
+| CL-16 distorsion d'objectif | hors de ce design : `014` la range à l'image finale de P6 (§3.8 de `014`, projection `Physical`) ; aucune table dans l'agrandisseur | — |
 | CL-17 plateforme sans support | `simple` passe toujours ; la résolution dynamique sans mesure de temps est bloquée et dite | §3.6, §3.9 |
 
 **Ce que l'étage 1 ne sait pas faire, dit d'avance.** Les reflets et réfractions qui bougent autrement

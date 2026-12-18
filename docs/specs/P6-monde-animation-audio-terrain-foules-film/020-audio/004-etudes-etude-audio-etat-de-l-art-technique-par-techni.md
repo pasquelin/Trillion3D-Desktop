@@ -59,7 +59,7 @@ d'avance) ; il est jugé inacceptable vers 185 ms de retard (ITU-R BT.1359, 1998
 cités par une revue de 2022 et deux articles secondaires) `[source : ITU-R BT.1359 ; chiffres lus dans des résumés, texte non relu]`.
 Une autre étude cite 35 ms d'avance et 100 ms de retard `[source : TV Technology, secondaire]`. Ces seuils sont faits pour
 la télévision, pas pour un tir de jeu `[inférence]`. Conséquence : la valeur par défaut de
-`frame.effects.late_max_ms` (100 ms) est au bord de ce qui se remarque ; à mesurer en P6b et à baisser si l'écoute
+`frame.effects.late_max_ms` (100 ms) est au bord de ce qui se remarque ; à mesurer en P6 et à baisser si l'écoute
 le demande `[inférence]`.
 
 **Bluetooth.** SBC ~100–250 ms, AAC ~120–200 ms, aptX Low Latency ~32–50 ms, LC3 ~20–50 ms ; sources commerciales discordantes `[faible confiance]`. Le moteur doit **lire** la latence annoncée
@@ -155,7 +155,7 @@ faible, puis le convertir en binaural ou en haut-parleurs.
   API ci-dessus sans SDK de notre côté `[source : Microsoft Learn]` `[inférence]`. **IAMF / Eclipsa Audio**
   (Alliance for Open Media, Google, Samsung) est ouvert et sans redevance, avec un décodeur de référence sur GitHub
   (dépôt actif, poussé le 2026-11-16, licence non lue) ; en juin 2025 l'objet n'y était qu'« à venir » `[source : AOMedia, Google, Tonmeister, 2025]`.
-  Il peut servir de format d'**export** (cinéma, P6e), non de rendu `[inférence]`.
+  Il peut servir de format d'**export** (cinéma, P6), non de rendu `[inférence]`.
 - **Ambisonique à bas ordre avec rendu binaural par moindres carrés de magnitude (MagLS)** : l'ordre bas (1 à 3)
   perd les détails de HRTF ; MagLS ne corrige que l'amplitude au-dessus d'une fréquence, où la phase compte peu ; Engel,
   Goodman et Picinali (Acta Acustica, 2022) recommandent la variante « BiMagLS » pour des signaux ambisoniques bilatéraux
@@ -286,7 +286,7 @@ Aucune documentation officielle de FMOD ou Wwise n'a pu être lue `[non vérifi�
 **Recommandation `[inférence]`.** Une **horloge musicale en échantillons** dans le fil audio (tempo, mesure, temps) ; une
 transition est une commande **datée** sur cette horloge (« à la prochaine mesure ») ; les couches sont des voix synchronisées
 démarrées à l'échantillon près. Le jeu ne décide jamais « maintenant » ; il demande « à la mesure suivante ». Cela rejoint
-DEC-181 (commandes datées sur le temps de séquence) et sert le cinéma (P6e).
+DEC-181 (commandes datées sur le temps de séquence) et sert le cinéma (P6).
 
 ### 2.9 Synthèse procédurale et son physique
 
@@ -328,7 +328,7 @@ matière d'un son (type « graphe de signal ») est une apparence, pas une logiq
 | **Linux** | PipeWire (par défaut dans `cpal`), PulseAudio, ALSA, JACK | quantum 32 à 8192 à 48 kHz ; temps réel par module | aucun standard ; HRTF et ambisonique par nous | écrit ; non mesuré |
 | **Android** | AAudio (Oboe en repli) ; mode faible latence, exclusif | tampon en multiples de rafale ; compteur de sous-alimentations | l'API « Spatializer » du système `[non vérifié]` | écrit ; non mesuré |
 | **PlayStation** | interface du constructeur | Tempest, matériel dédié | HRTF du système | **bloqué** (sous licence) |
-| **Web** | Web Audio, `AudioWorklet` | bloc de 128 ; `baseLatency` et `outputLatency` | `PannerNode` HRTF, stéréo seulement | export P8b ; fils partagés demandent un contexte isolé `[non vérifié]` |
+| **Web** | Web Audio, `AudioWorklet` | bloc de 128 ; `baseLatency` et `outputLatency` | `PannerNode` HRTF, stéréo seulement | export P8 ; fils partagés demandent un contexte isolé `[non vérifié]` |
 | **Casques de réalité virtuelle** | sortie choisie par le runtime OpenXR | à lire à chaque appareil | spatialiseur du casque | `[non vérifié]` |
 
 **Règles.** Rien n'est supposé de la machine : taille de bloc, fréquence d'échantillonnage, nombre de canaux, latence d'appareil, mémoire unifiée ou
@@ -386,8 +386,8 @@ secondaires]`. Aucune référence canonique trouvée.
 **Recommandation `[inférence]`.**
 
 1. Les sons partent d'**événements de présentation** datés au pas, avec une clé stable (entité, type, pas) : clé déjà jouée → rien ; clé disparue après correction → fondu court.
-2. `frame.effects.late_max_ms` (100 ms) : au-delà, un son de rattrapage se lirait comme un second événement ; à **mesurer** en P6b (seuils §2.1).
+2. `frame.effects.late_max_ms` (100 ms) : au-delà, un son de rattrapage se lirait comme un second événement ; à **mesurer** en P6 (seuils §2.1).
 3. L'audio n'a **aucun effet sur l'état de jeu**. L'ouïe des PNJ passe par des événements de bruit diffusés dans le graphe de zones (autorité, déterministe), jamais par le résultat du
    mixeur (T-IA-7).
-4. Voix en réseau : canal dédié (P9b), Opus, spatialisation à l'arrivée sur la position prédite. Serveur dédié : pas de carte son, l'audio est un module absent ; les événements de bruit restent.
+4. Voix en réseau : canal dédié (P9), Opus, spatialisation à l'arrivée sur la position prédite. Serveur dédié : pas de carte son, l'audio est un module absent ; les événements de bruit restent.
 

@@ -3,7 +3,7 @@ Index : [etude-matieres-eclairage.md](005-etudes-etude-matieres-eclairage.md)
 
 ## 4. Ce que les designs doivent prévoir, et où le reste se range
 
-Aucun design de P3 ni de P3c n'est encore écrit pour ces sujets : ce qui suit va à leurs
+Aucun design de P3 ni de P3 n'est encore écrit pour ces sujets : ce qui suit va à leurs
 architectes comme conditions d'entrée.
 
 - **`renderer.md` (P3)** : scène GPU à identifiant stable et deltas à l'instance ; culling GPU en
@@ -16,12 +16,12 @@ architectes comme conditions d'entrée.
   de 2.15.
 - **`niveaux-de-rendu.md` (P3)** : les cinq paliers de 2.15 comme départ ; bornes de brins,
   échantillons de peau, mode d'OIT en réglages (règle n° 4).
-- **`image-finale.md` (P3c)** : OIT par palier, interaction avec l'upscaler, brouillard local sur
+- **`image-finale.md` (P3)** : OIT par palier, interaction avec l'upscaler, brouillard local sur
   le volume partagé, ordre eau/translucide (CL-14).
-- **P3b** : aperçu de matière ; import OpenPBR à prévoir. **P4** : cuisson des brins (ordre
-  aléatoire, bornes), cartes dérivées, tables de matière, décalques cuits. **P6b** : simulation des
-  cheveux, animation de l'œil. **P6, P6c** : océan, rivières, pluie. **P8** : éditeur de
-  matière, peigne de cheveux. **P8b** : chaque matière ramenée à ce que Trillion3D sait faire
+- **P3** : aperçu de matière ; import OpenPBR à prévoir. **P4** : cuisson des brins (ordre
+  aléatoire, bornes), cartes dérivées, tables de matière, décalques cuits. **P6** : simulation des
+  cheveux, animation de l'œil. **P6, P6** : océan, rivières, pluie. **P8** : éditeur de
+  matière, peigne de cheveux. **P8** : chaque matière ramenée à ce que Trillion3D sait faire
   (étude web, vague 5). **P10** : brins dans l'arbre de rayons, verre tracé, peau par marche
   aléatoire.
 
@@ -77,7 +77,7 @@ qualité d'abord.
   couvertes par cette étude (question 5).
 - **P3** : T-RND-3 devient « visibility buffer 64 bits avec plan B » ; T-RND-15 passe de SHOULD à
   MUST pour la compensation de multi-diffusion ; ajouter T-RND-20 (lumières surfaciques LTC).
-- **P3c / nouveau chantier** : T-RND-17 (OIT) liste trois voies ; peau, cheveux, œil, tissu dans un
+- **P3 / nouveau chantier** : T-RND-17 (OIT) liste trois voies ; peau, cheveux, œil, tissu dans un
   chantier propre (question 1).
 - **`docs/regles/03-techniques-de-pointe/00-sommaire.md`** : au verrouillage, y inscrire les dix
   recommandations avec chantier et banc.
@@ -87,7 +87,7 @@ qualité d'abord.
 ## 8. Questions pour le mainteneur (recommandation en premier)
 
 1. **Où placer peau, cheveux, yeux, tissu ?** *Recommandation : un chantier « personnages »
-   (P3d) entre P3c et P4, chaque matière avec son banc.* Autres : dans P3c ; dans P6b.
+   (P3) entre P3 et P4, chaque matière avec son banc.* Autres : dans P3 ; dans P6.
 2. **OpenPBR en contrat d'import, notre modèle plus large en interne ?** *Oui.* Autre : modèle
    entièrement à nous, sans import.
 3. **Cheveux : brins pour les héros, cartes en repli de palier ?** *Oui.* Autre : cartes d'abord,
@@ -142,7 +142,7 @@ qualité d'abord.
   Hillaire : https://www.ea.com/frostbite/news/physically-based-unified-volumetric-rendering-in-frostbite
 - FLIP : https://github.com/NVlabs/flip ; capacités de Metal : https://developer.apple.com/metal/capabilities/
 - Dépôt : `etude-rendu.md`, `etude-brevets-lumiere.md`, les deux specs, `P3-renderer.md`,
-  `P3c-image-complete.md`.
+  `P3-image-complete.md`.
 
 ## 10. Ce qui n'est pas vérifié
 
