@@ -328,12 +328,12 @@ impl RunningModule for Running {
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let _zone = t3dd_profiling::cpu_zone!("render_graph.serve");
         let compiler = ctx.output.and_then(|board| board.graph_compiler());
-        let now = self.clock.now().0;
         let Ok(mut state) = ctx.world.resource_mut::<RenderGraphState>() else {
             return;
         };
         self.loading.before(&mut state.graphs);
         if let Some(compiler) = compiler {
+            let now = self.clock.now().0;
             if core::mem::take(&mut self.trim_asked) {
                 let _ = state.graphs.trim();
             }

@@ -259,12 +259,11 @@ impl GraphLoading {
         self.taker_life = life;
         // What was owed to the life before is owed no more: a new taker is owed every form.
         self.given_back = None;
+        graphs.shapes.owed.clear();
         if life == 0 {
-            graphs.shapes.owed.clear();
             return;
         }
         // A new taker is owed every form in place again, in the order of the outputs.
-        graphs.shapes.owed.clear();
         for slot in 0..graphs.shapes.live.len() {
             let Some(Some(live)) = graphs.shapes.live.get(slot).copied() else {
                 continue;

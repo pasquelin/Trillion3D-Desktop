@@ -55,19 +55,17 @@ impl ShaderLoading {
     /// `admit_shape` counts it, which `shader.status` says (spec 334, point 6).
     pub(crate) fn take_shapes(&self, system: &mut ShaderSystem) {
         while let Some(value) = self.intake.take() {
-            let value = match value.downcast::<ShapePipelines>() {
+            match value.downcast::<ShapePipelines>() {
                 Ok(shape) => {
                     let _refused =
                         system.admit_shape(shape.device, &shape.pipelines, OwnerKey(shape.owner));
-                    continue;
                 }
-                Err(value) => value,
-            };
-            match value.downcast::<ShapeReleased>() {
-                Ok(released) => {
-                    let _released = system.release(released.device, OwnerKey(released.owner));
-                }
-                Err(value) => self.intake.refuse_foreign(value),
+                Err(value) => match value.downcast::<ShapeReleased>() {
+                    Ok(released) => {
+                        let _released = system.release(released.device, OwnerKey(released.owner));
+                    }
+                    Err(value) => self.intake.refuse_foreign(value),
+                },
             }
         }
     }

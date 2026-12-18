@@ -8,8 +8,6 @@
 //! - gpu decision 080: `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/169-gpu-decision-080-gpu-pipelines-vie-ce-que-le-code-de-lamendeme.md`
 //! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 
-use t3dd_module::LoadingPhase;
-
 use crate::module::tests::SHADER;
 use crate::sealed_tests::load::GPU;
 use crate::sealed_tests::loading::Loading;
@@ -21,8 +19,7 @@ use crate::sealed_tests::loading::Loading;
 #[test]
 fn host_with_shader_ends_its_loading() {
     let mut loading = Loading::hosted(&[&GPU, &SHADER], Vec::new());
-    let closed =
-        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }));
+    let closed = loading.serve_until_first_closed();
     assert!(closed, "the first window closes");
     let device = loading.device();
     let followed = loading.serve_until(|loading| {

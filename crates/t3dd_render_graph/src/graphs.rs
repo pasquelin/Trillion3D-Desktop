@@ -1587,19 +1587,15 @@ impl RenderGraphs {
         // Whether a contribution was deposited since the last point of service, taken now.
         let deposited = core::mem::take(&mut output.code_deposited);
         let words = demand.words;
-        // A deposit again of what was refused or interrupted is tried again: a refusal may have
-        // been passing (the card, the scheduler).
-        let retried = deposited
-            && (output.failed.is_some() || output.tried.is_some_and(|tried| tried.interrupted));
-        // An interruption during a window of loading starts again of itself, once per window
-        // (render graph R2.4; spec 334, point 4): the output never holds the window for ever.
-        let retried = retried
-            || (output
-                .tried
-                .is_some_and(|tried| tried.interrupted && tried.words == words)
-                && self.shapes.restarts(slot));
-        let in_place = output.holds_form_for(words);
+        let interrupted = output.tried.is_some_and(|tried| tried.interrupted);
         let tried = output.tried.is_some_and(|tried| tried.words == words);
+        // A deposit again of what was refused or interrupted is tried again: a refusal may have
+        // been passing (the card, the scheduler). An interruption during a window of loading
+        // starts again of itself, once per window (render graph R2.4; spec 334, point 4): the
+        // output never holds the window for ever.
+        let retried = (deposited && (output.failed.is_some() || interrupted))
+            || (interrupted && tried && self.shapes.restarts(slot));
+        let in_place = output.holds_form_for(words);
         let flying = output.in_flight.is_some_and(|flight| flight.words == words);
         let nothing = output.sets.is_empty() && output.image.is_none();
         let wants = !flying && !nothing && (retried || !(in_place || tried));

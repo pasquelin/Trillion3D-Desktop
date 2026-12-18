@@ -94,6 +94,11 @@ impl Loading {
         })
     }
 
+    /// Serves the host until its first window of loading closed: whether it closed.
+    pub(crate) fn serve_until_first_closed(&mut self) -> bool {
+        self.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }))
+    }
+
     /// The device of the module `gpu`.
     pub(crate) fn device(&self) -> Arc<GpuDevice> {
         let Some(device) = t3dd_gpu::module_device(&self.world).and_then(|weak| weak.upgrade())
@@ -251,8 +256,7 @@ fn shape_lists_reach_admit_shape() {
     let (_folder, package) = package_folder(&shaders, "shader_shape_lists");
     let mut loading = Loading::hosted(&[&GPU, &SHADER, &P_POSTER], vec![package]);
     let device = loading.device_after_first_service();
-    let closed =
-        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }));
+    let closed = loading.serve_until_first_closed();
     assert!(closed, "the first window closes");
     let made = owners(&loading);
     assert!(!made.is_empty(), "the inventory is made");
@@ -311,8 +315,7 @@ fn refusals(loading: &Loading) -> (u64, Option<&'static str>) {
 fn refused_shape_is_counted() {
     let mut loading = Loading::hosted(&[&GPU, &SHADER, &P_REFUSED_POSTER], Vec::new());
     let device = loading.device_after_first_service();
-    let closed =
-        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }));
+    let closed = loading.serve_until_first_closed();
     assert!(closed, "the first window closes");
     assert_eq!(refusals(&loading), (0, None), "nothing refused yet");
     REFUSED.post(Box::new(ShapePipelines {
@@ -403,8 +406,7 @@ fn shader_wakes_on_the_last_creation_end() {
     let (_folder, package) = package_folder(&shaders, "shader_wakes_end");
     let mut loading = Loading::hosted(&[&GPU, &SHADER], vec![package]);
     // Served only as the host serves: each module only when its service is asked.
-    let closed =
-        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }));
+    let closed = loading.serve_until_first_closed();
     assert!(
         closed,
         "the ends of the creations wake the module, which ends the window"
@@ -481,8 +483,7 @@ fn shader_holds_while_a_package_is_read_slowly() {
     let Ok(()) = release.send(()) else {
         panic!("the job of the test lets the worker go");
     };
-    let closed =
-        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }));
+    let closed = loading.serve_until_first_closed();
     assert!(closed, "the package read, the window closes");
     assert!(loading.state(|state| state.system.package_count()) > 0);
     loading.end();
