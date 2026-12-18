@@ -44,47 +44,34 @@ pub const SECTION_HEADING: &str = "## ";
 /// (`docs/specs/<family>/<NNN-spec>/`), and the folder of the general studies.
 pub const SPECS_FOLDER: &str = "docs/specs";
 
-/// The folder, under the specs, of the studies that belong to no one spec, with the indexes of
-/// the specs and of the designs.
+/// The folder, under the specs, of the studies of the systems that have no written spec:
+/// `000-etudes/<NNN>-<name>/`, flat, numbered files.
 pub const GENERAL_STUDIES: &str = "000-etudes";
 
-/// The study of the reference app of a spec, a file of its folder (and, as a folder of the same
-/// name, its parts).
+/// What the name of the reference study of a system holds, after its number: the file
+/// `NNN-etude-reference.md`; its parts are `NNN-etude-reference-<part>.md`.
 pub const REFERENCE_STUDY: &str = "etude-reference";
 
 /// What ends the name of the head of a design, the file that holds its validation block, in the
-/// folder of its spec: `NN-<design>-sommaire-et-validation.md`.
+/// folder of its spec: `NNN-<design>-sommaire-et-validation.md`.
 pub const DESIGN_HEAD_SUFFIX: &str = "-sommaire-et-validation.md";
 
 /// Fixed (structure): the folders of the specs of the systems hold the numbers 001 to this one;
 /// the folders past it hold the specs of lots and of work packages, which are no designs.
 pub const LAST_SYSTEM_SPEC: u32 = 32;
 
-/// The folder, in the folder of a spec, that holds its studies.
-pub const STUDIES: &str = "etudes";
-
-/// The index of the specs, in the folder of the general studies.
-pub const SPEC_INDEX_FILE: &str = "index-des-etudes.md";
-
-/// The index of the designs, in the folder of the general studies.
-pub const DESIGN_INDEX_FILE: &str = "index-des-designs.md";
-
 /// What a file of Markdown under `docs/specs/` is, from its path alone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SpecDoc {
-    /// The study of the reference app of a spec, the file `etude-reference.md`.
+    /// The study of the reference app of a system, the file `NNN-etude-reference.md`.
     ReferenceStudy,
-    /// A part of that study, in the folder `etude-reference/`.
+    /// A part of that study, the file `NNN-etude-reference-<part>.md`.
     ReferenceStudyPart,
-    /// The index of the specs.
-    SpecIndex,
     /// A design, the file `NN-<design>-sommaire-et-validation.md` of the folder of a spec.
     Design,
     /// A part or a later decision of a design, another numbered file of the folder of a spec.
     DesignPart,
-    /// The index of the designs.
-    DesignIndex,
-    /// A study, in a folder `etudes/` or among the general studies.
+    /// Any other study of the folder of a system in the studies.
     Study {
         /// Whether the file lies right in that folder, and not in a folder of its parts.
         direct: bool,
@@ -94,18 +81,14 @@ pub enum SpecDoc {
 }
 
 impl SpecDoc {
-    /// Whether the document is, or belongs to, a spec (the study of the reference app, or the
-    /// index of the specs).
+    /// Whether the document is, or belongs to, a spec (the study of the reference app).
     pub fn is_spec_text(self) -> bool {
-        matches!(
-            self,
-            Self::ReferenceStudy | Self::ReferenceStudyPart | Self::SpecIndex
-        )
+        matches!(self, Self::ReferenceStudy | Self::ReferenceStudyPart)
     }
 
-    /// Whether the document is, or belongs to, a design (or is the index of the designs).
+    /// Whether the document is, or belongs to, a design.
     pub fn is_design_text(self) -> bool {
-        matches!(self, Self::Design | Self::DesignPart | Self::DesignIndex)
+        matches!(self, Self::Design | Self::DesignPart)
     }
 }
 
@@ -118,15 +101,17 @@ pub fn spec_doc(path: &str) -> Option<SpecDoc> {
     let rest = path.strip_prefix(SPECS_FOLDER)?.strip_prefix('/')?;
     let parts: Vec<&str> = rest.split('/').collect();
     let doc = match parts.as_slice() {
-        [GENERAL_STUDIES, SPEC_INDEX_FILE] => SpecDoc::SpecIndex,
-        [GENERAL_STUDIES, DESIGN_INDEX_FILE] => SpecDoc::DesignIndex,
         [GENERAL_STUDIES, _] => SpecDoc::Study { direct: true },
-        [GENERAL_STUDIES, _spec, rest @ ..] => match rest {
-            [file] if file.strip_suffix(".md") == Some(REFERENCE_STUDY) => SpecDoc::ReferenceStudy,
-            [REFERENCE_STUDY, ..] => SpecDoc::ReferenceStudyPart,
-            [STUDIES, _file] => SpecDoc::Study { direct: true },
-            _ => SpecDoc::Study { direct: false },
+        [GENERAL_STUDIES, _system, file] => match after_number(file) {
+            Some(rest) if rest.strip_suffix(".md") == Some(REFERENCE_STUDY) => {
+                SpecDoc::ReferenceStudy
+            }
+            Some(rest) if rest.starts_with(&format!("{REFERENCE_STUDY}-")) => {
+                SpecDoc::ReferenceStudyPart
+            }
+            _ => SpecDoc::Study { direct: true },
         },
+        [GENERAL_STUDIES, ..] => SpecDoc::Study { direct: false },
         [_family, folder, file] if is_system_spec(folder) => {
             if file.ends_with(DESIGN_HEAD_SUFFIX) {
                 SpecDoc::Design
@@ -137,6 +122,12 @@ pub fn spec_doc(path: &str) -> Option<SpecDoc> {
         _ => SpecDoc::Other,
     };
     Some(doc)
+}
+
+/// The name of a numbered file without its number and its dash: `NNN-<rest>`.
+pub fn after_number(file: &str) -> Option<&str> {
+    let (number, rest) = file.split_once('-')?;
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(rest)
 }
 
 /// Whether the folder `folder` (`NNN-<name>`) holds the spec of a system, by its number.

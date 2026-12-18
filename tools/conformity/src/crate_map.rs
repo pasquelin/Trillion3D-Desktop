@@ -27,7 +27,7 @@ pub const MAP_LAYER_HEADING: &str = "### Couche ";
 const TEMPLATE: &str = include_str!("../templates/crate-map.md");
 
 /// The folder of the specs, which holds a folder per work package, and in it its brief:
-/// `P<number><letters>/000-chantier/P<number><letters>-….md`.
+/// `P<number>/000-chantier/<NNN>-chantier-<name>.md`.
 const PLAN: &str = "docs/specs";
 /// The folder of a work package that holds its brief.
 const BRIEF_FOLDER: &str = "000-chantier/";
@@ -55,9 +55,8 @@ const LAYERS: &[&str] = &[
 const TABLE_COMMENT: &str = "#";
 
 /// The work packages of the repository at `root`, in the order of the plan: those its briefs
-/// name, each in the folder of its work package under `docs/specs/` (`P3d/000-chantier/P3d-personnages.md`
-/// names `P3d`), by their number, then their
-/// letters. The briefs are the files git follows that lie on the disk: a draft not added names
+/// name, each in the folder of its work package under `docs/specs/` (`P3/000-chantier/001-chantier-editeur.md`
+/// names `P3`), by their number. The briefs are the files git follows that lie on the disk: a draft not added names
 /// no work package, nor does a brief removed from the disk whose removal git has not yet been
 /// given. Unlike the check, which also reads the files git would follow, a file git does not
 /// follow counts not. A work package the table names outside them is an error.
@@ -92,16 +91,11 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
         .collect())
 }
 
-/// The work package of the family folder `family`, with its number: `P`, digits, small letters.
+/// The work package of the family folder `family`, with its number: `P` then digits only.
 fn family_work_package(family: &str) -> Option<(u32, &str)> {
-    let after = family.strip_prefix(BRIEF_PREFIX)?;
-    let count = after.bytes().take_while(u8::is_ascii_digit).count();
-    let number = after.get(..count)?.parse().ok()?;
-    let letters = after.get(count..)?;
-    letters
-        .bytes()
-        .all(|byte| byte.is_ascii_lowercase())
-        .then_some((number, family))
+    let number = family.strip_prefix(BRIEF_PREFIX)?;
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| number.parse().ok().map(|number| (number, family)))?
 }
 
 /// Why a file cannot be generated.

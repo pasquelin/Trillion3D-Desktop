@@ -59,7 +59,7 @@ const STACK_CRATE_COLUMN: &str = "Crate";
 /// The heading of the column of the work packages, in the tables of the stack rule.
 const STACK_WORK_PACKAGE_COLUMN: &str = "Chantier";
 
-/// What starts the name of a work package: `P1`, `P3b`.
+/// What starts the name of a work package: `P1`, `P3`.
 const WORK_PACKAGE_INITIAL: char = 'P';
 
 /// What starts and ends a row of a Markdown table, and separates its cells.
@@ -352,10 +352,7 @@ fn work_packages_in(text: &str) -> Vec<String> {
             let digits_end = (index + 1..characters.len())
                 .find(|&next| !characters[next].is_ascii_digit())
                 .unwrap_or(characters.len());
-            let mut end = digits_end;
-            if end < characters.len() && characters[end].is_ascii_lowercase() {
-                end += 1;
-            }
+            let end = digits_end;
             let ends_word = end == characters.len() || !characters[end].is_alphanumeric();
             if digits_end > index + 1 && ends_word {
                 found.push(characters[index..end].iter().collect());
@@ -395,7 +392,7 @@ mod tests {
     fn finds_the_names_of_work_packages() {
         assert_eq!(work_packages_in("P1, P4"), ["P1", "P4"]);
         assert_eq!(work_packages_in("après P3"), ["P3"]);
-        assert_eq!(work_packages_in("P3b, P8"), ["P3b", "P8"]);
+        assert_eq!(work_packages_in("P3, P8"), ["P3", "P8"]);
         assert_eq!(
             work_packages_in("P0 ; amendement 1 (§15) : P1, lot"),
             ["P0", "P1"]

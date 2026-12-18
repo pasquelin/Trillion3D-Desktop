@@ -52,9 +52,9 @@ t3dd_material	P3	3	docs/design/eclairage.md	lib	Materials and deferred material 
 t3dd_lighting	P3	3	docs/design/eclairage.md	lib	Clustered lighting.
 t3dd_upscale	P3	3	docs/design/upscaling.md	lib	Temporal upscaler and vendor upscaler integrations.
 t3dd_render_levels	P3	3	docs/design/niveaux-de-rendu.md	lib	Render levels: named sets of setting values, device detection and runtime adaptation.
-t3dd_shadows	P3c	3	docs/design/ombres.md	lib	Shadow maps for directional, spot and point lights, with caching of unchanged regions.
-t3dd_sky	P3c	3	docs/design/ciel-et-atmosphere.md	lib	Sky, atmosphere, fog and clouds.
-t3dd_final_image	P3c	3	docs/design/image-finale.md	lib	Transparency, exposure, tone mapping, bloom and final image composition.
+t3dd_shadows	P3	3	docs/design/ombres.md	lib	Shadow maps for directional, spot and point lights, with caching of unchanged regions.
+t3dd_sky	P3	3	docs/design/ciel-et-atmosphere.md	lib	Sky, atmosphere, fog and clouds.
+t3dd_final_image	P3	3	docs/design/image-finale.md	lib	Transparency, exposure, tone mapping, bloom and final image composition.
 t3dd_io	P4	2	docs/design/io-et-streaming.md	lib	Native asynchronous I/O backends.
 t3dd_asset	P4	3	docs/design/assets.md	lib	Zero-deserialization runtime asset formats and content-addressed handles.
 t3dd_streaming	P4	3	docs/design/io-et-streaming.md	lib	Priority streaming by distance and visibility.
@@ -62,19 +62,19 @@ t3dd_import	P4	5	docs/design/assets.md	lib	Source asset import.
 t3dd_cook	P4	5	docs/design/assets.md	lib	Incremental content-addressed cook and hot asset reload.
 t3dd_physics	P5	4	docs/design/physique.md	lib	Jolt physics driven by the engine task scheduler.
 t3dd_world	P6	4	docs/design/monde.md	lib	Spatial cells, cell streaming and 64-bit world positions.
-t3dd_animation	P6b	4	docs/design/animation.md	lib	Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll.
-t3dd_audio	P6b	4	docs/design/audio.md	lib	Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread.
-t3dd_ui	P3b	4	docs/specs/P6b/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
-t3dd_controls	P3b	4	docs/specs/P3b/009-editeur/014-editeur-sommaire-et-validation.md	lib	The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons.
+t3dd_animation	P6	4	docs/design/animation.md	lib	Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll.
+t3dd_audio	P6	4	docs/design/audio.md	lib	Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread.
+t3dd_ui	P3	4	docs/specs/P6/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
+t3dd_controls	P3	4	docs/specs/P3/009-editeur/014-editeur-sommaire-et-validation.md	lib	The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons.
 t3dd_game	P7	4	docs/design/code-de-jeu.md	lib	Game-facing API: what a game written in Rust links against.
 t3dd_hot_reload	P7	4	docs/design/code-de-jeu.md	lib	Hot reload of Rust game code during development.
 t3dd_wasm_host	P7	4	docs/design/code-de-jeu.md	lib	Sandboxed host for Rust game code compiled to WebAssembly.
 t3dd_bundle	P7	5	docs/design/application-native.md	lib	Builds, bundles and signs a native game application.
 t3dd_editor_protocol	P8	5	docs/design/mode-play.md	lib	Protocol between the editor and the game process.
 t3dd_player	P8	5	docs/design/mode-play.md	lib	Game process launched by the editor in Play mode.
-t3dd_editor	P3b	5	docs/specs/P3b/009-editeur/014-editeur-sommaire-et-validation.md	lib	First editor: panels, windows, settings window, commands; built on t3dd_controls.
+t3dd_editor	P3	5	docs/specs/P3/009-editeur/014-editeur-sommaire-et-validation.md	lib	First editor: panels, windows, settings window, commands; built on t3dd_controls.
 t3dd_editor_tools	P8	5	docs/design/editeur-complet.md	lib	Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts.
-t3dd_export_web	P8b	5	docs/design/export-web.md	lib	Exports a project to the Trillion3D web runtime.
+t3dd_export_web	P8	5	docs/design/export-web.md	lib	Exports a project to the Trillion3D web runtime.
 t3dd_net	P9	4	docs/design/reseau.md	lib	Network transport.
 t3dd_replication	P9	4	docs/design/reseau.md	lib	ECS state replication, interest management, prediction and reconciliation.
 t3dd_virtual_geometry	P10	3	docs/design/geometrie-virtualisee.md	lib	Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization.

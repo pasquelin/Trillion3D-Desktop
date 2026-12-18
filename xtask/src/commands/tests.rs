@@ -231,7 +231,6 @@ fn a_persist_command_runs_as_a_job_to_its_end() -> Result<()> {
         "dev.build_time.run_series",
         "dev.crate_skeleton.create",
         "dev.crate_map.generate",
-        "dev.spec_index.generate",
     ] {
         let effect = tool
             .registry
@@ -297,7 +296,6 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.math_api.check",
         "dev.math_usage.measure",
         "dev.settings_coverage.check",
-        "dev.spec_index.generate",
         "dev.target.check",
     ] {
         assert!(names.contains(&name), "{name}");

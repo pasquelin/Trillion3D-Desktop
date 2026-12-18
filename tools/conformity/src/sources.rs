@@ -52,15 +52,11 @@ const SOURCES: &[(&str, u64)] = &[
     source!("src/sections/structure.rs", "sections/structure.rs"),
     source!("src/sections/vocabulary.rs", "sections/vocabulary.rs"),
     source!("src/sources.rs", "sources.rs"),
-    source!("src/spec_index.rs", "spec_index.rs"),
     source!("src/text.rs", "text.rs"),
     source!("src/toml_document.rs", "toml_document.rs"),
     source!("src/vocabulary_patterns.rs", "vocabulary_patterns.rs"),
     source!("src/words.rs", "words.rs"),
     source!("templates/crate-map.md", "../templates/crate-map.md"),
-    source!("templates/spec-head.md", "../templates/spec-head.md"),
-    source!("templates/spec-index.md", "../templates/spec-index.md"),
-    source!("templates/spec-order.txt", "../templates/spec-order.txt"),
 ];
 
 /// Whether the file at `path`, relative to the root of the repository, is a source of the

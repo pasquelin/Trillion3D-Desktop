@@ -219,7 +219,7 @@ fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Resu
     let text = format!("# Notes\n\nthe type FAbcd, and {admitted}\n");
     let files = [
         (
-            "docs/specs/000-etudes/001-more/etude-reference.md",
+            "docs/specs/000-etudes/001-more/001-etude-reference.md",
             text.as_str(),
         ),
         (
@@ -227,7 +227,10 @@ fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Resu
             text.as_str(),
         ),
         // A study and the file of a lot, among the specs, are warned of nothing.
-        ("docs/specs/000-etudes/001-more/etudes/d.md", text.as_str()),
+        (
+            "docs/specs/000-etudes/001-more/004-etudes-d.md",
+            text.as_str(),
+        ),
         ("docs/specs/P1/033-lot/001-lot.md", text.as_str()),
         ("docs/notes/c.md", text.as_str()),
     ];
@@ -242,7 +245,7 @@ fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Resu
         [
             (
                 "engine-like-identifier",
-                "docs/specs/000-etudes/001-more/etude-reference.md".to_owned(),
+                "docs/specs/000-etudes/001-more/001-etude-reference.md".to_owned(),
                 3
             ),
             (
@@ -313,7 +316,7 @@ fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
     let found = errors_of(
         "spec-block",
         &[(
-            "docs/specs/000-etudes/001-more/etude-reference.md",
+            "docs/specs/000-etudes/001-more/001-etude-reference.md",
             "# Notes\n\n```\nx\n```\n",
         )],
         Section::Documentation,
@@ -322,7 +325,7 @@ fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
         found,
         [(
             "spec-code-block",
-            "docs/specs/000-etudes/001-more/etude-reference.md".to_owned(),
+            "docs/specs/000-etudes/001-more/001-etude-reference.md".to_owned(),
             3
         )]
     );

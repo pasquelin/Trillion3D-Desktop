@@ -25,7 +25,6 @@ pub mod maintainer_rules;
 mod repository;
 mod rust_source;
 mod sections;
-pub mod spec_index;
 mod text;
 pub mod toml_document;
 pub mod vocabulary_patterns;

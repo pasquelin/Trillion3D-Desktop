@@ -330,7 +330,7 @@ wasmtime = "50"
 # Editor (P3b, P8)
 muda = { version = "=0.21.2", default-features = false }
 rfd = { version = "=0.18.0", default-features = false }
-# The text of the controls (docs/specs/P3b/009-editeur/014-editeur-sommaire-et-validation.md §3.2, §10; DEC-192), on every target: the
+# The text of the controls (docs/specs/P3/009-editeur/014-editeur-sommaire-et-validation.md §3.2, §10; DEC-192), on every target: the
 # fonts of the system and their fallback by script (Fontique: Core Text, DirectWrite,
 # Fontconfig), the layout of a line (Parley), its shaping (HarfRust), the outlines of the glyphs
 # (Skrifa, the version Parley takes), their rasterizing by coverage. Pinned exactly, default

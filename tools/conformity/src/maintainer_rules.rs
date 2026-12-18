@@ -34,7 +34,7 @@ pub const EFFECT_CRATES: &[&str] = &["t3dd_effects", "t3dd_effects_render", "t3d
 
 /// The files that pin a compiler, relative to the root of the repository: the one of the
 /// root only (DEC-118). The web export tool, which may pin a nightly compiler of its own
-/// (DEC-212), adds its file here when its work package (P8b) places it.
+/// (DEC-212), adds its file here when its work package (P8) places it.
 pub const TOOLCHAIN_FILES: &[&str] = &["rust-toolchain.toml"];
 
 /// The dependencies the check of the licences of the projects of `bench/` leaves out: the maths
