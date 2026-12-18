@@ -75,6 +75,17 @@ pub struct HostDescription {
     pub project: String,
 }
 
+impl HostDescription {
+    /// What the host of `registry` says of itself: its kind, and the name of its project as the
+    /// facade gave it to the registry — empty when it gave none, written as it is.
+    pub fn of(registry: &Registry) -> Self {
+        Self {
+            kind: registry.host().kind.as_str().to_owned(),
+            project: registry.project().to_owned(),
+        }
+    }
+}
+
 /// What the loop counts, read by [`EndpointHandle::status`] without a lock.
 #[derive(Default)]
 struct Counters {
