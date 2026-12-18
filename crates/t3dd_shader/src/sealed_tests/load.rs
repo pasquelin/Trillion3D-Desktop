@@ -26,7 +26,10 @@ use std::path::Path;
 use t3dd_gpu::GpuDevice;
 
 use super::TestShaders;
-use super::system::{PATH, config, load, on_device, system_of, until_open};
+use super::system::{
+    PATH, config, kernel_of, load, loaded_triangle, none_shipped, on_device, one_shipped,
+    opened_triangle, system_of, triangle_of, twin_triangles, until_open,
+};
 use crate::order::PrepareOrder;
 use crate::recipe::{AxisValues, Need, OwnerKey, PipelineQuality};
 use crate::system::{AfterLoadPolicy, ShaderConfig, ShaderSystem, prepare_package};
@@ -372,9 +375,7 @@ fn whole_inventory_prepared_before_load_done() {
         loaded.is_ok(),
         "verified under the key of the build: {loaded:?}"
     );
-    let Some(triangle) = system.recipe_named("test.triangle") else {
-        panic!("the recipe of the triangle is declared");
-    };
+    let triangle = triangle_of(&system);
 
     // The gate takes the three entries; the kernel, the longest, is handed first.
     assert_eq!(system.prepare_inventory(), 3);
@@ -458,14 +459,7 @@ fn until_settled(system: &mut ShaderSystem, device: &GpuDevice, host: &mut dyn F
 fn nothing_created_after_load_by_default() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let _ = load(
-            &mut system,
-            device,
-            package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)]),
-        );
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle = loaded_triangle(&mut system, device, one_shipped(shaders));
         assert_eq!(system.prepare_inventory(), 1);
         until_open(&mut system, device, host);
         system.mark_loading_done();
@@ -493,9 +487,7 @@ fn package_in_use_is_not_unloaded() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
         let package = load(&mut system, device, package_of(shaders));
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle = triangle_of(&system);
         let _ = system.prepare_inventory();
         until_open(&mut system, device, host);
         let Ok(_) = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(42))
@@ -550,14 +542,8 @@ fn package_load_unload_round_trip() {
 fn shape_pipeline_list_admitted_into_the_gate() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let _ = load(
-            &mut system,
-            device,
-            package_with(shaders, test_recipes(shaders), Vec::new()),
-        );
-        let Some(kernel) = system.recipe_named("test.kernel") else {
-            panic!("the kernel is declared");
-        };
+        let _ = load(&mut system, device, none_shipped(shaders));
+        let kernel = kernel_of(&system);
         let Ok(asked) = system.request(device, kernel, AxisValues(0), Need::Ahead, OwnerKey(5))
         else {
             panic!("the kernel is created ahead");
@@ -595,12 +581,7 @@ fn shape_pipeline_list_admitted_into_the_gate() {
 fn pipelines_stay_resident_by_default() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let _ = load(&mut system, device, package_of(shaders));
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
-        let _ = system.prepare_inventory();
-        until_open(&mut system, device, host);
+        let triangle = opened_triangle(&mut system, device, host, package_of(shaders));
         system.mark_loading_done();
         let Ok(first) =
             system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3))
@@ -629,16 +610,15 @@ fn pipelines_stay_resident_by_default() {
 fn prepared_key_is_the_drawn_key() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let mut twins = test_recipes(shaders);
-        twins[0].variants = vec![same_triangle(shaders, 0), same_triangle(shaders, 1)];
-        let _ = load(
+        let triangle = loaded_triangle(
             &mut system,
             device,
-            package_with(shaders, twins, vec![shipped(0, 0, 10), shipped(0, 1, 10)]),
+            package_with(
+                shaders,
+                twin_triangles(shaders),
+                vec![shipped(0, 0, 10), shipped(0, 1, 10)],
+            ),
         );
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
         assert_eq!(system.prepare_inventory(), 2);
         until_open(&mut system, device, host);
         let counts = system.counts();
@@ -669,12 +649,7 @@ fn prepared_key_is_the_drawn_key() {
 fn level_switch_creates_nothing() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let _ = load(&mut system, device, package_of(shaders));
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
-        let _ = system.prepare_inventory();
-        until_open(&mut system, device, host);
+        let triangle = opened_triangle(&mut system, device, host, package_of(shaders));
         system.mark_loading_done();
         device.mark_loading_done();
         let created = system.counts().created;
@@ -713,9 +688,7 @@ fn compute_pipelines_prepared_at_load() {
             device,
             package_with(shaders, test_recipes(shaders), vec![shipped(1, 0, 900)]),
         );
-        let Some(kernel) = system.recipe_named("test.kernel") else {
-            panic!("the kernel is declared");
-        };
+        let kernel = kernel_of(&system);
         assert_eq!(system.prepare_inventory(), 1);
         until_open(&mut system, device, host);
         let table = table_of(&mut system);
@@ -740,15 +713,8 @@ fn compute_pipelines_prepared_at_load() {
 fn unforeseen_draws_with_branching() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let _ = load(&mut system, device, package_of(shaders));
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
-        let Some(kernel) = system.recipe_named("test.kernel") else {
-            panic!("the kernel is declared");
-        };
-        let _ = system.prepare_inventory();
-        until_open(&mut system, device, host);
+        let triangle = opened_triangle(&mut system, device, host, package_of(shaders));
+        let kernel = kernel_of(&system);
         system.mark_loading_done();
         let created = system.counts().created;
         let table = table_of(&mut system);
@@ -790,14 +756,7 @@ fn unforeseen_draws_with_branching() {
 fn no_image_waits_on_a_pipeline() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let _ = load(
-            &mut system,
-            device,
-            package_with(shaders, test_recipes(shaders), Vec::new()),
-        );
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle = loaded_triangle(&mut system, device, none_shipped(shaders));
         let Ok(_) = system.request(device, triangle, AxisValues(1), Need::ForLoad, OwnerKey(1))
         else {
             panic!("the triangle is asked");
@@ -862,14 +821,7 @@ fn the_pause_holds_only_what_is_outside_the_gate() {
             policy: AfterLoadPolicy::Background,
             ..config()
         });
-        let _ = load(
-            &mut system,
-            device,
-            package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)]),
-        );
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
+        let triangle = loaded_triangle(&mut system, device, one_shipped(shaders));
         system.pause(true);
         assert_eq!(system.prepare_inventory(), 1);
         until_open(&mut system, device, host);
@@ -906,12 +858,7 @@ fn the_pause_holds_only_what_is_outside_the_gate() {
 fn a_declared_recipe_binds_to_its_package() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let _ = load(&mut system, device, package_of(shaders));
-        let Some(triangle) = system.recipe_named("test.triangle") else {
-            panic!("the recipe of the triangle is declared");
-        };
-        let _ = system.prepare_inventory();
-        until_open(&mut system, device, host);
+        let triangle = opened_triangle(&mut system, device, host, package_of(shaders));
         let Ok(made) = system.request(device, triangle, AxisValues(0), Need::ForLoad, OwnerKey(1))
         else {
             panic!("the triangle is given");
@@ -972,9 +919,7 @@ fn a_declared_structure_is_named_by_the_package() {
             })
             .collect();
         let _ = load(&mut system, device, written(&package));
-        let Some(kernel) = system.recipe_named("test.kernel") else {
-            panic!("the recipe of the kernel is declared");
-        };
+        let kernel = kernel_of(&system);
         let Ok(made) = system.request(device, kernel, AxisValues(0), Need::OnDemand, OwnerKey(1))
         else {
             panic!("the kernel is given");
@@ -1030,11 +975,7 @@ fn a_declared_structure_is_named_by_the_package() {
 fn a_package_loaded_after_the_loading_creates_nothing() {
     on_device(|shaders, device, host| {
         let mut system = system_of(config());
-        let _ = load(
-            &mut system,
-            device,
-            package_with(shaders, test_recipes(shaders), vec![shipped(0, 0, 10)]),
-        );
+        let _ = load(&mut system, device, one_shipped(shaders));
         assert_eq!(system.prepare_inventory(), 1);
         until_open(&mut system, device, host);
         system.mark_loading_done();
