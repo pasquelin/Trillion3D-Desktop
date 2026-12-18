@@ -41,7 +41,7 @@ use crate::conductor::TrackHook;
 use crate::family::{Families, FamilyNode, FamilyNodes, FamilyReads, FamilySteps, unknown_family};
 use crate::idle::{AwakeSystems, SleepRule};
 use crate::publish::{ChannelHost, Publication};
-use crate::track::FrameError;
+use crate::track::{FrameError, ReplayedValues};
 
 /// Fixed (structure): the graph of the steps among the graphs a world prepares
 /// (`t3dd_ecs::GraphSlot`): its write summary reads the tables kept for it. The first slot is
@@ -496,6 +496,7 @@ impl StepTemplate {
                     actions,
                     reads: reads_keys,
                     clock: target.types.resources().key_of::<SimClock>(),
+                    replayed: target.types.resources().key_of::<ReplayedValues>(),
                     families: has_members(&layout)
                         .then(|| target.types.resources().key_of::<FamilySteps>())
                         .flatten()

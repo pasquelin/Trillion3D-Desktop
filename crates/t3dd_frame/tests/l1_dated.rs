@@ -77,7 +77,9 @@ fn boundary(
     copies.clear_changed();
     while let Some(entry) = queue.pop_due(tick) {
         assert!(entry.at <= tick);
-        let DatedItem::Settings(mut delta) = entry.item;
+        let DatedItem::Settings(mut delta) = entry.item else {
+            panic!("the queue of the test holds versions only");
+        };
         applied.push(delta.version());
         copies.apply_delta(&mut delta);
         settings.give_back(delta);
@@ -198,7 +200,9 @@ fn dated_queue_allocates_nothing_in_steady_state() {
             }
             first.clear_changed();
             while let Some(entry) = queue.pop_due(tick) {
-                let DatedItem::Settings(mut delta) = entry.item;
+                let DatedItem::Settings(mut delta) = entry.item else {
+                    panic!("the queue of the test holds versions only");
+                };
                 first.apply_delta(&mut delta);
                 settings.give_back(delta);
             }

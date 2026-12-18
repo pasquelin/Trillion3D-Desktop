@@ -1147,3 +1147,180 @@ fn a_boundary_its_world_refuses_leaves_no_table_open() -> Outcome {
     );
     Ok(())
 }
+
+/// The units the family of the replay saw at each step, in order: reserved before the lots, so
+/// that no push allocates in the count.
+static REPLAY_SEEN: std::sync::Mutex<Vec<(u64, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// The nanoseconds the system of the family of the replay turns at each step: the speed of the
+/// machine of a run.
+static REPLAY_TURN_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Fixed (test): the room of the units seen, above the steps of `counted_lots`.
+const REPLAY_SEEN_ROOM: usize = 64;
+
+/// Fixed (test): the records of the history of the steps and the quotas of a run.
+const REPLAY_HISTORY_ROOM: usize = 64;
+
+/// Fixed (test): what the system of the replay turns at each step on the slower machine: far
+/// above what it costs on any machine.
+const SLOW_TURN_NS: u64 = 200_000;
+
+/// The family of the replay: it turns as long as its machine asks, notes its units, serves them.
+#[system(module = "frame_test", family = "frame_test_replay")]
+fn replay_family(quota: StepQuota<'_>) {
+    use t3dd_base::sync::MutexThroughPoison;
+    let turn = u128::from(REPLAY_TURN_NS.load(Ordering::Acquire));
+    let started = std::time::Instant::now();
+    while started.elapsed().as_nanos() < turn {
+        core::hint::spin_loop();
+    }
+    REPLAY_SEEN.locked().push((quota.tick().0, quota.units()));
+    quota.served(quota.units());
+}
+
+/// What a run of the family of the replay gave: the quotas its history recorded, the units its
+/// system saw at each step, the mean duration of a unit it measured.
+type QuotaRun = (Vec<crate::history::QuotaRecord>, Vec<(u64, u32)>, f64);
+
+/// A run of the family of the replay over the lots of `counted_lots`, its system turning
+/// `turn_ns` at each step, the quotas `replayed` given to its world: the allocations of node 1,
+/// which moves them into the dated queue and imposes them, counted with the rest.
+fn quota_run(turn_ns: u64, replayed: &[crate::history::QuotaRecord]) -> Outcome<QuotaRun> {
+    use t3dd_base::sync::MutexThroughPoison;
+    REPLAY_TURN_NS.store(turn_ns, Ordering::Release);
+    {
+        let mut seen = REPLAY_SEEN.locked();
+        seen.clear();
+        seen.reserve(REPLAY_SEEN_ROOM);
+    }
+    let mut families = Families::new();
+    declare_test_family(
+        &mut families,
+        ModuleName("frame_test"),
+        name_key("frame_test_replay"),
+        FamilyCadence::EveryStep,
+        None,
+    )?;
+    let template = StepTemplate::ordinary().with_families(families);
+    let mut world = world(0)?;
+    let mut values = crate::track::ReplayedValues::with_capacity(replayed.len().max(1));
+    for record in replayed {
+        let value = crate::track::StepValue::Quota {
+            family: record.family,
+            quota: record.quota,
+        };
+        if values.push(TickIndex(record.tick), value).is_err() {
+            return Err("the values have room".into());
+        }
+    }
+    world.insert_resource(values)?;
+    let quotas = Arc::new(crate::history::HistoryPost::new());
+    let room = NonZeroUsize::new(REPLAY_HISTORY_ROOM).ok_or("a room")?;
+    let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
+        if lot.history.is_none() {
+            let mut history = crate::history::StepHistory::new(
+                room,
+                Arc::new(crate::history::HistoryPost::new()),
+                MonotonicClock::start(),
+                false,
+            );
+            history.with_quotas(crate::history::QuotaHistory::new(
+                room,
+                1,
+                Arc::clone(&quotas),
+            ));
+            lot.history = Some(history);
+        }
+        Ok(())
+    };
+    let systems = [&REPLAY_FAMILY].map(StepSystem::core);
+    let mut input = counted_lots(world, template, &systems, &mut before, &mut nothing)?;
+    let lot = lot_in(&mut *input)?;
+    let mean = lot
+        .world
+        .resource::<FamilySteps>()?
+        .mean_ns("frame_test_replay")
+        .ok_or("the family of the replay")?;
+    let mut recorded = Vec::new();
+    let _ = quotas.read(None, REPLAY_HISTORY_ROOM, |_, record| {
+        recorded.push(record);
+    });
+    let seen = REPLAY_SEEN.locked().clone();
+    Ok((recorded, seen, mean))
+}
+
+#[test]
+fn family_quota_is_recorded_and_replayed() -> Outcome {
+    // A fast machine: the quota its regulator computes, recorded when it changes.
+    let (recorded, seen, fast_mean) = quota_run(0, &[])?;
+    assert!(
+        recorded.len() >= 2,
+        "the quota changed and was recorded: {recorded:?}"
+    );
+    // A slower machine, given the quotas recorded: the same units at every step, in the
+    // allocations of a step that computes them.
+    let (replayed, replayed_seen, slow_mean) = quota_run(SLOW_TURN_NS, &recorded)?;
+    assert!(
+        slow_mean > fast_mean,
+        "the second machine is slower ({slow_mean} against {fast_mean} per unit)"
+    );
+    assert_eq!(replayed_seen, seen, "the same units at every step");
+    assert_eq!(replayed, recorded, "the same quotas recorded");
+    Ok(())
+}
+
+/// Fixed (test): the steps between two fingerprints of the test of the history of fingerprints.
+const PRINT_EVERY: u32 = 4;
+
+/// The fingerprints the history of a track of `entities` marks kept over the lots of
+/// `counted_lots`, one every `PRINT_EVERY` steps: their walk counted with the rest.
+fn printed_run(entities: u64) -> Outcome<Vec<crate::history::PrintRecord>> {
+    let prints = Arc::new(crate::history::HistoryPost::new());
+    let room = NonZeroUsize::new(REPLAY_HISTORY_ROOM).ok_or("a room")?;
+    let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
+        if lot.history.is_none() {
+            let mut history = crate::history::StepHistory::new(
+                room,
+                Arc::new(crate::history::HistoryPost::new()),
+                MonotonicClock::start(),
+                false,
+            );
+            history.with_prints(crate::history::PrintHistory::new(
+                room,
+                PRINT_EVERY,
+                Arc::clone(&prints),
+            ));
+            lot.history = Some(history);
+        }
+        Ok(())
+    };
+    let systems = [&LOOK].map(StepSystem::core);
+    let _ = counted_lots(
+        world(entities)?,
+        StepTemplate::ordinary(),
+        &systems,
+        &mut before,
+        &mut nothing,
+    )?;
+    let mut kept = Vec::new();
+    let _ = prints.read(None, REPLAY_HISTORY_ROOM, |_, record| kept.push(record));
+    Ok(kept)
+}
+
+#[test]
+fn fingerprints_every_ticks_are_kept_in_the_history() -> Outcome {
+    let kept = printed_run(100)?;
+    let ticks: Vec<u64> = kept.iter().map(|record| record.tick).collect();
+    let steps = u64::from(STEPS_OF_A_LOT) * 4;
+    let expected: Vec<u64> = (0..steps).step_by(usize::try_from(PRINT_EVERY)?).collect();
+    assert_eq!(ticks, expected, "a fingerprint every {PRINT_EVERY} steps");
+    // The same world gives the same fingerprints; another world, others.
+    assert_eq!(printed_run(100)?, kept);
+    let other = printed_run(101)?;
+    assert_ne!(
+        other.first().map(|record| record.hash),
+        kept.first().map(|record| record.hash)
+    );
+    Ok(())
+}

@@ -20,14 +20,16 @@ use t3dd_ecs::World;
 use t3dd_settings::{FieldIndex, ReloadTarget, SettingRef, SettingSetDecl, SettingValue};
 
 use crate::clock::{RateAnchor, RealAnchor, tick_start};
-use crate::settings::{FrameHistorySettings, read_copy};
+use crate::settings::{FrameFingerprintSettings, FrameHistorySettings, read_copy};
 use crate::step::{Waiting, whole};
 
 mod image;
+mod print;
 mod quota;
 
 pub use image::ImageShown;
 pub(crate) use image::{CASE_NAMES, ImageRecord, case_rank, images_for};
+pub(crate) use print::{PrintHistory, PrintRecord};
 pub(crate) use quota::{QuotaHistory, QuotaRecord};
 
 /// The writer of the history of the images of a stage, in the entry the conductor keeps of it.
@@ -395,6 +397,16 @@ impl<R: FixedRecord> HistoryPost<R> {
     }
 }
 
+/// `frame.fingerprint.every_ticks` as the copies of `world` say it; `None` where they hold no
+/// copy of it.
+pub(crate) fn every_ticks(world: &World) -> Option<u32> {
+    read_copy(world, FrameFingerprintSettings::DECL, |copy| {
+        copy.read(FrameFingerprintSettings::EVERY_TICKS.field)
+            .as_unsigned()
+            .and_then(|value| u32::try_from(value).ok())
+    })
+}
+
 /// The records a ring of the steps of a track at `rate` holds for `span_ms`: ⌈`span_ms` ×
 /// rate ÷ 1 000⌉, at least one.
 pub(crate) fn steps_for(span_ms: u32, rate: Rate) -> NonZeroUsize {
@@ -468,6 +480,8 @@ pub(crate) struct StepHistory {
     ring: HistoryRing<StepRecord>,
     /// The history of the quotas of its families, reserved with it.
     quotas: Option<QuotaHistory>,
+    /// The history of the fingerprints of its world, reserved with it.
+    prints: Option<PrintHistory>,
     /// The limits of the reads, shared, which its copies say, and its track: none, not
     /// followed.
     limits: Option<(Arc<HistoryLimits>, TrackId)>,
@@ -503,6 +517,7 @@ impl StepHistory {
         Self {
             ring: HistoryRing::new(capacity, post),
             quotas: None,
+            prints: None,
             limits: None,
             clock,
             step_times,
@@ -524,6 +539,9 @@ impl StepHistory {
         if let Some(quotas) = &self.quotas {
             quotas.retire();
         }
+        if let Some(prints) = &self.prints {
+            prints.retire();
+        }
     }
 
     /// Its rings reserved anew for `steps` steps, the rings before dropped here: node S6, in a
@@ -533,6 +551,9 @@ impl StepHistory {
         self.ring.reserve_anew(steps);
         if let Some(quotas) = self.quotas.as_mut() {
             quotas.reserve_anew(steps);
+        }
+        if let Some(prints) = self.prints.as_mut() {
+            prints.reserve_anew(steps);
         }
     }
 
@@ -554,6 +575,21 @@ impl StepHistory {
     /// state.
     pub(crate) fn with_quotas(&mut self, quotas: QuotaHistory) {
         self.quotas = Some(quotas);
+    }
+
+    /// Keeps the history of the fingerprints of the world of the track in `prints`. Off the
+    /// steady state.
+    pub(crate) fn with_prints(&mut self, prints: PrintHistory) {
+        self.prints = Some(prints);
+    }
+
+    /// Node 10, at the end of step `tick` of `world`: its fingerprint written when
+    /// `frame.fingerprint.every_ticks` divides `tick`.
+    #[inline]
+    pub(crate) fn note_print(&mut self, tick: TickIndex, world: &World) {
+        if let Some(prints) = self.prints.as_mut() {
+            prints.note(tick, world);
+        }
     }
 
     /// The writer of the history of the quotas, when the track has families.
@@ -578,6 +614,11 @@ impl StepHistory {
                 limit_of(FrameHistorySettings::READ_LIMIT_MAX),
             ))
         });
+        if let Some(prints) = self.prints.as_mut()
+            && let Some(every) = every_ticks(world)
+        {
+            prints.follow(every);
+        }
         let Some((step_times, limit, most)) = read else {
             return;
         };

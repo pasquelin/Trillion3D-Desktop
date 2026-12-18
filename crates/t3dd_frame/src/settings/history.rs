@@ -60,6 +60,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameChannelSettings::DECL,
     FrameCommandSettings::DECL,
     FrameHistorySettings::DECL,
+    FrameFingerprintSettings::DECL,
     FrameRunSettings::DECL,
 ];
 
@@ -305,6 +306,29 @@ pub struct FrameRunSettings {
 /// Setting bound (frame.history.image_rate_ceiling_hz, frame.output.rate_hz): the most images a
 /// second the history of a stage is reserved for, and so the fastest cadence of a stage.
 pub const IMAGE_RATE_MOST_HZ: u32 = 4_000;
+
+/// Setting bound (frame.fingerprint.every_ticks): the longest interval between two fingerprints
+/// of a track.
+pub const FINGERPRINT_EVERY_MOST: u32 = 1_000_000;
+
+/// The settings `frame.fingerprint.*`: a fingerprint of the world of a track every n steps, kept
+/// in the history of the track beside its steps and compared by a replay
+/// (`docs/design/frame.md` §3.16 point 10, §9). Read by node 1 when a version is applied, used by
+/// node 10 at the end of each step it falls on.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.fingerprint_settings", version = 1, default)]
+#[settings(domain = "frame.fingerprint", group = none)]
+pub struct FrameFingerprintSettings {
+    /// The steps between two fingerprints of the world of a track, taken at the end of the
+    /// steps whose number it divides (`layout`: every entity, its generation and its values).
+    /// 0: none, and no ring is reserved for them.
+    #[reflect(range(0..=FINGERPRINT_EVERY_MOST), unit = "ticks")]
+    #[setting(default = by_host(development = 120, shipped = 0), machine = none,
+              origin = "reasoning: one fingerprint a second at 120 steps in development, to see a replay diverge; none in a game shipped",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub every_ticks: u32,
+}
 
 /// Setting bound (frame.history.read_limit_max): the longest read, the most of
 /// `frame.history.read_limit` too.

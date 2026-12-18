@@ -54,7 +54,8 @@ use crate::commands::{
 use crate::commands::{StepHold, apply_order, view_of};
 use crate::history::{
     FRAME_HISTORY, HistoryLimits, HistoryPost, HistoryWaits, ImageHistory, ImageRecord,
-    QuotaHistory, QuotaRecord, StepHistory, case_rank, images_for, steps_for,
+    PrintHistory, PrintRecord, QuotaHistory, QuotaRecord, StepHistory, case_rank, images_for,
+    steps_for,
 };
 use crate::idle::{
     AwakeBy, ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes,
@@ -929,6 +930,8 @@ pub struct FrameConductor {
     /// The boxes of the history of the quotas of the families of the tracks, one per number,
     /// set at the first birth there of a track with families.
     quota_history: Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>,
+    /// The box of the history of the fingerprints of each track, by its number.
+    print_history: Arc<OnceTable<Arc<HistoryPost<PrintRecord>>>>,
     /// `frame.history.span_ms` and `frame.history.image_rate_ceiling_hz` in force, as the
     /// copies of the last track born or of the main track last said them: what the ring of the
     /// images of a stage added is reserved for.
@@ -1545,6 +1548,7 @@ impl FrameConductor {
             history_limits: Arc::new(HistoryLimits::new()),
             image_history: Arc::new(OnceTable::new()),
             quota_history: Arc::new(OnceTable::new()),
+            print_history: Arc::new(OnceTable::new()),
             history_spans: {
                 let defaults = FrameHistorySettings::default();
                 (defaults.span_ms, defaults.image_rate_ceiling_hz)
@@ -1682,6 +1686,7 @@ impl FrameConductor {
                 Arc::clone(&self.history),
                 Arc::clone(&self.image_history),
                 Arc::clone(&self.quota_history),
+                Arc::clone(&self.print_history),
                 Arc::clone(&self.history_limits),
             );
             self.touched.every_track(&self.tracks);
@@ -2647,6 +2652,16 @@ impl FrameConductor {
             .get_or_set(usize::from(id.to_raw()), || Arc::new(HistoryPost::new()))
         {
             history.with_quotas(QuotaHistory::new(steps, families, Arc::clone(post)));
+        }
+        // The history of the fingerprints of its world, reserved with it for the interval its
+        // copies say: one record, never written, at 0.
+        if let Some(post) = self
+            .print_history
+            .get_or_set(usize::from(id.to_raw()), || Arc::new(HistoryPost::new()))
+        {
+            let every = crate::history::every_ticks(world)
+                .unwrap_or(crate::settings::FrameFingerprintSettings::default().every_ticks);
+            history.with_prints(PrintHistory::new(steps, every, Arc::clone(post)));
         }
         Some((history, steps))
     }
@@ -5155,8 +5170,14 @@ impl FrameConductor {
         // Back: counted out by what it left with.
         count_change(&mut self.out_over_half, entry.left_over_half, false);
         self.touched.track(track);
-        let played = steps_played(&flight.plan, &back.report, back.outcome);
-        sim.clock.complete_lot(&flight.plan, played);
+        // At a variable step, the duration node 1 played: the one a replay gave in place of the
+        // one planned, carried back by the plan of the lot.
+        let mut plan = flight.plan;
+        if plan.variable_ns.is_some() {
+            plan.variable_ns = lot.plan.variable_ns;
+        }
+        let played = steps_played(&plan, &back.report, back.outcome);
+        sim.clock.complete_lot(&plan, played);
         if let Some(moved) = entry.master_moved.take() {
             // A stage added while the lot was out: its steps per image now, as a track at home
             // took them; its clock is already marked to be read again, for its ring.

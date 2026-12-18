@@ -10,13 +10,13 @@ use t3dd_base::{HostKind, HostProfile, Rate};
 use t3dd_frame::settings::{
     FAMILY_KEYS, FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings,
     FrameCommandSettings, FrameConsumerSettings, FrameFamilyBudgets, FrameFamilySettings,
-    FrameHistorySettings, FrameIdleSettings, FrameInterpolationBlendSettings,
-    FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings,
-    FrameOutputRateSettings, FrameOutputSettings, FramePacingSettings, FramePipelineSettings,
-    FramePublishProbeSettings, FramePublishSettings, FrameReloadSettings, FrameRunSettings,
-    FrameServiceSettings, FrameSimSettings, FrameTimeSettings, FrameTracksSettings,
-    FrameVariableStepSettings, FrameWaitHelperSettings, FrameWaitSettings, OutputBoardSettings,
-    SETS_TO_RUN, SETTING_SETS, declare_sets_to_show,
+    FrameFingerprintSettings, FrameHistorySettings, FrameIdleSettings,
+    FrameInterpolationBlendSettings, FrameInterpolationSettings, FrameLockstepSettings,
+    FrameMailboxSettings, FrameOutputRateSettings, FrameOutputSettings, FramePacingSettings,
+    FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings, FrameReloadSettings,
+    FrameRunSettings, FrameServiceSettings, FrameSimSettings, FrameTimeSettings,
+    FrameTracksSettings, FrameVariableStepSettings, FrameWaitHelperSettings, FrameWaitSettings,
+    OutputBoardSettings, SETS_TO_RUN, SETTING_SETS, declare_sets_to_show,
 };
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::{Address, Lookup, Scope, SettingValue, SettingsBuilder, SettingsRegistry};
@@ -224,7 +224,7 @@ macro_rules! typed {
 }
 
 /// Every set the crate declares, with the name of its type.
-const TYPED: [(&SettingSetDecl, &str); 29] = typed!(
+const TYPED: [(&SettingSetDecl, &str); 30] = typed!(
     FrameTimeSettings,
     FrameTracksSettings,
     FramePipelineSettings,
@@ -253,6 +253,7 @@ const TYPED: [(&SettingSetDecl, &str); 29] = typed!(
     FrameChannelSettings,
     FrameCommandSettings,
     FrameHistorySettings,
+    FrameFingerprintSettings,
     FrameRunSettings,
 );
 

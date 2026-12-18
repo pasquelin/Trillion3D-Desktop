@@ -23,9 +23,10 @@ pub use conductor::{
 };
 pub use consumers::{CONSUMER_CHANNELS_MOST, FrameChannelSettings, FrameConsumerSettings};
 pub use history::{
-    FAMILY_KEYS, FrameCommandSettings, FrameHistorySettings, FrameInterpolationBlendSettings,
-    FrameRunSettings, FrameWaitHelperSettings, IMAGE_RATE_MOST_HZ, RUN_STOP_MOST, SETS_TO_RUN,
-    SETTING_SETS, STEP_MAX_HIGHEST, declare_sets_to_run, declare_sets_to_show,
+    FAMILY_KEYS, FINGERPRINT_EVERY_MOST, FrameCommandSettings, FrameFingerprintSettings,
+    FrameHistorySettings, FrameInterpolationBlendSettings, FrameRunSettings,
+    FrameWaitHelperSettings, IMAGE_RATE_MOST_HZ, RUN_STOP_MOST, SETS_TO_RUN, SETTING_SETS,
+    STEP_MAX_HIGHEST, declare_sets_to_run, declare_sets_to_show,
 };
 pub use idle::FrameIdleSettings;
 pub use publish::{

@@ -31,7 +31,7 @@ use t3dd_base::TickIndex;
 use t3dd_command::{HeldEnd, HeldOutcome, Registry};
 use t3dd_reflect::{Reflect, value_as_mut};
 
-use crate::clock::{LotPlan, SimClock};
+use crate::clock::{LotPlan, SimClock, SimStep};
 use crate::commands::{
     ControlEnd, ControlFinish, IdleCheckResult, IdleRecord, IdleWriter, IdleWriterEntry,
     MemberStep, MemberSteps, PauseResult, ResumeResult, StepResult,
@@ -39,7 +39,7 @@ use crate::commands::{
 use crate::family::FamilyReads;
 use crate::history::StepHistory;
 use crate::publish::PublishFeed;
-use crate::track::DatedItem;
+use crate::track::{DatedItem, ReplayedValues, StepValue};
 
 /// Node 1 of the graph of a step of the world `world`, whose graph has `nodes` nodes.
 pub(crate) struct BoundaryNode {
@@ -53,6 +53,9 @@ pub(crate) struct BoundaryNode {
     /// The key of the clock of the step in the frozen types of the world, found at the
     /// assembly; none for a world that does not declare it.
     pub(crate) clock: Option<ResourceKey>,
+    /// The key of the values of steps a replay gives, found at the assembly; none for a world
+    /// that does not declare it.
+    pub(crate) replayed: Option<ResourceKey>,
     /// What node 1 reads of the settings of the families, when the graph holds a system of a
     /// family: node 1 opens their step.
     pub(crate) families: Option<FamilyReads>,
@@ -171,6 +174,17 @@ impl ExclusiveTask for BoundaryNode {
         // command, on the flag the sleep reads already.
         let cut = played && lot.control.cut_here(tick);
         lot.boundary.note_played(played);
+        // The values of steps a replay gave the world, due at this step at the latest: into the
+        // dated queue, as many as it holds without growing; the rest wait in the world.
+        if let Some(key) = self.replayed
+            && let Ok(mut values) = lot.world.resource_mut_at::<ReplayedValues>(key)
+        {
+            while lot.queue.free() > 0
+                && let Some((at, value)) = values.pop_due(tick)
+            {
+                lot.queue.push_step_value(at, value);
+            }
+        }
         // Step 1c: what is due at this step, in the order it was dated; each buffer applied
         // goes back with the lot. The list of returns holds twice the mailbox, so it has room:
         // a full one is a fault, never a version put off in silence. A version applied here
@@ -195,6 +209,20 @@ impl ExclusiveTask for BoundaryNode {
                     // A free place was read just above: the push holds.
                     let _ = lot.returns.push(delta);
                     applied = true;
+                }
+                // A value a replay gives, in place of the one this step would compute: the
+                // quota of a family, kept until another value of it; the duration of a variable
+                // step, which the plan of the lot carries back to the clock of the track.
+                DatedItem::StepValues(StepValue::Quota { family, quota }) => {
+                    if let Some(families) = &self.families {
+                        families.impose(&mut lot.world, usize::from(family), quota);
+                    }
+                }
+                DatedItem::StepValues(StepValue::Duration(duration)) => {
+                    if opens_step && lot.plan.variable_ns.is_some() {
+                        lot.plan.variable_ns = Some(duration);
+                        lot.plan.step = SimStep::of_duration(duration);
+                    }
                 }
             }
         }

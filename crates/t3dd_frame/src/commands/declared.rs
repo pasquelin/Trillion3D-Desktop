@@ -6,12 +6,12 @@ pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CADENCE_CHANGED, CLOCK_SOURCE_LOST,
     CLOCK_SOURCE_RESTORED, CONSUMER_ADDED, CONSUMER_REMOVED, CONSUMER_RESERVE_SHORT,
-    ConductorEntry, ConsumerListArgs, FrameStatus, HistoryImageEntry, HistoryPage,
-    HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult,
-    IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED,
-    OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK, PauseResult,
-    RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SourceEntry, StatusArgs,
-    StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
+    ConductorEntry, ConsumerListArgs, FrameStatus, HistoryFingerprintEntry, HistoryImageEntry,
+    HistoryPage, HistoryQuotaEntry, HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs,
+    IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
+    OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, PHASE_MASTER_FALLBACK,
+    PauseResult, RELOAD_OVERRAN, ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SourceEntry,
+    StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
     TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
     TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
 };
@@ -47,8 +47,8 @@ mod set {
         ControlAsk, ControlOrder, ControlState, ControlView, TrackControl,
     };
     use crate::history::{
-        CASE_NAMES, FLAG_CUT, FLAG_SERVICE, FLAG_SETTINGS, FLAG_WROTE, ImageRecord, QuotaRecord,
-        StepRecord,
+        CASE_NAMES, FLAG_CUT, FLAG_SERVICE, FLAG_SETTINGS, FLAG_WROTE, ImageRecord, PrintRecord,
+        QuotaRecord, StepRecord,
     };
     use crate::settings::{FrameCommandSettings, STEP_MAX_HIGHEST};
 
@@ -1815,13 +1815,16 @@ mod set {
     /// Fixed (format): the kind of `frame.history.read` that reads the quotas of the families of
     /// a track.
     const HISTORY_KIND_QUOTA: &str = "quota";
+    /// Fixed (format): the kind of `frame.history.read` that reads the fingerprints of the
+    /// world of a track.
+    const HISTORY_KIND_FINGERPRINT: &str = "fingerprint";
 
     /// The arguments of `frame.history.read`.
     #[t3dd_command::command_args]
     #[reflect(name = "frame.history_read_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct HistoryReadArgs {
-        /// The track whose steps or quotas to read, by its name or its number, as
+        /// The track whose steps, quotas or fingerprints to read, by its name or its number, as
         /// `frame.track.list` gives them; the main track when absent. Not with the kind
         /// `image`.
         pub track: Option<String>,
@@ -1836,7 +1839,9 @@ mod set {
         /// `frame.history.read_limit_max`.
         pub limit: Option<u32>,
         /// What to read: `tick`, the steps of a track (the default), `image`, the images of a
-        /// stage, or `quota`, the quotas of the families of a track as they changed.
+        /// stage, `quota`, the quotas of the families of a track as they changed, or
+        /// `fingerprint`, the fingerprints of the world of a track every
+        /// `frame.fingerprint.every_ticks` steps.
         pub kind: Option<String>,
     }
 
@@ -1993,12 +1998,37 @@ mod set {
         }
     }
 
+    /// One record of the history of the fingerprints of a track: the fingerprint `layout` of its
+    /// world at the end of a step.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.history_fingerprint", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryFingerprintEntry {
+        /// Its number: what `after` takes to read on from it.
+        pub number: u64,
+        /// The step at whose end it was taken.
+        pub tick: u64,
+        /// The fingerprint, in hexadecimal.
+        pub fingerprint: String,
+    }
+
+    impl HistoryFingerprintEntry {
+        /// The entry of `record`, numbered `number`.
+        fn of(number: u64, record: PrintRecord) -> Self {
+            Self {
+                number,
+                tick: record.tick,
+                fingerprint: record.hash.to_string(),
+            }
+        }
+    }
+
     /// What `frame.history.read` answers.
     #[t3dd_command::command_result]
     #[reflect(name = "frame.history_page", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct HistoryPage {
-        /// The track read, for the kinds `tick` and `quota`.
+        /// The track read, for the kinds `tick`, `quota` and `fingerprint`.
         pub track: Option<u32>,
         /// The output stage read, for the kind `image`.
         pub output: Option<u32>,
@@ -2008,6 +2038,8 @@ mod set {
         pub images: Vec<HistoryImageEntry>,
         /// The records of the quotas, oldest first, for the kind `quota`.
         pub quotas: Vec<HistoryQuotaEntry>,
+        /// The fingerprints, oldest first, for the kind `fingerprint`.
+        pub fingerprints: Vec<HistoryFingerprintEntry>,
         /// The number to read after next time.
         pub last: u64,
         /// The records after the number asked that the history no longer held: a gap, never a
@@ -2099,7 +2131,9 @@ mod set {
     /// The kind `image` reads the images of a stage (`output`, the stage that sets the phase by
     /// default): their instant, the delay and the case they were drawn in, the steps they took
     /// and skipped, their load. The kind `quota` reads the quotas of the families of a track
-    /// (`track`, the main track by default), each from the step it is in force. The history
+    /// (`track`, the main track by default), each from the step it is in force. The kind
+    /// `fingerprint` reads the fingerprints of the world of a track, taken every
+    /// `frame.fingerprint.every_ticks` steps, for a replay to compare. The history
     /// reaches back `frame.history.span_ms`. Read again from `last` to follow it; the records
     /// lost in between are counted, never silent.
     #[command(
@@ -2120,15 +2154,17 @@ mod set {
             Tick,
             Image,
             Quota,
+            Fingerprint,
         }
         let kind = match args.kind.as_deref() {
             None | Some(HISTORY_KIND_TICK) => Kind::Tick,
             Some(HISTORY_KIND_IMAGE) => Kind::Image,
             Some(HISTORY_KIND_QUOTA) => Kind::Quota,
+            Some(HISTORY_KIND_FINGERPRINT) => Kind::Fingerprint,
             Some(_) => {
                 return Err(CommandError::new(
                     t3dd_command::codes::INVALID_ARGUMENTS,
-                    t3dd_base::message!("kind is tick, image or quota"),
+                    t3dd_base::message!("kind is tick, image, quota or fingerprint"),
                 )
                 .at_field(history_field(HISTORY_ARG_KIND)));
             }
@@ -2144,7 +2180,9 @@ mod set {
         if images && args.track.is_some() {
             return Err(CommandError::new(
                 t3dd_command::codes::INVALID_ARGUMENTS,
-                t3dd_base::message!("track names a track, read with the kind tick or quota"),
+                t3dd_base::message!(
+                    "track names a track, read with the kind tick, quota or fingerprint"
+                ),
             )
             .at_field(history_field(HISTORY_ARG_TRACK)));
         }
@@ -2185,18 +2223,29 @@ mod set {
                 return Ok(page);
             };
             let limit = read_limit_of(args.limit, reader.history_limits())?;
-            if matches!(kind, Kind::Quota) {
-                // A track born before any history of quotas: nothing to read.
-                let Some(quotas) = reader.quota_history(id) else {
-                    return Ok(page);
-                };
-                quotas.read(args.after, limit, |number, record| {
-                    page.quotas.push(HistoryQuotaEntry::of(number, record));
-                })
-            } else {
-                post.read(args.after, limit, |number, record| {
+            match kind {
+                Kind::Quota => {
+                    // A track born before any history of quotas: nothing to read.
+                    let Some(quotas) = reader.quota_history(id) else {
+                        return Ok(page);
+                    };
+                    quotas.read(args.after, limit, |number, record| {
+                        page.quotas.push(HistoryQuotaEntry::of(number, record));
+                    })
+                }
+                Kind::Fingerprint => {
+                    // A track born before any history of fingerprints: nothing to read.
+                    let Some(prints) = reader.print_history(id) else {
+                        return Ok(page);
+                    };
+                    prints.read(args.after, limit, |number, record| {
+                        page.fingerprints
+                            .push(HistoryFingerprintEntry::of(number, record));
+                    })
+                }
+                Kind::Tick | Kind::Image => post.read(args.after, limit, |number, record| {
                     page.records.push(HistoryRecordEntry::of(number, record));
-                })
+                }),
             }
         };
         page.last = read.last;
