@@ -158,6 +158,8 @@ Raisons :
 
 ### 6.1 Ce que font les boutiques
 
+La comparaison complète (Steam, Epic, Riot, Blizzard, Microsoft, PlayStation, Nintendo, outils ouverts), avec tailles, temps, disque, reprise, sécurité, licences et brevets, est dans [024](024-etudes-etude-jeu-livre-correctifs.md).
+
 | Qui | Mécanisme | Source |
 |---|---|---|
 | **Steam** | Chaque fichier est découpé en morceaux d'environ 1 Mo, compressés et chiffrés avant l'envoi ; le build cherche les morceaux de la version précédente et ne crée de neuf que ce qui change ; le client ne télécharge que ces morceaux [S11, page de Valve, lue le 2026-12-18]. Mélanger l'ordre des assets d'un pack peut transformer un petit correctif en téléchargement presque complet [S11]. Pour mettre à jour un pack de 25 Go, le client reconstruit toujours un fichier neuf de 25 Go [S11]. | **source** |

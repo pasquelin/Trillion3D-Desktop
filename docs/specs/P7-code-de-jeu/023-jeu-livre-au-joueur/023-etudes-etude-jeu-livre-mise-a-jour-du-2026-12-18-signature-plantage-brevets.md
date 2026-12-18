@@ -194,6 +194,8 @@ Aucune règle publique lue, sauf le format de paquet Xbox PC (022 §6.1). **Non 
 
 **Contexte de ce dernier brevet.** Google a abandonné sa demande liée à ANS en 2018 [S25, The Register, 2022-02-17] ; Microsoft a obtenu son brevet en 2022 malgré deux refus de l'office en 2020 [S25] ; un avis demandé par l'université de l'inventeur d'ANS juge sa portée limitée à une mise en œuvre précise [S25, lettre du ministère polonais, 2022-12-05]. Le brevet est « actif » [S25, Google Patents].
 
+**Brevets ajoutés par 024 §5 :** US 12,003,580 (Valve), US 11,307,841 (Sony), US 10,360,017 (Microsoft). Ils s'ajoutent à la liste de Q-14.
+
 **Ce que la lecture change pour nos choix.**
 
 1. Voie V2 recommandée pour notre canal ; V3 **interdite** avant la lecture par le conseil.
