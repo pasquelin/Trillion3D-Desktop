@@ -36,7 +36,7 @@ imposé. Chaque mécanique est un module au sens de DEC-101.
 
 1. **Une pile de comportements de caméra** : chaque comportement (suivi, orbite, rail, visée,
    plan cinématique du séquenceur, vue libre) est une donnée avec une priorité, un poids et
-   une courbe de mélange ; la caméra finale est le mélange pondéré ; le séquenceur (P6e)
+   une courbe de mélange ; la caméra finale est le mélange pondéré ; le séquenceur (P6)
    y est un comportement comme les autres, pas un mécanisme à part.
 2. **La collision par lancers de formes en lots** passant par les requêtes en lots de la
    physique (T-PHY-10) sur la photo publiée du pas précédent, pas sur l'état en train de
@@ -247,7 +247,7 @@ contrôle.
    est le fichier de données). L'éditeur doit rendre au graphe les mêmes erreurs de
    référence que le moteur (clé d'objet inconnue, quête sans fin).
 6. **Dialogue à modèle de langage** : hors de cette étude ; DEC-172 le pose en module
-   facultatif éteint, interface conçue en P6d.
+   facultatif éteint, interface conçue en P6.
 
 **Comportements de base** : conversation à choix, échange de commerçant, quête « apporte
 N objets », quête de suite d'étapes.

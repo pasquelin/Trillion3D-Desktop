@@ -5,7 +5,7 @@
 | **Sujet** | écrire et recharger le code de jeu d'un moteur tout en Rust ; les mécaniques courantes que le moteur fournit comme systèmes |
 | **Date de l'étude** | 2026-11-18 |
 | **Demandée par** | l'agent qui conduit le chantier (DEC-140, DEC-150) |
-| **Chantier principal** | P7 (`docs/specs/P7-code-de-jeu/000-presentation-du-chantier/001-chantier-code-de-jeu.md`), avec P1, P5, P6b, P6d, P6e, P9 pour ce qu'ils doivent prévoir |
+| **Chantier principal** | P7 (`docs/specs/P7-code-de-jeu/000-presentation-du-chantier/001-chantier-code-de-jeu.md`), avec P1, P5, P6, P8, P9 pour ce qu'ils doivent prévoir |
 | **Spec couverte** | `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/001-etude-reference.md` |
 | **Recherches** | 40 appels (36 recherches et 4 lectures de page) ; aucun refus pour cause de limite |
 
@@ -65,7 +65,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
   de migration déclarés et testés, un document plus récent refusé ou lu en partie ; les champs
   `saved` seuls entrent dans un fichier.
 - `ecs.md` : clés de composants par ordre d'inscription, `StableId`, types désignés par des
-  noms stables hors du processus (P8b, P9).
+  noms stables hors du processus (P8, P9).
 - `reglages.md` : une prise d'effet « rechargement » déclarée avec sa cible (`module`, `scene`,
   `resource`, `host`).
 
@@ -193,7 +193,7 @@ DEC-148 : aucune n'est la référence. Rien n'est absent faute de matériel : ce
 | **Xbox** | accès aux kits sous accord de confidentialité : **non vérifié** ; le rechargement des **données** est la voie sûre | pas de JIT sur console, d'après un éditeur de moteur de scripts (déclaration de vendeur, pas politique officielle) ; chargement de bibliothèques : non lu | interpréteur seulement, **non vérifié** | `XGameSave` : blobs en conteneurs ; sauvegarde itinérante requise pour GDK (source XR052, titre) ; limites chiffrées **non vérifiées** | GameInput : non vérifié |
 | **PlayStation** | sous NDA : **non vérifié** | idem | idem | sous NDA | idem |
 | **Switch** | sous NDA : **non vérifié** | idem | idem | sous NDA | idem |
-| **Web** (export, P8b) | rechargement de module WASM trivial ; Subsecond a une cible wasm32 (source) | le code est du WASM : plus lisible que du code machine mais jamais le source (brief P7) | n/a | stockage du navigateur : non lu | clavier, souris, manette du navigateur |
+| **Web** (export, P8) | rechargement de module WASM trivial ; Subsecond a une cible wasm32 (source) | le code est du WASM : plus lisible que du code machine mais jamais le source (brief P7) | n/a | stockage du navigateur : non lu | clavier, souris, manette du navigateur |
 
 **Message à retenir (inférence)** : sur trois plateformes au moins (iOS, consoles, et en
 partie Android) le rechargement du *code* d'un jeu livré n'est pas une promesse tenable. Le
@@ -266,7 +266,7 @@ Lecture seule des fichiers `docs/design/*.md`. Chaque ligne dit : où, quoi, pou
 | `workspace.md` (si la structure du dépôt y est décrite) | Une crate par mécanique de jeu (`t3dd_` + nom), chaque mécanique un module (DEC-101). | §3.5 ; règle du dépôt. |
 
 **Ce qui n'est pas à changer en P1** : la décision d'un chargement par correctif binaire ou par
-bibliothèque (P7, après banc) ; le format de la carte d'entrées (P2 et P6b) ; les graphes
+bibliothèque (P7, après banc) ; le format de la carte d'entrées (P2 et P6) ; les graphes
 de dialogue et de quêtes (P7 ou après).
 
 ---
@@ -281,13 +281,10 @@ de dialogue et de quêtes (P7 ou après).
 | **P2** (présentation et entrées de la fenêtre) | Les interfaces d'entrée par plateforme, derrière la couche d'intentions ; l'échantillonnage tardif. |
 | **P4** (assets) | Le rechargement de ressources par poignées (T-IO-11, déjà verrouillé) pour les données de jeu (cartes d'entrées, définitions, graphes). |
 | **P5** (physique) | Les requêtes en lots utilisées par la caméra et les lancers de formes ; le contrôleur cinématique que la couche de jeu pilote. |
-| **P6b** (animation, audio, interface) | Les événements de présentation à clé stable (T-AUD-14) ; l'accessibilité d'interface (T-UI-7) déjà là. |
-| **P6d** (PNJ) | Les points d'accroche de l'IA (déjà dans le brief de P7) ; les objets intelligents s'appuient sur l'inventaire et les capacités. |
-| **P6e** (séquenceur) | La caméra cinématique comme un comportement de la pile de caméra (§4.1). |
+| **P6** (animation, audio, interface, PNJ, séquenceur) | Les événements de présentation à clé stable (T-AUD-14) ; l'accessibilité d'interface (T-UI-7) déjà là ; les points d'accroche de l'IA (déjà dans le brief de P7) ; les objets intelligents s'appuient sur l'inventaire et les capacités ; la caméra cinématique comme un comportement de la pile de caméra (§4.1). |
 | **P7** | Tout le §3 : rechargement à trois couches, bornage des pannes, API de jeu par descripteurs, tests par rejeu ; le §4 : un design par mécanique ou groupe de mécaniques. **Proposition** : le brief de P7 prévoit deux designs (`code-de-jeu.md`, `application-native.md`) ; les mécaniques de §4 ne tiennent pas dedans. Un troisième design, `mecaniques-de-jeu.md` (ou plusieurs), est à décider par le mainteneur (Q2). |
-| **P8** (éditeur) | L'état du rechargement et ses erreurs ; l'éditeur de graphes de dialogue et de quêtes ; l'éditeur de cartes d'entrées. |
-| **P8b** (export web) | La frontière d'API entre le jeu et le moteur en descripteurs de données ; le rechargement WASM. |
-| **P9 et P9b** | Les commandes d'intention et les événements d'autorité sont ceux du réseau ; la sauvegarde côté serveur (DEC-137) utilise le même format. |
+| **P8** (éditeur, export web) | L'état du rechargement et ses erreurs ; l'éditeur de graphes de dialogue et de quêtes ; l'éditeur de cartes d'entrées ; la frontière d'API entre le jeu et le moteur en descripteurs de données ; le rechargement WASM. |
+| **P9** | Les commandes d'intention et les événements d'autorité sont ceux du réseau ; la sauvegarde côté serveur (DEC-137) utilise le même format. |
 
 ### 9.2 Bancs de préparation proposés (sur la machine de mesure, macOS)
 
@@ -330,7 +327,7 @@ je défends.
    liaison dynamique de développement, Cranelift ; ne rien choisir sur les chiffres des
    auteurs. P7 ; banc `prep-liaison-rechargement` (critère C-1).
 6. **Une couche d'intentions, des commandes datées, un remappage en jeu et une accessibilité
-   dans le modèle** (XAG 107 comme plancher), avec nos noms, pas ceux de l'app de référence. P2, P6b, P7 ;
+   dans le modèle** (XAG 107 comme plancher), avec nos noms, pas ceux de l'app de référence. P2, P6, P7 ;
    banc `prep-entrees-intentions`.
 7. **Sauvegarde : photo de l'autorité à la frontière du pas, écriture atomique en fond,
    migrations Rust déclarées et fichiers d'or par version, refus des sauvegardes plus
@@ -338,11 +335,11 @@ je défends.
    banc `prep-sauvegarde-fond`.
 8. **Capacités, effets, inventaire et événements d'autorité comme composants compacts, sans
    clés de prédiction, avec ordre de calcul déterministe, drapeau sale et échéancier.**
-   P7 (et P6d pour les objets intelligents) ; bancs `prep-effets-jeu` et
+   P7 (et P6 pour les objets intelligents) ; bancs `prep-effets-jeu` et
    `prep-evenements-jeu`.
 9. **Caméra, contrôleur de jeu, dialogues et quêtes : le système en module, les
    comportements en exemples éteints (modèle de DEC-190), les graphes en données avec
-   conditions typées et fonctions Rust enregistrées, aucun script.** P6e (caméra
+   conditions typées et fonctions Rust enregistrées, aucun script.** P6 (caméra
    cinématique), P7, P8 (éditeurs) ; bancs `prep-camera-collision`.
 10. **Un format unique de test : commandes datées plus empreintes d'état, au service de
     la non-régression, de la preuve solo = deux pistes, du rejeu de bogue et du fichier d'or
@@ -365,8 +362,8 @@ je défends.
 - *Recommandé* : un troisième design de P7, `mecaniques-de-jeu.md`, qui regroupe caméra,
   contrôleur, entrées, inventaire, sauvegarde, dialogues et quêtes, capacités, événements ;
   la sauvegarde et les entrées peuvent avoir leur propre design si elles grossissent.
-- Autre : un chantier à part, P7b, après P7 (si P7 devient trop long).
-- Autre : mécaniques dans les chantiers de leurs voisins (caméra en P6e, entrées en P2).
+- Autre : un chantier à part, après P7 (si P7 devient trop long).
+- Autre : mécaniques dans les chantiers de leurs voisins (caméra en P6, entrées en P2).
 
 **Q3. Quels modules de mécaniques actifs par défaut dans un nouveau projet ?**
 - *Recommandé* : entrées, caméra de base, sauvegarde actives ; inventaire, dialogues, quêtes,

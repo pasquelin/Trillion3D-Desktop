@@ -121,7 +121,7 @@ exigences :
 
 1. **Identifier un type par un nom stable, jamais par `TypeId`** pour tout ce qui doit
    traverser un rechargement. `ecs.md` utilise des clés par ordre d'inscription et note
-   (§« stable entre processus ») que les noms stables sont pour P8b et P9 ; le
+   (§« stable entre processus ») que les noms stables sont pour P8 et P9 ; le
    rechargement est un troisième besoin de la même chose.
 2. **Quand la disposition d'un composant change, passer par la voie de la scène** : écrire
    les champs `saved` par la sérialisation de `scene.md`, remplacer le code, relire avec le
