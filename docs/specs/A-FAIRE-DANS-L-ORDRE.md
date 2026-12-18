@@ -184,7 +184,7 @@
 - [x] `011-affichage-a-l-ecran-et-latence` (presentation, 73 décisions) — rangé en §15.1 à §15.39, fusion fine à faire
 - [x] `005-ordonnanceur-de-taches` (93 décisions) — rangé en §15.1 à §15.83, fusion fine à faire
 - [x] `010-carte-graphique` (gpu, 125 décisions) — rangé en §15.1 à §15.79, fusion fine à faire
-- [ ] `007-commandes-et-pilotage` (143 décisions)
+- [x] `007-commandes-et-pilotage` (143 décisions) — rangé en §15.1 à §15.114, fusion fine à faire
 - [ ] `001-socle-du-moteur-et-reglages` (core, 216 décisions)
 - [ ] les renvois « amendement N » des autres specs, de la liste et des règles
 - [ ] les renvois « amendment N » des commentaires du code (après la fusion de `metal-dessin` et de `frame-L7-suite`)

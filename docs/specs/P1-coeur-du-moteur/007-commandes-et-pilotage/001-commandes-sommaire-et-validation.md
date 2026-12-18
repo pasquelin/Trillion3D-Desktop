@@ -58,7 +58,12 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-p2-reponses-aux-attendu-de-commandes-md.md](019-commandes-reponses-aux-attendu-de-commandes-md.md) | 159 | Réponses aux « Attendu de commandes.md » des autres designs … À trancher par la mesure (DEC-223, 2026-11-19) |
 | [13-01-p3-questions-pour-le-mainteneur.md](020-commandes-questions-pour-le-mainteneur.md) | 241 | Questions pour le mainteneur … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](021-commandes-decoupage-en-lots.md) | 115 | 14. Découpage en lots |
-| [amendements/README.md](../../P1/007-pilotage-et-automatisation/commandes/amendements/README.md) | 149 | amendements 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-112, 114-116, 118-120 : un fichier par amendement, une ligne chacun dans cet index (141 fichiers) |
+| [commandes-precisions-1-a-41.md](022-commandes-precisions-1-a-41.md) | 695 | §15.1 à §15.41 : ce que les lots ont précisé |
+| [commandes-precisions-42-a-42.md](023-commandes-precisions-42-a-42.md) | 141 | §15.42 à §15.42 : ce que les lots ont précisé |
+| [commandes-precisions-43-a-64.md](024-commandes-precisions-43-a-64.md) | 239 | §15.43 à §15.64 : ce que les lots ont précisé |
+| [commandes-precisions-65-a-82.md](025-commandes-precisions-65-a-82.md) | 546 | §15.65 à §15.82 : ce que les lots ont précisé |
+| [commandes-precisions-83-a-91.md](026-commandes-precisions-83-a-91.md) | 341 | §15.83 à §15.91 : ce que les lots ont précisé |
+| [commandes-precisions-92-a-114.md](027-commandes-precisions-92-a-114.md) | 368 | §15.92 à §15.114 : ce que les lots ont précisé |
 
 ## 1. Objectifs et non-objectifs
 
@@ -561,13 +566,18 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 [13-01-p1-13-ecarts-risques-questions-ouvertes.md](018-commandes-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 [14-01-14-decoupage-en-lots.md](021-commandes-decoupage-en-lots.md)
-## 15. Amendements
+## 15. Précisions apportées par les lots
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
+Les précisions sont rangées en sections §15.1 à §15.114, une par ancien amendement, dans l'ordre où elles ont été écrites. Là où une section dit autre chose qu'une section plus ancienne ou que les §1 à §14, la plus récente fait foi. L'index dit en une ligne ce que porte chaque fichier :
 
-| Fichier | Amendements | Lignes |
+| Fichier | Sections | Lignes |
 |---|---|---|
-| [amendements/README.md](../../P1/007-pilotage-et-automatisation/commandes/amendements/README.md) | 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-112, 114-116, 118-120 | 149 |
+| [022-commandes-precisions-1-a-41.md](022-commandes-precisions-1-a-41.md) | §15.1 à §15.41 | 695 |
+| [023-commandes-precisions-42-a-42.md](023-commandes-precisions-42-a-42.md) | §15.42 à §15.42 | 141 |
+| [024-commandes-precisions-43-a-64.md](024-commandes-precisions-43-a-64.md) | §15.43 à §15.64 | 239 |
+| [025-commandes-precisions-65-a-82.md](025-commandes-precisions-65-a-82.md) | §15.65 à §15.82 | 546 |
+| [026-commandes-precisions-83-a-91.md](026-commandes-precisions-83-a-91.md) | §15.83 à §15.91 | 341 |
+| [027-commandes-precisions-92-a-114.md](027-commandes-precisions-92-a-114.md) | §15.92 à §15.114 | 368 |
 
 ## 16. Validation
 
@@ -576,3 +586,120 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 - Statut : VALIDÉ
 - Date : 2026-11-19
 - Décision et remarques : validé par le mainteneur, questionnaire du 2026-11-19 (DEC-225) ; lignes écrites à sa demande par l'agent qui conduit. Les points « à trancher par la mesure » gardent leur défaut jusqu'à leur mesure (DEC-223).
+
+Précisions écrites par les lots (§15.1 à §15.114). Une ligne par validation, recopiée de l'en-tête de l'ancien texte ; « ancien amendement » donne la correspondance avec les anciens renvois.
+
+- 2026-11-19 : §15.1 (ancien amendement 2) : validé par DEC-227.
+- 2026-11-20 : §15.2 (ancien amendement 3) : validé par DEC-233.
+- 2026-11-23 : §15.3 (ancien amendement 4) : validé par DEC-233.
+- 2026-11-23 : §15.4 (ancien amendement 5) : validé par DEC-233.
+- 2026-11-23 : §15.5 (ancien amendement 6) : validé par DEC-233.
+- 2026-11-23 : §15.6 (ancien amendement 7) : validé par DEC-233.
+- 2026-11-23 : §15.7 (ancien amendement 8) : validé par DEC-233.
+- 2026-11-23 : §15.8 (ancien amendement 9) : validé par DEC-233.
+- 2026-11-23 : §15.9 (ancien amendement 10) : validé par DEC-233.
+- 2026-11-23 : §15.10 (ancien amendement 11) : validé par DEC-233.
+- 2026-11-23 : §15.11 (ancien amendement 12) : validé par DEC-233.
+- 2026-11-23 : §15.12 (ancien amendement 13) : validé par DEC-233.
+- 2026-11-23 : §15.13 (ancien amendement 14) : validé par DEC-233.
+- 2026-11-23 : §15.14 (ancien amendement 15) : validé par DEC-233.
+- 2026-11-23 : §15.15 (ancien amendement 16) : validé par DEC-233.
+- 2026-11-23 : §15.16 (ancien amendement 17) : validé par DEC-233.
+- 2026-11-23 : §15.17 (ancien amendement 18) : validé par DEC-233.
+- 2026-11-23 : §15.18 (ancien amendement 19) : validé par DEC-233.
+- 2026-11-24 : §15.19 (ancien amendement 20) : validé par DEC-233.
+- 2026-11-24 : §15.20 (ancien amendement 21) : validé par DEC-233.
+- 2026-11-24 : §15.21 (ancien amendement 22) : validé par DEC-233.
+- 2026-11-24 : §15.22 (ancien amendement 23) : validé par DEC-233.
+- 2026-11-24 : §15.23 (ancien amendement 24) : validé par DEC-233.
+- 2026-11-24 : §15.24 (ancien amendement 25) : validé par DEC-233.
+- 2026-11-24 : §15.25 (ancien amendement 26) : validé par DEC-233.
+- 2026-11-24 : §15.26 (ancien amendement 27) : validé par DEC-233.
+- 2026-11-24 : §15.27 (ancien amendement 28) : validé par DEC-233.
+- 2026-11-25 : §15.28 (ancien amendement 29) : validé par DEC-233.
+- 2026-11-25 : §15.29 (ancien amendement 30) : validé par DEC-233.
+- 2026-11-25 : §15.30 (ancien amendement 31) : validé par DEC-233.
+- 2026-11-26 : §15.31 (ancien amendement 32) : validé par DEC-233 et DEC-236.
+- 2026-11-26 : §15.32 (ancien amendement 33) : validé par DEC-233 et DEC-237.
+- 2026-11-27 : §15.33 (ancien amendement 34) : validé par DEC-233.
+- 2026-11-27 : §15.34 (ancien amendement 35) : validé par DEC-233.
+- 2026-11-27 : §15.35 (ancien amendement 36) : validé par DEC-244.
+- 2026-11-27 : §15.36 (ancien amendement 37) : validé par DEC-233.
+- 2026-11-29 : §15.37 (ancien amendement 38) : validé par DEC-233.
+- 2026-11-29 : §15.38 (ancien amendement 39) : validé par DEC-233.
+- 2026-11-29 : §15.39 (ancien amendement 40) : validé par DEC-233.
+- 2026-11-29 : §15.40 (ancien amendement 41) : validé par DEC-233.
+- 2026-11-29 : §15.41 (ancien amendement 42) : validé par DEC-233.
+- 2026-11-30 : §15.42 (ancien amendement 43) : validé par DEC-233.
+- 2026-11-30 : §15.43 (ancien amendement 44) : validé par DEC-233 après sa conformité.
+- 2026-12-05 : §15.44 (ancien amendement 45) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, avec les cinq autres amendements du défaut du service à vide, après trois lectures de leur conformité, les corrections de la troisième versées mot pour mot et relues par l'agent qui conduit.
+- 2026-12-05 : §15.45 (ancien amendement 46) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, avec les trois autres amendements de la transcription du lot `service-sans-boucle-a-vide`, après deux lectures de leur conformité, les mineurs de la seconde versés mot pour mot et relus par l'agent qui conduit.
+- 2026-12-05 : §15.46 (ancien amendement 47) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, après quatre lectures de sa conformité, les corrections de la quatrième versées et relues par l'agent qui conduit.
+- 2026-12-06 : §15.47 (ancien amendement 48) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-06, à la fusion de `lot/P1-audit-commandes`, après sa conformité finale, `.claude/worktrees/comptes-rendus/conformite/audit-commandes-conformite-finale-2026-12-06.md`, M1.
+- 2026-12-06 : §15.48 (ancien amendement 49) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-06, avec `core.md` amendement 35, `frame.md` amendement 32 et `commandes.md` amendement 49, après trois lectures de leur conformité, les écarts de la troisième versés et relus par l'agent qui conduit (le renommage de `engine.service_only.drain_retry_us` en `engine.post_retry_us` garde l'ancien nom lisible par `renamed_from`, essayé par la ligne de commande) ; se valide avec `core.md` amendement 35 et `frame.md` amendement 32.
+- 2026-12-06 : §15.49 (ancien amendement 50) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-06, après trois lectures de conformité (`.claude/worktrees/comptes-rendus/conformite/audit-amendements-groupe-1-conformite-2026-12-06.md`, `…-groupe-1-conformite-2-…`, `…-groupe-2-conformite-…`, `audit-amendements-conformite-3-2026-12-06.md`), tout versé, la dernière reprise relue par lui (DEC-243).
+- 2026-12-07 : §15.50 (ancien amendement 51) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-07, après la relecture complète des corrections, la conformité courte de la reprise (aucun écart grave ; ses quatre écarts corrigés à `25a1d3cb3`) et `tools/check.sh` complet passé.
+- 2026-12-07 : §15.51 (ancien amendement 52) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-07, après trois tours de relecture complète et la conformité du lot (`.claude/worktrees/comptes-rendus/conformite/p1-audit-commandes-suite-conformite-2026-12-07.md` ; M1, F1, F3 versés, F2 suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`).
+- 2026-12-08 : §15.52 (ancien amendement 55) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-08, après trois tours de relecture complète (les dernières retouches lues par lui, DEC-243) et la conformité du lot (`.claude/worktrees/comptes-rendus/conformite/e2-reglages-suivis-conformite-2026-12-08.md`, tout versé à `5855f1c0a`).
+- 2026-12-08 : §15.53 (ancien amendement 56) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture complète des tours 13 et suivants, la conformité de la branche et `tools/check.sh`.
+- 2026-12-08 : §15.54 (ancien amendement 57) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-08, après deux tours de relecture complète (les dernières retouches lues par lui, DEC-243), la conformité du lot et `tools/check.sh`.
+- 2026-12-08 : §15.55 (ancien amendement 58) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture complète de la branche, sa conformité et `tools/check.sh`.
+- 2026-12-08 : §15.56 (ancien amendement 59) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture de conformité et ses quatre retouches.
+- 2026-12-08 : §15.57 (ancien amendement 60) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture complète et la conformité finale.
+- 2026-12-08 : §15.58 (ancien amendement 61) : validé par le mainteneur le 2026-12-08, par questionnaire, la session des doublons menant désormais ses lots seule.
+- 2026-12-09 : §15.59 (ancien amendement 62) : validé par l'agent qui conduit le 2026-12-09 (DEC-233), après la relecture complète en trois tours, la relecture de conformité et ses retouches (`3b11ce21e`).
+- 2026-12-08 : §15.60 (ancien amendement 63) : validé par le mainteneur le 2026-12-08, par questionnaire ; retire une promesse de l'amendement 61 : l'aide d'essai publique `ranked_events`, remplacée par `Heard`, à valider comme telle par le mainteneur (DEC-264).
+- 2026-12-08 : §15.61 (ancien amendement 64) : validé par le mainteneur le 2026-12-08, par questionnaire.
+- 2026-12-09 : §15.62 (ancien amendement 65) : validé par l'agent qui conduit le 2026-12-09 (DEC-233), après deux tours de conformité et leurs corrections (`999ca249e`).
+- 2026-12-10 : §15.63 (ancien amendement 66) : décision du mainteneur du 2026-12-11, par questionnaire : « Tout valider ».
+- 2026-12-10 : §15.64 (ancien amendement 67) : décision du mainteneur du 2026-12-11, par questionnaire : « Tout valider ».
+- 2026-12-11 : §15.65 (ancien amendement 69) : aucune validation écrite dans l'en-tête de l'ancien texte.
+- 2026-12-11 : §15.66 (ancien amendement 71) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après la conformité de l'amendement 1 d'`editeur-reglages.md` et sa reprise.
+- 2026-12-11 : §15.67 (ancien amendement 72) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après sept tours de la relecture complète et la conformité finale.
+- 2026-12-11 : §15.68 (ancien amendement 73) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après quatre tours de la relecture complète et la conformité finale.
+- 2026-12-11 : §15.69 (ancien amendement 74) : DEC-233.
+- 2026-12-11 : §15.70 (ancien amendement 75) : validé par le mainteneur, questionnaire du 2026-12-12 (DEC-315).
+- 2026-12-11 : §15.71 (ancien amendement 76) : à valider par le mainteneur (questionnaire).
+- 2026-12-12 : §15.72 (ancien amendement 78) : restreint l'amendement 74 (g) en jeu, restriction acceptée par le mainteneur (DEC-264, DEC-315).
+- 2026-12-12 : §15.73 (ancien amendement 79) : validé par l'agent qui conduit le 2026-12-12 (DEC-233), après cinq tours de la relecture complète, la conformité finale et le contrôle complet du lot ; applique l'amendement 36 point 1 (DEC-244), précise le §3.7.3.
+- 2026-12-11 : §15.74 (ancien amendement 80) : aucune validation écrite dans l'en-tête de l'ancien texte.
+- 2026-12-12 : §15.75 (ancien amendement 81) : validé par l'agent qui conduit le 2026-12-12 (DEC-233), après deux tours de la relecture complète, la conformité finale (retouches relues) et le contrôle complet du lot ; applique l'amendement 36 point 2 (DEC-244).
+- 2026-12-12 : §15.76 (ancien amendement 82) : validé par l'agent qui conduit le 2026-12-12 (DEC-233), après quatre lectures de sa conformité, la dernière reprise relue par lui (DEC-243) ; 80 est pris sur `lot/doublons-22-drapeaux`, 75, 76 et 78 sur d'autres branches de lot, et 77 reste un trou. Il précise les §3.5, §3.7.3, §3.8.3, §3.10, §3.15, §5, §6, §9.1 et §9.4. Aucune promesse retirée (DEC-264), aucun `unsafe`, aucune dépendance neuve, trois réglages neufs, aucun code d'erreur neuf.
+- 2026-12-12 : §15.77 (ancien amendement 83) : aucune validation écrite dans l'en-tête de l'ancien texte.
+- 2026-12-12 : §15.78 (ancien amendement 84) : Validé par la session des doublons le 2026-12-12, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en trois tours et conformité faites ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : §15.79 (ancien amendement 85) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après cinq tours de la relecture complète, deux lectures de conformité et le contrôle complet du lot.
+- 2026-12-13 : §15.80 (ancien amendement 86) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en cinq tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : §15.81 (ancien amendement 87) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des trois derniers points (ratio tiré des paires de l'outillage, bornes chiffrées).
+- 2026-12-13 : §15.82 (ancien amendement 88) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après cinq tours de la relecture complète, deux lectures de conformité et la relecture par le conducteur des dernières retouches.
+- 2026-12-13 : §15.83 (ancien amendement 89) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des dernières retouches ; DEC-264.
+- 2026-12-13 : §15.84 (ancien amendement 90) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux tours de la relecture complète et deux lectures de conformité.
+- 2026-12-13 : §15.85 (ancien amendement 91) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en quatre tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : §15.86 (ancien amendement 92) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après trois tours de la relecture complète, deux lectures de conformité et la relecture par le conducteur des dernières corrections ; DEC-264.
+- 2026-12-13 : §15.87 (ancien amendement 93) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en six tours et relecture de conformité, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : §15.88 (ancien amendement 94) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des dernières reprises.
+- 2026-12-14 : §15.89 (ancien amendement 95) : validé par l'agent qui conduit le 2026-12-14 (DEC-233), après la relecture complète du lot (trois tours), sa conformité et la relecture par le conducteur de ses corrections et de la déclaration de `session.starts_capacity` ; DEC-264.
+- 2026-12-13 : §15.90 (ancien amendement 96) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en cinq tours et deux relectures de conformité, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : §15.91 (ancien amendement 97) : validé par l'agent qui conduit le 2026-12-15 (DEC-233), après trois lectures de conformité (la dernière sans grave), leurs reprises et sa relecture de la dernière (`327cdf9e9`).
+- 2026-12-14 : §15.92 (ancien amendement 98) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en deux tours et deux relectures de conformité, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : §15.93 (ancien amendement 99) : validé par l'agent qui conduit le 2026-12-14 (DEC-233), après deux lectures de conformité et sa relecture des reprises (`73126e049`) ; DEC-264.
+- 2026-12-14 : §15.94 (ancien amendement 100) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : §15.95 (ancien amendement 101) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : §15.96 (ancien amendement 102) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : §15.97 (ancien amendement 103) : Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : §15.98 (ancien amendement 104) : Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en un tour, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : §15.99 (ancien amendement 105) : validé par l'agent qui conduit le 2026-12-15 (DEC-233), après trois tours de relecture complète, ses corrections relues par le conducteur, et une lecture de conformité sans autre écart.
+- 2026-12-15 : §15.100 (ancien amendement 106) : à valider par le mainteneur (questionnaire).
+- 2026-12-16 : §15.101 (ancien amendement 107) : validé par le mainteneur le 2026-12-16 (questionnaire).
+- 2026-12-16 : §15.102 (ancien amendement 108) : validé par l'agent qui conduit le 2026-12-16 (DEC-233), après la relecture complète (cinq tours), sa conformité et `tools/check.sh`.
+- 2026-12-16 : §15.103 (ancien amendement 109) : validé par le mainteneur le 2026-12-16.
+- 2026-12-16 : §15.104 (ancien amendement 110) : validé par le mainteneur le 2026-12-16.
+- 2026-12-17 : §15.105 (ancien amendement 111) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233.
+- 2026-12-17 : §15.106 (ancien amendement 112) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233.
+- 2026-12-16 : §15.107 (ancien amendement 113) : à valider par l'agent qui conduit ; DEC-233.
+- 2026-12-17 : §15.108 (ancien amendement 114) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : §15.109 (ancien amendement 115) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : §15.110 (ancien amendement 116) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : §15.111 (ancien amendement 117) : à valider par l'agent qui conduit ; DEC-233.
+- 2026-12-17 : §15.112 (ancien amendement 118) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : §15.113 (ancien amendement 119) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : §15.114 (ancien amendement 120) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
