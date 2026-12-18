@@ -155,6 +155,7 @@ pub struct AnimatableComponentDesc {               // the typed write path of on
     pub write: fn(&mut FieldWriteBatch<'_>) -> Result<(), SequenceError>,
 }
 pub fn register_animatable(table: &mut AnimatableTable, desc: AnimatableComponentDesc) -> Result<(), SequenceError>;
+// #[derive(Animatable)] on a component writes this registration (024 uses it on CameraLens)
 
 pub trait RecordingSource: Send + Sync {           // named by 019 §3.37
     fn name(&self) -> NameKey;
@@ -170,7 +171,7 @@ pub fn evaluate_at(world: &mut World, player: EntityHandle, at: RationalTime) ->
 
 ```rust
 // t3dd_film (module `film`)
-pub enum FilmStateClass { Pure, Checkpointed, Cached }            // declared per system with state
+pub enum FilmStateRegime { Pure, Checkpointed, Cached }            // declared per system with state
 pub trait FilmCheckpoint: Send + Sync {                            // module state outside the ECS
     fn name(&self) -> NameKey;
     fn write(&self, world: &World, out: &mut Vec<u8>) -> Result<(), FilmError>;
@@ -214,7 +215,7 @@ Chaque code dit sa cause avec les valeurs en jeu (PIL de `09-tout-pilotable.md` 
 | `sequence.key_out_of_bounds` | clé hors des bornes réfléchies, refusée seule | valeur, bornes |
 | `sequence.scene_change_pending` | lancement pendant un changement de scène | scène en cours |
 | `sequence.not_playing` | commande de transport sur un lecteur arrêté qui le demande | état |
-| `film.state_class_missing` | système à état sans classe (DEC-358) | module, système |
+| `film.state_regime_missing` | système à état sans régime (DEC-358) | module, système |
 | `film.sample_rate_overflow` | la cadence fille déborde | cadence, nombre admis |
 | `film.recipe_mismatch` | reprise d'un travail dont la recette a changé | champ qui diffère |
 | `film.encoder_unavailable` | codec absent sur la machine | codec, plateforme, codecs offerts |
@@ -258,7 +259,7 @@ le rendu de l'image n + 1 : deux jeux de tampons de lecture, réservés à `prep
 soumission (l'envoi des octets des documents non enregistrés) et la lecture des événements
 `job.progress`. Il peut continuer à éditer ; le film rend l'état soumis, fixé par la recette.
 
-**Les hôtes sans processus enfant.** Là où le système interdit un processus enfant (iOS, iPadOS, et
+**Les hôtes sans processus enfant (DEC-360 : film permis, risque dit).** Là où le système interdit un processus enfant (iOS, iPadOS, et
 Android selon sa politique), le monde isolé vit dans le processus de l'application, sur sa propre piste
 de simulation : le monde du jeu n'est pas touché ; seule la protection contre un plantage (D11) est
 perdue, et `film.status` le dit.

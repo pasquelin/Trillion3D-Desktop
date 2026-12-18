@@ -10,7 +10,7 @@ Deux modules, une crate d'outil et des crates-frontière. Les noms sont à nous.
 | Module | Crate | Rôle | Hôtes |
 |--------|-------|------|-------|
 | `sequence` | `t3dd_sequence` (neuve) | document de séquence, compilation, tête, écriture dans un monde, événements, plans et vues, lecteurs | jeu, éditeur, serveur, film |
-| `film` | `t3dd_film` (neuve) | travail de film, monde isolé, classes d'état, passe d'état, échantillons, accumulation, manifeste, recette, sorties d'image, conteneur | éditeur (soumission), hôte `film` sans fenêtre |
+| `film` | `t3dd_film` (neuve) | travail de film, monde isolé, régimes d'état, passe d'état, échantillons, accumulation, manifeste, recette, sorties d'image, conteneur | éditeur (soumission), hôte `film` sans fenêtre |
 | `film_video` | `t3dd_film_video_apple`, `t3dd_film_video_windows`, `t3dd_film_video_android`, `t3dd_film_video_vulkan` (neuves, crates-frontière demandées au §10) | encodeurs vidéo du système, un par plateforme | hôte `film` |
 | `film_apv` | dans `t3dd_film`, option éteinte | codec intra APV, seulement après la lecture de ses brevets (DEC-358) | hôte `film` |
 | — | `t3dd_sequence_exchange` (neuve, outil) | lecteur et écrivain OpenTimelineIO (`T-EDI-17`) | éditeur, outil |
@@ -32,8 +32,8 @@ Deux modules, une crate d'outil et des crates-frontière. Les noms sont à nous.
                                           EXR (persist) ──► manifeste ──► encodeur du système
 ```
 
-**Module au choix ou socle (DEC-101).** `sequence` est un module au choix, **pris par défaut** dans un
-nouveau projet : un jeu joue presque toujours des cinématiques ; pris mais sans lecteur actif, il ne
+**Module au choix ou socle (DEC-101).** `sequence` est un module au choix, **actif par défaut** dans un
+nouveau projet (DEC-360) : un jeu joue presque toujours des cinématiques ; pris mais sans lecteur actif, il ne
 coûte rien (aucun nœud dans le graphe du pas, interrupteur des systèmes du lot P1 `072`). `film` est un
 module au choix, **non pris par défaut** : il sert l'éditeur et l'hôte `film` ; un jeu livré ne l'a pas
 sauf demande du projet. `film_video` dépend de `film` et de la plateforme ; `film_apv` est éteint
@@ -71,7 +71,7 @@ s'inscrivent dans un registre.
 
 | Genre | Dans le fichier | Évalué par | Ce qu'il fait |
 |-------|-----------------|------------|---------------|
-| propriété | `[[object.track]]`, courbe `step`, `linear`, `hermite`, `bezier` (`scene.md` §3.20) | `t3dd_scene::curve_eval` (019, DEC-349) | écrit un champ réfléchi de l'objet lié : transformation, visibilité, matière, lumière, `CameraLens`, présence d'un objet apporté |
+| propriété | `[[object.track]]`, courbe `step`, `linear`, `hermite`, `bezier` (`scene.md` §3.20) | `t3dd_scene::evaluate_curve` (019, DEC-349) | écrit un champ réfléchi de l'objet lié : transformation, visibilité, matière, lumière, `CameraLens`, présence d'un objet apporté |
 | événement | courbe `event` sur `sequence.events@1`, clé `v = { event = "<nom>", payload = { … } }` | ce design | message trié (§3.6) |
 | commande datée | courbe `event` sur `sequence.commands@1`, clé `v = { line = "<ligne t3dd.script.v1>" }` | registre des commandes (`DateTarget::SequenceTime`) | appel daté sur le temps de séquence |
 | son | piste de son (`scene.md` §3.22.3) | 020 | événement sonore daté `SequenceTime` |
@@ -163,7 +163,7 @@ séquence plate. La vitesse d'un lecteur est une application de plus, composée 
 **L'instant d'un pas.** Pour un lecteur qui joue, l'instant de la frise au pas `s` vaut
 `ancre + (s − pas_d_ancre) / cadence_du_pas × vitesse`. Il ne se calcule jamais par une somme : aucune
 dérive (`core.md`). Pour chaque cadence de courbe, il donne un **tick entier** et une **part** dans
-`[0, 1)`, tirée du reste exact de la division entière (le seul flottant, recalculé à chaque image,
+`[0, 1)` (la forme que `evaluate_curve` reçoit, 019 §4.10, **accordée**), tirée du reste exact de la division entière (le seul flottant, recalculé à chaque image,
 jamais accumulé). Les produits se font en entiers de 128 bits ; un produit qui dépasserait est refusé à
 la compilation (`sequence.time_map_overflow`), jamais arrondi. Essai `time_map_never_overflows` sur les
 bornes de `sequence.range.max_hours`.
@@ -193,7 +193,7 @@ physique (corps), la caméra (029).
 1. Pour chaque lecteur actif, l'instant du pas, puis le couple (tick, part) par cadence de courbe (§3.4).
 2. Les canaux sont évalués **par blocs** de `sequence.eval.block_channels`, sur les workers : chaque bloc
    écrit sa valeur dans une colonne de valeurs réservée par le plan. L'évaluation appelle
-   `t3dd_scene::curve_eval`. Aucune écriture dans le monde à cette étape.
+   `t3dd_scene::evaluate_curve`. Aucune écriture dans le monde à cette étape.
 3. Les **gagnants** (`winners`) se résolvent : valeur du gagnant `replace`, puis les `add`, puis le
    mélange de poids des sections.
 4. **L'écriture**, par groupe de composant :
@@ -272,6 +272,18 @@ au plus `sequence.events.max_loops_per_step` tours (défaut 4) ; au-delà, les t
 **La forme.** Un événement est un message trié (`SequenceEventRecord`, 40 octets : lecteur, séquence,
 nom interné, instant, direction, rang de la charge dans la table du plan), publié sur le canal
 d'événements de l'ECS du pas (DEC-339). Les systèmes du jeu le lisent en phase `react`. Aucun rappel.
+
+**Deux sortes d'événements, par les attributs d'`ecs.md`.** Chaque clé d'événement porte une marque
+`audience` (`game` ou `presentation`), écrite dans le document :
+
+- **jeu** : un événement ordinaire du monde ; il change l'état (une porte s'ouvre). Il part sur le
+  serveur qui fait foi et entre dans la photo ; un client prédit le reçoit comme tout état répliqué ;
+- **présentation** : un événement déclaré `#[event(presentation)]` (`ecs.md` §3.22.5). Il porte une
+  `PresentationKey { source, kind, tick, rank }` (`ecs.md`, partie 011) : `source` est l'identité stable
+  du lecteur, `kind` le type d'événement de séquence, `tick` le pas, `rank` le rang de la clé dans
+  l'ordre total (§3.6). Il part partout, serveur et clients. Une resimulation le réémet avec **la même
+  clé** ; le consommateur (son, effets, interface) ne rejoue pas une clé déjà jouée et fond une clé
+  disparue (`ecs.md` §3.22.5). Aucun registre de clés n'est écrit ici.
 `sequence.events.mute_until {player, at}` masque les clés jusqu'à un instant.
 
 **Les commandes datées.** Chaque lecteur actif inscrit une base de temps (`TimeBase`, `commandes.md`) :
@@ -312,8 +324,8 @@ client calcule le même instant que le serveur sans rien recevoir à chaque pas 
 **Le réseau (EX-10).** Le serveur fait foi : il lance, met en pause, saute. Un client arrivé en retard
 reçoit la tête dans la photo initiale ; si l'écart entre son instant et celui du serveur dépasse
 `sequence.net.max_correction_ms`, il saute sans événement et émet `sequence.net_corrected`. Les
-événements de classe « jeu » ne partent que sur le serveur ; ceux de classe « présentation » partent
-partout (marque de la clé).
+événements « jeu » partent sur le serveur ; les événements « présentation » partent partout, avec leur
+`PresentationKey` (§3.6, `ecs.md` §3.22.5).
 
 **Les commandes de transport** : `sequence.play`, `pause`, `stop`, `seek`, `step`, `shuttle`,
 `play_to`, `finish` (T3D EX-5, S13 : aussi en pause), `range.set`, `speed.set`. Toutes sont des
@@ -375,8 +387,8 @@ Sources livrées : transformation d'un objet, caméra (transformation et `Camera
 livre la source « personnage » ; 020 peut livrer une source « micro ». `sequence.record.start` lance un
 compte à rebours (`sequence.record.countdown_s`, défaut 3 s), puis enregistre dans une sous-séquence
 neuve par source ; une nouvelle prise est une version de plus (DEC-335 Q-28). À l'arrêt, les pistes de
-propriété passent par la **réduction de clés** de 019 (§3.37), demandée en fonction commune de
-`t3dd_scene` (§13) : un seul algorithme pour les os et les propriétés.
+propriété passent par `reduce_keys`, la fonction commune de `t3dd_scene` (019 §3.37, **accordée**),
+avec une métrique de valeur : un seul algorithme pour les os et les propriétés.
 
 **L'auto-clé (019 EX-38).** `sequence.autokey.mode` (`off`, `key`, `track`, `all`) et
 `sequence.autokey.scope` (`field`, `component`, `object`) sont des réglages d'**utilisateur** : jamais dans
@@ -399,7 +411,7 @@ rapport d'import. Ce qui ne passe pas (déformation du temps, genres inconnus) e
 
 | Capacité demandée | Windows et Xbox | Linux et Android | macOS, iOS, iPadOS | PlayStation | Web | Repli | État |
 |-------------------|-----------------|------------------|--------------------|-------------|-----|-------|------|
-| écriture des canaux par lots | workers | workers | workers | workers | fils selon la page (P8b) | un worker | mesurable ici |
+| écriture des canaux par lots | workers | workers | workers | workers | fils selon la page (P8) | un worker | mesurable ici |
 | entiers de 128 bits pour le temps | natif | natif | natif | natif | émulé par le compilateur | — | mesurable ici |
 | monde d'évaluation de l'éditeur | oui | oui (Linux) | oui (macOS) | sans éditeur | sans éditeur | — | mesurable ici (macOS) |
 | son daté | 020 | 020 | 020 | 020 | 020 | 020 | selon 020 |

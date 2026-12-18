@@ -17,7 +17,7 @@ s'appuie sur `t3dd_base`, `t3dd_math`, `t3dd_collections`, `t3dd_reflect`, `t3dd
 | écrire un PNG 8 et 16 bits (P6) | `png` 0.18.1 : **offert** | `image` : offert, mais tire beaucoup de formats inutiles | rien |
 | encodeur vidéo du système sur Apple (P6) | liaisons `objc2-video-toolbox` 0.3.2 et `objc2-av-foundation` 0.3.2 : **offert** (appels `unsafe`, dans une crate-frontière) | `gpu-video` 0.5.0 (Software Mansion, MIT, 2026-11-10) : **offert**, mais tire `wgpu`, `vk-mem` et son propre accès à la carte | B doublerait la couche graphique du moteur ; A se limite aux appels de l'encodeur |
 | encodeur du système sous Windows (P6) | `windows` 0.101.0 (Media Foundation) : **offert** | — | — |
-| encodeur sous Linux (P6) | `ash` (Vulkan Video) : **offert** pour H.264 et H.265 ; AV1 selon la version des en-têtes `[non vérifié]` | VAAPI (`libva`, C) : offert, une crate-frontière de plus | B se décide par Q-B (§13.6) |
+| encodeur sous Linux (P6) | `ash` (Vulkan Video) : **offert** pour H.264 et H.265 ; AV1 selon la version des en-têtes `[non vérifié]` | VAAPI (`libva`, C) : offert, une crate-frontière de plus | **rejetée** (DEC-360) : Vulkan Video seul ; sans encodage du pilote, la suite d'images reste |
 | encodeur sous Android (P6) | `ndk` 0.9.0 (MediaCodec, MediaMuxer) : **offert** | — | — |
 | conteneur Matroska (P6) | écrit par nous, RFC 9559 : **absent** aujourd'hui | `muxide` 0.5.0 (MP4, MIT OR Apache-2.0) : offert pour MP4, tire `tokio`, `clap`, `serde_json` | A : quelques centaines de lignes de Rust sûr, essai contre un lecteur publié |
 | échange OpenTimelineIO (P6) | écrit par nous (`T-EDI-17`) | `quercus-otio` 0.7.2 (Rust pur, 2026-11-14) : **non jugé** (`005` §2.2) | A : lecteur et écrivain JSON d'un schéma connu |
@@ -41,20 +41,6 @@ retenues (`tools/check.sh deny`).
 `rav1e` et SVT-AV1 (encodeur AV1 dans le moteur, DEC-358) ; `openh264` (codeur H.264 dans le moteur ;
 la licence de brevets de Cisco ne couvre que ses binaires `[non vérifié]`).
 
-### 10.4 Ce que toucherait un changement de bibliothèque
-
-| Bibliothèque | Où elle est appelée | Ce qu'un changement toucherait |
-|--------------|---------------------|--------------------------------|
-| `exr` | `F/src/output/exr.rs` seul | un fichier ; l'essai `exr_round_trip_identical` tient le comportement |
-| `png` | `F/src/output/png.rs` seul | un fichier |
-| encodeurs du système | une crate-frontière par plateforme, derrière `VideoEncoder` | la crate de la plateforme ; aucune ligne de `t3dd_film` |
-| Matroska | `F/src/encode/matroska.rs` | un fichier |
-| OpenTimelineIO | `t3dd_sequence_exchange` | la crate d'outil ; rien dans un jeu |
-
-**Pourquoi aucune bibliothèque de séquenceur n'est prise.** Aucune crate Rust publiée ne porte un
-temps rationnel exact, une évaluation sur un monde ECS et des commandes datées ; les séquenceurs
-publiés sont liés à leur moteur (`005` §2.2). Le modèle de pistes est déjà celui de `scene.md`.
-
 ### 10.3 Frontières non Rust
 
 Règle : `docs/regles/07-conventions-rust.md`, « Code propre » ; DEC-083, DEC-086. Recherche faite le
@@ -72,6 +58,20 @@ Chaque crate est **dédiée** à ses appels ; elle expose `VideoEncoder` (§4) e
 n'entre dans `tools/frontieres-autorisees.txt` que par l'agent qui conduit, avec ce dossier (DEC-086).
 Les crates tierces qui contiennent de l'`unsafe` : `exr` n'en a pas selon son dépôt ; `png` et
 `miniz_oxide` en ont peu, publiées et testées par la communauté depuis des années **[inférence]**.
+
+### 10.4 Ce que toucherait un changement de bibliothèque
+
+| Bibliothèque | Où elle est appelée | Ce qu'un changement toucherait |
+|--------------|---------------------|--------------------------------|
+| `exr` | `F/src/output/exr.rs` seul | un fichier ; l'essai `exr_round_trip_identical` tient le comportement |
+| `png` | `F/src/output/png.rs` seul | un fichier |
+| encodeurs du système | une crate-frontière par plateforme, derrière `VideoEncoder` | la crate de la plateforme ; aucune ligne de `t3dd_film` |
+| Matroska | `F/src/encode/matroska.rs` | un fichier |
+| OpenTimelineIO | `t3dd_sequence_exchange` | la crate d'outil ; rien dans un jeu |
+
+**Pourquoi aucune bibliothèque de séquenceur n'est prise.** Aucune crate Rust publiée ne porte un
+temps rationnel exact, une évaluation sur un monde ECS et des commandes datées ; les séquenceurs
+publiés sont liés à leur moteur (`005` §2.2). Le modèle de pistes est déjà celui de `scene.md`.
 
 ## 13. Écarts, risques, questions ouvertes
 
@@ -94,9 +94,10 @@ Les crates tierces qui contiennent de l'`unsafe` : `exr` n'en a pas selon son d�
 |--------|-------|-------------------|
 | la photo complète d'un grand monde est lourde | points de contrôle gros et lents | `prep-film-points-de-controle` ; K plus grand ; photo restreinte aux composants des systèmes `checkpointed` |
 | le chemin réfléchi est lent sur beaucoup de canaux | budget du pas dépassé | chemin typé pour les composants courants ; `reflected_writes` lisible ; `bench/sequenceur-pistes` |
-| un module oublie une classe d'état | travail refusé | le refus est voulu (DEC-358) ; l'essai à blanc le dit avant tout rendu |
-| un pilote Vulkan sans encodage | pas de vidéo sous Linux | suite d'images ; repli dit ; Q-B |
+| un module oublie un régime d'état | travail refusé | le refus est voulu (DEC-358) ; l'essai à blanc le dit avant tout rendu |
+| un pilote Vulkan sans encodage | pas de vidéo sous Linux | suite d'images ; repli dit (DEC-360 : aucun second chemin) |
 | durabilité sous Windows (`persist`) | reprise non promise après une coupure de courant | dit dans `film.status` ; la reprise après l'arrêt du processus reste |
+| film dans le processus de l'application sur iOS, iPadOS et Android (DEC-360) | un plantage du film emporte l'application ; la mémoire du film et celle de l'application se partagent | risque dit par `film.status` et par l'essai à blanc ; monde isolé gardé ; budget mémoire lu au démarrage et refus `film.gpu_memory_short` avant tout rendu |
 | mémoire de la carte à 8K | travail refusé | `film.gpu_memory_short` à l'essai à blanc ; définition admise dite |
 | écart FLIP entre familles de cartes au-delà de l'attendu | vérification ailleurs que sur la machine de rendu en échec | borne publiée par banc ; vérifier sur le même appareil |
 
@@ -107,12 +108,12 @@ Chaque demande est petite ; elle s'écrit dans le texte du design visé, sur la 
 
 | Design | Demande | Pourquoi |
 |--------|---------|----------|
-| `014-rendu-de-la-scene` (validé) | (a) le mode de référence reçoit une `SampleKey` et la graine du travail ; sa gigue en est une fonction pure (aucun compteur propre en film) ; (b) l'accumulateur s'expose en **somme et poids**, et se reprend depuis une somme et un poids lus (affinage) ; (c) le module `render` cède le sous-domaine `render.job` au module `film` | §3.12, §9 |
-| `024-ombres-ciel-et-image` | (a) `Shutter` gagne la forme `FrameFraction { open, length }` en fractions rationnelles de l'image ; (b) le point de pupille en accumulation est tiré de la `SampleKey` (`R-OCI-16`) ; (c) `capture(view, Final)` accepte un profil de sortie nommé (`sdr_rec709`, `hdr_pq`) au lieu de celui de l'écran ; (d) `CameraLens` se déclare animable (chemin typé) ; (e) la météo déclare sa classe d'état | §3.12, §3.16, §3.5, §3.11 |
-| `019-animation` (relue) | (a) `t3dd_scene::curve_eval` reçoit un tick entier **et** une part dans `[0, 1)` ; (b) la réduction de clés (§3.37) vit en fonction commune dans `t3dd_scene`, appelée par l'enregistrement des os et par celui des propriétés ; (c) chaque système à état déclare sa classe (classe A : `checkpointed`) | §3.4, §3.9, §3.11 |
-| `026-particules` | la classe de chaque système d'effet ; `FilmCheckpoint` pour l'état des particules sur la carte (lecture hors temps réel) | §3.11 |
-| `027-physique` | la classe `checkpointed` de ses systèmes (`SolverState` est déjà dans la photo) ; le passage d'un corps en cinématique et retour par commande, pour une séquence | §3.5, §3.11 |
-| `017-chargement` | une lecture `stream.view.settled {view}` : toutes les unités voulues par la vue sont résidentes à leur niveau voulu (attendue seulement hors temps réel) | §3.13 |
+| `014-rendu-de-la-scene` (validé) | (a) en film, le mode de référence prend sa gigue par `JitterPlan::offset_for_key` de 032 (forme pure **accordée** par 032, partie 009 §3.11 et partie 017 §13.3 bis) avec la `SampleKey` et la graine du travail ; (b) l'accumulateur s'expose en **somme et poids**, et se reprend depuis une somme et un poids lus (affinage) ; (c) le module `render` cède le sous-domaine `render.job` au module `film` | §3.12, §9 |
+| `024-ombres-ciel-et-image` | **toutes accordées** (024, partie 019 §13.2 ter) : (a) `Shutter::FrameFraction { open, length }` ; (b) point de pupille et instant d'obturateur tirés de la `SampleKey` (`R-OCI-16`, lot L19) ; (c) `capture(view, stage, path, profile)` avec profil de sortie nommé (lot L18) ; (d) `CameraLens` porte `#[derive(Animatable)]` (lot L19) ; (e) `WeatherState` déclare son régime d'état (lot L11) | §3.12, §3.16, §3.5, §3.11 |
+| `019-animation` (relue) | **accordées** (019, partie 020 §13.3) : (a) `evaluate_curve(curve, at_ticks, part)` reçoit un tick entier et une part dans `[0, 1)` (019 §4.10) ; (b) `reduce_keys`, fonction commune de `t3dd_scene`, métrique passée par l'appelant ; (c) chaque système à état déclare son régime : autorité `checkpointed`, état de classe B rangé sous `cosmetic` ; **reste demandé** : écrire, à côté de `cosmetic`, le régime de film `checkpointed` et la liste des composants copiés (§3.11) | §3.4, §3.9, §3.11 |
+| `026-particules` | **accordée** (026, partie 019, partie 014 §3.21 bis, partie 018 §4.2) : le régime de chaque système d'effet ; `EffectsFilmCheckpoint`, `EffectsGridFilmCheckpoint`, `EffectsFluidFilmCheckpoint` | §3.11 |
+| `027-physique` | le régime `checkpointed` de ses systèmes (`SolverState` est déjà dans la photo) ; le passage d'un corps en cinématique et retour par commande, pour une séquence | §3.5, §3.11 |
+| `017-chargement` | **accordée** (017, partie 014 §9, partie 015) : `stream.view.settled {view}`, lot `stream-residence`, essai `view_settles_when_all_wanted_levels_are_resident` | §3.13 |
 | `015-eclairage-et-matieres` | la surcharge de matière d'un objet et les champs des lumières se déclarent animables (chemin typé) | §3.5 |
 | `ecs.md` (P1, validé) | la photo complète (`capture_full`) s'écrit en octets et se relit dans un monde neuf de même catalogue, pour un point de contrôle sur disque ; précision au texte si la forme actuelle est seulement en mémoire `[à vérifier au lot]` | §3.11 |
 | `commandes.md` (P1, validé) | une ligne `("render.job", "film")` dans `CEDED_SUBDOMAINS` | §9 |
@@ -130,7 +131,6 @@ Chaque demande est petite ; elle s'écrit dans le texte du design visé, sur la 
   lot).
 - La forme exacte de `capture_full` (en mémoire seulement, ou en octets) dans l'ECS.
 - La plus grande profondeur d'un chemin de champ dans les composants du moteur (borne de 8).
-- Ce que `014` fait de sa gigue en mode de référence aujourd'hui (compteur propre ou clé).
 - Ce que `005` §8 liste : la liste des pistes de Unity Timeline, la page de Burley (Owen sur Sobol),
   OpenEXR 3.5, la norme ST 12-3, la licence d'OpenTrackIO, DNxHR, les brevets d'OpenAPV, les échéances
   des brevets H.264 et HEVC.
@@ -140,41 +140,24 @@ Chaque demande est petite ; elle s'écrit dans le texte du design visé, sur la 
 
 | Question de `005` | Réponse |
 |-------------------|---------|
-| Q-A encodeur AV1 dans le moteur | non (DEC-358) : §3.17 |
-| Q-B effet sans classe d'état | refusé en film (DEC-358) : §3.11 |
-| Q-C OpenAPV | module éteint, après lecture des brevets (DEC-358) : §3.17, §13.1 |
-| Q-D compression EXR | ZIP, DWAB pour les aperçus (DEC-358) : §3.16 |
-
-### 13.9 Ce que ce design change par rapport aux recommandations de l'étude `005`
-
-| Recommandation de `005` | Ce design | Pourquoi |
-|-------------------------|-----------|----------|
-| huit genres de piste (§4, Q-4) | quatre genres de piste à courbe et trois genres de section | l'« apparition d'un objet » est un objet du document et une piste de propriété ; le clip de squelette est un genre de section (019) ; moins de code, même couverture |
-| profondeur 16, affine composée (Q-5) | retenu | — |
-| clé (instant, piste, section, rang) (Q-7) | (instant, rang de piste aplatie, rang de clé) | une section est une clé de sa piste : le rang de section est déjà dans le rang de clé |
-| trois classes d'état, K = une seconde (Q-8) | retenu (DEC-358) | — |
-| fichier temporaire, `fsync`, renommage, ligne de manifeste (Q-9) | `persist` de P1, puis une fiche par image | aucun second protocole d'écriture ; une ligne ajoutée à un manifeste ne se protège pas par `persist`, une fiche par image si |
-| suite de points au banc (§2.6) | suite temporelle fixée : van der Corput en base 2 ; suite spatiale au banc | la suite temporelle doit donner des instants **exacts** et **progressifs** ; la base 2 est la seule qui donne les deux avec une cadence fille sous 2³² |
-| « copie à l'écriture » de la scène (§2.3) | projection partielle dans un monde secondaire | l'ECS n'a pas de copie à l'écriture ; la projection existe et se mesure (`bench/sequenceur-copie`) |
-| mode `safe` de Metal pour le film (§2.5) | seulement si le banc montre un écart entre deux lancements | un même binaire est reproductible d'un lancement à l'autre **[inférence]** ; le banc tranche |
-| aide « cadence fille » dans `core.md` (§5) | non demandée | `Rate::new(num × m, den)` suffit, avec son refus |
+| `005` Q-A encodeur AV1 dans le moteur | non (DEC-358) : §3.17 |
+| `005` Q-B effet sans régime d'état | refusé en film (DEC-358) : §3.11 |
+| `005` Q-C OpenAPV | module éteint, après lecture des brevets (DEC-358) : §3.17, §13.1 |
+| `005` Q-D compression EXR | ZIP, DWAB pour les aperçus (DEC-358) : §3.16 |
 
 ### 13.6 Questions pour le mainteneur
 
 La recommandation vient en premier (DEC-088).
 
-- **Q-A** — Le module `sequence` est-il pris par défaut dans un nouveau projet ? ; A (recommandé) : oui,
-  un jeu joue presque toujours des cinématiques, et pris sans lecteur il ne coûte rien (§3.1) ; B : non,
-  le projet l'ajoute quand il en a besoin.
-- **Q-B** — Sous Linux, la vidéo passe-t-elle seulement par Vulkan Video ? ; A (recommandé) : oui,
-  Vulkan Video seul, et la suite d'images partout ; une seule crate-frontière de plus ; B : ajouter VAAPI
-  (`libva`, C) par une seconde crate-frontière, pour les cartes dont le pilote Vulkan n'encode pas.
-- **Q-C** — Sur iOS, iPadOS et Android, le film tourne-t-il dans le processus de l'application quand le
-  système interdit un processus enfant ? ; A (recommandé) : oui, dans un monde isolé, la perte de la
-  protection contre un plantage dite par `film.status` ; B : pas de film sur ces systèmes.
-- **Q-D** — Les commandes du film prennent-elles le sous-domaine `render.job`, cédé par le module
-  `render` ? ; A (recommandé) : oui, `T-FILM-11` et `commandes.md` §3.7.1 nomment déjà `render.job.*` ;
-  B : tout sous `film.job.*`, sans cession.
+Aucune. Les quatre questions de la passe précédente sont tranchées par **DEC-360** (2026-12-18, toutes
+les recommandations prises) et écrites à leur place :
+
+| Question tranchée | Réponse de DEC-360 | Où c'est écrit |
+|-------------------|--------------------|----------------|
+| module `sequence` dans un nouveau projet | actif par défaut | §3.1 |
+| vidéo sous Linux | Vulkan Video seul ; VAAPI rejeté | §3.17, §10.1, §11 de la tête |
+| film sur iOS, iPadOS et Android | permis dans le processus de l'application ; la perte de la protection contre un plantage est dite | §3.15.2, §5, §13.2 |
+| commandes du film | `render.job.*`, sous-domaine cédé par le module `render` | §9 |
 
 ### 13.7 Ce qui se tranche par la mesure (défaut, banc, règle)
 
@@ -186,7 +169,6 @@ Le défaut se code sans attendre le banc (DEC-223) ; le banc change la valeur, j
 | TM-SQ2 naissance du monde d'évaluation | projection complète des objets visibles | `bench/sequenceur-copie` | sous une seconde sur la scène d'essai, sinon projection différée par défaut |
 | TM-SQ3 avance du préchargement | 2 s | `bench/sequenceur-prechargement` | plus petite avance sans retard, plus 50 % |
 | TM-FI1 intervalle des points de contrôle | une seconde de film | `prep-film-points-de-controle` | rejeu moyen sous 10 % du rendu d'une image |
-| TM-FI2 suite spatiale | `stratified_draw` | `prep-film-accumulation` | moins d'échantillons pour une erreur donnée |
 | TM-FI3 nombre d'échantillons par défaut | 8 × 4 | `bench/film-accumulation` | erreur FLIP sous un seuil publié contre la référence, sur la scène du banc |
 | TM-FI4 compression EXR | ZIP (DEC-358) | `prep-film-exr` | publié seulement ; le défaut est une décision |
 | TM-FI5 mode de calcul Metal en film | le même binaire qu'en jeu | `prep-film-math-sure` | le mode sûr seulement si deux lancements diffèrent |
@@ -206,6 +188,20 @@ Le défaut se code sans attendre le banc (DEC-223) ; le banc change la valeur, j
 | lecteur du moteur, courbes, tolérance de 0,5 s, biais hiérarchique, caméra de cinéma et ses valeurs | **non repris** : tiers (T3D §10.1) |
 | cadence 25, plage de 5 s, profondeur 8, plafond de 500 tours | non repris : origine à établir (T3D-9) ; nos défauts ont leur règle (§9, « Réglages ») |
 
+### 13.9 Ce que ce design change par rapport aux recommandations de l'étude `005`
+
+| Recommandation de `005` | Ce design | Pourquoi |
+|-------------------------|-----------|----------|
+| huit genres de piste (§4, Q-4) | quatre genres de piste à courbe et trois genres de section | l'« apparition d'un objet » est un objet du document et une piste de propriété ; le clip de squelette est un genre de section (019) ; moins de code, même couverture |
+| profondeur 16, affine composée (Q-5) | retenu | — |
+| clé (instant, piste, section, rang) (Q-7) | (instant, rang de piste aplatie, rang de clé) | une section est une clé de sa piste : le rang de section est déjà dans le rang de clé |
+| trois régimes d'état, K = une seconde (Q-8) | retenu (DEC-358) | — |
+| fichier temporaire, `fsync`, renommage, ligne de manifeste (Q-9) | `persist` de P1, puis une fiche par image | aucun second protocole d'écriture ; une ligne ajoutée à un manifeste ne se protège pas par `persist`, une fiche par image si |
+| suite de points au banc (§2.6) | suite temporelle fixée : van der Corput en base 2 ; gigue spatiale : celle de la vue, par `JitterPlan::offset_for_key` (032) | la suite temporelle doit donner des instants **exacts** et **progressifs** ; la base 2 est la seule qui donne les deux avec une cadence fille sous 2³² |
+| « copie à l'écriture » de la scène (§2.3) | projection partielle dans un monde secondaire | l'ECS n'a pas de copie à l'écriture ; la projection existe et se mesure (`bench/sequenceur-copie`) |
+| mode `safe` de Metal pour le film (§2.5) | seulement si le banc montre un écart entre deux lancements | un même binaire est reproductible d'un lancement à l'autre **[inférence]** ; le banc tranche |
+| aide « cadence fille » dans `core.md` (§5) | non demandée | `Rate::new(num × m, den)` suffit, avec son refus |
+
 ## 14. Découpage en lots
 
 `S/` = `crates/t3dd_sequence/`, `F/` = `crates/t3dd_film/`, `X/` = `crates/t3dd_sequence_exchange/`,
@@ -218,14 +214,14 @@ seules de leur sorte dans ce fichier, et l'agent qui conduit les fusionne.
 | `sequenceur-document-et-plan` | crate `t3dd_sequence` ; composants de la frise, des liaisons et du lecteur ; registre des genres de section ; compilation par piste, `SequencePlan` ; `TimeMap` ; cycles et profondeur | `S/Cargo.toml`, `S/src/lib.rs`, `S/src/document/**`, `S/src/plan/**`, `S/src/time/**`, `S/src/genres/**`, `S/tests/plan.rs` | `Cargo.toml` racine (membre) ; liste des modules du moteur (`sequence`) ; `docs/regles/16-decoupage-en-crates.md` (une ligne) | design validé ; `animation-evaluateur-de-courbes` (019) fusionné | essais de plan de §12.2 ; `tools/check.sh` |
 | `sequenceur-evaluation` | système `sequence.write` ; chemins typé et réfléchi ; `PriorValues` ; événements et commandes datées ; base de temps ; transport ; tête prédite ; vérification d'écrasement | `S/src/eval/**`, `S/src/transport/**`, `S/src/events/**`, `S/src/prior/**`, `S/tests/eval.rs`, `S/tests/transport.rs` | les lignes `mod …;` de `S/src/lib.rs` ; une ligne d'inscription animable dans le module de la transformation, de la visibilité, des lumières, de la matière, de `CameraLens` (demandes §13.3) | `sequenceur-document-et-plan` | C-2, C-5 ; essais d'évaluation ; `t3d_s1`, `s4`, `s6`, `s12`, `s13`, `s15`, `s17`, `s18`, `s19` |
 | `sequenceur-plans-et-vues` | genre `shot` ; `ViewClaims` ; fondus ; visée, suivi, mise au point ; branchement à la couche de 029 quand elle existe | `S/src/shot/**`, `S/src/views/**`, `S/tests/shots.rs` | les lignes `mod …;` de `S/src/lib.rs` | `sequenceur-evaluation` | `two_views_two_shots`, `shot_blend_keeps_its_curve`, `t3d_s7`, `s8`, `s9`, `s10` |
-| `sequenceur-apercu-et-enregistrement` | monde d'évaluation de l'éditeur ; auto-clé ; `RecordingSource` ; outils de clés ; sous-séquences et prises | `S/src/preview/**`, `S/src/record/**`, `S/src/keys/**`, `S/tests/preview.rs` | les lignes `mod …;` de `S/src/lib.rs` | `sequenceur-evaluation` ; demande (b) à 019 faite | `evaluation_never_writes_document` ; `t3d_s2`, `s3`, `s5`, `s11` |
+| `sequenceur-apercu-et-enregistrement` | monde d'évaluation de l'éditeur ; auto-clé ; `RecordingSource` ; outils de clés ; sous-séquences et prises | `S/src/preview/**`, `S/src/record/**`, `S/src/keys/**`, `S/tests/preview.rs` | les lignes `mod …;` de `S/src/lib.rs` | `sequenceur-evaluation` ; `reduce_keys` (019, accordée) fusionné | `evaluation_never_writes_document` ; `t3d_s2`, `s3`, `s5`, `s11` |
 | `sequenceur-film-travail` | crate `t3dd_film` ; hôte `film` ; soumission, étapes, essai à blanc ; recette ; fiches ; reprise ; plages | `F/Cargo.toml`, `F/src/lib.rs`, `F/src/job/**`, `F/src/host/**`, `F/src/recipe/**`, `F/src/records/**`, `F/src/ranges/**`, `F/tests/job.rs` | `Cargo.toml` racine (membre) ; rôle d'hôte `film` dans la façade (une ligne) ; `CEDED_SUBDOMAINS` (une ligne, demande §13.3) | `sequenceur-evaluation` | `film_job_touches_no_global_setting`, `frame_without_record_is_redone`, `recipe_mismatch_refuses_resume` |
-| `sequenceur-film-etats` | classes d'état, registre, passe d'état, points de contrôle | `F/src/state/**`, `F/tests/state.rs` | les lignes `mod …;` de `F/src/lib.rs` | `sequenceur-film-travail` ; demande à `ecs.md` faite | `film_frame_n_alone_equals_frame_n_in_order`, `state_class_missing_refused` |
+| `sequenceur-film-etats` | régimes d'état, registre, passe d'état, points de contrôle | `F/src/state/**`, `F/tests/state.rs` | les lignes `mod …;` de `F/src/lib.rs` | `sequenceur-film-travail` ; demande à `ecs.md` faite | `film_frame_n_alone_equals_frame_n_in_order`, `state_regime_missing_refused` |
 | `sequenceur-film-echantillons` | `SampleKey`, cadence fille, profil d'obturateur, conduite de l'accumulation, affinage | `F/src/samples/**`, `F/src/accumulate/**`, `F/tests/samples.rs` | les lignes `mod …;` de `F/src/lib.rs` | `sequenceur-film-travail` ; demandes à 014 et 024 faites | `shutter_instants_exact_on_child_rate`, `refine_equals_one_go`, `film_run_twice_same_bits` |
 | `sequenceur-film-sorties` | EXR, PNG, image d'affichage, étape `encode`, Matroska, table des encodeurs | `F/src/output/**`, `F/src/encode/**`, `F/tests/output.rs` | les lignes `mod …;` de `F/src/lib.rs` ; `exr` et `png` dans `[workspace.dependencies]` | `sequenceur-film-travail` | `exr_round_trip_identical`, `encoder_fallback_is_reported`, `matroska_written_is_read_by_reference_parser` |
 | `sequenceur-video-apple` | crate-frontière Apple | `crates/t3dd_film_video_apple/**` | `Cargo.toml` racine (membre, dépendances `objc2-*`) ; `tools/frontieres-autorisees.txt` (agent qui conduit seul) | `sequenceur-film-sorties` | encodage H.264, HEVC, ProRes mesuré ici |
 | `sequenceur-video-windows` | crate-frontière Windows | `crates/t3dd_film_video_windows/**` | idem (dépendance `windows`) | `sequenceur-film-sorties` | compilé et essayé par la CI Windows |
-| `sequenceur-video-vulkan` | crate-frontière Vulkan Video | `crates/t3dd_film_video_vulkan/**` | idem (dépendance `ash`, version de P2) | `sequenceur-film-sorties` ; Q-B | compilé et essayé par la CI Linux |
+| `sequenceur-video-vulkan` | crate-frontière Vulkan Video | `crates/t3dd_film_video_vulkan/**` | idem (dépendance `ash`, version de P2) | `sequenceur-film-sorties` | compilé et essayé par la CI Linux |
 | `sequenceur-video-android` | crate-frontière Android | `crates/t3dd_film_video_android/**` | idem (dépendance `ndk`) | `sequenceur-film-sorties` | compilé pour la cible Android |
 | `sequenceur-echange` | lecteur et écrivain OpenTimelineIO | `X/**` | `Cargo.toml` racine (membre) | `sequenceur-document-et-plan` | `otio_round_trip_public_timelines` |
 | `sequenceur-editeur` | frise, courbes, file des travaux, lignes d'inspecteur | `E/src/panels/sequence_timeline.rs`, `E/src/panels/sequence_curves.rs`, `E/src/panels/film_queue.rs`, `E/tests/sequence_panels.rs` | registre des panneaux de `t3dd_editor` (trois lignes) | `sequenceur-plans-et-vues`, `sequenceur-apercu-et-enregistrement`, `sequenceur-film-travail` | parité des panneaux (chaque geste est une commande) |

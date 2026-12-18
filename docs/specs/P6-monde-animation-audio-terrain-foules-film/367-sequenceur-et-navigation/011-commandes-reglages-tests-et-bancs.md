@@ -7,7 +7,7 @@ Règle : `docs/regles/09-tout-pilotable.md`. Toute action et tout état ; termin
 registre unique de `commandes.md`. Rien n'est accessible par la seule interface graphique.
 
 **Domaines.** Le module `sequence` possède le domaine `sequence`. Le module `film` possède le domaine
-`film` et reçoit le sous-domaine `render.job`, cédé par le module `render` (une ligne de
+`film` et reçoit le sous-domaine `render.job`, cédé par le module `render` (DEC-360 ; une ligne de
 `CEDED_SUBDOMAINS`, `crates/t3dd_command/src/grammar.rs` ; demande au §13) : `T-FILM-11` et `commandes.md`
 §3.7.1 nomment déjà `render.job.*`. Les verbes d'un travail (`job.status`, `job.wait`, `job.cancel`,
 `job.pause`, `job.resume`, `job.list`) sont ceux de `commandes.md` : ce design n'en ajoute aucun.
@@ -23,7 +23,7 @@ registre unique de `commandes.md`. Rien n'est accessible par la seule interface 
 | `sequence.evaluate` | `document`, `at`, `fields?` | valeurs à l'instant, sans jouer ni écrire (« interrogation sans lecture », `004` §5) | aucun | non | — |
 | `sequence.events.list` | `document`, `from`, `to`, `direction` | événements de l'intervalle, dans l'ordre total (§3.6) | aucun | non | — |
 | `sequence.views` | — | table des plans par vue (§3.8) | aucun | non | — |
-| `render.job.plan` | arguments de `submit` | essai à blanc : avertissements, classes d'état, encodeurs, espace disque, mémoire, cadence fille | aucun | non | — |
+| `render.job.plan` | arguments de `submit` | essai à blanc : avertissements, régimes d'état, encodeurs, espace disque, mémoire, cadence fille | aucun | non | — |
 | `render.job.frames` | `job` | fiches : images valides, manquantes, fausses | aucun | non | — |
 | `render.job.outputs` | `job` | fichiers produits, codec pris, recette | aucun | non | — |
 | `film.encoders.list` | — | encodeurs du système : codec, profils, définition maximale, matériel ou logiciel, conteneur | aucun | non | — |
@@ -156,7 +156,6 @@ rechargement, B build.
 | `film.samples.temporal` | entier | 8, à mesurer (`bench/film-accumulation`) | 1 à `film.samples.max_temporal` | échantillons | O | I | — |
 | `film.samples.spatial` | entier | 4, à mesurer | 1 à 4 096 | échantillons | O | I | — |
 | `film.samples.max_temporal` | entier | 256 (règle : `b = 8`, cadence fille sous 2³² à 24000/1001 et obturateur en demi-image, §3.12 **[calcul]**) | 1 à 4 096 | échantillons | P | R | — |
-| `film.samples.spatial_sequence` | choix | `stratified_draw`, à trancher par `prep-film-accumulation` | `stratified_draw`, `hashed`, `owen_sobol` | — | P | R | — |
 | `film.state.checkpoint_every` | choix ou entier | `auto` : une seconde de film (`005` Q-8) | 1 à 100 000 | images | O | I | — |
 | `film.state.preroll` | choix ou durée | `auto` : le plus long préchauffage déclaré par les modules `checkpointed` | 0 à 600 | s | O | I | — |
 | `film.chunk_images` | choix ou entier | `auto` : `film.state.checkpoint_every` | 1 à 100 000 | images | O | I | — |
@@ -226,10 +225,12 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | `jump_emits_no_event`, `loop_loses_no_event` | EX-4, CL-4 | idem |
 | `sequence_dated_command_applied_at_its_step` | réutilisé de `commandes.md`, avec une vraie base de séquence | idem |
 | `head_is_a_pure_function_of_state_and_step` | EX-10 | idem |
+| `presentation_event_same_key_after_resim` (de `ecs.md`, avec une vraie séquence) | un événement « présentation » réémis par une resimulation garde sa `PresentationKey` | idem |
 | `two_views_two_shots`, `shot_blend_keeps_its_curve` | EX-8, EX-9 | `sequenceur-plans-et-vues` |
 | `shot_with_camera_module_is_a_layer` | branchement à 029 | idem |
 | `film_frame_n_alone_equals_frame_n_in_order` | EX-13 | `sequenceur-film-etats` |
-| `state_class_missing_refused` | DEC-358 | idem |
+| `state_regime_missing_refused` | DEC-358 | idem |
+| `cosmetic_state_restored_from_film_checkpoint` | systèmes `cosmetic` à état de 019 : image n seule = image n dans l'ordre | idem |
 | `shutter_instants_exact_on_child_rate` | §3.12 | `sequenceur-film-echantillons` |
 | `refine_equals_one_go` | affinage | idem |
 | `film_run_twice_same_bits` | DEC-201 | idem |
@@ -239,6 +240,7 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | `encoder_fallback_is_reported` | EX-16 | idem |
 | `matroska_written_is_read_by_reference_parser` | conteneur, contre un lecteur publié tenu dans le banc | idem |
 | `otio_round_trip_public_timelines` | T-FILM-4 | `sequenceur-echange` |
+| `timeline_never_follows_viewport_selection` | la frise ne montre ni ne cache une piste selon la sélection de la vue 3D (voie hors de US 7,805,678 B1, §2.9) | `sequenceur-editeur` |
 | `t3d_s1_…` à `t3d_s22_…` | difficultés de Trillion3D (§2.11) | lots de chaque sujet |
 
 **Exemple exécutable** : `examples/p6-film`, une séquence à deux plans et une caméra de cinéma, rendue
@@ -276,7 +278,7 @@ bancs, jamais de ce design.
 | `bench/sequenceur-prechargement` | séquence à 10 plans dont chaque plan charge 50 Mo | idem | `sequence.preload.lead_s` = la plus petite avance sans `sequence.asset_late` sur la machine de mesure, plus 50 % |
 | `prep-film-evaluation-pure` | plan de 96 images avec squelette, particules à état, physique | idem | vérification, non comparaison : mêmes octets, sinon défaut du design corrigé dans son texte |
 | `prep-film-points-de-controle` | idem, K de 6 à 240 images | idem | K par défaut = la valeur qui rend le rejeu moyen sous 10 % du temps de rendu d'une image, sinon une seconde de film |
-| `prep-film-accumulation` | scène à flou rapide et profondeur de champ forte ; référence à 4 096 échantillons | idem | la suite spatiale par défaut est celle qui atteint une erreur donnée avec le moins d'échantillons, au-delà du bruit |
+| `prep-film-accumulation` | scène à flou rapide et profondeur de champ forte ; référence à 4 096 échantillons | idem | publie l'erreur selon K × S avec la gigue de la vue (032) ; fixe le défaut de `film.samples.temporal` et `film.samples.spatial` |
 | `prep-film-ordre-evenements` | 10⁶ plages tirées au hasard sur une séquence à 10⁴ clés | idem | vérification : listes avant et arrière inverses, saut muet, aucun tour perdu |
 | `prep-film-temps-sous-echantillons` | 10⁶ images à 60000/1001 et 120000/1001, K = 256 | idem | vérification : 0 instant faux |
 | `bench/film-reprise` | plan de 96 images ; 100 coupures par arrêt du processus | idem | vérification des octets ; publie le temps réel par plan |

@@ -26,7 +26,7 @@ spec de navigation du chantier des PNJ.
 | `EX-10` séquence du serveur rejouée chez les clients au même temps ; écart toléré en réglage | l'état de transport est une donnée prédite du monde (DEC-136) ; le temps de séquence est une fonction pure de cet état et du pas ; `sequence.net.max_correction_ms` borne le recalage d'un client arrivé en retard | §3.7 |
 | `EX-11` rien en pause ou arrêtée ; zéro allocation | aucun système dans le graphe sans lecteur actif ; en pause, une comparaison par lecteur ; tampons réservés à la lecture | §3.5, §6 |
 | `EX-12` phases coûteuses sous budget, défaut déclaré | la compilation se fait hors du pas, par la commande d'édition ; l'arrivée d'objets apportés passe par la projection de `scene.md` sous `sequence.spawn.budget_per_step_us` | §3.3, §3.5 |
-| `EX-13` film sans l'historique du jeu ; même instant, même image ; effets à état préchauffés dans un historique propre | évaluation pure à l'instant sur un monde isolé (DEC-357) ; classes d'état déclarées (DEC-358) ; passe d'état qui écrit des points de contrôle | §3.10, §3.11 |
+| `EX-13` film sans l'historique du jeu ; même instant, même image ; effets à état préchauffés dans un historique propre | évaluation pure à l'instant sur un monde isolé (DEC-357) ; régimes d'état déclarées (DEC-358) ; passe d'état qui écrit des points de contrôle | §3.10, §3.11 |
 | `EX-14` reprise sans refaire les images écrites, vérifiée | manifeste d'images, écriture par `persist` (P1), recette dans l'en-tête ; reprise à l'image (DEC-357) | §3.14 |
 | `EX-15` aucun réglage forcé par variable globale ; profil de qualité propre | le travail porte ses réglages à la portée `output` de son étage (`frame.md` §3.16 point 5) et le niveau de rendu du film (DEC-348) ; rien n'est écrit dans les réglages globaux | §3.10 |
 | `EX-16` toutes les plateformes à carte graphique ; chaque sortie vidéo dit sa plateforme ; repli visible ; un chemin lancé sans fenêtre | un seul chemin : un processus de film sans fenêtre ; suites d'images partout ; vidéo par l'encodeur du système ; repli dit par `film.encoders.list` et dans le résultat du travail | §3.16 |
@@ -43,7 +43,7 @@ spec de navigation du chantier des PNJ.
 | `Q-5` profondeur et cycles | 16 par défaut, réglable ; refus à l'édition et au chargement ; coût d'exécution indépendant de la profondeur (une transformation affine par section, composée à la compilation) | §3.4 |
 | `Q-6` vue d'un plan | DEC-357 : vue réglable, la première par défaut | §3.8 |
 | `Q-7` ordre à instant égal | (instant, rang de piste aplatie, rang de clé) ; en arrière, l'ordre exactement inverse | §3.6 |
-| `Q-8` monde isolé ; effet à état | DEC-357 : monde isolé ; DEC-358 : trois classes (pure, à points de contrôle, en cache), un effet sans classe est refusé en film | §3.11 |
+| `Q-8` monde isolé ; effet à état | DEC-357 : monde isolé ; DEC-358 : trois régimes (pure, à points de contrôle, en cache), un effet sans régime est refusé en film | §3.11 |
 | `Q-9` reprise | DEC-357 : à l'image écrite ; mécanisme : écriture `persist`, manifeste, recette | §3.14 |
 | `Q-10`, `Q-11` | navigation : hors de ce dossier (DEC-357) | — |
 
@@ -94,7 +94,7 @@ outil, le clip est une section, l'évaluation se fait sur une copie, la priorit�
 |-----------------|-----------------|---------|
 | 019 EX-37 transport, commandes nommées, état lisible | `sequence.play`, `pause`, `seek`, `step`, `shuttle`, `finish`, `range.set`, `marker.*` ; `sequence.status` | §3.7, §9 |
 | 019 EX-38 auto-clé, portées, défauts en un seul endroit | `sequence.autokey.mode` (`off`, `key`, `track`, `all`) et `sequence.autokey.scope` (`field`, `component`, `object`) : réglages d'**utilisateur**, jamais dans le document (019 ANI-F26) | §3.9, §9 |
-| 019 EX-39 interpolations, extrapolations, outils, un seul éditeur de courbes | genres et bords de `scene.md` §3.20, évalués par `t3dd_scene::curve_eval` (DEC-349) ; outils de courbes en commandes (§9) ; **un** panneau de courbes pour tous les documents | §3.9 |
+| 019 EX-39 interpolations, extrapolations, outils, un seul éditeur de courbes | genres et bords de `scene.md` §3.20, évalués par `t3dd_scene::evaluate_curve` (DEC-349) ; outils de courbes en commandes (§9) ; **un** panneau de courbes pour tous les documents | §3.9 |
 | 019 EX-43 plans en sous-séquences, échelle, boucle, coupures | genre de section `subsequence` et genre `shot` ; « plan suivant » est `sequence.shot.next` | §3.2, §3.8 |
 | 019 EX-44 rendu de séquence, un seul chemin, sans fenêtre, scène non enregistrée | §3.10 : un chemin, un processus sans fenêtre ; le document non enregistré part en octets par le transport de processus, sans disque | §3.10 |
 | 019 EX-45 toute action est une commande | §9 | §9 |
@@ -119,7 +119,8 @@ outil, le clip est une section, l'évaluation se fait sur une copie, la priorit�
 | DEC-339 | événements en messages triés par intervalle de pas | §3.6 |
 | DEC-349 | courbes à clés évaluées dans `t3dd_scene` ; ordre stable des particules en film | §3.5, §3.11 |
 | DEC-357 | navigation hors du dossier ; écriture avant animation et physique ; copie ; vue réglable, la première par défaut ; film sur monde isolé, reprise à l'image | §3.5, §3.8, §3.10, §3.14 |
-| DEC-358 | aucun encodeur AV1 dans le moteur ; effet sans classe d'état refusé en film ; OpenAPV en module éteint ; EXR en ZIP, DWAB pour les aperçus | §3.11, §3.16 |
+| DEC-358 | aucun encodeur AV1 dans le moteur ; effet sans régime d'état refusé en film ; OpenAPV en module éteint ; EXR en ZIP, DWAB pour les aperçus | §3.11, §3.16 |
+| DEC-360 | séquenceur actif par défaut dans un nouveau projet ; Vulkan Video seul sous Linux ; film permis sur iOS et Android, la perte de protection dite ; commandes sous `render.job.*`, sous-domaine cédé | §3.1, §3.17, §3.15.2, §9 |
 
 ### 2.6 Ce qui existe déjà et que ce design réutilise
 
@@ -133,20 +134,21 @@ Chaque ligne est lue dans le design ou dans la crate cités. Ce design ne la ré
 | travaux de fond, `resumable = checkpoint`, `job.progress`, `job.cancel`, `job.pause`, `job.resume` | `commandes.md` §3.7.1 (`007-commandes-et-pilotage/005-…`) | le travail de film ; aucun verbe d'annulation ni de pause à nous |
 | écriture sûre `persist` (temporaire, synchronisation `full`, renommage ; `File::sync_all` fait `F_FULLFSYNC` sur Apple) | `commandes.md` §3.4.1 (`004-…`) ; `crates/t3dd_command/src/persist.rs` | chaque image et chaque ligne du manifeste ; aucune écriture de fichier à nous |
 | la piste `[[object.track]]`, genres de courbe ouverts, `event`, `time_offset` et `time_scale` réservés, `load = "deferred"` | `scene.md` §3.20, §3.22.3 (`006-scenes-et-sauvegarde/007-…`) | le format du document de séquence, sans clé neuve |
-| l'évaluateur des courbes à clés | `t3dd_scene::curve_eval`, lot `animation-evaluateur-de-courbes` de 019 (DEC-349) | toute évaluation de courbe ; aucun second évaluateur |
+| l'évaluateur des courbes à clés | `t3dd_scene::evaluate_curve`, lot `animation-evaluateur-de-courbes` de 019 (DEC-349) | toute évaluation de courbe ; aucun second évaluateur |
 | la projection d'un document dans un monde, partielle | `scene.md` §3.15, §3.20 (`scene.projection.add`) | le monde d'évaluation de l'éditeur ; le monde isolé du film |
 | les mondes secondaires et leurs pistes de simulation | lots `mondes-graphe-de-pas`, `mondes-naissances` (P1, fusionnés) | monde d'évaluation ; monde du film |
-| la photo complète d'un monde, `capture_full`, `restore_full` | `ecs.md` §3.17.2 (option `full-photo`) | points de contrôle de la classe « à points de contrôle » pour l'état rangé dans l'ECS |
-| le tirage unique Philox, `t3dd_math::draw` | `core.md` §3.16 point 2 | toute graine du film (gigue, pupille, échantillon) |
+| la photo complète d'un monde, `capture_full`, `restore_full` | `ecs.md` §3.17.2 (option `full-photo`) | points de contrôle du régime `checkpointed` pour l'état rangé dans l'ECS |
+| le tirage unique Philox, `t3dd_math::draw` | `core.md` §3.16 point 2 | graine du travail ; point de pupille (par 024) ; jamais la gigue, qui est à 032 |
 | `ContentHash` (BLAKE3) | `t3dd_collections` | empreintes du manifeste et de la recette |
 | le genre de section « clip de squelette », la piste de squelette compilée, `KeyedLayer`, l'inertialisation d'entrée | 019 §3.36 à §3.41, §3.46 (`017-…`) | inscrit dans le registre ; ce design ne l'évalue pas |
 | le son daté `SequenceTime`, le rendu hors temps réel, WAV et BW64 | 020 §3.47 à §3.49 (`015-…`) | la piste de son ; la sortie son du film ; aucun code son ici |
 | passes d'identifiants, élimination ordonnée, mode de référence (accumulation 32 bits sans historique), `wait_offline` | `014-rendu-de-la-scene` §3.19 (`005-…`) | le rendu de chaque sous-image du film |
+| `JitterSequence`, `JitterPlan::offset_for_key` (forme pure, accordée à ce design) | `032` partie 014 (API « jitter »), partie 009 §3.11 | la gigue sous le pixel de chaque échantillon du film ; aucune suite propre au film |
 | `CameraLens` (focale, ouverture, mise au point, capteur, lames, obturateur), flou et profondeur exacts en accumulation (`R-OCI-16`) | `024-ombres-ciel-et-image` §3.66, §3.67 ; API §4.6 | la caméra de cinéma : ce design n'ajoute pas de composant de caméra |
 | `capture(view, stage, path)` et `ImageStage` | `024` API §4.6 | la lecture de l'image d'une vue à l'étage voulu |
 | résolution fixe en film | `032` (DEC-336), `upscale.fraction.mode = fixed` | posé par le travail de film |
 | niveau de rendu sans plafond du film | DEC-348 ; `032` | le profil de qualité du travail |
-| ordre stable et cache des effets, `film` comme mode | `026-particules` §3.17, §3.20, §3.21 ; `018-…` table des modes | classes « pure » et « en cache » des particules |
+| ordre stable et cache des effets, `film` comme mode | `026-particules` §3.17, §3.20, §3.21 ; `018-…` table des modes | régimes `pure` et `cached` des particules |
 | cible cinématique datée `target_pose` | `027-physique` (`011-…`, table des types de corps) | écriture d'une pose sur un corps simulé |
 | la couche `shot` de la caméra de jeu, sans zone d'écran | `029` §3.44, §3.45 (`011-…`) | quand le module `camera` est pris, un plan est cette couche |
 | chargement bloquant permis hors temps réel, `stream.unit.explain` | `017-chargement` (`014-…`) | l'attente de la résidence avant une image de film |
@@ -156,7 +158,7 @@ Chaque ligne est lue dans le design ou dans la crate cités. Ce design ne la ré
 | Sujet | Propriétaire | Ce que ce design y ajoute |
 |-------|--------------|---------------------------|
 | format d'une piste et d'une courbe | `scene.md` (P1) | rien ; deux genres de courbe nommés (`section`), lus comme texte ouvert |
-| évaluation d'une courbe | `t3dd_scene::curve_eval` (019) | rien |
+| évaluation d'une courbe | `t3dd_scene::evaluate_curve` (019) | rien |
 | un outil de séquence et de clip ; clip = section | 019 (DEC-335) | le registre où le genre s'inscrit |
 | genre de section « clip de squelette », son programme | 019 | rien |
 | document de séquence (composants de la frise, liaisons, lecteur) | **ce design** | tout |
@@ -166,9 +168,10 @@ Chaque ligne est lue dans le design ou dans la crate cités. Ce design ne la ré
 | caméra physique et ses grandeurs | 024 (`CameraLens`) | une demande : obturateur en fraction rationnelle (§13) |
 | couche de caméra de jeu | 029 | rien ; le plan s'y branche quand `camera` est pris |
 | son de séquence, rendu son hors temps réel | 020 | rien |
+| gigue sous le pixel | 032 (`JitterPlan::offset_for_key`) | rien ; le film passe la clé et la graine |
 | rendu de chaque sous-image, passes, accumulation par vue | 014, 024 | demandes (§13) : clé d'échantillon pure, accumulateur somme et poids |
-| ordre stable, cache des particules | 026 | déclaration de classe (§3.11) |
-| classes d'état, passe d'état, points de contrôle du film | **ce design** | tout |
+| ordre stable, cache des particules | 026 | déclaration de régime (§3.11) |
+| régimes d'état, passe d'état, points de contrôle du film | **ce design** | tout |
 | travail de film, manifeste, recette, reprise, affinage, vérification | **ce design** | tout |
 | écriture sûre d'un fichier | `commandes.md` (`persist`) | rien |
 | écrivain EXR, PNG ; conteneur Matroska ; encodeurs du système | **ce design** | tout |
@@ -208,6 +211,7 @@ juridique ; DEC-332 : on prend une voie hors de la revendication, sans attendre 
 |--------|-------------------------------|------------|
 | US 6,686,918 B1 (Avid ; déposé le 1998-03-27) | montage non linéaire d'animation 3D par clips sur des pistes, rendu selon l'étendue d'une modification | expiré, vingt ans après le dépôt **[inférence, `005` §2.12]** ; aucune contrainte |
 | US 8,134,558 B1 (Adobe ; échéance estimée 2030-12-20) | paires de clés « non errantes », chaque clé porte **une image** de l'objet ; une unité éditable en temps ; changer sa durée repositionne les clés en proportion | nos clés portent des **valeurs de propriété**, jamais une image ; l'échelle d'une sélection de clés est un geste qui réécrit des instants (`sequence.keys.scale`) ; **aucune unité persistante** ne se forme ; aucune édition par paires de clés (`T-NON-21`) |
+| US 7,805,678 B1 (Apple ; déposé le 2004-04-16, accordé le 2010-09-28, durée allongée de 863 jours : fin vers le 2026-08-27 **[calcul ; maintien non lu]**) | revendication 1 (lue le 2026-12-18 dans la copie du brevet publiée par Google Patents, `https://patentimages.storage.googleapis.com/pdfs/US7805678.pdf`, texte relu par reconnaissance de caractères) : système d'édition d'un projet de clips ; un canevas montre des représentations **déplaçables dans l'espace** des clips ; une ligne de temps montre, **pour chaque représentation choisie dans le canevas**, sa représentation dans le temps, **absente** quand elle n'est pas choisie | la frise montre **toutes** les liaisons et pistes de la séquence, quelle que soit la sélection dans la vue 3D ; la sélection d'un objet dans la vue ne fait ni apparaître ni disparaître une piste (aucun filtre par sélection) ; essai `timeline_never_follows_viewport_selection` |
 | US 11,508,116 B2 (Unity) | caméra qui garde le sujet dans une zone cible entourée d'une zone de bord douce | aucune zone d'écran : visée et suivi d'un plan agissent sur l'écart dans le monde, par le ressort de 029 (même voie que `camera_has_no_screen_zone`) |
 | US 11,539,979 B2 (B1 Institute, pool AV1 ; échéance 2037-10-13) | décodage par un indice unique de division de bloc | aucun codeur ni décodeur vidéo dans le moteur (DEC-358) ; la vidéo vient de l'encodeur du système |
 | pools AV1 (Sisvel, 1 941 brevets) et AVC/HEVC (Via LA) (`005` §2.9) | redevances sur les produits | encodeur du système seul, dont le fabricant tient la licence **[inférence]** ; ni `rav1e` ni SVT-AV1 livrés |
@@ -279,7 +283,7 @@ sans objet ici (T3D §11). Les noms d'essai sont ceux de §12.
 | Sujet | Où |
 |-------|----|
 | navigation, maillage, foules | spec de navigation du chantier des PNJ (DEC-357) |
-| évaluation d'une courbe, genres de courbe | `t3dd_scene::curve_eval` (019, DEC-349) |
+| évaluation d'une courbe, genres de courbe | `t3dd_scene::evaluate_curve` (019, DEC-349) |
 | programme de squelette, couches d'os, enregistrement d'un personnage | 019 §3.36 à §3.41 |
 | caméra physique, flou de mouvement, profondeur de champ, grain | 024 §3.66 à §3.68 |
 | passes de composition, identifiants, mode de référence | 014 §3.19 |
@@ -308,6 +312,6 @@ Relu le 2026-12-18 pour ce design :
 - Aucun nom neuf de ce design n'existe dans `crates/` ni dans les autres specs (recherche du 2026-12-18 :
   `SequencePlan`, `SequencePlayer`, `SequenceTimeline`, `SequenceBinding`, `SectionGenre`, `TimeMap`,
   `PriorValues`, `ShotSection`, `ViewClaim`, `FilmJob`, `FilmRecipe`, `FrameManifest`, `SampleKey`,
-  `ShutterProfile`, `FilmStateClass`, `FilmCheckpoint`, `StatePass`, `AccumulationPlanes`, `ImageWriter`,
+  `ShutterProfile`, `FilmStateRegime`, `FilmCheckpoint`, `StatePass`, `AccumulationPlanes`, `ImageWriter`,
   `VideoEncoder`, `EncoderInfo`, `MatroskaWriter`, `OtioReader`, `SequenceHead`, `FieldWriter`).
   `RecordingSource` est le nom que 019 réserve pour ce design : il est repris tel quel.

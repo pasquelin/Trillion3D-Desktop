@@ -3,16 +3,16 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | BROUILLON |
+| **Statut** | RELUE |
 | **Date** | 2026-12-18 |
 | **Specs d'entrée** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation/004-etude-reference.md` (en entier, §14 à §16 compris) ; étude `005-etudes-etude-sequenceur-et-film.md` (2026-12-18) ; étude de Trillion3D `001-…` à `003-…` ; brief `docs/specs/P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/005-chantier-sequenceur-et-film.md` |
 | **Crates concernées** | neuves : `t3dd_sequence` (module `sequence`), `t3dd_film` (module `film`), `t3dd_sequence_exchange` (outil), crates-frontière `t3dd_film_video_apple`, `t3dd_film_video_windows`, `t3dd_film_video_vulkan`, `t3dd_film_video_android` ; lignes partagées listées au §14.3 |
 | **Designs dont celui-ci dépend** | validés : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (§3.13), `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (§3.16), `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (§3.17.2), `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.20, §3.22.3), `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (§3.4.1, §3.7.1, §3.16), `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` (§3.19) ; relus ou brouillons : `019-animation/009-animation-sommaire-et-validation.md` (RELUE), `020-audio/010-audio-sommaire-et-validation.md`, `024-ombres-ciel-et-image/008-…`, `032-image-temporelle-et-montee-en-resolution/007-…`, `026-particules/011-…`, `027-physique/009-…`, `017-chargement-des-assets-en-continu/007-…`, `029-script-et-code-de-jeu/` |
 
 Sources de ce design, lues le 2026-12-18 : la spec `004` et l'étude `005` en entier ; l'étude de Trillion3D
-en entier ; le brief du chantier ; les décisions DEC-181, DEC-182, DEC-201, DEC-313, DEC-323 à DEC-358
+en entier ; le brief du chantier ; les décisions DEC-181, DEC-182, DEC-201, DEC-313, DEC-323 à DEC-360
 (texte complet de `docs/regles/14-decisions-texte-complet.md`, surtout DEC-335, DEC-349, DEC-357,
-DEC-358) ; les règles `02` à `05` et `07` à `11` ; les designs ci-dessus, aux sections citées ; le code de
+DEC-358, DEC-360) ; les règles `02` à `05` et `07` à `11` ; les designs ci-dessus, aux sections citées ; le code de
 `t3dd_base` (`Rate`), `t3dd_command` (`TimeBase`, `persist`), `t3dd_ecs` (accès réfléchi),
 `t3dd_reflect` ; crates.io et la RFC 9559, lus le 2026-12-18 (DEC-313). Rien ne vient du source de l'app
 de référence : ses constats sont ceux de la spec et de l'étude. « Unreal » nomme l'app de référence, le
@@ -28,7 +28,7 @@ titre avec le lien vers sa partie.
 |---|---|
 | [007-exigences-reponses-et-existant.md](007-exigences-reponses-et-existant.md) | 2. Exigences EX-1 à EX-24 de `004`, questions Q-1 à Q-11, exigences de Trillion3D et de 019, décisions, ce qui existe déjà et que ce design réutilise, qui possède quoi, face à Unreal choix par choix, brevets, défauts locaux, difficultés S1 à S22 |
 | [008-architecture-document-pistes-et-evaluation.md](008-architecture-document-pistes-et-evaluation.md) | 3.1 à 3.9 : modules, document de séquence, genres de piste et de section, compilation, temps, évaluation et écriture, copie d'évaluation, événements, transport, réseau, son, plans et vues, enregistrement, table des chemins |
-| [009-film-monde-isole-etats-et-accumulation.md](009-film-monde-isole-etats-et-accumulation.md) | 3.10 à 3.15 : travail de film, monde isolé, classes d'état, passe d'état, échantillons purs, accumulation et affinage, résidence, recette, reprise à l'image, plages |
+| [009-film-monde-isole-etats-et-accumulation.md](009-film-monde-isole-etats-et-accumulation.md) | 3.10 à 3.15 : travail de film, monde isolé, régimes d'état, passe d'état, échantillons purs, accumulation et affinage, résidence, recette, reprise à l'image, plages |
 | [010-sorties-api-execution-et-memoire.md](010-sorties-api-execution-et-memoire.md) | 3.16 à 3.18 : sorties d'image, vidéo par le système, Matroska ; 4. API publique et codes d'erreur ; 5. Modèle d'exécution ; 6. Mémoire |
 | [011-commandes-reglages-tests-et-bancs.md](011-commandes-reglages-tests-et-bancs.md) | 9. Surface de commande, événements, réglages, constantes ; 12. Tests, bancs et fiches |
 | [012-dependances-ecarts-questions-et-lots.md](012-dependances-ecarts-questions-et-lots.md) | 10. Stack, licences, frontières non Rust ; 13. Écarts, risques, demandes aux autres designs, questions ; 14. Lots |
@@ -51,7 +51,7 @@ le format des pistes (`scene.md`), l'évaluateur de courbes (019, DEC-349), le t
 | l'ordre total des événements | §3.6 |
 | la tête prédite et répliquée ; le transport | §3.7 |
 | la table des plans par vue ; fondus, visée, suivi, mise au point | §3.8 |
-| le travail de film sur un monde isolé ; classes d'état ; passe d'état ; points de contrôle | §3.10, §3.11 |
+| le travail de film sur un monde isolé ; régimes d'état ; passe d'état ; points de contrôle | §3.10, §3.11 |
 | les échantillons purs, la cadence fille, l'accumulation en somme et poids, l'affinage | §3.12 |
 | la recette ; la fiche par image ; la reprise à l'image | §3.13, §3.14 |
 | les sorties EXR et PNG ; la vidéo par l'encodeur du système ; Matroska | §3.16, §3.17 |
@@ -81,7 +81,7 @@ de calcul et régie : P9. Débruitage : P10. Export USD : P4. Détail : §2.13.
 [008-architecture-document-pistes-et-evaluation.md](008-architecture-document-pistes-et-evaluation.md)
 ### 3.1 à 3.9 Document, compilation, temps, évaluation, événements, transport, plans
 [008-architecture-document-pistes-et-evaluation.md](008-architecture-document-pistes-et-evaluation.md)
-### 3.10 à 3.15 Film, monde isolé, classes d'état, échantillons, accumulation, reprise
+### 3.10 à 3.15 Film, monde isolé, régimes d'état, échantillons, accumulation, reprise
 [009-film-monde-isole-etats-et-accumulation.md](009-film-monde-isole-etats-et-accumulation.md)
 ### 3.16 à 3.18 Sorties d'image et vidéo
 [010-sorties-api-execution-et-memoire.md](010-sorties-api-execution-et-memoire.md)
@@ -136,13 +136,13 @@ Le chemin de chaque plateforme et son état viennent des tables des chemins (§3
 | `T-FILM-11` file de rendu reprenable, ferme | SHOULD | oui (file, reprise, plages) ; ferme : P9 | §3.10, §3.14, §3.15 | mesurable sur une machine |
 | `T-FILM-12` caméra de cinéma physique | SHOULD | par 024 (`CameraLens`) ; animée par pistes ; obturateur rationnel demandé | §3.8, §13.3 | mesurable |
 | `T-EDI-15` évaluation sans état, table compilée, identité stable | MUST | oui | §3.3, §3.5 ; le banc de 10⁴ pistes et du saut quelconque est une scène de `bench/sequenceur-pistes` | mesurable |
-| `T-EDI-16` pré-roulement et cache des choses à état ; aperçu et rendu final de même évaluation | SHOULD | oui | classes d'état (§3.11) ; dans l'aperçu, un saut sur un effet à état passe par le saut des effets de 026 (`effects.advance`) et son coût s'affiche (`sequence.status`, `seek_cost_ms`) | mesurable |
+| `T-EDI-16` pré-roulement et cache des choses à état ; aperçu et rendu final de même évaluation | SHOULD | oui | régimes d'état (§3.11) ; dans l'aperçu, un saut sur un effet à état passe par le saut des effets de 026 (`effects.advance`) et son coût s'affiche (`sequence.status`, `seek_cost_ms`) | mesurable |
 | `T-EDI-17` OpenTimelineIO écrit par nous | SHOULD | oui | `t3dd_sequence_exchange` | mesurable |
-| `T-EFX-26` film des effets identique au bit près | MUST | oui (avec 026) | ordre stable, Philox, classes d'état | mesurable |
+| `T-EFX-26` film des effets identique au bit près | MUST | oui (avec 026) | ordre stable, Philox, régimes d'état | mesurable |
 | `T-AUD-4`, `T-AUD-15` son daté, hors temps réel | MUST, SHOULD | par 020 | piste de son ; étape `audio` | selon 020 |
 | `T-JEU-14` le plan est une couche de la caméra de jeu | MUST | oui | §3.8 : couche `shot` de 029 quand le module `camera` est pris | à P7 |
 | `T-NON-19` aucun codec propriétaire écrit par nous | interdit | respecté | §3.17 | revue |
-| `T-NON-21`, `T-NON-56` séquenceur à paires de clés | interdit | respecté : clés de valeurs, aucune unité persistante (§2.9) ; US 7,805,678 B1 (Apple) n'est pas lu par `005` **[non vérifié]** : il va au conseil de DEC-172 | §2.9, §3.9 | revue |
+| `T-NON-21`, `T-NON-56` séquenceur à paires de clés ; édition dans une ligne de temps | interdit | respecté : clés de valeurs, aucune unité persistante (§2.9) ; US 7,805,678 B1 (Apple), revendication 1 lue le 2026-12-18 : la frise montre toutes les pistes de la séquence, **jamais** selon la sélection dans la vue 3D (§2.9) | §2.9, §3.9 | revue ; `timeline_never_follows_viewport_selection` |
 | `T-NON-41` identité à l'octet entre familles de cartes | interdit | respecté : tolérance FLIP publiée | §3.13 | — |
 
 Aucune technique MUST du chantier n'est en écart du fait de ce design : `T-FILM-9` et `T-FILM-10` sont
@@ -169,7 +169,7 @@ pour OpenTimelineIO).
 | Matroska normalisé | RFC 9559, IETF, octobre 2024 (lue le 2026-12-18) | conteneur ouvert partout | **oui** | `matroska_written_is_read_by_reference_parser` |
 | écriture synchronisée sur Apple | page `fsync(2)` d'Apple ; SQLite `PRAGMA fullfsync` (`005` §2.10) | reprise sûre | **oui**, par `persist` de P1 | `prep-film-ecriture-atomique` |
 | graphe de rendu « prêt pour la production », profondeur de champ par accumulation | Unreal 5.8, notes de version (2026-06-17, `005` §2.6) | — | **dépassé** : accumulation sur la carte, instants exacts, affinage | `bench/film-accumulation` |
-| suites à faible écart (Owen sur Sobol, hachage PCG) | Burley, JCGT 2020 (page non relue, `005` §8) ; Jarzynski et Olano, JCGT 2020 | moins d'échantillons pour une erreur donnée | **au banc** | `prep-film-accumulation` |
+| suites à faible écart pour la gigue (Halton 2-3, R2) | 032 (`JitterSequence`, partie 009 §3.11, état de l'art de son étude) | moins d'échantillons pour une erreur donnée | **oui, par 032** : `JitterPlan::offset_for_key` (accordée) ; aucune suite propre au film | `jitter_for_a_key_is_pure` (032), `prep-film-accumulation` |
 
 ### Notions tirées de Trillion3D
 
@@ -210,7 +210,7 @@ n'appellent que des commandes de §9.
 
 | Ce que le système montre | Forme | Crate où ce code vit | Lot qui le livre | Commandes appelées |
 |--------------------------|-------|----------------------|------------------|--------------------|
-| frise : liaisons, pistes, sections, plans, repères, tête, bornes ; fil des sous-séquences | panneau | `t3dd_editor` | `sequenceur-editeur` | `sequence.get`, `sequence.track.add`, `sequence.section.*`, `sequence.shot.add`, `sequence.seek`, `sequence.play` |
+| frise : toutes les liaisons et pistes, jamais filtrées par la sélection de la vue 3D (§2.9) ; sections, plans, repères, tête, bornes ; fil des sous-séquences | panneau | `t3dd_editor` | `sequenceur-editeur` | `sequence.get`, `sequence.track.add`, `sequence.section.*`, `sequence.shot.add`, `sequence.seek`, `sequence.play` |
 | courbes : un seul panneau pour tous les documents ; clés, pentes, poignées ; vues absolue, empilée, normalisée | panneau | `t3dd_editor` | `sequenceur-editeur` | `sequence.key.*`, `sequence.keys.*`, `sequence.buffer.*` |
 | aperçu : vue 3D sur le monde d'évaluation ; marque « animé » sur les champs pilotés ; cadres et bandes de format | outil de la vue 3D, lignes d'inspecteur | `t3dd_editor` | `sequenceur-editeur` | `sequence.preview.open`, `sequence.fields`, `sequence.status` |
 | auto-clé et sa portée | lignes d'inspecteur | `t3dd_editor` | `sequenceur-editeur` | réglages `sequence.autokey.*`, `sequence.key.set` |
@@ -245,6 +245,8 @@ Rien n'est accessible uniquement par ces panneaux : ils n'appellent que des comm
 | **`gpu-video` pour l'encodage matériel** | Vulkan Video et VideoToolbox d'un coup | tire `wgpu` et `vk-mem` : une seconde couche graphique à côté de celle du moteur |
 | **Rendre la vidéo en flux pendant les images** | aucune image d'affichage écrite | un flux ne se reprend pas au milieu ; plages sur plusieurs processus impossibles |
 | **Mode de calcul sûr de Metal par défaut** | arithmétique IEEE stricte | coût inconnu ; un même binaire est déjà reproductible d'un lancement à l'autre **[inférence]** ; le banc tranche |
+| **VAAPI sous Linux** (`libva`, C) | encode là où le pilote Vulkan n'encode pas | DEC-360 : Vulkan Video seul ; une seconde crate-frontière pour un repli que la suite d'images couvre déjà |
+| **Une suite de gigue propre au film** | libre choix de la suite | la gigue appartient à 032 (`JitterSequence`) ; une seconde suite serait un doublon (DEC-323) |
 | **Tuiles pour les grandes définitions** | tient dans une petite mémoire | Unreal y perd le bloom et des effets d'écran (`004` CL-13) ; nous refusons à l'essai à blanc avec la définition admise |
 
 ## 12. Plan de tests et de mesures

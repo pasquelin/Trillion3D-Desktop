@@ -1,4 +1,4 @@
-# Séquenceur et film — 3.10 à 3.15 : le travail de film, le monde isolé, les classes d'état, les échantillons, l'accumulation, la reprise (partie 3)
+# Séquenceur et film — 3.10 à 3.15 : le travail de film, le monde isolé, les régimes d'état, les échantillons, l'accumulation, la reprise (partie 3)
 Index : [Sommaire et validation](006-sequenceur-et-film-sommaire-et-validation.md)
 
 ### 3.10 Le travail de film
@@ -49,7 +49,7 @@ sans se gêner. Essai `film_job_touches_no_global_setting`.
 | `processes` | nombre de processus `film` | `film.processes` (`auto` : un par carte) |
 | `dry_run` | essai à blanc : vérifie tout, ne rend rien | faux |
 
-**L'essai à blanc** (`render.job.plan`, ou `dry_run`) : il vérifie les classes d'état (§3.11), les
+**L'essai à blanc** (`render.job.plan`, ou `dry_run`) : il vérifie les régimes d'état (§3.11), les
 liaisons, les encodeurs (§3.16), l'espace disque estimé, la cadence fille (§3.12), et rend la liste des
 avertissements, lisibles. C'est la « validation avant lancement » qu'Unreal fait bien (`004` §13).
 
@@ -57,32 +57,44 @@ avertissements, lisibles. C'est la « validation avant lancement » qu'Unreal fa
 
 | Étape | Ce qu'elle fait | Où |
 |-------|-----------------|----|
-| `prepare` | projeter les documents dans le monde isolé, installer les modules, vérifier les classes | chaque processus |
+| `prepare` | projeter les documents dans le monde isolé, installer les modules, vérifier les régimes | chaque processus |
 | `state` | passe d'état : avancer les seuls systèmes à état sur la plage et écrire les points de contrôle (§3.11) | un processus |
 | `images` | rendre les images manquantes, en plages (§3.15) | tous les processus |
 | `audio` | rendu son hors temps réel de la plage (020 §3.48) | un processus |
 | `encode` | vidéo depuis les images écrites (§3.16) | un processus |
 | `finish` | rapport, liste des fichiers, nettoyage des fichiers de travail (DEC-131) | le processus qui a soumis |
 
-### 3.11 Le monde isolé et les classes d'état
+### 3.11 Le monde isolé et les régimes d'état
 
 **Le monde isolé.** Chaque processus `film` fait naître **un** monde avec sa piste de simulation, en
 mode `lockstep` (`frame.md` §3.16 point 2). Il y projette les documents. Aucun joueur, aucun réseau,
 aucune entrée. La séquence y écrit par le même système qu'en jeu (§3.5), à l'instant que le film lui
 donne (`sequence.evaluate_at`), et non à l'instant d'un pas.
 
-**Les trois classes d'état (DEC-358).** Tout module qui écrit, dans le monde, un état qui dépend des pas
-passés déclare la **classe** de chacun de ses systèmes à état, par un champ de sa déclaration de module
-(`FilmStateClass`). Un système sans état (qui ne lit que l'instant et le document) est `pure` d'office.
+**Les trois régimes d'état du film (la « classe d'état » de DEC-358).** Le film dit **régime** pour ne pas
+confondre cette notion avec les classes A et B du réseau (019, `ecs.md` : `predicted`, `replicated`,
+`cosmetic`). Tout module qui écrit, dans le monde, un état qui dépend des pas passés déclare le
+**régime** de chacun de ses systèmes à état, à son `install`, dans le registre du film
+(`FilmStateRegime`), avec la liste des composants qui portent cet état. Un système sans état (qui ne lit que l'instant et le document) est `pure` d'office.
 
-| Classe | Définition | Ce que le film fait | Exemples |
+| Régime | Définition | Ce que le film fait | Exemples |
 |--------|------------|---------------------|----------|
 | `pure` | sortie = f(document, instant, graine) | évaluer à l'instant ; rien d'autre | pistes de la séquence ; sections de squelette jouées par la séquence (019 §3.46) ; émetteurs sans état (026 §3.16) |
-| `checkpointed` | état qui avance par pas, rangé dans le monde ou dans le module | passe d'état, points de contrôle toutes les K images, rejeu depuis le plus proche | physique (`SolverState`, 027) ; particules à état (026) ; programmes d'animation à états de jeu (019, classe A) ; météo (024) |
+| `checkpointed` | état qui avance par pas, rangé dans le monde ou dans le module | passe d'état, points de contrôle toutes les K images, rejeu depuis le plus proche | physique (`SolverState`, 027) ; particules à état (026) ; systèmes d'autorité de l'animation (019 : `anim_authority`, `anim_combat_bones`, déformation de racine) ; systèmes `cosmetic` à état de l'animation (ci-dessous) ; météo (`WeatherState`, 024, **accordée**, point e) |
 | `cached` | état lu dans un fichier cuit d'avance | lecture à l'instant | caches de particules et de volumes (026 §3.20) ; simulation cuite par un outil |
 
-**Un système à état sans classe est refusé en film** (DEC-358) : l'essai à blanc et `prepare` rendent
-`film.state_class_missing {module, system}` et le travail ne part pas. Rien n'est rejoué depuis zéro en
+**Les systèmes `cosmetic` à état.** 019 range ses systèmes à état de classe B (ressorts, départs à
+chaud, transitions) sous `cosmetic` (019, partie 020, réponse (c)). `cosmetic` est un marquage du
+réseau : hors de la photo, jamais rejoué. Il n'est **pas** un régime du film. En film, un système
+`cosmetic` qui garde un état prend le régime `checkpointed` : le film copie ses composants déclarés par
+la réflexion (`World::read_reflected`) dans **son** point de contrôle, à côté de la photo complète qui ne
+les contient pas ; il les relit par `insert_reflected`. La photo du réseau ne change pas. Ainsi l'image n
+rendue seule a les mêmes ressorts et transitions que l'image n rendue dans l'ordre (essai
+`cosmetic_state_restored_from_film_checkpoint`). Un système `cosmetic` sans état est `pure`. Un système
+`cosmetic` à état qui ne déclare pas ses composants est refusé, comme tout système sans régime.
+
+**Un système à état sans régime est refusé en film** (DEC-358) : l'essai à blanc et `prepare` rendent
+`film.state_regime_missing {module, system}` et le travail ne part pas. Rien n'est rejoué depuis zéro en
 silence.
 
 **La passe d'état.** Avant toute image, un processus avance le monde, **sans rendre**, de
@@ -93,8 +105,10 @@ Toutes les `film.state.checkpoint_every` images (K ; défaut : une seconde de fi
 écrit un **point de contrôle** :
 
 - l'état rangé dans l'ECS, par la photo complète (`capture_full`, `ecs.md` §3.17.2) ;
+- les composants des systèmes `cosmetic` à état, copiés par réflexion (ci-dessus) ;
 - l'état propre d'un module (sur la carte, par exemple), par son implémentation de `FilmCheckpoint`
-  (écrire, relire), dans le même fichier ;
+  (écrire, relire), dans le même fichier ; 026 l'a **accordée** : `EffectsFilmCheckpoint`,
+  `EffectsGridFilmCheckpoint`, `EffectsFluidFilmCheckpoint` (026, partie 018 §4.2, partie 014 §3.21 bis) ;
 - le fichier part par `persist` (§3.14), dans le dossier du travail.
 
 **L'image n.** Le processus restaure le point de contrôle `c ≤ n` le plus proche, avance les seuls
@@ -137,12 +151,17 @@ La cadence fille se construit par `Rate::new` (`t3dd_base`) ; si elle déborde, 
 Un plan qui commence entre deux images ne change rien à cette règle : l'instant dépend de n et de k,
 jamais du début du plan (défaut d'Unreal 5.7 : `005` §2.6, forum Epic du 2025-11-23).
 
-**Le décalage sous le pixel et le point de la pupille.** Tirés de `t3dd_math::draw` (Philox), clé = graine
-du travail, compteur = (n, k, usage). La suite exacte (Philox stratifié par `k`, hachage, Owen sur Sobol)
-se choisit au banc `prep-film-accumulation` (`005` §2.6 : « aucun choix sur papier ») ; elle doit être
-progressive, comme `u_k`. Défaut avant le banc : Philox stratifié (`film.samples.spatial_sequence =
-stratified_draw`). 014 (gigue) et 024 (pupille, `R-OCI-16`) reçoivent la clé et la graine ; ils n'ont
-aucun compteur à eux en film (demande §13).
+**Le décalage sous le pixel appartient à 032.** La suite de gigue est celle de la vue
+(`JitterSequence` : `Halton23` ou `R2`, 032 partie 014, API « jitter » ; 032 partie 009 §3.11). Le film
+ne choisit aucune suite : le mode de référence de 014 prend, pour l'échantillon spatial `s` de la clé
+`(n, k)`, le décalage `JitterPlan::offset_for_key(sequence, n, s × film.samples.max_temporal + k, seed)` (032, **accordée** :
+forme pure, sans état ni compteur, essai `jitter_for_a_key_is_pure`). Les deux suites de 032 sont
+progressives (un préfixe reste un préfixe), comme `u_k`, et l'indice ne dépend ni de K ni de S : ajouter
+des échantillons temporels ou spatiaux ne déplace aucun des premiers, l'affinage reste exact.
+
+**Le point de la pupille et l'instant d'obturateur dans 024.** `camera_effects` tire le point de pupille
+de la même clé et de la graine, par le Philox du socle (024, **accordée**, point b, `R-OCI-16`).
+Aucun compteur propre n'existe en film.
 
 **Le profil d'obturateur.** Le poids d'un échantillon temporel vaut `w_k = P(u_k)`, où `P` est une
 courbe de `t3dd_scene` sur `[0, 1]` (`ShutterProfile`, champ du travail ; défaut : constante 1). Unity le
@@ -171,7 +190,7 @@ image à 4 096 échantillons, selon le nombre d'échantillons.
 
 1. les pipelines de la vue sont prêts (`wait_offline`, 014 §3.19) ;
 2. les unités voulues par la vue sont résidentes au niveau le plus fin voulu (demande à 017 :
-   `stream.view.settled`, §13) ; une unité absente au-delà de `film.residency.timeout_s` fait échouer
+   `stream.view.settled`, **accordée** : 017, partie 014 §9, lot `stream-residence`) ; une unité absente au-delà de `film.residency.timeout_s` fait échouer
    l'image avec son nom, jamais une image faite avec un niveau grossier ;
 3. les réglages du travail sont ceux de l'image précédente : aucun changement pendant un travail.
 
@@ -183,7 +202,7 @@ image à 4 096 échantillons, selon le nombre d'échantillons.
 | hasard | Philox par clé pure | `core.md` §3.16 point 2 |
 | ordre des particules | `effects.order = stable` en film | 026 §3.21, DEC-349 |
 | pipelines en retard | `wait_offline` | 014 §3.19 |
-| résidence progressive | `stream.view.settled` | demande à 017 |
+| résidence progressive | `stream.view.settled` | 017 (**accordée**) |
 | historique du lissage temporel | aucun : mode de référence | 014 §3.19 |
 | mode de calcul des shaders | même binaire d'un lancement à l'autre ; le mode sûr de Metal (`MTLMathMode.safe`, doc. Apple lue le 2026-12-18 par `005` §2.5) n'est pris que si le banc `prep-film-math-sure` montre un écart entre deux lancements | à mesurer |
 
@@ -274,7 +293,7 @@ d'obturateur se lisent entre deux pas gardés. Le banc `bench/film-accumulation`
 | lecture de la carte une fois par image | lecture différée de `gpu.md` | idem | idem | idem | — | — | mesurable ici |
 | écriture sûre d'une image | `persist` (sans synchronisation de dossier sous Windows, `commandes.md` §3.4.1) | `persist` | `persist` (`F_FULLFSYNC`) | celle du kit | — | — | mesuré ici (macOS) |
 | plusieurs processus, un par carte | cartes lues | cartes lues | cartes lues | non vérifié | — | un processus | conçu ; la machine de mesure n'a qu'une carte |
-| sur iOS, iPadOS, Android, consoles | — | Android : hôte `film` dans l'application, sans processus enfant si le système l'interdit | iOS : idem | non vérifié | — | rendu dans le processus, monde isolé gardé | conçu sans être mesuré |
+| sur iOS, iPadOS, Android, consoles | — | Android : hôte `film` dans l'application, sans processus enfant si le système l'interdit | iOS : idem | non vérifié | — | rendu dans le processus, monde isolé gardé ; DEC-360 : permis, la perte de la protection contre un plantage est dite par `film.status` et l'essai à blanc | conçu sans être mesuré |
 
 ### 3.15.3 Le déroulé d'une image, pas à pas
 
