@@ -1004,3 +1004,13 @@ Question de la spec `026-particules/011-…`. Réponse du mainteneur (recommanda
 | 028 Q-23 corps physiques | quatre modes par corps (aucun, interpolation, prédiction à correction douce, rejeu par îlot) ; un seul mode dans un îlot |
 | 028 Q-24 poignée de main | sans état pour l'UDP ; QUIC et WebTransport gardent la leur ; aucun défi applicatif |
 | 028 Q-25 reprise | 300 s réglable, 16 places, identité vérifiée ; l'état revient, pas le corps |
+
+## DEC-356 — interface en jeu : réécriture (2026-12-18)
+
+La relecture de conformité de `016-interface-en-jeu/001-…` à `023-…` (écrit avant DEC-323) a relevé des doublons avec `t3dd_controls` et l'éditeur validé, une troisième table de raccourcis, des exigences et questions sans réponse (EX-26 à EX-44, Q-17 à Q-26 de `024-etude-reference.md`), un état de l'art arrêté au 2026-11-30 et aucune recherche de brevets.
+
+| Question | Réponse |
+|---|---|
+| Portée | la spec 016 couvre toute l'interface en jeu : panneaux dans le monde 3D, liaison avec l'état du jeu, sous-titres, lecteur d'écran des consoles ; la part éditeur reste au design validé `009-editeur` |
+| Raccourcis | une seule table dans le module d'entrées (`t3dd_input`, DEC-352), lue par l'éditeur et l'interface |
+| Forme | réécriture au format de P1 : recherche à jour, puis une tête neuve qui réutilise `t3dd_controls`, l'éditeur et `t3dd_input` ; l'ancien brouillon est retiré quand la nouvelle spec est relue (DEC-131) |
