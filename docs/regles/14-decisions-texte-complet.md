@@ -892,3 +892,13 @@ Questions de la spec brouillon `027-physique/009-…` (§13).
 | 015 seul chemin | la grille est le seul chemin ; aucune passe par lumière |
 | 015 défaut avant le banc de fusion | image intermédiaire de 16 octets par pixel |
 | 015 sous-tuiles | écrites seulement par une voie hors de NVIDIA US 12,299,801 ; sinon absentes |
+
+## DEC-347 — audio : réponses à la spec (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| Retard de propagation | physique par défaut ; le curseur de réalisme l'adoucit par catégorie |
+| Ambisonique | en option par projet ; binaural actif par défaut au casque (DEC-297) |
+| Sons décodés | entiers de 16 bits |
+| Q-5 sons courts (tranchée par preuve, DEC-333) | décodés une fois sous un budget mémoire ; trois formes (décodé, compressé avec tête décodée, diffusé) ; seuils fixés par `bench/audio-formes`. Preuves : FMOD 2.04.01 (Vorbis 6,88 % contre PCM 1,59 % pour 64 voix), RFC 7845 §4.6 (80 ms de pré-roulement) |
+| Limiteur et US 7,391,875 | aucune attente : la spec lit la revendication 1 et prend une voie hors de celle-ci (DEC-332) |
