@@ -1,4 +1,4 @@
-# Étude R&D : la physique d'un jeu à 120 images par seconde — partie 2/4
+# Étude R&D : la physique d'un jeu à 120 images par seconde — partie 2/6
 Index : [etude-physique.md](002-etudes-etude-physique.md)
 
 ## 2. L'état de l'art, technique par technique
@@ -15,7 +15,7 @@ blanche de `deny.toml`.
 | Box2D | 3.2.0, publiée le 2026-10-19 ; 3.1.0 le 2025-04-20 **[source : API publique de GitHub]** | MIT **[non vérifié : de mémoire]** | C | oui | 2D seulement ; source des idées du solveur et des îlots |
 | Rapier | 0.36.1, mise à jour le 2026-10-10 **[source : crates.io]** | Apache-2.0 **[source : crates.io]** | Rust | oui | 2D et 3D, versions `f64`, SIMD toujours actif, option `parallel` par `rayon` **[source : dépôt]** |
 | Avian | 0.8.0, mise à jour le 2026-10-20 **[source : crates.io]** | MIT ou Apache-2.0 **[source : crates.io]** | Rust | oui | physique pour Bevy, XPBD, collision par Parry, `f32` ou `f64` ; le moteur de jeu Bevy n'est pas le nôtre **[source : dépôt]** |
-| PhysX 5 | 5.9.1 (étiquette « 110.3-omni-and-physx-5.9.1 » du 2026-10-27) **[source : API publique de GitHub]** | BSD-3-Clause **[source : article CG Channel du 2025-04-22]** | C++ | oui | depuis 5.6, tout le code GPU est ouvert ; il tourne sur CUDA seulement |
+| PhysX 5 | 5.9.1 (étiquette « 110.3-omni-and-physx-5.9.1 » du 2026-10-27) **[source : API publique de GitHub]** | BSD-3-Clause **[source : article CG Channel du 2025-04-22]** | C++ | oui | depuis 5.6, tout le code GPU est ouvert ; il tourne sur CUDA seulement ; en-têtes de 2026 : `Apache-2.0` (partie 6, 6.1) |
 | Newton (avec MuJoCo Warp) | 1.x, projet de la Linux Foundation (annonce du 29 septembre) | Apache-2.0 **[source : Linux Journal]** | Python et Warp | oui, mais inutilisable chez nous | GPU NVIDIA, robotique ; macOS sur processeur seulement **[source : PyPI]** |
 | MuJoCo | 3.9.x | Apache-2.0 **[non vérifié : de mémoire]** | C | oui | robotique ; MJX et « MuJoCo Warp » demandent CUDA **[source : documentation MuJoCo 3.3.6 et 3.9.0]** |
 | Bepu | 2.4 puis 2.5 en préversion | Apache-2.0 **[non vérifié]** | C# | — | cité pour ses idées (arbres, sous-pas) ; ne se lie pas à du Rust sans passer par .NET |

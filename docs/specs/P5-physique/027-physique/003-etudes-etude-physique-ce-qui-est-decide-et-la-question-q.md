@@ -1,4 +1,4 @@
-# Étude R&D : la physique d'un jeu à 120 images par seconde — partie 1/4
+# Étude R&D : la physique d'un jeu à 120 images par seconde — partie 1/6
 Index : [etude-physique.md](002-etudes-etude-physique.md)
 
 ## 1. Ce qui est décidé, et la question que l'étude tranche

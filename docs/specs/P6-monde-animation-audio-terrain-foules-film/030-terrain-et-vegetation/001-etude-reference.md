@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| **Chantier** | P6c |
+| **Chantier** | P6 |
 | **Statut** | BROUILLON |
 | **Version de l'app de référence lue** | 5.8 |
-| **Date** | 2026-12-05 |
-| **Modules de l'app de référence parcourus** | Landscape (exécution : composants, rendu, culling GPU, niveaux de détail, collision, herbe, cartes d'herbe, couches d'édition, relecture GPU vers CPU, la géométrie virtualisée de l'app de référence, HLOD, sous-système), outils d'édition du Landscape, Foliage (exécution : types, acteur d'instances partitionné, placement procédural), outils d'édition du Foliage, Engine (composant d'instances hiérarchique, source de vent, arbre SpeedTree), Renderer (filtre la géométrie virtualisée de l'app de référence du feuillage), shaders du Landscape, greffons PCG, MeshPartition, Landscape Patch (cités), Water et greffons expérimentaux voisins (cités seulement) |
+| **Date** | 2026-12-05 ; compléments de lecture du 2026-12-15 (herbe) et du 2026-12-18 (levée des points ouverts, valeurs par défaut) |
+| **Modules de l'app de référence parcourus** | Landscape (exécution : composants, rendu, culling GPU, niveaux de détail, collision, matière physique, trous, splines, herbe, cartes d'herbe, couches d'édition, relecture GPU vers CPU, la géométrie virtualisée de l'app de référence, HLOD, sous-système), outils d'édition du Landscape (formats d'import et d'export), Foliage (exécution : types, acteur d'instances partitionné, placement procédural par tuiles, acteur interactif), outils d'édition du Foliage, Engine (composant d'instances hiérarchique, source de vent, arbre SpeedTree, réglages du monde), Renderer (occlusion par sous-requêtes, vent des arbres, filtre de la géométrie virtualisée de l'app de référence), shaders du Landscape, greffons PCG (déclencheurs, grilles, générateur à l'exécution, échantillonneur de surface, générateur de maillages), Virtual Heightfield Mesh, MeshPartition, Mesh Terrain Mode, Landscape Patch (cités), Water et greffons expérimentaux voisins (cités seulement) |
 | **Design associé** | `docs/design/terrain.md` et `docs/design/vegetation.md` |
 
 ## 1. Périmètre
@@ -23,7 +23,7 @@ Hors périmètre, couvert ailleurs :
 - le corps physique d'un terrain, le moteur de physique : `physique` ;
 - les particules qui lisent le vent ou le sol : `particules`.
 
-Non lus, déclarés en section 15 : l'eau (rivières, océan, lacs), les shaders de mélange de couches du terrain, les splines de terrain en détail, l'éclairage précalculé, le détail des éléments PCG, les greffons expérimentaux de terrain à maillage et de végétation procédurale.
+Non lus, déclarés en section 15 : l'eau (rivières, océan, lacs), l'éclairage précalculé du terrain, le détail de chaque élément PCG (une centaine), les graphes de matière livrés avec le moteur (fichiers binaires), les greffons expérimentaux de terrain à maillage et de végétation procédurale (lus dans leur description seulement). Lus le 2026-12-18 et corrigés plus bas : le mélange de couches (règles de composition), les trous, la matière physique, les splines, la partition et les rayons du générateur PCG, les valeurs par défaut du terrain, de l'herbe, du feuillage et du vent.
 
 **Herbe, mise à jour du 2026-12-15 (seconde matière).** L'état de l'art de l'herbe en temps réel est dans `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/007-etudes-etude-herbe.md` ; l'étude de Trillion3D rapporte l'audit d'une démo d'herbe WebGPU (`docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/013-trillion3d-terrain-et-vegetation.md`, partie 12). Les exigences EX-27 à EX-62 et les compléments des questions Q-6, Q-7, Q-8 et Q-15 en viennent. Ce ne sont pas des constats de lecture de l'app de référence : ils sont signalés comme tels, et rien n'a été mesuré. Le flux D reste celui de l'app de référence ; ce qu'il manque face à l'état de l'art est dit en 11, 12 et 13.
 
@@ -49,8 +49,8 @@ Le reste du moteur en dépend : le rendu (terrain comme géométrie, comme sourc
 | Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
 | Landscape | terrain en champ de hauteurs découpé en composants | Un composant = un carré de mailles ; 1 ou 2×2 sous-sections par composant |
-| Component, section, sous-section | tuile de rendu et de collision ; sa subdivision pour les niveaux de détail | Défaut de l'outil : 63 mailles par section, une section par composant `[à vérifier : liste complète des tailles permises]` |
-| Heightmap | texture de hauteurs 16 bits (deux canaux) et de normale (deux canaux 8 bits) | Hauteur et normale partagent une même texture |
+| Component, section, sous-section | tuile de rendu et de collision ; sa subdivision pour les niveaux de détail | Tailles de section permises : 7, 15, 31, 63, 127 ou 255 mailles de côté ; 1 section ou 2×2 sections par composant, soit des composants de 7 à 510 mailles de côté (liste figée dans le code). Défaut de l'outil de création : 63 mailles par section, une section par composant, 8×8 composants (code) |
+| Heightmap | texture de hauteurs 16 bits (deux canaux) et de normale (deux canaux 8 bits) | Hauteur et normale partagent une même texture ; une texture par composant, de côté (mailles par section + 1) × sections ; format RGBA8, mips par moyenne simple, filtre de mip « au point » (réglages de groupe de textures du moteur) |
 | Weightmap | texture de poids de couches, quatre couches par texture, 8 bits par canal | Les couches d'un composant sont réparties sur plusieurs textures |
 | Layer, target layer, paint layer | couche de matière peinte | Chaque couche a un objet d'information (matière physique, mode de mélange) |
 | Edit layer | couche d'édition non destructive empilable | Huit au plus par défaut (configuration), jusqu'à 32 |
@@ -67,6 +67,10 @@ Le reste du moteur en dépend : le rendu (terrain comme géométrie, comme sourc
 | SpeedTree | format d'arbres avec vent intégré | Le vent des autres feuillages est dans leur matière |
 | Runtime Virtual Texture | texture virtuelle rendue à l'exécution | Employée pour mélanger terrain et objets |
 | MeshPartition | système expérimental de grands maillages découpés, à modificateurs non destructifs | Désactivé par défaut |
+| Visibility layer | couche de trous : un poids de couche spécial dont la valeur perce le sol | Réservée ; 8 bits comme les autres poids |
+| Landscape Layer Blend, Layer Sample, Grass Output | nœuds de matière qui composent les couches, lisent un poids, et déclarent une sortie d'herbe | Voir 9 (CL-4) et le flux D |
+| Landscape Spline | courbes qui déforment le terrain, le peignent et portent des maillages | Appliquées dans une couche d'édition réservée (voir 9, CL-15) |
+| Virtual Heightfield Mesh | rendu expérimental d'un relief lu dans une texture virtuelle de hauteurs, par tuiles | Désactivé par défaut (greffon) |
 
 ## 4. Flux de bout en bout
 
@@ -75,9 +79,9 @@ Le reste du moteur en dépend : le rendu (terrain comme géométrie, comme sourc
 1. **Thread de jeu, éditeur.** L'outil de sculpture calcule l'empreinte du pinceau (rayon, chute, force) et touche les composants concernés. Il ne modifie pas les textures finales : il écrit dans la couche d'édition active.
 2. **Fusion, GPU.** Le mode par lots rend les couches d'édition vers des cibles de rendu, composant par composant, en ne retraitant que les composants et les couches touchés (une optimisation de sélection est active par défaut) ; la fusion des hauteurs, puis celle des poids, passent par des cibles de rendu temporaires, avec résolution des bords entre composants voisins.
 3. **Relecture GPU vers CPU.** Les textures fusionnées sont copiées dans des tampons de relecture d'une réserve (taille minimale réglable) et lues un peu plus tard par le processeur ; un seuil réglable (zéro par défaut) évite de prendre pour un changement le bruit de précision de certains GPU.
-4. **Mise à jour de ce qui dérive.** À l'arrivée de la relecture, le moteur met à jour la collision (la partie hauteurs est recréée pour les composants dont le contenu a changé), invalide les cartes d'herbe des composants concernés (l'herbe sera regénérée) `[à vérifier : chemin exact de ces mises à jour]`, marque le maillage de la géométrie virtualisée de l'app de référence comme périmé s'il existe (sa reconstruction en direct est désactivée par défaut), met à jour la matière physique et, selon le réglage du projet (aucun recollage par défaut), recolle ou non les instances de feuillage sur la nouvelle surface.
+4. **Mise à jour de ce qui dérive.** La relecture d'une texture de hauteurs, puis celle d'une texture de poids, se résolvent séparément. Pour chaque texture dont le contenu a réellement changé (au-dessus du seuil), le moteur appelle une seule routine d'invalidation, avec la liste des composants touchés (lecture, 2026-12-18) : elle détruit les composants d'instances d'herbe de ces composants et efface leurs cartes d'herbe (elles seront rendues de nouveau, puis l'herbe recréée) ; pour la hauteur seulement, elle invalide aussi le cache d'éclairage du composant ; elle marque le maillage de la géométrie virtualisée de l'app de référence comme périmé (si la reconstruction en direct est allumée, elle arme à la place un minuteur de 0,25 s et le sous-système ne relance que 6 proxies par seconde au plus) ; elle diffuse un événement « données du composant changées » (aucun abonné dans le code du moteur hors greffons ; il sert aux greffons et au jeu) ; enfin elle choisit de nouveau la méthode de rendu du proxy. La collision se met à jour par un autre chemin, dans la même résolution : la collision des poids (couche dominante, matière physique de chaque maille, trous) se met à jour si l'état d'édition le permet (un mode d'édition interactif peut la reporter), et la partie hauteurs du corps de collision est recréée ; une couche dont tous les poids sont nuls perd son allocation de poids et le composant met alors à jour son instance de matière. La relecture de hauteurs demande aussi une remise à jour des empreintes de bord pour le recollage entre voisins. En éditeur, l'herbe ne se met pas à jour tant que l'outil modifie le terrain ou que les couches d'édition ne sont pas à jour. Le recollage du feuillage suit le réglage du projet (aucun recollage par défaut, configuration).
 5. **Undo.** La transaction capture les textures de la couche d'édition et les allocations de poids ; l'annulation les restaure.
-6. **Sortie.** La vue montre un terrain à jour ; le maillage de la géométrie virtualisée de l'app de référence, s'il est employé, ne l'est pas tant qu'une reconstruction n'a pas été demandée ou n'est pas arrivée à terme `[à vérifier : ce que la vue dessine entre-temps]`.
+6. **Sortie.** La vue montre un terrain à jour. Entre une retouche et la reconstruction du maillage de la géométrie virtualisée de l'app de référence, la vue de l'éditeur ne dessine pas le maillage périmé : le proxy compare l'empreinte du contenu au maillage cuit, constate l'écart, éteint la voie de la géométrie virtualisée et retombe sur le rendu classique par niveaux de détail (lecture, 2026-12-18). Hors éditeur (jeu autonome), l'empreinte n'est pas vérifiée et le maillage cuit est dessiné tel quel.
 
 ### Flux B — la caméra traverse un monde partitionné
 

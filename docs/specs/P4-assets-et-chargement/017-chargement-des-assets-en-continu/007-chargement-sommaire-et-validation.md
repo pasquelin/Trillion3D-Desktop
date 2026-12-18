@@ -11,7 +11,7 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les cinq études ci-dessus en entier ; les
 décisions DEC-142, DEC-148, DEC-167, DEC-214, DEC-295, DEC-313, DEC-320, DEC-323, DEC-327, DEC-328 et
-DEC-329 (`docs/regles/13-decisions.md`, texte dans `docs/regles/14-decisions-texte-complet.md`) ; les
+DEC-329, DEC-331 (`docs/regles/13-decisions.md`, texte dans `docs/regles/14-decisions-texte-complet.md`) ; les
 règles `docs/regles/02` à `05` et `07` à `11` ; les designs validés listés ci-dessus, aux sections
 citées dans la partie 008 ; les manifestes de `crates/t3dd_io`, `crates/t3dd_streaming`,
 `crates/t3dd_asset` (vides : aucune ligne de code) et la table `tools/crates.tsv` ; le manifeste de
@@ -250,6 +250,8 @@ ce design la reprend, la recoupe et l'a complétée le 2026-12-18 (trois points 
 | ★ `io_uring` interdit aux applications Android (filtre seccomp depuis Android 12, politique SELinux) ; Linux 7.0 ajoute des restrictions par tâche (CVE-2026-80713 corrigée en 7.1.8) | `005-…` §13.4 [S74] ; `kernel-internals.org/io-uring/security` (lu le 2026-12-18) ; `mustafaerbay.com.tr`, 2026-09-10 ; `libxev` commit `d398cba`, 2026-03-09 | aucun : le repli par fils est la voie Android ; la lecture de l'état au démarrage décide aussi sous Linux | oui (repli obligatoire, essai de création au démarrage) | essai `uring_refused_falls_back_to_threads` |
 | Mappage mémoire 2 à 20 fois plus lent qu'une lecture explicite une fois le cache plein | `005-…` §13.5, [S75] CIDR 2022 ; [S76], [S78] | aucun blocage de page, aucun `SIGBUS` | oui (règle : aucun mappage sur le chemin du streaming) | `bench/io-mmap` |
 | Décodeurs zstd en Rust : `libzstd-rs-sys` (quelques % sous C), `rusty_zstd` (1,2 à 2,4 fois plus lent que C), `ruzstd` | `005-…` §14.5, [S89] 2026-06-01 et 2026-10-19 ; ★ crates.io lu le 2026-12-18 : `libzstd-rs-sys` sous **BSD-3-Clause**, seulement en préversion `0.0.1-prerelease.2` ; `rusty_zstd` 0.5.2 (2026-12-09, MIT OU Apache-2.0, sans dépendance) | débit de décompression ; moins de cœurs occupés | oui, choisi par banc (DEC-329, Q4) | `bench/codecs-blocs` |
+| Décodeurs zstd en Rust pur récents : `lamelle-zstd` (décodeur « identique octet pour octet à libzstd »), `shiguredo_zstd` (sans `unsafe`, sans dépendance) ; `petunia-zstd` (MPL-2.0) | DEC-331 : `BENCH.md` de `lamelle-zstd` (AMD EPYC 7R13) ; Trifecta Tech, 2026-06-01 ; crates.io lu le 2026-12-18 (versions du 2026-12-08 et du 2026-12-14) | débit de décompression sans C ni `unsafe` chez nous | oui au banc (les deux premiers) ; `petunia-zstd` non (licence) | `bench/codecs-blocs` |
+| Préparation sans perte des textures BCn avant zstd (réordonner les champs des blocs) ; GACL 1.2 en étalon | DEC-331 ; Microsoft DirectX blog, 2026-12-01 ([S82]) : jusqu'à −10 % contre zstd seul (chiffre du vendeur) | disque plus petit, donc moins à lire par image | oui, format à nous (018), inversion ici, au banc | `bench/codecs-blocs` (taille après zstd, débit d'inversion, contre GACL) |
 | Trame zstd de 1 à 4 blocs logiques (≤ 256 Kio décompressés par requête) | `005-…` §13.6, [S82] | taux de compression meilleur que la trame de 64 Kio, unité d'adresse gardée | oui (DEC-329, Q2) | `bench/codecs-blocs` |
 | Le SSD comme étage de mémoire (*Gears of War: E-Day*) | `006-…` §16.1, [S90] 2026-10-01 et 2026-11-14 | environ 1 Go de mémoire utilisable pour quelques Go de SSD (studio) | oui (DEC-329, Q3), après les brevets | `bench/etage-froid` |
 | Rejeu de demandes enregistrées avant une coupure de caméra (chez elle : expérimental jusqu'en 5.7) | `006-…` §16.2, [S91] 2026-02-11 | zéro image floue à la coupure | oui, de base | `bench/stream-coupure` |
@@ -292,7 +294,7 @@ crates tierces ci-dessous. `t3dd_streaming` dépend de `t3dd_io`, `t3dd_asset` (
 
 | Besoin du moteur (et le chantier où il arrive) | Candidate A | Candidate B | Si cela manque : ce que coûte de le compléter |
 |-----------------------------------------------|-------------|-------------|-----------------------------------------------|
-| décodeur zstd sans C (P4 ; la géométrie dense l'emploie déjà) | `libzstd-rs-sys` : vitesse de C à quelques % ; préversion seulement, `unsafe` interne | `rusty_zstd` : RFC 8878 complet, dictionnaires, trames découpées, sans dépendance | le banc tranche (DEC-329, Q4) ; `ruzstd` (déjà dans l'espace de travail par le rendu) reste le défaut tant que le banc n'a pas parlé |
+| décodeur zstd sans C (P4 ; la géométrie dense l'emploie déjà) | `libzstd-rs-sys` : vitesse de C à quelques % ; préversion seulement, `unsafe` interne | `rusty_zstd`, `lamelle-zstd`, `shiguredo_zstd` : Rust pur, sans dépendance (DEC-331) | le banc tranche (DEC-329, Q4 ; DEC-331) ; `ruzstd` (déjà dans l'espace de travail par le rendu) reste le défaut tant que le banc n'a pas parlé |
 | décodeur LZ4 | `lz4_flex` 0.14.2 (déjà pris par le rendu, options sûres) | — | — |
 | GDeflate sur le processeur | notre codeur et décodeur du lot `flux-gdeflate` du rendu, déplacés dans `t3dd_io` (le design du rendu le prévoit) | `gdeflate` 0.4.1 (lie du C) : refusé | — |
 | empreinte d'un bloc | `blake3` (déjà dans l'espace de travail) | — | — |
@@ -309,6 +311,9 @@ la chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé.
 | `lz4_flex` | 0.14.2 | `std`, `safe-encode`, `safe-decode`, `checked-decode` | MIT | aucune dépendance (rendu, lu le 2026-12-14) | admise (déjà prise) |
 | `ruzstd` | 0.9.1 | `std` | MIT | aucune dépendance | admise (déjà prise) |
 | `rusty_zstd` | 0.5.2 | défaut (sans dépendance) | MIT OU Apache-2.0 | aucune | admise, au banc |
+| `lamelle-zstd` | 0.1.0 | défaut (décodeur seul) | MIT OU Apache-2.0 | aucune dépendance (crates.io, 2026-12-18) | admise, au banc |
+| `shiguredo_zstd` | 2026.1.0 | défaut | Apache-2.0 | aucune dépendance ; sans `unsafe` (README) | admise, au banc |
+| `petunia-zstd` | 0.1.2 | — | **MPL-2.0** | aucune | **refusée** (DEC-061) ; hors du banc ; question 6 |
 | `libzstd-rs-sys` | 0.0.1-prerelease.2 | décompression | BSD-3-Clause | à lire au lot | admise si la chaîne passe ; préversion : au banc seulement jusqu'à une version stable |
 | `blake3` | 1.8.7 (clé de l'espace de travail) | `std` | CC0-1.0 OU Apache-2.0 | dans la liste blanche (clé existante) | admise |
 | `ed25519-compact` | 2.6.1 (clé existante) | aucune | MIT | dans la liste blanche | admise |
@@ -354,6 +359,8 @@ comme `zerocopy` (`003-…` §2.3).
 | Une file d'attente par niveau de priorité avec un seul verrou | structure connue | `STR-F20` ; nos tas par classe sont possédés par un seul fil |
 | Abaisser la priorité seulement à la hausse | simple | `CL-15` ; EX-16 exige la baisse |
 | Livrer un bloc dont l'empreinte diffère avec un événement | souple | `STR-F19`, EX-17 |
+| `petunia-zstd` au banc des décodeurs (DEC-331 l'y nomme) | décodeur Rust pur récent | licence MPL-2.0, hors liste blanche (DEC-061) : la règle « licences lues d'abord » l'écarte ; question 6 |
+| Le format de préparation des textures de GACL, défait par DirectStorage | inversion gratuite sous Windows | DEC-331 : format à nous, GACL étalon seulement ; question 7 si le banc le trouve nettement meilleur |
 | `webpki-roots` pour les racines du transport | sans dépendance du système | licence CDLA, refusée (DEC-061) |
 | `ring` ou `aws-lc-rs` pour le transport chiffré | fournisseurs par défaut de `rustls` | ils compilent du C : refusés |
 | Un étage froid seulement par crochet, sans code en P4 | moins de risque | DEC-329 : écrit dès P4 (choix du mainteneur) |

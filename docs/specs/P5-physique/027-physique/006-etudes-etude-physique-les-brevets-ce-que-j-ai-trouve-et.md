@@ -1,4 +1,4 @@
-# Étude R&D : la physique d'un jeu à 120 images par seconde — partie 4/4
+# Étude R&D : la physique d'un jeu à 120 images par seconde — partie 4/6
 Index : [etude-physique.md](002-etudes-etude-physique.md)
 
 ## 3. Les brevets : ce que j'ai trouvé, et ce qui reste à lire
@@ -206,8 +206,8 @@ chiffres. Noms indicatifs.
 - **Les graphiques de Jolt** ont été lus sur des images : les valeurs lues sont celles du texte
   (4,9 fois à 8 fils ; 5,7 à 16 ; 27 % de perte de CCX), pas des valeurs de tableau.
 - **Les brevets** : statut, échéance et résumé sont ceux de Google Patents, que le site dit n'être
-  pas des conclusions juridiques ; je n'ai pas lu les revendications des deux brevets de NVIDIA
-  (la page était tronquée) ni du brevet de Roblox. L'absence de brevet pour le Soft Step, pour VBD,
+  pas des conclusions juridiques ; les revendications 1 de trois de ces brevets sont lues
+  depuis le 2026-12-18 (partie 6, 6.2) ; celle de US 11 256 835 ne l'est pas. L'absence de brevet pour le Soft Step, pour VBD,
   pour la destruction et pour les véhicules vient de recherches **négatives**, pas d'une
   vérification dans une base de brevets.
 - **La licence de Box2D, de MuJoCo, de Bepu** : de mémoire. **La licence de Blast** : non confirmée.

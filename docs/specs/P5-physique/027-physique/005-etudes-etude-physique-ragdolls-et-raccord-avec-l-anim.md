@@ -1,4 +1,4 @@
-# Étude R&D : la physique d'un jeu à 120 images par seconde — partie 3/4
+# Étude R&D : la physique d'un jeu à 120 images par seconde — partie 3/6
 Index : [etude-physique.md](002-etudes-etude-physique.md)
 
 ### 2.14 Ragdolls et raccord avec l'animation

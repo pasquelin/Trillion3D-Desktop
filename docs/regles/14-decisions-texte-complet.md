@@ -704,3 +704,19 @@ Questionnaire sur les mises à jour de l'état de l'art de `018-registre-et-prep
 | 015 fusion texture et lumière sans image intermédiaire | mesurée au banc d'abord ; l'image intermédiaire reste en repli |
 | Brevets (éclairage, ombres, brouillard, nuages, exposition) | réponse du mainteneur : « on doit jamais utiliser le code breveté mais on peut se baser dessus pour faire mieux, il y a toujours une solution » ; chaque spec écarte ce que couvrent les revendications et propose une autre voie |
 | Mac M5 comme second poste de mesure | non ; ces chemins restent conçus sans mesure |
+
+## DEC-333 — audio : neuf réponses (2026-12-18)
+
+Questionnaire sur `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/001-etude-reference.md`, section 14.
+
+| Question | Réponse |
+|---|---|
+| Q-14 Doppler | actif par défaut sur toute source qui bouge ; vitesse du son réglable ; sauts de position ignorés |
+| Q-20 distance | inverse de la distance par défaut |
+| Q-21 panoramique | à puissance constante |
+| Q-22 sortie principale | limiteur doux avec anticipation |
+| Q-23 fréquence | celle du périphérique, lue au démarrage et à chaque changement |
+| Q-24 vitesse d'une source | calculée par l'audio depuis les positions, sauts ignorés |
+| Q-12 rendu hors temps réel | même chaîne que le jeu, déterministe, à pas fixe |
+| Q-5 sons courts compressés | réponse du mainteneur : « sur internet il préconise quoi, c'est quoi le mieux ? il faut le meilleur » ; la recherche tranche, preuves à l'appui |
+| Q-9 surcharge | couper d'abord les voix les moins audibles, puis baisser la qualité des filtres |
