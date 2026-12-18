@@ -115,9 +115,10 @@ A dispatch whose group counts the card reads (`dispatch_indirect`) is checked th
 When `gpu.validate.declared_accesses` is on, every command is tested against what its pass
 declares. The encoding reads the declaration of a tape once, at its start, into a room reserved
 when the device opens (`gpu.validate.declared_per_pass` accesses). A pass that declares more
-buffers and textures than that is refused when its recording begins: `begin_render`,
-`begin_compute` and `begin_copy` return `gpu.table_full`, which names that setting, and keep
-nothing. The bound is the same for every graphics API. The
+live buffers and textures than that is recorded whole, then skipped at its encoding: each of its
+commands is skipped and counted `gpu.table_full`, which names that setting, and nothing of it
+runs. A buffer or texture already released does not count. The bound and the skip are the same
+for every graphics API and on the reference. The
 boundary checks the targets and the arguments of a pass of drawing or of compute: it receives the
 declaration just before the pass opens, so nothing of one tape applies to the next. If it refuses
 the declaration, the command that opens the pass and every command after it in the tape are
@@ -156,7 +157,7 @@ realization says `skipped:`.
 |---------|--------------|
 | `gpu.objects.max_pipelines` | the pipelines a device holds at once; read when the device opens |
 | `gpu.validate.declared_accesses` | the check of the declared accesses; takes effect at the reload of the module |
-| `gpu.validate.declared_per_pass` | the most buffers and textures a pass declares while `gpu.validate.declared_accesses` is on: past it, the recording refuses the pass; it sizes the room of each batch |
+| `gpu.validate.declared_per_pass` | the most buffers and textures a pass declares while `gpu.validate.declared_accesses` is on: past it, the encoding skips the pass and counts each command `gpu.table_full`; it sizes the room of each batch |
 
 The reference of every setting, with its default, its range and when it takes effect, is
 generated from the registry: see [Settings](../settings/settings.md).

@@ -21,7 +21,6 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
-use crate::backend::DECLARED_ACCESSES_TABLE;
 use crate::device::{GpuDevice, TexelsStaging};
 use crate::memory::kinds::DeviceObject;
 use crate::memory::kinds::TextureFormat;
@@ -35,7 +34,6 @@ use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
 use crate::settings::tape::WORD_BYTES;
 use crate::settings::timing::TimingScopes;
-use crate::settings::validate::GpuValidateSettings;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::cut::{
     AccessMask, PassKinds, StageMask, command_kinds, object_of, object_word, raw_of,
@@ -47,7 +45,6 @@ use crate::tape::format::{
     ReadKind, RenderCounts, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel,
     WIDE_WORDS, WordSink, accel_word, header, pipeline_word, read_header,
 };
-use crate::verify::entry::handle_word_of;
 
 /// The kinds of pass a tape records.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -376,9 +373,7 @@ impl<'d> PassRecorder<'d> {
     /// # Errors
     ///
     /// `gpu.tape_full` when the declared accesses take more words than a command may (a chunk
-    /// less its header and its link); `gpu.table_full` for more buffers and textures declared
-    /// than `gpu.validate.declared_per_pass` while `gpu.validate.declared_accesses` is on:
-    /// nothing is kept, the chunk given back.
+    /// less its header and its link): nothing is kept, the chunk given back.
     fn new(
         device: &'d GpuDevice,
         header: &PassHeader<'_>,
@@ -425,9 +420,10 @@ impl<'d> PassRecorder<'d> {
     ///
     /// # Errors
     ///
-    /// `gpu.tape_full` past the words of a command; `gpu.table_full` past the buffers and the
-    /// textures a pass declares (`Tapes::declared_per_pass`): a realization tests a command
-    /// against the whole declaration, in a room of that size reserved at its opening.
+    /// `gpu.tape_full` past the words of a command. The bound of `gpu.validate.declared_per_pass`
+    /// is not tested here: the declaration is recorded whole, and each realization skips and
+    /// counts at its encoding a pass past it (spec `331-carte-graphique-metal-dessin-et-calcul`
+    /// point 10).
     fn write_accesses(&mut self, accesses: &[DeclaredAccess]) -> Result<(), GpuError> {
         if accesses.is_empty() {
             return Ok(());
@@ -438,23 +434,6 @@ impl<'d> PassRecorder<'d> {
                 dropped: 1,
                 chunks: self.pool.chunks(),
             });
-        }
-        // Only what a command names directly enters the room of a realization: counted only when
-        // the accesses outnumber the bound.
-        if let Some(bound) = self.device.tapes.declared_per_pass
-            && accesses.len() > widen(bound)
-        {
-            let named = accesses
-                .iter()
-                .filter(|access| handle_word_of(access.resource).is_some())
-                .count();
-            if named > widen(bound) {
-                return Err(GpuError::TableFull {
-                    table: DECLARED_ACCESSES_TABLE,
-                    capacity: bound,
-                    setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
-                });
-            }
         }
         // A recorder refused from the start writes nothing: its `finish` says it.
         let Some(writing) = self.writing.as_mut() else {
@@ -2337,13 +2316,7 @@ mod tests {
     #[test]
     fn declared_accesses_ride_the_tape() {
         use crate::memory::kinds::{DeviceObject, TextureUsage};
-        // The bound of `gpu.validate.declared_per_pass` off: the words of a command alone bound
-        // the declaration here.
-        let mut options = DeviceOptions::default();
-        options.tapes.tape.chunk_bytes = CHUNK_BYTES_LOWEST;
-        options.tapes.tape.chunks = CHUNKS_LOWEST;
-        options.validate.declared_accesses = false;
-        let device = device(&options);
+        let device = device_of(CHUNKS_LOWEST);
         let buffer = device
             .create_buffer(&buffer_desc(64), None)
             .unwrap_or_else(|error| panic!("a buffer: {error}"));
@@ -2399,71 +2372,6 @@ mod tests {
         let most = vec![accesses[1]; past - 1];
         let tape = recorded(&most).unwrap_or_else(|error| panic!("a tape: {error}"));
         assert_eq!(tape.accesses().collect::<Vec<_>>(), most);
-    }
-
-    /// `a_declaration_past_its_bound_is_refused_at_the_recording` (spec
-    /// `331-carte-graphique-metal-dessin-et-calcul` point 10): while
-    /// `gpu.validate.declared_accesses` is on, a pass that declares more buffers and textures than
-    /// `gpu.validate.declared_per_pass` is refused at its opening (`gpu.table_full`, naming the
-    /// setting), its chunk given back, on every realization alike; an access of another object
-    /// is not counted. Off, nothing bounds it but the words of a command. Fault seen failing: the
-    /// declaration of two buffers past a bound of one opened.
-    #[test]
-    fn a_declaration_past_its_bound_is_refused_at_the_recording() {
-        use crate::GpuValidateSettings;
-        for declared in [true, false] {
-            let mut options = DeviceOptions::default();
-            options.validate.declared_per_pass = 1;
-            options.validate.declared_accesses = declared;
-            let device = device(&options);
-            let [first, second] = [(); 2].map(|()| {
-                device
-                    .create_buffer(&buffer_desc(64), None)
-                    .unwrap_or_else(|error| panic!("a buffer: {error}"))
-            });
-            let read = |buffer| DeclaredAccess {
-                resource: DeviceObject::Buffer(buffer),
-                stages: StageMask::COPY,
-                accesses: AccessMask::COPY_READ,
-                writes: false,
-            };
-            let free = device.tape_chunks().free;
-            let two = [read(first), read(second)];
-            let opened = device.begin_copy(&PassHeader {
-                accesses: &two,
-                ..HEADER
-            });
-            if declared {
-                assert_eq!(
-                    opened.err(),
-                    Some(GpuError::TableFull {
-                        table: "declared accesses of a pass",
-                        capacity: 1,
-                        setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
-                    })
-                );
-                assert_eq!(device.tape_chunks().free, free, "its chunk given back");
-            } else {
-                assert!(opened.is_ok(), "off: {:?}", opened.err());
-            }
-            // One buffer and an object of no handle of a command: within the bound.
-            let heap = DeclaredAccess {
-                resource: DeviceObject::Heap(crate::model::handles::HeapId::from_raw(
-                    t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN),
-                )),
-                ..read(first)
-            };
-            let within = [read(first), heap];
-            assert!(
-                device
-                    .begin_copy(&PassHeader {
-                        accesses: &within,
-                        ..HEADER
-                    })
-                    .is_ok(),
-                "{declared}: within its bound"
-            );
-        }
     }
 
     #[test]

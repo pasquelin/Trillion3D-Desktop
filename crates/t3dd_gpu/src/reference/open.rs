@@ -396,7 +396,13 @@ pub(super) fn open(
         options.tapes.background_reserves()?,
         options.tapes.kept_tapes()?,
     )?
-    .checking_declared(options.validate.declared_accesses);
+    .checking_declared(
+        options
+            .validate
+            .declared_accesses
+            .then(|| options.validate.declared_per_pass())
+            .transpose()?,
+    );
     Ok(Box::new(ReferenceDevice {
         pipelines: ReferencePipelines::new(options.pipelines.cache_folder.clone()),
         objects,

@@ -7,9 +7,10 @@
 //! of the bit of the encoding, the resources a command names against what its pass declares.
 //!
 //! A tape is one pass. Its declaration is read once, at its start, into the room of its batch
-//! (`gpu.validate.declared_per_pass` accesses, reserved with the cases of the batches; the
-//! recording refuses a pass that declares more): the boundary is given it just before its pass opens, for the
-//! targets and the arguments of that pass, and the copies are tested against it here. A render
+//! (`gpu.validate.declared_per_pass` accesses, reserved with the cases of the batches; a tape that
+//! declares more live buffers and textures is skipped whole, as on the reference): the boundary is
+//! given it just before its pass opens, for the targets and the arguments of that pass, and the
+//! copies are tested against it here. A render
 //! pass opens at its first command; a pass of compute at its first command that needs one, and
 //! again after a copy, which ends it at the boundary, with the pipeline and the pushed data the
 //! tape posed; either ends with its tape. A copy inside a render pass, and a pipeline in a pass not
@@ -267,11 +268,11 @@ impl MetalDevice {
     /// Begins the encoding of `tape`: its declaration read into `room`, each resource gone left out
     /// (a command that names it is skipped by its handle first); given to the boundary just before
     /// its pass of drawing or of compute opens. The room holds `gpu.validate.declared_per_pass`
-    /// accesses, the most buffers and textures the recording of a pass of this device lets it
-    /// declare. It never grows: a live resource found past it refuses the whole tape
-    /// (`gpu.table_full`, naming the setting), no access left out of the test, so that the room
-    /// and the bound of the recording never part unseen. The room is empty when the boundary does
-    /// not check the declared accesses: nothing is tested then.
+    /// accesses, the most live buffers and textures a pass of this device declares. It never
+    /// grows: a live resource found past it refuses the whole tape (`gpu.table_full`, naming the
+    /// setting), each command skipped and counted, no access left out of the test, as the
+    /// reference refuses it (spec `331-carte-graphique-metal-dessin-et-calcul` point 10). The room
+    /// is empty when the boundary does not check the declared accesses: nothing is tested then.
     pub(crate) fn begin_tape<'r>(
         &self,
         tape: &CommandTape,

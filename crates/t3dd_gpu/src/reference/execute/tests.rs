@@ -2624,3 +2624,71 @@ fn undeclared_direct_access_is_skipped() {
     assert!(every_word_is(&other, 5));
     assert!(every_word_is(&source, 9));
 }
+
+/// `a_declaration_past_its_bound_skips_its_pass` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 10; `166-gpu-decision-077-…` line 8): while `gpu.validate.declared_accesses` is on, a pass
+/// that declares more live buffers and textures than `gpu.validate.declared_per_pass` is recorded
+/// whole, then skipped at its encoding, each command counted `gpu.table_full` naming the setting,
+/// as on Metal; an access of an object no command names is not counted. Off, nothing is tested.
+/// Fault seen failing: the reference that reads the whole declaration filled the target.
+#[test]
+fn a_declaration_past_its_bound_skips_its_pass() {
+    let run_on = |declared: bool, past: bool| {
+        let mut options = DeviceOptions::default();
+        options.validate.declared_per_pass = 1;
+        options.validate.declared_accesses = declared;
+        let device = device(&options);
+        let (source, target) = (buffer(&device, 16), buffer(&device, 16));
+        let seed = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 3));
+        assert_eq!(run(&device, &[&seed]).commands, 1);
+        let written = DeclaredAccess {
+            resource: DeviceObject::Buffer(target),
+            stages: StageMask::COPY,
+            accesses: AccessMask::COPY_WRITE,
+            writes: true,
+        };
+        let other = if past {
+            DeclaredAccess {
+                resource: DeviceObject::Buffer(source),
+                accesses: AccessMask::COPY_READ,
+                writes: false,
+                ..written
+            }
+        } else {
+            DeclaredAccess {
+                resource: DeviceObject::Heap(crate::model::handles::HeapId::from_raw(
+                    t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN),
+                )),
+                ..written
+            }
+        };
+        let accesses = [written, other];
+        let header = PassHeader {
+            accesses: &accesses,
+            ..HEADER
+        };
+        let fill = crate::encode::tests::copy_tape(&device, &header, |pass| {
+            pass.fill_buffer(whole(target, 16), 9);
+        });
+        let report = run(&device, &[&fill]);
+        (report, content(&device, target))
+    };
+    let (report, target) = run_on(true, true);
+    assert_eq!(report.commands, 0, "the pass past its bound is skipped");
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
+    assert_eq!(
+        report.first_skip,
+        Some(GpuError::TableFull {
+            table: crate::DECLARED_ACCESSES_TABLE,
+            capacity: 1,
+            setting: crate::GpuValidateSettings::DECLARED_PER_PASS_NAME,
+        })
+    );
+    assert!(every_word_is(&target, 3), "nothing written");
+    let (report, target) = run_on(true, false);
+    assert_eq!(report.commands, 1, "an object of no command is not counted");
+    assert!(every_word_is(&target, 9));
+    let (report, target) = run_on(false, true);
+    assert_eq!(report.commands, 1, "off: nothing tested");
+    assert!(every_word_is(&target, 9));
+}

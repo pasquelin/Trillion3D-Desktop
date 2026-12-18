@@ -578,7 +578,8 @@ pub const COPY_INSIDE_RENDER_PASS: &str = "a copy inside a render pass";
 pub const PIPELINE_ON_ANOTHER_OBJECT: &str = "a pipeline handle on another object";
 
 /// The table a pass declares its accesses in, which `gpu.table_full` names past
-/// `gpu.validate.declared_per_pass`: the same at the recording and on every realization.
+/// `gpu.validate.declared_per_pass`: the same on every realization, each skipping at its encoding
+/// a pass past it.
 pub const DECLARED_ACCESSES_TABLE: &str = "declared accesses of a pass";
 
 /// The refusal of a command whose words do not hold its format, of a range or a place outside

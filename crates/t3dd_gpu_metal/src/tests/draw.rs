@@ -679,11 +679,12 @@ fn a_declaration_lives_only_for_its_tape() {
 }
 
 /// `a_declaration_at_its_bound_is_tested_whole` (spec `331-carte-graphique-metal-dessin-et-calcul`
-/// point 10): the room of a case holds the most buffers and textures the recording lets a pass
-/// declare, `gpu.validate.declared_per_pass`, so each one is tested. With two accesses a pass, a
-/// pass of copies that declares its source and its target copies and fills, nothing skipped; one
-/// access more is refused at the recording (`gpu.table_full`). On each path. Fault seen failing:
-/// the room reserved one access short, the tape refused whole by `gpu.table_full`.
+/// point 10): the room of a case holds the most live buffers and textures a pass declares,
+/// `gpu.validate.declared_per_pass`, so each one is tested. With two accesses a pass, a pass of
+/// copies that declares its source and its target copies and fills, nothing skipped; with one
+/// access more, the pass is recorded whole and skipped at its encoding, each command counted
+/// `gpu.table_full`, as on the reference. On each path. Fault seen failing: the room reserved one
+/// access short, the tape refused whole by `gpu.table_full`.
 #[test]
 fn a_declaration_at_its_bound_is_tested_whole() {
     for api in paths() {
@@ -705,21 +706,23 @@ fn a_declaration_at_its_bound_is_tested_whole() {
             accesses: &accesses,
             ..PassHeader::main(1, PassRegion::without())
         };
-        let mut recorder = card
-            .device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
-        recorder.copy_buffer(&BufferCopy {
-            from: range(source, 0, DRAW_ARGS_BYTES),
-            to: target,
-            to_offset: 0,
-        });
-        recorder.cuts(&[AFTER_COPY]);
-        recorder.fill_buffer(range(target, 0, DRAW_ARGS_BYTES), 0);
-        let tape = recorder
-            .finish()
-            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
-        let report = encode_alone(&card.device, &[&tape]);
+        let copies = |header: &PassHeader<'_>| {
+            let mut recorder = card
+                .device
+                .begin_copy(header)
+                .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+            recorder.copy_buffer(&BufferCopy {
+                from: range(source, 0, DRAW_ARGS_BYTES),
+                to: target,
+                to_offset: 0,
+            });
+            recorder.cuts(&[AFTER_COPY]);
+            recorder.fill_buffer(range(target, 0, DRAW_ARGS_BYTES), 0);
+            recorder
+                .finish()
+                .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
+        };
+        let report = encode_alone(&card.device, &[&copies(&header)]);
         assert_eq!(
             (report.commands, report.skipped),
             (3, [0; SkipReason::COUNT]),
@@ -734,13 +737,25 @@ fn a_declaration_at_its_bound_is_tested_whole() {
                 ..first
             },
         ];
-        let refused = card.device.begin_copy(&PassHeader {
-            accesses: &past,
-            ..header
-        });
+        let report = encode_alone(
+            &card.device,
+            &[&copies(&PassHeader {
+                accesses: &past,
+                ..header
+            })],
+        );
+        assert_eq!(report.commands, 0, "{api:?}: {report:?}");
+        assert_eq!(
+            report.skipped[SkipReason::Faulty.rank()],
+            3,
+            "{api:?}: {report:?}"
+        );
         assert!(
-            matches!(refused.err(), Some(GpuError::TableFull { capacity: 2, .. })),
-            "{api:?}"
+            matches!(
+                report.first_skip,
+                Some(GpuError::TableFull { capacity: 2, .. })
+            ),
+            "{api:?}: {report:?}"
         );
     }
 }

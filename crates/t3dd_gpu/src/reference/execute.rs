@@ -63,12 +63,12 @@ use crate::backend::objects::{
 };
 use crate::backend::submit::{
     ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS,
-    COPY_ACROSS_FORMATS, COPY_INSIDE_RENDER_PASS, EncodeReport, HeadCuts, KeptBatch, KeptStale,
-    NativeBatch, PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT, READ_OF_ANOTHER_FORMAT,
-    RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
-    SkippedCommand, SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination,
-    check_copy_source, check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command,
-    misused_command,
+    COPY_ACROSS_FORMATS, COPY_INSIDE_RENDER_PASS, DECLARED_ACCESSES_TABLE, EncodeReport, HeadCuts,
+    KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT,
+    READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend, WaitOutcome,
+    check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
+    check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -82,6 +82,7 @@ use crate::reference::surface::CasePresent;
 #[cfg(test)]
 use crate::reference::surface::{COPY_STEPS, CopyStep};
 use crate::retire::widen;
+use crate::settings::validate::GpuValidateSettings;
 #[cfg(test)]
 use crate::tape::cut::PassKinds;
 use crate::tape::format::{
@@ -827,9 +828,10 @@ pub(super) struct ReferenceExecution {
     indirect_draws: AtomicU64,
     /// Per native queue, the waits of its last submission: a reading for the tests.
     last_waits: Box<[LastWaits]>,
-    /// Whether the encoding tests the resources a command names against the declaration of its
-    /// pass (`gpu.validate.declared_accesses`).
-    checks_declared: bool,
+    /// While the encoding tests the resources a command names against the declaration of its
+    /// pass (`gpu.validate.declared_accesses`), the most live buffers and textures a pass may
+    /// declare (`gpu.validate.declared_per_pass`); `None` when it tests nothing.
+    declared_per_pass: Option<u32>,
 }
 
 /// The waits of the last submission of a native queue, in a fixed place reserved at the
@@ -985,14 +987,24 @@ impl ReferenceExecution {
             skipped_at_submit: AtomicU64::new(0),
             indirect_draws: AtomicU64::new(0),
             last_waits: (0..queues).map(|_| LastWaits::default()).collect(),
-            checks_declared: true,
+            declared_per_pass: None,
         })
     }
 
-    /// The execution, its encoding testing the declarations of the passes or not
-    /// (`gpu.validate.declared_accesses`).
-    pub(super) const fn checking_declared(mut self, on: bool) -> Self {
-        self.checks_declared = on;
+    /// The execution, its encoding testing the declarations of the passes against `per_pass`
+    /// live buffers and textures each (`gpu.validate.declared_per_pass`), or testing nothing for
+    /// `None` (`gpu.validate.declared_accesses` off). The list of the declaration of each case is
+    /// reserved now to `per_pass` entries, off the image (`166-gpu-decision-077-…` line 8).
+    pub(super) fn checking_declared(mut self, per_pass: Option<u32>) -> Self {
+        self.declared_per_pass = per_pass;
+        let places = per_pass.map_or(0, widen);
+        // Every lock is new here, never poisoned.
+        for mut case in self.cases.iter().filter_map(|case| case.lock().ok()) {
+            case.declared.reserve(places);
+        }
+        for case in self.kept.iter_mut().filter_map(|case| case.get_mut().ok()) {
+            case.declared.reserve(places);
+        }
         self
     }
 
@@ -2056,7 +2068,8 @@ impl ReferenceDevice {
     /// Encodes the commands of `tape` into `out`, each counted in `report`: a command that
     /// cannot be encoded is skipped by its reason, and a render pass refused skips the rest of
     /// its tape. Each resource a command names directly is tested against the declaration of
-    /// the pass, `declared`, made first from the head of the tape.
+    /// the pass, `declared`, made first from the head of the tape; a declaration past its bound
+    /// skips every command of the tape by its refusal.
     fn encode_tape(
         &self,
         tape: &CommandTape,
@@ -2065,14 +2078,16 @@ impl ReferenceDevice {
         head: &mut u64,
         report: &mut EncodeReport,
     ) {
-        self.declare_pass(tape, handles, declared);
+        let refused = self.declare_pass(tape, handles, declared);
         let mut skipping = false;
         // A render pipeline posed in the render pass of the tape: a pipeline let go since the
         // recording leaves the one posed before.
         let render = tape.kind() == PassKind::Render;
         let mut posed = false;
         for (opcode, words) in tape.read() {
-            let encoded = if skipping {
+            let encoded = if let Some(refused) = refused {
+                Err(refused)
+            } else if skipping {
                 Err(faulty_command(PASS_COMMAND_REFUSED))
             } else {
                 let drawable = render && posed;
@@ -2122,16 +2137,18 @@ impl ReferenceDevice {
     /// Makes `declared` the declaration of the pass of `tape`, from the head of its tape: each
     /// buffer or texture it declares, by its native rank, when it is live; a pass that declares
     /// nothing, or every pass while `gpu.validate.declared_accesses` is off, is not tested.
+    /// A pass that declares more live buffers and textures than `gpu.validate.declared_per_pass`
+    /// is refused whole, as on every realization: its refusal (`gpu.table_full`, naming the
+    /// setting), which skips each of its commands (spec `331-carte-graphique-metal-dessin-et-calcul`
+    /// point 10).
     fn declare_pass(
         &self,
         tape: &CommandTape,
         handles: &HandleTable<'_>,
         declared: &mut PassDeclaration,
-    ) {
+    ) -> Option<SkippedCommand> {
         declared.clear();
-        if !self.execution.checks_declared {
-            return;
-        }
+        let bound = self.execution.declared_per_pass?;
         let mut any = false;
         for access in tape.accesses() {
             any = true;
@@ -2141,12 +2158,20 @@ impl ReferenceDevice {
             };
             // A resource gone: a command that names it is skipped by its handle first.
             if let Resolved::Live(slot) = handles.resolve(word) {
+                if declared.count() == widen(bound) {
+                    return Some(faulty_command(GpuError::TableFull {
+                        table: DECLARED_ACCESSES_TABLE,
+                        capacity: bound,
+                        setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
+                    }));
+                }
                 declared.declare(slot.rank(), &access);
             }
         }
         if any {
             declared.declared();
         }
+        None
     }
 
     /// Encodes the start of a render pass: its attachments resolved, a transient one never

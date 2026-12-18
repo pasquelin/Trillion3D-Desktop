@@ -56,6 +56,17 @@ impl PassDeclaration {
         self.tested = false;
     }
 
+    /// Room for `places` entries, reserved now, off the image: a pass that declares at most as
+    /// many never grows its list.
+    pub(crate) fn reserve(&mut self, places: usize) {
+        self.entries.reserve(places);
+    }
+
+    /// The entries declared so far in the pass, one per access before the pass is declared.
+    pub(crate) fn count(&self) -> usize {
+        self.entries.len()
+    }
+
     /// The pass declares `access` of the resource of native rank `rank`: read when it does not
     /// write it or when one of its accesses reads, written when it writes it.
     pub(crate) fn declare(&mut self, rank: u32, access: &DeclaredAccess) {

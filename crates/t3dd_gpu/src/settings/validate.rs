@@ -88,10 +88,12 @@ pub struct GpuValidateSettings {
               takes_effect = reload(module, reason = "the cases are reserved at the opening of the device and never grow"))]
     pub max_subresources: u32,
 
-    /// The most buffers and textures a pass declares while `gpu.validate.declared_accesses` is
-    /// on: past them, its recording is refused (`gpu.table_full`). It sizes the declared entry
-    /// of each list of batches (`gpu.tape.tapes_per_image` × this, and as many cuts); full, the
-    /// image is refused by its name (`gpu.table_full`).
+    /// The accesses a pass declares, which sizes the declared entry of each list of batches
+    /// (`gpu.tape.tapes_per_image` × this, and as many cuts); full, the image is refused by its
+    /// name (`gpu.table_full`). While `gpu.validate.declared_accesses` is on, it also sizes the
+    /// room in which each realization tests the declaration of a pass: a pass that declares more
+    /// live buffers and textures is recorded, then skipped at its encoding, each command counted
+    /// `gpu.table_full` naming this setting.
     #[reflect(range(DECLARED_PER_PASS_LOWEST..=DECLARED_PER_PASS_HIGHEST), unit = "count(accesses)")]
     #[setting(default = 8, machine = none,
               origin = "reasoning: a pass of an image declares its targets and a few inputs, four to eight for a pass of geometry; to_measure: P3",
