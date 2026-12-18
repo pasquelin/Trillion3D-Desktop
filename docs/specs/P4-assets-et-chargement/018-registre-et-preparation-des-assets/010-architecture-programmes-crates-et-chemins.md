@@ -46,7 +46,7 @@ Trois programmes, une bibliothèque, un module de raccord. Chaque donnée a un s
 |-------|-------|
 | Combien | **un par projet et par machine** : un verrou de fichier `<cache>/t3dd/cook/<empreinte du projet>/service.lock` (ouverture exclusive, relâchée par le système à la mort du processus) ; un second lancement lit le verrou et se relie au premier |
 | Qui le lance | le premier client qui appelle une commande `cook.*`, `asset.*`, `import.*`, `watch.*` ou `thumb.*` : le transport commun le lance s'il manque, comme le service des shaders (`013-…/004-…` §3.11) |
-| Combien de temps il vit | tant qu'un client est relié ; puis `cook.service.idle_exit_s` (défaut 1 800 s, `reasoning:` le premier appel d'un démon froid coûte autant qu'un parcours complet, 17,9 s contre 1,06 s pour Git, `006-…` §3 ; question 5 au mainteneur) |
+| Combien de temps il vit | tant qu'un client est relié ; puis `cook.service.idle_exit_s` (défaut 1 800 s, `reasoning:` le premier appel d'un démon froid coûte autant qu'un parcours complet, 17,9 s contre 1,06 s pour Git, `006-…` §3 ; DEC-344 : actif 30 minutes après la fermeture de l'éditeur, réglable) |
 | Ce qu'il garde | l'index, la carte d'actions, les révisions, la surveillance vivante ; à l'arrêt, il écrit l'instantané et vide le journal |
 | Empreinte du projet | `ContentHash` du chemin absolu canonique de la racine du projet : propre à la machine, comme l'index (EX-44) |
 | Priorité | ses fils et ses travailleurs prennent la classe `cook.thread_class` (défaut `Economy`, `ordonnanceur.md` §3.4) ; une action demandée par l'éditeur pour ce qu'il montre passe en tête de file, sans changer de classe de fil |
@@ -75,8 +75,8 @@ dans le magasin (renommage sur le même volume). Un travailleur qui plante rend 
 
 Même forme que les travailleurs, exécutable `t3dd-import`, commandes internes
 `import.worker.scan_dependencies` et `import.worker.translate`, `import.worker.extract_payload`
-(partie 014, §3.39). Un importeur est **le seul** processus qui lie une bibliothèque de lecture tierce
-en C (`t3dd_fbx_bridge`). Il ne reçoit que les octets de la source et les entrées qu'il a demandées.
+(partie 014, §3.39). Les lecteurs de formats sont tous en Rust (le FBX par `fbx-rs`) ; un importeur
+reste à part pour qu'un fichier corrompu ou un lecteur jeune n'emporte que lui. Il ne reçoit que les octets de la source et les entrées qu'il a demandées.
 
 ### 3.2 Module au choix ou socle (DEC-101)
 
@@ -108,13 +108,14 @@ une lecture atomique par point de service ; essai `disabled_cook_link_costs_noth
 | `EmbeddedRegistryView` | registre embarqué, lu en place | le jeu |
 | `TextTableView` | fichier de langue, lu en place | `t3dd_ui` |
 | `FormatVersion` | versions des formats de ce design | — |
+| `CookKind`, `CookInputs`, `CookOutputs`, `StepName`, `NeedInput`, `PlatformProfile`, `DepNature`, `QualityLevel` et les autres types du contrat | le contrat « cuisson » d'une sorte : tous dans `t3dd_asset` (couche 3), aucun type de `t3dd_cook` (partie 015, §4.2) | — |
 
 **`t3dd_cook`** (couche 5).
 
 | Type | Rôle | Propriétaire |
 |------|------|--------------|
 | `CookService` | le service : index, surveillance, planification, magasin, cache, livraison | le programme `t3dd-cook` ; fil `cook-plan` seul écrivain |
-| `AssetRegistry`, `RegistrySnapshot`, `AssetEntry`, `DepEdge`, `DepNature` | l'index et ses instantanés publiés | `cook-plan` écrit ; tout fil lit un instantané |
+| `AssetRegistry`, `RegistrySnapshot`, `AssetEntry`, `DepEdge` (la nature d'un lien, `DepNature`, vient de `t3dd_asset`) | l'index et ses instantanés publiés | `cook-plan` écrit ; tout fil lit un instantané |
 | `IndexStore` (trait objet) | persistance de l'index : instantané + journal à nous, ou `redb` (au banc) | le service |
 | `SourceWatcher`, `WatchRoot`, `WatchState`, `ChangeHint` | surveillance et compaction | fil de `notify` (dépôt seulement), `cook-plan` (traitement) |
 | `Scanner`, `ScanReport` | balayage de rattrapage | tâches de fond ; résultats à `cook-plan` |
@@ -196,7 +197,7 @@ et les colonnes le disent.
 
 | Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres | Chemin de repli | État |
 |-------------------|-------------------------|---------------------------|------------------------------|-------------|--------|-----------------|------|
-| surveillance des fichiers | `ReadDirectoryChangesW` par `notify` ; tampon débordé = relecture du sous-arbre ; Xbox : pas de création de contenu | inotify par `notify`, une surveillance par dossier, limite lue ; Android : pas de création de contenu | FSEvents par `notify`, une racine récursive par point de surveillance, événements spéciaux traités ; iOS : pas de création | pas de création de contenu (kit) | web : aucune | balayage périodique (`PollWatcher` de `notify`, comparaison des dates) | macOS : mesuré ici ; Windows, Linux : conçus |
+| surveillance des fichiers | `ReadDirectoryChangesW` par `notify` ; tampon débordé = relecture du sous-arbre ; Xbox : pas de création de contenu | inotify par `notify`, une surveillance par dossier, limite lue ; Android : pas de création de contenu | FSEvents par `notify`, une racine récursive par point de surveillance, événements spéciaux traités, **plus un passage périodique borné** (`watch.macos_safety_scan_s`, DEC-295 (2)) ; iOS : pas de création | pas de création de contenu (kit) | web : aucune | balayage périodique (`PollWatcher` de `notify`, comparaison des dates) | macOS : mesuré ici ; Windows, Linux : conçus |
 | balayage de rattrapage | `read_dir` + métadonnées (`FindFirstFileW` sous la bibliothèque standard, attributs rendus avec le nom) | `read_dir` + `statx` (bibliothèque standard) | `read_dir` + `stat` ; `getattrlistbulk` **plus tard**, par crate-frontière, si `bench/balayage-demarrage` montre un gain au-delà du bruit | — | — | `read_dir` + métadonnées partout | macOS : mesuré ici |
 | identifiant de fichier (renommage) | `file-id` (index NTFS, numéro de volume) | `ino`, `dev` (`MetadataExt`) | `ino`, `dev` | — | — | empreinte du contenu | macOS : mesuré ici |
 | accès exclusif (fin d'écriture) | ouverture sans partage (`OpenOptionsExt::share_mode(0)`, API sûre) : refusée tant qu'un autre l'écrit | sans objet : contrôle avant et après lecture | idem Linux | — | — | contrôle avant et après lecture (partout) | conçu ; macOS : mesuré ici |

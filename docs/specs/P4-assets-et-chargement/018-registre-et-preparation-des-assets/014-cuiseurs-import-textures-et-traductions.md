@@ -36,7 +36,7 @@ Index : [registre et cuisson](008-registre-et-cuisson-sommaire-et-validation.md)
 | OpenEXR | `exr` 1.74.3 | BSD-3-Clause | sans `unsafe` (description de la crate) |
 | KTX2, DDS | `ktx2` 0.5.0 (clé existante), `ddsfile` 0.6.0 | Apache-2.0 ; MIT | blocs déjà compressés : gardés tels quels si le format est celui du profil, sinon décodés et réencodés |
 | glTF 2.0 (`.gltf`, `.glb`) | `gltf` 1.4.1 (clé existante) | MIT OU Apache-2.0 | T-CAO-1 |
-| FBX | `ufbx` 0.11.8 par `t3dd_fbx_bridge` | MIT | pont natif (DEC-332) ; 6,8 s contre 159 s pour le SDK propriétaire sur 2 Go (banc tiers, `005-…` §6) |
+| FBX | `fbx-rs` 0.1.4 (Rust pur, « vérifié contre ufbx ») | MIT OU Apache-2.0 | aucune frontière, aucun `unsafe` chez nous (DEC-083) ; repère de vitesse publié : ufbx, 6,8 s contre 159 s pour le SDK propriétaire sur 2 Go (banc tiers, `005-…` §6) |
 | OBJ | `tobj` 4.0.5 | MIT | — |
 | USD (`.usda`, `.usdc`, `.usdz`) | `openusd` 0.9.0 | MIT | T-CAO-1 ; sans l'option de mappage (DEC-336) |
 | WAV, FLAC | `hound` 3.5.1, `claxon` 0.4.3 | Apache-2.0 | `symphonia` refusée (MPL-2.0) |
@@ -46,7 +46,7 @@ Index : [registre et cuisson](008-registre-et-cuisson-sommaire-et-validation.md)
 | L'app de référence fait (spec) | Nous faisons | Gain attendu | Banc ou essai |
 |--------------------------------|--------------|--------------|---------------|
 | deux chemins d'import, interrupteurs par format (`AST-F21`) | un seul chemin | un résultat ne dépend pas d'un interrupteur | revue |
-| bibliothèque FBX dans le processus de l'éditeur, panne fatale non rattrapée (`AST-F22`) | importeur à part, ufbx | panne isolée ; import plus court | `translator_crash_leaves_editor_running` ; `bench/import-isole` |
+| bibliothèque FBX dans le processus de l'éditeur, panne fatale non rattrapée (`AST-F22`) | importeur à part, `fbx-rs` en Rust pur | panne isolée ; import plus court | `translator_crash_leaves_editor_running` ; `bench/import-isole` |
 | création de chaque asset par une tâche sur le fil de jeu, puis une autre (`AST-F20`) | aucun pas sur un fil de l'éditeur | éditeur sans saccade pendant 10³ assets | `bench/import-isole` : 0 image de l'éditeur au-delà de sa cible attribuable à l'import |
 | moitié des travailleurs pour l'import | 25 % des cœurs (Unity), réglable | cœurs laissés à l'éditeur et à la cuisson | `bench/import-isole` |
 
@@ -95,7 +95,7 @@ DEC-332 : « trois niveaux : aperçu sur GPU, rapide, final en fond ».
 
 | Niveau | Qui encode | Quand | Durée visée (à mesurer, `bench/encodeurs-textures`) | Partagé ? |
 |--------|-----------|-------|-----------------------------------------------------|:---:|
-| `preview` (N0) | **la carte**, encodeur analytique à nous en Slang (méthode de bc7f décrite par Basis Universal, `005-…` §2.1) : BC7 un mode prédit par bloc ; BC4, BC5 par extrémités min-max ; ASTC 4×4 une partition, un plan | tout de suite, à l'import ou au changement | une à quelques ms pour 1024² (bancs tiers : 0,147 ms sur RTX 4070, 1 ms sur M1 Max, `005-…` §3) | non : local, jetable |
+| `preview` (N0) | **la carte**, encodeur à nous en Slang, **à mode fixe** (aucun choix de mode par modèle d'erreur : §8 de la tête, « Brevets cherchés ») : BC7 mode 6 (mode 5 avec opacité), extrémités sur l'axe principal et un affinage ; BC4, BC5 par extrémités min-max ; ASTC 4×4 une partition, un plan | tout de suite, à l'import ou au changement | une à quelques ms pour 1024² (bancs tiers : 0,147 ms sur RTX 4070, 1 ms sur M1 Max, `005-…` §3) | non : local, jetable |
 | `fast` (N1) | processeur : `intel_tex_2` profil rapide (BC7), `rgbcx` (BC4, BC5), astcenc préréglage `fast`, sans RDO | en fond, après N0 | secondes par texture 4K | oui si `identical` (`cook.team_cache.share_fast`, défaut faux) |
 | `final` (N2) | processeur : BC7 lent (`bc7e` ou `intel_tex_2` lent, le banc choisit) + RDO de `bc7enc_rdo` ; astcenc `thorough` + LZ-RDO | en fond (`cook.texture.background_final`, défaut vrai), et toujours pour une livraison | secondes à minutes par texture 4K | oui |
 
@@ -110,7 +110,7 @@ DEC-332 : « trois niveaux : aperçu sur GPU, rapide, final en fond ».
 |--------------------------------------|--------------|--------------|------|
 | « Fast » sur le processeur pour l'éditeur, « Final » avec Oodle à la cuisson ; un asset modifié repasse en « Fast » et change d'aspect en silence | aperçu sur la carte en ms, puis rapide, puis final en fond ; niveau affiché | texture visible plus tôt ; aucun changement silencieux | `bench/encodeurs-textures` : délai « source enregistrée → N0 à l'écran » sur Metal |
 | Oodle Texture fermé, sans ASTC | encodeurs ouverts ; ASTC avec RDO | aucune dépendance fermée ; même qualité à taille égale (à mesurer) | `bench/encodeurs-textures` : FLIP, PSNR, taille après zstd |
-| RDO éteint par défaut, compromis à 30 (flux 4) | RDO allumé en `final` : `cook.texture.bc_rdo_lambda`, `cook.texture.astc_rdo_lambda` (défaut 20 en couleur, 10 en normales : conseil des auteurs, `008` §8 ★) | disque plus petit | `bench/encodeurs-textures` |
+| RDO éteint par défaut, compromis à 30 (flux 4) | RDO allumé en `final` : `cook.texture.bc_rdo_lambda` (défaut 1,0 en couleur, 0,5 en normales, échelle de `bc7enc_rdo`) et `cook.texture.astc_rdo_lambda` (défaut 20 en couleur, 10 en normales, conseil des auteurs d'astc-encoder, §8 de la tête ★) | disque plus petit | `bench/encodeurs-textures` |
 
 ### 3.43 Les formats par profil et les mips (DEC-334)
 
@@ -119,7 +119,7 @@ DEC-332 : « trois niveaux : aperçu sur GPU, rapide, final en fond ».
 | couleur (sRGB), couleur et opacité | BC7 | ASTC (bloc `cook.texture.astc_block_color`, défaut 6×6 ; à mesurer) |
 | normales (deux canaux) | BC5 | ASTC 4×4 (deux canaux, mode L+A) |
 | un canal (masque, rugosité) | BC4 | ASTC 4×4 ou 6×6 (un canal) |
-| HDR (ciel, lumière) | BC6H par `intel_tex_2` — **hors de DEC-334 : question 4** | ASTC HDR (astcenc ; sans RDO, LDR seulement) — question 4 |
+| HDR (ciel, lumière) | BC6H par `intel_tex_2` (DEC-344) | ASTC HDR par astcenc (DEC-344), sans RDO (le RDO d'astcenc est LDR seulement) |
 | interface (petites images, glyphes) | BC7 ou sans compression sous `cook.texture.uncompressed_max_texels` | idem en ASTC 4×4 |
 
 - **Mips** : filtre de Kaiser en espace linéaire (`cook.texture.mip_filter`, défaut `kaiser`, en Rust,
@@ -127,6 +127,31 @@ DEC-332 : « trois niveaux : aperçu sur GPU, rapide, final en fond ».
   détourées (`cook.texture.preserve_coverage`).
 - **Taille maximale** : `cook.texture.max_size` par profil (défaut 8 192), surchargeable par recette.
 - **Aucune compression neuronale** (DEC-332, DEC-334).
+
+#### 3.43.1 Les mips en tuiles : le chemin éparse de 017 et la réserve des textures virtuelles (DEC-334)
+
+DEC-334 veut « des textures virtuelles pour la mémoire résidente » ; 017 monte un mip **droit dans des
+tuiles** d'une texture éparse (017, partie 012 §3.29). La cuisson écrit donc les mips diffusés **dans
+l'ordre des tuiles** :
+
+- **Forme d'une tuile** : la tuile standard de 64 Kio du profil, déclarée par le profil de plateforme
+  (`PlatformProfile::sparse_tile`) : pour un format à blocs de 16 octets (BC5, BC6H, BC7, ASTC), 4 096
+  blocs, soit 256 × 256 texels en blocs 4×4 ; pour un format à blocs de 8 octets (BC4), 512 × 256
+  texels (formes standard de Direct3D 12 et de Vulkan) ; ASTC 6×6 : la forme que le profil lit dans sa
+  table `[à vérifier au lot : forme de la tuile éparse standard de l'ASTC 6×6 sous Vulkan et sous
+  Metal ; Metal donne aussi des tuiles de 16 Kio sur Apple, que 017 lie par quatre]`.
+- **Disposition** : un mip plus grand qu'une tuile est une étendue dont les octets sont rangés **tuile
+  après tuile** (tuiles par lignes, blocs d'une tuile par lignes) ; `blocks` de l'étendue = nombre de
+  tuiles (une tuile = un bloc logique de 64 Kio, T-IO-6) ; une trame zstd groupe 1 à 4 tuiles (DEC-329) ;
+  une tuile se décode donc seule, droit dans sa page.
+- **Queue de mips** : les mips plus petits qu'une tuile sont rangés ensemble dans une étendue en ligne,
+  comme la queue que le matériel ne découpe pas.
+- **Bords** : un mip qui ne remplit pas sa dernière tuile est complété par répétition du dernier bloc
+  (octets fixés : reproductibilité) ; `mem_bytes` compte la tuile entière.
+- **Réserve pour la table de pages** (textures virtuelles, P10) : la table du conteneur garde une section
+  réservée `vt_pages` (§3.30 de la partie 013), vide en P4 ; une recette marquée `virtual` (`cook.texture.virtual`,
+  défaut faux) écrira plus tard ses pages avec bordure dans cette section, sans nouvelle version du format
+  pour les autres textures. Le code de la table de pages reste au design des textures virtuelles (P10).
 
 ### 3.44 Les maillages (brief P4, `014-rendu-de-la-scene` §3.7)
 
@@ -171,7 +196,7 @@ Le cuiseur `mesh` **appelle** `t3dd_geometry`, qui existe déjà (paquets de tri
   est au design audio (P6) ; ce design écrit les **morceaux** et leur place. Jusqu'au cuiseur de l'audio,
   la sorte `sound` écrit du PCM 16 bits.
 - **Morceaux** : premier morceau de la plus petite taille que le décodeur sait lire seul, puis morceaux
-  de `cook.sound.chunk_max_bytes` au plus (défaut 256 Kio : valeur de l'app de référence, à mesurer),
+  de `cook.sound.chunk_max_bytes` au plus (défaut 256 Kio : la borne de F-6, une étendue zstd ≤ 256 Kio décodés, soit un morceau par étendue ; à affiner par banc),
   coupés aux frontières de trames du codec ; au-delà de `cook.sound.chunk_warn` morceaux (défaut 32),
   un avertissement.
 - **Premier morceau dans le paquet par défaut** (DEC-329) : `cook.sound.first_chunk_inline_ms` par profil
@@ -192,8 +217,8 @@ Le cuiseur `mesh` **appelle** `t3dd_geometry`, qui existe déjà (paquets de tri
 
 - **Dans un paquet**, un texte n'est que (`namespace` : `name_head` 8 octets, `key` : `name_head` 8
   octets) ; **aucune chaîne source** (`AST-F23`), aucun identifiant de paquet.
-- **Fichiers par langue et par conteneur** (DEC-329) : `loc/<culture>/<conteneur>.t3tx`, un par culture
-  cuite (`cook.release.cultures`, défaut : la langue source seule, la valeur de l'app de référence ; le
+- **Fichiers par langue et par morceau** (DEC-329 ; un morceau = un conteneur livré) : `loc/<culture>/<conteneur>.t3tx`, un par culture
+  cuite (`cook.release.cultures`, défaut : la langue source seule, la seule qui existe tant qu'aucune traduction n'est écrite ; le
   projet en ajoute). Un fichier ne garde que les textes des assets de son conteneur ; les textes qui ne
   viennent d'aucun asset vont dans le fichier du conteneur de démarrage.
 - **Format** `T3TX` : en-tête (magique, version u16, culture BCP 47 en 16 octets, comptes) ; table de
@@ -300,4 +325,4 @@ Aucune de ces étapes ne tourne sur un fil de l'éditeur ; une panne de l'import
 | une boîte de dialogue d'options à chaque import (défaut) | recette par défaut du projet ; options seulement sur demande (`import.recipe.set`) | aucun import bloqué par une fenêtre | `bench/import-isole` |
 | copie sérialisée du conteneur de nœuds dans une donnée d'éditeur de l'asset | graphe neutre gardé à côté de la source, adressé par empreinte | réimport sans relire la source ; diff lisible de la recette | `reimport_keeps_manual_values` |
 | export d'import vide (coque) | aucune promesse d'export ici ; l'export web part des sorties du magasin | — | — |
-| texte source écrit dans chaque paquet | clé seule ; fichiers par langue | paquets plus petits | `cooked_text_holds_no_source_string` |
+| texte source écrit dans chaque paquet | clé seule ; fichiers par langue et par morceau | paquets plus petits | `cooked_text_holds_no_source_string` |

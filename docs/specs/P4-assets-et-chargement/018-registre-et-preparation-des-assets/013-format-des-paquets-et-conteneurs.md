@@ -18,44 +18,57 @@ est explicite et écrit à zéro (une cause de non-reproductibilité de moins, `
   d'un conteneur à un paquet (§3.30), dont les étendues sont déjà compressées. Livrer, c'est concaténer
   des étendues et écrire une table : la livraison ne recompresse rien (§3.34).
 
-### 3.30 Le conteneur : en-tête (F-1, F-11, F-13)
+### 3.30 Le conteneur : en-tête (F-1, F-9, F-11, F-13)
 
-Un fichier `<nom>.t3c`. L'en-tête fait 256 octets ; la table suit, d'un seul tenant, et se lit en une
-lecture de `table_bytes` octets (F-1).
+Un fichier `<nom>.t3c`. L'en-tête fait **512 octets** ; la table suit à `table_offset` = 512, d'un seul
+tenant, et se lit en une lecture de `table_bytes` octets (F-1). Chaque champ est à un décalage multiple
+de sa taille (aucun accès non aligné) ; une identité de 128 bits s'écrit en deux `u64` (poids faible
+d'abord), alignés sur 8, pour que les structures qui la portent n'exigent pas un alignement de 16.
 
-| Champ | Taille | Contenu |
-|-------|-------:|---------|
-| `magic` | 8 | `T3DDCTNR` |
-| `format_version` | 2 | version du format ; une version inconnue est refusée (`asset.format_version_unknown`, F-11) |
-| `flags` | 2 | `encrypted`, `signed`, `on_demand` (F-13), `dev_table`, `boot` |
-| `alignment` | 4 | `F_ALIGN` = 16 384 (F-10) |
-| `table_offset`, `table_bytes` | 8 + 4 | la table commence à 256 |
-| `file_count` | 2 | nombre de fichiers de la liste (1 pour un conteneur livré) |
-| `package_count`, `extent_count`, `asset_count` | 4 + 4 + 4 | comptes |
-| `dict_count` | 2 | dictionnaires zstd (F-7) |
-| `slot_capacity_log2`, `max_probe` | 1 + 1 | table de recherche (§3.31) |
-| `platform` | 32 | empreinte du profil de plateforme |
-| `key_id` | 2 | clé de chiffrement (0 = aucune) ; `seal_algorithm` (1) : 0 aucun, 1 AES-256-GCM, 2 ChaCha20-Poly1305 (F-8) |
-| `on_demand_total_bytes` | 8 | taille totale de la source téléchargée (F-13) |
-| `on_demand_url` | 4 + 4 | décalage et longueur, dans la réserve de chaînes, de l'adresse de la source (F-13) |
-| `content_root` | 32 | `ContentHash` de la table (toutes les sections), qui contient l'empreinte de chaque étendue |
-| `signature` | 64 | Ed25519 de (`content_root` ‖ les 128 premiers octets de l'en-tête) ; zéros si non signé (F-9) |
-| `sections` | 9 × 8 | décalage (u32) et taille (u32) de chaque section dans la table |
-| bourrage | reste | zéros |
+| Décalage | Taille | Champ | Contenu |
+|---------:|-------:|-------|---------|
+| 0 | 8 | `magic` | `T3DDCTNR` |
+| 8 | 2 | `format_version` | version du format ; inconnue = refus `asset.format_version_unknown` (F-11) |
+| 10 | 2 | `flags` | bit 0 `encrypted`, 1 `signed`, 2 `on_demand` (F-13), 3 `dev_table`, 4 `boot` ; autres bits à zéro |
+| 12 | 4 | `alignment` | `F_ALIGN` = 16 384 (F-10) |
+| 16 | 8 | `table_offset` | 512 |
+| 24 | 8 | `on_demand_total_bytes` | taille totale de la source téléchargée (F-13), 0 sinon |
+| 32 | 4 | `table_bytes` | taille de la table |
+| 36 | 4 | `package_count` | paquets |
+| 40 | 4 | `extent_count` | étendues |
+| 44 | 4 | `asset_count` | assets |
+| 48 | 2 | `file_count` | fichiers de la liste (1 dans un conteneur livré) |
+| 50 | 2 | `dict_count` | dictionnaires zstd (F-7) |
+| 52 | 2 | `key_id` | clé de chiffrement, 0 = aucune (F-8) |
+| 54 | 1 | `slot_capacity_log2` | capacité de la table de recherche (§3.31) |
+| 55 | 1 | `max_probe` | borne du sondage (§3.31) |
+| 56 | 16 | `platform` | 128 premiers bits de l'empreinte du profil de plateforme |
+| 72 | 4 | `on_demand_url_offset` | décalage de l'adresse de la source dans la section `strings` (F-13) |
+| 76 | 4 | `on_demand_url_len` | longueur de cette adresse |
+| 80 | 1 | `seal_algorithm` | 0 aucun, 1 AES-256-GCM, 2 ChaCha20-Poly1305 (F-8) |
+| 81 | 7 | réservé | zéros |
+| 88 | 128 | `sections` | 16 couples (`offset: u32`, `bytes: u32`), décalages relatifs au début de la table ; rangs ci-dessous |
+| 216 | 32 | `content_root` | `ContentHash` de toute la table, qui contient l'empreinte de chaque étendue (F-9) |
+| 248 | 8 | réservé | zéros |
+| 256 | 64 | `signature` | Ed25519 des octets **0 à 255** de l'en-tête (tout l'en-tête utile : champs, table des sections, `content_root`) ; zéros si non signé (F-9) |
+| 320 | 192 | réservé | zéros |
 
-**Sections de la table**, chacune alignée sur 16 octets :
+**Sections de la table** (rang dans `sections`), chacune alignée sur 16 octets :
 
-| Section | Élément | Rôle |
-|---------|---------|------|
-| `files` | `FileEntry` (16 octets : rang du nom dans la réserve de chaînes, longueur, taille du fichier) | F-3 précisée : la liste des fichiers ; le fichier 0 est le conteneur lui-même |
-| `slots` | `Slot` (24 octets : `AssetPackageId` 16, rang du paquet 4, bourrage 4) | recherche en temps constant (§3.31) |
-| `packages` | `PackageEntry` (64 octets) | §3.32 |
-| `assets` | `AssetEntryCooked` (32 octets : `AssetId` 16, sorte 4, première étendue de charges 4, compte 4, drapeaux 4) | charges par asset (F-5) |
-| `extents` | `ExtentEntry` (96 octets) | §3.32 |
-| `closure` | `u32` (rangs de paquets) | F-4 |
-| `pipelines` | `PipelineRef` (32 octets : empreinte de la recette et des valeurs de ses axes, `013-shaders-et-pipelines`) | F-14 |
-| `dicts` | `u32` (rang de l'étendue qui porte le dictionnaire) | F-7 |
-| `strings` | octets UTF-8 | noms de fichiers, adresse de la source, noms de mise au point (jamais lus au chemin chaud) |
+| Rang | Section | Élément | Rôle |
+|-----:|---------|---------|------|
+| 0 | `files` | `ContainerFileEntry` (16 octets : `name_offset` u32 à 0, `name_len` u32 à 4, `file_bytes` u64 à 8) ; nom choisi pour ne pas doubler `FileEntry` de `t3dd_settings` | F-3 précisée : la liste des fichiers ; le fichier 0 est le conteneur lui-même |
+| 1 | `slots` | `Slot` (24 octets : `id_lo` u64 à 0, `id_hi` u64 à 8, `package` u32 à 16, réservé u32 à 20) | recherche en temps constant (§3.31) |
+| 2 | `packages` | `PackageEntry` (64 octets) | §3.32 |
+| 3 | `assets` | `CookedAssetEntry` (32 octets : `id_lo` u64 à 0, `id_hi` u64 à 8, `kind` u32 à 16, `first_payload` u32 à 20, `payload_count` u32 à 24, `flags` u32 à 28) | charges par asset (F-5) |
+| 4 | `extents` | `ExtentEntry` (96 octets) | §3.32 |
+| 5 | `closure` | `u32` (rangs de paquets) | F-4 |
+| 6 | `pipelines` | `PipelineRef` (32 octets : empreinte de la recette et des valeurs de ses axes, `013-shaders-et-pipelines`) | F-14 |
+| 7 | `dicts` | `u32` (rang de l'étendue qui porte le dictionnaire) | F-7 |
+| 8 | `strings` | octets UTF-8 | noms de fichiers, adresse de la source, noms de mise au point (jamais lus au chemin chaud) |
+| 9 | `vt_pages` | réservée aux textures virtuelles (P10) ; vide en P4 (`offset` = `bytes` = 0) | partie 014, §3.43.1 |
+| 10 à 15 | réservées | `offset` = `bytes` = 0 | une section neuve d'une version future |
+
 
 ### 3.31 La recherche d'un paquet en temps constant (F-2)
 
@@ -68,35 +81,48 @@ le tirage la refuse). Essai `lookup_probes_at_most_max_probe`.
 
 ### 3.32 Le paquet et ses étendues (F-3, F-5, F-6, F-10, F-14, F-15, EX-25)
 
-**`PackageEntry`** (64 octets) : `id` (16), `kind` (4), `flags` (4 : `generator`, `generated`,
-`has_optional`, `scc_root`), `first_asset` (4), `asset_count` (4), `header_extent` (4 : l'étendue en
-ligne qui porte les données riches du paquet), `first_extent` (4), `extent_count` (4), `closure_start`
-(4), `closure_count` (4), `scc` (4 : numéro de composante fortement connexe), `pipelines_start` (4),
-`pipelines_count` (4).
+**`PackageEntry`** (64 octets) :
 
-**`ExtentEntry`** (96 octets) :
+| Décalage | Taille | Champ |
+|---------:|-------:|-------|
+| 0 | 8 + 8 | `id_lo`, `id_hi` (`AssetPackageId`) |
+| 16 | 4 | `kind` (rang dans la table des sortes gelée) |
+| 20 | 4 | `flags` : bit 0 `generator`, 1 `generated`, 2 `has_optional`, 3 `scc_root` |
+| 24 | 4 | `first_asset` |
+| 28 | 4 | `asset_count` |
+| 32 | 4 | `header_extent` (l'étendue en ligne des données riches du paquet) |
+| 36 | 4 | `first_extent` |
+| 40 | 4 | `extent_count` |
+| 44 | 4 | `closure_start` |
+| 48 | 4 | `closure_count` |
+| 52 | 4 | `scc` (numéro de composante fortement connexe) |
+| 56 | 4 | `pipelines_start` |
+| 60 | 4 | `pipelines_count` |
 
-| Champ | Taille | Contenu |
-|-------|-------:|---------|
-| `file` | 2 | rang dans la liste des fichiers (F-3 précisée ; 0 dans un conteneur livré) |
-| `codec` | 1 | 0 aucun, 1 LZ4, 2 zstd, 3 zstd avec dictionnaire, 4 GDeflate, 255 réservé neuronal (refusé à la lecture, DEC-332) |
-| `conditioning` | 1 | §3.37.1 |
-| `payload_class` | 1 | 0 en ligne, 1 diffusée, 2 optionnelle (EX-25) |
-| `memory_kind` | 1 | 0 processeur, 1 carte, 2 les deux (F-5) |
-| `blocks` | 2 | nombre de blocs logiques de 64 Kio (F-6) |
-| `offset` | 8 | décalage dans son fichier, multiple de `F_ALIGN` (F-10) |
-| `disk_len` | 4 | octets sur le disque |
-| `decoded_len` | 4 | octets décodés ; une étendue zstd ≤ 262 144 (F-6) |
-| `mem_bytes` | 4 | octets en mémoire une fois installée (F-5 : le budget se calcule avant la lecture) |
-| `asset` | 4 | rang de l'asset propriétaire |
-| `level` | 2 | niveau de la charge : mip, niveau de détail, rang du morceau de son, page de géométrie dense |
-| `dict` | 2 | rang du dictionnaire (codec 3) |
-| `frame_blocks` | 1 | trame zstd : 1 à 4 blocs logiques (DEC-329) |
-| `flags` | 1 | `calibration_probe` (F-17), `dense_group` (F-15) |
-| bourrage | 2 | zéros |
-| `digest` | 32 | BLAKE3 des octets sur le disque (après chiffrement s'il y en a) |
-| `seal_tag` | 16 | étiquette d'authentification (F-8) ; zéros sans chiffrement |
-| bourrage | 10 | zéros |
+**`ExtentEntry`** (96 octets ; les noms de F-3 de 017 entre parenthèses) :
+
+| Décalage | Taille | Champ | Contenu |
+|---------:|-------:|-------|---------|
+| 0 | 8 | `offset` | décalage dans son fichier, multiple de `F_ALIGN` (F-10) |
+| 8 | 4 | `disk_len` | octets sur le disque (taille sur disque) |
+| 12 | 4 | `decoded_len` | octets décodés (taille décodée) ; une étendue zstd ≤ 262 144 (F-6) |
+| 16 | 4 | `mem_bytes` | octets en mémoire une fois installée (F-5 : budget avant lecture) |
+| 20 | 4 | `asset` | rang de l'asset propriétaire |
+| 24 | 2 | `file` | rang dans la liste des fichiers (F-3 précisée ; 0 dans un conteneur livré) |
+| 26 | 2 | `level` | niveau de la charge : mip, niveau de détail, rang du morceau de son, page de géométrie dense |
+| 28 | 2 | `dict` | rang du dictionnaire (codec 3) |
+| 30 | 2 | `blocks` | nombre de blocs logiques de 64 Kio (F-3, F-6) ; pour un mip en tuiles : nombre de tuiles |
+| 32 | 1 | `codec` | 0 aucun, 1 LZ4, 2 zstd, 3 zstd avec dictionnaire, 4 GDeflate, 255 réservé neuronal (valeur sur le disque de `t3dd_io::BlockCodec` ; 255 refusé à la lecture, DEC-332) |
+| 33 | 1 | `conditioning` | valeur sur le disque de `t3dd_io::Conditioning` (§3.37.1) |
+| 34 | 1 | `payload_class` | 0 en ligne, 1 diffusée, 2 optionnelle (EX-25) |
+| 35 | 1 | `memory_kind` | 0 processeur, 1 carte, 2 les deux (F-5) |
+| 36 | 1 | `frame_blocks` | trame zstd : 1 à 4 blocs logiques (DEC-329) |
+| 37 | 1 | `flags` | bit 0 `calibration_probe` (F-17), 1 `dense_group` (F-15), 2 `tiled` (§3.43.1 de la partie 014) |
+| 38 | 2 | réservé | zéros |
+| 40 | 32 | `digest` | BLAKE3 des octets sur le disque, après chiffrement s'il y en a (F-3, F-9) |
+| 72 | 16 | `seal_tag` | étiquette d'authentification (F-8) ; zéros sans chiffrement |
+| 88 | 8 | réservé | zéros |
+
 
 **Les classes de charges** (EX-25, Q-14) : la sorte décide de la classe de chaque charge par son
 contrat (§3.38) ; la table l'écrit ; 017 la lit. Une charge **optionnelle** absente (partie non
@@ -137,8 +163,11 @@ la liste de ses recettes et valeurs d'axes (la forme de l'inventaire de `013-sha
   encodés en `aucun`, petites tables en LZ4 si le profil lit plus vite le LZ4 (choix par
   `bench/codecs-blocs`).
 - **Une étendue n'est gardée compressée** que si elle gagne au moins `cook.pack.min_gain_bytes`
-  (défaut 1 024) **et** `cook.pack.min_gain_ratio` (défaut 0,05) ; sinon `aucun` (valeurs de départ :
-  celles de l'app de référence, `001-…` flux 1 point 9, à mesurer).
+  (défaut 16 384 = `F_ALIGN` : chaque étendue commence sur une frontière de 16 Kio, donc un gain plus
+  petit qu'un bloc d'alignement ne raccourcit souvent ni le fichier ni la lecture, et coûte un décodage)
+  **et** `cook.pack.min_gain_ratio` (défaut 0,05 : borne de départ à nous, sous laquelle le décodage
+  coûte plus qu'il ne rend en lecture sur un SSD rapide) ; sinon `aucun` (bornes affinées par
+  `bench/codecs-blocs` de 017).
 - **Trame zstd** : 1 à 4 blocs logiques de 64 Kio (DEC-329) ; `cook.pack.zstd_frame_blocks` par sorte,
   fixé par le banc de 017.
 - **Codeur** : libzstd par `t3dd_zstd_c_bridge` (demande de `compress_to` à 017, partie 009 §2.8),
@@ -173,7 +202,7 @@ environ 200 octets par paquet), jamais des données.
   étendues de même contenu au même rang donnent les mêmes octets (reproductibilité), et une même paire
   (clé, nonce) ne chiffre jamais deux contenus différents. La clé vient de `cook.release.key_file`
   (hors du dépôt) ; son identifiant (`key_id`) seul est écrit.
-- **Signature** : Ed25519 (`ed25519-compact`) sur l'empreinte de la table et l'en-tête (§3.30) ; profil
+- **Signature** : Ed25519 (`ed25519-compact`) sur les octets 0 à 255 de l'en-tête, qui portent la table des sections et `content_root`, l'empreinte de toute la table (§3.30) ; profil
   de développement : clé de la machine (`machine_key`, la même que celle des shaders,
   `013-…/004-…` §3.11) ; livraison : graine de `cook.release.key_seed`, jamais la clé de développement
   (`dev.shipped_build.check` existe déjà). La clé publique du projet est écrite dans les réglages du
@@ -262,11 +291,11 @@ Exemple : une texture couleur 4 096², BC7, profil `windows-d3d12`, niveau `fina
 
 | Plage dans le fichier | Contenu |
 |-----------------------|---------|
-| 0 à 255 | en-tête de conteneur (§3.30) : `file_count` = 1, `package_count` = 1, sans signature (le paquet seul n'est jamais signé ; la table de livraison l'est) |
-| 256 à fin de table | `files` (1), `slots` (2 cases), `packages` (1), `assets` (1), `extents` (14), `closure` (vide), `pipelines` (vide), `strings` |
+| 0 à 511 | en-tête de conteneur (§3.30) : `file_count` = 1, `package_count` = 1, sans signature (le paquet seul n'est jamais signé ; la table de livraison l'est) |
+| 512 à fin de table | `files` (1), `slots` (2 cases), `packages` (1), `assets` (1), `extents` (8), `closure` (vide), `pipelines` (vide), `strings` ; `vt_pages` vide |
 | bourrage jusqu'à 16 384 | zéros |
 | 16 384 | étendue 0 : données riches du paquet (`rkyv` validé : description de la texture, format, taille, nombre de mips, usage, niveau), en ligne, LZ4 |
-| suivantes, chacune à un multiple de 16 384 | mips 12 à 7 (64² à 2 048²… selon `cook.texture.inline_max_texels`) en ligne, puis mips 6 à 0 diffusés, un par étendue ; chacun zstd, préparé `bcn_v1` si plus petit |
+| suivantes, chacune à un multiple de 16 384 | étendue 1 : **mips 6 à 12** (64² et moins, `cook.texture.inline_max_texels` = 64), rangés ensemble en queue de mips, **en ligne** ; étendues 2 à 7 : **mips 5 à 0** (128² à 4 096²), **diffusés**, un par étendue, rangés tuile après tuile (§3.43.1 de la partie 014 : le mip 0 compte 256 tuiles de 256²) ; chacune zstd par trames de 1 à 4 tuiles, préparée `bcn_v1` si plus petite |
 
 La livraison recopie ces étendues dans le conteneur (offsets recalculés, `file` = 0) ; leurs empreintes
 ne changent pas (elles portent sur les octets sur le disque, avant chiffrement si le conteneur n'est
@@ -293,7 +322,7 @@ O(table) ; ensuite, toutes les vues lisent sans contrôle de plus.
 
 Par paquet : 64 octets d'entrée, 48 octets de cases (deux cases de 24), 32 octets par asset, 96 octets
 par étendue, 4 octets par paquet de sa clôture, 32 par pipeline. Un niveau de 10⁴ paquets à 10 étendues
-chacun et une clôture moyenne de 20 : environ 11 Mio de table, lus en une lecture au montage (F-1).
+chacun et une clôture moyenne de 20 : environ 12 Mio de table, lus en une lecture au montage (F-1).
 Ces nombres sont publiés par `cook.release.report` pour chaque conteneur.
 
 ### 3.38.4 Changer de format

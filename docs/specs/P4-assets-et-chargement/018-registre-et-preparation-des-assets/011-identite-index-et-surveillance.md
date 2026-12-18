@@ -11,7 +11,7 @@ jamais un chemin ni le nom. Le numéro vit à un seul endroit :
 | Sorte de source | Où vit l'identité |
 |-----------------|-------------------|
 | fichier d'un outil de création (image, modèle, son, police, fichier de langue) | le **fichier d'identité** `<source>.t3dd`, à côté de la source (`rocher.png` → `rocher.png.t3dd`) |
-| document du moteur (scène, matière, interface…) | l'en-tête du document : son `DocumentKey` (128 bits, `scene.md` §3.8) **est** son `AssetId` ; aucun second champ (demande au §2.8 de la partie 009) |
+| document du moteur (scène, matière, interface…) | l'en-tête du document : son `DocumentKey` (128 bits, `scene.md` §3.8) **est** son `AssetId` ; aucun second champ ; conversion par les 128 bits : `DocumentKey(StableId)` → `StableId::to_bits` → `AssetId::from_bits`, et l'inverse par `StableId::from_bits` (fonctions `asset_id_of_document` et `document_key_of_asset` de `t3dd_asset`, partie 015) (demande au §2.8 de la partie 009) |
 | produit d'une source à plusieurs produits (un glTF qui porte trois maillages et deux matières) | une entrée `[[product]]` du fichier d'identité de la source, une identité par produit |
 | paquet généré (cellule d'un monde, découpage) | dérivée : `AssetPackageId` = 128 premiers bits de `ContentHash(parent, "generated", clé du générateur)` ; jamais écrite dans le projet |
 
@@ -80,24 +80,28 @@ hash = "<64 chiffres hexadécimaux>"         # empreinte du graphe neutre gardé
 **Un seul index**, tenu par le programme de cuisson. L'éditeur, l'outil et la CI en lisent des
 **vues** ; aucune copie n'est écrite ailleurs.
 
-**Une entrée** (`AssetEntry`, 160 octets à disposition fixe, plus des chaînes partagées) :
+**Une entrée** (`AssetEntry`, 160 octets à disposition fixe, alignée sur 8, plus des chaînes partagées) :
 
-| Champ | Taille | Contenu |
-|-------|-------:|---------|
-| `id` | 16 | `AssetId` |
-| `kind` | 4 | rang de la sorte dans la table des sortes gelée |
-| `flags` | 4 | `orphan`, `duplicate`, `unimported`, `protected_root`, `network_root`, `generated`, `editor_only`, `failed` |
-| `path` | 4 | rang du chemin relatif à la racine du projet dans la réserve de chaînes (séparateur `/`, forme Unicode composée) |
-| `name` | 4 | rang du nom lisible |
-| `source_hash` | 32 | empreinte BLAKE3 de la source (ou du document) |
-| `source_bytes` | 8 | taille |
-| `mtime_ns`, `ctime_ns` | 16 | dates du dernier relevé (nanosecondes ; résolution réelle du volume dans la racine) |
-| `file_id` | 16 | volume (8) et numéro de fichier (8) |
-| `seen_at` | 8 | rang du relevé (pour la règle de la même seconde, §3.14) |
-| `parent` | 16 | `AssetId` de la source d'un produit, 0 sinon |
-| `tags` | 8 | début et compte dans la réserve d'étiquettes |
-| `deps` | 8 | début et compte dans la liste des liens sortants |
-| `last_output` | 16 | 128 premiers bits de l'empreinte de sortie du paquet, par plateforme active (pour le navigateur et les vignettes) |
+| Décalage | Taille | Champ | Contenu |
+|---------:|-------:|-------|---------|
+| 0 | 8 + 8 | `id_lo`, `id_hi` | `AssetId` (poids faible d'abord) |
+| 16 | 4 | `kind` | rang de la sorte dans la table des sortes gelée |
+| 20 | 4 | `flags` | bits : `orphan`, `duplicate`, `unimported`, `protected_root`, `network_root`, `generated`, `editor_only`, `failed` |
+| 24 | 4 | `path` | rang du chemin relatif à la racine du projet dans la réserve de chaînes (séparateur `/`, forme Unicode composée) |
+| 28 | 4 | `name` | rang du nom lisible |
+| 32 | 32 | `source_hash` | empreinte BLAKE3 de la source (ou du document) |
+| 64 | 8 | `source_bytes` | taille |
+| 72 | 8 | `mtime_ns` | date de modification du dernier relevé (nanosecondes ; résolution réelle du volume dans la racine) |
+| 80 | 8 | `ctime_ns` | date de changement d'état du dernier relevé |
+| 88 | 8 | `file_volume` | identifiant du volume |
+| 96 | 8 | `file_number` | numéro de fichier |
+| 104 | 8 | `seen_at` | rang du relevé (règle de la même seconde, §3.14) |
+| 112 | 8 + 8 | `parent_lo`, `parent_hi` | `AssetId` de la source d'un produit, 0 sinon |
+| 128 | 4 | `tags_start` | début dans la réserve d'étiquettes |
+| 132 | 4 | `tags_count` | compte |
+| 136 | 4 | `deps_start` | début dans la liste des liens sortants |
+| 140 | 4 | `deps_count` | compte |
+| 144 | 16 | `last_output` | 128 premiers bits de l'empreinte de sortie du paquet, pour la plateforme de l'éditeur (navigateur, vignettes) ; les autres plateformes sont dans la carte d'actions |
 
 **Les liens** (`DepEdge` : vers, nature) sont ceux que les cuiseurs **lisent** (traces) et ceux que
 les documents **déclarent** (`AssetRef`). Natures (`DepNature`, EX-6) : `hard` (chargé avec le paquet,
@@ -114,14 +118,31 @@ rapide au-delà du bruit gagne (DEC-130) ; défaut avant le banc : la première.
 
 1. **Instantané + journal, à nous** : `<cache>/t3dd/cook/<projet>/index/snapshot.t3ix` et
    `journal.t3ij`.
-   - En-tête de l'instantané (64 octets) : magique `T3IX` + version (u16), rang du dernier relevé
-     (u64), numéro du journal intégré (u64), comptes et décalages des sections, empreinte BLAKE3 de tout
-     le reste (32).
-   - Sections, alignées sur 16 octets, lues en une lecture puis vues en place (`zerocopy`) : entrées
-     triées par `id` ; réserve de chaînes ; liens ; étiquettes ; table des sortes gelée (noms).
-   - Journal : enregistrements `[numéro u64][op u8][taille u32][charge][empreinte tronquée à 16 octets]`,
-     ajoutés et rendus durables (`sync_data`) avant toute réponse qui les cite ; un enregistrement à
-     empreinte fausse en queue (coupure) est ignoré et dit.
+   - **En-tête de l'instantané** (128 octets ; les sections suivent, chacune alignée sur 16 octets, lues
+     en une lecture puis vues en place par `zerocopy`) :
+
+     | Décalage | Taille | Champ | Contenu |
+     |---------:|-------:|-------|---------|
+     | 0 | 4 | `magic` | `T3IX` |
+     | 4 | 2 | `format_version` | version ; inconnue = l'instantané est jeté et l'index reconstruit |
+     | 6 | 2 | réservé | zéros |
+     | 8 | 8 | `seen_rank` | rang du dernier relevé |
+     | 16 | 8 | `journal_seq` | dernier numéro de journal intégré |
+     | 24 | 4 | `entry_count` | entrées |
+     | 28 | 4 | `edge_count` | liens |
+     | 32 | 4 | `tag_count` | étiquettes |
+     | 36 | 4 | `kind_count` | sortes de la table gelée |
+     | 40 | 4 | `strings_bytes` | taille de la réserve de chaînes |
+     | 44 | 4 | réservé | zéros |
+     | 48 | 40 | `sections` | 5 couples (`offset: u32`, `bytes: u32`) relatifs à la fin de l'en-tête : 0 entrées (`AssetEntry`, triées par identité), 1 réserve de chaînes, 2 liens (`DepEdge`, 24 octets : `to_lo` u64, `to_hi` u64, `from` u32, `nature` u8, réservé 3), 3 étiquettes (16 octets : clé `name_head` u64, valeur u64 ou rang de chaîne), 4 table des sortes gelée (noms) |
+     | 88 | 32 | `content_hash` | `ContentHash` des octets 0 à 87 et de toutes les sections |
+     | 120 | 8 | réservé | zéros |
+
+   - **Journal** : enregistrements à en-tête de 16 octets (`seq` u64 à 0, `payload_bytes` u32 à 8,
+     `op` u8 à 12, réservé 3 octets), charge complétée de zéros jusqu'à un multiple de 8, puis 16 octets
+     de fin (128 premiers bits du `ContentHash` de l'en-tête et de la charge) ; ajoutés et rendus durables
+     (`sync_data`) avant toute réponse qui les cite ; un enregistrement à empreinte fausse en queue
+     (coupure) est ignoré et dit.
    - Compaction : quand le journal dépasse `registry.journal.compact_bytes`, un instantané neuf s'écrit
      en fond (fichier temporaire, puis renommage), le journal repart à vide.
 2. **`redb` 5.0.1** : une table par section, une transaction par lot de changements.
@@ -292,12 +313,23 @@ n'est perdu en silence**.
 - **Aucun fichier-jeton** pour prouver la fraîcheur : Watchman l'a vu échouer sous macOS (`001-…`
   flux 8) ; l'accalmie seule fait foi.
 
+- **Passage périodique borné (DEC-295 (2) : « l'avertissement du système plus un passage régulier
+  et borné qui rattrape les pertes »)** : chaque racine FSEvents est relue en fond toutes les
+  `watch.macos_safety_scan_s` (défaut 600 s, `reasoning:` une perte que FSEvents ne signalerait pas
+  reste visible au plus dix minutes, sans coût notable : le passage ne lit que des dates), au plus
+  `watch.safety_scan_files_per_s` fichiers par seconde (défaut 20 000, `reasoning:` 10⁵ fichiers en
+  5 s de fond, sous le dixième d'un cœur d'après les bancs tiers de `006-…` §4 ; à mesurer) ; le
+  passage suit la règle du §3.13 (dates seulement, empreinte en cas de doute) et ne commence pas tant
+  que la personne importe (il cède à toute action marquée).
+
 #### 3.15.2 Linux (inotify)
 
 - Une surveillance par dossier ; la limite par personne est **lue** au démarrage ; au-delà, les dossiers
   restants passent en balayage périodique, et c'est dit (`watch.limit_reached {watched, limit}`).
 - `IN_Q_OVERFLOW` → `ChangeHint::Lost` pour toutes les racines.
 - Un dossier créé est ajouté à la surveillance, puis relevé (ce qui y est né avant l'ajout est vu).
+- Passage périodique borné : `watch.linux_safety_scan_s` (défaut 3 600 s), même budget
+  `watch.safety_scan_files_per_s`.
 
 #### 3.15.3 Windows (`ReadDirectoryChangesW`)
 
@@ -306,6 +338,22 @@ n'est perdu en silence**.
 - Les changements qui ne touchent pas l'entrée du dossier (écriture par projection mémoire, lien dur
   ailleurs) ne sont pas signalés : le balayage périodique les rattrape (`watch.windows_safety_scan_s`,
   défaut 600 s).
+
+#### 3.15.5 Une seule surveillance : le service des shaders s'y abonne
+
+Le design validé des shaders promet que son service « passera par » la surveillance générale de P4
+(`013-shaders-et-pipelines/004-chaine-de-compilation-et-rechargement.md`, §3.12, fin). Ce design la
+lui donne, sans doublon :
+
+| Ce que le service des shaders avait à lui | Ce qu'il prend ici | Retiré de son côté |
+|-------------------------------------------|---------------------|--------------------|
+| un `notify` sur les dossiers parents de ses sources | `watch.subscribe {paths, topic: "shader_build.sources"}` : le programme de cuisson surveille ces dossiers avec les autres racines ; l'événement donne le chemin après accalmie et empreinte changée | sa dépendance `notify` sous l'option `service` |
+| `shader_build.service.settle_ms` | `watch.settle_ms` | le réglage |
+| repli `PollWatcher` à `shader_build.service.fallback_poll_ms` | le repli par balayage de ce design (`scan.poll_s`, §3.13) | les deux réglages |
+| `shader_build.service.watch_fallback` | l'état `polling` de `watch.status` | le code d'état |
+
+Le service des shaders ne relit plus l'empreinte d'une source lui-même : l'événement ne part que si
+elle a changé (§3.14). Lot : `registre-cuisson-raccord-shaders` (partie 016, §14).
 
 #### 3.15.4 Renommages appariés (EX-28, AST-F16)
 
@@ -363,7 +411,10 @@ l'empreinte (§3.14). L'état `network_root` est dit.
   `local` (fichier sous le dossier de données de la personne, par projet, hors git). Une collection
   dynamique n'a pas d'enfant ; une collection ne contient que des collections de portée égale ou plus
   étroite.
-- Le nom et la place dans la colonne du navigateur restent à l'éditeur (`editor.collection.create`,
-  `009-editeur`) ; ce design en tient le **contenu** (`asset.collection.add`, `.remove`, `.set_query`,
-  `.list`, `.get`).
+- **Un seul écrivain du nom et du fichier** : le programme de cuisson. Le nom, la portée et le contenu
+  vivent dans le fichier de la collection ; seules les commandes `asset.collection.create`, `.rename`,
+  `.delete`, `.add`, `.remove`, `.set_query` (classe `persist`) l'écrivent. `editor.collection.create`
+  (`009-editeur`) **appelle** `asset.collection.create` et ne garde, dans les données de l'éditeur, que
+  la place de la collection dans la colonne (son rang d'affichage) ; précision demandée au texte de
+  `009-editeur` (partie 009, §2.8), portée par le lot `registre-cuisson-editeur`.
 - Un fichier de collection changé sur le disque (git) est vu par la surveillance et rechargé.

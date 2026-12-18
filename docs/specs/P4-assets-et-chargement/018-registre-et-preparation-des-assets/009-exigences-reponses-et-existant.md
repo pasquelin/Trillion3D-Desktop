@@ -44,7 +44,7 @@ Index : [registre et cuisson](008-registre-et-cuisson-sommaire-et-validation.md)
 | `EX-35` son en morceaux bornés, coupés aux blocs, premier morceau minimal ; durée en ligne réglable ; cache pour 32 voix | spec §14, DEC-329 | partie 014, §3.46 ; le cache de lecture est à 017 (`stream.sound.min_voices`) |
 | `EX-36` collision cuite par plateforme, partagée, absence = erreur de cuisson | spec §14, DEC-298 | contrat commun et règle « identique partout » pour les modules qui prédisent ou rejouent ; le cuiseur est au design de la physique (P5) (partie 014, §3.50) |
 | `EX-37` police : octets en ligne selon la politique, sinon fichier séparé | spec §14 | une face est une charge diffusée séparée, lue à la demande, ou en ligne selon `font.load_policy` (partie 014, §3.47) |
-| `EX-38` textes par (espace de noms, clé), traductions par culture et par conteneur, version refusée si trop récente | spec §14, DEC-329 | partie 014, §3.48 |
+| `EX-38` textes par (espace de noms, clé), traductions par langue et par morceau (un morceau = un conteneur livré), version refusée si trop récente | spec §14, DEC-329 | partie 014, §3.48 |
 | `EX-39` import : graphe neutre sans gros volumes, pile de recette, tâches de fond, messages typés, limite, annulation, pilotable | spec §14 | partie 014, §3.39 à §3.41 |
 | `EX-40` réimport : source, empreinte, recette, nœud producteur ; trois stratégies ; retour à l'état d'avant | spec §14 | fichier d'identité et graphe gardé (partie 014, §3.41) |
 | `EX-41` traducteur tiers hors du processus de l'éditeur par défaut | spec §14 | toujours : programme `t3dd-import` (partie 014, §3.39) |
@@ -81,7 +81,7 @@ Index : [registre et cuisson](008-registre-et-cuisson-sommaire-et-validation.md)
 | `Q-21` surveillance macOS, période d'accalmie | DEC-295 (2), (4) ; défaut `watch.settle_ms` = 500 ms (à mesurer, `bench/surveillance-pertes`) ; contrôle après lecture en plus | partie 011, §3.16 |
 | `Q-22` collision cuite commune à toutes les architectures | tranchée pour les modules qui prédisent ou rejouent : DEC-298 (1) ; ici : le cuiseur de collision est déclaré de classe « identique » | partie 014, §3.50 |
 | `Q-23` premier morceau d'un son | **dans le paquet par défaut** (DEC-329) | partie 014, §3.46 |
-| `Q-24` traductions | **fichiers par langue et par conteneur, sans identifiant de paquet ; seules les langues voulues sont cuites** (DEC-329) | partie 014, §3.48 |
+| `Q-24` traductions | **fichiers par langue et par morceau (un morceau = un conteneur livré), sans identifiant de paquet ; seules les langues voulues sont cuites** (DEC-329) | partie 014, §3.48 |
 
 ### 2.3 Les questions des études (`002-…` §8), tranchées par DEC-332
 
@@ -89,7 +89,7 @@ Index : [registre et cuisson](008-registre-et-cuisson-sommaire-et-validation.md)
 |----------|------------------------|-------------------------|
 | Q1 démon séparé ou module de l'éditeur | « un programme à part, qui garde son index » | programme `t3dd-cook`, un par projet et par machine (partie 010, §3.1) |
 | Q2 livraison incrémentale | « permise si une cuisson complète de contrôle donne les mêmes octets » | `cook.release` exige un contrôle à jour et égal (partie 012, §3.26) |
-| Q3 encodeurs C et C++ | « par pont natif ; crate-frontière avec son dossier d'`unsafe` » | `t3dd_texture_encode_bridge`, `t3dd_fbx_bridge` (§10 de la tête) ; isolation par travailleurs |
+| Q3 encodeurs C et C++ | « par pont natif ; crate-frontière avec son dossier d'`unsafe` » | `t3dd_texture_encode_bridge` (§10 de la tête), compilée par `cc` (DEC-344) ; le FBX se lit en Rust pur (`fbx-rs`) ; isolation par travailleurs |
 | Q4 « cas de doute » | « règle de Git : un fichier modifié dans la même seconde que sa lecture est relu » | partie 011, §3.14 |
 | Q5 aperçu des textures | « trois niveaux : aperçu sur GPU, rapide, final en fond » | partie 014, §3.42 |
 | Q6 projets sous macOS | « hors des dossiers protégés ; l'état de la surveillance reste visible » | partie 011, §3.16.2 |
@@ -171,7 +171,7 @@ Toutes sont **prises**. Aucune n'est refusée : aucune question ne remonte au ma
 
 | Id | Réponse | Où |
 |----|---------|----|
-| F-1 | table lue en une lecture : en-tête fixe de 256 octets, puis sections à disposition fixe (`zerocopy`), alignées sur 16 octets, taille totale dans l'en-tête | partie 013, §3.30 |
+| F-1 | table lue en une lecture : en-tête fixe de 512 octets (décalages au §3.30 de la partie 013), puis seize sections à disposition fixe (`zerocopy`), alignées sur 16 octets, taille totale dans l'en-tête | partie 013, §3.30 |
 | F-2 | recherche en temps constant : table à adressage ouvert, capacité en puissance de deux ≥ 2 × paquets, sondage linéaire de longueur bornée (`max_probe` écrit dans l'en-tête, ≤ `cook.pack.max_probe`, défaut 16) | partie 013, §3.31 |
 | F-3 | étendues : décalage, taille sur disque, taille décodée, codec, empreinte BLAKE3, nombre de blocs ; **précision** : un champ `file: u16` (rang dans la liste des fichiers de la table ; 0 = le fichier de la table) sert la table de développement ; dans un conteneur livré, toujours 0 | partie 013, §3.32, §3.35 ; demande à 017 (§2.8) |
 | F-4 | clôture dure par paquet, triée des feuilles vers la racine, composantes fortement connexes marquées | partie 013, §3.33 |
@@ -201,7 +201,7 @@ Toutes sont **prises**. Aucune n'est refusée : aucune question ne remonte au ma
 | pertes d'événements écartées en silence (`AST-F15`) | relecture bornée sur chaque signal de perte | jamais un « à jour » faux | `bench/surveillance-pertes` |
 | hachage complet des sources (`AST-F16`) | date et taille, règle de la même seconde | lecture seulement en cas de doute | `bench/date-taille-meme-seconde` |
 | « Fast » puis « Final » sur le processeur, aspect qui change en silence (`005-…` §1) | aperçu sur la carte, rapide, final ; niveau affiché | aperçu en millisecondes, niveau dit | `bench/encodeurs-textures` |
-| bibliothèque FBX dans l'éditeur, panne fatale (`AST-F22`) | importeur à part, ufbx | panne isolée ; import plus court | `bench/import-isole` |
+| bibliothèque FBX dans l'éditeur, panne fatale (`AST-F22`) | importeur à part, `fbx-rs` en Rust pur | panne isolée ; import plus court | `bench/import-isole` |
 | éviction par âge seul (§6 de la spec) | taille et ancienneté | disque borné | `bench/cuisson-cache` |
 | redirecteurs matérialisés (`AST-F6`) | identité dans le fichier d'identité | renommer ne touche aucun référent | essai `rename_touches_no_referrer` |
 
@@ -209,10 +209,10 @@ Toutes sont **prises**. Aucune n'est refusée : aucune question ne remonte au ma
 
 | Design | Demande | Comment |
 |--------|---------|---------|
-| 017 (brouillon) | (a) lire le champ `file` de l'étendue (F-3 précisée) et monter la **table de développement** comme une source à plusieurs fichiers ; (b) ajouter à `t3dd_zstd_c_bridge` la fonction `compress_to(dst, src, level, dict)` (une trame, paramètres figés pour l'identité : `nbWorkers` = 1) et la garder **même si la version C ne gagne pas le banc des décodeurs**, car elle est le codeur de la cuisson ; (c) dans un hôte de développement, l'échec `stream.dependency_missing` part en événement que `cook_link` écoute (il l'est déjà : `stream.load_failed`) | précision dans le texte de 017, avant sa validation ; si 017 refuse (b), la question 2 (partie 016, §13.4) remonte |
-| `013-shaders-et-pipelines` | la surveillance générale de P4 reprend `notify` 9.0.0 ; le service des shaders peut passer par elle (`watch.subscribe`) ; la compilation d'une recette est une action de la cuisson appelée par `t3dd_shader_build::run` | précision dans son texte, portée par le lot `registre-cuisson-actions` ; aucune ligne de `t3dd_shader_build` ne change dans ce lot |
+| 017 (brouillon) | (a) lire le champ `file` de l'étendue (F-3 précisée) et monter la **table de développement** comme une source à plusieurs fichiers ; (b) ajouter à `t3dd_zstd_c_bridge` la fonction `compress_to(dst, src, level, dict)` (une trame, paramètres figés pour l'identité : `nbWorkers` = 1) et la garder **même si la version C ne gagne pas le banc des décodeurs**, car elle est le codeur de la cuisson ; (c) dans un hôte de développement, l'échec `stream.dependency_missing` part en événement que `cook_link` écoute (il l'est déjà : `stream.load_failed`) | (a) et (b) **accordées par DEC-344** (`compress_to` sous l'option `encode` de `t3dd_zstd_c_bridge`, jamais dans le jeu livré) ; précision dans le texte de 017, avant sa validation |
+| `013-shaders-et-pipelines` (validé) | tenir sa promesse du §3.12 (« ce service passera alors par elle ») : (1) le service des shaders **s'abonne** à la surveillance de P4 (`watch.subscribe`) : un seul `notify`, un seul réglage d'accalmie (`watch.settle_ms`), un seul repli par sondage ; `shader_build.service.settle_ms`, `.fallback_poll_ms`, `.watch_fallback` et sa dépendance `notify` sont retirés (partie 011, §3.15.5) ; (2) ses travaux compilés vont dans le magasin (`cook.store.lookup`, `.stage`, `.commit`) ; `shader_build.job_cache.dir` est retiré (partie 012, §3.23.1) ; (3) la compilation d'une recette demandée par la cuisson est l'action `compile_shaders` | précision écrite aux §3.11 et §3.12 de `013-shaders-et-pipelines/004-chaine-de-compilation-et-rechargement.md`, et les fichiers de `t3dd_shader_build` qu'elle touche, par le lot `registre-cuisson-raccord-shaders` (partie 016, §14) |
 | `006-scenes-et-sauvegarde` | (a) le registre réalise `DocumentResolver` (vue de l'index) ; (b) `scene.open {mode: "play"}` d'un hôte de développement lit d'abord la scène cuite par `cook.output.get` sous la clé de §3.12 ; (c) l'`AssetId` d'un document du moteur est sa `DocumentKey` (mêmes 128 bits), sans second champ | précision dans son texte par le lot `registre-cuisson-scenes` |
-| `009-editeur` | le navigateur lit une `BrowserSource` (trait objet) ; la source `asset` de ce design s'y branche ; une collection de `editor.collection.create` peut porter un contenu d'assets (`asset.collection.*`) | précision dans son texte par le lot `registre-cuisson-editeur` |
+| `009-editeur` | le navigateur lit une `BrowserSource` (trait objet) ; la source `asset` de ce design s'y branche ; `editor.collection.create` appelle `asset.collection.create` et ne garde que la place de la collection dans la colonne : un seul écrivain du nom et du fichier (partie 011, §3.17) | précision dans son texte par le lot `registre-cuisson-editeur` |
 | `008-modules-et-compilation` (workspace) | une règle du contrôle de conformité : dans les fichiers de `crates/t3dd_cook/src/kinds/**` et `crates/t3dd_import/src/translators/**`, aucun appel à `std::fs`, `std::env`, `std::time`, `std::process`, `std::net`, ni aux fonctions transcendantes des flottants (`sin`, `cos`, `exp`, `pow`, `ln`…) : `libm` seulement | demande à l'agent qui conduit, qui écrit seul dans `tools/` ; d'ici là, l'essai `kinds_name_no_ambient_call` de `t3dd_cook` lit ces fichiers |
 | `t3dd_project` (`project.create`, DEC-145) | ajouter aux fichiers créés : `*.t3dd` en texte avec le pilote de fusion du moteur, `*.t3dd-graph` en binaire ; les sources lourdes en LFS verrouillable (déjà) | précision portée par le lot `registre-cuisson-identite` |
 | `016-interface-en-jeu` (brouillon) | polices et images d'interface par les sortes `font` et `texture` de ce design | dans son design, avant sa validation |

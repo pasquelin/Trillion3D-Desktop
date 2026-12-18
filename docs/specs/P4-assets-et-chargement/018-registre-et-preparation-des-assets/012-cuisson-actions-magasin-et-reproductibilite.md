@@ -171,6 +171,28 @@ cuit »). Le rang d'usage est écrit par le service (jamais la date d'accès du 
 **Vider sans perte** (EX-10, INV-8) : `cook.store.clear {keep_pins?}` (classe `destroy`, retour :
 `no_way_back` avec raison « recalculable ») ; tout se recuit depuis les sources.
 
+#### 3.23.1 Le cache des travaux des shaders vit dans le magasin
+
+Le design des shaders garde ses travaux compilés dans un dossier adressé par contenu
+(`shader_build.job_cache.dir`, `013-…/004-…` §3.11). Pour qu'il n'existe qu'un magasin, une éviction et
+un cache d'équipe :
+
+- la **clé d'un travail** de shader (déjà un `ContentHash` sans date ni chemin, §3.11 de `013-…`) devient
+  une clé statique d'action de sorte `shader`, pas `compile` ; elle entre dans la carte d'actions comme
+  toute autre, avec la classe `identical` si le compilateur l'est (sinon `tolerant`, publiée) ;
+- le service des shaders, processus à part, range ses sorties par trois commandes du programme de
+  cuisson : `cook.store.lookup {key}` (sorties d'une clé, chemins en place), `cook.store.stage`
+  (un dossier de dépôt sur le volume du magasin), `cook.store.commit {staged, key, trace}` (vérifie les
+  empreintes, range, écrit la carte) ;
+- `shader_build.job_cache.dir` et son dossier partagé en lecture sont **retirés** : le dossier partagé
+  devient le cache d'équipe (§3.24) ;
+- la compilation d'une recette appelée par la cuisson (`compile_shaders`, §3.27) et celle que fait le
+  service du rechargement trouvent donc le même résultat.
+
+Précision écrite au texte de `013-shaders-et-pipelines/004-…`, §3.11 et §3.12, par le lot
+`registre-cuisson-raccord-shaders` ; les fichiers de `t3dd_shader_build` qu'il touche sont nommés au
+§14 de la partie 016.
+
 ### 3.24 Le cache d'équipe (T-IO-5, DEC-167, EX-10)
 
 **Un petit protocole HTTP à nous**, de la forme de REAPI (carte d'actions plus stockage par contenu,
@@ -194,8 +216,9 @@ par un adaptateur (`003-…` §4).
   cache, en plus de la double cuisson de la CI]`.
 - **Politique par requête** (`CachePolicy`) : `{ local: read_write | read | off, team: read | off }` ;
   la cuisson de livraison peut interdire le cache d'équipe (`cook.release.team_cache`, défaut `read`).
-- **Magasin lent** : au-delà de `cook.team_cache.slow_ms` (défaut 60 ms au 90e centile glissant,
-  valeur de l'app de référence pour son partage, `001-…` §6 ; à mesurer), le cache d'équipe est coupé
+- **Magasin lent** : au-delà de `cook.team_cache.slow_ms` (défaut 60 ms au 90e centile glissant ; borne
+  de départ à nous : au-delà, attendre une petite sortie coûte plus que la refaire en N1 ; affinée par
+  `bench/cuisson-cache`, qui publie les deux temps), le cache d'équipe est coupé
   pour la session et c'est dit (`cook.team_cache_disabled {p90_ms}`).
 - **Serveur** : `t3dd-cook-cache` (binaire de `t3dd_cook`, `hyper` en serveur) : stockage par contenu
   sur disque, éviction par taille (`cook_cache.max_bytes`) et ancienneté, vérification de complétude à
@@ -274,11 +297,11 @@ commande le vérifie.
   cuisson (cibles, profils, réglages surchargés) ; rejouées sur le même commit, elles donnent les mêmes
   empreintes.
 
-### 3.28 Le rechargement à chaud : l'orchestration (EX-19, Q-11, DEC-336, T-IO-11)
+### 3.28 Le rechargement à chaud : l'orchestration (EX-19, Q-11, T-IO-11)
 
 **Qui possède quoi** : la primitive `AssetLoader::replace` / `stream.replace` est à 017 (partie 011,
-§3.23 de 017) ; l'orchestration est ici, dans le module `cook_link` (DEC-336 : « rechargement à chaud
-dans `t3dd_cook` »).
+§3.23 de 017) ; l'orchestration est ici, dans le module `cook_link` : `tools/crates.tsv` donne le rechargement à chaud à `t3dd_cook` (ligne de
+cette crate : « Incremental content-addressed cook and hot asset reload »), et 017 garde ce partage.
 
 1. **Événement** : le service émet `cook.package_written {asset, package, platform, level, output,
    dev_table_generation}` **seulement si l'empreinte de sortie du paquet a changé** (coupure précoce) :

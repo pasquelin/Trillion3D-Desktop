@@ -914,3 +914,20 @@ Questions de la spec brouillon `024-ombres-ciel-et-image/008-…`.
 | Courbe de sortie | `peak_adaptive` si le banc B-oci-10 la valide ; `neutral` d'ici là |
 | Arcs-en-ciel et éclairs | dès P3, aux niveaux hauts |
 | Profondeur d'ombre 16 bits et Warner US 12,315,068 | la spec lit la revendication 1 et prend une voie hors de celle-ci (DEC-332) ; aucune attente du conseil |
+
+## DEC-349 — deux tailles de rendu, animation, particules ; propriétaires entre 015 et 024 (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| 014 deux tailles | le rendu de la scène (`014-rendu-de-la-scene`, validé) dessine chaque vue à une taille de rendu et à une taille de sortie (demande R-U2 de `032`) ; une précision s'écrit au texte de 014 ; aucune promesse n'est retirée (DEC-264) |
+| 019 courbes à clés | évaluées dans `t3dd_scene`, écrites une fois par un lot de la spec 019 ; le séquenceur et l'animation les réutilisent |
+| 019 quaternions duaux | réponse du mainteneur : « activé par défaut mais réglable pour le désactiver » ; actifs sur les régions que la cuisson détecte |
+| 019 pose partagée des figurants | éteinte ; allumée seulement si le banc montre qu'elle ne se voit pas |
+| 019 pas des figurants | les pas lointains sont remplacés par une ambiance de foule ; les proches gardent leurs pas |
+| 026 ordre des particules | stable par défaut ; la méthode rapide en jeu seulement si elle gagne au banc ; toujours stable pour le film |
+| 026 champ de distance | construit par l'éclairage global (P10) ; profondeur à l'écran en attendant |
+| 026 nom des crates | `t3dd_effects*`, noms déjà réservés dans le socle |
+| 026 précision des positions | 16 bits par défaut, 32 bits au-delà d'un pas de 2 mm |
+| 026 décalques sur personnages | dans l'animation (019) |
+
+Propriétaires fixés par l'agent qui conduit, pour éviter les doublons entre `015-eclairage-et-matieres` et `024-ombres-ciel-et-image` : 024 possède le soleil (direction, diamètre, éclairement, nombre de soleils), la demande d'ombre d'une lumière (`LightShadow`) et le nom de l'indice de lumière (`LightId`) ; 015 lit ces valeurs.

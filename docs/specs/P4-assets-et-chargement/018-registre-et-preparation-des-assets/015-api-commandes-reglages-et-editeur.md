@@ -6,8 +6,16 @@ Index : [registre et cuisson](008-registre-et-cuisson-sommaire-et-validation.md)
 Esquisses. Aucune généricité dans les API entre crates (D14) : des identifiants, des vues sur des
 octets, des traits objets. Les erreurs portent un `ErrorCode` (`core.md`). Les noms ont été cherchés
 dans `crates/` le 2026-12-18 : aucun ne double un type existant (`PackageId`, `Registry`, `Revision`,
-`NodeId`, `Recipe`, `Determinism` sont déjà pris ; d'où `AssetPackageId`, `AssetRegistry`,
-`CookRevision`, `ImportNodeId`, `ImportRecipe`, `CookDeterminism`).
+`NodeId`, `Recipe`, `Determinism`, `FileEntry` (dans `t3dd_settings`) sont déjà pris ; d'où
+`AssetPackageId`, `AssetRegistry`, `CookRevision`, `ImportNodeId`, `ImportRecipe`, `CookDeterminism`,
+`ContainerFileEntry`).
+
+**Où vit chaque type du contrat** : `CookKind`, `CookInputs`, `CookOutputs`, `StepName`, `StepDecl`,
+`NeedInput`, `OutputRef`, `OutputName`, `PlatformProfile`, `DomainSet`, `QualityLevel`, `DepNature`,
+`TagValue`, `RecipeValues`, `InputSizes`, `PayloadRules`, `StepOutcome`, `StepError`, `MessageData`,
+`SettingBytes` vivent **tous dans `t3dd_asset`** (couche 3) : le contrat n'emploie aucun type de
+`t3dd_cook` (couche 5). `DepNature` passe donc de `t3dd_cook` à `t3dd_asset` ; l'index de `t3dd_cook`
+l'emploie de là.
 
 ### 4.1 `t3dd_asset`
 
@@ -15,6 +23,8 @@ dans `crates/` le 2026-12-18 : aucun ne double un type existant (`PackageId`, `R
 // t3dd_asset
 pub use t3dd_ecs::AssetHandle;                       // DEC-338, DEC-342: re-exported, never redefined (F-12)
 pub use t3dd_base::AssetId;
+pub fn asset_id_of_document(key: t3dd_scene::DocumentKey) -> AssetId;   // AssetId::from_bits(key.0.to_bits())
+pub fn document_key_of_asset(id: AssetId) -> t3dd_scene::DocumentKey;    // DocumentKey(StableId::from_bits(id.to_bits()))
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct AssetPackageId(u128);                     // the package of an asset; not t3dd_shader's PackageId
@@ -30,7 +40,12 @@ impl KindTable {
     pub fn get(&self, kind: KindId) -> Option<&KindEntry>;
     pub fn fingerprint(&self) -> ContentHash;          // a traced input (Kind)
 }
-pub trait RuntimeKindSlot: Send + Sync {}            // implemented by t3dd_streaming's RuntimeKind (017)
+// The runtime half lives in t3dd_streaming (017, same layer, which depends on t3dd_asset): the table holds it
+// behind this slot, and t3dd_streaming reaches it back by `runtime()`, a downcast to its own wrapper type
+// (`t3dd_streaming::RuntimeKindRef(&'static dyn RuntimeKind)`); no other crate can read it.
+pub trait RuntimeKindSlot: Send + Sync {
+    fn runtime(&self) -> &(dyn core::any::Any + Send + Sync);
+}
 
 // Reading, in place, without copy (F-1 to F-17).
 pub struct ContainerTable<'a> { /* views over the bytes of the table */ }
@@ -193,6 +208,9 @@ toutes les autres. Les travaux longs sont des `Entry::Background` : `job.progres
 | `asset.identity.renew` | `asset` | nouvelle identité | `persist` : doublon réparé | oui, `no_way_back` (« les références à l'ancienne identité ne suivent pas ») | `asset.changed` |
 | `asset.ids.check` | — | doublons avec chemins | `observe` (CI) | non | — |
 | `asset.scan` | `folder?` | travail | `control` : balayage borné | non | `asset.scan` |
+| `asset.collection.create` | `name`, `scope`, `query?` | collection | `persist` : le fichier de la collection (seul écrivain du nom et du fichier, partie 011, §3.17) | non (retour : `asset.collection.delete`) | `asset.changed` |
+| `asset.collection.rename` | `collection`, `name` | — | `persist` | non (retour : l'inverse) | `asset.changed` |
+| `asset.collection.delete` | `collection` | copie gardée | `persist` destructrice | oui, `undone_by = asset.restore` | `asset.changed` |
 | `asset.collection.add`, `.remove` | `collection`, `assets` | — | `persist` | non (retour : l'inverse) | `asset.changed` |
 | `asset.collection.set_query` | `collection`, `query` | — | `persist` | non | `asset.changed` |
 | `asset.collection.get`, `.list` | `collection?` | contenu | `observe` | non | — |
@@ -234,6 +252,9 @@ toutes les autres. Les travaux longs sont des `Entry::Background` : `job.progres
 | `cook.paths.get`, `cook.path.force` | `capability?`, `path?` | chemins de la table §3.6 | `observe` ; `control` | non | — |
 | `cook.service.status`, `cook.service.stop` | — | état, clients reliés ; arrêt propre | `observe` ; `control` | non | `cook.service_stopping` |
 | `cook.store.status` | — | taille, épingles, éviction | `observe` | non | — |
+| `cook.store.lookup` | `key` | sorties d'une clé statique (chemins en place) | `observe` (service des shaders, partie 012 §3.23.1) | non | — |
+| `cook.store.stage` | — | un dossier de dépôt sur le volume du magasin | `control` | non | — |
+| `cook.store.commit` | `staged`, `key`, `trace` | empreintes rangées | `control` (vérifie, range, écrit la carte d'actions) | non | — |
 | `cook.store.evict` | `to_bytes?` | travail | `control` | non (tout se recuit) | — |
 | `cook.store.clear` | `keep_pins?` | — | `destroy` | oui, `no_way_back` (« recalculable depuis les sources ») | — |
 | `cook.team_cache.status` | — | adresse, succès, 90e centile, coupé ou non | `observe` | non | `cook.team_cache_disabled` |
@@ -266,12 +287,12 @@ Règle : `docs/regles/10-tout-reglable.md`. Défauts « à mesurer » : le banc 
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `cook.service.idle_exit_s` | entier | 1 800 (`reasoning:` démon froid coûteux, `006-…` §3 ; question 5) | 0 à 86 400 | s | utilisateur | immédiat | — |
+| `cook.service.idle_exit_s` | entier | 1 800 (DEC-344 : actif 30 minutes après la fermeture de l'éditeur, réglable) | 0 à 86 400 | s | utilisateur | immédiat | — |
 | `cook.thread_class` | énuméré | `Economy` (règle : la cuisson cède à l'éditeur) | classes de `ordonnanceur.md` | — | utilisateur | rechargement | — |
-| `cook.workers.count` | entier ou `auto` | `auto` = cœurs − 1 − `cook.editor_reserved_cores` (règle lue) | 1 à `cook.workers.max` | travailleurs | utilisateur | immédiat | — |
+| `cook.workers.count` | entier ou `auto` | `auto` = max(1, cœurs − `cook.editor_reserved_cores` − 1), le dernier cœur pour le fil `cook-plan` (règle lue ; la même que la partie 010, §3.5) | 1 à `cook.workers.max` | travailleurs | utilisateur | immédiat | — |
 | `cook.workers.max` | entier | 64 | 1 à 1 024 | — | utilisateur | immédiat | — |
 | `cook.workers.memory_max_bytes` | entier ou `auto` | `auto` = mémoire permise ÷ travailleurs, au moins `cook.workers.memory_min_bytes` | — | octets | utilisateur | immédiat | — |
-| `cook.workers.memory_min_bytes` | entier | 2 Gio (`reasoning:` grosses textures, valeur de l'app de référence, `001-…` flux 1 point 7) | 256 Mio à 64 Gio | octets | utilisateur | immédiat | — |
+| `cook.workers.memory_min_bytes` | entier | 2 Gio (`reasoning:` la plus grosse entrée de la première version, une source de 16 384² texels RGBA en demi-flottants, pèse 2 Gio ; borne de départ affinée par `bench/cmp-cuisson`) | 256 Mio à 64 Gio | octets | utilisateur | immédiat | — |
 | `cook.editor_reserved_cores` | entier ou `auto` | `auto` : 1 si cœurs ≤ 4, sinon 2 | 0 à cœurs − 1 | cœurs | utilisateur | immédiat | — |
 | `import.workers.count` | entier ou `auto` | `auto` = max(1, cœurs ÷ 4) (Unity, `004-…` §2 ; à mesurer, `bench/import-isole`) | 1 à `import.workers.max` | — | utilisateur | immédiat | — |
 | `import.workers.max` | entier | 16 | 1 à 256 | — | utilisateur | immédiat | — |
@@ -281,19 +302,22 @@ Règle : `docs/regles/10-tout-reglable.md`. Défauts « à mesurer » : le banc 
 | `registry.memory_max_bytes` | entier ou `auto` | `auto` = ⅛ de `memory.allowed_bytes` | — | octets | utilisateur | immédiat | — |
 | `registry.journal.compact_bytes` | entier | 64 Mio (à mesurer, `bench/index-assets`) | 1 Mio à 4 Gio | octets | moteur | immédiat | — |
 | `registry.store` | énuméré | `snapshot_journal` (à mesurer contre `redb`, `bench/index-assets`) | `snapshot_journal`, `redb` | — | moteur | rechargement | — |
-| `asset.find.batch` | entier | 1 024 (taille de lot de l'app de référence, flux 6) | 64 à 65 536 | résultats | utilisateur | immédiat | — |
-| `scan.threads` | entier ou `auto` | `auto` = min(8, cœurs) sous macOS ; cœurs ÷ 2 ailleurs (`006-…` §4 ; à mesurer) | 1 à 64 | fils | utilisateur | immédiat | — |
+| `asset.find.batch` | entier | 1 024 (`reasoning:` un lot de 1 024 identités tient en 16 Kio, une page d'Apple ; borne de départ affinée par `bench/index-assets`) | 64 à 65 536 | résultats | utilisateur | immédiat | — |
+| `scan.threads` | entier ou `auto` | `auto` = min(8, cœurs) sous macOS ; min(32, cœurs ÷ 2) ailleurs (`006-…` §4 ; à mesurer) | 1 à 32 | fils | utilisateur | immédiat | — |
 | `scan.poll_s` | entier | 30 (`PollWatcher` de `notify`) | 1 à 3 600 | s | utilisateur | immédiat | — |
 | `scan.batch` | entier | 4 096 | 64 à 10⁶ | entrées | moteur | immédiat | — |
 | `scan.hash_inflight_bytes` | entier | 256 Mio | 1 Mio à 16 Gio | octets | utilisateur | immédiat | — |
 | `scan.same_second_margin_ms` | entier ou `auto` | `auto` (résolution lue du volume : 0, 2 000, ou « toujours » sur réseau) | 0 à 10 000 | ms | projet | immédiat | — |
-| `watch.settle_ms` | entier | 500 (à mesurer, `bench/surveillance-pertes` ; l'app de référence : 3 000) | 0 à 60 000 | ms | utilisateur | immédiat | — |
+| `watch.settle_ms` | entier | 500 (borne de départ à nous : le contrôle après lecture rattrape une écriture plus lente, partie 011 §3.16.1 ; affinée par `bench/surveillance-pertes`) | 0 à 60 000 | ms | utilisateur | immédiat | — |
 | `watch.stable_probe_ms` | entier | 100 | 10 à 10 000 | ms | utilisateur | immédiat | — |
 | `watch.latency_ms` | entier | 50 (à mesurer) | 0 à 2 000 | ms | utilisateur | rechargement | — |
 | `watch.queue_slots` | entier | 65 536 | 1 024 à 2²⁰ | événements | moteur | rechargement | — |
 | `watch.max_roots` | entier | 16 | 1 à 256 | racines | moteur | rechargement | — |
 | `watch.windows_buffer_bytes` | entier | 65 536 (limite des partages, `006-…` §2.2) | 4 096 à 1 Mio | octets | moteur | rechargement | — |
 | `watch.windows_safety_scan_s` | entier | 600 | 0 à 86 400 | s | utilisateur | immédiat | — |
+| `watch.macos_safety_scan_s` | entier | 600 (DEC-295 (2) : passage régulier et borné sur les racines FSEvents ; partie 011, §3.15.1) | 60 à 86 400 | s | utilisateur | immédiat | — |
+| `watch.linux_safety_scan_s` | entier | 3 600 | 0 à 86 400 | s | utilisateur | immédiat | — |
+| `watch.safety_scan_files_per_s` | entier | 20 000 (`reasoning:` 10⁵ fichiers en 5 s de fond ; à mesurer, `bench/balayage-demarrage`) | 100 à 10⁷ | fichiers par s | utilisateur | immédiat | — |
 | `cook.store.dir` | chemin | `<cache>/t3dd/cook/<projet>/store` | — | — | utilisateur | rechargement | — |
 | `cook.store.max_bytes` | entier ou `auto` | `auto` = min(64 Gio, 10 % du volume) (à mesurer) | 1 Gio à 16 Tio | octets | utilisateur | immédiat | — |
 | `cook.store.low_water` | réel | 0,9 | 0,5 à 0,99 | fraction | utilisateur | immédiat | — |
@@ -301,14 +325,16 @@ Règle : `docs/regles/10-tout-reglable.md`. Défauts « à mesurer » : le banc 
 | `cook.store.traces_per_key` | entier | 4 | 1 à 64 | résultats | moteur | immédiat | — |
 | `cook.store.clone` | énuméré | `auto` (`off` sous Windows : clonage « non testé » selon `reflink-copy`) | `auto`, `on`, `off` | — | utilisateur | immédiat | — |
 | `cook.team_cache.url` | texte | vide (aucun cache d'équipe) | — | — | projet | immédiat | — |
+| `cook.team_cache.write_token` | secret (texte) | vide ; lu seulement dans l'environnement de la CI (`T3DD_COOK_CACHE_TOKEN`), jamais écrit dans le projet ni dans un fichier de réglages ; `setting.get` rend « posé » ou « absent », jamais la valeur | — | — | machine (CI) | immédiat | — |
+| `cook_cache.max_bytes` | entier | 500 Gio (`reasoning:` un serveur d'équipe tient plusieurs branches d'un gros projet ; borne de départ à nous, affinée par `bench/cuisson-cache`) | 1 Gio à 1 Pio | octets | serveur `t3dd-cook-cache` | immédiat | — |
 | `cook.team_cache.trusted_signers` | liste de clés | vide | — | — | projet | immédiat | — |
-| `cook.team_cache.slow_ms` | entier | 60 (valeur de l'app de référence, `001-…` §6 ; à mesurer) | 1 à 10 000 | ms | utilisateur | immédiat | — |
+| `cook.team_cache.slow_ms` | entier | 60 (borne de départ à nous : au-delà, attendre une petite sortie coûte plus que la refaire en N1 ; affinée par `bench/cuisson-cache`) | 1 à 10 000 | ms | utilisateur | immédiat | — |
 | `cook.team_cache.share_fast` | booléen | faux | — | — | projet | immédiat | — |
 | `cook.verify.sample` | réel ou `auto` | `auto` : 1,0 sous 10⁴ actions, 0,05 au-delà | 0 à 1 | fraction | projet | immédiat | — |
 | `cook.release.require_control` | booléen | vrai (DEC-332) | — | — | projet | immédiat | — |
 | `cook.release.key_seed`, `cook.release.key_file` | chemins | vides (livraison refusée sans eux, comme les shaders) | — | — | utilisateur (hors dépôt) | immédiat | — |
 | `cook.release.encrypt` | booléen | faux | — | — | projet | build | — |
-| `cook.release.cultures` | liste | la langue source | — | — | projet | build | — |
+| `cook.release.cultures` | liste | la langue source (la seule qui existe tant qu'aucune traduction n'est écrite) | — | — | projet | build | — |
 | `cook.release.registry_tags` | table sorte → étiquettes | vide | — | — | projet | build | — |
 | `cook.release.probe_min`, `.probe_max` | entiers | 8 ; 32 (F-17) | 1 à 256 | étendues | projet | build | — |
 | `cook.release.texture_level` | énuméré | `final` | `fast`, `final` | — | projet | build | — |
@@ -316,13 +342,13 @@ Règle : `docs/regles/10-tout-reglable.md`. Défauts « à mesurer » : le banc 
 | `cook.release.keep` | entier | 2 | 0 à 100 | livraisons | utilisateur | immédiat | — |
 | `cook.pack.zstd_level` | entier par niveau | 19 en `final`, 3 sinon (à mesurer, `bench/codecs-blocs`) | 1 à 22 | — | projet | build | — |
 | `cook.pack.zstd_frame_blocks` | entier par sorte | 4 (DEC-329 ; le banc de 017 fixe) | 1 à 4 | blocs | projet | build | — |
-| `cook.pack.min_gain_bytes`, `.min_gain_ratio` | entier ; réel | 1 024 ; 0,05 (valeurs de l'app de référence, à mesurer) | 0 à 10⁶ ; 0 à 1 | octets ; fraction | projet | build | — |
+| `cook.pack.min_gain_bytes`, `.min_gain_ratio` | entier ; réel | 16 384 (= `F_ALIGN` : un gain plus petit qu'un bloc d'alignement ne raccourcit souvent ni le fichier ni la lecture) ; 0,05 (borne de départ à nous) ; tous deux affinés par `bench/codecs-blocs` | 0 à 10⁶ ; 0 à 1 | octets ; fraction | projet | build | — |
 | `cook.pack.dictionaries` | énuméré | `off` | `off`, `per_kind` | — | projet | build | — |
 | `cook.pack.max_probe` | entier | 16 | 1 à 256 | comparaisons | moteur | build | — |
 | `cook.texture.preview_gpu` | booléen | vrai | — | — | utilisateur | immédiat | — |
 | `cook.texture.preview_adapter` | entier ou `auto` | `auto` (la carte qui ne présente pas l'éditeur, sinon celle-ci) | — | — | utilisateur | rechargement | — |
 | `cook.texture.background_final` | booléen | vrai | — | — | utilisateur | immédiat | — |
-| `cook.texture.bc_rdo_lambda` | réel par usage | 1,0 en couleur, 0,5 en normales (à mesurer ; l'app de référence : 30 sur son échelle) | 0 à 100 | — | projet | build | — |
+| `cook.texture.bc_rdo_lambda` | réel par usage | 1,0 en couleur, 0,5 en normales, sur l'échelle de `bc7enc_rdo` (la même valeur dans la partie 014, §3.42 ; à mesurer, `bench/encodeurs-textures`) | 0 à 100 | — | projet | build | — |
 | `cook.texture.astc_rdo_lambda` | réel par usage | 20 en couleur, 10 en normales (conseil des auteurs d'astc-encoder) | 0 à 100 | — | projet | build | — |
 | `cook.texture.astc_block_color` | énuméré | 6×6 (à mesurer) | 4×4 à 12×12 | — | plateforme | build | — |
 | `cook.texture.max_size` | entier | 8 192 | 1 à 16 384 | texels | plateforme | build | — |
@@ -333,8 +359,11 @@ Règle : `docs/regles/10-tout-reglable.md`. Défauts « à mesurer » : le banc 
 | `cook.texture.uncompressed_max_texels` | entier | 32 | 0 à 1 024 | texels | projet | build | — |
 | `cook.texture.conditioning` | énuméré | `auto` (la plus petite après zstd) | `off`, `auto`, `always` | — | projet | build | — |
 | `cook.scene.chunk_objects` | entier | 4 096 (à mesurer, `bench/cuisson-formats`) | 64 à 10⁶ | objets | projet | build | — |
-| `cook.sound.chunk_max_bytes` | entier | 262 144 (app de référence, à mesurer) | 4 096 à 16 Mio | octets | plateforme | build | — |
-| `cook.sound.chunk_warn` | entier | 32 | 1 à 10⁴ | morceaux | projet | build | — |
+| `cook.sound.chunk_max_bytes` | entier | 262 144 (= la borne de F-6 : une étendue zstd ≤ 256 Kio décodés, un morceau par étendue ; affinée par banc) | 4 096 à 262 144 | octets | plateforme | build | — |
+| `cook.sound.chunk_warn` | entier | 32 (`reasoning:` 32 morceaux de 256 Kio = 8 Mio, au-delà un son devrait être de la musique en flux) | 1 à 10⁴ | morceaux | projet | build | — |
+| `import.recipe.<format>` | liste ordonnée d'étapes de recette (une par format : `image`, `gltf`, `fbx`, `obj`, `usd`, `audio`, `font`, `fluent`) | l'étape par défaut de chaque format, enregistrée par son module (partie 014, §3.40) | étapes enregistrées | — | projet | immédiat (prochain import ou réimport) | — |
+| `import.image.usage_rules` | table suffixe de nom → usage | `_n` et `_normal` → normales ; `_r`, `_rough` → rugosité ; `_m`, `_mask` → masque ; `_ao` → occlusion ; sinon `albedo` | — | — | projet | immédiat (prochain import) | — |
+| `cook.texture.virtual` | booléen par recette | faux (réserve pour les textures virtuelles, P10) | — | — | projet | build | — |
 | `cook.sound.first_chunk_inline_ms` | entier | 500 (DEC-329 ; à mesurer) | 0 à 10 000 | ms | plateforme | build | — |
 | `cook.font.inline_max_bytes` | entier | 262 144 | 0 à 64 Mio | octets | projet | build | — |
 | `cook.text.pseudo` | booléen | faux | — | — | projet | build | — |
@@ -342,7 +371,7 @@ Règle : `docs/regles/10-tout-reglable.md`. Défauts « à mesurer » : le banc 
 | `cook_link.on_the_fly` | booléen | vrai | — | — | hôte | immédiat | — |
 | `cook_link.queue_slots` | entier | 1 024 | 16 à 65 536 | événements | hôte | rechargement | — |
 | `thumb.size_px` | entier | 256 | 32 à 1 024 | pixels | utilisateur | immédiat | — |
-| `editor.thumbnails.budget_ms` | réel | 1,0 (à mesurer ; l'app de référence : 5) | 0 à 16 | ms par image | utilisateur | immédiat | — |
+| `editor.thumbnails.budget_ms` | réel | 1,0 (borne de départ à nous : 12 % d'une image à 120 Hz, pris seulement au repos de la vue ; affinée par banc) | 0 à 16 | ms par image | utilisateur | immédiat | — |
 | `editor.thumbnails.atlas_slots` | entier | 1 024 | 64 à 16 384 | places | utilisateur | rechargement | — |
 
 Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
@@ -351,7 +380,7 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 |-----------|--------|--------|
 | `F_ALIGN` | 16 384 | format (F-10) ; changer = nouvelle version du format |
 | taille d'un bloc logique | 65 536 | format (T-IO-6) |
-| tailles des structures (`ExtentEntry` 96, `PackageEntry` 64, en-tête 256) | — | format |
+| tailles des structures (`ExtentEntry` 96, `PackageEntry` 64, `Slot` 24, en-tête du conteneur 512, en-tête de l'index 128, `AssetEntry` de l'index 160) | — | format |
 | magiques et versions des formats (`T3DDCTNR`, `T3IX`, `T3TX`, fichier d'identité `format = 1`) | — | format |
 | noms des dossiers protégés de macOS | Desktop, Documents, Downloads, `Library/Mobile Documents` | fixés par le système, pas par nous |
 | préfixe de la clé d'action (`t3dd.action.v1`) | — | format de la clé |
