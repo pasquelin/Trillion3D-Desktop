@@ -843,3 +843,17 @@ Questionnaire sur `030-terrain-et-vegetation/001-etude-reference.md` (section 14
 | Ombre de l'herbe lointaine | texture d'ombre posée sur le sol au-delà de la portée des brins ; à accorder avec la spec 024 |
 
 Précision de l'agent qui conduit sur DEC-338 : la troisième relecture de la spec 017 a trouvé `AssetHandle` déjà défini dans `t3dd_ecs` (`crates/t3dd_ecs/src/identity/mod.rs`, design validé `004-monde-entites-et-composants`). La question posée au mainteneur ignorait ce type. Pour ne pas faire de doublon, `t3dd_asset` réexporte `t3dd_ecs::AssetHandle` et ne le redéfinit pas ; la table des résidents reste dans `t3dd_streaming`.
+
+## DEC-343 — jeu livré : réponses (2026-12-18)
+
+Questionnaire sur `023-jeu-livre-au-joueur/001-etude-reference.md` (section 14) et sur la recherche du 2026-12-18 (parties 022 et 023).
+
+| Question | Réponse |
+|---|---|
+| Q-6, Q-7, Q-8, Q-10, Q-11, Q-12 | toutes les recommandations prouvées : zstd niveau 19 en production, codeur épinglé, assets du premier affichage bruts ou en LZ4 ; un petit index racine et un index par partie ; un seul binaire en trois niveaux (`test`, `controle`, `production`), contrôle local de la notarisation ; rapport de plantage local toujours écrit, envoi seulement après accord, aucune adresse par défaut ; profil Mac « direct » par défaut, « direct + Steam » et « magasin » nommés ; seuls les réglages déclarés modifiables par le joueur sont lus |
+| Q-13 correctifs | réponse du mainteneur : « comment font les autres, c'est quoi les meilleures techniques modernes et sûres ? » ; la recherche compare et recommande |
+| Q-15 signature Windows | réponse du mainteneur : « c'est un réglage que l'utilisateur choisit ? » ; oui : un réglage du projet ; le moteur prend en charge Azure Artifact Signing et un certificat classique ; aucun défaut imposé |
+| Q-16 mods sur Mac | interprétés par défaut ; aucun droit de mémoire exécutable ; compilation à la volée en option mesurée |
+| Q-17 plantages sur ARM | couverts maintenant : `minidump-writer` ; API du système en crate-frontière pour Windows ARM64 |
+| Q-18 signature et notarisation sur Mac | outils d'Apple, enveloppés par notre commande |
+| Q-19 données sur Mac | hors de l'application dans le profil direct |
