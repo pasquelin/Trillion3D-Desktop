@@ -2541,9 +2541,7 @@ pub(super) mod tests {
     fn a_panic_caught_by_a_node_leaves_no_application_mark() -> Result<(), TaskError> {
         let _alone = FAULTS_ALONE.locked();
         let (scheduler, mut me) = one_frame_worker()?;
-        let slot = scheduler
-            .reserve_graph_slot()
-            .map_err(|_| TaskError::Stopping)?;
+        let slot = crate::test_support::reserved_slot(&scheduler);
         crate::test_support::installed(
             &scheduler,
             slot,

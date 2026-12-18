@@ -1998,9 +1998,7 @@ mod tests {
     ) {
         let (scheduler, mut me) =
             attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = crate::test_support::reserved_slot(&scheduler);
         crate::test_support::installed(&scheduler, slot, GraphSpec::new("test", nodes));
         let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
             panic!("refused");
@@ -2106,9 +2104,7 @@ mod tests {
             t3dd_base::test_support::TEST_MODULE,
             NodeKind::Milestone,
         ));
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = crate::test_support::reserved_slot(&scheduler);
         crate::test_support::installed(&scheduler, slot, GraphSpec::new("test", nodes));
         (scheduler, me, slot)
     }
@@ -2420,9 +2416,7 @@ mod tests {
     #[test]
     fn an_armed_start_refused_names_its_cause() {
         let (scheduler, mut me, first) = with_milestone();
-        let Ok(second) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let second = crate::test_support::reserved_slot(&scheduler);
         crate::test_support::installed(
             &scheduler,
             second,

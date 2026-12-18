@@ -6,7 +6,6 @@
 //! In a program of its own: it reads the journal of the process.
 
 mod applied;
-mod graph_slot;
 mod l5_common;
 mod l5_graphs;
 
