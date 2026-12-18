@@ -1,4 +1,4 @@
-# Brief — Nouveau moteur Rust à partir de la lecture du code l'app de référence
+# Brief — Nouveau moteur Rust à partir de la lecture du code de l'app de référence
 
 > **Document d'autorité.** Texte du mainteneur, repris tel quel (seule la mise en forme
 > des tableaux a été restaurée). Tous les autres documents du dépôt le précisent sans

@@ -146,7 +146,7 @@ conformité les relit.
 - Écrire du code dans une crate dont le design n'est pas `VALIDÉ`.
 - Remplir un bloc « Validation » ou écrire `Statut : VALIDÉ`.
 - Enchaîner sur le chantier suivant.
-- Copier, traduire ou paraphraser du code l'app de référence ; faire entrer un nom de fichier ou de
+- Copier, traduire ou paraphraser du code de l'app de référence ; faire entrer un nom de fichier ou de
   symbole de l'app de référence dans le dépôt.
 - Faire pareil que l'app de référence : reprendre sa structure, son découpage, ses noms.
 - Nommer ou citer de l'app de référence dans le moteur : code, fichiers, commandes, messages.

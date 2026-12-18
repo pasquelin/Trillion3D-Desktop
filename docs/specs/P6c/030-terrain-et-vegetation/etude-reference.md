@@ -406,7 +406,7 @@ Règle : `docs/regles/09-tout-pilotable.md`.
 | Cartes d'herbe en attente de rendu | lecture | code | non | |
 | Événements « terrain modifié », « cellule chargée » | événement | code | non | |
 
-Valeurs figées dans le code l'app de référence qui gênent : taille de tuile de culling du terrain (4×4 mailles), nombre de lots par niveau de détail, 16 bits de hauteur, quatre couches par texture, branchement de l'arbre de feuillage (réglable en console mais pas par type), taille de tuile de simulation (réglable sur l'asset mais pas par volume), maximum de 32 couches d'édition.
+Valeurs figées dans le code de l'app de référence qui gênent : taille de tuile de culling du terrain (4×4 mailles), nombre de lots par niveau de détail, 16 bits de hauteur, quatre couches par texture, branchement de l'arbre de feuillage (réglable en console mais pas par type), taille de tuile de simulation (réglable sur l'asset mais pas par volume), maximum de 32 couches d'édition.
 
 ### 16.1 Herbe : actions, états et réglages à rendre pilotables (exigences de spec, seconde passe du 2026-12-15)
 

@@ -411,10 +411,8 @@ pub fn in_bench_results(path: &str) -> bool {
 
 /// The folder of the documentation.
 pub const DOCS: &str = "docs";
-/// The folder of the specs.
-pub const SPECS: &str = "docs/specs";
-/// The folder of the designs.
-pub const DESIGNS: &str = "docs/design";
+/// The folder of the specs (and, in each, of the designs and the studies).
+pub const SPECS: &str = crate::layout::SPECS_FOLDER;
 
 /// The folder of the crates.
 pub const CRATES: &str = "crates";

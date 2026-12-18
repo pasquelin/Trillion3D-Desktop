@@ -1,5 +1,5 @@
-//! The index of the specs, `docs/specs/README.md`, and the head of the specs of P1,
-//! `docs/specs/core.md`, written from the specs themselves (`dev.spec_index.generate`): their
+//! The index of the specs, `docs/specs/000-etudes-generales/index-des-etudes.md`, and the head of
+//! the specs of P1, `docs/specs/P1/001-core/etude-reference.md`, written from the specs themselves (`dev.spec_index.generate`): their
 //! defects, how serious, the defaults D1 to D16 they cite. Their fixed texts are the templates
 //! `templates/spec-index.md` and `templates/spec-head.md`, and the specs they list, in their
 //! order, are those of `templates/spec-order.txt`: change the templates, never the files they
@@ -9,14 +9,14 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::crate_map::{GenerateError, fill, read};
-use crate::sections::SPECS;
+use crate::layout::{REFERENCE_STUDY, SPECS_FOLDER};
 use crate::text::numbered_lines;
 
 /// The index, relative to the root of the repository.
-pub const SPEC_INDEX: &str = "docs/specs/README.md";
+pub const SPEC_INDEX: &str = "docs/specs/000-etudes-generales/index-des-etudes.md";
 
 /// The head of the specs of P1, relative to the root of the repository.
-pub const SPEC_HEAD: &str = "docs/specs/core.md";
+pub const SPEC_HEAD: &str = "docs/specs/P1/001-core/etude-reference.md";
 
 /// The fixed texts, with a line `@@<name>@@` where each generated part goes.
 const INDEX_TEMPLATE: &str = include_str!("../templates/spec-index.md");
@@ -88,24 +88,27 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); GENERATED_FILES]
     let order = ordered_specs();
     let mut specs = Vec::with_capacity(order.len());
     for (name, of_p1) in &order {
-        let path = format!("{SPECS}/{name}.md");
-        if !root.join(&path).is_file() {
+        let Some(folder) = spec_folder(root, name) else {
             return Err(GenerateError {
-                message: format!("spec absent: {path}"),
+                message: format!("spec absent: {SPECS_FOLDER}/<family>/<NNN>-{name}/{REFERENCE_STUDY}.md"),
             });
-        }
-        specs.push((*name, *of_p1, read(root, &path)?));
+        };
+        let path = format!("{folder}/{REFERENCE_STUDY}.md");
+        specs.push((*name, *of_p1, read(root, &path)?, folder));
     }
-    let read_specs: Vec<Spec<'_>> = specs.iter().map(|(_, _, text)| Spec::read(text)).collect();
+    let read_specs: Vec<Spec<'_>> = specs
+        .iter()
+        .map(|(_, _, text, _)| Spec::read(text))
+        .collect();
     let mut rows = String::new();
     let (mut defects, mut serious, mut words) = (0usize, 0usize, 0usize);
-    for ((name, _, text), spec) in specs.iter().zip(&read_specs) {
+    for ((name, _, text, folder), spec) in specs.iter().zip(&read_specs) {
         defects += spec.defects.len();
         serious += spec.serious();
         let word_count = word_count(text);
         words += word_count;
         rows.push_str(&format!(
-            "| [`{name}`]({name}.md) | {} | `{}-F#` | {} | {} | {} | {} | {} | {word_count} |\n",
+            "| [`{name}`](../{folder}/{REFERENCE_STUDY}.md) | {} | `{}-F#` | {} | {} | {} | {} | {} | {word_count} |\n",
             work_package(text),
             prefix(spec),
             spec.defects.len(),
@@ -134,7 +137,7 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); GENERATED_FILES]
     }
     default_rows.push_str(&format!("| {OUTSIDE_THE_LIST} | {outside} | |\n"));
     let mut serious_defects = String::new();
-    for ((name, of_p1, _), spec) in specs.iter().zip(&read_specs) {
+    for ((name, of_p1, _, _), spec) in specs.iter().zip(&read_specs) {
         if !of_p1 {
             continue;
         }
@@ -170,6 +173,38 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); GENERATED_FILES]
             fill(HEAD_TEMPLATE, &[("serious-defects", serious_defects)])?,
         ),
     ])
+}
+
+/// The folder of the spec `name`, from the folder of the specs, as `<family>/<NNN>-<name>`: the
+/// folder of a family that holds a folder of that name, after its number and its dash, with the
+/// study of the reference app in it. The first in the order of the names.
+fn spec_folder(root: &Path, name: &str) -> Option<String> {
+    let mut families: Vec<_> = std::fs::read_dir(root.join(SPECS_FOLDER))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .collect();
+    families.sort_by_key(std::fs::DirEntry::file_name);
+    for family in families {
+        let Ok(entries) = std::fs::read_dir(family.path()) else {
+            continue;
+        };
+        let mut folders: Vec<_> = entries.filter_map(Result::ok).collect();
+        folders.sort_by_key(std::fs::DirEntry::file_name);
+        for folder in folders {
+            let folder_name = folder.file_name().to_string_lossy().into_owned();
+            let named = folder_name.split_once('-').is_some_and(|(number, rest)| {
+                rest == name && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+            });
+            if named && folder.path().join(format!("{REFERENCE_STUDY}.md")).is_file() {
+                return Some(format!(
+                    "{}/{folder_name}",
+                    family.file_name().to_string_lossy()
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// How the defects of the specs cite the defaults of the brief, by the number of the default

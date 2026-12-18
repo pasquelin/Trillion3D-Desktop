@@ -3,7 +3,8 @@
 //! studied engine's form in a spec or a design is a warning. And in every file the repository
 //! lists, no local path of a machine: those live in `.ue-ref/`, never in the repository.
 
-use super::{DESIGNS, DOCS, Found, SPECS};
+use super::{DOCS, Found};
+use crate::layout::spec_doc;
 use crate::repository::File;
 use crate::text::{fence_language, is_fence, is_word_byte, numbered_lines};
 use crate::vocabulary_patterns::{
@@ -37,8 +38,9 @@ const NAME_ENDS: &[u8] = b"\"'`";
 /// as a C header after `header_stem_chars` characters (`dev.conformity.header_stem_chars`).
 pub fn file(file: &File, text: Option<&str>, header_stem_chars: usize, found: &mut Found) {
     let in_docs = file.under(DOCS);
-    let in_specs = file.under(SPECS);
-    let identifiers_warned = in_specs || file.under(DESIGNS);
+    let doc = spec_doc(&file.path);
+    let in_specs = doc.is_some_and(|doc| doc.is_spec_text());
+    let identifiers_warned = in_specs || doc.is_some_and(|doc| doc.is_design_text());
     let Some(text) = text else {
         return;
     };
@@ -59,7 +61,7 @@ pub fn file(file: &File, text: Option<&str>, header_stem_chars: usize, found: &m
                 "spec-code-block",
                 &file.path,
                 number,
-                "a code block in docs/specs/: a spec describes behaviours".to_owned(),
+                "a code block in a study of the reference app: a spec describes behaviours".to_owned(),
             );
         }
         if identifiers_warned {

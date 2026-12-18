@@ -1,4 +1,4 @@
-# Méthode de lecture du code l'app de référence
+# Méthode de lecture du code de l'app de référence
 
 > Autorité : `docs/00-brief.md`, section « Méthode de lecture du code UE ».
 > S'applique à tout agent qui ouvre le source : le lecteur-spec d'abord, mais aussi

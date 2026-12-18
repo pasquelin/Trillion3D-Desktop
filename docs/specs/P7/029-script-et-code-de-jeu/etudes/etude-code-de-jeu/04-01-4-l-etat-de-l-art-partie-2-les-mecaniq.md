@@ -162,7 +162,7 @@ précis) :
   doit être refusée avec un message clair, et une sauvegarde migrée n'est réécrite qu'à la
   prochaine sauvegarde (source : wiki d'Ultimate Save System) ; chez l'app de référence, la migration
   doit être réécrite sur disque faute de quoi elle rejoue à chaque lancement (source :
-  billet de uhiyama-lab, sur le jeu de sauvegarde l'app de référence).
+  billet de uhiyama-lab, sur le jeu de sauvegarde de l'app de référence).
 - **Format** : un format texte tolère mieux le glissement de version (sections inconnues
   sautées, défauts) qu'un binaire brut (source : synthèse des notes de Tim Cain, sur un
   miroir de wiki).

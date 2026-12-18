@@ -179,7 +179,7 @@ sous Mac) seraient demandés **à ce moment-là**, avec leur dossier, et pas val
 commencer un glisser n'en demande aucun. Dit dans le résumé ; le mainteneur peut demander de garder le
 glisser de l'interface partout jusqu'à l'éditeur complet.
 
-**Question 12. Sept sujets n'ont pas été lus dans le code l'app de référence avant ce plan : la saisie de texte,
+**Question 12. Sept sujets n'ont pas été lus dans le code de l'app de référence avant ce plan : la saisie de texte,
 le copier-coller, qui reçoit la souris et le clavier (l'interface, le jeu, ou les deux), les listes et les arbres, les
 styles, l'écriture de droite à gauche, l'accessibilité. Les faire lire ?** (Les menus, les fenêtres
 qui s'ouvrent et le glisser-déposer de son éditeur ont été lus le 30 novembre.) Ce que ça change :

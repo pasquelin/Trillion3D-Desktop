@@ -124,7 +124,7 @@ coût pour les impacts ; (c) FLAC et WAV acceptés à l'import, recodés au cook
 bibliothèques existantes ; (e) décodeurs en Rust sûr, dans un module `audio-codecs` : on part de `lewton` et `claxon`
 (MIT ou Apache-2.0) et on **mesure** les trois décodeurs Opus jeunes contre la référence C (banc B-AUD-5) avant de
 choisir « garder, corriger ou écrire le nôtre depuis la RFC 6716 » `[inférence]`. La référence en C est sous BSD-3 : la lire
-est permis, le code l'app de référence est sans rapport.
+est permis, le code de l'app de référence est sans rapport.
 
 ### 2.4 Son spatial : HRTF, binaural, ambisonique, objets
 

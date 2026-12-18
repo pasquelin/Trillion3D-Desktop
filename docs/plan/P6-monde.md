@@ -100,7 +100,7 @@ commandes.
 - Quand le streaming est en retard, le jeu est gelé par une vidange synchrone des
   chargements.
 - Par défaut, le serveur garde toutes les cellules actives.
-- Le grand monde l'app de référence est hybride : double précision en jeu, simple précision côté
+- Le grand monde de l'app de référence est hybride : double précision en jeu, simple précision côté
   GPU avec décalage par tuile. Le recentrage d'origine hérité est sans lien avec la
   partition du monde.
 - L'hystérésis se réduit à une quantification de la position de la source : aucun écart

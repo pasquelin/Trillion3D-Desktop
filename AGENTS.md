@@ -63,7 +63,7 @@ il décrit une apparence, pas une logique.
 
 ## Ce qui ne doit jamais entrer dans le dépôt
 
-- Du code l'app de référence, même une ligne ; des commentaires de l'app de référence recopiés ou traduits.
+- Du code de l'app de référence, même une ligne ; des commentaires de l'app de référence recopiés ou traduits.
 - Des noms de fichiers, de classes, de fonctions ou de variables de l'app de référence.
 - Une structure de classes calquée sur l'app de référence.
 - Une dépendance GPL, LGPL, MPL ou CDLA : seules les licences permissives de la liste

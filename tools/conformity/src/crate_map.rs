@@ -47,8 +47,6 @@ const LAYERS: &[&str] = &[
     "Applications et outils",
 ];
 
-/// The folder of the designs, left out of a design's path in the map.
-const DESIGN_FOLDER: &str = "docs/design/";
 
 /// What starts a comment line of the table.
 const TABLE_COMMENT: &str = "#";
@@ -229,7 +227,8 @@ pub fn generate(root: &Path) -> Result<String, GenerateError> {
                 .iter()
                 .filter(|row| row.layer == number && row.work_package == *work_package)
             {
-                let design = row.design.strip_prefix(DESIGN_FOLDER).unwrap_or(row.design);
+                // The map names a design by its file, not by the folders it lies in.
+                let design = row.design.rsplit('/').next().unwrap_or(row.design);
                 layers.push_str(&format!(
                     "| `{}` | {} | `{design}` | {} |\n",
                     row.name, row.work_package, row.description

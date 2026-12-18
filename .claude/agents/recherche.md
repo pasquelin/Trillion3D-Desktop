@@ -21,4 +21,4 @@ Rappels non négociables :
 - Tu n'écris que l'étude demandée dans `docs/references/` et, si on te le demande, la carte
   `docs/specs/000-etudes-generales/etat-de-l-art.md`. Ni design, ni spec, ni code, ni commit.
 - Ni cargo, ni build, ni banc : un banc peut mesurer sur la machine.
-- Rien venu du code l'app de référence ; l'app de référence se nomme seulement pour comparer.
+- Rien venu du code de l'app de référence ; l'app de référence se nomme seulement pour comparer.
