@@ -32,7 +32,7 @@ pub use idle::FrameIdleSettings;
 pub use publish::{
     COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings,
     FrameOutputRateSettings, FramePublishProbeSettings, FramePublishSettings, OUTPUT_RATE_LOWEST,
-    PUBLISH_SETS, PUBLISH_THREADS_MOST, output_rate_within_bounds, publish_threads,
+    PUBLISH_SETS, PUBLISH_THREADS_MOST, publish_threads,
 };
 pub use service::{
     FrameFamilyBudgets, FrameFamilySettings, FrameReloadSettings, FrameServiceSettings,

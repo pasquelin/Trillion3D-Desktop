@@ -24,8 +24,8 @@ use t3dd_frame::clock::SimClock;
 use t3dd_frame::publish::CpuInterpolated;
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_module::{
-    HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
+    RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
@@ -505,7 +505,6 @@ impl ModuleDefinition for DemoModule {
         Ok(Box::new(Prepared {
             rules: DemoRules::of(&settings, None),
             output: TrialOutput::new(account, opener.service_requester()),
-            opener: opener.clone(),
         }))
     }
 }
@@ -515,7 +514,6 @@ impl ModuleDefinition for DemoModule {
 struct Prepared {
     rules: DemoRules,
     output: TrialOutput,
-    opener: ModuleOpener,
 }
 
 /// What refuses an installation, the world's refusal named.
@@ -554,16 +552,14 @@ impl PreparedModule for Prepared {
         output.resource(HeldResource::of::<RulesLook>(LOOK_RESOURCE));
         Ok(Box::new(Running {
             output: self.output,
-            opener: self.opener,
         }))
     }
 }
 
-/// The module running: its state is in the world, but the stage of trial and what asks its
+/// The module running: its state is in the world, but the stage of trial, which asks its
 /// service.
 struct Running {
     output: TrialOutput,
-    opener: ModuleOpener,
 }
 
 impl RunningModule for Running {
@@ -576,10 +572,7 @@ impl RunningModule for Running {
         let Some(board) = ctx.output else {
             return;
         };
-        let sizes = TrialSizes::of_world(ctx.world);
-        if self.output.serve(board, &sizes) {
-            self.opener.request_service();
-        }
+        self.output.serve(board, &TrialSizes::of_world(ctx.world));
     }
 
     /// Ends the movers, so that a module switched off leaves no swarm frozen in the world, then

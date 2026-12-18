@@ -54,8 +54,8 @@ use crate::commands::{
 use crate::commands::{StepHold, apply_order, view_of};
 use crate::history::{
     FRAME_HISTORY, HistoryLimits, HistoryPost, HistoryWaits, ImageHistory, ImageRecord,
-    PrintHistory, PrintRecord, QuotaHistory, QuotaRecord, StepHistory, case_rank, images_for,
-    steps_for,
+    PrintHistory, PrintRecord, QuotaHistory, QuotaRecord, StepHistory, case_rank, every_ticks,
+    images_for, steps_for,
 };
 use crate::idle::{
     AwakeBy, ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes,
@@ -66,8 +66,8 @@ use crate::publish::{ConsumerTracks, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
-    FrameHistorySettings, FrameOutputSettings, FrameRunSettings, FrameServiceSettings,
-    FrameTimeSettings, OutputBoardSettings, read_copy,
+    FrameFingerprintSettings, FrameHistorySettings, FrameOutputSettings, FrameRunSettings,
+    FrameServiceSettings, FrameTimeSettings, OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
@@ -2687,8 +2687,8 @@ impl FrameConductor {
             .print_history
             .get_or_set(usize::from(id.to_raw()), || Arc::new(HistoryPost::new()))
         {
-            let every = crate::history::every_ticks(world)
-                .unwrap_or(crate::settings::FrameFingerprintSettings::default().every_ticks);
+            let every =
+                every_ticks(world).unwrap_or(FrameFingerprintSettings::default().every_ticks);
             history.with_prints(PrintHistory::new(steps, every, Arc::clone(post)));
         }
         Some((history, steps))

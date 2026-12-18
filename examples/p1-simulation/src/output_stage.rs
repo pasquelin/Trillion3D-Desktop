@@ -32,7 +32,9 @@ use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{AtomicRate, ErrorCode, HasErrorCode, MS_PER_SECOND, Nanos, Rate, TrackId};
+use t3dd_base::{
+    AtomicRate, ErrorCode, HasErrorCode, MS_PER_SECOND, NS_PER_SECOND, Nanos, Rate, TrackId,
+};
 use t3dd_collections::{BoundedQueue, ContentHash, ContentHasher};
 use t3dd_ecs::World;
 use t3dd_frame::cadence::{CadenceInputs, OutputCadence, StageRules, choose_cadence};
@@ -80,9 +82,6 @@ const ONE_BOX: NonZeroUsize = NonZeroUsize::MIN;
 /// instance (one `u32`), the position (three `f64`), the rotation (four `f32`) and the scale
 /// (three `f32`).
 const PRINT_BYTES: usize = 4 + 3 * 8 + 4 * 4 + 3 * 4;
-
-/// Fixed (math): nanoseconds in a second.
-const NS_PER_SECOND: u64 = 1_000_000_000;
 
 /// The fingerprint of the transforms one image showed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -193,6 +192,9 @@ struct ImageState {
     interpolation: CpuInterpolation,
     /// The transforms shown by the image.
     shown: FrameBuffer<InterpolatedTransform>,
+    /// The bytes of the transforms shown, hashed in one piece: the hasher works on many blocks
+    /// at once only on a long piece.
+    print_bytes: FrameBuffer<[u8; PRINT_BYTES]>,
     /// The newest step taken, and the anchor of its lot.
     newest: Option<(SimClock, RealAnchor)>,
     /// The images starved, as counted after the image before.
@@ -222,8 +224,9 @@ impl TrialSizes {
         let sim = world_copy::<FrameSimSettings>(world, FrameSimSettings::DECL);
         let history = world_copy::<FrameHistorySettings>(world, FrameHistorySettings::DECL);
         let demo = world_copy::<DemoSettings>(world, DemoSettings::DECL);
-        let images =
-            u64::from(history.span_ms) * u64::from(history.image_rate_ceiling_hz) / MS_PER_SECOND;
+        // Rounded up, as the history of the images counts them.
+        let images = (u64::from(history.span_ms) * u64::from(history.image_rate_ceiling_hz))
+            .div_ceil(MS_PER_SECOND);
         let movers = u64::from(demo.spawn_per_step) * u64::from(demo.lifespan_steps);
         let pipeline = world_copy::<FramePipelineSettings>(world, FramePipelineSettings::DECL);
         let clock = TrackClockSettings {
@@ -288,29 +291,23 @@ struct TrialStage {
 impl OutputStage for TrialStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
         let asked = core::mem::take(&mut self.asked);
-        let Some(rate) = self.cadence else {
-            // No cadence of its own: its first image, and those the system asks.
-            if asked || !self.first_done {
-                self.first_done = true;
-                return Some(ImageRequest {
-                    redraw: asked,
-                    ..ImageRequest::at(now)
-                });
+        if let Some(rate) = self.cadence {
+            let next = *self.next.get_or_insert(now.0);
+            if now.0 < next && !asked {
+                return None;
             }
-            return None;
-        };
-        let next = *self.next.get_or_insert(now.0);
-        if now.0 < next && !asked {
+            // One period on, never in the past: a late image skips the periods it missed.
+            let period = period_ns(rate);
+            let following = next.saturating_add(period);
+            self.next = Some(if following <= now.0 {
+                now.0.saturating_add(period)
+            } else {
+                following
+            });
+        } else if !asked && self.first_done {
+            // No cadence of its own: its first image, and those the system asks.
             return None;
         }
-        // One period on, never in the past: a late image skips the periods it missed.
-        let period = period_ns(rate);
-        let following = next.saturating_add(period);
-        self.next = Some(if following <= now.0 {
-            now.0.saturating_add(period)
-        } else {
-            following
-        });
         self.first_done = true;
         Some(ImageRequest {
             redraw: asked,
@@ -408,15 +405,14 @@ impl RootNode {
                 state.newest = Some((step.clock, real));
             }
         }
-        if let Some((newest, _)) = state.newest
-            && let Some(steps) = self.shared.steps.load()
-        {
+        let steps = self.shared.steps.load();
+        if let (Some((newest, _)), Some(steps)) = (state.newest, steps) {
             let length = newest.end.0.saturating_sub(newest.start.0);
             if !fits(length, steps) {
                 self.shared.ask_steps_again(length);
             }
         }
-        if let (Some(cadence), Some(steps)) = (self.shared.cadence.load(), self.shared.steps.load())
+        if let (Some(cadence), Some(steps)) = (self.shared.cadence.load(), steps)
             && state.chosen_for != Some((cadence, steps))
         {
             if state.chosen_for.is_none_or(|(_, before)| before != steps) {
@@ -498,7 +494,7 @@ struct PrintNode {
 }
 
 /// The bytes of `shown` in its fingerprint, little-endian.
-fn print_bytes(shown: &InterpolatedTransform) -> [u8; PRINT_BYTES] {
+fn transform_bytes(shown: &InterpolatedTransform) -> [u8; PRINT_BYTES] {
     let mut bytes = [0_u8; PRINT_BYTES];
     let mut at = 0;
     let mut put = |part: &[u8]| {
@@ -523,13 +519,18 @@ fn print_bytes(shown: &InterpolatedTransform) -> [u8; PRINT_BYTES] {
 impl PrintNode {
     /// The fingerprint of the image `image`.
     fn print(&self, image: u64) {
-        let Some(state) = self.shared.take_box() else {
+        let Some(mut state) = self.shared.take_box() else {
             return;
         };
-        let mut hasher = ContentHasher::new();
-        for shown in state.shown.iter() {
-            hasher.update(&print_bytes(shown));
+        let ImageState {
+            shown, print_bytes, ..
+        } = &mut *state;
+        print_bytes.recycle();
+        for transform in shown.iter() {
+            print_bytes.push(transform_bytes(transform));
         }
+        let mut hasher = ContentHasher::new();
+        hasher.update(print_bytes.as_flattened());
         let print = ShownPrint {
             image,
             newest_step: state.newest.map(|(clock, _)| clock.tick.0),
@@ -589,9 +590,16 @@ impl TrialOutput {
     }
 
     /// Deposits the stage once on `board`, made for `sizes`, then follows the rate of the steps:
-    /// at a service of the module of the game, off the image. Whether the module asks to be served
-    /// again: the board full, its compiler not lent yet, the answer of the board not come.
-    pub fn serve(&mut self, board: &OutputBoard, sizes: &TrialSizes) -> bool {
+    /// at a service of the module of the game, off the image. Asks the service of the module
+    /// again while the board is full, its compiler not lent yet, or its answer not come.
+    pub fn serve(&mut self, board: &OutputBoard, sizes: &TrialSizes) {
+        if self.deposit(board, sizes) {
+            self.service.request();
+        }
+    }
+
+    /// `serve` without the request: whether the module asks to be served again.
+    fn deposit(&mut self, board: &OutputBoard, sizes: &TrialSizes) -> bool {
         if let Some(shared) = &self.shared {
             shared.steps.store(sizes.steps);
         }
@@ -689,6 +697,7 @@ fn image_state(account: MemoryAccount, sizes: &TrialSizes) -> Result<ImageState,
             sizes.pending_steps,
         ),
         shown: FrameBuffer::new(account, sizes.movers),
+        print_bytes: FrameBuffer::new(account, sizes.movers),
         newest: None,
         starved_before: 0,
     })

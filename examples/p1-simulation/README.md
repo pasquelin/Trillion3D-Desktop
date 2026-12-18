@@ -46,8 +46,7 @@ cargo test -p p1-simulation
   (`scripts/frame-lockstep.jsonl`: the main track passed to `lockstep` at step 120, once the
   stage of trial is there) played on one worker then on eight, the duration of each step drawn
   at random, shows the same fingerprint for each image, skips none and drops no time. The test
-  plays 10⁴ images; `lockstep_output_is_a_function_of_image_number_full`, run by its name
-  (`cargo test -p p1-simulation --test replay -- --ignored`), plays the 10⁵ of the design.
+  plays the 10⁵ images of the design at each run.
 - `tests/commands_end_to_end.rs` and `tests/shipped_outputs.rs`: empty until the lot
   `commandes-L8` writes them (the commands from end to end by the terminal, MCP and UTCP; what
   each output ships of the commands).

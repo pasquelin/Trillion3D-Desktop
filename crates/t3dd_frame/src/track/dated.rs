@@ -178,14 +178,4 @@ impl ReplayedValues {
             None
         }
     }
-
-    /// The values waiting.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Whether no value waits.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
 }

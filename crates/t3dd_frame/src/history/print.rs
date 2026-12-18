@@ -74,8 +74,6 @@ fn prints_for(steps: NonZeroUsize, every: u32) -> NonZeroUsize {
 /// The writer of the history of the fingerprints of a track, with the interval its copies say.
 pub(crate) struct PrintHistory {
     ring: HistoryRing<PrintRecord>,
-    /// The steps of the window the ring holds.
-    steps: NonZeroUsize,
     /// `frame.fingerprint.every_ticks`, as the copies of the world last said it.
     every: u32,
 }
@@ -90,14 +88,12 @@ impl PrintHistory {
     ) -> Self {
         Self {
             ring: HistoryRing::new(prints_for(steps, every), post),
-            steps,
             every,
         }
     }
 
     /// Its ring reserved anew for `steps` steps at the interval in force. Off the steps.
     pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize) {
-        self.steps = steps;
         self.ring.reserve_anew(prints_for(steps, self.every));
     }
 

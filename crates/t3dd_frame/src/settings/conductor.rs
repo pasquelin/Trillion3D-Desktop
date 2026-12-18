@@ -258,11 +258,16 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 /// declaration of `frame.sim.rate_hz` gives, by exact products: what a track asked at another rate
 /// than the main track's is held to (`docs/design/core.md` amendment 59).
 pub fn rate_within_bounds(rate: Rate) -> bool {
+    rate_between(rate, SIM_RATE_LOWEST, SIM_RATE_HIGHEST)
+}
+
+/// Whether `rate` lies within `lowest` and `highest`, by exact products: the bounds of a rate
+/// setting, which a `Rate` holds in the check of its set.
+pub(crate) fn rate_between(rate: Rate, lowest: Rate, highest: Rate) -> bool {
     // `a.num × b.den`: `a ≤ b` exactly when `cross(a, b) ≤ cross(b, a)`, the denominators
     // positive.
     let cross = |a: Rate, b: Rate| u64::from(a.num()) * u64::from(b.den());
-    cross(SIM_RATE_LOWEST, rate) <= cross(rate, SIM_RATE_LOWEST)
-        && cross(rate, SIM_RATE_HIGHEST) <= cross(SIM_RATE_HIGHEST, rate)
+    cross(lowest, rate) <= cross(rate, lowest) && cross(rate, highest) <= cross(highest, rate)
 }
 
 /// The settings `frame.sim.variable.*`: the bounds of a variable step.

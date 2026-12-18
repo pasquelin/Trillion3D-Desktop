@@ -1179,6 +1179,16 @@ fn replay_family(quota: StepQuota<'_>) {
     quota.served(quota.units());
 }
 
+/// The history of the steps of a run of the tests of a replay, `room` records, never read.
+fn replay_history(room: NonZeroUsize) -> crate::history::StepHistory {
+    crate::history::StepHistory::new(
+        room,
+        Arc::new(crate::history::HistoryPost::new()),
+        MonotonicClock::start(),
+        false,
+    )
+}
+
 /// What a run of the family of the replay gave: the quotas its history recorded, the units its
 /// system saw at each step, the mean duration of a unit it measured.
 type QuotaRun = (Vec<crate::history::QuotaRecord>, Vec<(u64, u32)>, f64);
@@ -1219,12 +1229,7 @@ fn quota_run(turn_ns: u64, replayed: &[crate::history::QuotaRecord]) -> Outcome<
     let room = NonZeroUsize::new(REPLAY_HISTORY_ROOM).ok_or("a room")?;
     let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
         if lot.history.is_none() {
-            let mut history = crate::history::StepHistory::new(
-                room,
-                Arc::new(crate::history::HistoryPost::new()),
-                MonotonicClock::start(),
-                false,
-            );
+            let mut history = replay_history(room);
             history.with_quotas(crate::history::QuotaHistory::new(
                 room,
                 1,
@@ -1280,12 +1285,7 @@ fn printed_run(entities: u64) -> Outcome<Vec<crate::history::PrintRecord>> {
     let room = NonZeroUsize::new(REPLAY_HISTORY_ROOM).ok_or("a room")?;
     let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
         if lot.history.is_none() {
-            let mut history = crate::history::StepHistory::new(
-                room,
-                Arc::new(crate::history::HistoryPost::new()),
-                MonotonicClock::start(),
-                false,
-            );
+            let mut history = replay_history(room);
             history.with_prints(crate::history::PrintHistory::new(
                 room,
                 PRINT_EVERY,

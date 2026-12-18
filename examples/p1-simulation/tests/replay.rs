@@ -856,16 +856,11 @@ fn a_pause_by_hand_during_a_replay_changes_nothing_of_the_world() {
     assert_eq!(paused.prints.len(), reference.prints.len());
 }
 
-/// Fixed (test): the images in lockstep of the test run by default: a tenth of the design (plan of
-/// tests, `002-boucle-d-image/011-plan-de-tests-et-mesures.md` line 84), some 4 seconds for each
-/// run in a build for development (spec 343, precision 18, choice of the maintainer of
-/// 2026-12-18).
-const LOCKSTEP_IMAGES: u64 = 10_000;
-
-/// Fixed (test): the images in lockstep the design counts (plan of tests, line 84): the test run
-/// only by its name, some 55 seconds for each run in a build for development (spec 343,
-/// precision 18).
-const LOCKSTEP_IMAGES_FULL: u64 = 100_000;
+/// Fixed (test): the images in lockstep the design counts (plan of tests,
+/// `002-boucle-d-image/011-plan-de-tests-et-mesures.md` line 84), played at each run, some 55
+/// seconds for each of the two runs in a build for development (spec 343, precision 18, choice of
+/// the maintainer of 2026-12-18).
+const LOCKSTEP_IMAGES: u64 = 100_000;
 
 /// The script image by image of the example, as its file holds it: the main track passes to
 /// lockstep at step 120, once the module of the game has deposited the stage of trial (a start
@@ -1144,12 +1139,6 @@ fn lockstep_output_is_a_function_of(images: u64) {
 #[test]
 fn lockstep_output_is_a_function_of_image_number() {
     lockstep_output_is_a_function_of(LOCKSTEP_IMAGES);
-}
-
-#[test]
-#[ignore = "the 10⁵ images of the design, some two minutes in a build for development: run by its name"]
-fn lockstep_output_is_a_function_of_image_number_full() {
-    lockstep_output_is_a_function_of(LOCKSTEP_IMAGES_FULL);
 }
 
 /// The script of the mode « rest then resume » of the example, as its file holds it: the main

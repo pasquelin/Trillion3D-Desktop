@@ -13,7 +13,7 @@ use t3dd_settings::{
 };
 use t3dd_tasks::TaskSettings;
 
-use super::conductor::MAX_BACKLOG_TICKS_MOST;
+use super::conductor::{MAX_BACKLOG_TICKS_MOST, rate_between};
 use super::history::IMAGE_RATE_MOST_HZ;
 use crate::cadence::CadenceLock;
 use crate::interp::InterpolationMode;
@@ -177,12 +177,8 @@ fn output_rate_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> 
 
 /// Whether `rate` lies within `OUTPUT_RATE_LOWEST` and the highest bound of
 /// `frame.history.image_rate_ceiling_hz`, by exact products.
-pub fn output_rate_within_bounds(rate: Rate) -> bool {
-    let highest = Rate::whole(IMAGE_RATE_MOST_HZ);
-    // `a ≤ b` exactly when `a.num × b.den ≤ b.num × a.den`, the denominators positive.
-    let cross = |a: Rate, b: Rate| u64::from(a.num()) * u64::from(b.den());
-    cross(OUTPUT_RATE_LOWEST, rate) <= cross(rate, OUTPUT_RATE_LOWEST)
-        && cross(rate, highest) <= cross(highest, rate)
+fn output_rate_within_bounds(rate: Rate) -> bool {
+    rate_between(rate, OUTPUT_RATE_LOWEST, Rate::whole(IMAGE_RATE_MOST_HZ))
 }
 
 /// The settings `frame.publish.*`: the publication of the steps.
