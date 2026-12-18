@@ -988,3 +988,19 @@ Questionnaire sur `029-script-et-code-de-jeu/005-etudes-etude-code-de-jeu-mise-a
 ## DEC-354 — lumières d'effets dans le mode exact (2026-12-18)
 
 Question de la spec `026-particules/011-…`. Réponse du mainteneur (recommandation prise) : les lumières d'effets comptent dans le seuil du mode exact de `015` (16 lumières de vue, DEC-350) ; plafonds bas de 12 lumières individuelles et 4 lumières de grappe, tenus seulement quand un effet lumineux vit ; aucun passage d'éclairage à part.
+
+## DEC-355 — ordre de 365 et 366 ; réseau : dix réponses (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| Ordre | `365-outils-de-debogage` et `366-travail-en-equipe` (P8) passent avant les sujets de P10 |
+| 028 Q-3 choix des objets | un seul mécanisme, filtres composables (cellule, distance, groupe, propriétaire) |
+| 028 Q-5, Q-15 compression | contre un état acquitté, par type de composant, positions comprises ; 2 références au plus ; valeur fixée au banc |
+| 028 Q-8 file d'entrées | cible réglable de 2, 6 commandes par envoi, dernière entrée répétée, seuil qui redescend, dilatation du client |
+| 028 Q-9 joueur en retard | horloge ralentie (bornée), compte, expulsion au-delà d'un quota réglable |
+| 028 Q-11 transport | interface de transport ; QUIC (`quinn`) en natif, WebTransport au web, WebSocket en repli |
+| 028 Q-12 coûts | commandes et panneau, par échantillonnage éteint par défaut |
+| 028 Q-19, Q-20, Q-21, Q-22 appels | taille de cellule de pertinence = cellule de partition, réglable ; capacité déclarée par appel, propriétaire par défaut, vérifiée par le moteur ; appel en pièce jointe de l'entité, dans le même lot que l'état, « état d'abord » par défaut, réglable par appel ; refus compté hors portée sauf drapeau « hors bande » |
+| 028 Q-23 corps physiques | quatre modes par corps (aucun, interpolation, prédiction à correction douce, rejeu par îlot) ; un seul mode dans un îlot |
+| 028 Q-24 poignée de main | sans état pour l'UDP ; QUIC et WebTransport gardent la leur ; aucun défi applicatif |
+| 028 Q-25 reprise | 300 s réglable, 16 places, identité vérifiée ; l'état revient, pas le corps |
