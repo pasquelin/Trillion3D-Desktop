@@ -102,8 +102,8 @@ const UNORM8_MAX: f32 = 255.0;
 /// records are made of words.
 const INDIRECT_ALIGN: u64 = size_of::<u32>() as u64;
 /// Fixed (format): the arguments of one draw the card reads, four words: the vertices of an
-/// instance, the instances, the first vertex, the first instance (`docs/design/gpu.md` amendment 62
-/// line 8 (b)).
+/// instance, the instances, the first vertex, the first instance
+/// (`151-gpu-decision-062-a-reprendre.md` line 8 (b)).
 const ONE_DRAW_WORDS: usize = 4;
 /// Fixed (format): the bytes of [`ONE_DRAW_WORDS`].
 const ONE_DRAW_BYTES: u64 = (ONE_DRAW_WORDS * size_of::<u32>()) as u64;
@@ -1927,9 +1927,10 @@ impl ReferenceDevice {
                 sink.word(stride);
                 Ok(())
             }
-            // One draw whose arguments the card reads (`docs/design/gpu.md` amendment 62 line 8
-            // (b)): its range inside its buffer, the use `INDIRECT`, its offset on a word, its four
-            // words inside the range; then its buffer declared read by the pass.
+            // One draw whose arguments the card reads (`151-gpu-decision-062-a-reprendre.md` line 8
+            // (b); spec `331-carte-graphique-metal-dessin-et-calcul` point 12): its range inside
+            // its buffer, the use `INDIRECT`, its offset on a word, its four words inside the
+            // range; then its buffer declared read by the pass.
             Opcode::DrawOneIndirect => {
                 let args = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let (native, shape) = self.native_range(handles, args)?;

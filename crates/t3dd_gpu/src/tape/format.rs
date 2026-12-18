@@ -87,8 +87,8 @@ pub enum Opcode {
     Draw,
     /// Draws whose arguments and count the GPU reads.
     DrawIndirect,
-    /// One draw whose four arguments the GPU reads, without a count (`docs/design/gpu.md`
-    /// amendment 62 line 8 (b)).
+    /// One draw whose four arguments the GPU reads, without a count
+    /// (`151-gpu-decision-062-a-reprendre.md` line 8 (b)).
     DrawOneIndirect,
     /// A draw of mesh groups.
     DrawMesh,

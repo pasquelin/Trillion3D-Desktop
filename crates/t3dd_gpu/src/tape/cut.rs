@@ -107,7 +107,8 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
 
 /// The accesses that read: a resource declared with one of them may be read by a command of its
 /// pass, as it may be when it is declared without a write (§3.9, "Ce que l'encodage vérifie en
-/// plus"); the same on the reference and on every realization (`docs/design/gpu.md` amendment 81).
+/// plus"); the same on the reference and on every realization (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 11).
 pub const DECLARED_READS: AccessMask = AccessMask::INDIRECT_READ
     .with(AccessMask::SHADER_READ)
     .with(AccessMask::DEPTH_READ)

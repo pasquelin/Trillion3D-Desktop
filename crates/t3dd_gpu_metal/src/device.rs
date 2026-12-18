@@ -104,7 +104,8 @@ pub(crate) struct MetalDevice {
     /// Whether its boundary judges the declared accesses of each submission
     /// (`gpu.validate.declared_accesses`), its records reserved at the opening.
     pub(crate) access_check: bool,
-    /// The states of depth its pipelines share (`docs/design/gpu.md` amendment 81).
+    /// The states of depth its pipelines share (spec `331-carte-graphique-metal-dessin-et-calcul`
+    /// point 5).
     pub(crate) pipeline_states: crate::pipeline::DepthStates,
 }
 
@@ -308,8 +309,8 @@ pub(crate) fn open(
     })?;
     let regions = images.saturating_add(sizes.upload_background_regions);
     // One cell per object the boundary counts, and one per case of the table of resources for
-    // the views, which the boundary counts with their resource; one per pipeline (`docs/design/
-    // gpu.md` amendment 81).
+    // the views, which the boundary counts with their resource; one per pipeline (spec
+    // `331-carte-graphique-metal-dessin-et-calcul` point 4).
     let capacity = [
         sizes.max_buffers,
         sizes.max_textures,
@@ -352,7 +353,7 @@ pub(crate) fn open(
                 },
                 // The boundary tests the declaration of a pass when it checks the declared
                 // accesses alone; the value is in its range, checked by `declared_entry_places`
-                // just above (`docs/design/gpu.md` amendment 81).
+                // just above (spec `331-carte-graphique-metal-dessin-et-calcul` point 10).
                 if options.validate.declared_accesses {
                     widen(options.validate.declared_per_pass)
                 } else {
@@ -502,8 +503,9 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::CutMissing { pass, access, last } => GpuError::CutMissing { pass, access, last },
         B::AccessRecordsFull { capacity } => GpuError::AccessRecordsFull { capacity },
         // The seal of the artifacts and the stencil and the samples not made yet, of the boundary
-        // (`docs/design/gpu.md` amendment 62, amendment 69 line 9): their own forms. The index of
-        // an artifact is known by the making of a pipeline, which says it
+        // (`158-gpu-decision-069-validation.md` line 9; spec
+        // `331-carte-graphique-metal-dessin-et-calcul` point 14): their own forms. The index of an
+        // artifact is known by the making of a pipeline, which says it
         // (`crate::pipeline::pipeline_refusal`); under Metal nothing is turned off at the opening,
         // so what an artifact needs is absent from the device.
         B::ArtifactUnsealed => GpuError::ArtifactUnsealed { artifact: None },

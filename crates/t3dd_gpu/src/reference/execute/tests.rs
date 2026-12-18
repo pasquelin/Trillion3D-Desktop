@@ -516,7 +516,7 @@ fn indirect_batch_count_from_gpu() {
     assert_eq!(reference(&device).indirect_draws(), 3);
 }
 
-/// `one_indirect_draw_reads_its_arguments` on the reference (`docs/design/gpu.md` amendment 62
+/// `one_indirect_draw_reads_its_arguments` on the reference (`151-gpu-decision-062-a-reprendre.md`
 /// line 8 (b)): one draw whose four words the card wrote in the same batch, read at its execution;
 /// a draw of no vertex draws nothing; a range off its word, a range shorter than four words and a
 /// buffer without the use `INDIRECT` are skipped and counted at the encoding, nothing drawn. Fault

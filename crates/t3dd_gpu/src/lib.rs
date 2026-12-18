@@ -155,7 +155,7 @@ pub use model::path::{
 pub use module::{GPU_CHANNEL, GpuModule, MODULE_NAME, RefusedWhy, say_refused_adapter};
 pub use pipeline::cache::{CacheLoad, CacheRefusal};
 // The hash a package of shaders is known by, which a realization gives `VerifiedPackage::from_proof`
-// (`docs/design/gpu.md` amendment 81).
+// (spec `331-carte-graphique-metal-dessin-et-calcul` point 3).
 pub use pipeline::desc::{
     CompareOp, ConstantValue, CullMode, DepthBias, DepthState, FieldSource, FillMode, FixedState,
     FrontFace, PieceUse, PipelineDesc, PipelineFallbacks, PipelineKind, PipelineReads,

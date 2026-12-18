@@ -1,0 +1,115 @@
+# Drawing and compute under Metal
+
+Under Metal, the engine encodes the passes of drawing and of compute that a tape records: the
+render pass with its targets and its depth, the pose of a pipeline, the pushed data, the draw,
+the indirect draw of one draw, and the dispatch, direct and indirect. This page says what each
+one does under Metal, what it refuses, and what is not wired yet.
+
+## Pipelines
+
+A pipeline of render or of compute is made from the sealed artifacts of a verified package of
+shaders. Under Metal 4 the compiler of Metal makes it; under Metal 3 the device does. The
+permission of the indirect command buffers is asked at its making.
+
+- **Never on a worker of the image.** The module `gpu` makes a pipeline on a work of service.
+  A making takes from about a millisecond to more than a hundred.
+- **States of depth are shared.** A device makes at most 16 states of depth: one per comparison
+  (eight) and per write (on or off). The first pipeline that asks one makes it; the next ones
+  take it again. The device keeps them until it closes.
+- **Refused before any call to Metal**, with `gpu.path_blocked` and the name of the capability:
+  a fill by lines (`fill_by_lines`), a clamp of depth (`depth_clamp`), the coverage of alpha
+  (`alpha_to_coverage`), constants of functions (`function_constants`), a pipeline of meshes
+  (`mesh_pipeline`) or of tiles (`tile_pipeline`). A stencil is refused with
+  `gpu.stencil_or_samples_unsupported`. A render pipeline without fixed formats of targets is
+  refused with `gpu.invalid_description`.
+- **Sealed artifacts only.** An artifact whose package the boundary did not verify is refused
+  with `gpu.artifact_unsealed`. An artifact that needs what the device does not carry is refused
+  with `gpu.artifact_needs_unsupported`.
+- **A table of pipelines per device.** Past `gpu.objects.max_pipelines`, a making is refused with
+  `gpu.table_full`.
+
+## Render passes
+
+A tape is one pass. A render pass opens at its first command: up to the colour targets of a
+pass under Metal, and one target of depth. Each target is checked before the pass opens: the use
+`RENDER_TARGET`, a colour format for a colour target and a depth format for a depth target, its
+residency. Under Metal 3, a render pass that is suspended or resumed is refused with
+`gpu.path_blocked` (`render_pass_suspension`): only Metal 4 carries it.
+
+When a render pipeline is posed, the viewport and the scissor cover the whole targets of the
+pass, depths from 0 to 1. A render pipeline posed outside a render pass is refused with
+`gpu.usage_mismatch`.
+
+## Passes of compute
+
+A pass of compute opens at the first command that needs one, in a tape recorded as a pass of
+compute only: a dispatch, the pose of a pipeline of compute, or pushed data. It ends with its
+tape. The cuts between drawing, compute and copies are encoded.
+
+## Pushed data
+
+`PassRecorder::push_data` writes a small block of data for the next draws or dispatches. Under
+Metal, the encoding takes a slice of the upload ring in the region of the tape, writes the words
+there once, and poses the address of the slice. Nothing is copied again on the processor.
+
+- A device without an upload ring refuses pushed data with `gpu.usage_mismatch`.
+- A tape without a region of the upload ring refuses it with `gpu.usage_mismatch`.
+- A region that is full refuses it with `gpu.upload_full`.
+
+## The indirect draw of one draw
+
+`PassRecorder::draw_one_indirect(args)` draws once with four words that the graphics card reads
+in `args`: the vertices of an instance, the instances, the first vertex, the first instance.
+There is no count. The card can write these words earlier in the same batch, so a compute pass
+can decide what is drawn. A draw of no vertex or of no instance draws nothing.
+
+The same command exists on every graphics API, so it is not a capability. The encoding refuses,
+in this order, and counts the draw as skipped:
+
+| Fault | Code |
+|-------|------|
+| the range is outside its buffer | `gpu.out_of_bounds` |
+| the buffer does not have the use `INDIRECT` | `gpu.usage_mismatch` |
+| the offset is not a multiple of 4 bytes | `gpu.out_of_bounds` |
+| the range holds fewer than 16 bytes | `gpu.out_of_bounds` |
+
+A dispatch whose group counts the card reads (`dispatch_indirect`) is checked the same way, with
+12 bytes.
+
+## The check of the declared accesses
+
+When `gpu.validate.declared_accesses` is on, every command is tested against what its pass
+declares. The encoding reads the declaration of a tape once, at its start, into a room reserved
+when the device opens (`gpu.validate.declared_per_pass` accesses). The boundary checks the
+targets and the arguments of a pass of drawing or of compute. The realization checks the copies,
+the fills and the readings back itself, after their checks of use. A resource used and not
+declared for that use skips the command with `gpu.access_undeclared`, which names the resource.
+See [Checking the order of the work of the graphics card](gpu-validation.md).
+
+## Not wired yet
+
+- **Ranges of timing.** The tapes carry them; under Metal they are passed and counted, and the
+  image has no time of the card yet. See [The time of the graphics card](gpu-timing.md).
+- **Indirect batches with a count** (`draw_indirect` of an `IndirectBatch`): under Metal they
+  need an indirect command buffer, which a later lot encodes.
+- **Pipelines of meshes and of tiles, stencils, several samples**: refused as above.
+
+## Settings that matter
+
+| Setting | What it does |
+|---------|--------------|
+| `gpu.objects.max_pipelines` | the pipelines a device holds at once; read when the device opens |
+| `gpu.validate.declared_accesses` | the check of the declared accesses; takes effect at the reload of the module |
+| `gpu.validate.declared_per_pass` | the accesses a pass declares, which sizes the room of each batch |
+
+The reference of every setting, with its default, its range and when it takes effect, is
+generated from the registry: see [Settings](../settings/settings.md).
+
+## Code
+
+- `crates/t3dd_gpu_metal/src/pipeline.rs`: the making of pipelines and the states of depth.
+- `crates/t3dd_gpu_metal/src/encode_draw.rs`: the encoding of the passes of drawing and of
+  compute.
+- `crates/t3dd_gpu/src/tape/recorder.rs`: `draw_one_indirect` and `push_data`.
+- `crates/t3dd_gpu/src/conformance/indirect.rs`: the conformance case
+  `one_indirect_draw_reads_its_arguments`.

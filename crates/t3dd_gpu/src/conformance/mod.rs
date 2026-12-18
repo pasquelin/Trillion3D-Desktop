@@ -120,7 +120,7 @@ pub enum ConformanceCase {
     IndirectCount,
     /// One draw whose four arguments the card wrote in the same batch, read at its execution; a
     /// draw of no vertex draws nothing; arguments off their word, cut short, or in a buffer
-    /// without the use `INDIRECT` are skipped and counted (`docs/design/gpu.md` amendment 62
+    /// without the use `INDIRECT` are skipped and counted (`151-gpu-decision-062-a-reprendre.md`
     /// line 8 (b)).
     OneIndirectDraw,
     /// A buffer destroyed while submissions naming it on two queues may still run: it is never
@@ -318,8 +318,8 @@ pub enum CaseOutcome {
     /// Failed.
     Failed(CaseFailure),
     /// Not played on this build, for want of what it draws with (the sealed test shaders, or the
-    /// key of the build they are signed by), said; never a result (`docs/design/gpu.md` amendment
-    /// 81).
+    /// key of the build they are signed by), said; never a result (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 2).
     Unplayable {
         /// What is missing.
         why: &'static str,
@@ -420,7 +420,7 @@ const ACCOUNT: &str = "gpu.conformance";
 /// Fixed (format): the name of the objects of the suite.
 const OBJECT_NAME: &str = "conformance";
 /// Fixed (format): the variable that names the folder of the sealed test shaders
-/// (`docs/design/workspace.md` amendment 49 point 5), which a case that draws reads.
+/// (`057-workspace-decision-049-validation.md` point 5), which a case that draws reads.
 pub const TEST_SHADERS_VARIABLE: &str = "T3DD_TEST_SHADERS";
 /// Fixed (format): what a case that draws says without them.
 pub const NO_TEST_SHADERS: &str = "no sealed test shaders under the key of this build (run cargo xtask call \

@@ -154,13 +154,14 @@ const CUT_SHORT: u64 = 12;
 /// without the use `INDIRECT`.
 const REFUSED_DRAWS: u32 = 3;
 
-/// `one_indirect_draw_reads_its_arguments` (`docs/design/gpu.md` amendment 62 line 8 (b)): the
-/// arguments of two draws uploaded and copied into a buffer of the use `INDIRECT`, then, after a
-/// cut, a render pass that poses the pipeline of the triangle of the sealed test shaders and draws
-/// each by `draw_one_indirect`, in one batch: every command encoded, the arguments read back as
-/// written; on the reference, one draw executed, the one of no vertex none. Then three draws
-/// refused at their encoding, each counted `Faulty`, nothing executed: off their word, cut short,
-/// in a buffer without the use `INDIRECT`. Unplayable, said, without the sealed test shaders.
+/// `one_indirect_draw_reads_its_arguments` (`151-gpu-decision-062-a-reprendre.md` line 8 (b); spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 13): the arguments of two draws uploaded and
+/// copied into a buffer of the use `INDIRECT`, then, after a cut, a render pass that poses the
+/// pipeline of the triangle of the sealed test shaders and draws each by `draw_one_indirect`, in
+/// one batch: every command encoded, the arguments read back as written; on the reference, one draw
+/// executed, the one of no vertex none. Then three draws refused at their encoding, each counted
+/// `Faulty`, nothing executed: off their word, cut short, in a buffer without the use `INDIRECT`.
+/// Unplayable, said, without the sealed test shaders.
 pub(super) fn one_indirect_draw(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let Some(pipeline) = stage.drawing_pipeline(TextureFormat::Rgba8Unorm)? else {
         return Ok(CaseOutcome::Unplayable {

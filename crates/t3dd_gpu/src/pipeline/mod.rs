@@ -1305,9 +1305,10 @@ pub(crate) fn at_device_close(device: &GpuDevice) {
 }
 
 /// The creation by hand, for the tests of the crate, the conformance suite and the tests of a
-/// realization, which open their device outside the module `gpu` (`docs/design/gpu.md` amendment
-/// 81): under the option `conformance`, the third exception of the rule of the aids of tests, so
-/// that the tests of a realization make their pipelines under the profile `bridge-alloc` too.
+/// realization, which open their device outside the module `gpu` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 1): under the option `conformance`, the third
+/// exception of the rule of the aids of tests, so that the tests of a realization make their
+/// pipelines under the profile `bridge-alloc` too.
 #[cfg(any(test, feature = "conformance"))]
 impl GpuDevice {
     /// For the tests: the creations are run by the test, step by step, as a work would.

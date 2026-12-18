@@ -1,9 +1,11 @@
-//! The pipelines of render and of compute under Metal (`docs/design/gpu.md` §3.14, amendment 62
-//! line 8 (a), amendment 69 lines 2 and 3, amendment 81): a package of shaders verified by the
-//! boundary, whose proof the layer's package carries; a pipeline made from its sealed artifacts by
-//! the compiler of Metal 4, or by the device under Metal 3, the permission of the indirect command
-//! buffers asked, on a work of service of the module, never on a worker of the image; its state of
-//! depth made with it from its fixed state, one per comparison and write for the device.
+//! The pipelines of render and of compute under Metal (`009-gpu-lectures-gpu-vers-processeur-ex.md`
+//! §3.14; `151-gpu-decision-062-a-reprendre.md` line 8 (a); `158-gpu-decision-069-validation.md`
+//! lines 2 and 3; spec `331-carte-graphique-metal-dessin-et-calcul` points 3 to 6): a package of
+//! shaders verified by the boundary, whose proof the layer's package carries; a pipeline made from
+//! its sealed artifacts by the compiler of Metal 4, or by the device under Metal 3, the permission
+//! of the indirect command buffers asked, on a work of service of the module, never on a worker of
+//! the image; its state of depth made with it from its fixed state, one per comparison and write
+//! for the device.
 //!
 //! A pipeline lives in the table of the native objects of the device, as a buffer does: the layer
 //! names it by its slot, retires and releases it as any object, and the encoding finds there the

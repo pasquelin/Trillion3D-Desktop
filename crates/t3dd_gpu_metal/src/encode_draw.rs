@@ -1,9 +1,10 @@
-//! The encoding of the passes of drawing and of compute from the tapes (`docs/design/gpu.md`
-//! §3.9 "Ce que l'encodage vérifie en plus", §3.15; amendment 62 line 8 (a) and (b); amendment
-//! 81): the render pass with its targets and its depth, the pose of a pipeline and of its state of
-//! depth, the pushed data, the draw, the indirect draw of one draw, the dispatch, direct and
-//! indirect; and the test of the bit of the encoding, the resources a command names against what
-//! its pass declares.
+//! The encoding of the passes of drawing and of compute from the tapes
+//! (`005-gpu-files-compteurs-coupures-de-sync.md` §3.9 "Ce que l'encodage vérifie en plus";
+//! `009-gpu-lectures-gpu-vers-processeur-ex.md` §3.15; `151-gpu-decision-062-a-reprendre.md` line 8
+//! (a) and (b); spec `331-carte-graphique-metal-dessin-et-calcul` points 7 to 10): the render pass
+//! with its targets and its depth, the pose of a pipeline and of its state of depth, the pushed
+//! data, the draw, the indirect draw of one draw, the dispatch, direct and indirect; and the test
+//! of the bit of the encoding, the resources a command names against what its pass declares.
 //!
 //! A tape is one pass. Its declaration is read once, at its start, into the room of its batch
 //! (`gpu.validate.declared_per_pass` accesses, reserved with the cases of the batches): the
@@ -48,7 +49,8 @@ const ONE_DRAW_BYTES: u64 = ONE_DRAW_WORDS * WORD_BYTES;
 const DISPATCH_BYTES: u64 = GROUP_AXES as u64 * WORD_BYTES;
 
 /// Fixed (structure): the capability named by a render pass suspended or resumed under Metal 3,
-/// which only Metal 4 carries (`docs/design/gpu.md` amendment 65 line 6).
+/// which only Metal 4 carries
+/// (`154-gpu-decision-065-ce-que-le-lot-metal-pont-dessin-a-trouve-en-c.md` line 6).
 const SUSPENSION: &str = "render_pass_suspension";
 
 /// The refusal of indirect arguments off their word, the same as the reference's.
@@ -327,7 +329,7 @@ impl MetalDevice {
             }
             // The ranges of timing are carried by the tape since `gpu-L7`; their native encoding
             // is `metal-L2`'s: until then they are passed, counted, and the image has no time of
-            // the card (`docs/design/gpu.md` amendment 62 line 8 (e)).
+            // the card (`151-gpu-decision-062-a-reprendre.md` line 8 (e)).
             Opcode::BeginTiming | Opcode::EndTiming => Ok(()),
             _ => Err(later(opcode.as_str())),
         }

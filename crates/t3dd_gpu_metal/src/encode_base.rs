@@ -74,7 +74,7 @@ struct BatchCase {
     open: ArrayQueue<OpenBatch>,
     /// The room of the declaration of a pass, absent while an encoding reads it: reserved at the
     /// opening to `gpu.validate.declared_per_pass` accesses, none when nothing is declared to the
-    /// boundary (`docs/design/gpu.md` amendment 81).
+    /// boundary (spec `331-carte-graphique-metal-dessin-et-calcul` point 10).
     room: ArrayQueue<Vec<bridge::AccessEntry>>,
 }
 

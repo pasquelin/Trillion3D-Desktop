@@ -73,8 +73,8 @@ pub(crate) enum Native {
         /// read without its placer.
         bytes: u64,
     },
-    /// A pipeline of render or of compute (`docs/design/gpu.md` amendment 81): its object in the
-    /// boundary, and how a pass poses it.
+    /// A pipeline of render or of compute (spec `331-carte-graphique-metal-dessin-et-calcul` point
+    /// 4): its object in the boundary, and how a pass poses it.
     Pipeline {
         /// Its slot in the boundary.
         slot: bridge::NativeSlot,
