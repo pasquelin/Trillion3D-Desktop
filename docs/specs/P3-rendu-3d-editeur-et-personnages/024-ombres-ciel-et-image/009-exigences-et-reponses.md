@@ -299,9 +299,9 @@ La spec relève ce que l'app de référence expose (§16). Chaque ligne a ici sa
 | tri des translucides, priorité, résolution séparée | `transparency.method`, classe de la matière |
 | transparence sans ordre | `transparency.method`, `transparency.methods.list` |
 | exposition (méthode, bornes, vitesses, biais) | `image.exposure.*` |
-| exposition locale, bloom, éclats, vignette, grain, franges | `image.local_exposure.*`, `image.bloom.*`, `camera.flare.*`, `camera.grain.*`, `camera.vignette.*`, `camera.fringe.*` (module `camera_effects`, éteints) |
-| profondeur de champ | `CameraLens`, `camera.dof.*` |
-| flou de mouvement | `camera.motion_blur.*`, `camera.shutter_angle_deg` |
+| exposition locale, bloom, éclats, vignette, grain, franges | `image.local_exposure.*`, `image.bloom.*`, `camera_effects.flare.*`, `camera_effects.grain.*`, `camera_effects.vignette.*`, `camera_effects.fringe.*` (module `camera_effects`, éteints) |
+| profondeur de champ | `CameraLens`, `camera_effects.dof.*` |
+| flou de mouvement | `camera_effects.motion_blur.*`, `camera_effects.shutter_angle_deg` |
 | table de couleurs | `ImageGrading`, `image.grading.set` |
 | périphérique de sortie | `present.hdr.profile` (P2) ; la crête est lue |
 | lire l'exposition mesurée | `image.exposure.measured` (relue en différé, jamais attendue) |

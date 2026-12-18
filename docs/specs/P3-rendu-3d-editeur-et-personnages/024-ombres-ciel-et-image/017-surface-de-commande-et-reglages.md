@@ -67,7 +67,13 @@ l'éditeur (DEC-113).
 | `transparency.methods.list` | — | par méthode : disponible ou bloquée, et pourquoi | lecture | non | non | — |
 | `transparency.debug.view` | `view`, `mode` : `off`, `layer`, `transmittance`, `overdraw`, `velocity`, `layers_used` | mode posé | vue de diagnostic | non | oui | — |
 
-### 9.5 Image finale et effets de caméra (`image.*`, `camera.*`)
+### 9.5 Image finale et effets de caméra
+
+DEC-360 : le domaine `camera.*` appartient au module de jeu de `029` ; les commandes et réglages
+d'objectif, d'obturateur, de flou, de grain, de vignette, de franges et d'éclats de ce design vivent sous
+`camera_effects.*`, le nom du module `camera_effects`.
+
+#### Domaines `image.*` et `camera_effects.*`
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Dév. | Événements émis |
 |---------------------|-----------|----------|-------|:---:|:---:|-----------------|
@@ -77,8 +83,8 @@ l'éditeur (DEC-113).
 | `image.grading.set` | champs de `ImageGrading` | version | écrit l'étalonnage (transaction) | non | non | `image.grading_changed` |
 | `image.capture` | `view`, `stage` (`before_finish`, `after_exposure`, `after_bloom`, `final`), `path` | ticket | écrit l'image d'une étape en fichier linéaire, hors de l'image | non | non | `image.captured` |
 | `image.debug.view` | `view`, `mode` : `off`, `histogram`, `ev_map`, `bloom_only`, `clipped`, `false_colour_ev` | mode posé | vue de diagnostic | non | oui | — |
-| `camera.lens.set` | `camera`, champs de `CameraLens` | — | écrit la caméra (transaction) | non | non | — |
-| `camera.effects.status` | `view?` | effets actifs, ordre (B7), coût | lecture | non | non | — |
+| `camera_effects.lens.set` | `camera`, champs de `CameraLens` | — | écrit la caméra (transaction) | non | non | — |
+| `camera_effects.status` | `view?` | effets actifs, ordre (B7), coût | lecture | non | non | — |
 
 **Lecture des réglages.** Tous les réglages des tables ci-dessous se lisent et s'écrivent par
 `settings.get`, `settings.set`, `settings.list` (`reglages.md`), avec l'origine de la valeur effective
@@ -254,7 +260,7 @@ perdue).
 | `fog.volume.enabled` | bool | niveaux moyen et plus (§3.2) | — | — | n, p, s | r | non / non / oui / oui / oui |
 | `fog.volume.grid` | [u16; 3] | §3.48 | 16 à 512 | cellules | n, p | r | — / — / 128×72×48 / 160×90×64 / 240×135×128 |
 | `fog.volume.far_m` | f32 | §3.48 | 8 à 2 000 | m | n, p, s | r | — / — / 96 / 128 / 200 |
-| `fog.volume.slice_law` | enum `auto`, `logarithmic`, `linear_blend` | `auto` : règle géométrique, la profondeur d'un froxel égale sa largeur à sa distance (tranches logarithmiques), ce que donne la grille du niveau ; à vérifier au banc `B-oci-8` | — | — | n, p | r | — |
+| `fog.volume.slice_law` | enum `auto`, `logarithmic`, `linear_blend` | `auto` : règle géométrique, la profondeur d'un froxel égale sa largeur à sa distance (tranches logarithmiques), ce que donne la grille du niveau ; à vérifier par le lot L14 au banc `B-oci-8` | — | — | n, p | r | — |
 | `fog.volume.history_weight` | f32 | 0,9 en mouvement, à mesurer | 0 à 0,99 | — | n, p | i | — |
 | `fog.volume.freeze_after_images` | u32 | 32, à mesurer | 1 à 1 000 | images | m, p | i | — |
 | `fog.volume.octaves` | u8 | à mesurer | 0 à 3 | — | n | r | — / — / 0 / 1 / 2 |
@@ -293,15 +299,15 @@ perdue).
 | `present.final.tone_curve` (réglage de `present`, `014` §3.20) | enum : ce design ajoute la valeur `peak_adaptive` | `neutral` jusqu'au banc `B-oci-10` (DEC-348) | — | — | p, u | i | — |
 | `image.output.channel_mix` | f32 | 0,2, à mesurer | 0 à 1 | — | p | i | — |
 | `image.dither.enabled` | bool | vrai | — | — | p | i | — |
-| `camera.motion_blur.enabled` | bool | faux (DEC-163) | — | — | p, s, u | r | — |
-| `camera.motion_blur.samples` | u8 | à mesurer | 4 à 64 | — | n | r | — / 8 / 8 / 12 / 16 |
-| `camera.motion_blur.max_screen_share` | f32 | 0,05 | 0 à 0,25 | part | p | i | — |
-| `camera.shutter_angle_deg` | f32 | 180 | 1 à 360 | ° | p, s | i | — |
-| `camera.dof.enabled` | bool | faux (DEC-163) | — | — | p, s, u | r | — |
-| `camera.dof.scatter` | bool | niveaux haut et plus | — | — | n | r | non / non / non / oui / oui |
-| `camera.dof.bench_order` | enum `after`, `before` | `after` (DEC-331) ; `before` dans un build de développement | — | — | m | r | — |
-| `camera.grain.enabled`, `camera.flare.enabled` | bool | faux (DEC-163) | — | — | p, s, u | r | — |
-| `camera.vignette.strength`, `camera.fringe.strength` | f32 | 0 (éteints) | 0 à 1 | — | p, s, u | i | — |
+| `camera_effects.motion_blur.enabled` | bool | faux (DEC-163) | — | — | p, s, u | r | — |
+| `camera_effects.motion_blur.samples` | u8 | à mesurer | 4 à 64 | — | n | r | — / 8 / 8 / 12 / 16 |
+| `camera_effects.motion_blur.max_screen_share` | f32 | 0,05 | 0 à 0,25 | part | p | i | — |
+| `camera_effects.shutter_angle_deg` | f32 | 180 | 1 à 360 | ° | p, s | i | — |
+| `camera_effects.dof.enabled` | bool | faux (DEC-163) | — | — | p, s, u | r | — |
+| `camera_effects.dof.scatter` | bool | niveaux haut et plus | — | — | n | r | non / non / non / oui / oui |
+| `camera_effects.dof.bench_order` | enum `after`, `before` | `after` (DEC-331) ; `before` dans un build de développement | — | — | m | r | — |
+| `camera_effects.grain.enabled`, `camera_effects.flare.enabled` | bool | faux (DEC-163) | — | — | p, s, u | r | — |
+| `camera_effects.vignette.strength`, `camera_effects.fringe.strength` | f32 | 0 (éteints) | 0 à 1 | — | p, s, u | i | — |
 
 **L'essai des descriptions (EX-18, `CL-12`).** `every_setting_description_matches_its_effect` lit chaque
 description et vérifie, pour les booléens et les choix, que la description dit la valeur par défaut

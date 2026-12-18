@@ -109,7 +109,7 @@ Une ligne par chose ; une seule colonne « possède ». Aucun recouvrement.
 | Les lumières locales (composants, unités, grille, arbre de lumières, liste gardée) | `015` éclairage et matières (DEC-325) | il lit la version d'une lumière locale |
 | **Le nom de l'indice de lumière `LightId`** | **ce design** (DEC-349), dans `t3dd_shadows` (§4.1) | `015` l'emploie pour sa liste gardée et le lit d'ici ; `015` retire son `LightSlot` |
 | **La demande d'ombre d'une lumière, `LightShadow`** | **ce design** (DEC-349) | `015` la lit ; `015` retire son champ `LightSource.shadow` |
-| **Le soleil** : direction, diamètre, éclairement hors atmosphère, nombre de soleils (`CelestialLight`, `sky.lights.max`) | **ce design** (DEC-349), module `sky` (§3.27 à §3.29) | `015` lit ces valeurs pour la lumière directe ; `015` retire `LightShape::Sun` et `lighting.sun.capacity` |
+| **Le soleil** : direction, diamètre, éclairement hors atmosphère, nombre de soleils (`CelestialLight`, `sky.lights.max`) | **ce design** (DEC-349), module `sky` : `CelestialLight` est défini dans `t3dd_sky` (§3.27 à §3.29, §4.2) | `015` importe `CelestialLight` de `t3dd_sky` et lit ces valeurs pour la lumière directe ; `015` retire `LightShape::Sun` et `lighting.sun.capacity` |
 | L'évaluation des matières, le vernis d'eau (T-RND-26), la réponse au mouillé | `015` | il donne la fonction `wetness_at` et ses textures (demande `R-OCI-5`) |
 | Les bits d'ombre et de voile d'une matière (EX-20) | `015` (table GPU unique, DEC-325 Q-7) | il lit les bits ; il en fixe le sens (demande `R-OCI-6`) |
 | L'éclairage direct des surfaces opaques | `015` | il appelle `shadow_visibility` (demande `R-OCI-7`) |
@@ -214,7 +214,7 @@ que la règle donne ; elles ne sont pas des seuils.
 **Largeur d'onde de calcul.** Les passes de contact, d'histogramme et de réduction lisent la largeur
 réelle (`subgroup_size` de `gpu.md`) et choisissent leur variante parmi 16, 32, 64 au chargement.
 Bend Studio écrit son ombre de contact pour des groupes de 64 fils ([S22]) ; une carte d'Apple travaille
-par groupes de 32 fils : la variante se choisit, jamais une largeur supposée (**inférence**, à vérifier
+par groupes de 32 fils : la variante se choisit, jamais une largeur supposée (**inférence**, à vérifier par le lot L5
 par le lot L4 sur la table des capacités).
 
 ### 3.8 Table des chemins (DEC-142, DEC-148)
@@ -228,7 +228,7 @@ par le lot L4 sur la table des capacités).
 | atomiques 32 bits sur tampon | oui | oui | oui | non lu | — | — | requis |
 | texture 3D en écriture (froxels, grille de lumière) | oui | oui | oui | non lu | — | volume découpé en tranches 2D | conçu |
 | calcul asynchrone | oui | file de calcul si présente | file à part, mesurée | non lu | — | file principale | `MeasuredPolicy` de `012` |
-| sortie à grande plage (EDR, scRGB, PQ, HLG) | scRGB, PQ | espaces de la chaîne | EDR, PQ et HLG bloqués tant que P191 n'est pas lu (`present`) | non lu | — | SDR, dit | macOS EDR à vérifier à l'écran |
+| sortie à grande plage (EDR, scRGB, PQ, HLG) | scRGB, PQ | espaces de la chaîne | EDR, PQ et HLG bloqués tant que P191 n'est pas lu (`present`) | non lu | — | SDR, dit | macOS EDR à vérifier à l'écran par le lot L18 |
 | largeur d'onde lue | oui | oui | oui | non lu | — | variante 32 | conçu |
 | horodatage de la carte par passe (budget) | oui | oui | oui | non lu | — | budget en nombre de cases seulement, dit | à mesurer ici (macOS) ; autres conçus |
 | demi-flottants en calcul | oui | selon l'appareil | oui | non lu | — | flottants 32 bits | conçu |

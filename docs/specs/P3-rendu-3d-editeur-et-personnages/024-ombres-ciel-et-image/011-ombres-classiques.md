@@ -272,7 +272,7 @@ descendre sa lumière d'un barreau (§3.12), dit.
 projection centrale sur la face de l'octaèdre : une droite reste une droite. Une case octaédrique se
 trame donc en huit projections centrales, une par octant, chacune découpée à son triangle par trois
 distances de découpe (**inférence** géométrique ; la carte en octaèdre est publiée par Engelhardt et
-Dachsbacher, « Octahedron Environment Maps », VMV 2008 ; à vérifier par le lot L3). Unreal trame six
+Dachsbacher, « Octahedron Environment Maps », VMV 2008 ; à vérifier par le lot L4). Unreal trame six
 faces de cube, en cinq tailles (`001` §4.3) ; nous tramons huit petits triangles dans une case.
 Une bordure de `shadows.atlas.border_texels` texels, recopiée depuis l'octant voisin, évite les coutures
 (leçon D-3 de Trillion3D : « coutures entre faces d'un cube »).

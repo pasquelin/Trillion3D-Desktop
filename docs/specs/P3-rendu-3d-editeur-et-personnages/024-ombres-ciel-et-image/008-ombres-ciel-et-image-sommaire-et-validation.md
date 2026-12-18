@@ -165,7 +165,7 @@ Le chemin de chaque plateforme et son état viennent de la table des chemins (§
 | `T-RND-39` ombre lointaine | SHOULD | en partie : tranche `far` en roulement ; champ de distance en P6, P10 | §3.13 | à mesurer ici |
 | `T-RND-40` niveaux de qualité d'ombre par palier | SHOULD | oui | cinq niveaux, partie 017 | défauts à mesurer |
 | `T-RND-17` transparence indépendante de l'ordre | SHOULD | oui : mémoire de tuile, WBOIT, et la grille d'extinction écrite par `026` dans ce module (DEC-341, voie hors des revendications) | §3.52 | conçu sans être mesuré (`B-oci-9`) |
-| `T-RND-16`, `T-LAT-12` grande plage jusqu'à l'écran, tonalité au pic réel | SHOULD | oui (courbe et crête) ; profils à `present` | §3.63, §3.64 | à vérifier à l'écran de la machine de mesure |
+| `T-RND-16`, `T-LAT-12` grande plage jusqu'à l'écran, tonalité au pic réel | SHOULD | oui (courbe et crête) ; profils à `present` | §3.63, §3.64 | à vérifier à l'écran de la machine de mesure par le lot L18 |
 | `T-RND-47` chaîne finale (histogramme, bloom pyramidal, table 3D neutre, deux courbes, bruit après l'agrandisseur) | SHOULD | oui | §3.58 à §3.69 | à mesurer ici (`B-oci-10`) |
 | `T-RND-48` flou, profondeur de champ, grain, éclats éteints, coût nul | SHOULD | oui | §3.66 à §3.68 | à mesurer ici |
 | `T-RND-50` scène immobile à coût quasi nul | MUST | oui | gel de chaque domaine | à mesurer ici |
@@ -270,7 +270,7 @@ Règle : `docs/regles/09-tout-pilotable.md`. Le détail des commandes, de leurs 
 | `fog.status`, `fog.wake` | `view?` | état ; — | lecture ; réveil | non | `fog.woken` |
 | `transparency.status`, `transparency.methods.list` | `view?` | état (les quatre méthodes, `extinction_grid` comprise) | lecture | non | `transparency.method_refused` |
 | `image.status`, `image.exposure.measured` | `view?` | état ; exposition relue en différé | lecture | non | — |
-| `image.exposure.set`, `image.grading.set`, `camera.lens.set` | champs | état posé | écriture | non | `image.exposure_changed`, `image.grading_changed` |
+| `image.exposure.set`, `image.grading.set`, `camera_effects.lens.set` | champs | état posé | écriture | non | `image.exposure_changed`, `image.grading_changed` |
 | `image.capture` | `view`, `stage`, `path` | ticket | image d'une étape écrite hors de l'image | non | `image.captured` |
 | `*.debug.view` | `view`, `mode` | — | vues de diagnostic (builds de développement) | non | — |
 
@@ -299,7 +299,7 @@ aucun champ à la main (DEC-265).
 | qualité : ombres, ciel, nuages, brouillard, transparence (budget, densité, tailles, méthode) | sections du panneau « Qualité » | idem | L20 | `settings.set`, `shadows.budget.status`, `transparency.methods.list` |
 | diagnostic : vues de diagnostic des cinq domaines, figer le cache d'ombre, capture avant et après la chaîne | section « Diagnostic » du panneau « Qualité » | idem | L20 | `shadows.debug.view`, `sky.debug.view`, `weather.debug.view`, `transparency.debug.view`, `image.debug.view`, `shadows.cache.freeze`, `image.capture` |
 | état de gel : ce qui tourne et ce qui dort dans la vue | indicateur de la vue 3D | idem | L20 | `shadows.status`, `sky.status`, `fog.status`, `image.status` |
-| caméra : focale, ouverture, mise au point, obturateur | lignes d'inspecteur de la caméra | `t3dd_editor` (`src/inspector_shadow.rs` pour l'entité, lignes du schéma de `CameraLens`) | L20 | `camera.lens.set` |
+| caméra : focale, ouverture, mise au point, obturateur | lignes d'inspecteur de la caméra | `t3dd_editor` (`src/inspector_shadow.rs` pour l'entité, lignes du schéma de `CameraLens`) | L20 | `camera_effects.lens.set` |
 | volume de brouillard local | lignes d'inspecteur de l'entité, boîte dans la vue | lignes du schéma de `FogVolume` | L20 | écriture du composant |
 
 Rien n'est accessible uniquement par ce panneau : il n'appelle que des commandes de la table ci-dessus.

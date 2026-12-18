@@ -30,7 +30,7 @@ la même phase.
 | Couche du milieu | Paramètres | Défaut (Terre) et source |
 |------------------|------------|--------------------------|
 | planète | rayon du sol, altitude du sommet, albédo du sol | 6 360 km, 60 km, 0,3 ; **source** : Hillaire 2020 §4 et Bruneton 2008 (valeurs à recopier de l'article par le lot L6) |
-| air (Rayleigh) | coefficient de diffusion RGB, échelle de hauteur | (5,802 ; 13,558 ; 33,1) × 10⁻⁶ m⁻¹, 8 km ; **source** : Hillaire 2020 §4 (à vérifier par L6) |
+| air (Rayleigh) | coefficient de diffusion RGB, échelle de hauteur | (5,802 ; 13,558 ; 33,1) × 10⁻⁶ m⁻¹, 8 km ; **source** : Hillaire 2020 §4 (à vérifier par le lot L7) |
 | aérosols (Mie) | diffusion, absorption, échelle de hauteur, phase | 3,996 × 10⁻⁶ m⁻¹, 4,40 × 10⁻⁶ m⁻¹, 1,2 km, Henyey-Greenstein g = 0,8 ; **source** : idem |
 | ozone | absorption RGB, centre et largeur de la tente | (0,650 ; 1,881 ; 0,085) × 10⁻⁶ m⁻¹, 25 km, 30 km ; **source** : idem |
 | brouillard de hauteur | deux couches exponentielles : densité au niveau de base, hauteur de base, chute par mètre, albédo, phase | densité 0 par défaut (aucun brouillard dans un projet neuf), à régler par scène |
@@ -144,7 +144,7 @@ donne le voile, brouillard de hauteur compris (**inférence**, `B-oci-14`).
 ### 3.27 Le soleil et sa lumière (CL-18, DEC-349)
 
 **Qui possède le soleil.** DEC-349 : ce design possède le soleil (direction, diamètre, éclairement hors
-atmosphère, nombre de soleils). Le composant `CelestialLight` (§4.2) le porte, sur une lumière
+atmosphère, nombre de soleils). Le composant `CelestialLight`, défini dans `t3dd_sky` (§4.2) et importé de là par `015`, le porte, sur une lumière
 directionnelle ; `sky.lights.max` borne le nombre de soleils de plus. `015` lit ces valeurs pour sa lumière
 directe et n'a plus ni sorte de lumière « soleil » ni capacité de soleils à lui. `CelestialLight` donne
 l'éclairement **hors atmosphère** ; la transmittance de l'air (et des nuages) s'applique **une seule fois**,
@@ -192,8 +192,8 @@ posées par l'auteur ou par commande).
 **Le calcul.** Les directions du soleil et de la lune se calculent sur le processeur, une fois par pas du
 monde où l'heure change, par des formules d'astronomie de position publiques (Meeus, *Astronomical
 Algorithms* ; NOAA, calculateur solaire, https://gml.noaa.gov/grad/solcalc/, **non relu ici** : à vérifier
-par le lot L7). Une formule n'appartient à personne ; le code est à nous. Précision visée : 0,01° pour
-le soleil, 0,1° pour la lune (à vérifier sur des éphémérides publiques par l'essai
+par le lot L8). Une formule n'appartient à personne ; le code est à nous. Précision visée : 0,01° pour
+le soleil, 0,1° pour la lune (à vérifier par le lot L8 sur des éphémérides publiques, par l'essai
 `ephemeris_matches_published_positions`).
 
 **La date pour les autres.** `sky.time.get` rend aussi le jour de l'année ; la constante d'image
@@ -307,5 +307,5 @@ profondeur moyenne est plus proche. Tout est pré-exposé par `pre_current` (§3
 | un monde à l'échelle d'une maquette (1 m = 1 km) | l'échelle du milieu est un champ du préréglage ; la portée du voile lointain suit (§3.26) |
 | éclipse de soleil ou de lune | non traitée en P3 : la lune passe devant le disque sans assombrir le milieu ; la méthode publiée (Schneegans et coll., Eurographics 2025, [S7] : 0,048 à 0,33 ms selon la carte) entre plus tard, sans changer les tables |
 | réfraction de l'air à l'horizon (soleil aplati au coucher) | non traitée en P3 ; même source ([S7]) ; l'option se pose dans la table de transmittance, sans passe de plus |
-| planète vue de l'espace avec son terminateur | intégration par pixel (§3.25) et ombre de la planète dans la marche ; à vérifier sur la mire `planet-from-orbit` (`B-oci-5`) |
+| planète vue de l'espace avec son terminateur | intégration par pixel (§3.25) et ombre de la planète dans la marche ; à vérifier par le lot L7 sur la mire `planet-from-orbit` (`B-oci-5`) |
 | deux sorties à deux altitudes très différentes (avion et sol, écran partagé) | deux paliers d'altitude vivants ; au-delà de `sky.views.max_altitude_buckets`, le palier le plus proche sert, dit |

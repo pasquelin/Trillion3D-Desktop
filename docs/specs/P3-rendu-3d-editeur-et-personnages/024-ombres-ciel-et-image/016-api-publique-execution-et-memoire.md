@@ -89,10 +89,11 @@ pub enum PhaseDesc { HenyeyGreenstein { g: f32 }, DoubleHenyeyGreenstein { g0: f
 
 #[derive(Component, Reflect)]
 pub struct CelestialClock { pub utc: CivilDateTime, pub latitude_deg: f64, pub longitude_deg: f64,
-                            pub time_scale: f32, pub mode: ClockMode }
-pub enum ClockMode { Astronomical, Manual { sun_dir: Vec3, moon_dir: Option<Vec3> } }
+                            pub time_scale: f32, pub mode: CelestialClockMode }
+pub enum CelestialClockMode {   // our own name: t3dd_frame has a ClockMode
+    Astronomical, Manual { sun_dir: Vec3, moon_dir: Option<Vec3> } }
 
-#[derive(Component, Reflect)]                       // the sun and the other bodies, owned here (DEC-349); 015 reads them
+#[derive(Component, Reflect)]                       // in t3dd_sky: the sun and the other bodies (DEC-349); 015 imports it from t3dd_sky
 pub struct CelestialLight { pub role: CelestialRole, pub angular_diameter_deg: f32, pub limb_darkening: bool,
                             pub illuminance_lux: f32, pub colour: LinearRgb }   // illuminance outside the atmosphere
 pub enum CelestialRole { Sun, Moon, Other }
@@ -202,7 +203,7 @@ impl FinalImageModule {
     pub fn status(&self, view: ViewKey) -> FinalImageStatus;
     pub fn exposure_binding(&self, view: ViewKey) -> ExposureBinding;       // read by lighting, 032
     pub fn exposure_settle_images(&self) -> u32;                           // the fact asked by 032 (R-U6)
-    pub fn capture(&mut self, view: ViewKey, stage: ImageStage, path: &str) -> Result<CaptureTicket, FinalImageError>;
+    pub fn capture(&mut self, view: ViewKey, stage: ImageStage, path: &str, profile: Option<OutputProfileName>) -> Result<CaptureTicket, FinalImageError>;  // 367 (c)
     pub fn final_pass_inputs(&self, view: ViewKey) -> FinalPassInputs;     // for present (R-OCI-9, R-OCI-10)
 }
 pub struct ExposureBinding { pub state: BufferId, pub fallback: bool }
@@ -210,10 +211,10 @@ pub enum ImageStage { BeforeFinish, AfterExposure, AfterBloom, Final }
 pub struct FinalPassInputs { pub grading: Option<BindIndex>, pub curve: OutputCurve, pub dither: BindIndex, pub version: u64 }
 pub enum OutputCurve { Neutral, PeakAdaptive { channel_mix: f32, shoulder: f32 }, None }
 
-#[derive(Component, Reflect)]                                    // on a camera
+#[derive(Component, Reflect, Animatable)]                        // on a camera; animatable by 367's tracks
 pub struct CameraLens { pub focal_mm: f32, pub f_number: f32, pub focus_m: f32, pub sensor_mm: [f32; 2],
                         pub blades: u8, pub shutter: Shutter }
-pub enum Shutter { Angle { degrees: f32 }, Seconds(f32) }
+pub enum Shutter { Angle { degrees: f32 }, Seconds(f32), FrameFraction { open: Rational, length: Rational } }   // 367 (a)
 ```
 
 ## 5. Modèle d'exécution

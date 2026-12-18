@@ -69,7 +69,8 @@ secondaire**). Nos tables sont à nous, une par `kind`, éditables comme un asse
 **Le bruit.** Deux textures 3D générées par nous au chargement : forme 128³ RGBA8 (Perlin et Worley
 mêlés), détail 32³ RGBA8. Les points et les gradients aléatoires viennent du **seul** générateur du
 moteur, Philox 4 × 32-10 du socle (`t3dd_math::draw`, `core.md` §3.16) ; sur la carte, du miroir Slang de
-la bibliothèque Slang du socle, son seul propriétaire. Ce design n'écrit aucun générateur. Aucune donnée de Nubis³ : son paquet n'a pas de licence ([S14], `NOTICE.md`).
+la bibliothèque Slang du socle, son seul propriétaire, écrit par un lot neuf du socle (DEC-360) dont les
+lots L10, L11 et L13 dépendent. Ce design n'écrit aucun générateur. Aucune donnée de Nubis³ : son paquet n'a pas de licence ([S14], `NOTICE.md`).
 Le vent du champ décale les deux bruits.
 
 **La forme.** `densité = remap(bruit, profil.z, lissage(profil.xy, couverture))`, la forme publiée par
@@ -95,7 +96,7 @@ soleil (R16F). Elle se refait quand le soleil change de pas ou quand la couvertu
 **répartie** sur `sky.clouds.light_grid.spread_images` images (8), quatre tranches de hauteur par image.
 Elle défile en anneau quand la caméra change de tuile. **source** du principe et du coût : Nubis³, grille
 256 × 256 × 32, 0,1 à 0,2 ms étalée sur 8 images, temps de rendu −40 % ([S14], notes de tiers,
-**à vérifier sur les diapositives**).
+**à vérifier sur les diapositives par le lot L10**).
 
 **Brevet US 9,582,929 B2 ([P5]).** Sa revendication 1 accumule une profondeur et un poids par objet par
 trois formules de mélange dans une texture. Notre profondeur moyenne est calculée **dans la marche**, en
@@ -133,7 +134,7 @@ la profondeur (remontée bilatérale) et l'historique (§3.38).
 lointains (azimut du monde × latitude non linéaire, 512 × 256 RGBA16F plus une profondeur), comme la
 table de vue (§3.25). Elle se refait en **roulement**, un seizième par image, quand une couche change de
 version ou que le soleil change de pas ; elle est figée sinon. **source** : Nubis³ rend la couche du ciel
-lointain par profil vertical et l'étale sur 16 images, 20 → 2 ms ([S14], notes de tiers, à vérifier).
+lointain par profil vertical et l'étale sur 16 images, 20 → 2 ms ([S14], notes de tiers, à vérifier par le lot L10).
 Le raccord entre table et tracé se fait par fondu sur `sky.clouds.far.blend_m`.
 
 **Les averses vues de loin.** Sous une couche qui précipite, la marche continue jusqu'au sol dans un
@@ -182,7 +183,7 @@ Applications to Voronoi Diagram and Distance Transform », I3D 2006.
 **La marche.** Même traceur que les couches. Le champ de distance fait sauter le vide ; une grille de
 lumière par cellule (64³, R16F) remplace le second rayon. **source** : Nubis³, champ de distance et pas
 adaptatif, de 10 ms à 2,2 ms sur PS5 à 960 × 540, vue du sol ; deux passes proche et lointain, 4 → 2,1 ms
-([S14], notes de tiers, **à vérifier**). Le volume ne se reconstruit pas par historique en vol rapide
+([S14], notes de tiers, **à vérifier par le lot L15**). Le volume ne se reconstruit pas par historique en vol rapide
 (Nubis³ l'évite aussi) : il trace à pleine part quand la caméra va vite, dans le budget.
 
 **Coût nul éteint.** Module pris mais éteint (niveaux bas) : aucune brique, aucune passe, la couche 2,5D

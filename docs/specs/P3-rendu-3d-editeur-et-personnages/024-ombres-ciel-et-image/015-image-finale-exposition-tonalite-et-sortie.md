@@ -184,13 +184,13 @@ ajoute toujours un grain triangulaire de quantification (`001` §4.9).
 la couleur de vue, la profondeur, la vitesse dilatée de `032` (§3.22 de `032`).
 
 **L'obturateur physique.** La longueur du flou d'un pixel vaut sa vitesse par seconde multipliée par le
-temps de pose : `camera.shutter_s` si l'auteur le donne (cinéma : 1/48 s), sinon
-`camera.shutter_angle_deg / 360 × durée réelle de l'image`. Unreal ramène la vitesse à une cadence cible
+temps de pose : `camera_effects.shutter_s` si l'auteur le donne (cinéma : 1/48 s), sinon
+`camera_effects.shutter_angle_deg / 360 × durée réelle de l'image`. Unreal ramène la vitesse à une cadence cible
 de 30 Hz : à 120 images par seconde, le flou est multiplié par 4 (`CL-15`). Ici, la longueur suit le temps
-de pose réel. Plafond : `camera.motion_blur.max_screen_share` (5 % de la largeur).
+de pose réel. Plafond : `camera_effects.motion_blur.max_screen_share` (5 % de la largeur).
 
 **La méthode.** Vitesse maximale par tuile et par voisinage, puis lecture le long de la vitesse :
-`camera.motion_blur.samples` (8 à 16 selon le niveau). La comparaison des méthodes et leurs sources sont
+`camera_effects.motion_blur.samples` (8 à 16 selon le niveau). La comparaison des méthodes et leurs sources sont
 dans l'étude de `032` (`004-…` §4) ; ce design n'en refait pas l'état de l'art. Les brevets du flou par
 tuiles ne sont pas cherchés par les études : le lot L17 les fait lire avant d'écrire (DEC-332).
 
@@ -203,7 +203,7 @@ chaque sous-image prend un instant de l'obturateur (demande `R-OCI-16` à `014`)
 
 **Place.** Après l'agrandissement par défaut (DEC-331, révisant DEC-324 Q-4 ; **source** de DEC-331 : AMD,
 FSR 4.1.2, tableau « Post processing B »). L'ordre « avant » se pose seulement pour le banc B7, sur l'ancre
-`before_upscale` de `032` (§3.7 de `032`) : `camera.dof.bench_order = before` n'existe que dans un build de
+`before_upscale` de `032` (§3.7 de `032`) : `camera_effects.dof.bench_order = before` n'existe que dans un build de
 développement.
 
 **La caméra physique.** Composant `CameraLens` : focale (mm), ouverture (nombre f), distance de mise au
