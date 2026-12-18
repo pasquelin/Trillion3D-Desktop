@@ -19,7 +19,7 @@ de validation (écrêtage, tests d'identité) vient de ma connaissance et du bre
 
 **Qui le fait le mieux, avec chiffres.**
 
-- Agrandisseur d'Unreal (TSR), comparaison seulement. **Source** [S5] (documentation, page non datée) :
+- Agrandisseur de l'app de référence (TSR), comparaison seulement. **Source** [S5] (documentation, page non datée) :
   sur PS5 et Xbox Series X, Fortnite chapitre 4, le coût de TSR est d'environ **1,5 ms** effectifs
   (environ 1,1 ms sur le chemin critique, le calcul asynchrone en économisant 0,1) ; la passe de mise
   à jour de l'historique est la plus chère, et un historique à 200 % la rend quatre fois plus chère ;
@@ -58,7 +58,7 @@ sortie ; le biais de mip vaut log2(largeur de rendu / largeur de sortie) moins u
 |---------|--------------|----------|--------------------|----------------------|-------------|
 | **DLSS 4 / 4.5** (NVIDIA) | réseau de type « transformer » ; la 2e génération (4.5, annoncée au CES 2026) utilise **cinq fois** la puissance de calcul de la 1re, accélérée en virgule flottante 8 bits | cartes RTX ; le 8 bits natif seulement à partir de la série 40 ; sur les séries 20 et 30 le coût monte | Windows et Linux ; **Vulkan et D3D** ; infrastructure Streamline (v2.14.16, DX11 et Vulkan 1.2+) | SDK à licence propre, à télécharger ; dépôt public sans conditions lisibles ; la génération d'images en bibliothèques précompilées | voir ci-dessous |
 | **FSR 4 / « Redstone »** (AMD) | agrandisseur ML 4.1.x ; génération d'images ML 4.0.x ; « Ray Regeneration » (débruiteur) ; cache de radiance (aperçu) | RX 9000 (modèle FP8) ; **RX 7000 et 6000 (modèle INT8)** ; certains APU (modèle INT8 léger) ; autre matériel : repli analytique FSR 3.1 | DX12 et Vulkan (pas Vulkan pour Ray Regeneration ni le cache) ; modèle de shader 6.6 | **DLL précompilées signées** ; les exemples sont sous MIT ; l'ancien FSR 2 est ouvert | voir ci-dessous |
-| **XeSS 3** (Intel) | agrandisseur, génération d'images, réduction de latence (XeLL) | Intel Arc ; **tout GPU avec DP4a (modèle de shader 6.4)** pour l'agrandisseur | Windows ; greffons Unreal et Unity | « Intel Simplified Software License » : **binaire seul**, ni modification, ni rétro-ingénierie, aucun brevet concédé | non publié sur la page |
+| **XeSS 3** (Intel) | agrandisseur, génération d'images, réduction de latence (XeLL) | Intel Arc ; **tout GPU avec DP4a (modèle de shader 6.4)** pour l'agrandisseur | Windows ; greffons de l'app de référence et Unity | « Intel Simplified Software License » : **binaire seul**, ni modification, ni rétro-ingénierie, aucun brevet concédé | non publié sur la page |
 | **MetalFX** (Apple) | agrandisseur spatial, temporel, temporel **débruitant**, interpolation d'images | GPU Apple ; la version Metal 4 remaniée emploie le moteur neuronal et les accélérateurs neuronaux des M5 Pro et M5 Max | toutes les plateformes Apple | cadre système d'Apple, fermé | aucun chiffre dans les sessions lues |
 | **PSSR 2** (Sony) | agrandisseur ML de la PS5 Pro, refait en réseau « prédicteur de noyaux » | PS5 Pro | interface Sony sous licence | fermé ; hors périmètre de ce dépôt (DEC-148 (4)) | aucun chiffre publié |
 
@@ -263,7 +263,7 @@ MetalFX) mais ne se décide qu'après les bancs de lumière indirecte (P3c, P10)
   un masque alpha pour les gradients de silhouette ; **vitesse par tuiles** ; une fonction décide quels
   échantillons contribuent à la reconstruction de l'arrière-plan ; la rotation de caméra n'est pas floutée
   dans leur cas de jeu à la première personne. Aucun coût par effet n'est publié dans la présentation.
-- La spec (§4, étape 12 ; Unreal en comparaison) fait réutiliser à ce flou l'aplatissement de vitesse
+- La spec (§4, étape 12 ; l'app de référence en comparaison) fait réutiliser à ce flou l'aplatissement de vitesse
   que produit l'agrandisseur : **source** (spec).
 - **Page de McGuire (reconstruction pour flou plausible, I3D 2012)** : illisible ; **non vérifié**.
   **Inférence** : méthode par tuiles de vitesse maximale, voisinage maximal, puis collecte à échantillons
@@ -296,7 +296,7 @@ MetalFX) mais ne se décide qu'après les bancs de lumière indirecte (P3c, P10)
   échantillons par 1/(1 + luma) au premier sous-échantillonnage pour **supprimer les points brillants
   isolés** (« fireflies ») ; tente 3×3 au remontage.
 - **Inférence** : c'est aujourd'hui la base de presque tous les bloom de jeu ; le bloom de Trillion3D à
-  six flous vient d'Unreal (brief P3c) et ne se reprend pas. Les copies réduites à 1/2, 1/4, 1/8 existent
+  six flous vient de l'app de référence (brief P3c) et ne se reprend pas. Les copies réduites à 1/2, 1/4, 1/8 existent
   déjà pour l'exposition ; les partager avec l'agrandisseur évite de les recalculer (spec EX-12).
 - **Physique** : **non vérifié** ici : le bloom par convolution avec la forme de la pupille (diffraction)
   donne un halo plus réaliste mais coûte plus ; à mesurer en niveau haut.
@@ -354,7 +354,7 @@ L'étude n'a pas pu lire un papier récent sur le tonage perceptuel pour HDR (**
 ### 4.12 Budget de 8,33 ms (proposition, inférence)
 
 Tout est à mesurer. Repères publiés qui bornent le choix : agrandisseur ML d'AMD 1,3 à 3,1 ms à 4K
-(mode Performance, RX 9070 XT et 7900 XTX) [S13] ; TSR d'Unreal ~1,5 ms sur PS5 [S5] ; génération
+(mode Performance, RX 9070 XT et 7900 XTX) [S13] ; TSR de l'app de référence ~1,5 ms sur PS5 [S5] ; génération
 d'images 1,7 à 2,4 ms à 4K [S30] ; réseau de Qualcomm S 1,08 ms à 1080p sur RTX 3090 [S19].
 
 | Poste | Cible proposée à 120 i/s, palier standard (**à mesurer**) |
@@ -412,7 +412,7 @@ La limite entre paliers est une **règle sur les capacités lues au démarrage**
 
 | Point | Spec ou brief | Écart | Recommandation |
 |-------|---------------|-------|----------------|
-| Rejet d'historique | analyse de teinte d'Unreal, réseau de convolutions de rejet | risque de brevet si on prend moyenne ± écart-type ; spec ne l'a pas lu | boîte min/max + profondeur/vitesse + réseau ; relecture par un conseil |
+| Rejet d'historique | analyse de teinte de l'app de référence, réseau de convolutions de rejet | risque de brevet si on prend moyenne ± écart-type ; spec ne l'a pas lu | boîte min/max + profondeur/vitesse + réseau ; relecture par un conseil |
 | Agrandisseur à réseau | « upscaler maison » sans réseau | aucune architecture, aucun entraînement, aucune licence de données | §4.3, recommandations 1, 5, 6 |
 | Vitesse | écrite pour les objets mobiles, le reste déduit (TSR-F5) | vitesse hybride défectueuse | **universelle** (Q-3) : un tampon complet à chaque image |
 | Masques | Q-1, Q-2, EX-3 | pas de masque produit | produire réactivité, translucidité, animation de pixel pour tous les agrandisseurs |

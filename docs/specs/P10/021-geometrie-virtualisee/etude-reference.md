@@ -221,7 +221,7 @@ Constats de lecture, pas mesures.
 - **Maillage de repli par composant, par défaut sans réduction** : le repli est une copie du maillage source ; sa mémoire n'est évitée que par un réglage explicite.
 - **Fonctions étiquetées expérimentales dans le même format** (voxels, courbes, assemblages, translucidité) dont le défaut est désactivé : le format de cluster, la hiérarchie et le shading portent les champs de ces fonctions même quand elles sont désactivées.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Rendu piloté par le GPU de bout en bout** : instances, hiérarchie, clusters et rastérisation se décident sans retour CPU ; le CPU ne fait que le streaming asynchrone.
 - **Erreur de simplification mesurée, monotone, imposée à la construction**, avec arêtes externes verrouillées : le critère de choix de LOD à l'exécution est une simple comparaison en pixels, sans fissure ni pop-in qui dépende des voisins.
@@ -247,7 +247,7 @@ Constats de lecture, pas mesures.
 - **EX-4** : le choix de LOD doit se faire sur le GPU, par cluster, selon l'erreur projetée comparée à un seuil en pixels réglable, et doit pouvoir être compensé pour le suréchantillonnage temporel et la résolution dynamique.
 - **EX-5** : le rendu doit supporter l'occlusion en deux passes à partir d'une pyramide de profondeur et le culling d'instances par vue, avec un visibility buffer contenant profondeur et identité de triangle.
 - **EX-6** : le moteur doit supporter les deux rastériseurs (petits triangles en calcul, grands triangles par le matériel) et la possibilité de forcer un seul pour le diagnostic.
-- **EX-7** : sur Apple Silicon (Metal), la géométrie virtualisée doit fonctionner sans mesh shaders et sans garantie de progression entre groupes de threads : aucune étape ne doit dépendre d'une attente d'un groupe sur un autre. La manière de structurer la traversée de hiérarchie relève du design (Q-4). Les conditions de plateforme observées dans Unreal sont décrites en section 15.
+- **EX-7** : sur Apple Silicon (Metal), la géométrie virtualisée doit fonctionner sans mesh shaders et sans garantie de progression entre groupes de threads : aucune étape ne doit dépendre d'une attente d'un groupe sur un autre. La manière de structurer la traversée de hiérarchie relève du design (Q-4). Les conditions de plateforme observées dans l'app de référence sont décrites en section 15.
 - **EX-8** : le streaming doit être piloté par les demandes du GPU avec priorité par erreur, E/S asynchrones, budget mémoire borné, éviction LRU, et ne jamais laisser de trou si les pages racines sont résidentes.
 - **EX-9** : l'épuisement du budget mémoire (pages racines, pool de flux, tampons de travail) doit se traduire par une dégradation contrôlée et un signal observable, pas par un arrêt ni par une troncature silencieuse.
 - **EX-10** : à scène et caméra inchangées, le coût GPU et CPU doit être sensiblement plus bas qu'à scène animée.
@@ -267,7 +267,7 @@ Constats de lecture, pas mesures.
 - **Q-2** : comment garantir « jamais de trou » sans pages racines non évictables ? Quelle dégradation contrôlée adopter à l'épuisement ?
 - **Q-3** : quelle unité d'erreur et quelle précision (demi-précision ou plus) ? Quelle échelle d'unités de maillage imposer ?
 - **Q-4** : comment structurer la traversée de hiérarchie sur Metal (niveaux indirects ou autre) pour limiter la latence des dispatches successifs ?
-- **Q-5** : quel format de visibility buffer sur Metal, et quel repli pour les GPU sans atomique 64 bits sur image ? Les conditions d'activation observées dans Unreal sont décrites en section 15.
+- **Q-5** : quel format de visibility buffer sur Metal, et quel repli pour les GPU sans atomique 64 bits sur image ? Les conditions d'activation observées dans l'app de référence sont décrites en section 15.
 - **Q-6** : comment éviter le travail inutile à scène immobile (cache de coupe, cache de visibilité, invalidation par changement) ?
 - **Q-7** : quelle architecture de streaming : demandes issues du GPU avec retard, prédiction CPU, ou les deux ? Quelle latence maximale de bout en bout accepter ?
 - **Q-8** : faut-il un format disque compressé avec transcodage GPU, ou des pages directement prêtes pour le GPU (décompression par le système de stockage) ? Impact sur Metal.

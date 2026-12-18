@@ -10,7 +10,7 @@ Une seule architecture de rendu, trois idées qui la tiennent :
 1. **Rien ne se refait quand rien ne change.** Sondes de lumière qui convergent puis s'arrêtent,
    visibilité de la géométrie gardée quand ni caméra ni scène ne bougent, tables du ciel
    rafraîchies seulement quand le soleil a bougé de plus qu'un seuil, nuages et brouillard à
-   historique stable. C'est notre avantage structurel sur Unreal : il paie un coût de fond constant
+   historique stable. C'est notre avantage structurel sur l'app de référence : il paie un coût de fond constant
    sur scène immobile (LUM-F1, F2, NAN-F4). **source** (specs) pour ces défauts ; **inférence** pour
    le gain, à prouver par `scene-immobile-gpu` (C-5).
 2. **Une seule représentation de la scène, celle qu'on dessine.** Des paquets de 128 triangles

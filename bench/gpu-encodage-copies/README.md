@@ -352,7 +352,7 @@ Niveau de rendu : sans objet (aucune image rendue ; la surface présente une sor
 | p50, p99 d'un chemin et d'un bâti | comme la valeur | voir « Protocole » |
 | seuil du bruit | ns | deux fois le plus grand des deux écarts interquartiles |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : ce banc compare deux états du moteur.
 

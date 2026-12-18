@@ -11,7 +11,7 @@
 
 ## 1. Périmètre
 
-Cette spec décrit comment Unreal 5.8 anime un personnage : les données (squelette, poses, clips, compression, courbes, événements), l'évaluation (mise à jour, mélange, machines d'état, synchronisation, threads), les économies (niveaux de détail, fréquence réduite, partage de pose, budget), la cinématique inverse et l'animation procédurale, le reciblage, le skinning et les morph targets, le couplage avec la physique (ragdoll), l'échange avec le rendu (matrices d'os, vecteurs de mouvement) et les foules. Elle recense aussi les **besoins** que couvre le graphe d'animation d'Unreal (le moteur Rust n'aura ni script visuel ni graphe de logique : seuls les besoins comptent, pas la forme). Complétée le 2026-12-05 : les solveurs de cinématique inverse et l'ensemble d'objectifs (IK Rig), le reciblage à l'exécution, les visages (évaluation d'un rig facial), la recherche de mouvement, les déformations de la racine, le mélange par couches et les créneaux de montage, les os virtuels, et les points de plateforme (vectorisation, Nanite sur Metal) font l'objet des flux D à G et des numéros qui les suivent.
+Cette spec décrit comment de l'app de référence anime un personnage : les données (squelette, poses, clips, compression, courbes, événements), l'évaluation (mise à jour, mélange, machines d'état, synchronisation, threads), les économies (niveaux de détail, fréquence réduite, partage de pose, budget), la cinématique inverse et l'animation procédurale, le reciblage, le skinning et les morph targets, le couplage avec la physique (ragdoll), l'échange avec le rendu (matrices d'os, vecteurs de mouvement) et les foules. Elle recense aussi les **besoins** que couvre le graphe d'animation de l'app de référence (le moteur Rust n'aura ni script visuel ni graphe de logique : seuls les besoins comptent, pas la forme). Complétée le 2026-12-05 : les solveurs de cinématique inverse et l'ensemble d'objectifs (IK Rig), le reciblage à l'exécution, les visages (évaluation d'un rig facial), la recherche de mouvement, les déformations de la racine, le mélange par couches et les créneaux de montage, les os virtuels, et les points de plateforme (vectorisation, Nanite sur Metal) font l'objet des flux D à G et des numéros qui les suivent.
 
 Hors périmètre, couvert ailleurs : la physique en général (spec `physique`), la boucle de frame (`core-boucle-de-frame`), le modèle objet (`core-modele-objet`), le rendu en général (`renderer-*`, `geometrie-virtualisee`). Non couverts faute de lecture : les vêtements simulés (cloth), le mélangeur d'animations du séquenceur, l'audio, l'interface en jeu, les déformateurs graphiques et par apprentissage, la capture de mouvement en direct. Le chemin de skinning sur CPU n'est pas décrit (il existe comme repli).
 
@@ -56,7 +56,7 @@ Le reste du moteur en dépend : le mouvement de personnage (root motion), le gam
 | Animation Budget Allocator | Greffon qui répartit un budget en millisecondes entre les personnages | Mesure le thread de jeu |
 | RigLogic / MetaHuman | Évaluateur de rigs faciaux : contrôles vers joints, morphs et cartes animées | Bibliothèque SIMD |
 | Anim Bank (et évaluateur de séquences GPU) | Fournisseurs de transformations d'os calculées sur GPU pour des instances nombreuses | Nouveautés de 5.8 |
-| UAF (Unreal Animation Framework) | Cadre d'animation orienté flux de données, expérimental | Désactivé par défaut |
+| UAF (l'app de référence Animation Framework) | Cadre d'animation orienté flux de données, expérimental | Désactivé par défaut |
 | Two Bone IK, FABRIK, CCD IK, Leg IK, Look At | solveurs de cinématique inverse : à deux os analytique, chaîne par aller-retour de positions, chaîne par rotations successives, plusieurs jambes avec charnière, orientation vers une cible | Contrôles squelettiques du graphe ; les trois premiers viennent d'une bibliothèque réutilisable hors graphe |
 | IK Rig | ensemble nommé d'objectifs (buts de position et de rotation attachés à des os), de chaînes d'os et de solveurs ordonnés | Greffon ; utilisable dans le graphe, par le reciblage et par le rig procédural |
 | Full Body IK | solveur du corps entier par contraintes de position, avec masses, limites et angles préférés | Greffon ; utilisé par l'ensemble d'objectifs comme un de ses solveurs |
@@ -301,7 +301,7 @@ Constats de lecture, pas mesures.
 - **Un rig facial piloté par des courbes nommées** dans le même mécanisme que les courbes de matières.
 - **Un chemin vectorisé du mélange absent d'une plateforme** sans que rien ne le signale.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Décompression sélective par os et par LOD.** Seuls les os requis sont décodés, avec un codec enfichable : le codec par défaut (ACL) mesure l'erreur à une distance de sommet virtuel (3 cm en général, 100 cm pour les os critiques) et vise 0,01 cm ; il permet des bases de données streamées (détail haute fréquence séparé). C'est un critère de qualité exprimé en distance visuelle, pas en erreur de clé.
 - **Inertialization.** Transitions sans double évaluation (un seul état actif), avec décalage extrapolé et horizon réglable, demandable par n'importe quel nœud (par message) avec durée minimale.
@@ -362,7 +362,7 @@ Constats de lecture, pas mesures.
 - **EX-31.** Os virtuels : pistes calculées au cook ; une incohérence est détectée au cook (hachage) et jamais corrigée à l'exécution.
 - **EX-32.** Le mélange de poses est vectorisé sur toutes les plateformes cibles, Apple Silicon comprise, par le même code ; l'absence d'un chemin rapide sur une plateforme est signalée.
 
-### Besoins que couvre le graphe d'animation d'Unreal (à satisfaire sous une autre forme)
+### Besoins que couvre le graphe d'animation de l'app de référence (à satisfaire sous une autre forme)
 
 Lecture et position de clips ; mélange à deux ou N voies ; mélange par os et par masque ; additif local et en espace composant ; Blend Spaces 1D/2D avec lissage ; décalages de visée ; machines d'état avec transitions et conduits ; slots pour montages ; synchronisation ; cache de poses partagées ; sous-graphes réutilisables (couches liées) ; contrôles squelettiques ; accès aux courbes et aux attributs ; événements ; reciblage ; miroir ; entrées issues du jeu (variables, graphes de décision externes) ; sorties vers le jeu (courbes, notifies, root motion) ; post-traitement après un premier graphe.
 
@@ -416,11 +416,11 @@ Non lu : vêtements simulés, profils de poids de peau, chemin de skinning CPU, 
 
 Dépend d'autres specs : le rendu des meshes squelettiques (`renderer-*`, `geometrie-virtualisee`), la physique des corps rigides, le mouvement de personnage et l'asset physique d'un squelette (`physique`), le monde (`monde`), le réseau des montages (`reseau`), le modèle objet et le ramasse-miettes (`core-modele-objet`), la boucle de frame (`core-boucle-de-frame`), les particules d'effets (`particules`).
 
-Tension avec le brief : le brief demande « animation et skinning en compute sur GPU » (SHOULD) et « SIMD sur les boucles chaudes ». La lecture montre que le chemin GPU d'Unreal n'évalue que des séquences et des Blend Spaces avec couches ; tout le reste (machines d'état, IK, reciblage à l'exécution, rig facial, recherche de mouvement, physique, sockets, gameplay) exige une pose CPU. Le titre de P6b mentionne aussi l'audio et l'interface en jeu : ils ne sont pas couverts ici.
+Tension avec le brief : le brief demande « animation et skinning en compute sur GPU » (SHOULD) et « SIMD sur les boucles chaudes ». La lecture montre que le chemin GPU de l'app de référence n'évalue que des séquences et des Blend Spaces avec couches ; tout le reste (machines d'état, IK, reciblage à l'exécution, rig facial, recherche de mouvement, physique, sockets, gameplay) exige une pose CPU. Le titre de P6b mentionne aussi l'audio et l'interface en jeu : ils ne sont pas couverts ici.
 
 ## 16. Actions et états pilotables
 
-Les noms de variables de console et de commandes d'Unreal ne sont pas repris ; seules les actions sont décrites.
+Les noms de variables de console et de commandes de l'app de référence ne sont pas repris ; seules les actions sont décrites.
 
 | Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
@@ -571,24 +571,24 @@ Cette section comble ce que le § 15 annonçait pour P8 : le séquenceur (le doc
 - **EX-39.** Les **courbes** ont les interpolations constante, linéaire, cubique (automatique, automatique intelligent, utilisateur, brisé, pondéré) et les extrapolations avant et après (cycle, cycle avec décalage, oscillation, linéaire, constante, aucune) ; outils : cuire, réduire (tolérance réglable), aplatir, redresser, retourner, tampons ; **un seul éditeur de courbes** pour tous les documents.
 - **EX-40.** Les **couches d'animation** (additif et forçage, poids animé, fusion, clé de passage) sont une capacité du document, non d'un seul outil ; la **cuisson d'un clip en clés de contrôles** réduit les clés sous tolérance réglable, en tâche de fond.
 - **EX-41.** Un **seul modèle d'édition** de l'animation d'un personnage : la personne ne choisit pas entre « clip » et « séquence » pour savoir où sont ses clés (ANI-F23) ; un clip se lit et s'édite comme une section de séquence dans la même ligne de temps.
-- **EX-42.** L'**enregistrement** d'animation : cadence réglable (valeur de départ à mesurer ; Unreal : 30 par seconde), durée maximale, espace monde ou local, retrait du mouvement de racine, courbes, morphs et matières, **création d'un asset ou réécriture qui conserve par défaut notifications, courbes et marqueurs**, une transaction, et une réduction de clés facultative ; **enregistrement de plusieurs sources** dans une séquence (acteur, caméra, micro, visibilité), avec compte à rebours, dilatation du temps, protection contre les à-coups et sous-séquences par source.
+- **EX-42.** L'**enregistrement** d'animation : cadence réglable (valeur de départ à mesurer ; l'app de référence : 30 par seconde), durée maximale, espace monde ou local, retrait du mouvement de racine, courbes, morphs et matières, **création d'un asset ou réécriture qui conserve par défaut notifications, courbes et marqueurs**, une transaction, et une réduction de clés facultative ; **enregistrement de plusieurs sources** dans une séquence (acteur, caméra, micro, visibilité), avec compte à rebours, dilatation du temps, protection contre les à-coups et sous-séquences par source.
 - **EX-43.** Les **plans** sont des sous-séquences imbriquables avec décalage, boucle, échelle de temps, biais hiérarchique, drapeaux de conservation d'état, et une piste de coupures de caméra ; navigation hiérarchique et « plan suivant » comme commandes.
 - **EX-44.** Le **rendu d'une séquence** : résolution, cadence, plage, réchauffe (images rendues et images simulées), échantillons temporels et spatiaux, tuiles, formats d'image, audio, vidéo, nommage par jetons, versionnage ; **un seul chemin de rendu** (ANI-F27) ; lancé **sans fenêtre** par une commande, avec progression, erreurs et fichiers produits **lisibles par commande** ; la scène non enregistrée est transmise sans passer par le disque (ANI-F28) ou l'enregistrement est exigé avec un message clair.
 - **EX-45.** Toute action de la section 17 (ajouter une piste, une clé, un plan, régler l'auto-clé, lancer, enregistrer, rendre) est une **commande enregistrée** (règle 3) et son état se lit (inventaire en 17.10, qui complète la section 16).
 
 **Questions pour le design.**
 
-- **Q-22.** Le séquenceur et l'éditeur de clip sont-ils **un seul outil** (un clip est une section de séquence) ou deux comme dans Unreal ? Si un seul, comment un clip importé d'un outil externe (clés brutes d'os) y apparaît-il : un canal par os, ou un bloc opaque avec couches par-dessus ?
-- **Q-23.** Quelle **résolution de tick** par défaut (Unreal : 24 000 par seconde ; la raison du choix n'est pas dite dans le code lu) ? Une cadence non entière de lecture (29,97) est-elle une cadence d'affichage ou une cadence de document ?
-- **Q-24.** L'évaluation en éditeur écrit-elle dans la **scène vivante** (Unreal) ou dans une **copie** de la scène (aucun risque d'enregistrer l'état animé, au prix de la mémoire) ? Comment la personne saisit-elle une valeur à la main sur un objet animé (EX-36, EX-38) ?
-- **Q-25.** À quelle **cadence** enregistre-t-on par défaut (une image du moteur, ou 30 par seconde comme Unreal), et que fait-on d'un moteur plus rapide que l'enregistrement (sur-échantillonner puis réduire les clés) ? Comment l'enregistrement se comporte-t-il quand le jeu hache ?
-- **Q-26.** Le **rendu de séquence** s'exécute-t-il dans le même moteur que le jeu avec accumulation temporelle (Unreal) ou dans un rendu dédié plus lent (lancer de rayons sans bruit) ? Quel est le contrat de latence avec la tête de lecture de l'éditeur ?
-- **Q-27.** Un biais hiérarchique par sous-séquence (Unreal : un entier, défaut 100) est-il utile à nos plans, ou une règle plus simple (ordre des pistes) suffit-elle ?
+- **Q-22.** Le séquenceur et l'éditeur de clip sont-ils **un seul outil** (un clip est une section de séquence) ou deux comme dans l'app de référence ? Si un seul, comment un clip importé d'un outil externe (clés brutes d'os) y apparaît-il : un canal par os, ou un bloc opaque avec couches par-dessus ?
+- **Q-23.** Quelle **résolution de tick** par défaut (l'app de référence : 24 000 par seconde ; la raison du choix n'est pas dite dans le code lu) ? Une cadence non entière de lecture (29,97) est-elle une cadence d'affichage ou une cadence de document ?
+- **Q-24.** L'évaluation en éditeur écrit-elle dans la **scène vivante** (l'app de référence) ou dans une **copie** de la scène (aucun risque d'enregistrer l'état animé, au prix de la mémoire) ? Comment la personne saisit-elle une valeur à la main sur un objet animé (EX-36, EX-38) ?
+- **Q-25.** À quelle **cadence** enregistre-t-on par défaut (une image du moteur, ou 30 par seconde comme l'app de référence), et que fait-on d'un moteur plus rapide que l'enregistrement (sur-échantillonner puis réduire les clés) ? Comment l'enregistrement se comporte-t-il quand le jeu hache ?
+- **Q-26.** Le **rendu de séquence** s'exécute-t-il dans le même moteur que le jeu avec accumulation temporelle (l'app de référence) ou dans un rendu dédié plus lent (lancer de rayons sans bruit) ? Quel est le contrat de latence avec la tête de lecture de l'éditeur ?
+- **Q-27.** Un biais hiérarchique par sous-séquence (l'app de référence : un entier, défaut 100) est-il utile à nos plans, ou une règle plus simple (ordre des pistes) suffit-elle ?
 - **Q-28.** Les prises d'un plan (variantes d'un même plan) sont-elles des **versions** de la sous-séquence avec bascule ou des sous-séquences séparées ?
 
 ### 17.10 Actions et états pilotables de la section 17
 
-| Action ou état | Nature | Canal dans Unreal | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |---|---|---|:---:|---|
 | Lire, mettre en pause, avancer d'une image, sauter, naviguer, régler la vitesse | action | séquenceur (commandes d'éditeur), lecteur de séquence en code et par plans graphiques | partiel | le lecteur de jeu est pilotable en code ; le transport d'éditeur seulement par interface `[à vérifier]` |
 | Lire le temps courant, la plage, la vitesse, la lecture en cours | lecture | code, script du greffon de script de séquenceur | partiel | |
@@ -612,4 +612,4 @@ Cette section comble ce que le § 15 annonçait pour P8 : le séquenceur (le doc
 
 ### 17.11 Ce que cette section n'a pas lu
 
-L'éditeur de graphe d'un Control Rig lui-même et ses unités, les interfaces de capture en direct (Live Link, hors de cette section), la notion de prise d'un plan en détail, les jetons de nom du rendu de séquence, le rendu par graphe en profondeur, le séquenceur d'un objet seul (séquence d'acteur), les outils de transition entre poses au-delà de leur existence, les dispositions de fenêtres multiples du séquenceur, l'enregistrement dans une séquence de modèle. Aucun lancement d'Unreal n'a été fait.
+L'éditeur de graphe d'un Control Rig lui-même et ses unités, les interfaces de capture en direct (Live Link, hors de cette section), la notion de prise d'un plan en détail, les jetons de nom du rendu de séquence, le rendu par graphe en profondeur, le séquenceur d'un objet seul (séquence d'acteur), les outils de transition entre poses au-delà de leur existence, les dispositions de fenêtres multiples du séquenceur, l'enregistrement dans une séquence de modèle. Aucun lancement de l'app de référence n'a été fait.

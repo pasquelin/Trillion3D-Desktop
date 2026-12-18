@@ -55,7 +55,7 @@ Une scène et une caméra immobiles ne paient rien : la frame est « tenue » ap
 
 ## 3. Ombres
 
-> *Rappel (DEC-071, T3D-10) : cette architecture d'ombres (cartes virtuelles par pages, clipmaps, pool), reprise d'Unreal, ne se reprend pas ; seuls le journal des difficultés et les mesures du mainteneur sont des notions (12.0).*
+> *Rappel (DEC-071, T3D-10) : cette architecture d'ombres (cartes virtuelles par pages, clipmaps, pool), reprise de l'app de référence, ne se reprend pas ; seuls le journal des difficultés et les mesures du mainteneur sont des notions (12.0).*
 
 **Technique.** Cartes d'ombre virtuelles : table de pages au-dessus d'un pool physique fixe en deux tranches (dynamique, statique). Page de 128×128 texels (64 Kio) ; niveau 0 de 128×128 pages (16 384 texels de côté), 8 mips. Aucune lumière ne prend de page d'elle-même : les pixels marquent les pages qu'ils lisent, seules celles-ci sont allouées et dessinées, une page que personne ne marque est évincée par rang de pool. Pool par défaut `shadowMaxPhysicalPages` 4 096 (256 Mio ; 128 Mio à 2 048, 512 Mio à 8 192), arrondi à des rangées de 128 pages et borné par la taille de liaison du device. Un pool plein relève le biais de résolution global au lieu de refuser (`shadowDynamicResolutionMaxPagePoolLoadFactor` 0,85, `…MaxResolutionLodBias` 2).
 
@@ -73,7 +73,7 @@ Une scène et une caméra immobiles ne paient rien : la frame est « tenue » ap
 
 ## 4. Lumière indirecte
 
-> *Rappel (DEC-071, T3D-10) : cette architecture de lumière indirecte (cache de surface, cache de radiance, sondes écran, champs de distance), reprise d'Unreal, ne se reprend pas ; seuls le journal des difficultés et les mesures du mainteneur sont des notions (12.0).*
+> *Rappel (DEC-071, T3D-10) : cette architecture de lumière indirecte (cache de surface, cache de radiance, sondes écran, champs de distance), reprise de l'app de référence, ne se reprend pas ; seuls le journal des difficultés et les mesures du mainteneur sont des notions (12.0).*
 
 **Choix.** Illumination globale dynamique sans rien cuire, en logiciel (aucun rayon matériel en WebGPU), par un assemblage de cinq éléments : champ de distance de chaque maillage (cuit par le compilateur) composé en clipmaps globaux ; cache de surface (radiance sortante de cartes plaquées sur les maillages) ; cache de radiance (sondes monde en cascades) ; sondes écran avec filtrage temporel ; occlusion à courte portée. Le niveau `screenProbes` vaut `ultra` par défaut. Variantes sélectionnables par `finalGatherMethod` : `screenProbes` (défaut), `irradianceField` (sondes d'irradiance placées autour des pixels, niveau `balanced`), `reservoirs` (un rayon par tuile, rééchantillonnage temporel et spatial, 2 passes de 4 voisins).
 
@@ -93,7 +93,7 @@ Une scène et une caméra immobiles ne paient rien : la frame est « tenue » ap
 
 ## 5. Reflets
 
-> *Rappel (DEC-071, T3D-10) : la chaîne de reflets et ses noms de niveaux, en partie repris d'Unreal, ne se reprend pas ; seuls le journal des difficultés et les mesures du mainteneur sont des notions (12.0).*
+> *Rappel (DEC-071, T3D-10) : la chaîne de reflets et ses noms de niveaux, en partie repris de l'app de référence, ne se reprend pas ; seuls le journal des difficultés et les mesures du mainteneur sont des notions (12.0).*
 
 Ordre des replis pour un rayon réfléchi, dans une seule chaîne :
 

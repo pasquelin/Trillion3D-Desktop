@@ -5,7 +5,7 @@ le chantier, qui confie l'écriture à un agent de mesures (`opus` pour écrire 
 
 Règles communes (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte » ;
 `bench/README.md`) : projet Cargo autonome hors du workspace, toolchain 1.100.0 (DEC-118),
-édition 2024, `unsafe_code = "forbid"`, aucune logique du moteur, aucun nom d'Unreal, un seul banc
+édition 2024, `unsafe_code = "forbid"`, aucune logique du moteur, aucun nom de l'app de référence, un seul banc
 à la fois sur la machine, profil release **au niveau de CPU de la machine de mesure**, lu sur elle
 et non supposé (DEC-148 ; `docs/regles/05-criteres-chiffres.md`, règle 3 ;
 `docs/regles/08-machine-de-reference.md` : `apple-m2` sur le M2 Max de la mesure actuelle), build

@@ -4,7 +4,7 @@
 
 > **État lu le 2026-11-16.** Le mainteneur corrige en ce moment ce que Trillion3D tenait d'un moteur
 > tiers pris pour référence : des noms, des valeurs par défaut, des architectures (DEC-037). Ce que
-> le code ou les audits disent venir d'Unreal ne se reprend pas ; la section 8 le distingue de ce que
+> le code ou les audits disent venir de l'app de référence ne se reprend pas ; la section 8 le distingue de ce que
 > le mainteneur a réglé, mesuré ou corrigé lui-même (des notions à peser) et de ce dont l'origine
 > n'est pas établie (des indices, à mesurer). Relire Trillion3D et remettre cette étude à jour avant de s'en servir
 > (`docs/regles/11-trillion3d.md`, T3D-11).

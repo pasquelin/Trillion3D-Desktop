@@ -31,7 +31,7 @@ Index : [etude-image-temporelle.md](../etude-image-temporelle.md)
   fabricants sont des options, choisies quand elles gagnent à la mesure (DEC-130).
 - DEC-149 : la famille ReSTIR est écartée à cause de brevets accordés. Même méthode ici : lire les
   brevets avant de choisir (section 3).
-- DEC-069 : plus d'images par seconde qu'Unreal, pour une image plus belle. C-10 : cible de 120
+- DEC-069 : plus d'images par seconde que l'app de référence, pour une image plus belle. C-10 : cible de 120
   images par seconde ; C-11 : qualité d'image mesurée contre une référence.
 - Étude d'affichage : la génération d'images est une option, comptée à part, jamais le moyen de
   tenir 120 (R8 de `etude-affichage-latence.md`).
@@ -47,7 +47,7 @@ brevet ou d'un matériel** ; et que faut-il changer dans la spec et les briefs P
 
 ## 2. Ce que nos documents prévoient aujourd'hui
 
-**La spec `upscaling-temporel.md`** (lecture d'Unreal, brouillon) décrit un agrandisseur temporel
+**La spec `upscaling-temporel.md`** (lecture de l'app de référence, brouillon) décrit un agrandisseur temporel
 à jitter, vecteurs de mouvement, historique en deux étages, rejet par analyse de teinte,
 anti-crénelage spatial des pixels rejetés, résolution dynamique, point d'insertion pour les
 produits tiers. Elle relève onze défauts (TSR-F1 à TSR-F11), dont : interface tierce pauvre (pas

@@ -7,9 +7,9 @@ Index : [etude-arbres.md](../etude-arbres.md)
 
 | Outil | Ce qu'il offre | Source | Limite relevée |
 |---|---|---|---|
-| Unreal, éditeur de végétation procédurale (PVE) | graphe de nœuds : croissance, semis de graines, maillage, palette de feuillage, export avec données de vent ; préréglages d'espèces | doc PVE 5.8 (2026-12-15) | expérimental ; assets de 5.7 illisibles en 5.8 ; « âge » en cycles, pas de taille réelle ; export figé |
-| Unreal, mode Foliage | peinture, effacement, règles de pente, d'altitude, de couche, de collision, remplissage | spec `terrain-et-vegetation.md` (Flux E) | un composant par type et par cellule ; aperçu du coût absent |
-| Unreal PCG | graphe, GPU en bêta ; interopérabilité d'assemblages | docs PCG et assemblages | instances GPU sans collision, rayons, HLOD (étude de l'herbe) |
+| L'app de référence, éditeur de végétation procédurale (PVE) | graphe de nœuds : croissance, semis de graines, maillage, palette de feuillage, export avec données de vent ; préréglages d'espèces | doc PVE 5.8 (2026-12-15) | expérimental ; assets de 5.7 illisibles en 5.8 ; « âge » en cycles, pas de taille réelle ; export figé |
+| L'app de référence, mode Foliage | peinture, effacement, règles de pente, d'altitude, de couche, de collision, remplissage | spec `terrain-et-vegetation.md` (Flux E) | un composant par type et par cellule ; aperçu du coût absent |
+| L'app de référence PCG | graphe, GPU en bêta ; interopérabilité d'assemblages | docs PCG et assemblages | instances GPU sans collision, rayons, HLOD (étude de l'herbe) |
 | SpeedTree (modeleur et SDK) | arbres paramétriques, saisons, vents, exports vers les moteurs ; Unity en a le SDK d'exécution | docs SpeedTree Runtime SDK 10 et modeleur 10 | outil payant ; le vent dépend du moteur ; aucune table de tailles réelles |
 | Unity, terrain et SpeedTree | arbres peints, groupes de niveaux de détail, GPU Resident Drawer | docs Unity 6 | fondu animé qui coûte ou ne marche pas avec le dessin GPU ; ombre coupée à la main |
 | Vegetation Studio Pro, Houdini | biomes, règles, masques ; scatter, USD `PointInstancer` | étude de l'herbe, 6.1 | outils tiers ou hors temps réel |
@@ -47,12 +47,12 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 - **Trois régimes**, 10 tours chacun : **caméra fixe** (D16, C-5), **en marche** (≈ 2 m/s), **très vite** (véhicule ≈ 30 m/s, rotation brusque).
 - **Une mire dédiée** `forêt` : une forêt à graine fixée avec trois zones (proche, moyenne, lointaine), un champ de contre-jour, une zone avec personnage d'essai, un champ de vent réglable, un nombre d'arbres connu, une espèce par bande de hauteur connue ; plus une scène de monde ouvert complète (`cmp-*`).
 - **Résolutions** : plein écran de l'écran du mainteneur et une plus basse.
-- **Mesures** : temps GPU par étage (requêtes de temps), temps d'image moyen et 1 % le plus lent, arbres et grappes générés / gardés / dessinés, taux de rejet de chaque test, surdessin, mémoire (instances, pièces, os, tampons), consommation si lisible ; **stabilité** : écart d'image à image sur une séquence rejouée (scintillement sous les trois agrandisseurs) ; **écart à la référence** : image accumulée (64 images ou plus) du même moteur, puis la référence hors temps réel d'Unreal (DEC-075) pour C-11.
-- **Face à Unreal 5.8** (DEC-069, C-10, C-11) : même scène, **trois configurations d'Unreal** : feuillage ordinaire (instances hiérarchiques), feuillage Nanite avec assemblages, voxels et peau d'os, et PCG. Unreal se lance sur la machine pour comprendre (DEC-068), **jamais pendant un banc**.
+- **Mesures** : temps GPU par étage (requêtes de temps), temps d'image moyen et 1 % le plus lent, arbres et grappes générés / gardés / dessinés, taux de rejet de chaque test, surdessin, mémoire (instances, pièces, os, tampons), consommation si lisible ; **stabilité** : écart d'image à image sur une séquence rejouée (scintillement sous les trois agrandisseurs) ; **écart à la référence** : image accumulée (64 images ou plus) du même moteur, puis la référence hors temps réel de l'app de référence (DEC-075) pour C-11.
+- **Face à l'app de référence** (DEC-069, C-10, C-11) : même scène, **trois configurations de l'app de référence** : feuillage ordinaire (instances hiérarchiques), feuillage Nanite avec assemblages, voxels et peau d'os, et PCG. L'app de référence se lance sur la machine pour comprendre (DEC-068), **jamais pendant un banc**.
 
 ### 7.2 Chiffres à battre
 
-**Aucun chiffre publié n'est utilisable comme cible dure** (2.14). Les chiffres à battre sont **à mesurer d'abord sur Unreal**, même machine, configuration équivalente. Repères externes (non comparables) : 100 000 os ≈ 0,1 ms (doc Epic) ; HPG 2025 : 3,13 ms / 4,72 ms avec ombres / 7,74 ms l'image pour 1 200 arbres (RX 7900 XTX, 1080p) ; BroadLeaf : feuillage 2,5 ms contre 5,7 ms pour Nanite (RTX 3090, chiffres de l'auteur) ; ≈ 60 000 éléments dessinés sur plus d'un million (Yōtei). Plancher : strictement plus d'images par seconde qu'Unreal, en moyenne et sur le 1 % le plus lent ; cible : le double (C-10), **lu avec** l'écart à la référence (C-11).
+**Aucun chiffre publié n'est utilisable comme cible dure** (2.14). Les chiffres à battre sont **à mesurer d'abord sur l'app de référence**, même machine, configuration équivalente. Repères externes (non comparables) : 100 000 os ≈ 0,1 ms (doc Epic) ; HPG 2025 : 3,13 ms / 4,72 ms avec ombres / 7,74 ms l'image pour 1 200 arbres (RX 7900 XTX, 1080p) ; BroadLeaf : feuillage 2,5 ms contre 5,7 ms pour Nanite (RTX 3090, chiffres de l'auteur) ; ≈ 60 000 éléments dessinés sur plus d'un million (Yōtei). Plancher : strictement plus d'images par seconde que l'app de référence, en moyenne et sur le 1 % le plus lent ; cible : le double (C-10), **lu avec** l'écart à la référence (C-11).
 
 ### 7.3 Bancs de préparation à écrire avant de choisir
 
@@ -71,7 +71,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 | B-arbres-11 | **perception de répétition** : nombre de modèles de base contre sensation de copie (panel d'observateurs sur la mosaïque, étude à définir) | combien de variantes ? (départ : 6 à 12) |
 | B-arbres-12 | cinéma : temps par image, convergence selon le nombre d'images ; rayons sur grappes avec TLAS partitionnée et micro-cartes d'opacité (si le matériel existe) | quelle structure tient le feuillage animé ? |
 | B-arbres-13 | **banc prioritaire** : mesh shaders (là où la famille le porte : Apple9+, NVIDIA, AMD) face à B-arbres-1 ; un mémoire de 2026 donne les meshlets gagnants sans chiffre | A vaut-il d'être adopté ? |
-| B-arbres-14 | `cmp-arbres` : face à Unreal 5.8, trois configurations | C-10 et C-11 |
+| B-arbres-14 | `cmp-arbres` : face à l'app de référence, trois configurations | C-10 et C-11 |
 
 ## 8. Ce que les designs déjà écrits ou à écrire doivent prévoir dès maintenant
 
@@ -118,8 +118,8 @@ Cette section est une **proposition** : la spec n'est pas modifiée. Elle est é
 
 ### 10.2 Exigences à ajouter (section 14)
 
-- **EX-A1. Feuillage en géométrie opaque par grappes, sans test alpha** au dessin des surfaces visibles ; la carte alpha reste un repli et un format d'import. Mieux qu'Unreal : celui-ci le fait seulement en expérimental ; mieux qu'Unity : sans surdessin.
-- **EX-A2. Assemblages à deux couches et pièces partagées**, avec **valeur par instance de pièce** (couleur, phase, retrait). Mieux qu'Unreal (TVG-F23).
+- **EX-A1. Feuillage en géométrie opaque par grappes, sans test alpha** au dessin des surfaces visibles ; la carte alpha reste un repli et un format d'import. Mieux que l'app de référence : celui-ci le fait seulement en expérimental ; mieux qu'Unity : sans surdessin.
+- **EX-A2. Assemblages à deux couches et pièces partagées**, avec **valeur par instance de pièce** (couleur, phase, retrait). Mieux que l'app de référence (TVG-F23).
 - **EX-A3. Représentations emboîtées sans saut** (géométrie, grappes, élagage stochastique, volume de feuilles, fusion au fond), choisies sur le GPU, **sans parcours processeur** (TVG-F4).
 - **EX-A4. Un seul registre d'instances par monde**, pas de composant par type et par cellule (TVG-F5) ; instance peinte en **16 octets visés** (TVG-F6).
 - **EX-A5. Vent hiérarchique du monde** (tronc, branches, feuilles), partagé avec l'herbe ; os ou pivots ; fréquence décroissante avec la distance ; vecteurs de mouvement exacts ; **collision et champ proche** (TVG-F24).
@@ -166,7 +166,7 @@ Mise à jour du 2026-12-15 après la vérification par preuves : le détail, le 
 - **Rayons sur Apple** : l'interface existe dès Apple6 (calcul), l'intersecteur matériel dès Apple9 ; vitesse sur M2 Max **non mesurée** ; **TLAS partitionnée et micro-cartes d'opacité : aucune trace dans les tableaux d'Apple**. **Vulkan** : `VK_NV_partitioned_acceleration_structure` est propre à NVIDIA, aucun équivalent KHR trouvé. Agility SDK 1.722.0-preview : version non revérifiée.
 - **HPG 2025** : lu en entier ; **code non trouvé**, licence d'un éventuel code non vérifiée ; **un seul GPU** ; la phrase de presse « RDNA 3 et plus, NVIDIA série 30 et plus » est **rapportée**.
 - **Meilleur non démontré** (aucune comparaison publiée directe) : feuilles en géométrie contre cartes alpha ; voxels contre forêt de niveaux de feuilles contre grappes simplifiées ; os contre décalage de sommets ; compute indirect contre mesh shaders (un mémoire de 2026 donne les meshlets gagnants, **sans chiffre ni matériel**) ; couche d'ombre figée ; élagage avec **vent** ; nombre de variantes par espèce.
-- **Unreal 5.8** : la doc du feuillage Nanite est titrée 5.9 ; l'état exact de 5.8 (voxels, assemblages) n'est pas dans les notes de version trouvées. Les anecdotes de forum (ombres par rayons des arbres voxélisés, albédo des deux faces) sont **non prouvées**. L'arbre de grappes parcouru par le processeur (TVG-F4) vient de la spec du dépôt, non revérifiée sur internet.
+- **L'app de référence** : la doc du feuillage Nanite est titrée 5.9 ; l'état exact de 5.8 (voxels, assemblages) n'est pas dans les notes de version trouvées. Les anecdotes de forum (ombres par rayons des arbres voxélisés, albédo des deux faces) sont **non prouvées**. L'arbre de grappes parcouru par le processeur (TVG-F4) vient de la spec du dépôt, non revérifiée sur internet.
 - **Unity** : la correction du fondu animé avec le dessin GPU (6000.2.12f1) n'est pas confirmée ; le gain du dessin GPU n'est pas chiffré ; les coupures d'ombre à 15 et 25 m (2018) n'ont pas été rouvertes.
 - **Tailles réelles** : valeurs remplacées par un inventaire national (Savine 2026) et Tallo (CC BY 4.0) ; **non prouvé** : le coefficient de variation de 20 à 40 % (à calculer sur Tallo), la loi de Weibull et la fonction K de Ripley pour des forêts virtuelles (résumés de recherche), la dispersion de hauteur hors inventaire français ; boréal et plantations mal couverts par Tallo. **Buissons** : **aucune table de dimensions sous licence libre** ; jeux trouvés : Conti et coll. (2019, 3 243 arbustes, licence non lue) et un jeu chinois à usage non commercial.
 - **Imposteurs** : RiLoD (EGSR 2025) résumé lu, chiffres et animation non lus. **Gaussiennes** : DynamicTree (2025) sans chiffres ni licence de code.
@@ -180,11 +180,11 @@ Mise à jour du 2026-12-15 après la vérification par preuves : le détail, le 
 Ouvertes et lues pendant cette étude (le 2026-12-15) sauf mention « résumé de recherche ».
 
 **Moteurs et jeux**
-- Unreal, Nanite Foliage (doc, titrée 5.9, expérimental) : https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage
-- Unreal, Nanite Assemblies (doc) : https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-assemblies
-- Unreal, éditeur de végétation procédurale (doc, nœuds, 5.8) : https://dev.epicgames.com/documentation/en-us/unreal-engine/procedural-vegetation-editor-in-unreal-engine
-- Unreal 5.8, annonce (2026-06-17) : https://forums.unrealengine.com/t/unreal-engine-5-8-released/2729274 ; Unreal 5.7, annonce (2025-11-12) : https://www.unrealengine.com/news/unreal-engine-5-7-is-now-available
-- Unreal, fils de forum : https://forums.unrealengine.com/t/bad-raytraced-shadows-with-voxelised-nanite-foliage-in-5-7/2696233 (résumé de recherche, non ouvert)
+- l'app de référence, Nanite Foliage (doc, titrée 5.9, expérimental) : https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage
+- l'app de référence, Nanite Assemblies (doc) : https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-assemblies
+- l'app de référence, éditeur de végétation procédurale (doc, nœuds, 5.8) : https://dev.epicgames.com/documentation/en-us/unreal-engine/procedural-vegetation-editor-in-unreal-engine
+- l'app de référence, annonce (2026-06-17) : https://forums.unrealengine.com/t/unreal-engine-5-8-released/2729274 ; l'app de référence, annonce (2025-11-12) : https://www.unrealengine.com/news/unreal-engine-5-7-is-now-available
+- l'app de référence, fils de forum : https://forums.unrealengine.com/t/bad-raytraced-shadows-with-voxelised-nanite-foliage-in-5-7/2696233 (résumé de recherche, non ouvert)
 - Unity, scène forestière (2018-06-29) : https://unity.com/blog/industry/book-of-the-dead-quixel-wind-scene-building-and-content-optimization-tricks
 - Unity 6, GPU Resident Drawer : https://docs.unity.com/en-us/engine/6000.0/manual/analysis/graphics-performance-profiling/in-urp/reduce-draw-calls-urp/reduce-rendering-work-on-cpu/gpu-resident-drawer ; SpeedTree Runtime SDK 10 : https://docs.unity.com/en-us/speedtree-runtime-sdk/10/gpu-performance ; saisons SpeedTree : https://docs.speedtree.com/doku.php?id=season
 - Sucker Punch, Ghost of Yōtei (2025-10-23) : https://blog.playstation.com/?p=411201 ; Ghost of Tsushima, blog (2021-01-12) : https://blog.playstation.com/?p=345372 ; vent (2021-07-23) : https://gamedeveloper.com/design/using-vorticles-to-simulate-wind-in-i-ghost-of-tsushima-i-
@@ -211,4 +211,4 @@ Ouvertes et lues pendant cette étude (le 2026-12-15) sauf mention « résumé d
 - Chapman-Richards et peuplements, Weibull, fonction K de Ripley : résumés de recherche (USDA, Forest Service, revues forestières), lecture non rouverte
 
 **Notes internes lues**
-- Notes de la session web sur les arbres et les buissons (2026-12-15) : ce que le moteur web fait, ce qu'il a écarté (WebGPU), pistes natives ; chemins de source d'Unreal cités dans ces notes **non repris** ici (ils vivent dans `.ue-ref/`).
+- Notes de la session web sur les arbres et les buissons (2026-12-15) : ce que le moteur web fait, ce qu'il a écarté (WebGPU), pistes natives ; chemins de source de l'app de référence cités dans ces notes **non repris** ici (ils vivent dans `.ue-ref/`).

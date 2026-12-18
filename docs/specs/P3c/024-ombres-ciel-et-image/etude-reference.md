@@ -11,7 +11,7 @@
 
 ## 1. Périmètre
 
-Cette spec décrit ce qu'Unreal fait entre « la surface est éclairée » et « l'image est affichée », hors les trois systèmes déjà lus à part. Elle couvre :
+Cette spec décrit ce que l'app de référence fait entre « la surface est éclairée » et « l'image est affichée », hors les trois systèmes déjà lus à part. Elle couvre :
 
 - les **ombres classiques** : cartes d'ombre en cascades pour la lumière directionnelle, cartes pour projecteurs, lumières ponctuelles et lumières rectangulaires, ombres par objet et pré-ombres, cache, filtrage, ombres de contact, ombres de translucides, et la **façon dont elles cohabitent avec les ombres virtuelles** ;
 - le **ciel** : atmosphère physique, perspective aérienne, lumière du ciel et sa capture ;
@@ -169,7 +169,7 @@ Les passes sont une **séquence configurable** : les extensions de vue peuvent s
 ### 4.9 Couleurs, exposition et sortie
 
 - **Table de couleurs.** Une table 3D de 32 côtés (64 à la qualité cinéma, et une table interne de 64) combine balance des blancs (6 500 K, teinte 0), saturation, contraste, gain, courbe de film (pente 0,88, pied 0,55, épaule 0,26, noir 0, blanc 0,04), correction du bleu (0,6), extension de gamut (1), quantité de courbe (1) et jusqu'à **5 mélanges** de tables. Elle est calculée par une passe asynchrone et **recalculée seulement si un réglage change** (sauf variable de forçage). La courbe est un choix : filmique ou ACES standard. La sortie SDR vise sRGB pour la courbe filmique et BT.1886 pour ACES.
-- **Exposition automatique.** Histogramme de luminance par défaut : percentiles de 10 % à 90 %, plage de −10 à 20 diaphragmes pour la plage étendue, ou de −8 à 4 en log2 de luminance pour l'ancienne [la plage étendue est annoncée « par défaut d'Unreal 5 » dans l'aide du réglage, mais la valeur du code est l'ancienne plage ; les modèles de projet peuvent la régler, à vérifier]. Vitesse de montée 3, de descente 1 ; la transition est linéaire puis exponentielle à 1,5 diaphragme de la cible ; biais 1,0 (valeur de code). Les bornes de luminance : 0,03 à 8 (ancienne plage) ou −10 à 20 diaphragmes (plage étendue). Un ISO de 100, un obturateur de 1/60 s et une ouverture entrent dans l'exposition physique.
+- **Exposition automatique.** Histogramme de luminance par défaut : percentiles de 10 % à 90 %, plage de −10 à 20 diaphragmes pour la plage étendue, ou de −8 à 4 en log2 de luminance pour l'ancienne [la plage étendue est annoncée « par défaut de l'app de référence » dans l'aide du réglage, mais la valeur du code est l'ancienne plage ; les modèles de projet peuvent la régler, à vérifier]. Vitesse de montée 3, de descente 1 ; la transition est linéaire puis exponentielle à 1,5 diaphragme de la cible ; biais 1,0 (valeur de code). Les bornes de luminance : 0,03 à 8 (ancienne plage) ou −10 à 20 diaphragmes (plage étendue). Un ISO de 100, un obturateur de 1/60 s et une ouverture entrent dans l'exposition physique.
 - **Pré-exposition.** L'exposition de la frame précédente est **lue du GPU vers le CPU par un tampon de relecture** (nombre borné de tampons en attente), puis multipliée par la teinte et l'exposition locale pour **pré-exposer** l'éclairage (évite le dépassement des demi-flottants) **et tous les historiques temporels**. La valeur utilisée est donc en retard de plusieurs images sur la scène.
 - **Exposition locale** (réglable) : contraste hautes lumières 1, ombres 1, détail 1, mélange du flou 0,6.
 - **Bloom.** Intensité 0,675 ; taille 4 ; seuil −1 (désactivé) ; première gaussienne 0,3 ; niveau de qualité livré : 4 aux deux niveaux bas, 5 ensuite ; pourcentage d'écran du bloom 25 %, 35 %, 50 %, 50 %, 100 % selon le niveau (configuration livrée). La convolution FFT (noyau en image) est un mode à part.
@@ -200,7 +200,7 @@ Comble le manque annoncé par `ombres-virtuelles` § 15.
 - Le choix est lu **à la création de la représentation de rendu de chaque lumière**, pas à chaque frame ; changer la valeur en cours d'exécution force la recréation de ce qui en dépend (dessins en cache, états de profondeur) et se voit comme une **reconstruction complète** [constat de lecture ; durée non mesurée].
 - **Aucune bascule par lumière, par distance ou par taille d'écran** : une lumière a l'une ou l'autre. Une plateforme sans support retombe sur le classique **sans avertissement lu** [à vérifier].
 - **Ce qui reste du classique sous les ombres virtuelles** : seule la **cascade par champ de distance** d'une lumière directionnelle (très grande distance) et la **cascade lointaine** sont encore produites par le chemin classique ; la distance de la dernière cascade proche est transmise aux niveaux emboîtés pour que le raccord se fasse à la bonne distance (rôle exact à vérifier). Les **ombres par objet** et pré-ombres ne sont **pas créées**. Les lumières stationnaires sont traitées comme mobiles. Les cubes de lumière ponctuelle ne sont **pas créés** (les pages du cube virtuel les remplacent).
-- **Ce que voit le joueur** à un changement de méthode n'a pas été observé (aucun lancement d'Unreal).
+- **Ce que voit le joueur** à un changement de méthode n'a pas été observé (aucun lancement de l'app de référence).
 
 ### 4.12 La lumière indirecte quand Lumen n'est pas là (survol)
 
@@ -338,7 +338,7 @@ Constats de lecture, pas mesures.
 - **Le flou radial écran pour les rayons de lumière**, conservé pour la compatibilité.
 - **Des aides de réglage qui contredisent la valeur**.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Une loi de cascades réglable avec un fondu entre tranches** et un fondu de bord : pas de coupure visible, un réglage compréhensible par l'artiste.
 - **Un cache d'ombre de lumière locale séparant statique et mobile**, avec un plafond mémoire, une garde contre les va-et-vient de résolution et une expiration.
@@ -404,9 +404,9 @@ Constats de lecture, pas mesures.
 - la période et les conditions exactes de capture de la lumière du ciel, et si un seuil existe [à vérifier] ;
 - les matières de ciel (étoiles, lune, nuages de fond) et les textures de départ des nuages ;
 - l'éclairage précalculé (cartes de lumière, volumes d'irradiance), les captures de reflets, les plans de réflexion, le SSGI : non lus ;
-- la météo (pluie, neige, surfaces mouillées) : Unreal la porte hors de ces systèmes (particules, matières), non lue ici ;
+- la météo (pluie, neige, surfaces mouillées) : l'app de référence la porte hors de ces systèmes (particules, matières), non lue ici ;
 - ACES version 2, tonalité détaillée, le chemin mobile ;
-- ce que voit le joueur à un changement de méthode d'ombre : aucun lancement d'Unreal (DEC-068) n'a été fait.
+- ce que voit le joueur à un changement de méthode d'ombre : aucun lancement de l'app de référence (DEC-068) n'a été fait.
 
 **Chiffres.** Toutes les valeurs numériques sont des défauts du code ou de la configuration livrée de qualité ; **aucune mesure** n'a été faite.
 
@@ -416,7 +416,7 @@ Constats de lecture, pas mesures.
 
 ## 16. Actions et états pilotables
 
-Règle : `docs/regles/09-tout-pilotable.md`. Dans Unreal presque tout passe par des variables de console, des propriétés d'éditeur et des fonctions de script ; aucune API distante propre au rendu n'a été lue. Les valeurs figées sont signalées.
+Règle : `docs/regles/09-tout-pilotable.md`. Dans l'app de référence presque tout passe par des variables de console, des propriétés d'éditeur et des fonctions de script ; aucune API distante propre au rendu n'a été lue. Les valeurs figées sont signalées.
 
 | Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|

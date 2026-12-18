@@ -102,7 +102,7 @@ La règle ne doit rien coûter à l'exécution. Trois garde-fous :
 
 | Livrable | Obligation |
 |----------|------------|
-| Spec | La section 16 relève aussi les réglages qu'Unreal expose, et les valeurs qu'il fige dans son code : une valeur figée qui gêne est un défaut à signaler. |
+| Spec | La section 16 relève aussi les réglages que l'app de référence expose, et les valeurs qu'il fige dans son code : une valeur figée qui gêne est un défaut à signaler. |
 | Design | La section « Surface de commande » contient la table « Réglages » : nom, type, défaut et sa justification, bornes, unité, portée, moment de prise d'effet, niveau de rendu lié. |
 | Code | Aucun nombre littéral nu sur une valeur de comportement. Les réglages sont déclarés par le mécanisme de `docs/specs/P1/001-core/spec-technique/reglages.md`. Les constantes admises sont nommées et commentées. |
 | Banc | La fiche du banc liste les réglages qui diffèrent des défauts ; le résultat enregistre l'ensemble des réglages effectifs. |

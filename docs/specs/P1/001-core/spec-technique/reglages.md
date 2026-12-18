@@ -21,8 +21,8 @@ source de `toml` 1.2.1, `toml_parser` 1.1.5, `toml_edit` 0.25.19, `winnow` 1.0.5
 `kdl` 6.7.1 et `ron` 0.12.3, tels que Cargo les télécharge ; la documentation publique
 citée en §8. Un projet d'essai hors du dépôt (toolchain 1.99.1, édition 2024,
 `unsafe_code = "forbid"`) a compilé et fait tourner les points que ce design affirme sur
-le compilateur (§3.9, §3.11, §3.13). Rien ici ne vient du source d'Unreal : les constats
-sur Unreal sont ceux de la spec, et ce que la spec marque `[à vérifier]` n'appuie aucun
+le compilateur (§3.9, §3.11, §3.13). Rien ici ne vient du source de l'app de référence : les constats
+sur l'app de référence sont ceux de la spec, et ce que la spec marque `[à vérifier]` n'appuie aucun
 choix.
 
 
@@ -85,7 +85,7 @@ Non-objectifs, et où ils sont traités :
 | Le stockage des valeurs de scène dans le document | `scene.md` (§13) ; ce design en fixe le sens (une source) |
 | La correspondance de nos réglages avec ceux de Trillion3D | `export-web.md`, P8b |
 
-**En quoi ce système fait mieux qu'Unreal.**
+**En quoi ce système fait mieux que l'app de référence.**
 
 | Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
@@ -308,7 +308,7 @@ coût de la lecture et la prévisibilité, pas des images par seconde de plus.
 
 Étude `trillion3d-niveaux-de-rendu.md` (lue le 2026-11-16). Le registre à sources
 ordonnées, la validation, les refus nommés et le schéma généré sont du mainteneur (classe
-3, étude §10.0) ; l'échelle, les groupes et les valeurs des niveaux, établis venir d'Unreal,
+3, étude §10.0) ; l'échelle, les groupes et les valeurs des niveaux, établis venir de l'app de référence,
 ne se reprennent pas et ne servent pas ici.
 
 | Leçon, difficulté ou réglage relevé dans Trillion3D | Ce que ce design en fait | Test ou banc qui couvre la difficulté |

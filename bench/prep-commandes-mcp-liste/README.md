@@ -274,7 +274,7 @@ ce peut être moins. La durée de la remesure sera dans `seconds` et `runs[].sec
 commune (`prep-commandes-probe`), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0) et `nix` 0.32.0
 (MIT). Le résultat écrit la licence de chaque paquet nommé.
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

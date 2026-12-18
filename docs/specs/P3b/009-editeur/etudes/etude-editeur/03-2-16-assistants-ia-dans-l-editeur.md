@@ -11,7 +11,7 @@ sont contradictoires entre sources) :
   avec **approbation de l'utilisateur** pour les actions qui modifient ; une passerelle pour
   agents tiers et un **serveur MCP officiel**. **source** : [documentation de l'assistant](https://docs.unity3d.com/Packages/com.unity.ai.assistant@1.5/manual/index.html) ;
   [guide](https://buildfastwithai.com/blogs/unity-ai-open-beta-guide-2026) (presse, **non vérifié**).
-- **Unreal** : un assistant expérimental en panneau depuis la 5.7 ; l'aperçu 5.9 (2026-11-16)
+- **L'app de référence** : un assistant expérimental en panneau depuis la 5.7 ; l'aperçu 5.9 (2026-11-16)
   décrit un accès gradué aux outils (Poser, Lire, Modifier, Auto, Complet), un serveur MCP **dans
   le processus de l'éditeur** (HTTP local, registre d'ensembles d'outils, ports et origines
   autorisées réglables), des outils pour le séquenceur et le profilage. **source** : [article

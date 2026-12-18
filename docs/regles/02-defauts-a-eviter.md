@@ -1,16 +1,16 @@
-# Règle n°2 — Défauts d'Unreal à ne pas reproduire (D1–D16)
+# Règle n°2 — Défauts de l'app de référence à ne pas reproduire (D1–D16)
 
 > Autorité : `docs/00-brief.md`. Les identifiants D1–D16 sont stables : on les cite tels
 > quels dans les specs, les designs et les rapports.
 
 ## Principe : jamais pareil, toujours mieux
 
-Éviter les seize défauts est le minimum. L'objectif est de **faire mieux qu'Unreal**
+Éviter les seize défauts est le minimum. L'objectif est de **faire mieux que l'app de référence**
 sur chaque système, et de le montrer par une mesure. Un design qui aboutit à la même
-solution qu'Unreal, même sans ses défauts, n'a pas rempli son rôle : il doit dire ce
+solution que l'app de référence, même sans ses défauts, n'a pas rempli son rôle : il doit dire ce
 qu'il gagne, et comment on le constatera.
 
-**Unreal est le minimum à faire (DEC-069).** Ce qu'il atteint est le niveau le plus bas
+**L'app de référence est le minimum à faire (DEC-069).** Ce qu'il atteint est le niveau le plus bas
 admis : le moteur doit rendre plus d'images par seconde que lui, pour une image plus
 belle (critères C-10 et C-11, `05-criteres-chiffres.md`). On s'inspire de ce qu'on a lu
 pour faire mieux ; on ne copie pas, et rien dans le code ne renvoie à lui.
@@ -44,7 +44,7 @@ des seize points, la référence `D#` correspondante. Un défaut hors liste est 
 on le note « hors liste » et on le décrit.
 
 Un défaut n'est retenu que s'il est étayé par la lecture : quel mécanisme, quel coût,
-dans quelles conditions. Une opinion générale sur Unreal n'est pas un défaut de spec.
+dans quelles conditions. Une opinion générale sur l'app de référence n'est pas un défaut de spec.
 
 ## Usage dans un design
 

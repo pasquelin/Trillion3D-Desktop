@@ -146,7 +146,7 @@ tranchées (§13.4).
 | L'inspecteur des objets (panneau Détails) | `editeur.md` pas 11 (P3b) et T-EDI-5 ; ce design n'en fixe que la frontière (§3.7) |
 | La surveillance des fichiers sur le disque | P4 (`io-et-streaming.md`), comme le dit `reglages.md` §1 ; ici, un contrôle quand la fenêtre reprend la main (§3.8) |
 
-**En quoi la fenêtre fait mieux qu'Unreal.**
+**En quoi la fenêtre fait mieux que l'app de référence.**
 
 | Ce que la fenêtre fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|

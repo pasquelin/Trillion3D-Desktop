@@ -290,7 +290,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     a). Sous Linux, sans la barre de titre du bureau, il n'existe plus aucun bouton du système, sauf à
     emprunter la bibliothèque d'interface du bureau (question 19). Dans tous les cas, Windows saura que
     ce sont des boutons : le survol du bouton « agrandir » montrera le menu de Windows 11 qui range les
-    fenêtres en deux ou trois colonnes, ce que l'éditeur d'Unreal n'obtient pas.
+    fenêtres en deux ou trois colonnes, ce que l'éditeur de l'app de référence n'obtient pas.
 
     **Les choix.**
     (a) **Recommandé, à confirmer par une mesure sous Windows avant d'écrire ce travail** : **les vrais

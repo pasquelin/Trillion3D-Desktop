@@ -206,7 +206,7 @@ l'attente. Sur une machine calme, ce peut être moins. Le champ `seconds` du ré
 Apache-2.0), `schemars`, `tokio`, `mio`, `nix`, `hyper`, `hyper-util` (MIT), `rmcp`
 (Apache-2.0). Un doublon de `syn` est signalé (avertissement, permis par `deny.toml`).
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

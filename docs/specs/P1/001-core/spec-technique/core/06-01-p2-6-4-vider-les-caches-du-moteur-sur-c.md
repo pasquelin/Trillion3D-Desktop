@@ -3,19 +3,19 @@ Index : [core.md](../core.md)
 
 ### 6.4 Vider les caches du moteur, sur commande et sur pression
 
-Ce qui se gagne sur Unreal n'est pas un retour plus précoce des blocs libres (chez lui aussi
+Ce qui se gagne sur l'app de référence n'est pas un retour plus précoce des blocs libres (chez lui aussi
 un bloc entièrement libre et une grande allocation repartent au système tout de suite) ;
 c'est le vidage de ce que le moteur garde, piloté et lu par commande, et déclenché par la
-pression du système, qu'Unreal ne lit que pour l'afficher (`MEM-F14`).
+pression du système, que l'app de référence ne lit que pour l'afficher (`MEM-F14`).
 
 **Le mot « trim ».** `memory.trim`, `TrimScope`, `RunningModule::trim` et `memory.trimmed`
-emploient un terme générique du métier, pas un nom d'Unreal : la bibliothèque C de GNU rend la
+emploient un terme générique du métier, pas un nom de l'app de référence : la bibliothèque C de GNU rend la
 mémoire libre du tas au système par `malloc_trim`
 (https://man7.org/linux/man-pages/man3/malloc_trim.3.html), et Android demande aux applications
 de rendre leurs caches par `onTrimMemory`
 (https://developer.android.com/reference/android/content/ComponentCallbacks2, lus le
-2026-11-17). La spec l'emploie, entre guillemets, pour décrire ce que fait Unreal ; le mot
-est plus ancien et plus large que lui. Nos types disent ce qu'ils font (portée, rapport) et ne reprennent aucune forme d'Unreal (ni époque diffusée aux
+2026-11-17). La spec l'emploie, entre guillemets, pour décrire ce que fait l'app de référence ; le mot
+est plus ancien et plus large que lui. Nos types disent ce qu'ils font (portée, rapport) et ne reprennent aucune forme de l'app de référence (ni époque diffusée aux
 threads, ni message aux abonnés).
 
 - **Par où le vidage atteint un conteneur, sans verrou ni `Arc`.** Un conteneur qui garde de
@@ -181,7 +181,7 @@ threads, ni message aux abonnés).
 Ce que ce suivi ne fait pas, et pourquoi : il ne compte pas chaque allocation du tas global
 par étiquette. Il le faudrait pour attribuer une allocation isolée ; ce serait une
 enveloppe de l'allocateur global (un `unsafe` à nous) et un coût sur chaque allocation,
-exactement le défaut relevé chez Unreal (`MEM-F5`). Comme le chemin chaud n'alloue rien,
+exactement le défaut relevé chez l'app de référence (`MEM-F5`). Comme le chemin chaud n'alloue rien,
 l'attribution par bloc suffit (§11).
 
 ### 6.6 Budget

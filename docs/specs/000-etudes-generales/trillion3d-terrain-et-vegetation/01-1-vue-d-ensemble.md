@@ -15,8 +15,8 @@ Index : [trillion3d-terrain-et-vegetation.md](../trillion3d-terrain-et-vegetatio
 | Herbe sur un terrain, là où une couche est peinte, par variétés | moteur, partie `grass` | exécution, sur le processeur |
 | Copies d'un modèle compilé (`object.instances`) : nombre aléatoire, fondu, mise à l'échelle par la densité | moteur, module `foliage` | exécution, coupe par copie sur le GPU |
 | Végétation lointaine voxélisée en briques de 4³ ; constructeur HLOD `instanced` | compilateur | compilation (étude géométrie et LOD) |
-| Mode Paysage : sculpture, peinture, splines, import et export de cartes de hauteurs (le mode, son nom et ses réglages viennent d'Unreal : 8.2) | éditeur | document |
-| Mode Feuillage : peinture d'instances, volumes procéduraux, herbe par couche (le mode et ses outils viennent d'Unreal : 8.2) | éditeur | document |
+| Mode Paysage : sculpture, peinture, splines, import et export de cartes de hauteurs (le mode, son nom et ses réglages viennent de l'app de référence : 8.2) | éditeur | document |
+| Mode Feuillage : peinture d'instances, volumes procéduraux, herbe par couche (le mode et ses outils viennent de l'app de référence : 8.2) | éditeur | document |
 | Couches de dispersion (« scatter ») : règles, masque, graine | éditeur, héritage d'ADS | recalculées à l'exécution |
 
 AI Desktop Studio (ADS) est l'ancien éditeur de bureau du même mainteneur ; l'éditeur web a repris son modèle de

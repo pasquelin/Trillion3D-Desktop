@@ -288,7 +288,7 @@ qu'elle mesure, et le résultat les écrit.
 | écritures (`writes`) | nombre, par seconde | celles de l'écrivain ou du meneur, sur la durée de l'exécution |
 | pas de l'horloge (`clock_step_ns`) | ns | lu au début de chaque lancement (`bench_runner::clock_step_ns`) |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : banc préparatoire.
 

@@ -1,24 +1,24 @@
-# Specs — ce que fait Unreal
+# Specs — ce que fait l'app de référence
 
 <!-- Fichier produit par la commande dev.spec_index.generate : modifier son gabarit, dans tools/conformity/templates/, pas ce fichier. -->
 
-> Une spec décrit, en mots propres, ce que fait un système d'Unreal Engine 5.8, ce qu'il
+> Une spec décrit, en mots propres, ce que fait un système de l'app de référence, ce qu'il
 > coûte et ce qu'il fait mal. Elle ne contient ni code, ni nom de fichier, ni nom de
-> symbole Unreal. Elle ne conçoit rien : la conception est dans `docs/design/`.
+> symbole de l'app de référence. Elle ne conçoit rien : la conception est dans `docs/design/`.
 > Règles : `docs/regles/01-lire-specifier-concevoir.md`. Gabarit : `docs/gabarits/spec.md`.
 
 ## D'où viennent ces specs
 
 Elles ont été rédigées le 2026-11-16, pendant la préparation du dépôt (DEC-003), par des
 agents lecteurs sur le modèle Sonnet (DEC-006), un agent par spec, à partir du source
-d'Unreal 5.8. Les huit specs de P1 et P2 ont reçu une seconde passe de lecture pour lever
+de l'app de référence. Les huit specs de P1 et P2 ont reçu une seconde passe de lecture pour lever
 les lacunes de la première. Les specs de l'animation, de l'audio et de l'interface ont été
 ajoutées après la décision DEC-022.
 
 Une relecture du 2026-11-16 a contrôlé un peu plus de deux cents de leurs affirmations
 dans le source : six étaient fausses, une quinzaine imprécises. Elles sont corrigées,
 avec les défauts et les exigences qui s'appuyaient dessus, et les termes internes
-d'Unreal qui s'y étaient glissés ont été remplacés par des descriptions neutres. C'est un
+de l'app de référence qui s'y étaient glissés ont été remplacés par des descriptions neutres. C'est un
 contrôle par échantillon : cinq à huit affirmations par spec, les défauts graves et les
 chiffres d'abord.
 
@@ -72,7 +72,7 @@ points du brief. Ils sont légitimes : le design de leur système doit y répond
 | un cas concret suivi de bout en bout | 4 |
 | ce qui coûte, et pourquoi | 6, 7, 10 |
 | ce qu'il ne faut pas reproduire | 11 et 12 |
-| ce qu'Unreal fait bien | 13 |
+| ce que l'app de référence fait bien | 13 |
 | ce qui reste incertain | 15 |
 | les actions à exposer comme commandes | 16 |
 
@@ -90,9 +90,9 @@ points du brief. Ils sont légitimes : le design de leur système doit y répond
   glisser-déposer, arbres, panneaux ancrables, arbre de scène, gizmos, vues multiples.
 - **Une décision de design ne repose jamais sur un `[à vérifier]`.** L'architecte fait
   lever le doute d'abord (`docs/plan/carte-lecture-ue.md`, « Compléter une lecture »).
-- **Les specs des chantiers lointains vieilliront** si Unreal ou le brief changent d'ici
+- **Les specs des chantiers lointains vieilliront** si de l'app de référence ou le brief changent d'ici
   là : elles se relisent au début de leur chantier.
-- **La plateforme lue en priorité est le Mac**, où le backend d'Unreal est moins complet
+- **La plateforme lue en priorité est le Mac**, où le backend de l'app de référence est moins complet
   qu'ailleurs. Plusieurs constats (file GPU unique, absence d'allocateur transitoire,
   plafond de workers) sont propres à cette plateforme.
 

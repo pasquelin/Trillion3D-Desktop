@@ -234,7 +234,7 @@ Second flux, « rien ne change » : un monde sans mouvement, caméra immobile, f
 - Pas de temps « fixe » qui laisse le temps logique prendre du retard sur le temps réel sans rattrapage borné.
 - Ramasse-miettes cadencé en secondes, dont le marquage tient dans une seule frame et dont seule la destruction est étalée.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - Un seul point d'écriture de l'horloge et un ordre de phases explicite et stable ; tous les systèmes lisent le même delta.
 - Tick par opt-in : par défaut rien ne ticke ; les fonctions désactivées ou en intervalle ne coûtent presque rien ; l'intervalle avec crédit du dépassement.

@@ -476,7 +476,7 @@ viendront des bancs `prep-web-*` (section 8) puis de P8b.
 - **Unity** 6.6 : WebGPU « pris en charge » sans être le défaut (billet secondaire, **non vérifié**).
 - **Bevy** : WebGPU depuis la 0.11, pas multi-fil sur le web ; profil `wasm-release` ajouté en 2025.
 - **PlayCanvas** : WebGPU avec repli WebGL 2 (chiffres de l'éditeur, **non vérifiés**).
-- **Unreal (Pixel Streaming)** : le jeu tourne sur un serveur, le navigateur reçoit de la vidéo par
+- **L'app de référence (Pixel Streaming)** : le jeu tourne sur un serveur, le navigateur reçoit de la vidéo par
   WebRTC ; une session d'encodage par pair (temps et débits de tiers, **non vérifiés**).
 - **Babylon.js, three.js, Flax** : pas de résultat exploitable.
 
@@ -491,7 +491,7 @@ remplace pas un export (DEC-214 : pas dans P8b, question rouverte avec P9b).
 ### 3.12 Chemin 1 : correspondance entre le moteur natif et Trillion3D
 
 Lu dans `trillion3d-export-web.md` (lecture du 2026-11-16 ; Trillion3D bouge vite, T3D-11). Les
-noms de Trillion3D n'engagent pas le moteur ; ce qui vient d'Unreal chez lui n'entre jamais
+noms de Trillion3D n'engagent pas le moteur ; ce qui vient de l'app de référence chez lui n'entre jamais
 (DEC-071, T3D-10).
 
 - **Runtime WebGPU seul** (appareil sans WebGPU refusé par son nom) : l'export n'a aucun chemin WebGL ; les replis de §3.4

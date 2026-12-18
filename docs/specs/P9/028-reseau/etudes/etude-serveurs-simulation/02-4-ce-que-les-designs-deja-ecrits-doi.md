@@ -99,7 +99,7 @@ Une zone, c'est la part du monde qu'un serveur tient seul.
 - C : autorité mouvante en pleine partie (comme SpatialOS, Star Citizen). Le plus puissant, le plus
   risqué, et il demande l'avis du conseil sur les brevets avant tout design.
 
-Unreal n'a pas de découpage multi-serveurs livré : un serveur tient un monde, et le « multi-serveur
+L'app de référence n'a pas de découpage multi-serveurs livré : un serveur tient un monde, et le « multi-serveur
 transactionnel » d'UE6 est annoncé, pas livré ; Albion, New World et Dune ont des zones fixes ;
 Star Citizen vise le dynamique et n'a livré qu'un maillage « quasi dynamique » en 2026.
 
@@ -110,7 +110,7 @@ Star Citizen vise le dynamique et n'a livré qu'un maillage « quasi dynamique �
 - B : jamais de ralentissement ; limite dure de joueurs par canal, file d'attente.
 - C : réduire la cadence d'envoi aux joueurs lointains avant de refuser (dégradation graduée).
 
-Unreal laisse au jeu une limite de joueurs par partie ; EVE ralentit le temps jusqu'à dix fois et
+L'app de référence laisse au jeu une limite de joueurs par partie ; EVE ralentit le temps jusqu'à dix fois et
 l'éditeur lui-même l'appelle une rustine ; Valorant ne ralentit jamais et dimensionne ses serveurs.
 
 **Question 3. Dans quel langage parlent le serveur et les services ?**
@@ -121,7 +121,7 @@ l'éditeur lui-même l'appelle une rustine ; Valorant ne ralentit jamais et dime
   plus sans traducteur.
 - C : tout en gRPC, paquets de jeu compris. Refusé par les jeux d'action pour la latence.
 
-Unreal n'a pas de protocole de contrôle dans le moteur [inférence] : l'hébergement passe par des modules des vendeurs
+L'app de référence n'a pas de protocole de contrôle dans le moteur [inférence] : l'hébergement passe par des modules des vendeurs
 (GameLift, Agones, Edgegap) ou par les services propriétaires d'Epic ; Nakama a le sien ; Agones et
 Open Match 2 parlent gRPC.
 
@@ -131,10 +131,10 @@ Open Match 2 parlent gRPC.
   précalculée attend l'avis du conseil sur le brevet US 9,489,762.**
 - B : oui, toujours allumée. Plus sûr, mais ajoute un coût et des apparitions brusques à tous les
   jeux.
-- C : non, seule la distance filtre. Comme Unreal par défaut ; la triche par la vue du jeu reste
+- C : non, seule la distance filtre. Comme l'app de référence par défaut ; la triche par la vue du jeu reste
   possible.
 
-Unreal ne cache que par la distance et par la visibilité de niveau déclarée par le client [source : `docs/specs/P9/028-reseau/etude-reference.md`, flux 9] ; Riot l'a ajouté lui-même, pour moins de 2 % d'un pas ; CS2
+L'app de référence ne cache que par la distance et par la visibilité de niveau déclarée par le client [source : `docs/specs/P9/028-reseau/etude-reference.md`, flux 9] ; Riot l'a ajouté lui-même, pour moins de 2 % d'un pas ; CS2
 l'aurait fait aussi (sources secondaires).
 
 **Question 5. Comment se remettre d'un serveur qui plante ?**
@@ -144,7 +144,7 @@ l'aurait fait aussi (sources secondaires).
   Coûte un second serveur par partie ; à écrire plus tard.
 - C : rien : la partie est perdue (comme la plupart des parties courtes).
 
-Unreal ne fournit pas de reprise ; AWS conseille la photo périodique ou la copie continue ;
+L'app de référence ne fournit pas de reprise ; AWS conseille la photo périodique ou la copie continue ;
 Valorant et la plupart des jeux d'action perdent la partie.
 
 **Question 6. Qui orchestre les serveurs ?**
@@ -155,7 +155,7 @@ Valorant et la plupart des jeux d'action perdent la partie.
   est exclu.
 - C : seulement notre orchestrateur. Du travail de plus, et on réécrit ce qui existe.
 
-Unreal n'orchestre rien dans le moteur [inférence : la spec et l'étude de 2026-11-18 n'en lisent aucun] ; Unity et Hathora ont retiré
+L'app de référence n'orchestre rien dans le moteur [inférence : la spec et l'étude de 2026-11-18 n'en lisent aucun] ; Unity et Hathora ont retiré
 leur hébergement en 2026, ce qui plaide contre un service unique.
 
 ---

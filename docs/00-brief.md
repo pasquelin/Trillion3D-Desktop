@@ -1,4 +1,4 @@
-# Brief — Nouveau moteur Rust à partir de la lecture du code Unreal Engine
+# Brief — Nouveau moteur Rust à partir de la lecture du code l'app de référence
 
 > **Document d'autorité.** Texte du mainteneur, repris tel quel (seule la mise en forme
 > des tableaux a été restaurée). Tous les autres documents du dépôt le précisent sans
@@ -21,13 +21,13 @@
 > - **DEC-010** — Ni Blueprint, ni script visuel, ni C++ : tout s'écrit en Rust, y compris
 >   les jeux. Le « graphe visuel compilé vers WASM » de D9, de la stack et de P7 est
 >   abandonné.
-> - **DEC-017, DEC-018** — Unreal est une base d'étude et un point de comparaison, rien
+> - **DEC-017, DEC-018** — L'app de référence est une base d'étude et un point de comparaison, rien
 >   d'autre : tout agent peut le lire, on ne fait jamais pareil, et rien dans le moteur ne
 >   porte un de ses noms. La couche GPU s'appelle « gpu », plus « RHI » (DEC-027).
 > - **DEC-019, DEC-028, DEC-037, DEC-057** — Trillion3D, le moteur web du mainteneur, est
 >   la cible de l'export web et une source de notions (style d'interface, niveaux de
 >   rendu, difficultés déjà rencontrées). Il n'est ni un modèle ni un plafond : le moteur
->   natif doit être bien plus puissant, faire mieux qu'Unreal dans tous les cas, et ne se
+>   natif doit être bien plus puissant, faire mieux que l'app de référence dans tous les cas, et ne se
 >   bride qu'à l'export (`docs/regles/11-trillion3d.md`).
 > - **DEC-042** — Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur,
 >   hors de petites crates-frontière inscrites par l'agent qui conduit le chantier, après
@@ -56,15 +56,15 @@
 > - **DEC-066** — Le format de scène se conçoit en P1, avec l'ECS.
 > - **DEC-067** — Le code livré n'est pas lisible : exécutable natif sans symboles, moteur
 >   en dépôt privé.
-> - **DEC-068** — Lancer Unreal sur la machine de mesure est permis pour comprendre un
+> - **DEC-068** — Lancer de l'app de référence sur la machine de mesure est permis pour comprendre un
 >   fonctionnement d'ensemble.
-> - **DEC-069** — Unreal est le minimum à faire : toujours plus d'images par seconde que
+> - **DEC-069** — L'app de référence est le minimum à faire : toujours plus d'images par seconde que
 >   lui, pour une image bien plus belle. Deux critères s'ajoutent, C-10 (plancher : plus
->   qu'Unreal ; cible : le double) et C-11 (qualité d'image, mesurée).
+>   que l'app de référence ; cible : le double) et C-11 (qualité d'image, mesurée).
 > - **DEC-070** — Toutes les techniques les plus récentes : la liste ci-dessous est un
 >   plancher ; chaque design fait l'état de l'art à sa date.
 > - **DEC-071** — On ne copie pas, on s'inspire et on fait mieux, y compris à travers
->   Trillion3D : rien de ce qu'il tient d'Unreal n'entre, ni nom, ni valeur, ni code.
+>   Trillion3D : rien de ce qu'il tient de l'app de référence n'entre, ni nom, ni valeur, ni code.
 > - **DEC-072** — Les maths sont communes, dans une seule crate. Sa « bibliothèque de maths
 >   de Trillion3D candidate » est remplacée par DEC-122 : calcul par calcul, la forme la
 >   plus rapide mesurée (glam, `wide` là où il gagne) ; la bibliothèque de Trillion3D n'est
@@ -95,15 +95,15 @@
 >
 > - **DEC-073 à DEC-077** — Réponses du mainteneur au questionnaire du 2026-11-16 : une
 >   origine non établie est un indice permis ; la qualité d'image se mesure en P3c, P6 et
->   P10, face au rendu hors temps réel d'Unreal ; l'allocateur de test passe par une
+>   P10, face au rendu hors temps réel de l'app de référence ; l'allocateur de test passe par une
 >   bibliothèque, à défaut par une crate-frontière dédiée ; l'export web lance le
 >   compilateur de Trillion3D comme un programme séparé.
 
 ## Rôle et objectif
 
 Tu construis un moteur de jeu en Rust dont l'objectif est d'être plus rapide, plus
-fluide et à plus faible latence qu'Unreal Engine, avec les techniques les plus
-performantes disponibles aujourd'hui. Tu as accès au code source d'Unreal Engine. Il te
+fluide et à plus faible latence que l'app de référence, avec les techniques les plus
+performantes disponibles aujourd'hui. Tu as accès au code source de l'app de référence. Il te
 sert de référence fonctionnelle, pas de code à traduire : tu le lis pour comprendre ce
 que fait chaque système, les cas limites et les pièges, puis tu conçois la version Rust
 nativement.
@@ -116,7 +116,7 @@ Machine de mesure : `<MACHINE_REF>` (CPU, GPU, RAM, OS).
 
 - Ne jamais traduire un fichier C++ ligne à ligne ou classe par classe vers Rust.
 - Ne jamais copier de code, de commentaires, de noms de fichiers internes ou de
-  structures de classes d'Unreal dans le dépôt Rust.
+  structures de classes de l'app de référence dans le dépôt Rust.
 - Pour chaque sous-système, suivre ce cycle :
   1. Lire les fichiers UE concernés.
   2. Rédiger une spec `docs/specs/<systeme>.md` en tes propres mots : responsabilités,
@@ -129,7 +129,7 @@ Machine de mesure : `<MACHINE_REF>` (CPU, GPU, RAM, OS).
   5. Implémenter, puis mesurer contre les critères chiffrés.
 - Les specs décrivent des comportements, pas du code : aucun extrait C++ dans `docs/`.
 
-## Règle n°2 — Défauts d'Unreal à ne pas reproduire
+## Règle n°2 — Défauts de l'app de référence à ne pas reproduire
 
 Chaque doc de design contient une section « Défauts évités » qui coche ces points quand
 ils s'appliquent.
@@ -285,7 +285,7 @@ chantier · **NICE** = après P10, si les mesures le justifient.
 **INTERDIT**
 
 - Toute dépendance GPL/LGPL.
-- Tout code repris d'Unreal.
+- Tout code repris de l'app de référence.
 
 ## Ordre des chantiers
 
@@ -329,9 +329,9 @@ validation.**
   référence.
 - Chargement d'un niveau de référence : < 2 s depuis un SSD NVMe.
 
-### Comparaison avec Unreal (à partir de P3)
+### Comparaison avec l'app de référence (à partir de P3)
 
-Scènes de référence reproduites à l'identique dans Unreal et dans le moteur, sur la
+Scènes de référence reproduites à l'identique dans l'app de référence et dans le moteur, sur la
 machine de mesure :
 
 1. Scène dense en objets dynamiques (test CPU).
@@ -339,7 +339,7 @@ machine de mesure :
 3. Traversée de monde ouvert (test de streaming et de saccades).
 
 Comparer FPS moyen, 1 % les plus lents, temps de frame CPU/GPU, mémoire, latence, et
-captures visuelles côte à côte. Unreal sert uniquement de point de comparaison chiffré.
+captures visuelles côte à côte. L'app de référence sert uniquement de point de comparaison chiffré.
 
 Chaque chiffre est mesuré sur un banc reproductible dans `bench/`, avec la machine, la
 commande et le commit.

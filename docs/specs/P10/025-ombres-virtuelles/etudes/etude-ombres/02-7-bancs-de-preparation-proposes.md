@@ -53,7 +53,7 @@ d'or, DEC-148). Un chiffre d'ici ne vaut pas pour une autre plateforme.
 - `docs/specs/P10/025-ombres-virtuelles/etude-reference.md` : EX-13 « défauts par palier lu au démarrage » ; §1 retirer
   consoles, mobiles, multi-GPU des exclusions ; Q-11 : « chemin 32 bits » sous réserve de B-om-2.
 - `P10` : le seuil « M2 + macOS 15 » pour les ombres devient « atomique 32 bits sur image » (le
-  seuil vient d'Unreal).
+  seuil vient de l'app de référence).
 - `P3` : réserver le compteur de version et l'interface de visibilité (+ emplacement des
   ombres dans la frame). `P3b` : visualisations (pages, cases, cascades).
 - `P3c` : cascades, atlas, contact, filtrage, gel, tracé d'écran, registre des projeteurs,
@@ -74,7 +74,7 @@ d'or, DEC-148). Un chiffre d'ici ne vaut pas pour une autre plateforme.
    - Autre : seules les lumières héros ont une carte ; les autres n'ont pas d'ombre.
 2. **Chemin 32 bits pour les pages : le prendre comme base ?**
    - **Recommandé** : oui, sous réserve de B-om-2 ; l'atomique 64 bits n'est qu'un chemin de plus.
-   - Autre : exiger les 64 bits (suit Unreal, exclut M1 et la plupart des appareils).
+   - Autre : exiger les 64 bits (suit l'app de référence, exclut M1 et la plupart des appareils).
 3. **Texture éparse matérielle comme base ou option ?**
    - **Recommandé** : option, tranchée par B-om-3 ; la table dans le shader est la base.
    - Autre : base, avec table en repli.
@@ -86,7 +86,7 @@ d'or, DEC-148). Un chiffre d'ici ne vaut pas pour une autre plateforme.
    - Autre : opacité profonde partout.
 6. **Soleil mobile : quantifier la direction ?**
    - **Recommandé** : oui, pas angulaire réglable, rafraîchissement en roulement.
-   - Autre : invalidation totale à chaque changement (comme Unreal).
+   - Autre : invalidation totale à chaque changement (comme l'app de référence).
 7. **Brevets** : faire vérifier par un conseil les familles possiblement couvertes (cartes
    virtuelles à pages et cache, ombres hybrides, débruiteurs d'ombre) avant le design P10 ?
    - **Recommandé** : oui, comme pour DEC-149 ; mon étude ne les a pas trouvés et ne le

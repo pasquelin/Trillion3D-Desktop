@@ -99,7 +99,7 @@ Non-objectifs, et où ils sont traités :
 | L'accès distant hors de la machine (TLS, jetons à portée longue) | conçu ici (§3.9), non livré en P1 : refusé au démarrage |
 | La correspondance de nos commandes avec les actions de Trillion3D | `export-web.md` (T3D-7, DEC-060) |
 
-**En quoi ce système fait mieux qu'Unreal.**
+**En quoi ce système fait mieux que l'app de référence.**
 
 | Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
@@ -495,7 +495,7 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 | MCP et HTTP dans l'hôte (un seul processus) | un saut de moins | `rmcp`, `hyper` et leurs threads dans chaque hôte, jeu livré compris ; un défaut d'un protocole public touche la frame ; poids et surface d'attaque ; le saut ajouté est petit, **mesuré** : 10 µs au p99 à 256 octets et 213 µs à 64 Kio avec la forme B retenue (`prep-commandes-socket` (c), limites 200 µs et 2 ms) |
 | `schemars` pour les schémas | imposée « à confirmer » ; mature | seconde dérivation par type, à côté de la réflexion du moteur ; bornes et unités en double (§10) |
 | Collecte automatique des commandes par sections de l'éditeur de liens ou code avant `main` (`inventory`, `linkme`) | aucune liste à tenir | ordre d'inscription non déterministe ou propre à la plateforme ; code avant `main` ; une commande d'un module absent pourrait réapparaître ; l'inscription explicite par module suit DEC-101 |
-| Une commande par réglage | chaque réglage serait un outil MCP | des milliers d'outils (la spec en compte environ 11 000 côté Unreal) ; commandes génériques `setting.*` à schéma par réglage |
+| Une commande par réglage | chaque réglage serait un outil MCP | des milliers d'outils (la spec en compte environ 11 000 côté de l'app de référence) ; commandes génériques `setting.*` à schéma par réglage |
 | Exposer tout le catalogue en outils MCP par défaut | natif pour les clients | le contexte d'un agent sature (Trillion3D : 630 Ko) ; `all` reste un réglage |
 | `tokio` d'office dans l'hôte (le premier brouillon) | un seul thread pour toutes les connexions ; même code que l'outil | `tokio` et `mio` liés dans chaque jeu qui prend `link`, pris par défaut, alors que l'hôte ne sert que quelques connexions d'un seul format ; gardé comme forme C ; non retenu : la plus lourde des trois mesurées (+101 008 octets, §3.1.1) |
 | La bibliothèque standard seule (forme A), recommandée avant la mesure | aucune bibliothèque d'exécution dans le jeu | plus lourde que B à la mesure (+67 808 octets contre +17 472), et sa queue fait manquer le relais (+560 µs au p99 pour 200 µs, §3.1.1) ; `mio` (forme B) est retenue |

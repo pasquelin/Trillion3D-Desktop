@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Ce qui manque à l'image de P3 pour être complète : les ombres, la lumière indirecte, l'occlusion ambiante et les reflets sans rayons matériels, le ciel et l'atmosphère, la transparence, et la chaîne qui va de la surface éclairée à l'image affichée. |
-| **Spec d'entrée** | `ombres-ciel-et-image.md` — **à écrire** au début du chantier ; à connaître : `renderer-shading-et-eclairage.md`, `ombres-virtuelles.md`, `upscaling-temporel.md`, `illumination-globale.md` (pour ce que fait Unreal de la lumière indirecte) |
+| **Spec d'entrée** | `ombres-ciel-et-image.md` — **à écrire** au début du chantier ; à connaître : `renderer-shading-et-eclairage.md`, `ombres-virtuelles.md`, `upscaling-temporel.md`, `illumination-globale.md` (pour ce que fait l'app de référence de la lumière indirecte) |
 | **Étude d'entrée** | `docs/specs/P3/014-renderer-scene-et-culling/etudes/etude-rendu.md` (état de l'art, sur le web : lumière indirecte avec et sans rayons, reflets, occlusion, précalcul, débruitage, capacités du M2 Max, ciel et atmosphère ; DEC-138) — **à écrire**, avant P2 ; elle dit ce que ce chantier doit prévoir |
 | **Référence Trillion3D** | `trillion3d-lumiere-et-reflets.md` (passes d'une frame, ombres, post-traitement, journal des difficultés), `trillion3d-niveaux-de-rendu.md` |
 | **Designs à produire** | `ombres.md`, `lumiere-indirecte.md`, `ciel-et-atmosphere.md`, `image-finale.md` |
@@ -66,7 +66,7 @@ quand rien ne bouge (D16 : rien ; une scène et un soleil immobiles ne relancent
 calcul) ; la stabilité près des objets mobiles (traînées, scintillement) ; les rebonds et
 leur coût ; les reflets et leurs replis ; une valeur de chaque réglage par niveau de rendu
 (T-REG-2) ; ce qu'il laisse à P10. C-11 se mesure ainsi dès P3c face à l'image complète
-d'Unreal, sa lumière indirecte comprise.
+de l'app de référence, sa lumière indirecte comprise.
 
 ## Le moteur de ciel (DEC-138, point 3)
 
@@ -77,16 +77,16 @@ par niveau de rendu (T-REG-2) : diffusion multiple, perspective aérienne, nuage
 volumiques, heure du jour et position du soleil, lune et étoiles, brouillard de hauteur et
 volumique, météo et précipitations si l'étude les retient. Rien n'est recalculé quand le
 ciel ne change pas (D16). Le design dit par quelle mesure il fait mieux : coût par passe, à
-réalisme égal, face à Unreal et au moteur web.
+réalisme égal, face à l'app de référence et au moteur web.
 
 ## La spec à écrire
 
 Première étape du chantier, par un agent lecteur-spec : `docs/specs/P3c/024-ombres-ciel-et-image/etude-reference.md`,
 selon le gabarit. Elle peut être scindée si le périmètre est trop large pour une lecture.
-Modules à lire : voir `docs/plan/carte-lecture-ue.md`. Lancer Unreal est permis pour
+Modules à lire : voir `docs/plan/carte-lecture-ue.md`. Lancer de l'app de référence est permis pour
 observer un comportement visible (DEC-068).
 
-Ce qu'elle doit établir, côté Unreal : ce que fait sa lumière indirecte quand les rayons matériels sont absents, et ce qu'elle coûte ; comment les ombres classiques cohabitent avec les
+Ce qu'elle doit établir, côté de l'app de référence : ce que fait sa lumière indirecte quand les rayons matériels sont absents, et ce qu'elle coûte ; comment les ombres classiques cohabitent avec les
 ombres virtuelles et ce qui est refait à chaque frame ; ce que coûtent le ciel et
 l'atmosphère quand rien ne bouge ; l'ordre et le coût des passes de post-traitement ; le
 traitement des surfaces transparentes, et ce qu'elles perdent face aux surfaces opaques.
@@ -99,8 +99,8 @@ un test nommé ; chaque difficulté qui concerne aussi le natif reçoit ici son 
 ou sa scène de non-régression (T3D-4).
 
 **Attention (DEC-037, T3D-10).** Les ombres par pages, le bloom à six flous, la courbe
-filmique et une partie des valeurs par défaut de Trillion3D viennent d'Unreal ou
-coïncident avec ses défauts publics : la section « Ce qui vient d'Unreal » de l'étude les
+filmique et une partie des valeurs par défaut de Trillion3D viennent de l'app de référence ou
+coïncident avec ses défauts publics : la section « Ce qui vient de l'app de référence » de l'étude les
 liste. Ils ne se reprennent pas. Ce qui sert de notion, c'est ce que le mainteneur a
 réglé, corrigé et testé lui-même.
 
@@ -125,7 +125,7 @@ Chaque design déclare la valeur de ses réglages pour chaque niveau de rendu
 | T-RND-1 (culling GPU appliqué aux vues d'ombre), T-LAT-6, T-REG-2 (une valeur par niveau de rendu) | T-RND-10, T-RND-15 (matériaux à couches), T-RND-16 (grande plage dynamique jusqu'à l'écran), T-RND-17 (transparence indépendante de l'ordre), T-RND-18 (rendu de référence, première forme) — ajoutées par DEC-070, évaluées par la mesure |
 
 Le brief ne liste aucune technique propre à ces sujets : chaque design propose les
-siennes et dit par quelle mesure il fait mieux qu'Unreal.
+siennes et dit par quelle mesure il fait mieux que l'app de référence.
 
 ## Critères mesurés
 
@@ -134,9 +134,9 @@ siennes et dit par quelle mesure il fait mieux qu'Unreal.
 | Coût GPU par passe ajoutée | `bench/image-complete` | ombres, lumière indirecte, ciel, transparence, post-traitement ; temps par passe, publié, par niveau de rendu |
 | C-5 scène immobile | `bench/scene-immobile-gpu` | avec chaque système actif |
 | C-S1 1 M d'instances | `bench/rendu-1m-instances` | remesuré avec les ombres ; le rapport dit l'écart avec P3 |
-| CMP-1, CMP-2 | `bench/cmp-objets-dynamiques`, `bench/cmp-geometrie-massive` | première comparaison avec Unreal **sur image complète**, des deux côtés |
-| C-10 avance sur Unreal | les deux bancs `cmp-*` | sur image complète : plancher, plus d'images par seconde qu'Unreal ; cible, le double (DEC-069) |
-| C-11 qualité d'image, forme complète | les deux bancs `cmp-*` | c'est ici que se dit si l'image est plus belle : écart à l'image de référence plus faible que celui d'Unreal, stabilité d'une image à l'autre. La référence est le rendu hors temps réel d'Unreal (DEC-075) ; `image-finale.md` arrête la mesure d'écart et la mesure de stabilité (question O-18). C-11 ne dépend pas du rendu de référence du moteur (T-RND-18), qui ne fait que vérifier nos rendus |
+| CMP-1, CMP-2 | `bench/cmp-objets-dynamiques`, `bench/cmp-geometrie-massive` | première comparaison avec l'app de référence **sur image complète**, des deux côtés |
+| C-10 avance sur l'app de référence | les deux bancs `cmp-*` | sur image complète : plancher, plus d'images par seconde que l'app de référence ; cible, le double (DEC-069) |
+| C-11 qualité d'image, forme complète | les deux bancs `cmp-*` | c'est ici que se dit si l'image est plus belle : écart à l'image de référence plus faible que celui de l'app de référence, stabilité d'une image à l'autre. La référence est le rendu hors temps réel de l'app de référence (DEC-075) ; `image-finale.md` arrête la mesure d'écart et la mesure de stabilité (question O-18). C-11 ne dépend pas du rendu de référence du moteur (T-RND-18), qui ne fait que vérifier nos rendus |
 | C-1, C-2, C-3, C-6, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p3c-image` — une scène éclairée par un soleil mobile, avec ciel,
@@ -175,7 +175,7 @@ sortie à grande plage dynamique sur l'écran de la machine (T-RND-16, `[à vér
 1. Écrire la spec `ombres-ciel-et-image.md` ; la relire ; remettre à jour l'étude
    `trillion3d-lumiere-et-reflets.md` (T3D-11).
 2. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
-3. Après validation : implémenter par lots, en parallèle, mesurer, comparer avec Unreal.
+3. Après validation : implémenter par lots, en parallèle, mesurer, comparer avec l'app de référence.
 4. `docs/plan/RAPPORT-P3c.md`, puis **STOP-chantier**.
 
 ## Terminé quand
@@ -186,5 +186,5 @@ sortie à grande plage dynamique sur l'écran de la machine (T-RND-16, `[à vér
 - [ ] Le moteur de ciel offre au moins tout ce que fait Trillion3D ; ses options de réalisme sont des réglages par niveau de rendu ; son coût est publié.
 - [ ] Scène immobile mesurée avec chaque système actif.
 - [ ] CMP-1 et CMP-2 sont mesurés des deux côtés sur image complète, captures à l'appui.
-- [ ] C-10 et C-11 sont publiés scène par scène : plus d'images par seconde qu'Unreal, pour une image plus proche de la référence.
+- [ ] C-10 et C-11 sont publiés scène par scène : plus d'images par seconde que l'app de référence, pour une image plus proche de la référence.
 - [ ] L'exemple se pilote par commandes ; le rapport est déposé.

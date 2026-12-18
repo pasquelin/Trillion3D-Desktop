@@ -17,7 +17,7 @@ tant que l'erreur reste invisible.
   décembre 2023 **[source : dépôt GitHub d'ACL ; article « acl v2.1.0 », 16 déc. 2023]**. Elle
   mesure l'erreur **à la distance d'un sommet virtuel**, pas sur la clé : l'erreur qui compte est
   celle qu'on voit sur la peau **[source : blog de l'auteur ; spec §13]**. Chiffres publiés :
-  sur 6 558 clips du jeu Paragon, version 1.1 contre le codec d'Unreal 4.19.2 : rapport
+  sur 6 558 clips du jeu Paragon, version 1.1 contre le codec de l'app de référence : rapport
   18,91:1 contre 10,88:1 (226,09 Mo contre 392,97 Mo), erreur au 99e centile 0,0116 cm contre
   0,0328 cm, compression 2,5 fois plus rapide ; décompression « jusqu'à 4,8 fois plus rapide »
   **[source : article « Smaller, faster », 8 sept. 2018 ; plateforme non précisée]**. La version
@@ -423,5 +423,5 @@ vue de glissement de pied, vue de niveau de détail d'animation. Chaque vue est 
 
 ### 3.14 Moteurs et jeux : ce qui se fait ailleurs
 
-Unreal (comparaison seulement) : codec ACL par défaut, inertialisation, motion matching, chemin foule GPU sans machine d'état, budget d'animation désactivé par défaut (spec §13, §15). O3DE : motion matching en nœud de graphe. Bevy : graphe intégré et graphe tiers. Unity et Godot : **non lus, non vérifié**. Assassin's Creed Unity : 12 000 agents dont 120 animés. For Honor : motion matching (titre de talk lu seulement).
+L'app de référence (comparaison seulement) : codec ACL par défaut, inertialisation, motion matching, chemin foule GPU sans machine d'état, budget d'animation désactivé par défaut (spec §13, §15). O3DE : motion matching en nœud de graphe. Bevy : graphe intégré et graphe tiers. Unity et Godot : **non lus, non vérifié**. Assassin's Creed Unity : 12 000 agents dont 120 animés. For Honor : motion matching (titre de talk lu seulement).
 

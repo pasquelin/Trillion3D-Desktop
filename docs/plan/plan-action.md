@@ -7,7 +7,7 @@
 
 Douze principes. Ils tranchent quand un cas n'est pas prévu.
 
-1. **Unreal est une base d'étude et un point de comparaison, rien d'autre.** Tout agent
+1. **L'app de référence est une base d'étude et un point de comparaison, rien d'autre.** Tout agent
    peut le lire pour comprendre. Rien n'en sort : ni code, ni structure, ni nom. Le
    moteur a ses propres noms, partout.
 2. **Trillion3D sert au web et donne des notions.** Il est la cible de l'export web, comme
@@ -19,8 +19,8 @@ Douze principes. Ils tranchent quand un cas n'est pas prévu.
    agent s'arrête aux portes ; il ne les franchit pas.
 4. **Un chantier à la fois.** On ne commence pas le suivant sans accord sur le rapport du
    précédent.
-5. **Jamais pareil qu'Unreal, mieux dans tous les cas.** Chaque design répond aux seize défauts,
-   dépasse ce qu'Unreal fait bien, et dit par quelle mesure on le constatera. Unreal est
+5. **Jamais pareil que l'app de référence, mieux dans tous les cas.** Chaque design répond aux seize défauts,
+   dépasse ce que l'app de référence fait bien, et dit par quelle mesure on le constatera. L'app de référence est
    le minimum à faire : plus d'images par seconde que lui, pour une image plus belle
    (DEC-069). On s'inspire, on ne copie pas.
 6. **Tout se mesure.** Un critère a un banc, une commande, un commit. Un chiffre non
@@ -50,23 +50,23 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-159, DEC-022, DEC-139, DEC-170
 | P3 | Renderer piloté par le GPU, niveaux de rendu | 3 | 4 | C-S1, CMP-1, CMP-2, C-10 | `P3-renderer.md` |
 | P3b | Premier éditeur : socle d'interface, vue 3D, arbre de scène, inspecteur, annulation | 2 | 2 | C-5 (interface, éditeur), coût de l'éditeur sur la vue 3D | `P3b-premier-editeur.md` |
 | P3c | Image complète : ombres, lumière indirecte sans rayons matériels, ciel et atmosphère, transparence, post-traitement | 1, à écrire, plus l'étude `etude-rendu.md` | 4 | C-S1, CMP-1, CMP-2, C-10 et C-11 sur image complète | `P3c-image-complete.md` |
-| P3d | Personnages : peau, cheveux et fourrure, yeux, tissu (DEC-159) | aucune spec d'Unreal ; études `etude-matieres-eclairage.md`, `etude-brevets-rendu.md`, `etude-ombres.md` | 2 | peau, cheveux, calibration, C-11 sur un visage | `P3d-personnages.md` |
+| P3d | Personnages : peau, cheveux et fourrure, yeux, tissu (DEC-159) | aucune spec de l'app de référence ; études `etude-matieres-eclairage.md`, `etude-brevets-rendu.md`, `etude-ombres.md` | 2 | peau, cheveux, calibration, C-11 sur un visage | `P3d-personnages.md` |
 | P4 | Pipeline d'assets | 2 | 2 | C-S2, CMP-3 (premier volet), C-10 | `P4-assets.md` |
 | P5 | Physique | 1 | 1 | C-4, CMP-1, C-10 | `P5-physique.md` |
 | P6 | Monde | 1 | 1 | CMP-3, C-10, C-11 | `P6-monde.md` |
 | P6c | Terrain et végétation | 1, à écrire | 2 | coût du terrain et de la végétation, streaming, CMP-3, C-10, C-11 | `P6c-terrain-vegetation.md` |
 | P6b | Animation, particules, audio, interface des jeux | 2, plus 1 à écrire (particules) | 3, plus les lots de jeu de l'interface | coût par personnage, retard du son, C-5 (interface) | `P6b-animation-audio-interface.md` |
-| P6d | Personnages non joueurs, navigation et foules (DEC-170) | aucune spec d'Unreal ; étude `etude-pnj-navigation.md` | 4 | PNJ sous le budget de temps d'IA, `foule-120` | `P6d-pnj-navigation-foules.md` |
-| P6e | Séquenceur et film : séquenceur, caméras de cinéma, rendu image par image, file de rendu et export, passes de composition, couleurs (DEC-182) | aucune spec d'Unreal ; étude `etude-usages-hors-jeu.md` | 3 | temps rationnel, image par image sans saut, export | `P6e-sequenceur-et-film.md` |
+| P6d | Personnages non joueurs, navigation et foules (DEC-170) | aucune spec de l'app de référence ; étude `etude-pnj-navigation.md` | 4 | PNJ sous le budget de temps d'IA, `foule-120` | `P6d-pnj-navigation-foules.md` |
+| P6e | Séquenceur et film : séquenceur, caméras de cinéma, rendu image par image, file de rendu et export, passes de composition, couleurs (DEC-182) | aucune spec de l'app de référence ; étude `etude-usages-hors-jeu.md` | 3 | temps rationnel, image par image sans saut, export | `P6e-sequenceur-et-film.md` |
 | P7 | Code de jeu en Rust, application native | 1 | 3 | délai d'itération, durée de build, démarrage | `P7-code-de-jeu.md` |
 | P8 | Éditeur complet et mode Play | 1, plus celle du pilotage | 2 | C-5 (éditeur), survie au crash | `P8-editeur.md` |
 | P8b | Export web par Trillion3D, puis notre moteur dans le navigateur (DEC-215) | référence Trillion3D ; `etude-export-web.md` | 2 | le jeu exporté démarre, couverture de l'export | `P8b-export-web.md` |
-| P8c | Modèles d'IA de l'éditeur | étude d'une application tierce (aucune spec d'Unreal) | 1 | banc de préparation du moteur d'inférence, impact sur la vue 3D | `P8c-modeles-ia.md` |
+| P8c | Modèles d'IA de l'éditeur | étude d'une application tierce (aucune spec de l'app de référence) | 1 | banc de préparation du moteur d'inférence, impact sur la vue 3D | `P8c-modeles-ia.md` |
 | P9 | Réseau | 1 | 1 | coût serveur, bande passante | `P9-reseau.md` |
 | P9b | Serveur de simulation et protocole des services en ligne (les services eux-mêmes : projet Trillion3D Server, DEC-137) | étude `etude-multijoueur.md` | 1 | joueurs par canal, passage d'un canal à l'autre | `P9b-serveurs.md` |
-| P9c | Production virtuelle et grappes synchronisées : murs LED, suivi de caméra, code temporel, genlock, vidéo professionnelle, incrustation (DEC-182) | aucune spec d'Unreal ; étude `etude-usages-hors-jeu.md` | 3 | écart de synchro entre nœuds, retard du suivi de caméra | `P9c-production-virtuelle.md` |
+| P9c | Production virtuelle et grappes synchronisées : murs LED, suivi de caméra, code temporel, genlock, vidéo professionnelle, incrustation (DEC-182) | aucune spec de l'app de référence ; étude `etude-usages-hors-jeu.md` | 3 | écart de synchro entre nœuds, retard du suivi de caméra | `P9c-production-virtuelle.md` |
 | P10 | Rendu avancé | 4 | 4 | CMP-2, C-5, C-10, C-11 | `P10-rendu-avance.md` |
-| P11 | Configurateurs, jumeaux numériques et revue : variantes, données en direct, revue en réalité virtuelle, grandes maquettes (DEC-182) | aucune spec d'Unreal ; étude `etude-usages-hors-jeu.md` | 3 | maquette de 10⁷ pièces, bascule de variante | `P11-configurateurs-jumeaux.md` |
+| P11 | Configurateurs, jumeaux numériques et revue : variantes, données en direct, revue en réalité virtuelle, grandes maquettes (DEC-182) | aucune spec de l'app de référence ; étude `etude-usages-hors-jeu.md` | 3 | maquette de 10⁷ pièces, bascule de variante | `P11-configurateurs-jumeaux.md` |
 
 Soixante designs en tout (trente-neuf, plus `lumiere-indirecte.md` en P3c, `particules.md` en P6b, les deux designs de P6c, les deux de P3d, les quatre de P6d, les trois de P6e, `mecaniques-de-jeu.md` en P7, `export-web-webgpu.md` en P8b, les trois de P9c et les trois de P11). Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
 P0 : le code de P0 n'avait pas de design à valider avant lui (DEC-013), mais son amendement 1
@@ -122,7 +122,7 @@ Ce qu'un chantier doit préparer pour un chantier ultérieur :
 |----|------------|------|
 | P0 | l'API des zones GPU de Tracy ; le contrat de rechargement à chaud | P2 ; P7 |
 | P1 | le multijoueur par défaut (DEC-136 : solo en serveur et client locaux, commandes datées et attribuées, photo du monde et retour en arrière) ; réplication et positions `f64` dans l'ECS ; les registres de commandes et de réglages ; le document de scène ; le socle commun, dont les maths (`t3dd_math`) | P9, P9b ; P9, P6 ; tous ; P3b, P4 ; tous |
-| P2 | l'API de la couche GPU pour trois backends ; le build d'Unreal, les scènes de comparaison, les chiffres d'Unreal à dépasser, et l'essai de son rendu hors temps réel, qui sert d'image de référence à partir de P3c (DEC-075) | P3, P3c |
+| P2 | l'API de la couche GPU pour trois backends ; le build de l'app de référence, les scènes de comparaison, les chiffres de l'app de référence à dépasser, et l'essai de son rendu hors temps réel, qui sert d'image de référence à partir de P3c (DEC-075) | P3, P3c |
 | P3 | le format de meshlet et le contenu du visibility buffer ; les niveaux de rendu ; le dessin en peu de lots dont l'interface se sert ; la place des ombres, du ciel et de la transparence dans la frame | P10 ; tous les chantiers de rendu ; P3b ; P3c |
 | P3b | un modèle d'interface convertible vers le web ; les points d'accroche des panneaux des chantiers suivants ; le point de raccord de ses polices et de ses images au pipeline d'assets | P8b ; P3c à P8 ; P4 |
 | P3c | le raccord entre les ombres classiques et les ombres virtuelles ; le raccord entre la lumière indirecte sans rayons et le niveau à rayons | P10 |
@@ -173,7 +173,7 @@ La préparation a livré, sans une ligne de logique :
 | Le brief, ses amendements, les décisions et questions ouvertes | `docs/00-brief.md`, `docs/plan/decisions.md` |
 | Les règles : cycle, défauts, techniques, stack, critères, lecture, conventions et code propre, machine, pilotage, réglages, Trillion3D | `docs/regles/` |
 | Les gabarits : spec, design, rapport, banc | `docs/gabarits/` |
-| 27 specs de lecture d'Unreal, au statut BROUILLON, relues et corrigées par agents | `docs/specs/` |
+| 27 specs de lecture de l'app de référence, au statut BROUILLON, relues et corrigées par agents | `docs/specs/` |
 | 9 études de Trillion3D, relues et reprises par agents | `docs/references/` |
 | Un brief par chantier | `docs/plan/P#-….md` |
 | Les rôles d'agents et leurs consignes | `docs/agents/`, `AGENTS.md`, `CLAUDE.md`, `.claude/` |
@@ -195,7 +195,7 @@ Il reste, dans l'ordre :
    remesurer sont listés dans `docs/plan/ETAT.md` et `docs/plan/P1-lots.md` §1.8.
 3. **P1, code** : après les validations, implémentation par lots (`docs/plan/P1-lots.md` :
    67 lots, 20 vagues), mesures, `RAPPORT-P1.md`, STOP.
-4. Pendant P2 : un agent prépare les scènes de comparaison avec Unreal, que le
+4. Pendant P2 : un agent prépare les scènes de comparaison avec l'app de référence, que le
    mainteneur lance (DEC-050).
 5. Au début de chaque chantier : l'étude de recherche (DEC-140), puis la relecture des specs.
    Au début de P3b : compléter la lecture des specs `interface-en-jeu` et `editeur`

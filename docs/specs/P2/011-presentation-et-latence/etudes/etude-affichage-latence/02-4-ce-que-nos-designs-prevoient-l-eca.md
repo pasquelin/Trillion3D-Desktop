@@ -161,7 +161,7 @@ dit la machine, la commande, le commit.
 | **B9** `bench/generation-images` | Latence ajoutée de chaque produit, avec et sans mode basse latence | médiane, p99, images rendues contre affichées | par fournisseur, dès que possible |
 
 Ces bancs appartiennent aux critères C-6, C-7 et C-10 de P2 et P3 ; ils ne sont pas des bancs de
-comparaison avec Unreal (le brief P2 les prévoit à part).
+comparaison avec l'app de référence (le brief P2 les prévoit à part).
 
 ---
 

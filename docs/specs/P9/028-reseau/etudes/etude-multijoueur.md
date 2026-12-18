@@ -20,9 +20,9 @@ sont dites à l'endroit où elles apparaissent.
   un chiffre de presse ou de résumé tiers, ou un point que personne n'a pu confirmer. À contrôler
   avant de s'en servir dans un design. Quand l'origine est « de mémoire », elle est dite.
 
-Les mots techniques sont expliqués la première fois qu'ils apparaissent. Unreal et les autres
+Les mots techniques sont expliqués la première fois qu'ils apparaissent. L'app de référence et les autres
 moteurs ne sont cités que pour comparer (règles du dépôt) ; rien de ce qui est proposé ne porte
-un nom d'Unreal.
+un nom de l'app de référence.
 
 Les noms de crates, de commandes, de réglages et de rôles proposés ici (`t3dd_wire`,
 `t3dd_server`, `frame.role`, `net.*`, `server.*`) sont des propositions pour les designs : ils

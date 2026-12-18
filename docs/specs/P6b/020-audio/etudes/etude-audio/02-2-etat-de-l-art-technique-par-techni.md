@@ -49,7 +49,7 @@ version instable et son intégration au compilateur est en cours `[source : lib.
 prouvée par un test » (AGENTS.md) s'y appuie plus un compteur d'allocation à nous.
 
 **Gestion de l'énergie au repos.** Un petit bloc réveille le processeur souvent (Microsoft le dit : « 1 ms » =
-plus de réveils, moins de batterie) `[source : même page]`. Le spec d'Unreal montre un moteur de comparaison qui se
+plus de réveils, moins de batterie) `[source : même page]`. Le spec de l'app de référence montre un moteur de comparaison qui se
 réveille des dizaines de fois par seconde au repos (`audio.md` spec, section 6) `[source : spec]`. `[Inférence]` : un
 « mode repos » qui grossit le bloc quand aucune voix n'est audible ; mais sous Windows, changer la période du moteur
 partagé peut être refusé (`AUDCLNT_E_ENGINE_PERIODICITY_LOCKED`, même page), donc à mesurer.
@@ -124,7 +124,7 @@ coût pour les impacts ; (c) FLAC et WAV acceptés à l'import, recodés au cook
 bibliothèques existantes ; (e) décodeurs en Rust sûr, dans un module `audio-codecs` : on part de `lewton` et `claxon`
 (MIT ou Apache-2.0) et on **mesure** les trois décodeurs Opus jeunes contre la référence C (banc B-AUD-5) avant de
 choisir « garder, corriger ou écrire le nôtre depuis la RFC 6716 » `[inférence]`. La référence en C est sous BSD-3 : la lire
-est permis, le code d'Unreal est sans rapport.
+est permis, le code l'app de référence est sans rapport.
 
 ### 2.4 Son spatial : HRTF, binaural, ambisonique, objets
 
@@ -138,7 +138,7 @@ faible, puis le convertir en binaural ou en haut-parleurs.
 
 - **Steam Audio** (Valve, Apache-2.0, 4.8.1 du 2026-02-11, 3 007 étoiles, dépôt actif) : HRTF avec fichiers SOFA ; ambisonique jusqu'à l'ordre N ; direct (atténuation, absorption de l'air,
   directivité, occlusion par un rayon, transmission en 3 bandes) ; réflexions par lancer de rayons en réponse impulsionnelle ambisonique ; réverbération indépendante du nombre de sources ; sondes cuites ;
-  chemins ; rayons par fournisseur intégré, Intel Embree ou AMD Radeon Rays (GPU) ; liaisons Unity, Unreal, FMOD, Wwise `[source : GitHub API, notes de version, guide de l'API C]`. Aucun chiffre de coût publié.
+  chemins ; rayons par fournisseur intégré, Intel Embree ou AMD Radeon Rays (GPU) ; liaisons Unity, l'app de référence, FMOD, Wwise `[source : GitHub API, notes de version, guide de l'API C]`. Aucun chiffre de coût publié.
 - **Resonance Audio** (Google, Apache-2.0) : dépôt **archivé** le 2022-09-08 `[source : GitHub API]` ; dépassé comme dépendance, utile comme lecture.
 - **Systèmes de plateforme.** Microsoft Spatial Sound (Windows, Xbox, HoloLens 2) : barres de canaux jusqu'à 8.1.4.4 (17) et
   **objets dynamiques** positionnés dans l'espace ; limites selon le format : Dolby Atmos sur HDMI 20 objets dynamiques,

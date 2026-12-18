@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Faire tourner le moteur sur un plateau de tournage et à l'antenne : des grappes de machines synchronisées pour les murs d'écrans LED, le suivi d'une caméra réelle, le code temporel, la synchronisation des images (genlock), les entrées et sorties vidéo professionnelles et l'incrustation en direct. |
-| **Spec d'entrée** | aucune spec d'Unreal nouvelle ; la référence est l'étude `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` |
+| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` |
 | **Études d'entrée** | `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-affichage-latence.md`, `etude-multijoueur.md` |
 | **Designs à produire** | `grappes.md`, `suivi-et-temps.md`, `video-professionnelle.md` |
 | **Porte** | **STOP-design** après chaque design, et un **conseil en brevets de la production virtuelle avant le premier design** (DEC-184). |

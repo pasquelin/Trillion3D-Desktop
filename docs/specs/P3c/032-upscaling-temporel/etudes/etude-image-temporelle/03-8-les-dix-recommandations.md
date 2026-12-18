@@ -61,7 +61,7 @@ ne recalcule rien quand rien ne change » (règle de code) ne doit pas faire exc
 
 | Document | Changement (une ligne chacun) |
 |----------|-------------------------------|
-| `docs/specs/P3c/032-upscaling-temporel/etude-reference.md` | y ajouter, en observation d'Unreal, le seuil de nombre d'échantillons de jitter selon la fraction ; ne rien changer d'autre (lecture) ; les questions Q-1 à Q-12 sont reprises par `upscaling.md` |
+| `docs/specs/P3c/032-upscaling-temporel/etude-reference.md` | y ajouter, en observation de l'app de référence, le seuil de nombre d'échantillons de jitter selon la fraction ; ne rien changer d'autre (lecture) ; les questions Q-1 à Q-12 sont reprises par `upscaling.md` |
 | `docs/design/upscaling.md` (P3) | écrire R1 à R5, R9, R10 ; table « capacité, chemin, repli » du §6.1 ; règle R2 ; tailles dynamiques ; un état d'échantillonneur par pas de 16 ; une variante de shader par famille ; adaptateurs de fabricants en modules |
 | `docs/specs/P3/014-renderer-scene-et-culling/spec-technique/renderer.md` (P3) | vitesse universelle, masques, tampon de données de débruitage, indicateur de pré-exposition |
 | `docs/design/eclairage.md` (P3) | réserve de la place de l'agrandisseur après le rendu, avant le bloom ; vitesse et exposition fournies |
@@ -155,7 +155,7 @@ Autre option : écrire la nôtre en P3c.
 - **S2** Brevet US 12,039,694 B2 (NVIDIA, 16 juil. 2024). https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/12039694
 - **S3** Brevet US 12,657,655 B2 (NVIDIA, 16 juin 2026). https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/12657655
 - **S4** Yang, Liu, Salvi, « A Survey of Temporal Antialiasing Techniques », CGF, juil. 2020. https://research.nvidia.com/labs/rtr/publication/yang2020survey/ ; DOI https://doi.org/10.1111/cgf.14018
-- **S5** Documentation Unreal Engine, Temporal Super Resolution (comparaison). https://dev.epicgames.com/documentation/en-us/unreal-engine/temporal-super-resolution-in-unreal-engine
+- **S5** Documentation de l'app de référence, Temporal Super Resolution (comparaison). https://dev.epicgames.com/documentation/en-us/unreal-engine/temporal-super-resolution-in-unreal-engine
 - **S6** AMD, FidelityFX FSR 2 (dépôt, tableau de coûts DX12). https://github.com/GPUOpen-Effects/FidelityFX-FSR2
 - **S7** Arm, Accuracy Super Resolution. https://github.com/arm/accuracy-super-resolution-generic-library
 - **S8** Qualcomm, Snapdragon Game Super Resolution. https://github.com/SnapdragonGameStudios/snapdragon-gsr

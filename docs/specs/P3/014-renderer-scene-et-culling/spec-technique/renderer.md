@@ -38,23 +38,23 @@ caméra de film, les deux yeux d'un casque. Ce design couvre le trajet de l'obje
 comment la carte garde la scène, comment elle choisit ce qui se voit, comment elle dessine. La
 couleur des matières et la lumière viennent ensuite (`eclairage.md`).
 
-**Ce qu'Unreal fait, et ce que nous faisons mieux.**
+**Ce que l'app de référence fait, et ce que nous faisons mieux.**
 
-1. Unreal **repasse toute la scène sur le processeur, pour chaque vue et à chaque image**, avant
+1. L'app de référence **repasse toute la scène sur le processeur, pour chaque vue et à chaque image**, avant
    même que la carte ne travaille, puis refait une partie du tri sur la carte. Ici, **le processeur
    ne parcourt jamais la scène** : la carte garde la scène dans sa mémoire et décide seule de ce qui
    se voit, objet par objet puis paquet de triangles par paquet. Le travail du processeur par image
    ne dépend ni du nombre d'objets ni du nombre de passes.
-2. Unreal envoie **un ordre de dessin par combinaison d'objet et de matière** visible. Ici, il y a
+2. L'app de référence envoie **un ordre de dessin par combinaison d'objet et de matière** visible. Ici, il y a
    **au plus huit ordres de dessin par vue pour la géométrie**, quelle que soit la scène : la carte remplit elle-même
    le contenu de chacun.
-3. Pour savoir ce qui est caché derrière un mur, Unreal **demande à la carte et lit la réponse une
+3. Pour savoir ce qui est caché derrière un mur, l'app de référence **demande à la carte et lit la réponse une
    image ou plus en retard** : un objet qui sort de derrière un mur apparaît en retard. Ici, la carte
    **teste dans la même image**, en deux temps (ce qui était visible, puis le reste contre la
    profondeur fraîche) : **aucun retard, aucune apparition tardive, jamais d'attente.**
-4. Quand **un seul objet bouge parmi cent mille**, Unreal renvoie toute sa fiche et toutes ses
+4. Quand **un seul objet bouge parmi cent mille**, l'app de référence renvoie toute sa fiche et toutes ses
    copies à la carte. Ici, **64 octets** partent, ceux de l'objet qui a bougé.
-5. **Quand rien ne bouge** (ni la scène, ni la caméra), Unreal refait tout. Ici, **la carte ne fait
+5. **Quand rien ne bouge** (ni la scène, ni la caméra), l'app de référence refait tout. Ici, **la carte ne fait
    rien pour la vue** : l'image d'avant est gardée. Dans l'éditeur, quand seul un panneau change, la
    vue 3D ne coûte rien.
 
@@ -154,23 +154,23 @@ mainteneur (DEC-319) : la géométrie dense avancée (amendement 3).
 | Les passes déclarées, la garde, la mémoire de travail | `render-graph.md` (VALIDÉ) |
 | Recettes, variantes, porte de chargement, chaîne de repli | `shaders-et-pipelines.md` (à sa porte) |
 
-**En quoi ce système fait mieux qu'Unreal.**
+**En quoi ce système fait mieux que l'app de référence.**
 
 | Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
-| **Le processeur ne parcourt jamais la scène** : le temps processeur du rendu par image et par vue est constant, quel que soit le nombre d'objets (Unreal : balayage de toutes les primitives par vue et par image, appel virtuel par primitive visible, tri et fusion par passe) ; seuil proposé : au plus **50 µs par image plus 5 µs par vue** pour les nœuds du rendu sur la machine de mesure, de 10³ à 10⁶ instances | SCN-F1, SCN-F2, SCN-F11, §10 de la spec | `bench/rendu-1m-instances` (temps processeur des nœuds du rendu, 10³ à 10⁶ instances, 1 à 8 vues) ; `cmp-objets-dynamiques` (profileur des deux côtés) |
-| **Au plus huit ordres de dessin par vue pour la géométrie** (quatre groupes de tramage, deux phases ; les passes plein écran et de calcul de la vue sont en nombre fixe, connu à la compilation), quelle que soit la scène (Unreal : un dessin indirect par commande fusionnée, qui croît avec les combinaisons visibles) | SCN-F3, SHG-F5 | compteur `render.cull.stats` (`draws`) sur tous les bancs ; essai `draw_count_does_not_grow_with_the_scene` |
-| **Aucune lecture en retard pour l'occlusion** : latence de zéro image, résultat conservateur, jamais d'attente du processeur (Unreal : requêtes matérielles lues une image ou plus tard, boîtes élargies par heuristique, apparitions tardives) | SCN-F5, CL-8, CL-9 | essai `occlusion_never_loses_a_visible_meshlet` (tampon de visibilité identique avec et sans occlusion, mille poses tirées au hasard) ; `bench/rendu-occlusion` (temps de la carte, avec et sans) |
-| **Un objet qui bouge envoie 64 octets** (son enregistrement de pas, lu tel quel par la carte) ; un changement de matière ou de maillage, une fiche fixe de 32 octets ; rien de plus (Unreal : la fiche entière, 704 octets, et toutes les instances de la primitive) | SCN-F7, CL-3 | `render.scene.get` (`bytes_sent`) ; essai `one_moved_instance_among_100k_sends_one_record` |
-| **Scène et caméra immobiles : aucune passe de la vue n'est soumise** (Unreal : tout refait) | EX-1, §4.3 de la spec, SHG-F3 | `bench/scene-immobile-gpu` avec une vraie scène (C-5) ; essai `still_view_submits_none_of_its_passes` |
+| **Le processeur ne parcourt jamais la scène** : le temps processeur du rendu par image et par vue est constant, quel que soit le nombre d'objets (l'app de référence : balayage de toutes les primitives par vue et par image, appel virtuel par primitive visible, tri et fusion par passe) ; seuil proposé : au plus **50 µs par image plus 5 µs par vue** pour les nœuds du rendu sur la machine de mesure, de 10³ à 10⁶ instances | SCN-F1, SCN-F2, SCN-F11, §10 de la spec | `bench/rendu-1m-instances` (temps processeur des nœuds du rendu, 10³ à 10⁶ instances, 1 à 8 vues) ; `cmp-objets-dynamiques` (profileur des deux côtés) |
+| **Au plus huit ordres de dessin par vue pour la géométrie** (quatre groupes de tramage, deux phases ; les passes plein écran et de calcul de la vue sont en nombre fixe, connu à la compilation), quelle que soit la scène (l'app de référence : un dessin indirect par commande fusionnée, qui croît avec les combinaisons visibles) | SCN-F3, SHG-F5 | compteur `render.cull.stats` (`draws`) sur tous les bancs ; essai `draw_count_does_not_grow_with_the_scene` |
+| **Aucune lecture en retard pour l'occlusion** : latence de zéro image, résultat conservateur, jamais d'attente du processeur (l'app de référence : requêtes matérielles lues une image ou plus tard, boîtes élargies par heuristique, apparitions tardives) | SCN-F5, CL-8, CL-9 | essai `occlusion_never_loses_a_visible_meshlet` (tampon de visibilité identique avec et sans occlusion, mille poses tirées au hasard) ; `bench/rendu-occlusion` (temps de la carte, avec et sans) |
+| **Un objet qui bouge envoie 64 octets** (son enregistrement de pas, lu tel quel par la carte) ; un changement de matière ou de maillage, une fiche fixe de 32 octets ; rien de plus (l'app de référence : la fiche entière, 704 octets, et toutes les instances de la primitive) | SCN-F7, CL-3 | `render.scene.get` (`bytes_sent`) ; essai `one_moved_instance_among_100k_sends_one_record` |
+| **Scène et caméra immobiles : aucune passe de la vue n'est soumise** (l'app de référence : tout refait) | EX-1, §4.3 de la spec, SHG-F3 | `bench/scene-immobile-gpu` avec une vraie scène (C-5) ; essai `still_view_submits_none_of_its_passes` |
 
 **C-10 et C-11.** **C-10** (plus d'images par seconde) : quatre leviers mesurés. (1) Le temps
 processeur du rendu ne dépend plus de la scène : sur les scènes `cmp-*`, la part processeur
-d'Unreal (visibilité, pertinence, commandes) disparaît. (2) La géométrie n'est tramée **qu'une
-fois** (le tampon de visibilité ; Unreal la trame deux fois, prépasse complète puis passe de base,
+de l'app de référence (visibilité, pertinence, commandes) disparaît. (2) La géométrie n'est tramée **qu'une
+fois** (le tampon de visibilité ; l'app de référence la trame deux fois, prépasse complète puis passe de base,
 SHG-F5), et la matière n'est évaluée **qu'une fois par pixel visible** (`eclairage.md`). (3)
 L'élimination au grain du paquet de triangles, avec l'occlusion de l'image courante, retire des
-triangles qu'Unreal trame pour ses objets classiques. (4) Sur les cartes à tuiles, le tramage de la
+triangles que l'app de référence trame pour ses objets classiques. (4) Sur les cartes à tuiles, le tramage de la
 visibilité garde l'élimination des surfaces cachées du matériel (aucun effet de bord dans le
 fragment du chemin opaque, §3.14). **C-11** (une image plus belle) : aucune apparition tardive
 (occlusion sans retard), aucun scintillement de niveau de détail (marge et erreur sous le pixel),
@@ -455,7 +455,7 @@ Chaque source ne dit que ce qui est rapporté ; ce qui n'a pu être lu est au §
 ### Notions tirées de Trillion3D
 
 Études : `trillion3d-geometrie-et-lod.md`, `trillion3d-lumiere-et-reflets.md` (propositions du
-renderer), `trillion3d-niveaux-de-rendu.md`. Ce que Trillion3D tient d'Unreal (classe 1 de ses études)
+renderer), `trillion3d-niveaux-de-rendu.md`. Ce que Trillion3D tient de l'app de référence (classe 1 de ses études)
 ne se reprend pas ; ses tailles (paquets de 128, seuil d'un pixel) sont des indices à mesurer.
 
 | Leçon, difficulté ou réglage relevé dans Trillion3D | Ce que ce design en fait | Test ou banc qui couvre la difficulté |

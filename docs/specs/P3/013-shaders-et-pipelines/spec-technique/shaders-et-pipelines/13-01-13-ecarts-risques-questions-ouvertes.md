@@ -81,7 +81,7 @@ chaîne (4) du banc attendent (question 7), le lot `shader-rust` ne part pas (qu
    qu'une ; la quatrième attend la question 7 et la lecture de la licence du convertisseur : le banc
    la dit « non mesurée », et le choix se fait entre les trois mesurées, sans conclure contre elle ;
    (b) prendre tout de suite DXIL et le convertisseur d'Apple (mûr, sans constantes de
-   fonction, la chaîne d'Unreal ; elle dépend alors de la question 7).
+   fonction, la chaîne de l'app de référence ; elle dépend alors de la question 7).
 4. **(à l'agent qui conduit) Slang dans l'outil.** (a) **Recommandé** : lancer `slangc` à part, puis la règle de bascule
    (DEC-311, DEC-130) : la bibliothèque par une crate-frontière si elle gagne au-delà du bruit, dans
    le seul processus de l'outil et du service ; (b) la bibliothèque tout de suite.
@@ -103,7 +103,7 @@ par DEC-317 ; sa chaîne est au §10.
 
 ### 13.5 Questions pour le lecteur de specs
 
-Aucune qui bloque. Utile à P3 : le nombre de pipelines d'Unreal sur les scènes `cmp-*`, par sa
+Aucune qui bloque. Utile à P3 : le nombre de pipelines de l'app de référence sur les scènes `cmp-*`, par sa
 statistique, lancé par le mainteneur (DEC-068).
 
 ### 13.6 Ce que ce design demande aux autres designs

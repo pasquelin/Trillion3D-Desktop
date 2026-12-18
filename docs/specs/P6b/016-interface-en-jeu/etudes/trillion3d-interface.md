@@ -17,7 +17,7 @@ Le mainteneur veut que l'interface de Trillion3D Desktop garde le **style visuel
 sans rouvrir Trillion3D. Il ne propose aucune architecture : il formule des propositions d'exigences (§ 9) et pose des
 questions (§ 9) que le design tranchera.
 
-> **Provenance (DEC-060, T3D-10).** La charte visuelle (couleurs, gabarits, rayons, comportements des composants) vient d'une autre application du mainteneur, « AI Desktop Studio » (ADS) : l'éditeur est né comme son portage, et ses feuilles de style de base en étaient des copies octet pour octet (§ 1.1) ; l'éditeur la fait évoluer seul depuis le 7 novembre 2026, et `editor.css` y ajoute son propre. Ses jetons, rayons et gabarits sont donc **du mainteneur** (classe 3 de `docs/regles/11-trillion3d.md`) : relu le 2026-11-16, ni l'`AGENTS.md` de l'éditeur ni celui d'ADS, ni les feuilles de style d'ADS, ne les rapportent à Unreal, et un test d'ADS en mesure les contrastes. Deux nuances, établies dans ADS : la feuille de base dit la palette « accordée à l'interface de référence » sans nommer celle-ci (**origine à établir**, un indice) ; et des commentaires d'ADS rapportent à Unreal quelques comportements de composants (le glisser sur le champ numérique lui-même, le bouton de parcours du sélecteur de fichier, la barre d'aimantation, les profils de navigation) : **établi du tiers**, voir § 9.3. Ce qu'ADS tenait avant l'éditeur n'a pas été lu plus loin. En revanche, la **disposition par défaut** des panneaux, leurs **noms** (Place Actors, Outliner, Details, Content Browser, Output Log), ceux des modes (Landscape, Foliage, Sequencer), les réglages et valeurs par défaut du mode Landscape, ainsi que le profil de navigation nommé d'après Unreal, **viennent d'Unreal Engine** (classe 1) : l'`AGENTS.md` de l'éditeur demande « a professional editor's layout… same panels in the same places… same names, same shortcuts », et ses audits (`audit-vue-organiseur`, `audit-contenu-outils`, `audit-paysage`, `audit-vegetation`, `audit-sequencer`) comparent chaque panneau et chaque mode, fonction par fonction, à « l'éditeur de référence » dont ils citent les dossiers du source d'Unreal. Cela ne se reprend pas (DEC-037, DEC-071) ; Trillion3D Desktop choisit ses propres noms et sa propre disposition dans le design. Voir « Ce qui vient d'Unreal » au § 9.3.
+> **Provenance (DEC-060, T3D-10).** La charte visuelle (couleurs, gabarits, rayons, comportements des composants) vient d'une autre application du mainteneur, « AI Desktop Studio » (ADS) : l'éditeur est né comme son portage, et ses feuilles de style de base en étaient des copies octet pour octet (§ 1.1) ; l'éditeur la fait évoluer seul depuis le 7 novembre 2026, et `editor.css` y ajoute son propre. Ses jetons, rayons et gabarits sont donc **du mainteneur** (classe 3 de `docs/regles/11-trillion3d.md`) : relu le 2026-11-16, ni l'`AGENTS.md` de l'éditeur ni celui d'ADS, ni les feuilles de style d'ADS, ne les rapportent à l'app de référence, et un test d'ADS en mesure les contrastes. Deux nuances, établies dans ADS : la feuille de base dit la palette « accordée à l'interface de référence » sans nommer celle-ci (**origine à établir**, un indice) ; et des commentaires d'ADS rapportent à l'app de référence quelques comportements de composants (le glisser sur le champ numérique lui-même, le bouton de parcours du sélecteur de fichier, la barre d'aimantation, les profils de navigation) : **établi du tiers**, voir § 9.3. Ce qu'ADS tenait avant l'éditeur n'a pas été lu plus loin. En revanche, la **disposition par défaut** des panneaux, leurs **noms** (Place Actors, Outliner, Details, Content Browser, Output Log), ceux des modes (Landscape, Foliage, Sequencer), les réglages et valeurs par défaut du mode Landscape, ainsi que le profil de navigation nommé d'après de l'app de référence, **viennent de l'app de référence** (classe 1) : l'`AGENTS.md` de l'éditeur demande « a professional editor's layout… same panels in the same places… same names, same shortcuts », et ses audits (`audit-vue-organiseur`, `audit-contenu-outils`, `audit-paysage`, `audit-vegetation`, `audit-sequencer`) comparent chaque panneau et chaque mode, fonction par fonction, à « l'éditeur de référence » dont ils citent les dossiers du source de l'app de référence. Cela ne se reprend pas (DEC-037, DEC-071) ; Trillion3D Desktop choisit ses propres noms et sa propre disposition dans le design. Voir « Ce qui vient de l'app de référence » au § 9.3.
 
 Conventions : les chemins sont relatifs à `Trillion3D-Editor/` ; les noms de jetons CSS
 (`--color-panel`), de composants (`PropertySection`) et de constantes (`PANEL_HEAD`) sont ceux du
@@ -39,8 +39,8 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | [05-01-5-interaction.md](trillion3d-interface/05-01-5-interaction.md) | 116 | 5. Interaction … 5.7 Retours visuels |
 | [07-01-7-organisation-de-l-editeur.md](trillion3d-interface/07-01-7-organisation-de-l-editeur.md) | 96 | 7. Organisation de l'éditeur … 7.6bis Autres surfaces |
 | [08-01-8-interface-en-jeu-gui.md](trillion3d-interface/08-01-8-interface-en-jeu-gui.md) | 90 | 8. Interface en jeu (GUI) … 8.4 Liaison avec le jeu |
-| [09-01-9-propositions-et-questions-pour-trill.md](trillion3d-interface/09-01-9-propositions-et-questions-pour-trill.md) | 193 | 9. Propositions et questions pour Trillion3D Desktop … 9.3 Ce qui vient d'Unreal : ne se reprend pas (T3D-10) |
-| [12-01-12-releve-complementaire-du-5-decembre.md](trillion3d-interface/12-01-12-releve-complementaire-du-5-decembre.md) | 99 | 12. Relevé complémentaire du 5 décembre 2026 : états des composants, icônes, mouvement, captures (DEC-290) … 12.7 Ce qui vient d'Unreal (rappel pour cette partie) |
+| [09-01-9-propositions-et-questions-pour-trill.md](trillion3d-interface/09-01-9-propositions-et-questions-pour-trill.md) | 193 | 9. Propositions et questions pour Trillion3D Desktop … 9.3 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10) |
+| [12-01-12-releve-complementaire-du-5-decembre.md](trillion3d-interface/12-01-12-releve-complementaire-du-5-decembre.md) | 99 | 12. Relevé complémentaire du 5 décembre 2026 : états des composants, icônes, mouvement, captures (DEC-290) … 12.7 Ce qui vient de l'app de référence (rappel pour cette partie) |
 
 ## 1. Ce qu'est l'éditeur Trillion3D
 [01-01-1-ce-qu-est-l-editeur-trillion3d.md](trillion3d-interface/01-01-1-ce-qu-est-l-editeur-trillion3d.md)
@@ -158,7 +158,7 @@ attributs « dits » (`alt`, `aria-label`, `placeholder`, `title`, `label`, `des
 `heading`, `message`, `summary`, `tooltip`, `caption`, `aria-valuetext`…) ne peuvent pas porter un
 littéral. À cela s'ajoutent `known-keys.i18n.test.ts` (toute clé utilisée existe), `dynamic-keys`,
 `allLanguages.test.ts` (aucune ligne restée en anglais, mêmes `{{trous}}`, toutes les formes de pluriel,
-pas de guillemet ASCII), `no-unreal.test.ts` (le mot « Unreal » est interdit dans l'interface). Les
+pas de guillemet ASCII), `no-l'app de référence.test.ts` (le mot « L'app de référence » est interdit dans l'interface). Les
 guillemets sont ramenés au style de la langue à l'application.
 
 ### 6.4 Libellés générés depuis le schéma du moteur
@@ -225,7 +225,7 @@ guillemets sont ramenés au style de la langue à l'application.
 [09-01-9-propositions-et-questions-pour-trill.md](trillion3d-interface/09-01-9-propositions-et-questions-pour-trill.md)
 ### 9.2 Questions pour le design
 [09-01-9-propositions-et-questions-pour-trill.md](trillion3d-interface/09-01-9-propositions-et-questions-pour-trill.md)
-### 9.3 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+### 9.3 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 [09-01-9-propositions-et-questions-pour-trill.md](trillion3d-interface/09-01-9-propositions-et-questions-pour-trill.md)
 ## 10. Limites de l'étude
 
@@ -251,7 +251,7 @@ guillemets sont ramenés au style de la langue à l'application.
   internes (largeur minimale d'une zone, taille de poignée réelle, ordre exact du rail) ne sont pas tous établis. Largeur par défaut de
   260 px et minimum de 140 px proviennent de commentaires du code de l'éditeur, non du code du paquet. `[à vérifier]`.
 - **Raccourcis** : le registre donne G/R/S pour déplacer/pivoter/échelle et le guide dit W/E/R, ce dernier correspond au
-  profil `unity`/`unreal` : à confirmer. Pas relevé : la liste complète des ~1 300 lignes du registre (j'ai relevé les principaux).
+  profil `unity`/`l'app de référence` : à confirmer. Pas relevé : la liste complète des ~1 300 lignes du registre (j'ai relevé les principaux).
 - **Non lu** (ou survolé) : Sequencer/timeline, éditeur de matières (graphe), éditeur d'image (outils, calques), éditeur
   de code, Paysage/Feuillage, particules, physique, personnages et animation, Génération IA, fenêtre Réglages (contenu),
   Journal de sortie, Historique, Qualité du rendu, accueil et bibliothèque (rendu), `ActivityToasts` (empilement exact),
@@ -328,5 +328,5 @@ Tests et i18n
 [12-01-12-releve-complementaire-du-5-decembre.md](trillion3d-interface/12-01-12-releve-complementaire-du-5-decembre.md)
 ### 12.6 Propositions et questions pour Trillion3D Desktop (suite)
 [12-01-12-releve-complementaire-du-5-decembre.md](trillion3d-interface/12-01-12-releve-complementaire-du-5-decembre.md)
-### 12.7 Ce qui vient d'Unreal (rappel pour cette partie)
+### 12.7 Ce qui vient de l'app de référence (rappel pour cette partie)
 [12-01-12-releve-complementaire-du-5-decembre.md](trillion3d-interface/12-01-12-releve-complementaire-du-5-decembre.md)

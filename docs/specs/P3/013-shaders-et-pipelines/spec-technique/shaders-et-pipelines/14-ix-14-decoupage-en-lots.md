@@ -57,7 +57,7 @@ jour de `renderer.md` §14.1 est demandée au §13.6.
 | après | `graphe-accord-pipelines` | `render-graph.md` (§13.6) | le refus nommé d'un écart de cibles, les replis déclarés d'eux-mêmes | `graphe-L1`, `gpu-L6` | oui ; **hors du chemin** : la première image a un inventaire complet et n'emploie pas le repli |
 
 **DEC-319 (second questionnaire du 2026-12-14)** : la géométrie massive est avancée (une part de P10),
-pour ne jamais être plus lent qu'Unreal sur la scène « énorme maillage » de CMP-2, au prix d'une première
+pour ne jamais être plus lent que l'app de référence sur la scène « énorme maillage » de CMP-2, au prix d'une première
 image 3D plus tardive ; un architecte écrit d'abord ce qui est avancé et dans quel ordre. **Ce que cela
 change ici** : rien à l'ordre des lots des shaders, qui restent des prérequis de `rendu-L1` ; la
 géométrie avancée déclarera ses recettes (noyaux de calcul, passes de rastérisation des paquets) par

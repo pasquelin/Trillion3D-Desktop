@@ -248,7 +248,7 @@ Constats de lecture, pas mesures.
 - **Limite de 16 modèles de shading dans un champ de 16 bits** : contrainte d'encodage.
 - **Chemin groupé par grille retiré mais encore compilé** : traîne d'une expérimentation.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - Une pré-passe qui fournit une profondeur complète avant la passe de base, et un visibility buffer pour la géométrie virtualisée : plus de dessins sur les pixels cachés.
 - Le **shading par bacs de matériaux** : on trie les pixels par matériau sur GPU puis on shade avec une occupation régulière, en mode pixel ou quad selon les dérivées. C'est l'idée la plus transposable du chemin de la géométrie virtualisée.

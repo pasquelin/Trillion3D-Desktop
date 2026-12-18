@@ -96,7 +96,7 @@ dédié ; entrées datées au nœud 1 ; présentation tardive ; voies allouées 
 graphique ; indice d'instance ; nuanceur qui interpole ; C-6, C-7 et leur banc ; le fait « fenêtre
 cachée ou minimisée » lu par l'étage de sortie (EX-7) ; pour P3, la scène CMP-1
 (`bench/cmp-objets-dynamiques`) relève aussi l'intervalle entre présentations des deux moteurs
-(C-6 face à Unreal) et la part de la boucle dans le temps de frame (C-10).
+(C-6 face à l'app de référence) et la part de la boucle dans le temps de frame (C-10).
 
 ### Questions pour le mainteneur
 
@@ -110,7 +110,7 @@ durée de rattrapage de 67 ms, qui était une lecture à confirmer, est tranché
 1. **À quelle cadence le monde d'un nouveau jeu avance-t-il ?**
    (a) **recommandé** : 60 fois par seconde, comme la version web ; l'image montre le monde avec le
    seul retard du calcul, et ce que le joueur pilote suit ses gestes à chaque image ; si la mesure
-   de P2 montre que le jeu réagit moins vite qu'Unreal, le défaut passe à 120 ;
+   de P2 montre que le jeu réagit moins vite que l'app de référence, le défaut passe à 120 ;
    (b) 120 fois par seconde dès maintenant ;
    (c) la cadence de l'écran.
    *Pour l'auteur d'un jeu* : avec (a), son jeu demande deux fois moins de calcul et se comporte
@@ -243,7 +243,7 @@ cadence. Comment l'export le traite :
 - Les seuils de §6 et de la publication : proposés, non mesurés en P1 (la publication de 10⁶
   entités l'est, par Q-W7, §3.9) ; le seuil de C-5 en temps est montré tenable par Q-W5 (§3.10),
   et se vérifie par `bench/scene-immobile-cpu`.
-- La chaîne de latence de §3.12 : des sommes de termes ; aucune n'est mesurée ; la part d'Unreal
+- La chaîne de latence de §3.12 : des sommes de termes ; aucune n'est mesurée ; la part de l'app de référence
   vient de la lecture de la spec, non mesurée non plus.
 - Ce que coûtent 120 pas par seconde (DEC-116) : les chiffres de ce design à 120 sont calculés
   à partir de ceux à 60 (doublés par seconde, ou ramenés au pas de 8,3 ms), pas mesurés.

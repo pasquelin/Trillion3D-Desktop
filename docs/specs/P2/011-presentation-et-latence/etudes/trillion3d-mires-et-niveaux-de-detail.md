@@ -19,5 +19,5 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [01-1-les-mires-du-moteur-web.md](trillion3d-mires-et-niveaux-de-detail/01-1-les-mires-du-moteur-web.md) | 137 | 1. Les mires du moteur web … 1.8 Ce que le moteur dit de sa propre cadence (mises en garde) |
-| [02-2-le-compilateur-d-assets-en-rust-et.md](trillion3d-mires-et-niveaux-de-detail/02-2-le-compilateur-d-assets-en-rust-et.md) | 188 | 2. Le compilateur d'assets en Rust et les niveaux de détail … 3.e Ce qui vient d'Unreal : ne se reprend pas (T3D-10) |
+| [02-2-le-compilateur-d-assets-en-rust-et.md](trillion3d-mires-et-niveaux-de-detail/02-2-le-compilateur-d-assets-en-rust-et.md) | 188 | 2. Le compilateur d'assets en Rust et les niveaux de détail … 3.e Ce qui vient de l'app de référence : ne se reprend pas (T3D-10) |
 | [03-4-propositions-et-questions.md](trillion3d-mires-et-niveaux-de-detail/03-4-propositions-et-questions.md) | 52 | 4. Propositions et questions |

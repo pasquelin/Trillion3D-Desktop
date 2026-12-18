@@ -44,7 +44,7 @@ Après recherche dans `docs/design/` et `docs/plan/` : **inférence**
 - une **règle de coût pour ce qui est allumé** (le dépôt n'en a que pour ce qui est éteint) ;
 - des **outils de désynchronisation** côté interface (les empreintes existent, pas l'outil qui les compare dans le temps).
 
-Côté Unreal, `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md` cite Trace / Unreal Insights ; aucune spec du dépôt ne couvre le Gameplay Debugger, le Visual Logger ni le Rewind Debugger. Les specs disent que le rewind de la physique d'Unreal a été « greffé après coup » (`physique.md`, PHY-F13) : un défaut à éviter, pas un modèle. **source**
+Côté de l'app de référence, `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md` cite Trace / l'app de référence Insights ; aucune spec du dépôt ne couvre le Gameplay Debugger, le Visual Logger ni le Rewind Debugger. Les specs disent que le rewind de la physique de l'app de référence a été « greffé après coup » (`physique.md`, PHY-F13) : un défaut à éviter, pas un modèle. **source**
 
 ---
 
@@ -52,7 +52,7 @@ Côté Unreal, `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md`
 
 Pour chaque outil : ce qu'il montre, ce qu'il coûte éteint, s'il marche sur un jeu livré ou à distance, ses faiblesses.
 
-### 2.1 Unreal (pour comparer)
+### 2.1 l'app de référence (pour comparer)
 
 **Gameplay Debugger.** Une surimpression sur la vue de jeu : personnages, contrôleurs d'IA, arbres de comportement, requêtes d'environnement, perception, maillage de navigation. On vise un ennemi, on bascule les catégories au pavé numérique. Cinq catégories par défaut, cinq de plus pour des données de projet ; seules les catégories allumées sont répliquées, ce qui économise la bande passante. Il marche dans l'éditeur, en simulation, en jeu autonome et chez un client en réseau. La page ne dit pas s'il existe dans un jeu livré ; son exemple de code est entouré de gardes qui l'excluent des builds « Shipping » et « Test ». Faiblesses : étendre demande du C++ ; les données ajoutées sont répliquées et coûtent de la bande passante. **source** (documentation Epic, lien en §8)
 
@@ -60,7 +60,7 @@ Pour chaque outil : ce qu'il montre, ce qu'il coûte éteint, s'il marche sur un
 
 **Dessin de débogage dans le monde, « show collision », commandes « stat ».** Les fonctions de dessin sont coupées de la compilation dans les builds « Shipping » et « Test » : le drapeau `ENABLE_DRAW_DEBUG` y vaut faux, selon des messages de développeurs du forum d'Epic ; plusieurs recopient l'interface pour la garder, signe que le besoin existe aussi en jeu livré. **source** (forum, donc indirect). Le contenu exact de `show collision` et de `stat` n'a pas été lu : je les cite de mémoire comme des interrupteurs de console en texte libre, sans schéma. **non vérifié** ; cela rejoint le constat de la spec `pilotage-et-automatisation.md` (la console est du texte libre). **inférence**
 
-**Unreal Insights.** Capture de télémétrie à haut débit : processeur et GPU, mémoire (chaque allocation), réseau, chargements d'assets, interface, cuisson, audio ; en fichier ou en direct depuis un jeu qui tourne. Le serveur de traces a « un impact minimal », sans chiffre sur la page. **source** Faiblesse probable : un format et un outil par domaine, qui s'additionnent. **non vérifié**
+**L'app de référence Insights.** Capture de télémétrie à haut débit : processeur et GPU, mémoire (chaque allocation), réseau, chargements d'assets, interface, cuisson, audio ; en fichier ou en direct depuis un jeu qui tourne. Le serveur de traces a « un impact minimal », sans chiffre sur la page. **source** Faiblesse probable : un format et un outil par domaine, qui s'additionnent. **non vérifié**
 
 **Chaos Visual Debugger.** Enregistre une simulation physique et relit son état, dans l'éditeur ou en programme séparé, sur la machine, une machine distante ou une plateforme connectée ; la version 1.2 charge plusieurs enregistrements à la fois (un client et un serveur côte à côte). **source** Le détail image par image n'a pas été lu. **non vérifié**
 
@@ -114,14 +114,14 @@ Pour chaque outil : ce qu'il montre, ce qu'il coûte éteint, s'il marche sur un
 
 | Tendance | Qui | Pour nous |
 |----------|-----|-----------|
-| Le dessin de débogage est coupé de la compilation en jeu livré | Unreal (forum) | oui, avec une porte pour la sortie « test » |
+| Le dessin de débogage est coupé de la compilation en jeu livré | L'app de référence (forum) | oui, avec une porte pour la sortie « test » |
 | Les formes se rangent par catégories qu'on allume | Gameplay Debugger, groupes de gizmos Bevy | oui |
 | Un journal visuel daté avec barre de temps | Visual Logger, Rerun | oui, bâti sur notre rejeu |
 | L'inspecteur vit sur la réflexion | Bevy, Godot | oui, déjà prévu |
 | Un protocole d'observation à distance | `bevy_remote`, Godot | oui, via `link` |
 | Profilage sur appareil par le réseau | Roblox, Tracy, Unity | oui, un client réseau suffit |
 | Outils dans le jeu en ligne réel, derrière un droit | Roblox | à garder pour P9b |
-| Un format par outil | Unreal | à éviter : un seul flux de mesures |
+| Un format par outil | L'app de référence | à éviter : un seul flux de mesures |
 | Enregistrer un processus pour revenir en arrière | rr, Pernosco | inutilisable sur Apple ; notre rejeu le remplace |
 
 ---
@@ -133,7 +133,7 @@ Pour chaque outil : ce qu'il montre, ce qu'il coûte éteint, s'il marche sur un
 1. **Une donnée de débogage est une donnée.** Une forme, un message, une mesure sont des enregistrements typés, dans des tampons bornés, lus par commande. L'affichage, l'enregistrement et l'envoi à distance consomment ces enregistrements.
 2. **Allumer ne dérange pas la simulation.** Le débogage lit le monde, il ne le change pas. Ce qu'un outil écrit (modifier une valeur à la main) passe par une commande, donc par les transactions et le journal, et se rejoue. **inférence**
 3. **Le coût est annoncé par vue** et mesuré. DEC-101 s'applique tel quel : non choisi, absent ; choisi mais éteint, rien.
-4. **Rien d'Unreal** : les noms ci-dessous sont à nous.
+4. **Rien de l'app de référence** : les noms ci-dessous sont à nous.
 
 ### 3.2 Le dessin de débogage commun (« voir dans leur capsule »)
 
@@ -147,7 +147,7 @@ Forme proposée (nom de travail `debug_draw`, crate de bas niveau au-dessus des 
 - **Catégories** : un nom (`physics.contacts`, `ai.target`, `net.prediction`), un réglage `debug.draw.<catégorie>.enabled` éteint par défaut, couleur et échelle réglables (règle n°4). Une catégorie éteinte se teste avant de construire les arguments.
 - **Coût éteint** : une lecture atomique par catégorie avant toute construction d'argument (macro qui n'évalue les arguments que si la catégorie est allumée). À mesurer. **non vérifié** (aucun chiffre pour Rust ici).
 - **Coût en « production »** : rien. Les macros se compilent en rien sans la fonctionnalité de développement, comme le Visual Logger. **source** pour le principe. Le contrôle de présence existant (`project.module.check_presence`, `core.md`) vérifie qu'aucun symbole n'est resté. **source** pour le contrôle, **inférence** pour son usage ici.
-- **À ne pas confondre** : des formes **dans le jeu livré** (carte tactique, visée d'artilleur) sont du rendu de jeu, pas du débogage ; elles passent par le module de rendu des lignes. Sinon on retombe sur le détour par recopie des développeurs d'Unreal. **inférence**
+- **À ne pas confondre** : des formes **dans le jeu livré** (carte tactique, visée d'artilleur) sont du rendu de jeu, pas du débogage ; elles passent par le module de rendu des lignes. Sinon on retombe sur le détour par recopie des développeurs de l'app de référence. **inférence**
 - **Pour le code de jeu** (P7) : mêmes macros, mêmes catégories ; compilées à vide en production.
 - **Commandes** : liste des catégories avec état et coût, allumer, éteindre, vider, **lire les formes d'un pas en JSON** (une IA vérifie ce qui est dessiné sans voir l'image), capturer l'image (PIL-4 : « les captures d'image »). Attention aux noms : la grammaire de `commandes.md` §9.3 n'admet que ses verbes (`read`, `list`, `set`, `clear`, `export`…) ; `dump` et `capture` n'y sont pas, et la liste ne s'allonge que par amendement. **source**
 
@@ -191,7 +191,7 @@ Ce qu'il faut enregistrer pour le retour dans le temps. Le rejeu est exact par c
 
 **Une IA** peut ainsi lancer une partie, la mettre en pause, avancer d'un pas, lire les formes du pas, changer une valeur, rejouer, comparer deux empreintes : DEC-132 dans sa forme complète. **inférence**
 
-**À ne pas répéter** : Unreal a greffé le rewind de sa physique après coup, resimulation partiellement désactivée (specs, PHY-F13) ; chez nous le rejeu exact est un contrat de la frame (`FRM-F5`). **source**
+**À ne pas répéter** : l'app de référence a greffé le rewind de sa physique après coup, resimulation partiellement désactivée (specs, PHY-F13) ; chez nous le rejeu exact est un contrat de la frame (`FRM-F5`). **source**
 
 ### 3.5 Les profileurs
 
@@ -232,7 +232,7 @@ Vues attendues, par chantier : **inférence**
 - Le mode Play de P8 est un jeu lancé comme processus, piloté par un flux d'état (`commandes.md` §3.1) ; la même connexion porte inspecteur, vues, profil et barre de temps (pause, pas à pas, ralenti, « aller au pas N », marques d'événements). **source** pour le flux, **inférence** pour l'ensemble.
 - **Multijoueur** : c'est là que le débogage est le plus dur. Deux pistes côte à côte (solo : serveur et client locaux, DEC-136 ; `frame.pairing.*` existe) ; **fantômes** dans la vue du client (monde prédit plein, monde confirmé transparent, flèche de l'écart, catégorie `net.prediction`) ; journal des retours en arrière (pas de départ et d'arrivée, raison, durée) ; **désynchronisation** : empreinte tous les M pas, le pas de divergence se trouve, la photo précédente permet de resimuler des deux côtés et de comparer composant par composant, comme font les bibliothèques de retour en arrière en Rust (**source**). Le déterminisme n'étant pas le défaut (DEC-136, `math.deterministic` optionnel), l'empreinte compare ce qui doit être égal (monde autoritaire contre monde confirmé du client), pas tout. **inférence**
 - **Mauvaises conditions simulées** (retard, gigue, perte, réordonnancement) par commande, pour reproduire un bogue réseau sans réseau. **inférence**, **non vérifié** pour la forme exacte.
-- **Réseau mesuré** : octets par canal, type de message, entité, joueur ; Networking Insights le fait pour Unreal ; Roblox ne montre que les appels web. **source**
+- **Réseau mesuré** : octets par canal, type de message, entité, joueur ; Networking Insights le fait pour l'app de référence ; Roblox ne montre que les appels web. **source**
 - **Serveurs de production** (P9b) : métriques et journaux en lecture seule, par portées ; enregistreur de rejeu à la demande pour une partie signalée. **inférence**
 
 ### 3.8 Ce qui existe dans chaque sortie

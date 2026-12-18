@@ -26,7 +26,7 @@ processus à part (isolé, plus lent à lancer, il faut un protocole).
 - Un petit moteur Rust (`gizmo-scene`) prend une photo de la scène au clic sur « Jouer » et la
   restaure à l'arrêt, dans le même processus, en protégeant les entités de l'éditeur ; Flax fait
   de même en sauvegardant les scènes ouvertes. **source** : [docs.rs](https://docs.rs/crate/gizmo-scene/0.1.4/source/src/snapshot.rs) ;
-  [Flax](https://docs.flaxengine.com/api/FlaxEditor.Utilities.DuplicateScenes.html). Unreal fait jouer
+  [Flax](https://docs.flaxengine.com/api/FlaxEditor.Utilities.DuplicateScenes.html). l'app de référence fait jouer
   dans le processus de l'éditeur par défaut (lu par `docs/plan/P8-editeur.md`, **source**
   interne).
 - Fyrox : l'éditeur est un programme Rust à plugins ; la 1.0 est sortie le 2026-03-24, le
@@ -170,7 +170,7 @@ vise un niveau intérieur. **source** : [manuel Unity, variantes de préfabriqu�
   [blog Unity](https://blog.unity.com/en/technology/cache-server-6-0-release-and-retrospective-optimizing-import).
   Un message de forum parle d'un temps d'import qui « augmente de façon exponentielle » avec le
   nombre de changements : **source faible**, **non vérifié**.
-- Unreal : le registre d'assets collecte de façon asynchrone des informations sur les assets non
+- l'app de référence : le registre d'assets collecte de façon asynchrone des informations sur les assets non
   chargés, mais une interrogation de tout le registre est lente ; un appel d'attente de fin
   pendant le démarrage peut rendre la main avant que les assets de modules pas encore chargés
   soient collectés ; un billet de février 2026 raconte que, sur des projets de millions d'assets,
@@ -179,7 +179,7 @@ vise un niveau intérieur. **source** : [manuel Unity, variantes de préfabriqu�
   [billet de Lars Tofus](https://larstofus.com/2026/02/14/the-curios-case-of-unreals-slow-asset-reimport-notification/) (un seul
   témoignage, ses chiffres ne sont pas repris).
 - Un greffon tiers de contrôle d'assets travaille sur un **instantané** pris sur le fil principal
-  puis lu par un fil de fond sans toucher au registre. **source** : [forum Unreal, AStore++](https://forums.unrealengine.com/t/astore-assetstooling/2717769).
+  puis lu par un fil de fond sans toucher au registre. **source** : [forum de l'app de référence, AStore++](https://forums.unrealengine.com/t/astore-assetstooling/2717769).
 
 **Ce qu'on fait** (**inférence**, sur la base des études d'assets déjà verrouillées) :
 
@@ -237,7 +237,7 @@ Rien ne dit qu'ils touchent Jouer-dans-l'éditeur ; **non tranché**.
 - Figma (lu par `etude-equipe.md`, **source** interne) : un serveur par document fait autorité,
   pas un CRDT pur ; dernier arrivé gagne sur la même propriété ; deux propriétés différentes ne se
   gênent pas.
-- Unreal « édition multi-utilisateur » (`etude-equipe.md`) : session hébergée par un serveur,
+- l'app de référence « édition multi-utilisateur » (`etude-equipe.md`) : session hébergée par un serveur,
   basée sur le même contenu tiré de la gestion de versions, **source** interne.
 
 **Bibliothèques CRDT en Rust.**
@@ -367,7 +367,7 @@ C'est le sujet où l'éditeur sert le plus d'usages hors jeu (DEC-177, P6e).
 
 **Ce que font les autres.**
 
-- Le séquenceur d'Unreal compile une séquence en gabarits d'évaluation **immuables** (chaque
+- Le séquenceur de l'app de référence compile une séquence en gabarits d'évaluation **immuables** (chaque
   méthode d'évaluation est constante), avec une table de recherche (« champ d'évaluation ») qui
   dit quelles pistes évaluer à un instant ; l'exécution a été reconstruite sur le motif ECS à la
   4.26 pour mieux utiliser le cache, avec le mélange dans son propre système. **source** : [notes
@@ -375,7 +375,7 @@ C'est le sujet où l'éditeur sert le plus d'usages hors jeu (DEC-177, P6e).
   [billet d'Epic, 4.26](https://www.unrealengine.com/tech-blog/performance-at-scale-sequencer-in-unreal-engine-4-26). Des
   rapports de forum décrivent des défauts de pré-roulement et de post-roulement dans les
   sous-séquences et la nécessité de recompiler pour changer un pré-roulement. **source faible** :
-  [forum Unreal](https://forums.unrealengine.com/t/subsequence-tracks-with-pre-post-roll-disabled-are-evaluated-in-pre-post-roll-after-evaluating-in-the-main-subsequence-section/2567470).
+  [forum de l'app de référence](https://forums.unrealengine.com/t/subsequence-tracks-with-pre-post-roll-disabled-are-evaluated-in-pre-post-roll-after-evaluating-in-the-main-subsequence-section/2567470).
 - Omniverse a un séquenceur de **montage non linéaire**, avec des pistes de plans qui assignent des
   caméras à des moments précis. **source** : [documentation Omniverse](https://docs-prod.omniverse.nvidia.com/extensions/latest/ext_sequencer.html).
 - Unity (ligne de temps) : une question de forum décrit la difficulté de « sauter » à un instant
@@ -392,7 +392,7 @@ tout C++ ; le schéma est public.
 sur une ligne de temps et le montage de clips, dont la page n'a pas montré les revendications
 (**source** : [Patsnap](https://eureka.patsnap.com/patent-US7805678B1) ; **non tranché**) ; le
 brevet « paires de clés » US 8,134,558 et le brevet Avid US 6,686,918 sont déjà notés par P6e.
-Les séquenceurs d'Unity et d'Unreal existent depuis longtemps ; **inférence** que leurs
+Les séquenceurs d'Unity et de l'app de référence existent depuis longtemps ; **inférence** que leurs
 fonctions de base sont antérieures aux brevets actifs, **non vérifié**.
 
 **Ce qu'on fait mieux** (**inférence**) :
@@ -464,7 +464,7 @@ T-JEU-10 a déjà retenu Wasmtime pour les mods.
 plugins dynamiques depuis la 0.34, plus lents que les statiques, avec un risque si la version du
 compilateur diffère. **source** : [livre Fyrox](https://fyrox-book.github.io/beginning/hot_reloading.html).
 
-**Unreal 5.9 (aperçu, 2026-11-16)** ajoute un pont de scripts Python vers une bibliothèque d'interface
+**L'app de référence (aperçu, 2026-11-16)** ajoute un pont de scripts Python vers une bibliothèque d'interface
 Qt ; une source unique : [article](https://digitalproduction.com/2026/11/16/unreal-engine-5-9-preview-agents-canvas-and-a-browser-sized-ambition/). Nous n'embarquons pas de Python (tout en Rust).
 
 **Recommandation** (**inférence**) : deux sortes d'extensions, une seule interface.

@@ -170,7 +170,7 @@ moteur : un jeu est lui aussi entièrement pilotable (règle n°3).
 
 ## Points d'attention tirés de la spec
 
-Besoins que Blueprint couvre dans Unreal et qu'il faut couvrir sans lui :
+Besoins que Blueprint couvre dans l'app de référence et qu'il faut couvrir sans lui :
 
 - **Composition sans logique.** Un Blueprint sans graphe sert de prefab. Ce besoin est de
   la donnée, pas du code : il relève des assets et de l'ECS, pas d'un langage.

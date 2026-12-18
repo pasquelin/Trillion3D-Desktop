@@ -798,7 +798,7 @@ réglage du système n'est à changer.
 | `bytes_per_second_at_median` (D) | octets/s | (octets lus + écrits par passe) ÷ médiane ; `null` (non mesuré) quand la médiane ne l'est pas, jamais 0 |
 | `fewest_threads_in_the_noise_of_the_fastest` (D) | nombre | nombre de threads au-delà duquel le débit ne monte plus |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire mesure la plateforme et des bibliothèques tierces.
 

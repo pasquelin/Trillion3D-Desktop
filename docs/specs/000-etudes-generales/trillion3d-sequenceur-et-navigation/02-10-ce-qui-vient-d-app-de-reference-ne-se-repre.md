@@ -1,13 +1,13 @@
 # Séquenceur, navigation et IA de déplacement dans Trillion3D — partie 2/2
 Index : [trillion3d-sequenceur-et-navigation.md](../trillion3d-sequenceur-et-navigation.md)
 
-## 10. Ce qui vient d'Unreal : ne se reprend pas
+## 10. Ce qui vient de l'app de référence : ne se reprend pas
 
 Les études précédentes distinguent ce que le mainteneur a réglé lui-même de ce que Trillion3D tient
-d'un moteur du marché, qui est Unreal. DEC-071 : rien de ce que Trillion3D tient d'Unreal n'entre dans
+d'un moteur du marché, qui est l'app de référence. DEC-071 : rien de ce que Trillion3D tient de l'app de référence n'entre dans
 Trillion3D Desktop, ni par ses noms, ni par ses valeurs, ni par son architecture, ni par son code ; « on ne copie pas : on s'inspire et on fait mieux »
-(DEC-069 : Unreal est le minimum à dépasser). Une origine « à établir » n'est pas traitée comme venue
-d'Unreal : c'est un indice permis, à mesurer avant tout usage (T3D-9). Voici ce que cette lecture établit
+(DEC-069 : l'app de référence est le minimum à dépasser). Une origine « à établir » n'est pas traitée comme venue
+de l'app de référence : c'est un indice permis, à mesurer avant tout usage (T3D-9). Voici ce que cette lecture établit
 pour les deux sujets, avec, pour chaque ligne, sa classe : ce qui ne se reprend pas (le tiers), ce que le
 mainteneur a fait lui-même (notions à peser, T3D-2), et ce dont l'origine reste à établir (indices).
 
@@ -111,7 +111,7 @@ Exigences (`EX-#`) et questions (`Q-#`), sans solution d'architecture. Les exige
 ### 13.1 Limites (`[à vérifier]`)
 
 - **Numéros absents.** La numérotation a des trous : EX-9, EX-23, Q-7, Q-11, S20 et S21 sont absents. Ils ont disparu lors de la relecture du 2026-11-16 ; la raison n'a pas été consignée, et elle n'a pas pu être établie ici : le seul commit du dépôt ne porte pas ces entrées, et le texte d'avant n'est plus lisible `[à vérifier auprès du mainteneur]`. Ils ne sont pas renumérotés ; une exigence ou une difficulté de ces numéros ne doit pas être supposée.
-- **Aucune spec de lecture d'Unreal n'existe** pour le séquenceur ni pour la navigation (ni pour les particules, le terrain, la végétation) : la barre à dépasser n'y est pas encore établie. Le mainteneur tranche la place de ces systèmes avec la question O-3 (DEC-051).
+- **Aucune spec de lecture de l'app de référence n'existe** pour le séquenceur ni pour la navigation (ni pour les particules, le terrain, la végétation) : la barre à dépasser n'y est pas encore établie. Le mainteneur tranche la place de ces systèmes avec la question O-3 (DEC-051).
 - Aucun banc relancé : les chiffres viennent de la documentation et des commentaires ; la machine et la commande du banc du séquenceur n'y figurent pas.
 - L'audit de parité sur la navigation date du 2026-11-05 ; la recherche dans le code, faite le 2026-11-16, ne trouve rien non plus. Copies de travail et branches non fusionnées non lues : quelque chose peut y être en cours.
 - Non lus en entier : les pistes de propriétés, d'animation, de particules et de transformation du moteur, les composants graphiques du panneau Sequencer, le calcul de la visée de caméra, la recomposition de la liaison « Joueur », la bibliothèque de séquences hors la patrouille.

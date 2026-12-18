@@ -1,10 +1,10 @@
 # Trillion3D Desktop — règles pour tout agent
 
 Moteur de jeu en Rust, conçu pour être plus rapide, plus fluide et à plus faible latence
-qu'Unreal Engine. Le source d'Unreal 5.8 est une **base d'étude** et un **point de
+que l'app de référence. Le source de l'app de référence est une **base d'étude** et un **point de
 comparaison**, rien d'autre : on le lit pour comprendre comment mieux faire. On ne fait
-jamais pareil, on fait toujours mieux, et rien dans le moteur ne porte un nom d'Unreal.
-Ce qu'Unreal atteint est le minimum à faire : le moteur doit rendre plus d'images par
+jamais pareil, on fait toujours mieux, et rien dans le moteur ne porte un nom de l'app de référence.
+Ce que l'app de référence atteint est le minimum à faire : le moteur doit rendre plus d'images par
 seconde que lui, pour une image plus belle (DEC-069).
 
 Dans tout le dépôt, « Trillion3D » seul désigne le moteur web du mainteneur et son
@@ -24,7 +24,7 @@ Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
 | # | Règle | Détail |
 |---|-------|--------|
 | 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : étude de recherche (DEC-140) → lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
-| 2 | **Toujours mieux qu'Unreal, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes — **vérifiées sur internet à chaque design, amendement de méthode et lot qui écrit un algorithme (DEC-313)** —, et dit par quelle mesure il fait mieux. Unreal est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md`, `05-criteres-chiffres.md` |
+| 2 | **Toujours mieux que l'app de référence, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes — **vérifiées sur internet à chaque design, amendement de méthode et lot qui écrit un algorithme (DEC-313)** —, et dit par quelle mesure il fait mieux. L'app de référence est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md`, `05-criteres-chiffres.md` |
 | 3 | **Tout est pilotable.** Toute action du moteur se joue depuis un terminal, par MCP et par UTCP. | `docs/regles/09-tout-pilotable.md` |
 | 4 | **Tout est réglable.** Rien n'est en dur : toute valeur a un défaut et se modifie. | `docs/regles/10-tout-reglable.md` |
 
@@ -38,7 +38,7 @@ les autres applications 3D, il choisit et il consigne son choix dans `docs/plan/
 et dans le rapport. Les portes restent au mainteneur, absent ou non.
 
 En cas de doute sur un comportement, que le mainteneur soit là ou non, l'agent cherche
-comment fait Unreal et prend la même logique (DEC-277) : ce que voit et obtient la
+comment fait l'app de référence et prend la même logique (DEC-277) : ce que voit et obtient la
 personne, jamais le code, les noms ni la structure, et toujours au moins aussi bien. Une
 règle écrite par le mainteneur passe avant.
 
@@ -63,13 +63,13 @@ il décrit une apparence, pas une logique.
 
 ## Ce qui ne doit jamais entrer dans le dépôt
 
-- Du code Unreal, même une ligne ; des commentaires Unreal recopiés ou traduits.
-- Des noms de fichiers, de classes, de fonctions ou de variables Unreal.
-- Une structure de classes calquée sur Unreal.
+- Du code l'app de référence, même une ligne ; des commentaires de l'app de référence recopiés ou traduits.
+- Des noms de fichiers, de classes, de fonctions ou de variables de l'app de référence.
+- Une structure de classes calquée sur l'app de référence.
 - Une dépendance GPL, LGPL, MPL ou CDLA : seules les licences permissives de la liste
   blanche de `deny.toml` sont admises (DEC-061).
 
-Unreal n'est cité que là où il est étudié ou comparé : les specs, les rapports, les
+L'app de référence n'est cité que là où il est étudié ou comparé : les specs, les rapports, les
 fiches de bancs, les règles et le plan ; dans un design, seulement pour dire ce qu'il
 évite ou dépasse ; dans une étude de Trillion3D, seulement pour signaler ce qui en vient.
 Les chemins de son source vivent dans `.ue-ref/`, ignoré par git. Le lire est permis à
@@ -77,14 +77,14 @@ tout agent ; le lancer sur la machine de mesure aussi, quand la lecture ne suffi
 à comprendre un fonctionnement d'ensemble (DEC-068).
 
 Trillion3D se lit aussi, et ne se modifie jamais depuis ce dépôt. Rien n'oblige à
-reprendre ses noms : le moteur a les siens (DEC-060). Ceux que Trillion3D tient d'Unreal
+reprendre ses noms : le moteur a les siens (DEC-060). Ceux que Trillion3D tient de l'app de référence
 n'entrent jamais.
 
 ## Nos noms, partout
 
 Tout ce qui appartient au moteur porte un nom à nous : crates, fichiers, modules, types,
-fonctions, variables, commandes, formats, messages. Aucun nom venu d'Unreal, même adapté
-ou traduit ; aucune référence à Unreal dans le code, pas même un commentaire. Un nom dit
+fonctions, variables, commandes, formats, messages. Aucun nom venu de l'app de référence, même adapté
+ou traduit ; aucune référence à l'app de référence dans le code, pas même un commentaire. Un nom dit
 ce que la chose fait. Les termes génériques du métier restent permis.
 
 ## Où est quoi
@@ -104,7 +104,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Les règles | `docs/regles/` |
 | Ton rôle | `docs/agents/<role>.md` |
 | Les gabarits (spec, design, rapport, banc) | `docs/gabarits/` |
-| Ce que fait Unreal, système par système | `docs/specs/` |
+| Ce que fait l'app de référence, système par système | `docs/specs/` |
 | Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
 | La documentation technique, rangée par langue (anglais d'abord) | `docs/help/` |
 | L'architecture Rust, système par système | `docs/design/<x>.md` (index) et ses parties dans `docs/design/<x>/` : **le design est le seul texte qui fait foi** ; les anciens amendements y sont reversés, puis supprimés (ordre du mainteneur du 2026-12-18) |
@@ -123,7 +123,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | mesures | bancs et rapports |
 | conformité | relectures |
 
-Tout agent peut lire le source d'Unreal pour comprendre. Il lit, il referme, il ne fait
+Tout agent peut lire le source de l'app de référence pour comprendre. Il lit, il referme, il ne fait
 jamais pareil, il n'emprunte aucun nom, et il reporte dans la spec ce qu'il a appris.
 
 Détail et consignes de lancement : `docs/agents/README.md`.
@@ -227,8 +227,8 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
   section par section ce qui est suivi et ce qui ne l'est pas encore.
 - Remplir un bloc « Validation ».
 - Dévier d'un design validé, ou écrire un nouvel amendement : **plus aucun amendement** (ordre du mainteneur du 2026-12-18). Un lot qui doit préciser son design écrit la précision **dans le texte du design lui-même**, sur sa branche, et la conformité la relit ; une promesse ne se retire jamais sans le mainteneur (DEC-264).
-- Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par
-  Trillion3D un code, une architecture ou une valeur qu'il tient d'Unreal.
+- Faire pareil que l'app de référence, ou donner à quoi que ce soit un nom de l'app de référence ; reprendre par
+  Trillion3D un code, une architecture ou une valeur qu'il tient de l'app de référence.
 - Écrire une valeur en dur.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, ou faire taire le compilateur.
 - Écrire ou demander un `unsafe` sans avoir cherché sur le web une solution qui s'en

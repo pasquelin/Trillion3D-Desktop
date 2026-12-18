@@ -19,8 +19,8 @@ Index : [etude-interface-jeu.md](../etude-interface-jeu.md)
 **But posé** : une interface d'une qualité de rendu parfaite et un coût presque nul à 120
 images par seconde, soit 8,33 ms par image [inférence : 1000 / 120].
 
-**Ce qu'Unreal fait mal, pour la barre à dépasser** [source : notre spec, lecture du source
-d'Unreal, pas une mesure] : aucun cache par défaut, tout l'écran repeint à chaque image
+**Ce que l'app de référence fait mal, pour la barre à dépasser** [source : notre spec, lecture du source
+de l'app de référence, pas une mesure] : aucun cache par défaut, tout l'écran repeint à chaque image
 même immobile, liaisons relues à chaque image, allocations dans la boucle chaude, tout sur
 le thread de jeu, texte recalculé à chaque passe, widget placé dans le monde redessiné à
 chaque tick (`GUI-F1` à `GUI-F15`). Ce qu'il fait bien : suivi d'invalidation exact,
@@ -63,7 +63,7 @@ ce qu'on veut voir, un moteur compare à l'arbre précédent et applique la diff
 | Noesis, Coherent Gameface | retenu, XAML ou HTML | propriétaires, C++ | **exclus** (fermé, pas en Rust) [source : docs de chaque produit] |
 | RmlUi | retenu, HTML/CSS simplifié | MIT [non vérifié] ; C++ | exclu : pas en Rust |
 | Blitz (HTML/CSS en Rust) | retenu, moteur de page | MIT OU Apache-2.0, **mais dépend de `stylo`, `cssparser`, `selectors`, `app_units`, tous MPL-2.0** | **exclu par DEC-061** : la dépendance indirecte MPL [source : registre, dépendances de `blitz-dom`] |
-| Unreal UMG/Slate (comparaison seulement) | retenu, deux arbres | propriétaire | défauts `GUI-F1` à `GUI-F15` de notre spec |
+| L'app de référence UMG/Slate (comparaison seulement) | retenu, deux arbres | propriétaire | défauts `GUI-F1` à `GUI-F15` de notre spec |
 
 **Ce qu'il faut en retenir.**
 
@@ -78,7 +78,7 @@ ce qu'on veut voir, un moteur compare à l'arbre précédent et applique la diff
   changement : on n'a pas besoin d'un moteur de signaux à part, seulement d'**abonnements
   explicites** qui posent un drapeau « sale » sur l'élément concerné (EX-3 de la spec)
   [inférence].
-- **Ne pas lire de valeur chaque image** : c'est la faute centrale d'Unreal (`GUI-F5`). Une
+- **Ne pas lire de valeur chaque image** : c'est la faute centrale de l'app de référence (`GUI-F5`). Une
   liaison est un abonnement à un changement, jamais un sondage.
 
 **Piège.** Les moteurs « réactifs » à signaux ajoutent un graphe de dépendances à garder
@@ -105,7 +105,7 @@ environ 1,8 ms sur un portable de 2021, soit un cinquième d'une image à 120 Hz
 pour un écran immobile, et de ne relancer que le sous-arbre touché quand un texte change.
 Cela passe par des **frontières de recalcul** : un conteneur de taille fixe arrête la
 propagation vers le haut (la règle « on ne remonte au parent que si la taille souhaitée
-change », que notre spec relève comme la bonne idée d'Unreal, §13) [source : spec §13 ;
+change », que notre spec relève comme la bonne idée de l'app de référence, §13) [source : spec §13 ;
 inférence pour la frontière].
 
 **Clay** montre l'autre voie : une arène statique, aucun malloc, une liste triée de
@@ -179,7 +179,7 @@ Quatre familles existent. **Brevets d'abord.**
 **(a) Atlas de glyphes déjà tracés (bitmap).** On trace chaque glyphe à sa taille une fois
 (avec « hinting », qui cale les contours sur la grille de pixels), on le range dans une
 texture-atlas, on le colle. C'est le chemin de Dear ImGui, egui, `glyphon`, du texte de
-Godot par défaut, de Unreal. Netteté maximale aux petites tailles, avec hinting [source :
+Godot par défaut, de l'app de référence. Netteté maximale aux petites tailles, avec hinting [source :
 doc Godot : « Light » cale en Y, « Full » en X et Y]. Défaut : chaque taille et chaque
 position sous-pixel est un nouveau glyphe ; un atlas qui déborde coûte cher (`GUI-F9`) ;
 un texte qui tourne ou se déforme en 3D devient flou [inférence].
@@ -269,7 +269,7 @@ de matière, graphiques, icônes SVG) est minoritaire en jeu.
   (position, taille, rayons, couleurs, bord) et où le shader calcule la forme par distance
   signée : pas de maillage à générer, pas de recopie de sommets. C'est ce que notre spec
   demande à sa question Q-5 ; Unity fait un tampon de sommets par panneau
-  [source : doc Unity] ; Unreal génère 4 à 16 sommets par rectangle sur le CPU (spec §10).
+  [source : doc Unity] ; l'app de référence génère 4 à 16 sommets par rectangle sur le CPU (spec §10).
   [inférence] : 10 000 rectangles tiennent dans un tampon de quelques centaines de ko
   que l'on ne réécrit que pour les éléments sales.
 - **Vello**, le moteur 2D de Linebender (Apache-2.0 OU MIT). Trois variantes [source : README
@@ -313,7 +313,7 @@ Raison : une dépendance bêta ne doit pas porter le chemin qui doit rester pres
 
 - **État de l'art.** Les animations d'interface sont des courbes (lissage, ressort) sur des
   propriétés (position, opacité, taille). Clay propose une API de transitions de mise en page
-  [source : README de Clay]. Unreal évalue ses animations dans un système commun avec le
+  [source : README de Clay]. L'app de référence évalue ses animations dans un système commun avec le
   séquenceur et réécrit les propriétés par appels (spec §10).
 - **Piège de coût** : animer la taille ou la position d'un élément dans une pile redéclenche la
   mise en page à chaque image. Animer seulement des propriétés « de dessin » (transformation,
@@ -377,7 +377,7 @@ Raison : une dépendance bêta ne doit pas porter le chemin qui doit rester pres
   encore dire que Godot est accessible » [source : godotengine.org/releases/4.5 ; heise.de ;
   entretien rapporté]. Unity a un module Accessibility : arbre de nœuds séparé des objets,
   indépendant du système d'interface ; Windows (Narrator) et macOS (VoiceOver) depuis Unity
-  6000.3 ; activé par défaut dans les nouveaux projets en 6.6 [source : docs Unity 6.x]. Unreal :
+  6000.3 ; activé par défaut dans les nouveaux projets en 6.6 [source : docs Unity 6.x]. L'app de référence :
   pas de lecteur d'écran « clé en main » selon un seul billet [source : bugnet.io ;
   [non vérifié]]. **Marge pour nous** : un moteur qui livre un arbre accessible pour tout
   son interface, partout, par défaut, est en avance.
@@ -454,11 +454,11 @@ sans fenêtre [inférence].
 
 - **Principe**. Un panneau dans le monde est un arbre d'interface comme un autre, dont la
   sortie est soit une texture posée sur un maillage, soit des courbes tracées directement
-  dans la scène. Le défaut d'Unreal est de le repeindre chaque tick (spec `GUI-F8`).
+  dans la scène. Le défaut de l'app de référence est de le repeindre chaque tick (spec `GUI-F8`).
 - **Texte sur surface oblique ou lointaine** : l'atlas à taille fixe flou ou scintille ;
   le rendu de courbes avec dilatation dynamique en perspective a été fait pour cela
-  [source : « A Decade of Slug »] ; une question de forum Unreal décrit du texte de
-  plans 3D qui scintille ou devient mou avec TSR comme avec MSAA [source : forums Unreal,
+  [source : « A Decade of Slug »] ; une question de forum de l'app de référence décrit du texte de
+  plans 3D qui scintille ou devient mou avec TSR comme avec MSAA [source : forums de l'app de référence,
   un fil sans réponse acceptée ; anecdote].
 - **Réalité virtuelle.** Si la vue du panneau passe par l'image d'œil, le runtime la
   rééchantillonne pour corriger les lentilles et le texte perd en lisibilité ; les

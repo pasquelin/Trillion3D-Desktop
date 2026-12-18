@@ -335,7 +335,7 @@ partie « machine » ne changent pas le nom non plus ; ils sont écrits dans le 
 | `search_ns` | ns | durée d'une recherche d'une intention dans le catalogue synthétique (lecture de la requête, élargissement, score, ordre des premiers) |
 | `synonyms_cost.verdict` | mots | règle du bruit entre les médianes des deux séries, pour information |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet.
 

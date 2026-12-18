@@ -13,7 +13,7 @@ Chaque affirmation porte une marque :
 Règle sur les chiffres : **aucun chiffre ci-dessous n'a été mesuré sur notre moteur ni sur le M2 Max.**
 Les chiffres viennent de tiers, avec leur matériel quand il est connu. Ce sont des mesures de
 leurs scènes, pas des promesses pour les nôtres. Tout chiffre à nous viendra d'un banc de
-`bench/`. Unreal n'est nommé que pour comparer (DEC-071).
+`bench/`. L'app de référence n'est nommé que pour comparer (DEC-071).
 
 Date de la recherche : 2026-11-18. **Limite de la recherche** : le budget de recherches web de
 la session s'est épuisé avant la fin. Les sujets cherchés en dernier (convertisseur de

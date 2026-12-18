@@ -101,7 +101,7 @@ observés par commandes.
 
 ## Points d'attention tirés de la spec
 
-- Dans Unreal, le réseau est greffé sur le modèle objet : l'état répliqué est la liste des
+- Dans l'app de référence, le réseau est greffé sur le modèle objet : l'état répliqué est la liste des
   champs réfléchis ; rôles et propriété sont des champs de l'acteur.
 - Trois systèmes de réplication coexistent, négociés à la connexion. Le plus récent est
   un greffon désactivé par défaut et tourne dans un canal de l'ancien.
@@ -112,10 +112,10 @@ observés par commandes.
 - Quatre modèles de prédiction non unifiés. Dans le plus récent, les objets que le joueur
   ne contrôle pas sont prédits vers l'avant par défaut, et non interpolés.
 - Le temps serveur est répliqué sans compensation de latence.
-- Bien fait chez Unreal, donc barre à dépasser : la comparaison de propriétés partagée entre connexions.
+- Bien fait chez l'app de référence, donc barre à dépasser : la comparaison de propriétés partagée entre connexions.
 
 Le rollback dépend du déterminisme de Jolt, à établir dans `physique.md` (P5) et non dans
-le source d'Unreal.
+le source de l'app de référence.
 
 ## Promesses reçues de P1
 

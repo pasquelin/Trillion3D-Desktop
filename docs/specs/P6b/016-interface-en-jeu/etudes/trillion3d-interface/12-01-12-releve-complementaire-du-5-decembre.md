@@ -1,4 +1,4 @@
-# trillion3d-interface — 12. Relevé complémentaire du 5 décembre 2026 : états des composants, icônes, mouvement, captures (DEC-290) … 12.7 Ce qui vient d'Unreal (rappel pour cette partie)
+# trillion3d-interface — 12. Relevé complémentaire du 5 décembre 2026 : états des composants, icônes, mouvement, captures (DEC-290) … 12.7 Ce qui vient de l'app de référence (rappel pour cette partie)
 Index : [trillion3d-interface.md](../trillion3d-interface.md)
 
 ## 12. Relevé complémentaire du 5 décembre 2026 : états des composants, icônes, mouvement, captures (DEC-290)
@@ -97,6 +97,6 @@ Chaque capture porte la version, la date, le thème et la densité dans son nom 
 
 **À l'export web** (limites du navigateur, pas des exigences du moteur) : la valeur de réduction du mouvement à 1 ms vient de la nécessité de l'évènement de fin de transition ; la règle de focus vient de la bibliothèque de composants web ; la bulle est un composant tiers (`react-tooltip`) dont le comportement par défaut a été corrigé trois fois (opacité, fermeture, survol d'une autre ancre).
 
-### 12.7 Ce qui vient d'Unreal (rappel pour cette partie)
+### 12.7 Ce qui vient de l'app de référence (rappel pour cette partie)
 
-Rien de nouveau n'est signalé ici : les états de composants, les icônes, les durées et la réduction du mouvement viennent de la charte d'ADS (§ 2) ; l'**absence de survol de ligne**, l'**absence d'anneau de focus** et la **bulle à 1 s** sont des choix de l'éditeur, origine **à établir** pour la bulle à 1 s (une bulle différée est aussi la logique d'Unreal, mais rien ne dit qu'elle en vient).
+Rien de nouveau n'est signalé ici : les états de composants, les icônes, les durées et la réduction du mouvement viennent de la charte d'ADS (§ 2) ; l'**absence de survol de ligne**, l'**absence d'anneau de focus** et la **bulle à 1 s** sont des choix de l'éditeur, origine **à établir** pour la bulle à 1 s (une bulle différée est aussi la logique de l'app de référence, mais rien ne dit qu'elle en vient).

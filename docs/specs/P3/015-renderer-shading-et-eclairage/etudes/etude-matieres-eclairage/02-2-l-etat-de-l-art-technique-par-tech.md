@@ -153,7 +153,7 @@ Le seul coût de culling lu est celui d'Eidos (R9 390).
 | Deferred+ (2.2) | rectangles par matière | R9 390, 1080p, 1024 lumières : −4,31 ms contre forward à grappes **source** | non transposable tel quel |
 | **Arbre de lumières** (Conty et Kulla, HPG 2018 ; Yuksel, HPG 2019 ; Moreau, Pharr, Clarberg, HPG 2019) | arbre englobant, un tirage par pixel selon l'apport estimé | RTX 2080 Ti, 1080p : mise à jour de l'arbre sous 1 ms, milliers de lumières avec ombres par rayons en 16,1 ms **source** | bruit, filtre nécessaire |
 | Tirage par tuile avec réservoirs (HypeHype, SIGGRAPH 2025) | tuiles de 128×128 px gardant 16 lumières, rééchantillonnées en 1 à 4 par petite tuile | Adreno 610 : +0,66 ms par rapport au soleil seul ; Adreno 830 et RTX 4070 portable : +0,35 ms ; 50 lumières : +1,5 ms (téléphone d'entrée), environ +0,5 ms (haut de gamme, portable) ; 500 lumières : 0,02 ms pour la grande tuile **source** | réservoirs par case : voisin des brevets (ci-dessous) |
-| Tirage stochastique guidé par l'historique (MegaLights d'Unreal) | tirage par pixel guidé | — | exige rayons, champs de distance ou ombres virtuelles ; coût en lumières par cellule (SHG-F12) **source** (spec) |
+| Tirage stochastique guidé par l'historique (MegaLights de l'app de référence) | tirage par pixel guidé | — | exige rayons, champs de distance ou ombres virtuelles ; coût en lumières par cellule (SHG-F12) **source** (spec) |
 | ReSTIR | réutilisation de réservoirs | — | **écarté (DEC-149)** |
 
 **Ce que nos specs prévoient.** EX-2 (coût borné par pixel et cellule, non par lumière), EX-4
@@ -244,7 +244,7 @@ texturées) ou des **brins** (chaque cheveu est une courbe).
 transmission, TRT) ; d'Eon et al. (2011) : version qui conserve l'énergie ; Chiang, Bitterli,
 Tappan, Burley (Disney, 2016) : un seul lobe pour les rebonds d'ordre élevé, rugosité
 azimutale logistique, contrôle simple. **source** Approximations temps réel : celle de Karis
-(2016, **d'Unreal**) et celle de Tafuri (2019, Frostbite). **La première vient d'Unreal : elle
+(2016, **de l'app de référence**) et celle de Tafuri (2019, Frostbite). **La première vient de l'app de référence : elle
 ne s'écrit pas chez nous (DEC-071).** On repart des articles d'origine.
 
 **MachineGames, *Indiana Jones and the Great Circle*** (Kulikov, SIGGRAPH 2025) : moteur dérivé
@@ -427,7 +427,7 @@ ordre, éclairage, interaction avec le visibility buffer et l'upscaler. **source
 3. **Éclairage du translucide par la grille de lumières partagée**, nombre borné par cellule ;
    pas de passe par lumière.
 4. **Masque de réactivité et translucide séparé transmis à l'upscaler** (le brief P3 note que
-   l'interface d'Unreal ne les transmet pas). **source**
+   l'interface de l'app de référence ne les transmet pas). **source**
 5. Prépasse d'OIT à résolution réduite, réglable ; option « ordre d'artiste » cas par cas.
 
 ### 2.12 Décalques
@@ -463,7 +463,7 @@ hauteur analytique sans froxels. **inférence**
 ### 2.14 Calibration et référence
 
 T-RND-18 prévoit un tracé de chemins dans le moteur ; la référence de C-11 est le rendu hors temps
-réel d'Unreal (DEC-075). **source** Outils réutilisables : **FLIP** (NVIDIA), BSD-3, version 1.7,
+réel de l'app de référence (DEC-075). **source** Outils réutilisables : **FLIP** (NVIDIA), BSD-3, version 1.7,
 mesure LDR et HDR, liaisons Python, C++/CUDA, PyTorch, **sans Rust** ; le **test « four blanc »**
 d'OpenPBR et de Turquin ; exemples de matières d'OpenPBR. **source** Les tracés de chemins
 ouverts (pbrt, Mitsuba, Cycles) : licences **non relues** (DEC-061).
@@ -472,7 +472,7 @@ ouverts (pbrt, Mitsuba, Cycles) : licences **non relues** (DEC-061).
 par matière, sous carte d'environnement, rendues par le moteur et par son tracé de chemins ;
 erreur FLIP (HDR) et four blanc par lobe (B4). (2) **FLIP écrit en Rust** (texte publié,
 BSD-3 avec mention) ou l'outil en binaire hors ligne pour les rapports. (3) Comparer aux
-**deux** références : notre tracé de chemins dit si l'on a tort, le rendu d'Unreal dit si l'on
+**deux** références : notre tracé de chemins dit si l'on a tort, le rendu de l'app de référence dit si l'on
 est plus proche. (4) Chaque matière difficile a sa scène d'essai. **inférence**
 
 ### 2.15 Tables « capacité, chemin, repli » (DEC-142) et un palier par matériel
@@ -548,7 +548,7 @@ chemins).
 
 ### 3.2 Pourquoi ça bat ce qui existe
 
-- **Ce qu'Unreal fait mal (spec § 11) et qu'on évite** : un dispatch CPU par matière visible,
+- **Ce que l'app de référence fait mal (spec § 11) et qu'on évite** : un dispatch CPU par matière visible,
   passes d'éclairage par type de tuile, décalques un par un, translucide trié et éclairé à plein
   coût, balayage CPU linéaire par vue, occlusion par requêtes en retard. **source**
 - **Ce qu'il fait bien et qu'on égale** : bacs de matières, grille de lumières partagée, culling
@@ -574,7 +574,7 @@ Si un banc montre qu'une étape dépasse sa part, **cette étape** descend d'un 
 ### 3.4 À la mode, mais pas pour nous
 
 Matières neuronales en option seulement ; ReSTIR (DEC-149) et son cousin à réservoirs par case ;
-profil de Burley (brevet) ; approximations de cheveux d'Unreal ; LSS comme chemin principal (un
+profil de Burley (brevet) ; approximations de cheveux de l'app de référence ; LSS comme chemin principal (un
 seul fabricant) ; cartes de cheveux seules (suffisantes aux paliers bas, pas à « plus beau jeu du
 monde »).
 

@@ -96,7 +96,7 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [080.md](080.md) | 11 | Amendement 80, « Les capacités et les gabarits, écrits par la macro du socle » (2026-12-11 ; écrit par l'implémenteur de lot/doublons-22-drapeaux, … |
 | [081.md](081.md) | 20 | Amendement 81, « Le serveur MCP tient un abonnement du moteur par sujet suivi » — validé par l'agent qui conduit le 2026-12-12 (DEC-233), après deux … |
 | [082.md](082.md) | 112 | Amendement 82, « Un appel local qui ne coûte rien en régime établi, et une source locale qui reçoit ses réponses à part » — validé par l'agent qui … |
-| [082-2.md](082-2.md) | 28 | suite : Ce qui fait mieux, et la mesure. Unreal n'est cité ici que pour la comparaison. Son bus de messages alloue à chaque message (spec … |
+| [082-2.md](082-2.md) | 28 | suite : Ce qui fait mieux, et la mesure. L'app de référence n'est cité ici que pour la comparaison. Son bus de messages alloue à chaque message (spec … |
 | [076.md](076.md) | 5 | Amendement 76, « Le puits compteur des commandes envoyées, écrit une fois » (2026-12-11 ; écrit par l'implémenteur de lot/doublons-23-aides-essai, … |
 | [083.md](083.md) | 9 | Amendement 83, « Le verbe copy » — décidé par le mainteneur, questionnaire du 2026-12-12 (DEC-315) (2026-12-12 ; écrit par l'implémenteur de … |
 | [084.md](084.md) | 21 | Amendement 84, « Une seule aide prend la réponse d'un appel dans la file de sortie, et garde les autres » (2026-12-12 ; écrit par l'implémenteur de … |

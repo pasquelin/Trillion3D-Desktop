@@ -95,7 +95,7 @@ dans l'éditeur lui-même. *(Accord du 2026-12-03, §15.)*
 
 **Une question pour vous**, en fin de document (§13.4) : à quel moment une série de mires peut
 occuper votre écran en plein écran. Les autres choix sont tranchés par les règles déjà écrites :
-la comparaison avec Unreal reste aux trois scènes de comparaison prévues, et relever un seuil
+la comparaison avec l'app de référence reste aux trois scènes de comparaison prévues, et relever un seuil
 reste votre décision.
 
 ---

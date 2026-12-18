@@ -66,7 +66,7 @@ s'ouvre pas.
 
 ## Les cas difficiles de la géométrie virtualisée (DEC-138)
 
-La géométrie virtualisée d'Unreal peine sur certains objets ; le moteur doit faire mieux, et
+La géométrie virtualisée de l'app de référence peine sur certains objets ; le moteur doit faire mieux, et
 `geometrie-virtualisee.md` traite chacun, avec son banc :
 
 | Cas | Ce que le design doit dire |
@@ -83,7 +83,7 @@ qui disparaissent).
 Trillion3D a une géométrie virtualisée, des ombres, des reflets et une lumière indirecte
 que le mainteneur a longuement réglés pour le web. Les quatre designs de P10 s'en
 instruisent (`docs/regles/11-trillion3d.md`) : ils en tirent les leçons et les cas de
-test, pas l'architecture. Le rendu avancé natif doit faire mieux qu'Unreal dans tous les
+test, pas l'architecture. Le rendu avancé natif doit faire mieux que l'app de référence dans tous les
 cas, avec ce que le navigateur n'a pas : mesh shaders, plusieurs files GPU, rayons
 matériels quand ils existent. Chaque design déclare ses réglages pour chaque niveau de
 rendu (`niveaux-de-rendu.md`, P3), et dit ce qui est réduit à l'export web.
@@ -102,7 +102,7 @@ rendu (`niveaux-de-rendu.md`, P3), et dit ce qui est réduit à l'export web.
   contenu.
 
 Ces lignes décrivent Trillion3D. L'étude range chaque élément dans une de trois classes
-(sa section « Ce qui vient d'Unreal ») : ce qui est établi venir d'Unreal ne se reprend
+(sa section « Ce qui vient de l'app de référence ») : ce qui est établi venir de l'app de référence ne se reprend
 pas, et c'est le cas du simplificateur et de la forme de la hiérarchie de clusters
 (DEC-071) ; ce dont l'origine n'est pas établie est un indice, à mesurer avant tout
 usage (DEC-073) ; ce que le mainteneur a réglé lui-même est une notion à peser.
@@ -122,7 +122,7 @@ Difficultés les plus coûteuses : stabilité de l'indirect près des objets mob
 l'anticrénelage temporel ; coût du rebond.
 
 **Attention (DEC-037).** Une partie de ces techniques, de leurs noms et de leurs valeurs
-par défaut vient d'Unreal, que Trillion3D avait pris pour référence. Le mainteneur les
+par défaut vient de l'app de référence, que Trillion3D avait pris pour référence. Le mainteneur les
 corrige en ce moment dans Trillion3D, et elles ne se reprennent pas (DEC-071) : cela vise
 l'architecture de la lumière indirecte et des ombres, et, dans la géométrie, le
 simplificateur et la forme de la hiérarchie de clusters. La première étape du chantier est
@@ -148,8 +148,8 @@ Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : l
 | Critère | Banc | Remarque |
 |---------|------|----------|
 | CMP-2 géométrie massive | `bench/cmp-geometrie-massive` | avec géométrie virtualisée des deux côtés |
-| C-10 avance sur Unreal | les bancs `cmp-*` | avec chaque système avancé actif des deux côtés : plancher, plus d'images par seconde qu'Unreal ; cible, le double (DEC-069) |
-| C-11 qualité d'image | les bancs `cmp-*` | lumière indirecte (niveau de P3c, puis niveau à rayons), reflets et ombres compris : écart au rendu hors temps réel d'Unreal plus faible que le sien (DEC-075) ; le rendu de référence du moteur (T-RND-18) sert de vérification |
+| C-10 avance sur l'app de référence | les bancs `cmp-*` | avec chaque système avancé actif des deux côtés : plancher, plus d'images par seconde que l'app de référence ; cible, le double (DEC-069) |
+| C-11 qualité d'image | les bancs `cmp-*` | lumière indirecte (niveau de P3c, puis niveau à rayons), reflets et ombres compris : écart au rendu hors temps réel de l'app de référence plus faible que le sien (DEC-075) ; le rendu de référence du moteur (T-RND-18) sert de vérification |
 | C-S1 1 M d'instances | `bench/rendu-1m-instances` | sans régression |
 | C-5 scène immobile | `bench/scene-immobile-gpu` | avec chaque système actif |
 | C-3 zéro compilation de pipeline | tous les bancs | après chargement |
@@ -163,12 +163,12 @@ Exemple : `examples/p10-rendu-avance` — une scène qui active chaque système 
 Ce chantier est celui où la plateforme pèse le plus. À confirmer dans la documentation
 Apple avant chaque design :
 
-- **Atomics 64 bits en compute.** La lecture d'Unreal les situe à partir de la génération
+- **Atomics 64 bits en compute.** La lecture de l'app de référence les situe à partir de la génération
   de GPU du M2 : la machine de référence les a, le M1 non. Le plancher « apple-m1+ » du
-  brief et la géométrie virtualisée sont donc en tension : le design tranche. Dans Unreal,
+  brief et la géométrie virtualisée sont donc en tension : le design tranche. Dans l'app de référence,
   la porte est le niveau de shader le plus récent de Metal, qui exige cette génération de
   GPU **et macOS 15** ; ses ombres virtuelles ont la même condition.
-- **Ray tracing.** Sur Mac, Unreal ne l'active qu'au niveau de shader le plus récent de
+- **Ray tracing.** Sur Mac, l'app de référence ne l'active qu'au niveau de shader le plus récent de
   Metal : il lui faut donc, comme pour la géométrie virtualisée et les ombres virtuelles,
   la génération de GPU du M2 et macOS 15 ; un M1 n'en a pas (`specs/illumination-globale.md`,
   corrigée le 2026-11-16). Son source ne dit rien d'une accélération matérielle dédiée.
@@ -176,11 +176,11 @@ Apple avant chaque design :
   mesure : le design dit quel chemin vient en premier. Le débruitage joint à l'upscaling
   fourni par le système est à évaluer (T-RND-19), et le rendu de référence du moteur
   (T-RND-18) sert à vérifier les rendus temps réel.
-- **Ressources réservées.** Le backend Metal d'Unreal ne les déclare pas : ses tampons de
+- **Ressources réservées.** Le backend Metal de l'app de référence ne les déclare pas : ses tampons de
   pages y sont des allocations ordinaires (`specs/geometrie-virtualisee.md`). Ce que Metal
   offre se vérifie dans la documentation Apple.
-- **Mesh shaders.** Unreal ne les utilise pas sur Mac ; à évaluer pour le moteur.
-- **Textures éparses.** Unreal n'emploie aucune ressource éparse matérielle pour son
+- **Mesh shaders.** L'app de référence ne les utilise pas sur Mac ; à évaluer pour le moteur.
+- **Textures éparses.** L'app de référence n'emploie aucune ressource éparse matérielle pour son
   texturing virtuel ; le brief en fait une option.
 
 ## Points d'attention tirés des specs
@@ -190,7 +190,7 @@ Apple avant chaque design :
 - Tampons de travail de taille fixe, débordement silencieux qui laisse des trous.
 - Le streaming se décide sur un retour GPU en retard de plusieurs frames.
 - Un seul matériau incompatible renvoie tout l'objet hors du système.
-- Bien fait chez Unreal, donc barre à dépasser : les arêtes verrouillées entre niveaux, qui évitent les fissures sans
+- Bien fait chez l'app de référence, donc barre à dépasser : les arêtes verrouillées entre niveaux, qui évitent les fissures sans
   raccord à l'exécution.
 
 **Ombres virtuelles**
@@ -215,7 +215,7 @@ Apple avant chaque design :
 1. Relire les quatre specs ; lever les `[à vérifier]` décisifs.
 2. Vérifier les capacités Metal listées ci-dessus.
 3. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
-4. Après validation : implémenter par lots, en parallèle, mesurer, comparer avec Unreal.
+4. Après validation : implémenter par lots, en parallèle, mesurer, comparer avec l'app de référence.
 5. `docs/plan/RAPPORT-P10.md`, puis **STOP-chantier**.
 
 ## Après P10

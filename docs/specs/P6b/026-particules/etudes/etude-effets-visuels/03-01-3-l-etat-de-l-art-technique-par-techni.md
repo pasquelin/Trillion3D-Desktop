@@ -24,7 +24,7 @@ vivantes sur le GPU. **source** (résultats de recherche).
 
 | Moteur | Ce que dit sa documentation publique | Limite relevée |
 |--------|--------------------------------------|----------------|
-| Unreal (Niagara) | particules GPU et CPU ; collision GPU par profondeur de l'écran ; moteur de rendu de lumières de particules ; ruban, maillage | la collision GPU lit la profondeur de la scène, donc **limitée à la vue de la caméra** ; conseil de la communauté de réserver la collision par rayons matériels aux effets bruyants **source** (forum officiel, pages de réponses) |
+| L'app de référence (Niagara) | particules GPU et CPU ; collision GPU par profondeur de l'écran ; moteur de rendu de lumières de particules ; ruban, maillage | la collision GPU lit la profondeur de la scène, donc **limitée à la vue de la caméra** ; conseil de la communauté de réserver la collision par rayons matériels aux effets bruyants **source** (forum officiel, pages de réponses) |
 | Unity (VFX Graph) | simulation GPU par graphe ; exige les shaders de calcul ; pas d'OpenGL ES ; sur URP seulement une partie des plateformes ; collisions GPU par profondeur de scène et formes **source** (documentation Unity) | dépend du calcul : aucun chemin processeur |
 | Frostbite (Emitter Graph) | graphe d'émetteurs GPU, GDC 2018 ; génération de shaders, gestion mémoire, tri, rendu ; premier emploi dans un jeu de guerre de 2017 **source** (page EA, résumé) | diapositives non lues **non vérifié** |
 | Godot 4 | particules GPU ; attracteurs (boîte, sphère, champ de vecteurs) ; collisionneurs (boîte, sphère, champ de distance, carte de hauteur) ; sous-émetteur ; traînées par peau de maillage ; le collisionneur à champ de distance est creux à l'intérieur **source** (documentation Godot) | un nœud qui a un sous-émetteur cesse d'émettre lui-même ; collision GPU seulement |
@@ -50,7 +50,7 @@ particules naissent à la même image : un banc de naissance en rafale est néce
 ### 3.2 Émetteurs, événements, sous-émetteurs, couplage au jeu
 
 Un émetteur est décrit par des modules (forme de naissance, forces, courbes de vie). Le
-produit de Frostbite et celui d'Unity le décrivent comme un **graphe** ; Unreal comme une pile
+produit de Frostbite et celui d'Unity le décrivent comme un **graphe** ; l'app de référence comme une pile
 de modules ; Flax comme une liste linéaire de modules dans un nœud d'émetteur **source**
 (résultats de recherche). Godot propose un sous-émetteur : un deuxième système qui naît d'une
 mort ou d'une collision. **source**. Les événements (une particule meurt ⇒ en naît d'autres, ou
@@ -66,10 +66,10 @@ l'ordre : naissance, simulation, événements, dessin.
 
 | Méthode | Ce que c'est | Qui | Limite |
 |---------|--------------|-----|--------|
-| Profondeur de l'écran | la particule teste sa position contre la profondeur de l'image | Unreal, Unity, Trillion3D **source** | ne voit que la vue : les toits hors champ n'arrêtent pas la pluie ; un fil de discussion Unity décrit un contournement par une **caméra de profondeur vue de dessus** **source** |
-| Champ de distance de la scène | la particule lit une distance signée à la surface, d'un champ global ou d'un champ cuit par objet ; rebond le long du gradient | Godot (collisionneur à champ de distance) ; Unreal en possède un global (**non vérifié** ici) ; article de 2022 sur la collision de champs de distance sur GPU (Pacific Graphics 2022, titre « Intersection Distance Field Collision for GPU ») **source** | le champ doit être mis à jour pour ce qui bouge ; précision basse près des surfaces fines |
+| Profondeur de l'écran | la particule teste sa position contre la profondeur de l'image | L'app de référence, Unity, Trillion3D **source** | ne voit que la vue : les toits hors champ n'arrêtent pas la pluie ; un fil de discussion Unity décrit un contournement par une **caméra de profondeur vue de dessus** **source** |
+| Champ de distance de la scène | la particule lit une distance signée à la surface, d'un champ global ou d'un champ cuit par objet ; rebond le long du gradient | Godot (collisionneur à champ de distance) ; l'app de référence en possède un global (**non vérifié** ici) ; article de 2022 sur la collision de champs de distance sur GPU (Pacific Graphics 2022, titre « Intersection Distance Field Collision for GPU ») **source** | le champ doit être mis à jour pour ce qui bouge ; précision basse près des surfaces fines |
 | Primitives (boîte, sphère, plan, hauteur) | collisionneurs explicites | Godot **source** | à placer à la main |
-| Rayons matériels | un rayon par particule | Unreal (déconseillé par les utilisateurs sauf effets bruyants) **source** (forum) | cher ; non porté partout |
+| Rayons matériels | un rayon par particule | L'app de référence (déconseillé par les utilisateurs sauf effets bruyants) **source** (forum) | cher ; non porté partout |
 | Carte de hauteur vue de dessus | pour pluie et neige : une profondeur orthographique du dessus | blog d'un artiste d'effets (« splashes spawned from an ortho camera depth pass ») **source** | une seule couche : pas de pont ni de toit à deux niveaux |
 
 **Pour nous (inférence).** Quatre sources de collision, branchées sur un **contrat unique** : la
@@ -93,7 +93,7 @@ le résultat ; le recouvrement coûte cher en pixels (surdessin).
    comparaison avec les méthodes classiques. **source** (page du cours, page de recherche
    Activision). Les diapositives (136 pages) n'ont pas pu être lues : aucun chiffre de
    performance n'est donc rapporté ici. **non vérifié** pour le détail.
-2. **Mise en œuvre dans un moteur connu.** Elle est présente dans la documentation d'Unreal :
+2. **Mise en œuvre dans un moteur connu.** Elle est présente dans la documentation de l'app de référence :
    activée par variables de console, hors de l'interface ; l'option pour la translucidité hors
    Nanite, **particules comprises, est éteinte par défaut** ; exige le modèle de shader 6 sur
    bureau ; pas de mobile ; éteinte avec le MSAA. Limites annoncées : la réfraction et la
@@ -102,7 +102,7 @@ le résultat ; le recouvrement coûte cher en pixels (surdessin).
    des volumes translucides larges autour de la caméra baissent la précision de profondeur ; des
    marches ou des raies faibles apparaissent aux bords de recouvrement à la taille d'une cellule.
    Réglages publiés : taille de cellule de 8 pixels par défaut, sortie anticipée, distance
-   maximale. **source** (documentation Unreal).
+   maximale. **source** (documentation de l'app de référence).
 3. **Rastérisation en calcul par tuiles.** Une discussion de développeurs et un article cité
    décrivent la rastérisation des sprites dans un shader de calcul, par tuiles de 32×32 pixels,
    avec liste de particules par tuile, mélange du devant vers l'arrière. Résultats **anecdotiques
@@ -146,7 +146,7 @@ bâtiment sur la fumée) et qui projette une ombre (fumée qui obscurcit le sole
 
 **Publié.**
 
-- Unreal : un moteur de rendu de **lumières de particules** (une particule = une lumière), avec
+- l'app de référence : un moteur de rendu de **lumières de particules** (une particule = une lumière), avec
   une liaison de diffusion volumétrique : sans intensité de diffusion volumétrique supérieure à
   zéro, la lumière d'une particule n'éclaire pas le brouillard. **source** (documentation et
   fil de forum). Les particules translucides lointaines ne sont plus éclairées quand elles
@@ -195,7 +195,7 @@ des matières). Lumière émise par un effet (feu qui éclaire) : voir 3.12.
    post-traitements, en WebGPU : hybride entre simulation hors ligne et planche d'images.
    **source** (résumé trouvé ; texte non lu).
 
-**Ce que fait Unreal (comparaison).** Niagara Fluids (grille 3D de gaz) : décrit par Puget
+**Ce que fait l'app de référence (comparaison).** Niagara Fluids (grille 3D de gaz) : décrit par Puget
 Systems comme encore en bêta dans leur banc ; le banc de Puget lance un test à 148 000 particules
 par seconde et 5 secondes de vie, soit environ 740 000 vivantes en régime établi, sur du
 matériel de station. **source** (page Puget ; matériel non relevé : **ne pas reprendre le chiffre**).
@@ -256,7 +256,7 @@ option de recherche.
   dérivées d'écran fausses aux arêtes de géométrie ; l'article de Wronski (2015) l'explique ;
   Unity n'a **pas de correction propre** et propose une atténuation par calcul manuel du niveau de
   détail ; Wicked Engine calcule les dérivées du décalque lui-même et utilise un échantillonnage
-  à dérivées explicites ; Unreal fournit un nœud de dérivée de décalque ; le rendu par tampon de
+  à dérivées explicites ; l'app de référence fournit un nœud de dérivée de décalque ; le rendu par tampon de
   visibilité règle le problème par les coordonnées barycentriques des voisins. **source**.
 - **Décalques sur maillages animés** : trois pratiques publiées : (a) projeter sur un **proxy** et
   cuire par triangle, jugé cher ; (b) **éclabousser un rendu-cible en pose de référence** (positions
@@ -284,7 +284,7 @@ option de recherche.
 
 Un ruban est une bande dont les sommets suivent les positions passées d'un point ou d'une série
 de particules. Godot : traînées par peau de maillage avec maillages de ruban et de tube ;
-Unity : sorties « strip » ; Trillion3D : ruban à travers les particules vivantes ; Unreal : ruban
+Unity : sorties « strip » ; Trillion3D : ruban à travers les particules vivantes ; l'app de référence : ruban
 et maillage. **source** (documentation et étude du dépôt ; Unity strips non confirmé dans mes
 résultats : **non vérifié**). Pièges connus (de mémoire, **non vérifié**) : torsion de la bande,
 coudes aigus, étirement de texture, rendu translucide qui se recouvre lui-même.
@@ -323,7 +323,7 @@ visuel : **débris cosmétiques**, **fractures prédécoupées**, poussière et 
   **source** (blog, pas une publication).
 - Neige d'un jeu de 2022 : les objets repoussent la neige selon leur intersection ; pas de
   différence entre un personnage et un objet générique. **source** (80.lv, présentation GDC 2023).
-- Collision de la pluie avec la vue seulement dans Unreal ; contournement par caméra du dessus
+- Collision de la pluie avec la vue seulement dans l'app de référence ; contournement par caméra du dessus
   dans Unity. **source** (3.3).
 - Humidité : « mouillé = vernis d'eau » dans notre règle T-RND-26 (`etude-matieres-eclairage.md`).
 
@@ -350,7 +350,7 @@ raisonnement.
   La forme doit être **déterministe** d'après une graine (3.18), pour que le séquenceur et le
   rendu image par image rejouent le même éclair.
 - **Lumières d'effets** (feu, explosion, étincelle qui éclaire) : une particule émet une lumière
-  dans la grille de lumières ; on en plafonne le nombre ; on les fusionne au loin. Unreal propose
+  dans la grille de lumières ; on en plafonne le nombre ; on les fusionne au loin. L'app de référence propose
   un moteur de rendu de lumières de particules (3.5). **inférence** : pas de lumière individuelle
   au-delà d'un plafond réglable ; au-delà, fusion en une lumière de grappe. Le tirage de lumières
   stochastique de P3c (DEC-149, T-RND-4) absorbe les milliers de petites lumières ; c'est la voie
@@ -360,7 +360,7 @@ raisonnement.
 
 **Non vérifié** (aucune recherche aboutie). Pratique de mémoire : un sprite écrit dans un tampon
 de **vecteurs de décalage** ; une passe lit la couleur de la scène décalée. Pièges : la
-distorsion ne se mélange pas avec la transparence sans ordre (la documentation d'Unreal le dit de
+distorsion ne se mélange pas avec la transparence sans ordre (la documentation de l'app de référence le dit de
 sa propre version, 3.4) ; la distorsion lit la scène : la copie doit être faite **avant** les
 effets qui se distordent entre eux ; l'upscaler temporel mélange mal une distorsion. **inférence**.
 Recommandation : la distorsion est une passe à part, après l'opaque et avant la translucidité
@@ -400,7 +400,7 @@ programmes (Trillion3D le fait déjà, **source**).
 
 ### 3.16 Budgets et niveaux de détail d'effets
 
-**Publié.** Les conseils de la communauté Unreal donnent des ordres de grandeur anecdotiques
+**Publié.** Les conseils de la communauté de l'app de référence donnent des ordres de grandeur anecdotiques
 (« quelques milliers au plus dans la plupart des cas », « pas plus de 2 millions de particules
 GPU » rapportés par des utilisateurs) : **à ne pas reprendre**. **source** (forum). Trillion3D a
 déjà : culling par distance et par vue, part de débit par niveau de qualité. **source** (étude du

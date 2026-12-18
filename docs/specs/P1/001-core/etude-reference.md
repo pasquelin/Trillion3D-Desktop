@@ -19,12 +19,12 @@
 | [`core-taches-threads`](core-taches-threads.md) | TaskGraph, système de tâches, threads nommés, affinité, synchronisation | `ordonnanceur.md` |
 | [`core-boucle-de-frame`](core-boucle-de-frame.md) | phases d'une frame, tick, pas de temps, couplage jeu ↔ rendu, cadence | `frame.md` |
 | [`core-modele-objet`](core-modele-objet.md) | objets, ramasse-miettes, réflexion, acteurs et composants, Mass | `ecs.md`, `scene.md` |
-| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | console, ligne de commande, scripts, API distantes, MCP dans Unreal | `commandes.md`, `reglages.md` |
+| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | console, ligne de commande, scripts, API distantes, MCP dans l'app de référence | `commandes.md`, `reglages.md` |
 
 Ce fichier ne remplace aucune d'elles : il les rassemble. Tout constat se lit dans la
 spec d'origine, avec son mécanisme et sa conséquence.
 
-## Ce que le cœur d'Unreal rend comme services
+## Ce que le cœur de l'app de référence rend comme services
 
 Le moteur Rust doit offrir ces services, sous une autre forme :
 
@@ -87,7 +87,7 @@ Rassemblés mécaniquement depuis les tables « Défauts identifiés » des spec
 
 Les défauts de gravité moyenne et basse restent dans chaque spec.
 
-## Ce qu'Unreal fait bien dans ce périmètre
+## Ce que l'app de référence fait bien dans ce périmètre
 
 La section 13 de chaque spec le détaille. C'est la barre à dépasser, pas un modèle à
 reproduire :

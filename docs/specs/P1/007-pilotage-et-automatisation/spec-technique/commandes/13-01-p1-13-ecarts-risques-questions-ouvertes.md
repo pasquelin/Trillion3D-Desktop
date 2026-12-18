@@ -13,7 +13,7 @@ Le design reste `SOUMIS`. Seules ces retouches ; rien d'autre n'est réécrit.
 | tampons de la socket agrandis par défaut : réglage neuf `link.socket_buffer_bytes` (256 Kio), borné par le maximum du système lu au démarrage | §3.1.1, §9.4, §14 (`commandes-L3`) |
 | le classement de `command.search` écrit avant que la mesure le juge : BM25F, pluriel ramené au singulier, mots écartés, table qui élargit la requête ; cinq réglages neufs `command.search.*` | §3.12.2, §9.4, §14 |
 | les six questions du banc `prep-commandes-recherche` tranchées ; lot neuf `commandes-L10` (la table de synonymes, par un agent neuf) | §13, §14 |
-| la végétation de P6c prend le domaine `vegetation`, jamais le mot que Trillion3D tient d'Unreal ; domaines réservés sous leur forme courte | §9.3 |
+| la végétation de P6c prend le domaine `vegetation`, jamais le mot que Trillion3D tient de l'app de référence ; domaines réservés sous leur forme courte | §9.3 |
 | « machine de référence » remplacé par « machine de mesure » (DEC-148) | en-tête des sources, §3.4.1, §3.9.1, §5, §8, §13 |
 | une seule question reste au mainteneur : la lecture de « module par module » (question A) ; tranchée le même jour par DEC-224, option (a) | §13 |
 

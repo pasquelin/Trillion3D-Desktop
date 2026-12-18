@@ -15,7 +15,7 @@ compris « Reçu de P0 » et « Des modules que le projet choisit », DEC-101) ;
 DEC-101 ; le source des candidates (registre de Cargo, versions citées en §10) ; le source
 de la bibliothèque de maths de Trillion3D (`packages/math/rust` du dépôt du moteur web,
 commit `4daee7ff4c`, lecture seule) ; des recherches sur le web citées là où elles servent.
-Rien ici ne vient du source d'Unreal : les constats sur Unreal sont ceux des specs.
+Rien ici ne vient du source de l'app de référence : les constats sur l'app de référence sont ceux des specs.
 
 
 ## Parties du document
@@ -85,7 +85,7 @@ Non-objectifs, et où ils sont traités :
 | Rechargement à chaud d'un module | P7, `code-de-jeu.md` (EX-8 et EX-9 de `modules-et-build`) ; le cycle de vie posé ici (§3.7) est celui qu'il reprendra |
 | Allocateurs de mémoire GPU | P2, `gpu.md` |
 
-**En quoi ce système fait mieux qu'Unreal.** Le socle ne touche pas à l'image : C-11 est
+**En quoi ce système fait mieux que l'app de référence.** Le socle ne touche pas à l'image : C-11 est
 sans objet. Il touche au temps de frame (C-10) par trois voies : aucune allocation du tas
 global dans une frame, des maths choisies boucle par boucle par la mesure, et un moteur
 qui n'embarque ni ne démarre ce que le projet n'a pas choisi. Leur effet sur C-10 se lira
@@ -95,7 +95,7 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 |------------------------------|-------------------------------------|------------------------|
 | Une durée de vie de frame a son allocateur **partout**, exprimée par le type ; aucune allocation du tas global sur le chemin d'une frame, dans tout le moteur et pas seulement dans le rendu | `MEM-F1` : allocateur général par défaut, allocateurs de frame concentrés dans le rendu | C-2, test bloquant (`bench/alloc-frame`), seuil 0 |
 | Les compteurs mémoire par étiquette existent **dans le build livré**, sans aucune opération ajoutée sur une allocation du chemin chaud | `MEM-F5` : suivi par étiquette absent des versions finales, quatre points de synchronisation par allocation en développement | test « coût nul » : nombre d'opérations sur les compteurs pendant une frame chaude = 0 ; `bench/alloc-frame` publie le temps de frame avec et sans les compteurs (écart attendu : dans le bruit) |
-| Le **vidage des caches** (la capacité que le moteur garde) se pilote et se lit par commande, et **réagit à la pression mémoire du système** ; la quantité rendue se lit. Ce n'est pas un retour plus précoce des blocs libres : chez Unreal aussi, un bloc entièrement libre et une grande allocation repartent au système tout de suite ; ce qui y manque, c'est le pilotage du vidage des caches et la réaction à la pression | `MEM-F14`, CL-1 : vidage des caches seulement en fin de purge du ramasse-miettes et aux changements de niveau ; pression lue mais jamais exploitée sur Mac ; aucune commande ne déclenche le vidage | test : `memory.trim` puis `memory.status` montre la capacité rendue par chaque cible ; pression simulée par commande → les caches inscrits sont vidés |
+| Le **vidage des caches** (la capacité que le moteur garde) se pilote et se lit par commande, et **réagit à la pression mémoire du système** ; la quantité rendue se lit. Ce n'est pas un retour plus précoce des blocs libres : chez l'app de référence aussi, un bloc entièrement libre et une grande allocation repartent au système tout de suite ; ce qui y manque, c'est le pilotage du vidage des caches et la réaction à la pression | `MEM-F14`, CL-1 : vidage des caches seulement en fin de purge du ramasse-miettes et aux changements de niveau ; pression lue mais jamais exploitée sur Mac ; aucune commande ne déclenche le vidage | test : `memory.trim` puis `memory.status` montre la capacité rendue par chaque cible ; pression simulée par commande → les caches inscrits sont vidés |
 | Une grande donnée de frame ne coûte aucun appel au système, frame après frame | `MEM-F11`, CL-14 : couple d'appels système sans cache au-delà de 128 Kio | `bench/alloc-frame` : nombre d'allocations du tas global par frame en régime établi = 0, y compris pour des tampons de plusieurs Mio ; banc `prep-memoire` A3 |
 | Un module non choisi n'est ni compilé ni lié ; l'ordre de démarrage vient du graphe des modules présents, les modules indépendants démarrent en parallèle, l'arrêt suit l'inverse de l'ordre de démarrage, le même à chaque lancement | `BLD-F10`, CL-10, CL-11 : listes de chargement écrites à la main, phases à gros grain, ordre de table de hachage dans une phase, démarrage séquentiel | contrôle `project.module.check_presence` sur `p1-simulation` (graphe résolu pour les options inscrites dans le binaire, §3.6 et §12) ; test d'ordre de démarrage ; temps de démarrage des modules publié (§12) |
 
@@ -322,16 +322,16 @@ quand même, lues dans leurs sources :
 | Un module actif par défaut que l'hôte peut couper (le module de mesure du matériel, même étude) | **retenu** : `active-by-default` par module, que l'auteur retire | `project.create` : test du jeu par défaut |
 | La bibliothèque de maths calcule au bit près comme le moteur web (source, `packages/math/rust`) | **non retenu dans le cœur** (DEC-122) : l'égalité au bit près avec le web se traite à l'export (`export-web.md`, P8b) ; du moteur web, le cœur ne prend que quatre **méthodes** plus rapides hors du bruit, réécrites sous nos noms (§3.11.4) | `prep-maths` Q-M1 (vitesse) ; Q-M2 gardée comme information pour l'export |
 
-**Ce que la bibliothèque de maths de Trillion3D tiendrait d'Unreal (DEC-071, T3D-10).** Vérifié
+**Ce que la bibliothèque de maths de Trillion3D tiendrait de l'app de référence (DEC-071, T3D-10).** Vérifié
 le 2026-11-17 au commit `4daee7ff4c` : aucune étude du dépôt ne la couvre ; une recherche dans
-tout son source (code, manifeste, documentation) ne trouve ni le nom d'Unreal ni aucun de ses
+tout son source (code, manifeste, documentation) ne trouve ni le nom de l'app de référence ni aucun de ses
 noms de types ou de modules ; les origines qu'elle déclare sont des algorithmes publics — les
 fonctions transcendantes de fdlibm (Sun Microsystems), les générateurs xorshift, le hachage
 Murmur3, la suite de Sobol brouillée d'Owen, la normale de Newell. Elle se range donc « du
 mainteneur » au sens de DEC-073, ce que dit déjà DEC-077 (« la lecture n'a rien trouvé
-d'Unreal »). Aucun code n'en entre (DEC-122) : seules quatre méthodes, procédés publics du
+de l'app de référence »). Aucun code n'en entre (DEC-122) : seules quatre méthodes, procédés publics du
 métier, sont réécrites chez nous (§3.11.4, « Les méthodes réécrites »), et la relecture de
-conformité de L2 vérifie, méthode par méthode, que rien de ce qu'elle tiendrait d'Unreal
+conformité de L2 vérifie, méthode par méthode, que rien de ce qu'elle tiendrait de l'app de référence
 n'entre (DEC-071). Ses fonctions de fdlibm n'entrent pas.
 
 ### Export web
@@ -529,7 +529,7 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 | **Prendre `brk_alloc` pour appeler `mi_collect`** (proposé à la première passe de cette mesure) | une fonction sûre, aucun `unsafe` chez nous | non vérifiée : licence lue sur docs.rs seulement, chaîne et options de `mimalloc` non contrôlées, `cargo deny` non passé ; publiée le 2026-10-30, petite, liée à un autre projet : pas une bibliothèque éprouvée au sens de la règle 07 ; option (c) de la question 11, non retenue (DEC-129) |
 | **Rendre la mémoire « fermement »** (crate-frontière qui appellerait le système au lieu de « réutilisable ») | le résident baisserait aussi | lecture de l'architecte sur la mesure de snmalloc, à confirmer par Q-A3 bis (Q-A4, `Q-6`) : ce que « réutilisable » retire de l'empreinte, macOS l'a compté reprenable en entier (1 020 Mio sur 1 020 avec snmalloc, même appel du système) ; rendre « fermement » ne gagnerait rien |
 | **`tracing` comme journal du moteur** | standard de l'écosystème | formatage et allocations chez les abonnés courants, génériques lourds à la compilation ; un raccord froid suffit pour les bibliothèques tierces |
-| **Noms internés insensibles à la casse, en double table** | comme chez Unreal | double mémoire et double recherche (`core-memoire-conteneurs.md` §12) ; normaliser à la surface suffit |
+| **Noms internés insensibles à la casse, en double table** | comme chez l'app de référence | double mémoire et double recherche (`core-memoire-conteneurs.md` §12) ; normaliser à la surface suffit |
 | **Publier la bibliothèque de maths de Trillion3D sous une licence permissive et la prendre en dépendance** (conseil de la quatrième passe, question 1 du §13) | une version fixée, une seule crate qui en dépend | ni dépendance ni code repris (DEC-122) : seules quatre méthodes plus rapides hors du bruit sont réécrites sous nos noms (§3.11.4) |
 | **Verser dans `t3dd_math` le code de la bibliothèque de maths de Trillion3D qui gagne ou qui seul égale le web** (DEC-109, sixième passe) | identité au bit près avec le web dans le cœur ; code déjà écrit | remplacé par DEC-122 : la performance avant tout ; l'égalité avec le web se traite à l'export ; du code repris aurait demandé une étude et une relecture emprunt par emprunt, et aurait fait entrer des fonctions d'origine Sun (fdlibm) |
 | **Une voie exacte (`exact`) dans le cœur, tenue par un test de valeurs de référence du web** (cinquième et sixième passes) | un cook et un export identiques au web par construction | DEC-122 : pas un critère du cœur ; le cœur prend la forme la plus rapide, l'export (`export-web.md`, P8b) convertit et vérifie |

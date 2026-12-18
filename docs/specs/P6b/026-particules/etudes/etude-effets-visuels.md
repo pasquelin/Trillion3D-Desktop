@@ -198,11 +198,11 @@ particle »). Même sigle, deux sens ; dans les designs, écrire « FLIP-image �
 
 | Concurrent | Défaut relevé | Notre réponse |
 |------------|---------------|---------------|
-| Unreal | collision GPU limitée à la vue | contrat de collision à quatre sources (3.3), carte du dessus, champ de distance |
-| Unreal | translucidité sans ordre éteinte par défaut pour les particules ; limitée au modèle de shader 6 bureau, pas de mobile | transparence sans ordre par défaut dans notre chemin principal, WBOIT en repli (DEC-162), donc valable partout |
-| Unreal | ombres de particules translucides cassées avec les ombres virtuelles | ombre portée par le volume de froxels (3.5) |
-| Unreal | lumière de particule sans diffusion si l'intensité est nulle | lumières d'effets déclarées dans la grille de lumières, brouillard compris |
-| Unreal | particules translucides lointaines non éclairées hors du volume | éclairage par la grille de lumières partagée |
+| L'app de référence | collision GPU limitée à la vue | contrat de collision à quatre sources (3.3), carte du dessus, champ de distance |
+| L'app de référence | translucidité sans ordre éteinte par défaut pour les particules ; limitée au modèle de shader 6 bureau, pas de mobile | transparence sans ordre par défaut dans notre chemin principal, WBOIT en repli (DEC-162), donc valable partout |
+| L'app de référence | ombres de particules translucides cassées avec les ombres virtuelles | ombre portée par le volume de froxels (3.5) |
+| L'app de référence | lumière de particule sans diffusion si l'intensité est nulle | lumières d'effets déclarées dans la grille de lumières, brouillard compris |
+| L'app de référence | particules translucides lointaines non éclairées hors du volume | éclairage par la grille de lumières partagée |
 | Unity | VFX Graph : calcul obligatoire, pas de repli processeur | repli processeur écrit (DEC-142) |
 | Trillion3D | pas d'éclairage, pas d'événements, pas de sous-émetteurs | tous prévus |
 | Tous | réfraction et distorsion mal mélangées à l'OIT | passe de distorsion à part (3.13) |
@@ -313,7 +313,7 @@ pas encore pour les effets ; tout est « conçu sans être mesuré » sauf menti
 | Atomiques 64 bits | partiels sur la machine du moment (DEC-146) | selon le pilote | selon le niveau | selon le kit | deux écritures 32 bits |
 | Calcul de fond à basse priorité | priorité de file à lire | priorités de file disponibles | priorités de file | selon le kit | tranches bornées dans la file de calcul (DEC-173) |
 | Simulation de grille creuse | tuiles matérielles (texture éparse) à vérifier | texture éparse selon l'extension | ressources en tuiles | selon le kit | grille dense réduite |
-| Transparence sans ordre à voxels | le modèle de shader exigé par Unreal pour sa version est « 6 bureau » **source** ; chez nous, WBOIT en repli (DEC-162) | idem | idem | idem | WBOIT |
+| Transparence sans ordre à voxels | le modèle de shader exigé par l'app de référence pour sa version est « 6 bureau » **source** ; chez nous, WBOIT en repli (DEC-162) | idem | idem | idem | WBOIT |
 | Lancer de rayons matériel (collision, ombres) | selon le matériel | selon l'extension | selon le niveau | selon le kit | champ de distance |
 | Appareils mobiles (iOS, Android) | mémoire unifiée **ne doit pas** être supposée (DEC-148) ; budget d'énergie ; demi-résolution par défaut (**inférence**) | idem | n/a | n/a | niveau de détail bas |
 | Navigateur (export web) | WebGPU : le moteur de Trillion3D a retiré WebGL2 le 2026-10-07 **source** ; pas de calcul de fond ; plafonds bas | idem | idem | n/a | on ne bride qu'à l'export |
@@ -339,7 +339,7 @@ trouvée n'en donne qui soit comparable.
   page elle-même n'a pas pu s'ouvrir).
 - **Wronski (2015)** : son remède précis n'a pas été lu ; je n'ai que l'énoncé du problème.
 - **Chiffres rapportés** : le banc de calcul par tuiles (fil de discussion) est anecdotique ; les
-  chiffres de Puget, de forum, d'Unreal et du mobile sont des ordres de grandeur d'utilisateurs ;
+  chiffres de Puget, de forum, de l'app de référence et du mobile sont des ordres de grandeur d'utilisateurs ;
   celui de WebGPU-Ocean est une déclaration d'auteur ; le « moins de 4 ms » contre « 10 ms » de
   l'article neuronal se contredisent. **Aucun n'est repris comme mesure.**
 - **Licences** : Splash, WebGPU-Ocean, Godot (MIT de mémoire), lecteur Rust de VDB ; fichier de
@@ -394,7 +394,7 @@ trouvée n'en donne qui soit comparable.
 
 ---
 
-*Sources principales (consultées pendant cette étude)* : documentation d'Unreal sur la transparence
+*Sources principales (consultées pendant cette étude)* : documentation de l'app de référence sur la transparence
 à voxels adaptatifs ; page et diapositives du cours « Advances in Real-Time Rendering in Games »
 2025 (Activision, Drobot) ; page de recherche Activision ; page EA sur le graphe d'émetteurs
 Frostbite (GDC 2018) ; page de la présentation EA sur le rendu volumétrique unifié (2015) ; article

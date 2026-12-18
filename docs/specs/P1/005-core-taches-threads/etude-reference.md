@@ -48,7 +48,7 @@ les allocateurs (`core-memoire-conteneurs`). Les renvois sont signalés au fil d
 | (pas de terme public) | boucle parallèle : boucle exécutée par lots sur plusieurs workers | |
 | (pas de terme public) | file de travail : pool de threads consommant une file prioritaire | Trois pools globaux : travail, I/O, arrière-plan |
 | (pas de terme public) | workers de réserve : création ou réveil de workers supplémentaires quand un worker se bloque | Plafonné par un ratio |
-| Unreal Insights | Outil de traces | Consommateur de l'instrumentation |
+| L'app de référence Insights | Outil de traces | Consommateur de l'instrumentation |
 
 ## 4. Flux de bout en bout
 
@@ -321,7 +321,7 @@ chaud) ; chaque thread du pool dort sur un événement.
   l'OS, non lisible dans le source du moteur [à mesurer sur la machine de référence]. La lecture
   des en-têtes de macOS ajoute un fait (voir 6.9) : demander une priorité par cette interface
   POSIX met le thread **définitivement hors** du système de classes de qualité de service. Les
-  workers d'Unreal, qui passent par elle, n'ont donc aucune classe de qualité de service, et le
+  workers de l'app de référence, qui passent par elle, n'ont donc aucune classe de qualité de service, et le
   thread de jeu non plus, puisqu'il se donne lui aussi une priorité par cette interface
   [déduit de l'en-tête et de la lecture ci-dessus].
 - **Cœurs (lu)** : le comptage s'obtient par la requête du système sur les cœurs physiques ; sur
@@ -402,7 +402,7 @@ chaud) ; chaque thread du pool dort sur un événement.
 
 ### 6.9 Fait de plateforme : topologie et placement sur la machine de référence (macOS, Apple Silicon)
 
-Cette section ne décrit pas Unreal, qui n'utilise rien de ce qui suit sur macOS (TSK-F6) : c'est
+Cette section ne décrit pas de l'app de référence, qui n'utilise rien de ce qui suit sur macOS (TSK-F6) : c'est
 un **fait de plateforme**, lu dans le SDK de macOS installé sur la machine (macOS 27.0) et
 constaté sur la machine de référence (MacBook Pro M2 Max). Chaque fait dit sa source :
 **en-tête** (commentaire de documentation du SDK), **manuel** (page de manuel installée),
@@ -691,7 +691,7 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
 - Les réglages de test intégrés au chemin de production (délais aléatoires, bascule de familles de
   threads) : utiles mais déguisés en réglages courants.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **L'unification** des dépendances, de l'imbrication et des séquenceurs sous un compteur de verrous simple
   à un seul point d'exécution : correct, testé, et couvre le besoin d'ordre sans thread dédié.
@@ -796,7 +796,7 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
   (survol).
 - **Point tranché par lecture (réveil du thread de rendu)** : le sondage à 1 ms n'est pas actif par défaut (voir 6.7 et TSK-F16) ; seule une modification du réglage l'active. Le chemin de démarrage a été relu (2026-11-17) sans en trouver d'autre : ne reste qu'une configuration propre à un projet, hors du source livré.
 - **Point tranché par lecture (accès distant)** : l'accès à distance n'est pas dans le socle (Core). Il existe un module d'extension de contrôle à distance, non chargé par défaut (serveur désactivé au démarrage), qui expose par HTTP et WebSocket des propriétés et des fonctions d'objets, et qui peut exécuter une commande de console seulement si un réglage de sécurité, éteint par défaut, l'autorise ; un second module, réservé à l'éditeur sous Windows, exécute des commandes de console envoyées par un outil externe : il est **chargé par défaut**, mais son canal (un tube nommé) est éteint tant qu'un réglage de console ou une option de ligne de commande ne l'ouvre pas. Aucune route ni aucun schéma ne vise l'ordonnanceur : on le règle par ces seuls canaux de console (voir 16). Lu en survol des routes et des réglages de sécurité, pas en détail [à vérifier hors Core pour le détail des routes].
-- **Lu hors d'Unreal (2026-11-17)** : la topologie des cœurs, les classes de qualité de service et l'affinité de macOS se lisent dans le SDK et sur la machine, pas dans Unreal, qui ne les utilise pas sur macOS (TSK-F6). Le résultat est en 6.9, avec sa source pour chaque fait. Sources : en-têtes du SDK de macOS (classes de qualité de service, politique de threads, groupes de travail, clés d'interrogation du système), pages de manuel de la politique de priorité POSIX et de l'outil de politique de tâche, réponses de la machine.
+- **Lu hors de l'app de référence (2026-11-17)** : la topologie des cœurs, les classes de qualité de service et l'affinité de macOS se lisent dans le SDK et sur la machine, pas dans l'app de référence, qui ne les utilise pas sur macOS (TSK-F6). Le résultat est en 6.9, avec sa source pour chaque fait. Sources : en-têtes du SDK de macOS (classes de qualité de service, politique de threads, groupes de travail, clés d'interrogation du système), pages de manuel de la politique de priorité POSIX et de l'outil de politique de tâche, réponses de la machine.
 - **Hors d'atteinte de la lecture** (comportement de l'OS, **à mesurer** sur la machine de référence ; la liste précise est en fin de 6.9) : sur quels cœurs un thread de chaque classe tourne ; l'effet réel des valeurs de priorité POSIX et de l'étiquette d'affinité sur Apple Silicon ; la recommandation du système pour le nombre de threads d'un groupe de travail ; le sens du nom d'ordonnanceur du noyau et du masque de cœurs recommandés ; la stabilité de la numérotation des cœurs vue du firmware ; la valeur des paliers de latence et de débit d'un thread ; la façon dont l'OS place un thread resté à la classe par défaut. Ce sont des questions de mesure pour le design et ses bancs, pas de lecture.
 - **Non lu** : le thread de rendu et le thread RHI eux-mêmes (boucle, cycle de vie) — ils relèvent
   de `core-boucle-de-frame` et `render-graph` ; l'audio ; la création des threads Linux et Windows
@@ -837,9 +837,9 @@ réglages ; tout le reste est du code C++ appelé depuis le moteur.
 | Priorité et affinité effectives actuelles d'un worker | lecture | journal à la suite d'une commande de configuration seulement | partiel | Pas de requête dédiée |
 | Lancer, attendre, annuler une tâche, séquenceurs, limiteurs | action | code seulement | non | Aucune commande utilisateur pour soumettre un travail |
 | Liste des workers, taille des files, nombre de tâches en cours | lecture | statistiques de thread, compteurs de profilage CSV | partiel | Pas d'interrogation structurée ; la sur-souscription est un compteur CSV |
-| Traces par tâche, relations, attentes | lecture | outil de traces (Unreal Insights), trace en direct | partiel | Nécessite un outil graphique pour l'analyse ; l'enregistrement se pilote par ligne de commande |
+| Traces par tâche, relations, attentes | lecture | outil de traces (l'app de référence Insights), trace en direct | partiel | Nécessite un outil graphique pour l'analyse ; l'enregistrement se pilote par ligne de commande |
 | Événement « limite de sur-souscription atteinte » | événement | code (délégué) | non | Aucun relais vers un client distant |
-| Nombre de cœurs, topologie | lecture | journal de démarrage | partiel | Une ligne de journal, pas de requête. Sur macOS, la plateforme offre elle-même la lecture par niveau (6.9), qu'Unreal n'exploite pas |
+| Nombre de cœurs, topologie | lecture | journal de démarrage | partiel | Une ligne de journal, pas de requête. Sur macOS, la plateforme offre elle-même la lecture par niveau (6.9), que l'app de référence n'exploite pas |
 | État d'un séquenceur / d'un pool (travaux en file) | lecture | code seulement | non | |
 
 Ce qui n'est accessible que par du code : soumission, attente, annulation, séquenceurs, événements,

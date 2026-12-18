@@ -16,7 +16,7 @@ Index : [renderer.md](../renderer.md)
 | Le premier lot a **un seul groupe de tramage** (opaque, une face) et **une répartition des paquets par instance** | une surface « deux faces » perd sa face arrière, comptée ; une instance de beaucoup de paquets s'élimine moins vite (§3.10) | à `rendu-L2` |
 | Le premier lot n'élimine les paquets que par le tronc et la distance (ni cône de faces arrière, ni taille) | plus de triangles tramés, image identique | à `rendu-L2` |
 | Avant `rendu-niveaux`, la liste visible suit la règle du §3.14 : capacité au total des paquets de la scène, bornée par `B` ; **au-delà de `B`, un débordement fait un trou**, compté et dit | mémoire : 8 octets par paquet de la scène, au plus 256 Mio ; un trou possible sur une scène de plus de 3,4 × 10⁷ paquets en vue (des instances d'un même maillage y suffisent) | à `rendu-niveaux` (réserve grossière, §3.10) |
-| **Écart à DEC-069 sur CMP-2 « un énorme maillage »** (question 8, tranchée (a) par l'agent qui conduit, **à revoir par le mainteneur**) : sans hiérarchie continue de paquets avant P10, ce design prévoit de **perdre** face à la géométrie virtualisée du moteur étudié sur cette scène (§13.2), alors que DEC-069 fait d'Unreal le minimum | un plancher de C-10 manqué sur une scène, publié « manqué » avec sa cause ; la scène « beaucoup d'instances de maillages moyens » reste visée | fermé par DEC-319 et l'amendement 3 ; tenu ou manqué selon les planchers de `bench-cmp-massive` |
+| **Écart à DEC-069 sur CMP-2 « un énorme maillage »** (question 8, tranchée (a) par l'agent qui conduit, **à revoir par le mainteneur**) : sans hiérarchie continue de paquets avant P10, ce design prévoit de **perdre** face à la géométrie virtualisée du moteur étudié sur cette scène (§13.2), alors que DEC-069 fait de l'app de référence le minimum | un plancher de C-10 manqué sur une scène, publié « manqué » avec sa cause ; la scène « beaucoup d'instances de maillages moyens » reste visée | fermé par DEC-319 et l'amendement 3 ; tenu ou manqué selon les planchers de `bench-cmp-massive` |
 | La lumière simple n'est ni physique ni complète | une image « vraie » par la géométrie, pas par la lumière ; aucune capture ne s'en sert pour C-11 | au premier lot de `eclairage.md`, qui prend la section ; la lumière simple reste pour un projet sans le module de lumière et en vue de diagnostic (§3.16) |
 | La borne de 128 triangles par paquet exclut la taille que conseille AMD (256) | un choix déclaré, comme les hiérarchies publiées ; mesuré de 64 à 128 | à la publication de `bench/rendu-chemins` |
 | Le conteneur de la géométrie dense range un bloc de taille variable par groupe, et non des blocs fixes de 64 Kio (T-IO-6) (amendement 3, point 4.8) | aucun : une résidence fine, au grain du groupe ; un bloc de plus de 64 Kio n'est coupé que pour la couche générale | à l'inscription de la décision dans `decisions.md` |
@@ -57,7 +57,7 @@ Index : [renderer.md](../renderer.md)
   règle de l'élimination par triangle vient d'Adreno.
 - **Le débit de tramage du M2 Max** et le coût de l'atomique de 64 bits sur Apple8 : aucun chiffre
   public ; l'ordre de grandeur de CMP-2 (§13.2) le suppose, `bench/prep-tramage-micro` le mesure. Le
-  comportement de la géométrie virtualisée d'Unreal sur Apple8 : non lu (billet d'Epic illisible).
+  comportement de la géométrie virtualisée de l'app de référence sur Apple8 : non lu (billet d'Epic illisible).
 - **Le blog sur le tampon de visibilité contre le forward sur Apple** est informel, sur WebGPU, non
   relu par des pairs : un indice seulement.
 - **La performance des shaders de maillage sur M2 à M5** : aucun chiffre public ; mesurée par
@@ -123,7 +123,7 @@ prévue sur la scène « énorme maillage » de CMP-2 sans hiérarchie, écart �
    contribution par sortie, avec la scène une fois et les sections de chaque vue, où les autres modules
    ajoutent leurs passes, sans amender le graphe de rendu ; (b) chaque module dépose sa propre
    contribution et le graphe apprend à nommer les ressources d'une autre.
-8. **La géométrie massive face à Unreal avant P10.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : P3 compare avec des niveaux de
+8. **La géométrie massive face à l'app de référence avant P10.** **Décision du conducteur du 2026-12-13 (DEC-090) : (a).** (a) **Recommandé** : P3 compare avec des niveaux de
    détail par objet et l'élimination fine, publie CMP-2 tel qu'il est, **en deux scènes**, et prépare
    P10 par trois petits travaux sans risque pour l'image (le banc « tramage logiciel contre matériel »,
    la construction hors ligne de la hiérarchie avec `clusterlod` pour étalon, la fiche en deux
@@ -167,7 +167,7 @@ prévue sur la scène « énorme maillage » de CMP-2 sans hiérarchie, écart �
 ### 13.5 Questions pour le lecteur de specs
 
 Aucune qui pèse sur un choix. Utiles à la comparaison de P3 : le temps processeur de la visibilité et
-des commandes d'Unreal sur les scènes `cmp-*` (ses statistiques, lancées par le mainteneur, DEC-068),
+des commandes de l'app de référence sur les scènes `cmp-*` (ses statistiques, lancées par le mainteneur, DEC-068),
 son nombre de dessins par vue, et si sa géométrie virtualisée tourne sur la machine de mesure.
 
 ### 13.6 Ce que ce design demande aux autres designs

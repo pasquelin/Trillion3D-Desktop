@@ -61,7 +61,7 @@ Tout ce qui suit la compilation ne voit que cette forme.
 | Slang (moteur, défaut d'un projet) | `slangc` | SPIR-V direct | DXIL par DXC, appelé par `slangc` (validateur interne de DXC) | la chaîne retenue par B-GPU-8 (§3.3) |
 | Rust (option d'un projet) | `cargo gpu` (rust-gpu), dans l'outil isolé | SPIR-V direct | SPIR-V → HLSL (`spirv-cross`) → DXIL (DXC) | SPIR-V → MSL (`spirv-cross`) → bibliothèque Metal (outils d'Apple) |
 
-**Une chaîne par langage et par API** : EX-16 visait la double chaîne de Metal d'Unreal pour un même
+**Une chaîne par langage et par API** : EX-16 visait la double chaîne de Metal de l'app de référence pour un même
 langage (SHD-F17). La réflexion vient de `slangc -reflection-json`
 ([référence des options, dépôt de Slang](https://github.com/shader-slang/slang/blob/master/docs/command-line-slangc-reference.md))
 pour Slang, et de la réflexion de `spirv-cross` pour Rust ; les deux sont traduites dans la même
@@ -180,7 +180,7 @@ pipelines (ou un seul sous Metal 4 avec des cibles flexibles).
 | `constant` | un programme ; valeur fixée à la création du pipeline ; développé à la préparation sous Direct3D 12 pour les seules valeurs inscrites | pipelines × valeurs **utilisées** | tout axe qui ne change pas l'interface (sous réserve de la question 8) |
 | `branch` | une valeur lue à l'exécution | aucun programme ni pipeline de plus ; un shader plus lourd | paramètres de matière ; la variante de repli |
 
-Unreal ne connaît que la permutation, plus la spécialisation sur une passe de la seule famille
+L'app de référence ne connaît que la permutation, plus la spécialisation sur une passe de la seule famille
 Vulkan (§17.1 de la spec). La sorte se change par `shader_build.axis.kind_overrides` (projet, par
 plateforme) après la mesure `shader.axis.measure`, qui joue l'axe sous les trois sortes sur la carte
 ouverte (temps de la carte, temps de création, nombre de pipelines ; `bench/shader-variantes`).
@@ -262,7 +262,7 @@ source partout) ; le garder serait une seconde lecture de la même source (DEC-0
 n'est retirée (DEC-264) : l'essai change d'écriture, pas de promesse.
 
 **Règle de disposition** : alignement **scalaire** sur les trois API, sans règle de 16 octets par
-élément de tableau (Unreal l'impose, §17.7 de la spec). L'essai `push_layout_identical_on_all_targets`
+élément de tableau (l'app de référence l'impose, §17.7 de la spec). L'essai `push_layout_identical_on_all_targets`
 lit les trois réflexions et compare ; repli écrit au §13.2.
 
 **Le bloc des données poussées, et la convention de liaison (M10).** La frontière lie trois choses,

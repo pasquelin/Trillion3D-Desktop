@@ -53,7 +53,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
   cas) : ils s'écrivent dans le design du système jugé, qui nomme sa mire et son lot (§3.7, règle
   R7). Ce design donne leur cadre, leur mesure et leur place ; leurs scènes y sont **esquissées**
   et dites « à détailler » (§13.3).
-- **La comparaison avec Unreal** : elle reste aux bancs `cmp-*` (C-10, C-11) ; une mire n'est pas
+- **La comparaison avec l'app de référence** : elle reste aux bancs `cmp-*` (C-10, C-11) ; une mire n'est pas
   une scène de comparaison (§3.3).
 - **La mesure d'écart et de stabilité de C-11** (question O-18) : elle se tranche dans
   `image-finale.md` (P3c) ; les mires la prennent le jour où elle est arrêtée (§3.4).
@@ -116,7 +116,7 @@ Ce design n'a pas de spec propre. Ses exigences sont celles de l'étude (proposi
 
 | Question | Réponse |
 |----------|---------|
-| `Q-1` un mode de rendu de référence ? | **Oui**, trois sources de vérité, dans cet ordre : la valeur calculée à la main pour un monde simple ; le mode de référence du moteur, demandé à `renderer.md` et `upscaling.md` (P3), puis le tracé de chemins de T-RND-18 (P3c) pour la lumière ; le monde frais et le jumeau pour ce qui bouge. Le rendu hors temps réel d'Unreal (DEC-075) reste à C-11 (§3.4.1) |
+| `Q-1` un mode de rendu de référence ? | **Oui**, trois sources de vérité, dans cet ordre : la valeur calculée à la main pour un monde simple ; le mode de référence du moteur, demandé à `renderer.md` et `upscaling.md` (P3), puis le tracé de chemins de T-RND-18 (P3c) pour la lumière ; le monde frais et le jumeau pour ce qui bouge. Le rendu hors temps réel de l'app de référence (DEC-075) reste à C-11 (§3.4.1) |
 | `Q-2` combien de niveaux de qualité ? | à `niveaux-de-rendu.md` (P3). Ce design exige seulement qu'ils se listent par commande et que la mire refuse le choix automatique (règle R3) |
 | `Q-3` bascule du monde par distance ou par erreur projetée ? | à `monde.md` (P6). La mire `world-detail` mesure le saut à la bascule en pixels, quelle que soit la règle, et peut donc les départager ; recommandation transmise : une seule règle d'erreur projetée pour tout (§15) |
 | `Q-4` mesurer le temps de présentation à l'écran sans navigateur ? | **Oui, déjà conçu** : marqueurs d'image et heure d'affichage rapportée de `presentation.md` §3.14 (Metal : heure de présentation du drawable ; Windows : statistiques de DXGI ; Vulkan : `present_timing`), lus par `present.latency.read` (§3.6) |
@@ -381,12 +381,12 @@ Aucune.
 | mettre les mires dans la crate de chaque système (`#[cfg(test)]`) | près du code | une mire a besoin du moteur assemblé ; les mires « rue » croisent plusieurs systèmes ; le contrat, les mesures et le banc seraient écrits plusieurs fois |
 | une seule crate pour toutes les mires | simple | elle dépendrait de tout le rendu et se reconstruirait à chaque changement (D14) |
 | mesurer la cadence dans une petite fenêtre | plus commode pendant le travail | règle du mainteneur (DEC-285) ; une petite fenêtre coûte moins en pixels et passe par un autre chemin de composition : le chiffre ne vaut pas pour le plein écran |
-| prendre le rendu hors temps réel d'Unreal comme vérité des mires | une seule référence | il faudrait refaire chaque mire dans Unreal ; DEC-075 le réserve à C-11 ; une mire doit tourner en CI |
+| prendre le rendu hors temps réel de l'app de référence comme vérité des mires | une seule référence | il faudrait refaire chaque mire dans l'app de référence ; DEC-075 le réserve à C-11 ; une mire doit tourner en CI |
 | une horloge virtuelle pour juger la cadence | rejouable | une cadence n'existe que sur un écran (étude 3.c, point 6) ; l'horloge virtuelle sert aux preuves d'image et de compte |
 | un script extérieur pour enchaîner les mires | rapide à écrire | tout en Rust ; tout passe par des commandes (règles n°1 et n°3) : la série est `test_scenes.batch.run` |
 | une marge fixe pour les seuils mesurés (les 5 % plus 0,002 du moteur web) | simple, déjà éprouvée sur le web | un nombre choisi, qui laisse passer en silence une régression plus petite que lui (R2) ; le bruit mesuré de la mire (A/A, DEC-103) suffit, et il est nul pour un compte (§3.4.4) |
 | laisser l'agent qui conduit relever un seuil, raison écrite | plus rapide | relever un seuil retire une promesse : DEC-264 le réserve au mainteneur ; DEC-080 : un défaut de performance se corrige, il ne se fige pas ; la commande exige donc sa décision (§9) |
-| refaire chaque mire dans Unreal pour comparer phénomène par phénomène | une comparaison plus fine que trois scènes | la règle 05 fixe la comparaison aux trois scènes `cmp-*` (CMP-1 à CMP-3), avec C-10 et C-11 (DEC-069, DEC-074, DEC-075) ; un coût que personne n'a demandé ; une mire juge notre image contre la bonne image, pas contre Unreal |
+| refaire chaque mire dans l'app de référence pour comparer phénomène par phénomène | une comparaison plus fine que trois scènes | la règle 05 fixe la comparaison aux trois scènes `cmp-*` (CMP-1 à CMP-3), avec C-10 et C-11 (DEC-069, DEC-074, DEC-075) ; un coût que personne n'a demandé ; une mire juge notre image contre la bonne image, pas contre l'app de référence |
 
 ---
 

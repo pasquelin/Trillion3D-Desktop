@@ -217,7 +217,7 @@ Constats de lecture, pas mesures.
 - La mise en page d'un ensemble en tableau creux chaîné comme défaut, alors qu'une variante compacte existe mais est désactivée.
 - Les noms internés dupliqués (comparaison et affichage) pour la gestion de la casse.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - Classes de taille calibrées contre la perte de fin de page, pages alignées permettant de retrouver la classe sans table.
 - Caches par thread avec échange par lots, qui rendent la libération croisée sans propriétaire et peu coûteuse.
@@ -277,7 +277,7 @@ Reste hors d'atteinte ou partiel :
 - le comportement des allocateurs de pages de grande taille hors Mac ;
 - le contenu exact des usages d'allocateurs de frame hors rendu : le décompte par module vient d'un comptage de texte (rendu : environ 530 et 95 ; moteur : environ 140 ; physique, interface, réseau : quelques dizaines), pas d'une trace d'exécution ;
 - le nombre de classes de la troisième génération a été recalculé d'après les constantes (77 sur Mac, 52 là où un cache de pages prend les grosses allocations) ; les opérations de tableau qui rendent ou gardent la mémoire ont été relues sur leurs définitions (remise à zéro, vidage, retraits) ;
-- les types mathématiques (grande précision, SIMD) et l'allocateur de test ne sont pas couverts par cette spec, alors que le brief `docs/plan/P1-coeur.md` les confie au design `core.md` : ils se conçoivent sans lecture d'Unreal ;
+- les types mathématiques (grande précision, SIMD) et l'allocateur de test ne sont pas couverts par cette spec, alors que le brief `docs/plan/P1-coeur.md` les confie au design `core.md` : ils se conçoivent sans lecture de l'app de référence ;
 - toute mesure : les coûts restent des constats de lecture.
 
 ## 16. Actions et états pilotables

@@ -140,7 +140,7 @@ Un seul critère a un relevé : C-1, sur le squelette vide de P0 (une ligne de b
 | C-7 latence | non mesuré | — |
 | C-8 couverture de commande | non mesuré | — |
 | C-9 couverture des réglages | non mesuré | — |
-| C-10 avance sur Unreal (plancher : plus que lui ; cible : le double) | non mesuré | — |
+| C-10 avance sur l'app de référence (plancher : plus que lui ; cible : le double) | non mesuré | — |
 | C-11 qualité d'image (mesuré en P3c, P6 et P10) | non mesuré | — |
 | C-S1 1 M d'instances | non mesuré | — |
 | C-S2 chargement du niveau | non mesuré | — |

@@ -66,11 +66,11 @@ en P1.
 
 ## Points d'attention tirés de la spec
 
-- Unreal règle son build pour le rebuild complet distribué, pas pour l'itération locale :
+- l'app de référence règle son build pour le rebuild complet distribué, pas pour l'itération locale :
   ici, l'itération locale est le critère.
-- Dans Unreal, l'itération à chaud la plus aboutie n'existe pas sous macOS : il n'y a pas
+- Dans l'app de référence, l'itération à chaud la plus aboutie n'existe pas sous macOS : il n'y a pas
   de référence à égaler sur la machine de référence, le terrain est libre.
-- Les rappels de cycle de vie des modules d'Unreal varient selon le scénario de
+- Les rappels de cycle de vie des modules de l'app de référence varient selon le scénario de
   chargement. Si le rechargement à chaud est préparé dès P0, son contrat doit être unique.
 - Le changement de disposition d'un type pendant un rechargement est le cas difficile :
   le design le nomme, même s'il ne le résout qu'en P7.

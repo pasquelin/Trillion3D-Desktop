@@ -11,7 +11,7 @@
 
 ## 1. Périmètre
 
-Cette spec décrit la chaîne audio d'Unreal Engine 5.8 de bout en bout : le gameplay qui
+Cette spec décrit la chaîne audio de l'app de référence de bout en bout : le gameplay qui
 demande un son, la gestion des voix côté jeu (priorités, concurrence, virtualisation,
 atténuation, occlusion), le passage des ordres vers le mélangeur, le rendu par blocs, les
 bus de mixage (sous-mix), le décodage et le streaming des fichiers, et enfin le rappel du
@@ -31,7 +31,7 @@ n'est lue que par son existence.
 
 ## 2. Rôle du système
 
-Le système audio d'Unreal :
+Le système audio de l'app de référence :
 
 1. **reçoit** des demandes de lecture du gameplay (son 2D, son à une position, composant
    audio attaché à un objet, son d'interface) ;
@@ -477,7 +477,7 @@ Constats de lecture, aucune mesure.
 - **Les horloges quantifiées protégées par un verrou** pris par le thread de rendu.
 - **Des changements de périphérique non gérés par le moteur** sur macOS.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Isolation du rappel du périphérique.** Le rappel ne calcule rien ; le mélange peut
   utiliser des verrous et des tâches sans toucher le thread temps réel. Le modèle est

@@ -75,7 +75,7 @@ Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : l
 |---------|------|----------|
 | C-4 scaling 1→8 cœurs | `bench/physique-scaling` | avec la charge physique |
 | CMP-1 objets dynamiques | `bench/cmp-objets-dynamiques` | désormais avec une vraie physique |
-| C-10 avance sur Unreal | `bench/cmp-objets-dynamiques` | plancher : plus d'images par seconde qu'Unreal ; cible : le double. Lu face au C-11 de P3c : ce chantier ne change pas l'image (DEC-074) |
+| C-10 avance sur l'app de référence | `bench/cmp-objets-dynamiques` | plancher : plus d'images par seconde que l'app de référence ; cible : le double. Lu face au C-11 de P3c : ce chantier ne change pas l'image (DEC-074) |
 | C-5 scène immobile | `bench/scene-immobile-cpu` | corps endormis |
 | C-1, C-2, C-6, C-8, C-9 | — | toujours mesurés |
 
@@ -105,7 +105,7 @@ design reprend ce contrat, pas l'implémentation. Points à traiter explicitemen
   réserver (corps, contacts), la détection continue des collisions, son contrôleur de
   personnage, et la correspondance entre nos couches de collision et celles que Jolt
   impose. Ces points se lisent dans la documentation de Jolt, pas dans le source
-  d'Unreal.
+  de l'app de référence.
 
 Voir `docs/specs/P5/027-physique/etude-reference.md` pour le détail.
 

@@ -14,5 +14,5 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [01-0-en-une-page.md](trillion3d-actions-et-mcp/01-0-en-une-page.md) | 302 | 0. En une page … 5. Le document comme vérité |
-| [02-6-mcp-le-pont.md](trillion3d-actions-et-mcp/02-6-mcp-le-pont.md) | 272 | 6. MCP : le pont … Ce qui vient d'Unreal : ne se reprend pas (T3D-10) |
+| [02-6-mcp-le-pont.md](trillion3d-actions-et-mcp/02-6-mcp-le-pont.md) | 272 | 6. MCP : le pont … Ce qui vient de l'app de référence : ne se reprend pas (T3D-10) |
 | [03-11-limites-de-l-etude.md](trillion3d-actions-et-mcp/03-11-limites-de-l-etude.md) | 92 | 11. Limites de l'étude … Sources lues |

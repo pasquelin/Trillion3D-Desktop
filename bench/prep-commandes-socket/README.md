@@ -317,7 +317,7 @@ Toutes les dépendances passent `cargo deny` avec le `deny.toml` de la racine, s
 exclusion (`tools/check.sh bench`) : `tokio` 1.54.1 (MIT), `mio` 1.2.5 (MIT), `nix` 0.32.0
 (MIT), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0), `serde_json` 1.0.154 (MIT OR Apache-2.0).
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

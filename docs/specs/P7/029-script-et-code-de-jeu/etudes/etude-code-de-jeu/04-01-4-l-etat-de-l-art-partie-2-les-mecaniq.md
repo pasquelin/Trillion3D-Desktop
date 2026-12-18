@@ -29,7 +29,7 @@ imposé. Chaque mécanique est un module au sens de DEC-101.
   plus une extension « anti-occlusion » (source : billet de blog, de seconde main). Je n'ai
   pas trouvé de présentation de leur architecture de mélange : **non vérifié**.
 - Une caméra de moteur peut empiler des modificateurs de longueur de bras (source : billet
-  technique du fabricant d'Unreal, « Six ingredients for a dynamic third person camera »,
+  technique du fabricant de l'app de référence, « Six ingredients for a dynamic third person camera »,
   qui s'appuie sur le talk de Nesky).
 
 **Ce que le moteur doit offrir (inférence).**
@@ -85,8 +85,8 @@ La physique du déplacement (capsule, marches, pentes, plateformes mobiles) est 
   touches, boutons et axes, des *modificateurs* (zone morte, inversion, mise à l'échelle) et
   des *conditions* (maintenu, tap, combinaison) ; contextes empilables par priorité,
   consommation globale ; versions suivant celles de Bevy. **La crate se dit elle-même
-  « inspirée de l'Enhanced Input d'Unreal »** (source : sa description) : la structure en
-  contextes, actions, modificateurs et conditions vient donc d'Unreal ; elle est à
+  « inspirée de l'Enhanced Input de l'app de référence »** (source : sa description) : la structure en
+  contextes, actions, modificateurs et conditions vient donc de l'app de référence ; elle est à
   signaler et, selon `AGENTS.md`, **nous n'en prenons ni les noms ni le découpage tel quel**.
   Le besoin est général (états d'entrée, valeurs filtrées, déclenchement selon la durée) et
   nous le couvrons avec nos propres noms. Licence : **non vérifié**.
@@ -158,11 +158,11 @@ précis) :
 
 - **Version dans chaque sauvegarde, chaîne de migration N vers N+1** appliquée dans l'ordre à
   la lecture, test avec une sauvegarde de chaque version passée (source : Save System Pro,
-  Unity ; guides Unreal et Unity). Une sauvegarde écrite par une version **plus récente**
+  Unity ; guides de l'app de référence et Unity). Une sauvegarde écrite par une version **plus récente**
   doit être refusée avec un message clair, et une sauvegarde migrée n'est réécrite qu'à la
-  prochaine sauvegarde (source : wiki d'Ultimate Save System) ; chez Unreal, la migration
+  prochaine sauvegarde (source : wiki d'Ultimate Save System) ; chez l'app de référence, la migration
   doit être réécrite sur disque faute de quoi elle rejoue à chaque lancement (source :
-  billet de uhiyama-lab, sur le jeu de sauvegarde d'Unreal).
+  billet de uhiyama-lab, sur le jeu de sauvegarde l'app de référence).
 - **Format** : un format texte tolère mieux le glissement de version (sections inconnues
   sautées, défauts) qu'un binaire brut (source : synthèse des notes de Tim Cain, sur un
   miroir de wiki).
@@ -218,7 +218,7 @@ contrôle.
 - **La quête comme machine à états** : cinq états qui ne vont qu'en avant (inconnue,
   mentionnée, acceptée, accomplie, terminée) plus un drapeau « ratée » (source : wiki qui cite
   Tim Cain, talk non confirmé) ; une quête graphe à quatre états (bloquée, disponible, active,
-  terminée) chez un système de quêtes pour Unreal (source : page de ce système).
+  terminée) chez un système de quêtes pour l'app de référence (source : page de ce système).
 - **Quêtes en données interprétées par un système générique**, avec un identifiant unique
   par quête et une table état par identifiant dans la sauvegarde ; chaque système exporte
   son état en dictionnaire et le restaure depuis un dictionnaire ; les ressources sont
@@ -256,7 +256,7 @@ N objets », quête de suite d'étapes.
 
 **Ce qui est publié** (source : documentation publique d'Epic sur son système de capacités,
 une présentation de 2016 et un portage Unity open source trouvés ; ce sont des documents
-d'Unreal, pour **comparer**, pas pour imiter) :
+de l'app de référence, pour **comparer**, pas pour imiter) :
 
 - Des *attributs* numériques groupés en ensembles, avec une valeur de **base** et une valeur
   **courante** ; des *modificateurs* additifs, multiplicatifs ou de remplacement.
@@ -309,7 +309,7 @@ empilement borné, bouclier, soin périodique, rechargement.
 - Bevy distingue messages tamponnés (lus en différé par plusieurs systèmes) et événements
   d'observateur (poussés, ciblés, propagés) ; la refonte de 2025 vise à ne plus les mélanger
   (source : tutoriel et PR de conception). Aucun banc trouvé.
-- La spec Unreal (§6, §9) relève les liaisons « par nom de chaîne » comme un défaut (SCR-F7,
+- La spec de l'app de référence (§6, §9) relève les liaisons « par nom de chaîne » comme un défaut (SCR-F7,
   CL-7).
 
 **Ce que le moteur doit offrir (inférence).** Trois sortes, jamais mêlées :

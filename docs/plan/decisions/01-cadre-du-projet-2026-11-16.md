@@ -6,7 +6,7 @@ Index : [decisions.md](../decisions.md)
 ### Cadre du projet (2026-11-16)
 - **DEC-001** : machine de référence = MacBook Pro M2 Max, Metal prioritaire et mesuré (`regles/08`). Détail : archive.
 - **DEC-002** : la préparation livre docs, arborescence, squelette Cargo et CI, sans logique Rust. Détail : archive.
-- **DEC-003** : les specs de lecture d'Unreal sont rédigées dès la préparation ; chaque chantier commence par relire ses specs. Détail : archive.
+- **DEC-003** : les specs de lecture de l'app de référence sont rédigées dès la préparation ; chaque chantier commence par relire ses specs. Détail : archive.
 - **DEC-004** : consignes d'agents en deux formes : briefs Markdown (source de vérité) et configuration Claude Code qui y renvoie. Détail : archive.
 - **DEC-006** : remplacée par DEC-084.
 - **DEC-046** : remplacée par DEC-084.
@@ -17,14 +17,14 @@ Index : [decisions.md](../decisions.md)
 - **DEC-058** : le moteur s'appelle Trillion3D Desktop, crates préfixées `t3dd_` ; « Trillion3D » seul = moteur web et son éditeur. Remplace DEC-008. Détail : archive.
 - **DEC-059** : documentation de développement en français (provisoire, supprimée à la fin) ; documentation d'utilisation en anglais (`docs/help/`) ; code en anglais. Remplace DEC-007. Détail : archive.
 
-### Unreal : une référence, jamais un modèle
-- **DEC-017** : Unreal est une base d'étude que tout agent peut lire ; on ne fait jamais pareil, on fait toujours mieux, mesure à l'appui. Renverse DEC-011. Détail : archive.
-- **DEC-018** : nos noms partout ; aucun nom ni référence Unreal dans le moteur ; contrôle automatique. Détail : archive.
+### L'app de référence : une référence, jamais un modèle
+- **DEC-017** : l'app de référence est une base d'étude que tout agent peut lire ; on ne fait jamais pareil, on fait toujours mieux, mesure à l'appui. Renverse DEC-011. Détail : archive.
+- **DEC-018** : nos noms partout ; aucun nom ni référence de l'app de référence dans le moteur ; contrôle automatique. Détail : archive.
 - **DEC-027** : la couche GPU s'appelle « gpu » (crates `t3dd_gpu*`, `gpu.md`) ; « RHI » ne désigne rien dans le moteur. Détail : archive.
 - **DEC-035** : le mot « cook » est gardé pour la préparation des assets (terme du métier). Détail : archive.
-- **DEC-037** : Unreal reste une référence, pas un projet à copier, y compris à travers Trillion3D : ce que celui-ci en tient (noms, valeurs par défaut, architecture lumière indirecte et ombres) ne se reprend pas (`regles/11` T3D-10, T3D-11). Détail : archive.
-- **DEC-050** : Unreal 5.8 tourne sur la machine de référence ; un agent prépare les scènes de comparaison en P2, le mainteneur les lance. Ferme O-10. Détail : archive.
-- **DEC-056** : licence du source Unreal vérifiée par le mainteneur : démarche compatible. Ferme O-5. Détail : archive.
+- **DEC-037** : l'app de référence reste une référence, pas un projet à copier, y compris à travers Trillion3D : ce que celui-ci en tient (noms, valeurs par défaut, architecture lumière indirecte et ombres) ne se reprend pas (`regles/11` T3D-10, T3D-11). Détail : archive.
+- **DEC-050** : l'app de référence tourne sur la machine de référence ; un agent prépare les scènes de comparaison en P2, le mainteneur les lance. Ferme O-10. Détail : archive.
+- **DEC-056** : licence du source de l'app de référence vérifiée par le mainteneur : démarche compatible. Ferme O-5. Détail : archive.
 
 ### Les règles du moteur
 - **DEC-005** : règle n°3, tout est pilotable : toute action jouable depuis un terminal, par MCP et par UTCP (`regles/09`, C-8). Détail : archive.
@@ -52,7 +52,7 @@ Index : [decisions.md](../decisions.md)
 - **DEC-021** : le build d'un jeu passe par l'outillage Rust, une commande, sans système de build externe (P7). Détail : archive.
 
 ### Trillion3D
-- **DEC-057** : Trillion3D sert au web et donne des notions ; le natif doit être bien plus puissant et meilleur qu'Unreal dans tous les cas ; on ne bride qu'à l'export. Précise DEC-028. Détail : archive.
+- **DEC-057** : Trillion3D sert au web et donne des notions ; le natif doit être bien plus puissant et meilleur que l'app de référence dans tous les cas ; on ne bride qu'à l'export. Précise DEC-028. Détail : archive.
 - **DEC-028** : les difficultés rencontrées dans Trillion3D (LOD, HLOD, triangles, reflets, lumière indirecte) servent de notions, pas de plafond ; niveaux de rendu comme lui. Détail : archive.
 - **DEC-019** : l'interface suit le style de Trillion3D (style, pas noms). Amendée par DEC-081. Détail : archive.
 - **DEC-041** : pour le web, la logique de jeu en Rust est compilée en WebAssembly, pas traduite en TypeScript. Détail : archive.
@@ -60,7 +60,7 @@ Index : [decisions.md](../decisions.md)
 - **DEC-038** : la licence de Trillion3D ne bloque rien (le mainteneur en est propriétaire) ; à revoir si diffusion à des tiers. Détail : archive.
 
 ### Organisation
-- **DEC-009** : chemins et noms de symboles Unreal jamais versionnés (`.ue-ref/`, ignoré par git). Détail : archive.
+- **DEC-009** : chemins et noms de symboles de l'app de référence jamais versionnés (`.ue-ref/`, ignoré par git). Détail : archive.
 - **DEC-012** : le socle de commande (registre, terminal, MCP, UTCP) est conçu en P1 (`commandes.md`). Détail : archive.
 - **DEC-013** : les crates de P0 sont dispensées de la porte « design validé » ; toutes les autres y sont soumises. Détail : archive.
 - **DEC-014** : rapports dans `docs/plan/RAPPORT-Px.md`. Détail : archive.
@@ -81,14 +81,14 @@ Index : [decisions.md](../decisions.md)
 - **DEC-065** : chantier P3c « image complète » : ombres classiques, ciel et atmosphère, nuages et brouillard, post-traitement, transparence. Détail : archive.
 - **DEC-066** : le format de scène est conçu en P1 avec l'ECS (`scene.md`) ; le format cuit suit en P4. Détail : archive.
 - **DEC-067** : le code livré n'est pas lisible : exécutable natif sans interpréteur, symboles retirés, web en WebAssembly, moteur en dépôt privé. Détail : archive.
-- **DEC-068** : lancer Unreal est permis pour comprendre, lecture et exécution seulement : rien n'en sort (`regles/06`). Détail : archive.
-- **DEC-069** : Unreal est le minimum : toujours plus d'images par seconde que lui, en moyenne comme sur le 1 % le plus lent (plancher « strictement plus » ; cible le double, lue sur la moyenne, publiée sans faire échouer un chantier) pour une image plus belle (C-10, C-11) ; la vitesse ne se compare qu'à qualité égale ou supérieure. O-18. Détail : archive.
+- **DEC-068** : lancer de l'app de référence est permis pour comprendre, lecture et exécution seulement : rien n'en sort (`regles/06`). Détail : archive.
+- **DEC-069** : l'app de référence est le minimum : toujours plus d'images par seconde que lui, en moyenne comme sur le 1 % le plus lent (plancher « strictement plus » ; cible le double, lue sur la moyenne, publiée sans faire échouer un chantier) pour une image plus belle (C-10, C-11) ; la vitesse ne se compare qu'à qualité égale ou supérieure. O-18. Détail : archive.
 - **DEC-070** : toutes les techniques les plus récentes : la liste du brief est un plancher ; chaque design fait l'état de l'art daté, sources citées, mesure à l'appui. Détail : archive.
-- **DEC-071** : on ne copie pas, y compris à travers le code de Trillion3D : rien de ce qu'il tient d'Unreal (nom, valeur, architecture, code) n'entre ; une crate partiellement reprise d'Unreal ne s'importe pas telle quelle. Détail : archive.
+- **DEC-071** : on ne copie pas, y compris à travers le code de Trillion3D : rien de ce qu'il tient de l'app de référence (nom, valeur, architecture, code) n'entre ; une crate partiellement reprise de l'app de référence ne s'importe pas telle quelle. Détail : archive.
 - **DEC-072** : maths communes : une seule crate `t3dd_math`, aucune autre ne dépend d'une bibliothèque de maths. Détail : archive.
-- **DEC-073** : une origine non établie est un indice permis (à mesurer) ; ce qui est établi venir d'Unreal n'est jamais repris. Détail : archive.
+- **DEC-073** : une origine non établie est un indice permis (à mesurer) ; ce qui est établi venir de l'app de référence n'est jamais repris. Détail : archive.
 - **DEC-074** : C-11 se mesure en P3c, P6 et P10 ; en P3 captures côte à côte et C-11 « non mesuré ». Détail : archive.
-- **DEC-075** : l'image de référence est le rendu hors temps réel d'Unreal ; P2 l'essaie, sinon le mainteneur choisit. Détail : archive.
+- **DEC-075** : l'image de référence est le rendu hors temps réel de l'app de référence ; P2 l'essaie, sinon le mainteneur choisit. Détail : archive.
 - **DEC-076** : allocateur de test : une bibliothèque éprouvée d'abord, sinon une crate-frontière dédiée inscrite par le mainteneur. Détail : archive.
 - **DEC-077** : l'export web lance le compilateur d'assets de Trillion3D comme programme séparé, rien n'en est lié ni copié. Détail : archive.
 
@@ -96,7 +96,7 @@ Index : [decisions.md](../decisions.md)
 - **DEC-078** : chaque livraison de code passe par une relecture complète (`/full-review`) par des agents qui n'en ont rien écrit, lancée par celui qui a lancé l'auteur ; corrections relues ; s'ajoute à la conformité. Détail : archive.
 - **DEC-079** : l'agent qui conduit est autonome : il committe sur `develop` règles, plan, état, designs, rapports, fusionne un lot relu (relecture complète, conformité, contrôles) et lance le suivant sans demander ; les portes STOP restent au mainteneur. Amende DEC-062. Détail : archive.
 - **DEC-080** : en relecture, les performances sont prioritaires : un défaut de performance se corrige avant de rendre, jamais en note ; gain annoncé mesuré par commande rejouable ou dit non mesuré ; `unsafe` en dernier recours (DEC-086). Détail : archive.
-- **DEC-081** : l'interface de l'éditeur est celle de l'éditeur web : mêmes panneaux, disposition, composants, style, libellés (un libellé tiré d'Unreal se signale à la porte) ; identifiants de code à nous ; seul le menu diffère (DEC-272). Détail : archive.
+- **DEC-081** : l'interface de l'éditeur est celle de l'éditeur web : mêmes panneaux, disposition, composants, style, libellés (un libellé tiré de l'app de référence se signale à la porte) ; identifiants de code à nous ; seul le menu diffère (DEC-272). Détail : archive.
 - **DEC-082** : le lot suivant démarre pendant la relecture du précédent s'il n'en dépend pas ; fusions dans l'ordre ; l'agent qui conduit raccorde les inscriptions communes du workspace. Détail : archive.
 - **DEC-083** : `unsafe` seulement si l'on ne peut pas faire autrement : trois écrits (recherche web d'une solution sans, pourquoi chaque piste ne convient pas, ce que l'`unsafe` enveloppe) ; dans une crate-frontière avec `// SAFETY:` et tests. Détail : archive.
 - **DEC-084** : modèles des sous-agents nommés à chaque lancement : `opus` code et relectures, `sonnet` recherche, travail mécanique et textes lus par une personne, `haiku` petite tâche sans jugement ; jamais le modèle de la session principale (`fable`), donc jamais de fork. Remplace DEC-046, reprend DEC-006. Détail : archive.
@@ -106,7 +106,7 @@ Index : [decisions.md](../decisions.md)
 - **DEC-088** : toute question pour le mainteneur se pose par questionnaire avec options ; portes STOP au mainteneur ; « Mesurer avant la porte ». Détail : archive.
 - **DEC-089** : `develop` pour le développement, `main` branche de la CI : `develop` poussée après chaque lot ; à la fin de chaque chantier, avant la porte, fusionner `develop` dans `main`, pousser, regarder la CI et corriger ; jamais de push forcé ni de branche de lot poussée. Amende DEC-062, 079, 082, 085. Détail : archive.
 - **DEC-090** : mainteneur absent : l'agent ne pose pas de question, cherche dans les specs, à défaut comment font les autres applications 3D, choisit et consigne dans `ETAT.md` et le rapport ; portes STOP inchangées. Détail : archive.
-- **Licence d'Unreal** : la question ne se pose pas (on ne copie pas, on fait mieux) ; les agents n'y reviennent pas (R-1).
+- **Licence de l'app de référence** : la question ne se pose pas (on ne copie pas, on fait mieux) ; les agents n'y reviennent pas (R-1).
 
 ### À la porte de P0 et au lancement de P1 (2026-11-17)
 - **DEC-091** : accord sur le rapport de P0 : STOP-P0 franchie, P1 lancé. Détail : archive.

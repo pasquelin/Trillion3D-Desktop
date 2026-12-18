@@ -90,7 +90,7 @@ objet racine est une instance de la base : aucune notion de plus.
 **Une surcharge est explicite et gardée, même égale à la source.** Mettre une valeur égale à la
 source n'efface pas la surcharge : l'auteur a **fixé** la valeur, et elle ne suivra plus la
 source. Retirer une surcharge se fait par commande (`scene.override.remove`), qui la rend à la
-source. Unreal écarte une surcharge égale à son parent et ne sait pas « fixer » une valeur
+source. L'app de référence écarte une surcharge égale à son parent et ne sait pas « fixer » une valeur
 (`OBJ-F33`, B.5.g de la spec) ; USD distingue les opinions, mais sans liste d'orphelines.
 
 **L'identité d'un objet dans une instance.** Un objet de la composition a son identité
@@ -104,7 +104,7 @@ Conséquences :
   déplacement de l'objet dans la source (ses identifiants ne changent pas) ;
 - dupliquer l'instance donne une identité neuve à la copie, donc des identités dérivées neuves
   pour son contenu ; ses surcharges, écrites en identifiants d'origine, restent valables ;
-- on surcharge **à toute profondeur** depuis l'instance extérieure (Unreal : un niveau
+- on surcharge **à toute profondeur** depuis l'instance extérieure (l'app de référence : un niveau
   d'imbrication à la fois, `OBJ-F33`).
 
 **Quand la source change.**
@@ -119,7 +119,7 @@ Conséquences :
 | une valeur que l'instance a fixée change dans la source | l'instance garde sa valeur (c'est le sens de « fixée ») |
 | le document source disparaît ou ne s'ouvre pas | l'instance est projetée vide (une entité seule, à sa place) ; ses surcharges sont gardées ; `scene.document_not_found` ou l'erreur d'ouverture de la source |
 
-Unreal élague en silence les surcharges d'un objet retiré de la source, et retire avec une seule
+L'app de référence élague en silence les surcharges d'un objet retiré de la source, et retire avec une seule
 ligne de journal celles d'un composant hérité supprimé (CL-25, CL-28) ; rien de cela n'existe ici.
 
 **Détacher** une instance (`scene.instance.set {detach: true}`) remplace l'instance par une copie

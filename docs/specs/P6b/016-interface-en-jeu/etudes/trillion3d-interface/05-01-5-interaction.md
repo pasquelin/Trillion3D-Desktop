@@ -5,7 +5,7 @@ Index : [trillion3d-interface.md](../trillion3d-interface.md)
 
 ### 5.1 Vue 3D : navigation
 
-- **Profils de navigation** (`shared/domain/navigationPreset.ts` ; le profil `unreal` porte le nom d'Unreal et en reprend les gestes et touches, comme `unity`, `blender` et `roblox` reprennent ceux de leurs logiciels) : `studio` (défaut), `unreal`,
+- **Profils de navigation** (`shared/domain/navigationPreset.ts` ; le profil `l'app de référence` porte le nom de l'app de référence et en reprend les gestes et touches, comme `unity`, `blender` et `roblox` reprennent ceux de leurs logiciels) : `studio` (défaut), `l'app de référence`,
   `unity`, `blender`, `roblox`, `custom`. Geste = (bouton, touche tenue : Alt/Maj/Ctrl).
   Profil `studio` : **orbite = Alt + glisser gauche** ; **panoramique = bouton milieu** ou Maj + Alt +
   gauche ; **zoom (dolly) = Alt + glisser droit** ; **marche/vol = glisser gauche simple** (la souris
@@ -35,7 +35,7 @@ Index : [trillion3d-interface.md](../trillion3d-interface.md)
 ### 5.3 Manipulateurs
 
 - Outils (`scene.select/translate/rotate/scale`) : V sélectionner ; **G déplacer, R pivoter, S échelle** par
-  défaut du profil `studio`, **W/E/R** dans les profils `unity`/`unreal` (`UNITY_TOOLS`) ; T/K/⇧U si le vol est
+  défaut du profil `studio`, **W/E/R** dans les profils `unity`/`l'app de référence` (`UNITY_TOOLS`) ; T/K/⇧U si le vol est
   permanent (Roblox). Le guide en français dit W/E/R : `[à vérifier]` (le registre `commandRegistry.ts`
   donne G/R/S ; le guide est probablement antérieur).
 - Repère monde / local (L), **aimantation** (M) avec pas réglables : déplacement

@@ -83,9 +83,9 @@ Ce que la lecture rend plus suspect (inférence ; à confirmer par l'essai de l'
   hauteur), contre la précision relative d'un `f32` (~6e-8, source : norme IEEE 754) : marge large
   aux hauteurs courantes ; **non vérifié** au-delà de quelques kilomètres de hauteur.
 
-## 3. Comment fait Unreal (partie qui l'étudie)
+## 3. Comment fait l'app de référence (partie qui l'étudie)
 
-Lu : le fichier de l'éditeur d'Unreal qui dessine la grille du niveau (UE 5.8, lecture locale du
+Lu : le fichier de l'éditeur de l'app de référence qui dessine la grille du niveau (UE 5.8, lecture locale du
 2026-12-15 ; son chemin est dans `.ue-ref/lecture/`) ; ses fichiers de matière de la grille sont
 binaires : **non lus**, leur contenu est une inférence d'après leurs noms.
 
@@ -106,7 +106,7 @@ binaires : **non lus**, leur contenu est une inférence d'après leurs noms.
 - Aucun anticrénelage temporel propre à la grille dans ce code : il dépend de celui de la vue
   (**non vérifié** pour la matière).
 
-Ce qu'il faut dépasser (inférence) : Unreal compte sur le matériel et sur une opacité réglable ;
+Ce qu'il faut dépasser (inférence) : l'app de référence compte sur le matériel et sur une opacité réglable ;
 nous pouvons faire strictement mieux avec un filtre analytique par ligne, qui ne coûte presque rien
 puisque nous connaissons l'empreinte exacte du pixel.
 

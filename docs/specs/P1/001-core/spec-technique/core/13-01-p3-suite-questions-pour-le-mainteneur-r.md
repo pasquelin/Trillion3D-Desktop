@@ -17,7 +17,7 @@ tranchées aussi (DEC-224, au début du §13) : **il ne reste aucune question au
 
    **Réponse du mainteneur (2026-11-17, DEC-109)** : (b). Si le banc des maths la garde, il
    la verse dans ce dépôt, dans `t3dd_math`, sous nos noms et nos règles, chaque emprunt relu
-   et rien de ce qu'elle tient d'Unreal ; elle n'est ni publiée sous licence libre ni prise
+   et rien de ce qu'elle tient de l'app de référence ; elle n'est ni publiée sous licence libre ni prise
    en dépendance.
 
    **Remplacée par DEC-122 (2026-11-17, sur les résultats de `prep-maths`)** : rien n'est

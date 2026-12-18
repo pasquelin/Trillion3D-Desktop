@@ -44,7 +44,7 @@ couches de données (jour/nuit, quête, variante) se superposent ; des niveaux d
 (HLOD) remplacent un groupe de cellules par une version simple.
 
 **Qui le fait.**
-- *World Partition d'Unreal* : grille régulière, un fichier par acteur pour l'édition, HLOD
+- *World Partition de l'app de référence* : grille régulière, un fichier par acteur pour l'édition, HLOD
   construits au cook, activation sur le fil de jeu **source** (spec `monde.md`, §14). Barre à
   dépasser, pas modèle.
 - *Minecraft* : régions de 32 × 32 morceaux, table d'adresses en tête, secteurs de 4 Kio,
@@ -417,7 +417,7 @@ physique après une retouche.
 - **3D Tiles 1.1** (2.1), libre de redevance, glTF direct, tuilage implicite, métadonnées **source**
   (OGC).
 - **cesium-native** : bibliothèque C++ sous Apache-2.0 : sélection de tuiles, cache, décodage,
-  calculs sur l'ellipsoïde WGS84 ; elle sert de base à Cesium pour Unreal, Unity, Omniverse et
+  calculs sur l'ellipsoïde WGS84 ; elle sert de base à Cesium pour l'app de référence, Unity, Omniverse et
   O3DE ; l'interface n'a pas de garantie de compatibilité avant la version 1.0 **source** (dépôt,
   lu le 2026-11-18). C'est du C++ : **nous ne la lions pas** (AGENTS.md : tout en Rust) ; elle sert
   de comparaison et de référence de tests.

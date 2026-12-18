@@ -45,7 +45,7 @@ tranches que la piste paie à chaque pas, D13). La réservation ne coûte que 12
 entité au nœud S4, découpés en tranches sous budget, et un délai : un lot de service de la piste
 entre la première tranche réservée et le premier remplissage, **une fois par chargement**, puisque
 les tranches suivantes se recouvrent avec le remplissage. Le délai est compté dans B9 (ouvrir face à
-Unreal) `[à mesurer : bench/cmp-scene-files, B9]`. Un chargement annulé rend ses réservations
+L'app de référence) `[à mesurer : bench/cmp-scene-files, B9]`. Un chargement annulé rend ses réservations
 restantes (génération avancée, `ecs.md` §3.3). Une édition qui crée des objets à la frontière
 réserve dans la même frontière, dans la tranche de son tampon d'édition (capacité gardée) ; une piste
 qui reçoit un **paquet** (§3.15) réserve elle-même, à sa frontière ou à son nœud S4.
@@ -108,7 +108,7 @@ service (point 2 du tour d'accord).
 
 **Rien ne bloque une frame** (D13, T-LAT-6) : les étapes 2 à 6 et 8 tournent hors de toute étape ;
 une piste ne voit que les nœuds S4 des étapes 7 et 9, bornés en **durée**, contrôlés entre deux
-groupes (un groupe est petit : un objet et son sous-arbre). Unreal borne la mise en place par un
+groupes (un groupe est petit : un objet et son sous-arbre). L'app de référence borne la mise en place par un
 nombre d'objets entre deux contrôles d'échéance : un objet lourd dépasse (CL-34).
 
 **Des travaux de fond écrits en pas, pour que toute la machine charge** (`ordonnanceur.md` §3.13,

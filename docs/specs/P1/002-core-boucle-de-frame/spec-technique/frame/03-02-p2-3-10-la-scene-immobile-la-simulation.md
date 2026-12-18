@@ -154,12 +154,12 @@ pas, 0,52 ms) : `auto` ≈ 4,2 + 2 + 2,5 + 0 ≈ 8,7 ms avant le rendu, contre �
 ≈ 13,3 ms : 120 pas par seconde retirent environ 4,6 ms, surtout sur l'attente de la frontière
 (T_s/2). Ces chiffres sont des sommes de termes, pas des mesures ; d_s lui-même est mesuré.
 
-**Face à Unreal, d'après la spec** (`core-boucle-de-frame.md`, sections 4 et 6, CL-9 ; rien n'est
+**Face à l'app de référence, d'après la spec** (`core-boucle-de-frame.md`, sections 4 et 6, CL-9 ; rien n'est
 mesuré) : les entrées sont pompées au début de la frame (attente moyenne d'une demi-frame), la
 caméra est mise à jour à la fin du tick du monde, le rendu de cette frame se fait pendant que le jeu
 calcule la suivante (le jeu peut avoir une frame d'avance sur le rendu), et la soumission au GPU
 peut avoir deux frames de recouvrement dans le mode par défaut ; la spec conclut à une latence
-d'entrée de plus d'une frame, non mesurée. Unreal n'a pas le pas de retard de l'interpolation, mais
+d'entrée de plus d'une frame, non mesurée. L'app de référence n'a pas le pas de retard de l'interpolation, mais
 il a ces frames de recouvrement ; ce design n'en ajoute aucune côté simulation (les étages se
 recouvrent sans que l'image attende une frame de plus).
 
@@ -202,7 +202,7 @@ pas au moment où le moteur la lit ; l'interface de la présentation tardive re�
 d'affichage visée** de l'image (`LatePresentation::present`, §4). `presentation.md` définit le protocole de C-7 (marqueurs du moteur :
 horodatage de l'entrée par le système, horodatage de la présentation) et le banc
 `bench/latence`. Seuil proposé : **sur la même scène et à la même cadence d'images, latence
-médiane et p99 de l'entrée au premier effet visible plus faibles que celles d'Unreal**, pour la
+médiane et p99 de l'entrée au premier effet visible plus faibles que celles de l'app de référence**, pour la
 caméra et pour le personnage du joueur, avec les réglages par défaut. Si le seuil est manqué,
 l'ordre des remèdes est écrit : marge de D, puis présentation tardive par défaut pour le
 personnage. La cadence par défaut des pas n'est plus un remède : elle est déjà de 120 (DEC-116) ;
@@ -223,7 +223,7 @@ frontière ; P2 les tranche par la mesure.
 | cadence | pas en `realtime` ou `as_fast_as_possible` ; verrouillage de phase sur la sortie d'essai | cadence de l'écran, verrouillage sur l'instant de présentation, démarrage tardif d'une image |
 | attente du conducteur | `ParkWaiter` ; depuis la seconde passe, `HelperSleepWaiter`, le repli sûr de Windows, écrit et testé par la CI (§3.16) | `ParkWaiter` sur un thread dédié (recommandé) ou la boucle d'événements du système ; sous Windows, l'attente à minuteur haute résolution réveillable, par la crate-frontière de la plateforme, dossier préparé ici (§10, DEC-154) ; **l'attente du système avant la lecture de l'entrée** (objet d'attente de DXGI, `present_wait`, lien d'affichage de Metal, bibliothèque de rythme d'Android) |
 | entrées | aucune (des commandes) | lecture au plus tard, datation par numéro de pas au nœud 1, présentation tardive |
-| mesures | C-2, C-5 côté CPU, recouvrement des étages, retard des pas sur leur échéance, D et ses images affamées, coût de la boucle, rejeu exact, extraction à 10³ … 10⁶ | P2 : C-5 côté GPU, C-6, C-7 face à Unreal, à la cadence par défaut de 120 pas par seconde (DEC-116) ; P3 : C-6 face à Unreal et C-10 sur CMP-1 (`bench/cmp-objets-dynamiques`) |
+| mesures | C-2, C-5 côté CPU, recouvrement des étages, retard des pas sur leur échéance, D et ses images affamées, coût de la boucle, rejeu exact, extraction à 10³ … 10⁶ | P2 : C-5 côté GPU, C-6, C-7 face à l'app de référence, à la cadence par défaut de 120 pas par seconde (DEC-116) ; P3 : C-6 face à l'app de référence et C-10 sur CMP-1 (`bench/cmp-objets-dynamiques`) |
 
 **Instrumentation (reçu de P0, DEC-093).** Dans un build instrumenté, le conducteur est le seul à
 poser la marque de fin de frame du profileur : une par image quand un étage de sortie existe, une

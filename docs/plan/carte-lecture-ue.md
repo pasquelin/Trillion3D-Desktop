@@ -1,4 +1,4 @@
-# Carte de lecture du source Unreal
+# Carte de lecture du source de l'app de référence
 
 > Quels modules lire pour quel chantier. Niveau **module** uniquement : aucun nom de
 > fichier (règle n°1, §3). Les chemins précis sont dans `.ue-ref/`, hors dépôt.
@@ -22,9 +22,9 @@
 | P3 | `renderer-shading-et-eclairage` | Renderer (renderer différé, passe de base, grille de lumières, shading Nanite, Substrate et MegaLights en survol), Engine (matériaux au runtime) |
 | P3 | `upscaling-temporel` | Renderer (TSR, interface d'upscaler tiers, vecteurs de mouvement), Engine (résolution dynamique) |
 | P3b | `interface-en-jeu` | UMG, Slate, SlateCore, SlateRHIRenderer, Engine (viewport de jeu, widget placé dans le monde) ; à compléter : saisie de texte et méthodes de saisie, menus, glisser-déposer, arbres, styles |
-| P3b, P8 | `editeur` | UnrealEd (moteur d'éditeur, transactions, mode Play), LevelEditor, PropertyEditor, Slate, SlateCore, SlateRHIRenderer ; à compléter pour P3b : ancrage des panneaux, arbre de scène, manipulateurs, vues ; pour P8 : éditeurs d'assets, extensibilité |
+| P3b, P8 | `editeur` | L'app de référenceEd (moteur d'éditeur, transactions, mode Play), LevelEditor, PropertyEditor, Slate, SlateCore, SlateRHIRenderer ; à compléter pour P3b : ancrage des panneaux, arbre de scène, manipulateurs, vues ; pour P8 : éditeurs d'assets, extensibilité |
 | P3c | `ombres-ciel-et-image` (à écrire) | Renderer (ombres projetées et leur cache, atmosphère du ciel, brouillard de hauteur et volumétrique, nuages volumétriques, translucidité, chaîne de post-traitement : exposition, tons, bloom), Engine (composants de lumière, de ciel et de volume de post-traitement) |
-| P4 | `assets-registre-et-cook` | AssetRegistry, CoreUObject (sauvegarde de paquets), DerivedDataCache, cooker de UnrealEd, IoStore, PakFile, TargetPlatform |
+| P4 | `assets-registre-et-cook` | AssetRegistry, CoreUObject (sauvegarde de paquets), DerivedDataCache, cooker de l'app de référenceEd, IoStore, PakFile, TargetPlatform |
 | P4 | `assets-chargement-et-streaming` | CoreUObject (chargement asynchrone), Core (répartiteur d'I/O), PakFile, Engine (streaming de textures et de meshes) |
 | P5 | `physique` | PhysicsCore, Engine (moteur physique, collisions), Chaos (interfaces, cadre d'exécution), ChaosSolverEngine |
 | P6 | `monde` | Engine (World Partition, HLOD, instances de niveau, streaming de niveaux), Core (Large World Coordinates), Renderer en survol |
@@ -39,12 +39,12 @@
 
 ## Non couvert
 
-Systèmes d'Unreal qu'aucune spec ne lit encore. Particules (Niagara), terrain et végétation
+Systèmes de l'app de référence qu'aucune spec ne lit encore. Particules (Niagara), terrain et végétation
 ont désormais leur chantier (DEC-139 : P6b, P6c) : leur spec s'écrit au début de ce chantier.
 Sans chantier : séquenceur (la question O-3 est tranchée par DEC-170 : navigation et IA ont leur chantier, P6d) ; et localisation, plateformes en
 ligne.
 
-P8b (export web) n'a pas de spec d'Unreal : sa référence est Trillion3D.
+P8b (export web) n'a pas de spec de l'app de référence : sa référence est Trillion3D.
 
 ## Trillion3D
 
@@ -52,10 +52,10 @@ Trillion3D se lit aussi : c'est la cible de l'export web et une source de notion
 sont dans `docs/references/` ; `docs/regles/11-trillion3d.md` dit quel design
 lit laquelle.
 
-## Observer Unreal en marche
+## Observer de l'app de référence en marche
 
 Lire reste la méthode. Quand la lecture ne suffit pas à saisir un fonctionnement
-d'ensemble, lancer Unreal sur la machine de référence est permis (DEC-068) ; les règles
+d'ensemble, lancer de l'app de référence sur la machine de référence est permis (DEC-068) ; les règles
 sont dans `docs/regles/06-methode-lecture-ue.md`. Ce qu'on y observe entre dans la spec
 comme constat d'observation, en mots propres.
 

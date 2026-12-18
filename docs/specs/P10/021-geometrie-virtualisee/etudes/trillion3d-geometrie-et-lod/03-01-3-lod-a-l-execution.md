@@ -9,7 +9,7 @@ Index : [trillion3d-geometrie-et-lod.md](../trillion3d-geometrie-et-lod.md)
   `0` garde les feuilles exactes (« source »). Préréglages `LOD_QUALITY` : `source` 0 px, `high` 1 px,
   `balanced` 4 px. Les niveaux de qualité du moteur (`smooth`, `balanced`, `fine`, `max`,
   `cinematic`) **ne touchent pas** `pixelError` : ils écrivent seulement `cutViewDistanceScale`
-  (0,4 ; 0,6 ; 0,8 ; 1 ; 10 pour `cinematic`). Échelles de distance : classe 1, reprises d'Unreal ; noms de niveaux : classe 2, origine à établir (table 10.0 de l'étude des niveaux de rendu).
+  (0,4 ; 0,6 ; 0,8 ; 1 ; 10 pour `cinematic`). Échelles de distance : classe 1, reprises de l'app de référence ; noms de niveaux : classe 2, origine à établir (table 10.0 de l'étude des niveaux de rendu).
 - Seuil effectif = `pixelError / (biais d'upscale × échelle de qualité)`, avec :
   - biais d'upscale (`lodBiasFactor`, `cutLodBiasFollowsUpscale` vrai) : si le TAA reconstruit vers
     un affichage plus large, `min(largeur affichage / largeur rendue × 2^-cutLodBiasOffset,

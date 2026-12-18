@@ -1200,7 +1200,7 @@ demande.
   lignes » annoncée, parce qu'ils offrent aussi le parcours, la capacité et les tests ; leur
   forme est celle de la demande.
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

@@ -1535,7 +1535,7 @@ endroit) :
 | build à froid, incrémental | s | du lancement de Cargo à sa fin |
 | taille | octets | exécutable `release` |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : banc préparatoire de bibliothèques tierces.
 

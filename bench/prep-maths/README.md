@@ -670,7 +670,7 @@ T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
 | `agreeing_share` | part | décisions identiques à la référence (M6, M7) |
 | `comparisons[].ratio_b_over_a`, `verdict` | — | rapport des médianes ; `a faster`, `b faster` ou `in the noise` selon la règle de bruit |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

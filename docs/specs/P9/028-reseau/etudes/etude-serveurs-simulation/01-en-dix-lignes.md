@@ -85,7 +85,7 @@ la machine d'un seul développeur ne peut pas tester ?
 « tick » : 20, 30, 60 ou 128 fois par seconde). Chaque pas doit finir avant le suivant ; sinon la
 partie ralentit pour tout le monde.
 
-**Les chiffres publiés les plus solides** (tous du même éditeur, sur le moteur d'Unreal) :
+**Les chiffres publiés les plus solides** (tous du même éditeur, sur le moteur de l'app de référence) :
 
 | Fait | Valeur | Source et date |
 |---|---|---|
@@ -225,7 +225,7 @@ autre, doit garder son identité, son inventaire et son corps, sans doublon ni p
   `Reserved` avec une date d'expiration `reservedUntil` : un serveur réservé n'est pas supprimé
   [source : référence de l'API Agones, via recherche].
 
-**Reprise d'un joueur** (DEC-302 point 4) : la spec d'Unreal ne lit aucune reprise au-delà du
+**Reprise d'un joueur** (DEC-302 point 4) : la spec de l'app de référence ne lit aucune reprise au-delà du
 changement d'adresse ; un client qui coupe puis revient devient un nouveau joueur
 (`docs/specs/P9/028-reseau/etude-reference.md`, flux 7, point 14) [source]. Les services du marché font de la reprise une
 **réservation avec expiration** [inférence appuyée sur GameLift et Agones]. Notre durée est donc
@@ -476,7 +476,7 @@ incertains avant le design de `serveurs.md`.
 4. **La pertinence est aussi un rempart** : le filtre de pertinence par cellule du design de P9
    sert à ne pas envoyer ce qu'un client ne doit pas voir (§2.7 point 1), avec une **avance
    supérieure au ping** et des **conteneurs d'effets** qui rejouent un effet à la réapparition.
-   Ce qui bat l'existant : le filtre d'Unreal est un filtre de **distance** ; la visibilité y
+   Ce qui bat l'existant : le filtre de l'app de référence est un filtre de **distance** ; la visibilité y
    est déclarée par le client et crue par le serveur (spec, flux 9) ; DEC-302 corrige le second
    point, et ce filtre le premier. Version 1 **vivante, par cellule**, sans table précalculée
    avant l'avis sur le brevet.

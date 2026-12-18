@@ -259,13 +259,13 @@ L'ancienne section demandait huit conditions pour qu'un même agent pilote indif
 
 ---
 
-## Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+## Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 
-Une part du vocabulaire des actions et des objets édités vient d'Unreal Engine, comme la disposition de l'éditeur (voir l'étude de l'interface). Ce que les audits de l'éditeur établissent ne se reprend pas dans Trillion3D Desktop (DEC-037, DEC-071, T3D-10) ; Trillion3D est en train de le renommer.
+Une part du vocabulaire des actions et des objets édités vient de l'app de référence, comme la disposition de l'éditeur (voir l'étude de l'interface). Ce que les audits de l'éditeur établissent ne se reprend pas dans Trillion3D Desktop (DEC-037, DEC-071, T3D-10) ; Trillion3D est en train de le renommer.
 
 - **Établi** (classe 1) : les familles et objets `landscape`, `foliage` et `levelSequence` (audits du paysage, de la végétation et du séquenceur de l'éditeur, qui les comparent à l'éditeur de référence), ainsi que les noms de panneaux et de modes décrits dans l'étude de l'interface.
-- **Origine à établir** (classe 2, des indices permis, T3D-9) : `level.*`, `actor` / `level.addActor`, `pawn`, `dataTable`, `physicsAsset`, `hlodLayer` ; les espèces d'acteurs `playerStart`, `springArm`, `bodyCapsule`, `cameraRail`, `cameraCrane`. Plusieurs sont des noms publics d'Unreal, ce que le source ne dit pas lui-même ; le design n'en a de toute façon pas l'usage, puisque Desktop nomme ses actions lui-même (DEC-060).
-- **Verbes et conventions** (`add`, `update`, `set`…) : génériques, pas d'Unreal.
+- **Origine à établir** (classe 2, des indices permis, T3D-9) : `level.*`, `actor` / `level.addActor`, `pawn`, `dataTable`, `physicsAsset`, `hlodLayer` ; les espèces d'acteurs `playerStart`, `springArm`, `bodyCapsule`, `cameraRail`, `cameraCrane`. Plusieurs sont des noms publics de l'app de référence, ce que le source ne dit pas lui-même ; le design n'en a de toute façon pas l'usage, puisque Desktop nomme ses actions lui-même (DEC-060).
+- **Verbes et conventions** (`add`, `update`, `set`…) : génériques, pas de l'app de référence.
 - **Du mainteneur** (classe 3, notions à peser, T3D-2) : le mécanisme (registre unique, une action égale un pas d'annulation, document comme vérité, porte qui ne lève jamais, pont, gardes de CI).
 
 ---

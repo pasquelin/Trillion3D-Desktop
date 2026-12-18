@@ -3,7 +3,7 @@ Index : [core.md](../core.md)
 
 ## Contraintes communes
 
-- **Aucune logique du moteur, aucun `unsafe`, aucun nom d'Unreal.** Seuls des appels aux
+- **Aucune logique du moteur, aucun `unsafe`, aucun nom de l'app de référence.** Seuls des appels aux
   bibliothèques candidates et à la plateforme. Là où une candidate n'offre pas la boucle
   telle quelle, le banc écrit la **boucle de référence la plus courte** avec les opérations
   de la candidate (une dizaine de lignes, nommée `reference_*`), la même pour toutes les

@@ -196,7 +196,7 @@ Pages vivantes lues le 18 novembre 2026, sauf mention. [S0] : specs et études d
 - [S29] Vulkan specification, « Sparse Resources ».
 - [S30] J.M.P. van Waveren, « Software Virtual Textures », id Software, 25 février 2012.
 - [S31] Sean Barrett, « Sparse Virtual Textures », GDC 2008, silverspaceship.com/src/svt/
-- [S32] Epic Games, documentation « Streaming Virtual Texturing ».
+- [S32] l'éditeur de l'app de référence, documentation « Streaming Virtual Texturing ».
 - [S33] Unity, documentation « Streaming Virtual Texturing » (Unity 6.6).
 - [S34] Dépôt facebook/zstd.
 - [S35] Dépôt lz4/lz4 (lzbench v2.4.1).
@@ -219,7 +219,7 @@ Pages vivantes lues le 18 novembre 2026, sauf mention. [S0] : specs et études d
 - [S52] Godot, « Import process ».
 - [S53] Bazel, « Remote caching ».
 - [S54] Dépôt NativeLink/nativelink.
-- [S55] Epic Games, « Zen Storage Server » (UE 5.9).
+- [S55] l'éditeur de l'app de référence, « Zen Storage Server » (UE 5.9).
 - [S56] lib.rs, `blake3`.
 - [S57] lib.rs, `rkyv`.
 - [S58] lib.rs, `zerocopy`.

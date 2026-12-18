@@ -1,4 +1,4 @@
-# trillion3d-interface — 9. Propositions et questions pour Trillion3D Desktop … 9.3 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+# trillion3d-interface — 9. Propositions et questions pour Trillion3D Desktop … 9.3 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 Index : [trillion3d-interface.md](../trillion3d-interface.md)
 
 ## 9. Propositions et questions pour Trillion3D Desktop
@@ -38,14 +38,14 @@ Chaque `EX-#` est une proposition de l'agent lecteur, que le design pèse ; aucu
   de 48 px** (boutons de 36 px, glyphes 22) sur les bords gauche et droit, et cinq zones (gauche, droite, haut, bas-gauche,
   bas-droite) à **deux moitiés** dont les panneaux se relaient par le rail, avec poignées de redimensionnement bornées
   (centre jamais écrasé).
-- **EX-10.** Proposition : la disposition par défaut d'une scène telle que Trillion3D la fait (outil de placement à gauche ; arbre des acteurs en haut à droite et détails en dessous ; navigateur de contenu en bas à gauche ; vue 3D au centre ; zone du bas à droite déclarée mais fermée) vient d'Unreal et **ne se reprend pas** (§ 9.3) : le design décide la sienne. Deux éléments ne viennent pas de là : Jouer et Arrêter au bout de la barre d'aimantation est une règle du mainteneur (`AGENTS.md` de l'éditeur), une notion à peser ; les largeurs d'ouverture 260 / 460 / 380 et le minimum 140 sont d'origine à établir, des indices à mesurer. Les panneaux de Desktop portent des noms à nous.
+- **EX-10.** Proposition : la disposition par défaut d'une scène telle que Trillion3D la fait (outil de placement à gauche ; arbre des acteurs en haut à droite et détails en dessous ; navigateur de contenu en bas à gauche ; vue 3D au centre ; zone du bas à droite déclarée mais fermée) vient de l'app de référence et **ne se reprend pas** (§ 9.3) : le design décide la sienne. Deux éléments ne viennent pas de là : Jouer et Arrêter au bout de la barre d'aimantation est une règle du mainteneur (`AGENTS.md` de l'éditeur), une notion à peser ; les largeurs d'ouverture 260 / 460 / 380 et le minimum 140 sont d'origine à établir, des indices à mesurer. Les panneaux de Desktop portent des noms à nous.
 - **EX-11.** Proposition : la disposition pourrait être **persistée, par vue** (par type de document), avec « Réinitialiser la
   disposition », panneaux déplaçables par le rail, et panneaux **absents** (pas seulement grisés) quand l'onglet ne les
   utilise pas.
 - **EX-12.** Proposition : le centre pourrait être une zone d'**onglets de documents** (le style du § 4.8 : seul l'onglet visible a un
   fond, rayon 6, bouton de fermeture au survol, pastille non enregistré, onglets flottants détachables, menu d'onglet,
   débordement).
-- **EX-13.** Proposition : le découpage de Trillion3D en sept modes (sélection, paysage, feuillage, maillage, squelette, animation, sculpture), qui pilotent la colonne d'outils de la vue et les panneaux offerts, vient d'Unreal pour ses noms et son partage : il **ne se reprend pas** (§ 9.3). Seul le mécanisme (un mode choisit la colonne d'outils et les panneaux offerts, « un seul fait ») est une notion que le design peut peser ; ses modes portent des noms à nous et se découpent comme le design le décide.
+- **EX-13.** Proposition : le découpage de Trillion3D en sept modes (sélection, paysage, feuillage, maillage, squelette, animation, sculpture), qui pilotent la colonne d'outils de la vue et les panneaux offerts, vient de l'app de référence pour ses noms et son partage : il **ne se reprend pas** (§ 9.3). Seul le mécanisme (un mode choisit la colonne d'outils et les panneaux offerts, « un seul fait ») est une notion que le design peut peser ; ses modes portent des noms à nous et se découpent comme le design le décide.
 
 **Panneaux et composants**
 
@@ -62,7 +62,7 @@ Chaque `EX-#` est une proposition de l'agent lecteur, que le design pèse ; aucu
   cadenas…), et les états valeur multiple, valeur suivie, grisé.
 - **EX-17.** Proposition : le **champ numérique** pourrait se glisser sur le champ lui-même (seuil 4 px, débit = pas × px, Maj ×10),
   se taper, se stepper par ↑/↓, afficher la décimale locale et l'unité, porter une bande d'axe X/Y/Z, et ne produire qu'**un** pas d'annulation par
-  geste. Le glisser sur le champ lui-même est un geste qu'ADS rapporte à Unreal (§ 9.3) : il ne se reprend pas tel quel, le design décide du sien ; seuil, débit et pas d'annulation sont des indices.
+  geste. Le glisser sur le champ lui-même est un geste qu'ADS rapporte à l'app de référence (§ 9.3) : il ne se reprend pas tel quel, le design décide du sien ; seuil, débit et pas d'annulation sont des indices.
 - **EX-18.** Proposition : la **section pliable** pourrait avoir titre en capitales, chevron, filet entre sections, repli par panneau,
   bouton « tout replier/déplier » (grisé avec raison), recherche qui déplie tout, interrupteur de section dans le
   titre, section imbriquée sans retrait, corps non monté quand replié.
@@ -81,11 +81,11 @@ Chaque `EX-#` est une proposition de l'agent lecteur, que le design pèse ; aucu
 - **EX-23.** Proposition : les **dépôts** pourraient montrer un contour accent (accepté) ou danger (refusé) de 1 px, un filet d'insertion
   de 2 px dans les arbres, l'ouverture d'un dossier après 600 ms, une opacité 40 % de la ligne glissée.
 - **EX-24.** Proposition : le **sélecteur de fichier** pourrait avoir les quatre boutons (←, 🔍, ↗, ↺), la liste avec recherche active, l'ordre
-  scène/derniers/autres, la fenêtre « Parcourir… », le dépôt et le clic droit. Le bouton de parcours est un geste qu'ADS rapporte à Unreal (§ 9.3) : le design décide du sien.
+  scène/derniers/autres, la fenêtre « Parcourir… », le dépôt et le clic droit. Le bouton de parcours est un geste qu'ADS rapporte à l'app de référence (§ 9.3) : le design décide du sien.
 
 **Interaction**
 
-- **EX-25.** Proposition : la vue 3D pourrait offrir plusieurs **profils de navigation** avec leurs gestes (§ 5.1), le vol clavier, quatre vues, vues orthographiques, signets, l'aide de navigation de 6 s, les axes de la vue. Les profils de Trillion3D sont nommés d'après d'autres logiciels (dont Unreal) ; Desktop nomme les siens et décide quels gestes il propose, sans nom d'Unreal.
+- **EX-25.** Proposition : la vue 3D pourrait offrir plusieurs **profils de navigation** avec leurs gestes (§ 5.1), le vol clavier, quatre vues, vues orthographiques, signets, l'aide de navigation de 6 s, les axes de la vue. Les profils de Trillion3D sont nommés d'après d'autres logiciels (dont de l'app de référence) ; Desktop nomme les siens et décide quels gestes il propose, sans nom de l'app de référence.
 - **EX-26.** Proposition : la sélection pourrait se faire par clic, Maj/⌘ + clic, rectangle, dans la vue et dans l'Outliner de façon
   synchrone, avec un contour de 2 px d'accent dans le viewport ; les manipulateurs (déplacer, pivoter, échelle ; monde/local ;
   aimantation à pas réglables) pourraient suivre le § 5.3 avec les couleurs d'axe du § 2.5.
@@ -179,18 +179,18 @@ Note : Q-21, Q-22 et Q-23 citaient la bibliothèque écartée ; leur partie qui 
 - **Q-27.** Portée du premier jalon visuel : quelles exigences sont indispensables à une première fenêtre crédible (thème,
   disposition, composants de ligne de propriété) et lesquelles peuvent suivre (RTL, flou, onglets flottants) ?
 
-### 9.3 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+### 9.3 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 
-Trillion3D tient d'Unreal Engine une part de l'interface de son éditeur. Rien de cela ne se reprend (DEC-037, DEC-071, T3D-10) ; Trillion3D est d'ailleurs en train de renommer ce vocabulaire. Ce qui l'établit : l'`AGENTS.md` de l'éditeur demande une disposition et des motifs d'éditeur professionnel, « mêmes panneaux aux mêmes endroits, mêmes noms, mêmes raccourcis » ; ses audits comparent chaque panneau et chaque mode à l'éditeur d'Unreal, dossiers du source à l'appui ; un garde interdit le mot Unreal partout sauf pour le profil de navigation.
+Trillion3D tient de l'app de référence une part de l'interface de son éditeur. Rien de cela ne se reprend (DEC-037, DEC-071, T3D-10) ; Trillion3D est d'ailleurs en train de renommer ce vocabulaire. Ce qui l'établit : l'`AGENTS.md` de l'éditeur demande une disposition et des motifs d'éditeur professionnel, « mêmes panneaux aux mêmes endroits, mêmes noms, mêmes raccourcis » ; ses audits comparent chaque panneau et chaque mode à l'éditeur de l'app de référence, dossiers du source à l'appui ; un garde interdit le mot de l'app de référence partout sauf pour le profil de navigation.
 
 - **Disposition par défaut** : outil de placement à gauche, arbre des acteurs et détails à droite, navigateur de contenu en bas à gauche, vue au centre, zone du bas à droite offerte aux journaux mais fermée au départ.
 - **Noms de panneaux** : Place Actors, Outliner, Details, Content Browser, Output Log ; et les modes Landscape, Foliage, Sequencer, ainsi que leur partage en sept modes (EX-13) ; les réglages et valeurs par défaut du mode Landscape (audit de l'éditeur, valeurs converties des centimètres en mètres).
-- **Profil de navigation** nommé d'après Unreal, avec ses gestes et touches ; les profils Unity, Blender et Roblox reprennent de même ceux d'autres logiciels.
-- **Raccourcis d'outils** : le défaut W/E/R des profils `unity`/`unreal` (classe 1) ; origine à établir pour le reste du registre (≈ 1 300 lignes, non relu) : des indices.
+- **Profil de navigation** nommé d'après de l'app de référence, avec ses gestes et touches ; les profils Unity, Blender et Roblox reprennent de même ceux d'autres logiciels.
+- **Raccourcis d'outils** : le défaut W/E/R des profils `unity`/`l'app de référence` (classe 1) ; origine à établir pour le reste du registre (≈ 1 300 lignes, non relu) : des indices.
 - **Menus** : la structure du § 7.1 (Fichier, Édition, Fenêtre, etc.) est classique ; l'origine exacte de chaque entrée est à établir : un indice, à décider par le design.
-- **Comportements de composants qu'ADS rapporte lui-même à Unreal** (commentaires d'ADS) : glisser un nombre sur le champ lui-même (EX-17), bouton de parcours du sélecteur de fichier (EX-24), barre d'aimantation (EX-26), contenu navigable distant « là où se tiendrait un navigateur de contenu d'Unreal » ; ils ne se reprennent pas, et le design décide ses gestes.
+- **Comportements de composants qu'ADS rapporte lui-même à l'app de référence** (commentaires d'ADS) : glisser un nombre sur le champ lui-même (EX-17), bouton de parcours du sélecteur de fichier (EX-24), barre d'aimantation (EX-26), contenu navigable distant « là où se tiendrait un navigateur de contenu de l'app de référence » ; ils ne se reprennent pas, et le design décide ses gestes.
 - **Origine à établir** : la palette « accordée à l'interface de référence » (feuille de base d'ADS, interface non nommée) : un indice, à mesurer et à juger par le design.
-- **Ce qui n'est pas d'Unreal** : les jetons, couleurs, rayons et gabarits de la charte, venus d'une autre application du mainteneur (ADS, voir la provenance en tête), et la mécanique d'actions. Ce sont des notions du mainteneur ; le style en est voulu par DEC-019, et le design le pèse (T3D-2).
+- **Ce qui n'est pas de l'app de référence** : les jetons, couleurs, rayons et gabarits de la charte, venus d'une autre application du mainteneur (ADS, voir la provenance en tête), et la mécanique d'actions. Ce sont des notions du mainteneur ; le style en est voulu par DEC-019, et le design le pèse (T3D-2).
 
 ---
 

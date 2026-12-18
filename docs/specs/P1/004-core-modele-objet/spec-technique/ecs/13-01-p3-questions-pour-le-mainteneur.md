@@ -238,6 +238,6 @@ pas non plus si `hecs` est pris (colonnes parallèles sur le bloc logique, §10)
 - **Le coût réel des emprunts de la forme B** : mesuré par `prep-ecs` Q-ECS10, dans le bruit
   partout, sur une machine dont le bruit dépasse de loin le seuil de 1 % : le seuil n'est ni tenu
   ni démenti ; le banc « emprunts » de `ordonnanceur.md` le vérifiera.
-- **La taille d'un objet de jeu dans un jeu Unreal cuit** : `[à vérifier]` dans la spec ;
+- **La taille d'un objet de jeu dans un jeu de l'app de référence cuit** : `[à vérifier]` dans la spec ;
   aucun choix n'en dépend.
 

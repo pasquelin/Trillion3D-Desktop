@@ -69,7 +69,7 @@ Traités un par un au §7, seconde table (`GUI-F1` à `GUI-F15`).
 ### `editeur.md` (spec) §17 : l'éditeur comme application de bureau
 
 La section 17 de la spec éditeur (ajoutée le 2026-11-30, après DEC-275) dit ce que fait l'éditeur
-d'Unreal pour ses fenêtres. Ses exigences se partagent entre trois designs : **ce socle** (la forme
+de l'app de référence pour ses fenêtres. Ses exigences se partagent entre trois designs : **ce socle** (la forme
 de ce qui s'ouvre, la règle par racine, les zones de l'en-tête, l'origine d'une entrée), **la couche
 du système** (`presentation.md` : ouvrir les fenêtres, les menus, les alertes, les notifications, le
 glisser-déposer du système, plateforme par plateforme ; demandes 26 et 27 du §13.5) et **`editeur.md`**

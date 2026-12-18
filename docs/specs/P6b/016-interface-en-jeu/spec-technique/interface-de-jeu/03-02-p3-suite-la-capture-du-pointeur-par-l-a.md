@@ -14,11 +14,11 @@ seconde fois et ne le donne jamais à l'interface (M5 ; essai `marked_motion_nev
 le router d'après la main du moment, qui le donnerait deux fois). Un clic, une touche, un bouton
 passent toujours par le passage, dans l'ordre. **La capture n'est donnée que par l'interface** : le
 passage la pose (le clic qui la donne dans une vue qui la demande ; une demande de main « capture
-donnée » que l'étape publie pour une commande de l'application qui prend la souris), par un échange
+donnée » que l'étape publie pour une commande l'application qui prend la souris), par un échange
 comparé contre la génération qu'il a lue à sa borne : si un autre écrivain l'a baissée depuis, la pose
 échoue, et la capture ne revient que par une décision publiée (essai
 `capture_lowered_by_producer_never_reposed_blindly`). **Elle se retire à l'instant où ce qui la retire
-arrive, comme chez Unreal**, où la réponse d'un élément (libérer la capture) est appliquée avant
+arrive, comme chez l'app de référence**, où la réponse d'un élément (libérer la capture) est appliquée avant
 l'évènement suivant (spec §17.1) (M3) :
 
 - **(i) par une entrée de l'interface** (un raccourci de l'éditeur pendant une partie lancée : arrêter
@@ -46,7 +46,7 @@ l'évènement suivant (spec §17.1) (M3) :
   focus, ne déplace pas le focus hors de la vue, ne bloque pas sa racine, ne rend pas le pointeur
   (montrer ou cacher un panneau sans y mettre le focus, lancer un enregistrement). Un raccourci marqué
   fait attendre le passage comme tout raccourci non neutre, **mais la caméra continue**, comme chez
-  Unreal, où un raccourci est traité dans l'ordre des messages sans toucher la capture ; l'étape le
+  l'app de référence, où un raccourci est traité dans l'ordre des messages sans toucher la capture ; l'étape le
   traite à sa place. La marque est **contrôlée à l'enregistrement** (chargement de la table,
   `ui.shortcut.set`) : refusée avec `hand_neutral` (sans objet : un raccourci neutre ne fait jamais
   attendre), et refusée sur une commande de la **liste des commandes qui touchent la capture**, que le
@@ -66,7 +66,7 @@ l'évènement suivant (spec §17.1) (M3) :
   fenêtre que sous condition, une liaison de la personne qu'elle n'a pas marquée), sa publication la
   repose, et ce mouvement, routé alors à l'application, rattrape la caméra : rien n'est perdu, mais la
   caméra est arrêtée entre-temps, de s + w à T + s + w (prix, plus bas) : **là, nous faisons moins bien
-  qu'Unreal**, dont la caméra ne s'arrête pas ; la marque réduit ce cas aux raccourcis qui auraient pu
+  que l'app de référence**, dont la caméra ne s'arrête pas ; la marque réduit ce cas aux raccourcis qui auraient pu
   retirer la capture. La table tenant chaque accord d'une touche et de modificateurs, aucune caméra ne s'arrête pour un accord
   qui n'y est pas, hors du repli dit plus haut (le brouillon d'avant, à liste bornée, suspendait du côté sûr quand elle débordait :
   ce cas n'existe plus). Essais `break_chord_stops_camera_at_once` (pendant une partie
@@ -78,10 +78,10 @@ l'évènement suivant (spec §17.1) (M3) :
   liste qui touche la capture), `break_table_holds_every_chord` (Ctrl+P suspend, P seul et Maj+P ne
   suspendent pas, et deux cents accords qui suspendent sont tous tenus ; faute : ranger l'accord sous sa touche
   seule).
-- **(ii) par l'étape** (une commande de l'application qui rend la souris, une minuterie, une couche
+- **(ii) par l'étape** (une commande l'application qui rend la souris, une minuterie, une couche
   modale ou une fenêtre qui s'ouvre par-dessus) : l'étape baisse le mot **à l'instant où elle le
   décide**, par la même opération, puis le publie en demande de main. Le mouvement sommé avant cet
-  instant est celui qu'Unreal donne encore au jeu : chez lui, une demande du jeu est appliquée après la
+  instant est celui que l'app de référence donne encore au jeu : chez lui, une demande du jeu est appliquée après la
   simulation, et les entrées de la même image suivent l'ancien mode (GUI-F18) ; une minuterie de
   l'interface part dans le travail de l'image, après les messages de son début. Ici aussi, ni plus tôt
   ni plus tard. Essai `stage_lowers_capture_at_decision`.
@@ -96,7 +96,7 @@ le mouvement relatif et la molette d'une souris et d'un clavier viennent du mêm
 sous Windows au chemin natif ; le fil principal, par GameController et winit, sous macOS ; winit sous
 Linux : `presentation.md` §3.9, « Un genre d'entrée, un seul producteur ») ; le mouvement qui suit la
 touche sur ce fil est traité après qu'elle a baissé le mot : l'ordre du système est tenu, comme chez
-Unreal sous Windows, qui lit une seule file du système. **La règle, demandée au lot `entrees-L4` de
+L'app de référence sous Windows, qui lit une seule file du système. **La règle, demandée au lot `entrees-L4` de
 `presentation.md` et acceptée par lui** (n2, t4 ; `presentation.md` 14.16, « La file commune du
 clavier et de la souris ») : sous macOS, les gestionnaires du clavier et de la souris de GameController
 sont posés sur la même file, celle du fil principal `[à vérifier à ce lot ; sinon le reste ci-dessous
@@ -122,12 +122,12 @@ d'autre », t11) :
    mouvement marqué après un accord qui suspend, le compte (`route.capture_after_break`, `ui.stats` ;
    essai `capture_after_break_counted`) ; le délai de lecture d'une manette sans heure à elle (gilrs,
    XInput, datés à leur lecture) ne se voit pas dans cet ordre et n'est pas compté, il est dit ici.
-   **Face à Unreal : pas moins bien pour la manette** : il lit les manettes à part de la file des
+   **Face à l'app de référence : pas moins bien pour la manette** : il lit les manettes à part de la file des
    messages, une fois par image, avant la simulation (spec `presentation-et-latence.md` §4.1, étape 3),
    et sa caméra tourne donc encore jusqu'à une image après l'appui (simulation en pause, par XInput :
    comme lui, pas mieux) ; **pour l'injection, il n'a rien
    d'équivalent** (aucune injection par le chemin des appareils) : il n'y a rien à comparer.
-**Ce qui n'est pas un reste, mais un coût moins bon qu'Unreal** (rien n'y est mal dirigé ni perdu) :
+**Ce qui n'est pas un reste, mais un coût moins bon que l'app de référence** (rien n'y est mal dirigé ni perdu) :
 derrière **un raccourci non marqué `keeps_capture` dont la commande ne retire finalement pas la
 capture** (ci-dessus, (i)), la caméra s'arrête de s + w à T + s + w, puis rattrape tout ; compté avec la
 durée de l'arrêt (`route.capture_suspended_then_kept`, `ui.stats`).
@@ -139,7 +139,7 @@ C-7 n'y perd rien, puisque le mouvement capturé reste sommé à l'arrivée jusq
 **Que devient C-7.** **La caméra capturée** garde son âge et la relecture d'avant l'envoi : C-7 **reste
 tenue par construction, à vérifier par le banc** (§12), sauf derrière un raccourci non marqué
 `keeps_capture` dont la commande ne retire finalement pas la capture, où la caméra s'arrête jusqu'à la
-publication de l'étape puis rattrape (le coût ci-dessus, moins bien qu'Unreal ; prix ci-dessous). Et
+publication de l'étape puis rattrape (le coût ci-dessus, moins bien que l'app de référence ; prix ci-dessous). Et
 pendant une partie à la souris capturée sans
 touche, aucun lot de routage ne part (« Ce qui ne réveille rien ») : le pas et l'image n'attendent rien.
 
@@ -176,7 +176,7 @@ passage sur le HUD désarme la relecture jusqu'au passage suivant (au plus un pa
 alors au cas de la lecture du début de l'image, juste après le passage. **Quand l'interface bouge à
 chaque image** (S5 : une barre qui glisse, une mise en page animée), la géométrie change à chaque image,
 et la relecture est désarmée à chaque image : la caméra au curseur libre revient à la lecture du début
-de l'image, qui reste celle d'avant ce design et au moins aussi fraîche qu'Unreal (sa caméra est mise à
+de l'image, qui reste celle d'avant ce design et au moins aussi fraîche que l'app de référence (sa caméra est mise à
 jour à la fin du travail du monde) ; ce cas est publié sans seuil par le banc (§12). Essais
 `free_cursor_camera_rereads_what_a_pass_would_route` (souris libre sur la vue, aucune autre entrée : la
 relecture voit le dernier mouvement ; faute : ne pas relire), `free_cursor_excursion_over_hud_never_reaches_camera`
@@ -220,7 +220,7 @@ réveil du conducteur, de l'ordre de 50 µs au p99 sur la machine de mesure, mes
   du dernier passage d'avant la borne, ou est routée après une main publiée au départ de l'étape : elle
   attend la main de cette image, puis est lue par l'étape de l'image suivante, qui publie la main qui
   en résulte), soit, si l'étape publie sa main avant la moitié de l'image (s ≤ T/2), **environ une
-  image et demie au pire** (≤ 25 ms à 60 images par seconde) ; au pire, s + w de plus qu'Unreal, qui
+  image et demie au pire** (≤ 25 ms à 60 images par seconde) ; au pire, s + w de plus que l'app de référence, qui
   lit les deux au début de l'image suivante et applique la réponse du bouton avant la touche (au plus T
   chez lui) : **moins bien que lui de s + w dans ce pire cas** (au mieux, s + w ici contre une attente jusqu'au début de l'image suivante chez lui ; rien n'est mesuré) ; l'entrée de l'application, routée,
   attend ensuite le pas suivant, comme sans interface ; (iii) **arrivée autour du début d'une image**
@@ -239,7 +239,7 @@ réveil du conducteur, de l'ordre de 50 µs au p99 sur la machine de mesure, mes
   attend **jusqu'à g + w au lieu de s + w**, et ce qui le suit attend derrière lui, dans l'ordre ; un
   clic pour l'application ne perd un pas que si une frontière tombe dans cet intervalle (au plus P de
   plus) ; un clic pour l'interface n'y perd rien de visible (l'étape suivante le lit de toute façon) ;
-  Unreal lit ce clic au début de l'image suivante, sur la grille peinte à cette image : la même grille
+  l'app de référence lit ce clic au début de l'image suivante, sur la grille peinte à cette image : la même grille
   qu'ici, où il part au plus g + w après la borne, donc plus tôt : **pas moins bien que lui** (q1 de la
   quatrième lecture ; t7 le disait à tort) ;
   **quand l'interface bouge à chaque image** (une animation de mise en page), cela vaut pour chaque clic
@@ -251,12 +251,12 @@ réveil du conducteur, de l'ordre de 50 µs au p99 sur la machine de mesure, mes
   pas de son genre ») que le mainteneur a acceptée (DEC-279), écrite à la ligne `EX-11` de
   `presentation.md` ; l'essai `input_age_same_for_every_kind` garde sa borne sans module `ui`, et
   l'essai `input_age_with_router` (lot `entrees-porte`) borne l'âge avec lui, à la formule ci-dessus.
-  Elle remet, pour une touche de l'application, une part du défaut GUI-F17 d'Unreal (une entrée lue une
+  Elle remet, pour une touche de l'application, une part du défaut GUI-F17 de l'app de référence (une entrée lue une
   fois par image), que la spec demande d'éviter (§17.1) : derrière une entrée de l'interface qui fait
   attendre, et à la relecture d'avant l'envoi ;
 - **la caméra capturée derrière un raccourci non marqué `keeps_capture` dont la commande ne retire
   finalement pas la capture** (l'éditeur pendant une partie lancée) : arrêtée de s + w à T + s + w,
-  puis elle rattrape tout le mouvement d'un coup, rien n'est perdu ; **moins bien qu'Unreal**, dont la
+  puis elle rattrape tout le mouvement d'un coup, rien n'est perdu ; **moins bien que l'app de référence**, dont la
   caméra ne s'arrête pas (S4) ; un raccourci marqué, ou neutre, ne l'arrête jamais ;
 - **une commande `ui.*`** prend effet à l'étape d'interface suivante : au plus une période de l'écran
   plus le temps jusqu'à la sous-étape 1 (environ 17 ms à 60 Hz), au lieu d'un pas plus 500 µs (demande

@@ -7,9 +7,9 @@ Index : [etude-herbe.md](../etude-herbe.md)
 
 | Outil | Ce qu'il offre | Source | Limite relevée |
 |---|---|---|---|
-| Unreal, herbe de paysage | une variété d'herbe liée à une couche peinte ; densité, distances de coupe, échelle, boîtes d'exclusion | spec `terrain-et-vegetation.md` | placement par le processeur, retard, pas de vue de coût dédiée (inférence) |
-| Unreal, mode Foliage | peinture à la main, règles de pente, d'altitude, de couche, de collision, remplissage | spec | un composant par type et par cellule (TVG, spec) |
-| Unreal PCG | graphe de nœuds ; exécution GPU en bêta ; édition manuelle non destructive en 5.8 | doc PCG GPU ; annonce 5.8 | instances GPU sans collision, rayons, HLOD |
+| L'app de référence, herbe de paysage | une variété d'herbe liée à une couche peinte ; densité, distances de coupe, échelle, boîtes d'exclusion | spec `terrain-et-vegetation.md` | placement par le processeur, retard, pas de vue de coût dédiée (inférence) |
+| L'app de référence, mode Foliage | peinture à la main, règles de pente, d'altitude, de couche, de collision, remplissage | spec | un composant par type et par cellule (TVG, spec) |
+| L'app de référence PCG | graphe de nœuds ; exécution GPU en bêta ; édition manuelle non destructive en 5.8 | doc PCG GPU ; annonce 5.8 | instances GPU sans collision, rayons, HLOD |
 | Unity, détails du terrain | pinceau de détail, maillage instancié ou texture d'herbe (billboard), densité, bruit, variation de couleur, trous | doc Unity 6.3 | lots de 1 023 ; instancié : ni sondes ni cartes de lumière ; pas de budget affiché |
 | Vegetation Studio Pro (Unity) | biomes, règles d'apparition, masques par texture ou polygone, paquets de végétation réutilisables | page forum Unity, fiche d'asset (rapporté) | outil tiers payant |
 | Houdini | biomes (température, précipitations, sol), scatter, instances à la demande du rendu, PointInstancer USD | docs SideFX, NVIDIA Learn OpenUSD | aucun temps réel |
@@ -32,7 +32,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 10. **Photo et cinéma** : bouton « image de référence » (accumulation d'images, flou de mouvement), utilisé aussi par les bancs C-11.
 11. **Aide intégrée** : chaque réglage porte sa description et son unité (schéma) ; pas de formulaire écrit à la main.
 
-**Comment faire mieux** (**inférence**) : (a) le coût **dans le même panneau** que la peinture ; (b) un **budget** qui s'applique, pas seulement s'affiche ; (c) des **profils** qui changent aussi l'éclairage et les ombres, pas seulement la densité (Unreal ne change que la densité par `densityScale` : **source**, lecture du source par la session de l'audit) ; (d) un aperçu **fidèle** : ce qu'on voit dans l'éditeur est le chemin du jeu, pas une approximation ; (e) l'éditeur suit chaque nouveau réglage du moteur (essai qui le garde).
+**Comment faire mieux** (**inférence**) : (a) le coût **dans le même panneau** que la peinture ; (b) un **budget** qui s'applique, pas seulement s'affiche ; (c) des **profils** qui changent aussi l'éclairage et les ombres, pas seulement la densité (l'app de référence ne change que la densité par `densityScale` : **source**, lecture du source par la session de l'audit) ; (d) un aperçu **fidèle** : ce qu'on voit dans l'éditeur est le chemin du jeu, pas une approximation ; (e) l'éditeur suit chaque nouveau réglage du moteur (essai qui le garde).
 
 ## 7. Les mesures
 
@@ -41,12 +41,12 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 - **Trois régimes**, chacun 10 tours pour lisser le bruit : **caméra fixe** (D16, C-5), **en marche** (≈ 2 m/s), **très vite** (véhicule, ≈ 30 m/s, et rotation brusque de la caméra).
 - **Une mire dédiée** `herbe` : une prairie à graine fixée, un nombre de brins connu, trois zones (proche, moyenne, lointaine), un champ de contre-jour, une zone avec pousseur, un champ de vent réglable ; plus une scène de monde ouvert complète (`cmp-*`).
 - **Résolutions** : plein écran de l'écran du mainteneur et une résolution plus basse (les fragments comptent).
-- **Mesures** : temps GPU par étage (requêtes de temps), temps d'image moyen et 1 % le plus lent, brins générés / gardés / dessinés, taux de rejet de chaque test, surdessin, mémoire, consommation si lisible ; **stabilité** : écart d'image à image sur une séquence rejouée (scintillement) ; **écart à la référence** : image accumulée (64 images ou plus) du même moteur, puis, pour C-11, la référence hors temps réel d'Unreal (DEC-075).
-- **Face à Unreal 5.8** (DEC-069, C-10, C-11) : même scène (même terrain, même couche, même densité visuelle), **trois configurations d'Unreal** : herbe de paysage par défaut, PCG sur GPU, et, séparément, Nanite Foliage pour les arbres de la scène (jamais pour l'herbe). Unreal se lance sur la machine pour comprendre (DEC-068), **jamais pendant un banc**.
+- **Mesures** : temps GPU par étage (requêtes de temps), temps d'image moyen et 1 % le plus lent, brins générés / gardés / dessinés, taux de rejet de chaque test, surdessin, mémoire, consommation si lisible ; **stabilité** : écart d'image à image sur une séquence rejouée (scintillement) ; **écart à la référence** : image accumulée (64 images ou plus) du même moteur, puis, pour C-11, la référence hors temps réel de l'app de référence (DEC-075).
+- **Face à l'app de référence** (DEC-069, C-10, C-11) : même scène (même terrain, même couche, même densité visuelle), **trois configurations de l'app de référence** : herbe de paysage par défaut, PCG sur GPU, et, séparément, Nanite Foliage pour les arbres de la scène (jamais pour l'herbe). L'app de référence se lance sur la machine pour comprendre (DEC-068), **jamais pendant un banc**.
 
 ### 7.2 Chiffres à battre
 
-**Aucun chiffre publié n'est utilisable comme cible dure** (2.17). Les chiffres à battre sont donc **à mesurer d'abord sur Unreal**, sur la même machine, avec la configuration équivalente. Les repères externes (non comparables) : ≈ 83 000 brins pour ≈ 2,5 ms (Ghost of Tsushima, rapporté) ; 250 µs de placement (Horizon, source) ; 0,1 ms pour 100 000 os (vent d'arbres Nanite, source). Plancher : strictement plus d'images par seconde qu'Unreal, en moyenne et sur le 1 % le plus lent ; cible : le double (C-10), **lu avec** l'écart à la référence (C-11 : l'image doit être plus proche de la référence et plus stable).
+**Aucun chiffre publié n'est utilisable comme cible dure** (2.17). Les chiffres à battre sont donc **à mesurer d'abord sur l'app de référence**, sur la même machine, avec la configuration équivalente. Les repères externes (non comparables) : ≈ 83 000 brins pour ≈ 2,5 ms (Ghost of Tsushima, rapporté) ; 250 µs de placement (Horizon, source) ; 0,1 ms pour 100 000 os (vent d'arbres Nanite, source). Plancher : strictement plus d'images par seconde que l'app de référence, en moyenne et sur le 1 % le plus lent ; cible : le double (C-10), **lu avec** l'écart à la référence (C-11 : l'image doit être plus proche de la référence et plus stable).
 
 ### 7.3 Bancs de préparation à écrire avant de choisir
 
@@ -62,7 +62,7 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 | B-herbe-8 | petits triangles sur GPU à tuiles (Apple) : 1, 2, 4 pixels de large ; rastérisation compute des brins sous-pixel avec **minimum atomique 64 bits** (profondeur et identifiant empaquetés ; **disponible en Apple8 sous macOS**, vérifié) | le chemin de base tient-il sur la machine de mesure ? |
 | B-herbe-9 | scène immobile (C-5) : herbe active, caméra, vent, pousseurs immobiles | coût ≈ 0 en CPU et GPU |
 | B-herbe-10 | cinéma : temps par image, convergence selon le nombre d'images, flou de mouvement ; lancer de rayons sur courbes, BVH partitionné + micromaps, cages de vent (si le matériel existe) | quel nombre d'images donne une image de référence ; quelle structure tient l'herbe animée |
-| B-herbe-11 | `cmp-herbe` : face à Unreal 5.8, trois configurations | C-10 et C-11 |
+| B-herbe-11 | `cmp-herbe` : face à l'app de référence, trois configurations | C-10 et C-11 |
 
 ## 8. Ce que les designs déjà écrits ou à écrire doivent prévoir dès maintenant
 
@@ -96,8 +96,8 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 - **Troisième passe (2026-12-15)** : la liste complète de ce qui reste non prouvé est dans [04-verification-par-preuves.md](04-verification-par-preuves.md), section 6.
 - **Apple Metal** : **vérifié** par lecture du tableau d'Apple du 2026-10-23 (famille exigée pour le dessin de maillage indirect, atomiques 64 bits). **Restent non lus** : les atomiques 64 bits sur Vulkan et D3D12 ; le comportement réel du dessin par maillage sur Apple8 (un banc).
 - **Vulkan sur mobile** : couverture des extensions de maillage sur Adreno et Mali non trouvée.
-- **Lecture du source d'Unreal 5.8** : **revérifiée** le 2026-12-15 dans le source local (tableau en 2.20) : les valeurs et formules citées sont confirmées, trois points sont **corrigés** (niveaux de qualité d'herbe, détection de géométrie fine du TSR, types de texture virtuelle) ; **non revérifiés** : la force d'occlusion du feuillage de Lumen, la dépréciation de certains modèles d'ombrage en 5.7, `SimpleGrassWind` (fichier binaire, formule déduite), les chemins:lignes exacts (les valeurs, elles, sont retrouvées). Aucune n'entre dans nos réglages.
-- **Documentation d'Unreal** : la page « Nanite Foliage » est titrée pour la 5.9 ; la page de PCG GPU aussi ; les notes de version 5.8 de dev.epicgames.com n'ont rendu que leur titre : le contenu de 5.8 vient du message d'annonce des forums.
+- **Lecture du source de l'app de référence** : **revérifiée** le 2026-12-15 dans le source local (tableau en 2.20) : les valeurs et formules citées sont confirmées, trois points sont **corrigés** (niveaux de qualité d'herbe, détection de géométrie fine du TSR, types de texture virtuelle) ; **non revérifiés** : la force d'occlusion du feuillage de Lumen, la dépréciation de certains modèles d'ombrage en 5.7, `SimpleGrassWind` (fichier binaire, formule déduite), les chemins:lignes exacts (les valeurs, elles, sont retrouvées). Aucune n'entre dans nos réglages.
+- **Documentation de l'app de référence** : la page « Nanite Foliage » est titrée pour la 5.9 ; la page de PCG GPU aussi ; les notes de version 5.8 de dev.epicgames.com n'ont rendu que leur titre : le contenu de 5.8 vient du message d'annonce des forums.
 - **NVIDIA GDC 2026** : démo à 80 images par seconde sur RTX 5090 rapportée par la presse, non confirmée par NVIDIA ; l'ouverture du code annoncée par la presse n'est pas dans le billet de NVIDIA.
 - **DLSS, FSR, XeSS** : le guide de programmation de DLSS n'a pas été lu ; rien trouvé sur les vecteurs de mouvement d'un vent animé ; les comparatifs sont des tests de jeux, pas des bancs.
 - **Interaction de Horizon Forbidden West** : fil de forum, non vérifié.
@@ -116,8 +116,8 @@ Ouvertes et lues pendant cette étude (le 2026-12-15) sauf mention.
 - Ghost of Yōtei, tech deep dive (2025-10-23) : https://blog.playstation.com/?p=411201
 - Horizon Zero Dawn, placement GPU, GDC 2017 : https://www.slideshare.net/slideshow/gpubased-procedural-placement-in-horizon-zero-dawn/72897079 ; PDF : https://www.guerrilla-games.com/media/News/Files/GDC2017_VanMuijden_GPUBasedProceduralPlacementInHorizonZeroDawn.pdf
 - Horizon Forbidden West, deferred texturing : https://www.guerrilla-games.com/read/adventures-with-deferred-texturing-in-horizon-forbidden-west
-- Unreal, Nanite Foliage (doc, expérimental) : https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage ; PCG GPU (bêta) : https://dev.epicgames.com/documentation/en-us/unreal-engine/using-pcg-with-gpu-processing-in-unreal-engine ; annonce 5.8 (2026-06-17) : https://forums.unrealengine.com/t/unreal-engine-5-8-released/2729274
-- Unreal, test PCG GPU, 80.lv (2025-09-12) : https://80.lv/articles/replacing-unreal-engine-s-grass-with-gpu-pcg-shows-4-times-better-fps
+- l'app de référence, Nanite Foliage (doc, expérimental) : https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage ; PCG GPU (bêta) : https://dev.epicgames.com/documentation/en-us/unreal-engine/using-pcg-with-gpu-processing-in-unreal-engine ; annonce 5.8 (2026-06-17) : https://forums.unrealengine.com/t/unreal-engine-5-8-released/2729274
+- l'app de référence, test PCG GPU, 80.lv (2025-09-12) : https://80.lv/articles/replacing-unreal-engine-s-grass-with-gpu-pcg-shows-4-times-better-fps
 - Unity, détails du terrain : https://docs.unity.com/en-us/engine/6000.3/manual/creating-environments/script-terrain/terrain-grass ; Book of the Dead (2018-06-29) : https://unity.com/blog/industry/book-of-the-dead-quixel-wind-scene-building-and-content-optimization-tricks
 - RDR2, réglages (2019-11-19) : https://www.shacknews.com/article/115067/red-dead-redemption-2-pc-graphics-settings-guide
 - Assassin's Creed Shadows, Q&R technique (2025-03-12) : https://www.ubisoft.com/en-gb/game/assassins-creed/news/4XbPPtFyQEtIMWrA9xVDmZ/assassins-creed-shadows-tech-qa (extrait de recherche)
@@ -144,9 +144,9 @@ Ouvertes et lues pendant cette étude (le 2026-12-15) sauf mention.
 - HPG 2025, arbres par graphes de travail (presse) : https://www.pcgamer.com/hardware/graphics-cards/graphics-researchers-have-created-a-gpu-run-procedural-algorithm-for-creating-an-equivalent-35-6-gb-worth-of-trees-leaves-and-brushes-from-just-52-kb-of-data
 - GDC 2024, ARK : https://gdcvault.com/play/1034799/Technical-Artist-Summit-GPU-Based ; Remedy, squelettes de végétation : https://gdcvault.com/play/1034310/Large-Scale-GPU-Based-Skinning et https://remedygames.com/article/how-northlight-makes-alan-wake-2-shine
 - Unity 6.6, détails : https://docs.unity.com/en-us/engine/6000.6/manual/creating-environments/script-terrain/terrain-grass ; Godotfest 2025 : https://media.ccc.de/v/godotfest2025-plants-polygons-and-pixels-large-scale-vegetation-rendering-in-godot ; CWD-Sim : https://mdpi.com/2076-3417/14/2/548 ; DiffWind : https://arxiv.org/abs/2603.09668
-- Source local d'Unreal 5.8 (valeurs et formules relues, rien de copié) : chemin dans `.ue-ref/chemins.md`.
+- Source local de l'app de référence (valeurs et formules relues, rien de copié) : chemin dans `.ue-ref/chemins.md`.
 
-**Hors de l'étude, déjà dans le dépôt** : la lecture d'Unreal 5.8 par la session de l'audit (rapportée), l'audit d'une démo commerciale d'herbe WebGPU étudiée le 2026-12-15 (rapporté), le plan web de la même session (estimations seulement).
+**Hors de l'étude, déjà dans le dépôt** : la lecture de l'app de référence par la session de l'audit (rapportée), l'audit d'une démo commerciale d'herbe WebGPU étudiée le 2026-12-15 (rapporté), le plan web de la même session (estimations seulement).
 
 **Ligne proposée pour le tableau des études d'entrée de `docs/plan/P6c-terrain-vegetation.md`** (non ajoutée ici : une autre branche s'en charge) :
 `| etude-herbe.md | herbe : brins sans mémoire triés sur GPU, couverture constante, transmission, deux couches d'ombre, vent et interaction partagés, profils jeu/cinéma, budget par niveau, panneau de mesure |`

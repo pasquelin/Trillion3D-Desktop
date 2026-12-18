@@ -364,7 +364,7 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 | `published_values` (T3) | oui ou non | chaque valeur publique retrouvée dans les deux sens |
 | `ns_per_conversion` (T3) | ns | temps d'un passage sur les numéros tirés ÷ leur nombre, par sens ; médiane, quartiles, écart interquartile ; d'une série vide, chacun `null` (non mesuré) |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : banc préparatoire, aucune scène.
 

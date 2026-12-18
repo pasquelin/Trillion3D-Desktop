@@ -192,7 +192,7 @@ peut-être (Q-5 de `render-graph.md`) : à mesurer (B-GPU-3).
 - Études de moteurs récents : Vulkanised 2026 (diapositives « Hodaka Morishima ») sur un graphe de rendu qui
   identifie les passes fusionnables ; des projets Rust (`myth-engine`) décrivent un graphe déclaratif en forme SSA (source :
   résultats de recherche ; **non vérifié** sur le contenu détaillé, pages non lues).
-- Le graphe d'Unreal est reconstruit à chaque image, sans réordonnancement, et sans alias transitoire sur Metal (source : specs du
+- Le graphe de l'app de référence est reconstruit à chaque image, sans réordonnancement, et sans alias transitoire sur Metal (source : specs du
   dépôt, `render-graph.md` et brief P2). C'est la barre à dépasser.
 - Débat réel : l'alias place des ressources dans des tas « placés » ; il faut des barrières d'alias entre deux occupants ; sur
   Metal, il faut des tas placés avec suivi par le programme (Q-10 de `render-graph.md`).

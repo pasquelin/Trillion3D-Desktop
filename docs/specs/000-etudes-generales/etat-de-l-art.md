@@ -16,4 +16,4 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | [01-1-a-quoi-sert-la-carte-et-comment-la.md](etat-de-l-art/01-1-a-quoi-sert-la-carte-et-comment-la.md) | 63 | 1. À quoi sert la carte, et comment la lire |
 | [02-2-les-tableaux-par-domaine.md](etat-de-l-art/02-2-les-tableaux-par-domaine.md) | 288 | 2. Les tableaux par domaine … 2.16 Grands mondes |
 | [03-2-17-effets-visuels.md](etat-de-l-art/03-2-17-effets-visuels.md) | 189 | 2.17 Effets visuels … 2.25 Modèles d'IA (éditeur) |
-| [04-3-ce-qu-on-fait-mieux-qu-unreal.md](etat-de-l-art/04-3-ce-qu-on-fait-mieux-qu-unreal.md) | 268 | 3. Ce qu'on fait mieux qu'Unreal … 7. Incohérences relevées |
+| [04-3-ce-qu-on-fait-mieux-qu-app-de-reference.md](etat-de-l-art/04-3-ce-qu-on-fait-mieux-qu-app-de-reference.md) | 268 | 3. Ce qu'on fait mieux que l'app de référence … 7. Incohérences relevées |

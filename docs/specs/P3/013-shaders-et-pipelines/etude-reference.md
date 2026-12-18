@@ -238,7 +238,7 @@ Ordres de grandeur constatés (comptages de déclarations dans le Runtime, pas d
 - Compilation de shaders par processus ouvriers à communication par fichiers : contrainte d'architecture du moteur C++.
 - Éviction temporelle des PSO sans lien avec l'usage du contenu chargé.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - La déduplication des codes de shaders par hash dans l'archive, et le lot de shaders qui ne garde que des indices.
 - La compression par groupes de taille bornée, décompressée à la demande très vite.
@@ -358,7 +358,7 @@ Cette section comble ce que la section 15 annonçait comme « à lire avant les 
 - **Ce qui voyage à l'exécution.** Les valeurs sont un tableau d'entiers attaché à la référence du shader. Elles entrent dans l'empreinte du pipeline graphique, étage par étage, et dans la clé du cache de pipelines de calcul ; elles sont limitées à moins de 32 par étage (assertion) et à 4 octets chacune. Le pilote crée donc un pipeline par combinaison réellement utilisée, au premier usage. **La spécialisation réduit le nombre de programmes compilés et stockés, pas le nombre de pipelines créés** : le coût passe de la compilation hors ligne à la création du pipeline.
 - **Liaison.** Un shader à constantes refuse la liaison de ses paramètres si l'appelant ne fournit pas le tableau d'exclusions de sa combinaison ; les ressources exclues reçoivent des descripteurs par défaut, et une ressource non exclue manquante déclenche une assertion.
 - **Trous annoncés dans le source.** Trois endroits portent un « à faire » : la création de modules de shaders séparés pour tous les cas de spécialisation (deux sites), l'assemblage de pipelines par bibliothèques (un site), et le préchauffage des shaders de calcul à constantes par le cache fichier. Le ray tracing ne prend pas la spécialisation en charge.
-- **Réponse de lecture à Q-3.** Unreal ne tranche pas : il l'emploie sur une seule passe de calcul, sur la seule famille Vulkan, sans chiffre de coût GPU dans le source. Ce que la lecture établit : un gain de compilation important pour des booléens qui retirent des ressources ; un coût de compilation exponentiel en nombre de dimensions spécialisées ; un coût déplacé vers la création du pipeline, que le préchauffage ne couvre pas encore pour le calcul ; une exigence de liaison par combinaison. L'efficacité du code produit par le pilote, comparée à une compilation séparée, n'est pas dans le source `[à vérifier : banc, par pilote]`.
+- **Réponse de lecture à Q-3.** L'app de référence ne tranche pas : il l'emploie sur une seule passe de calcul, sur la seule famille Vulkan, sans chiffre de coût GPU dans le source. Ce que la lecture établit : un gain de compilation important pour des booléens qui retirent des ressources ; un coût de compilation exponentiel en nombre de dimensions spécialisées ; un coût déplacé vers la création du pipeline, que le préchauffage ne couvre pas encore pour le calcul ; une exigence de liaison par combinaison. L'efficacité du code produit par le pilote, comparée à une compilation séparée, n'est pas dans le source `[à vérifier : banc, par pilote]`.
 
 ### 17.2 Le shader uniforme de repli (ubershader)
 

@@ -4,7 +4,7 @@ Index : [etude-ombres.md](../etude-ombres.md)
 ## 1. Ce que le mainteneur a décidé, et la question tranchée
 
 - **But** : « les plus beaux jeux du monde », réalisme extrême, **120 images par seconde**
-  (C-10 : cible le double d'Unreal ; C-11 : image plus proche de la référence). 120 images par
+  (C-10 : cible le double de l'app de référence ; C-11 : image plus proche de la référence). 120 images par
   seconde laissent 8,33 ms par image, pour tout. **inférence** (arithmétique).
 - **DEC-148, règle d'or** : la machine du moment (M2 Max) n'est pas une référence. Toutes les
   plateformes à égalité, tous les matériels ; rien n'est supposé, tout se lit au démarrage.
@@ -46,7 +46,7 @@ dans une réserve de mémoire (« le pool »). Une page déjà développée et q
 est gardée : c'est le « cache ».
 
 **Qui le fait le mieux.**
-- *Unreal 5* : pages de 128 × 128, carte virtuelle de 16 384 × 16 384 par lumière ; soleil :
+- *l'app de référence* : pages de 128 × 128, carte virtuelle de 16 384 × 16 384 par lumière ; soleil :
   niveaux emboîtés (clipmap) 6 à 22, « de 64 cm à 40 km » environ ; projecteur : une carte à
   mips ; point : six cartes. Sans Nanite, les cartes virtuelles sont « probablement un mauvais
   choix » ; avec beaucoup de petites lumières locales, c'est « un travail en cours » ; WPO et
@@ -73,10 +73,10 @@ directionnelle. **source** (Narkowicz et Costa, SIGGRAPH 2025).
 **Coût publié.** Aucun en ms pour les cartes virtuelles, ni dans la documentation Epic ni dans
 MegaLights. Le moteur web du mainteneur a des mesures (projection 1,2 à 1,5 ms ; culling de
 rendu 0,31 à 3,61 ms ; débruitage 2,0 ms par itération, qualité max) : **source**
-(`trillion3d-lumiere-et-reflets.md`) ; il copie l'architecture d'Unreal : un ordre de grandeur
+(`trillion3d-lumiere-et-reflets.md`) ; il copie l'architecture de l'app de référence : un ordre de grandeur
 de la famille, pas ce que nous ferons.
 
-**Ce que prévoit la spec.** Elle décrit Unreal. Ses exigences EX-1 à EX-13 sont justes (coût
+**Ce que prévoit la spec.** Elle décrit de l'app de référence. Ses exigences EX-1 à EX-13 sont justes (coût
 quasi nul à l'arrêt, coût proportionnel aux pages occupées, rien d'alloué sur le chemin chaud,
 rendu piloté par le GPU, priorité au débordement, invalidation vérifiable). EX-13 (« défauts
 choisis pour macOS/Metal ») est à corriger (DEC-148) en « choisis par palier lu au
@@ -303,7 +303,7 @@ seulement quand un point de sonde sort des deux cartes (reflets), **0,1 ms sur P
 En marchant vers la lumière, la plus petite valeur croisée donne à bas prix une **pénombre
 douce**.
 
-**Ce que fait Unreal.** Des champs par maillage, **générés avant l'exécution** (impossible à
+**Ce que fait l'app de référence.** Des champs par maillage, **générés avant l'exécution** (impossible à
 l'exécution), pénombre par angle de source ou rayon, ombre calculée à **demi-résolution** avec
 suréchantillonnage sensible à la profondeur, utile **au-delà de la portée des cascades**
 (exemple de la documentation : cascades jusqu'à 1 000 cm, champs jusqu'à environ 1,2 km) ;
@@ -326,7 +326,7 @@ générés hors ligne n'entrent pas : le moteur a déjà un champ global.
 
 **Végétation.**
 - Un feuillage dense gonfle le coût de tout chemin : test d'alpha dans le traceur de
-  rayons trop cher (MegaLights : repli sur les cartes) ; cartes d'Unreal bien plus chères
+  rayons trop cher (MegaLights : repli sur les cartes) ; cartes de l'app de référence bien plus chères
   sans Nanite et avec WPO. **source** (MegaLights ; documentation Epic).
 - *AC Shadows* : feuilles en « translucidité mince » (face arrière = normale inversée),
   rayons d'ombre **biaisés vers la lumière** pour passer derrière la feuille, distance du dos
@@ -361,7 +361,7 @@ rien).
   (`etude-rendu.md`). AC Shadows ajoute les ombres de nuages au calcul d'ombre du soleil.
   **source**. Nubis³ (Guerrilla) : voxels, marche accélérée par champ de distance compressé ;
   la page ne donne aucun chiffre. **source**.
-- **Brouillard et volumes** : Unreal lit des pages grossières pour le brouillard et les
+- **Brouillard et volumes** : l'app de référence lit des pages grossières pour le brouillard et les
   translucides (spec §2) ; l'étude de rendu demande que les cartes de P3c soient lisibles par
   le brouillard. **source**. Fumée et particules (cartes d'opacité par couches, type « adaptive
   volumetric shadow maps », Salvi 2010) : **non vérifié**, non relu.
@@ -429,7 +429,7 @@ invalide. (5) Banc B-om-9 : dérive du bord d'ombre en texels à 0, 10, 100, 1 0
 faiblesses structurelles que sa propre documentation et ses propres présentations avouent :
 (1) un coût fixe de gestion qui ne dépend pas de l'occupation ; (2) un passage à l'échelle faible
 avec le nombre de lumières locales ; (3) une dépendance au matériel d'atomiques 64 bits et à
-sa géométrie virtualisée. Nous battons Unreal si nous traitons ces trois points **par
+sa géométrie virtualisée. Nous battons de l'app de référence si nous traitons ces trois points **par
 conception**.
 
 **La combinaison** (sauf marque, **inférence** d'après les sources citées) :
@@ -448,7 +448,7 @@ conception**.
 | 9 | Contrôle qualité | FLIP + masque de visibilité vs référence | NVlabs/flip |
 
 **Pourquoi ça bat ce qui existe.**
-- À l'arrêt, nous ne payons **rien** (étage 0) quand Unreal paie la gestion complète (VSM-F1,
+- À l'arrêt, nous ne payons **rien** (étage 0) quand de l'app de référence paie la gestion complète (VSM-F1,
   F2, F11). **inférence** ; mesurée par B-om-1.
 - Avec 100 à 1 000 lumières, nous évitons le piège où le cache de pages sature la mémoire
   (MegaLights cite 4 Go atteints). **source** pour le piège ; **inférence** pour notre évitement.
@@ -518,7 +518,7 @@ Ce que je sais, avec ses limites ; un chiffre d'une plateforme ne vaut pas pour 
   lancement indirect dès Apple9 ; textures éparses de profondeur dès Apple8 ; stockage de
   résultat d'intersection de rayon sur la puce dès Apple9 ; API de rayons dès Apple6 ;
   débruitage MetalFX dès Apple9. **source** (même tableau). **Corollaire** : le seuil
-  « M2 + macOS 15 » du brief P10 vient d'Unreal ; le chemin 32 bits le ramène à Apple6.
+  « M2 + macOS 15 » du brief P10 vient de l'app de référence ; le chemin 32 bits le ramène à Apple6.
   **inférence**. Un matériel de rayons dédié au M3 : **non vérifié** (le tableau ne le dit pas).
 - **PlayStation.** Interface sous licence du constructeur (DEC-148) ; les chiffres PS5 cités
   (MegaLights 5,51 ms, AC Shadows 0,3 à 0,4 ms sur PS5 Pro) sont des **mesures d'autres

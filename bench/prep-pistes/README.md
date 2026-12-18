@@ -326,7 +326,7 @@ gardent le nom, comme dans les autres bancs.
 | `agreement` | compte, valeur | voir « Contrôles faits pendant la mesure » |
 | `roundtrip.cases[]` | compte, octets | voir « Aller-retour » ; plus `bytes`, la taille du document |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : banc préparatoire.
 
@@ -470,7 +470,7 @@ lanceur, au moins aussi longue qu'en natif. L'essai à blanc a pris 14 s, build 
 ## Contrôle de conformité
 
 Aucun `unsafe` (`unsafe_code = "forbid"` dans les deux manifestes), aucune logique du moteur,
-aucun nom d'Unreal. Projets Cargo hors du workspace ; `tools/check.sh bench` les contrôle
+aucun nom de l'app de référence. Projets Cargo hors du workspace ; `tools/check.sh bench` les contrôle
 (format, lints, tests, licences avec le `deny.toml` du dépôt). Licences des dépendances :
 `toml_parser` et `serde_json` (MIT OR Apache-2.0), `winnow` et `zmij` (MIT), `memchr`
 (Unlicense OR MIT), `ryu` (Apache-2.0 OR BSL-1.0), déjà admises pour `prep-scene-formats` ; dans

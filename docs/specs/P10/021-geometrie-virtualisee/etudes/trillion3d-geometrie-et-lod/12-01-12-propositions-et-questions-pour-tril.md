@@ -8,12 +8,12 @@ Pas d'architecture ici : des propositions et des questions. Trillion3D est une c
 (DEC-060) : ses noms et ses constantes n'engagent pas Trillion3D Desktop, dont les noms l'emportent ; la
 correspondance se fait à l'export. Les valeurs de Trillion3D sont des indices, à mesurer en natif (T3D-9).
 
-### 12.0 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+### 12.0 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 
 Trillion3D dit lui-même, dans ses commentaires et ses messages de commit, qu'il suit « la référence » (le
-moteur de bureau Unreal, dont Nanite est la fonctionnalité de géométrie virtualisée) sur certains points ;
+moteur de bureau de l'app de référence, dont Nanite est la fonctionnalité de géométrie virtualisée) sur certains points ;
 l'étude le signale ici élément par élément, avec la classe de chacun (celles de l'en-tête : **1** établi
-repris d'Unreal ; **2** origine à établir, indice permis ; **3** du mainteneur). Rien de la classe 1 ne se
+repris de l'app de référence ; **2** origine à établir, indice permis ; **3** du mainteneur). Rien de la classe 1 ne se
 reprend, ni le nom, ni la valeur par défaut, ni l'architecture : le design en tire ce qui est du
 **principe**, et le justifie par une mesure native. Trillion3D est d'ailleurs en train de renommer ce
 vocabulaire (DEC-037).
@@ -24,9 +24,9 @@ vocabulaire (DEC-037).
 | Partition en clusters par le graphe des triangles (bisection) ; HLOD cuit | commit `fcb6979bef` : « le simplificateur, la partition en clusters et la cuisson du HLOD suivent la référence pas à pas » | **1** : l'algorithme. Les poids de liens (260, 1, 5 voisins) en font partie `[à vérifier : le message ne les nomme pas]` |
 | Forme de la hiérarchie : graphe de groupes simplifiés à bords verrouillés, racines sans arête externe | commentaires de la construction des assemblages : « comme la référence les construit » ; DEC-071 le range ainsi | **1** : la forme ne se reprend pas ; les propriétés (couverture exacte, monotonie vérifiée à la cuisson) restent à garantir |
 | Arbre de culling à 4 enfants, nœuds sur les parties de groupes | commentaire : « l'arbre sur les parties de groupes, tel que la référence le construit » | **1** : repris, arité de 4 comprise |
-| Clusters de 128 triangles au plus (124 à 128) ; 256 sommets | le commentaire de la constante dit seulement qu'elle « correspond au budget de page du chemin exact » ; aucun commentaire ne la rattache à Unreal | **2** : indice permis, à mesurer pour Metal (Q-3) |
+| Clusters de 128 triangles au plus (124 à 128) ; 256 sommets | le commentaire de la constante dit seulement qu'elle « correspond au budget de page du chemin exact » ; aucun commentaire ne la rattache à l'app de référence | **2** : indice permis, à mesurer pour Metal (Q-3) |
 | Groupes de 8 à 32 clusters | aucun commentaire | **2** : indice permis, à mesurer |
-| Pages de streaming de 128 Kio de 256 clusters au plus ; pages racines de 32 Kio de 64 clusters au plus ; couverture racine épinglée ; dépendances fermées | aucun commentaire ne les rattache à Unreal ; la page d'une case de pool est justifiée par le compilateur lui-même (« une case du pool ») | **2** : indices permis, à mesurer en natif (Q-10) |
+| Pages de streaming de 128 Kio de 256 clusters au plus ; pages racines de 32 Kio de 64 clusters au plus ; couverture racine épinglée ; dépendances fermées | aucun commentaire ne les rattache à l'app de référence ; la page d'une case de pool est justifiée par le compilateur lui-même (« une case du pool ») | **2** : indices permis, à mesurer en natif (Q-10) |
 | Seuil d'erreur de 1 pixel par défaut ; coupe sur l'erreur projetée d'une sphère de LOD | le seuil est justifié par le mainteneur dans son commentaire (« un niveau grossier s'écarte d'un pixel au plus ») ; les réglages de coupe voisins ont, eux, le défaut de la référence | **2** : indice permis. La correction par le plus grand axe (D-5) est **3** |
 | Occlusion Hi-Z en deux passes ; réglages de coupe par champ (frustum, distance, feuille trop grossière) | le commentaire des réglages de coupe : chacun a « le défaut de la référence : deux passes, tous les rejets actifs » | **1** : repris |
 | Raster mixte matériel / logiciel, seuil d'un bord de 32 pixels | le commentaire du réglage : « 32 pixels : celui de la référence » ; la documentation du raster dresse la liste de ses différences avec la référence | **1** : repris, seuil de 32 compris |
@@ -60,10 +60,10 @@ valeurs numériques de ces mécanismes sont mesurées dans Dawn et Chrome seulem
 > 4 enfants, pages de 128 Kio, hiérarchie à bords verrouillés. Chaque élément porte sa classe en 12.0 :
 > la forme de la hiérarchie, la partition en clusters, le simplificateur, l'arbre de culling à 4 enfants,
 > l'occlusion en deux passes, le seuil de 32 pixels, la pression du pool, les noms et défauts de maillage
-> et de HLOD sont de **classe 1** (établis repris d'Unreal) : ils ne se reprennent pas, et ne sont pas des
+> et de HLOD sont de **classe 1** (établis repris de l'app de référence) : ils ne se reprennent pas, et ne sont pas des
 > indices. Les tailles de cluster, de groupe et de page, le seuil de 1 pixel et le LRU sont de
 > **classe 2** (origine à établir) : des indices permis, à mesurer en natif (T3D-9), sans être tenus pour
-> venus d'Unreal. Dans ces exigences, ce qui est une leçon se garde dans tous les cas : un cas de test,
+> venus de l'app de référence. Dans ces exigences, ce qui est une leçon se garde dans tous les cas : un cas de test,
 > une difficulté du journal, une propriété à garantir (couverture exacte de la surface, absence de trou,
 > erreur monotone vérifiée à la cuisson).
 

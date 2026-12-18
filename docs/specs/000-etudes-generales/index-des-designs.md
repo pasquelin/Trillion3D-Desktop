@@ -6,12 +6,12 @@ dépose les siens, un par système, selon `docs/gabarits/design.md`.
 ## Règles
 
 - Un design part des specs et des règles. Il est pensé pour Rust, sans reprendre le
-  découpage d'Unreal.
+  découpage de l'app de référence.
 - Il contient obligatoirement : « Défauts évités » (les seize lignes), « Techniques
   appliquées » avec les notions tirées de Trillion3D, « Surface de commande » avec la
   table des réglages et, à partir de P3c, « Dans l'éditeur », « Alternatives rejetées »,
   « Découpage en lots », et un bloc « Validation » laissé vide.
-- Il dit en quoi le système fait mieux qu'Unreal, mesure à l'appui, et ne lui emprunte
+- Il dit en quoi le système fait mieux que l'app de référence, mesure à l'appui, et ne lui emprunte
   aucun nom, ni directement ni à travers Trillion3D.
 - **Aucun code n'est écrit dans une crate tant que son design ne porte pas
   `Statut : VALIDÉ`.** Seul le mainteneur écrit cette ligne.

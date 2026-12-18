@@ -54,7 +54,7 @@ temps, jamais une entrée. Trois sortes d'effets :
   (h) une demande de fermeture d'une de nos fenêtres ; (i) un appui tenu sur un élément qui déclare un
   appui long qui change la main : le passage s'arrête **avant** la première entrée dont l'heure dépasse
   celle de l'appui plus `ui.pointer.long_press_ms`, si le relâché n'est pas venu avant (l'étape décide
-  si l'appui long a eu lieu ; mieux qu'Unreal, où une entrée arrivée avant la minuterie de l'image suit
+  si l'appui long a eu lieu ; mieux que l'app de référence, où une entrée arrivée avant la minuterie de l'image suit
   encore l'ancienne main) ; (j) une entrée vers un élément que le passage ne connaît pas (au-delà de
   `ui.focus.map_slots`) ou une cellule pleine (`HoldBefore`, plus haut). **Passent sans attendre** :
   une lettre dans un champ, Tab, une flèche, un clic qui donne le focus à un champ ou à une rangée, un
@@ -89,7 +89,7 @@ temps, jamais une entrée. Trois sortes d'effets :
   une surface qui s'ouvre avec son focus de départ), le choix exact d'une cellule pleine, la réponse à
   une entrée qui a fait attendre : l'étape le publie avec la main, en **demandes de main** (une file à
   un écrivain, l'étape, et un lecteur, le passage, de `ui.route.hand_requests` places ; §3.22) ; le
-  passage suivant les applique **avant** de router quoi que ce soit. **La règle d'Unreal, et la borne
+  passage suivant les applique **avant** de router quoi que ce soit. **La règle de l'app de référence, et la borne
   de l'image** : chez lui, les messages arrivés avant le début d'une image sont traités au début de
   cette image, un par un, avant ce que l'image fait d'elle-même (minuteries, commandes, logique), et
   ceux qui arrivent après vont à la main que cette image a laissée (spec §17.1). Ici, le début de
@@ -107,7 +107,7 @@ temps, jamais une entrée. Trois sortes d'effets :
   borne) ou après, attend la main de cette étape et va là où elle la met. **La limite entre « avant » et
   « après » le début de l'image** est donc l'instant où le dernier passage d'avant la borne a pris sa
   borne de lecture, non l'heure de la borne : une entrée arrivée dans ce court intervalle (la durée de ce
-  passage plus un saut de lot w, de l'ordre de 50 µs) va à la main que l'étape décide, là où Unreal, qui
+  passage plus un saut de lot w, de l'ordre de 50 µs) va à la main que l'étape décide, là où l'app de référence, qui
   vide sa file au début de l'image, la donnerait à la main d'avant ; elle n'est ni perdue, ni donnée à
   une main que l'interface n'a pas décidée : seule la limite tombe un peu plus tôt. **Rejoué** (60
   images et 120 pas par seconde ; t en ms depuis le départ du passage R qui précède l'image N) : t = 0, R
@@ -135,7 +135,7 @@ temps, jamais une entrée. Trois sortes d'effets :
   (demande 31 à `commandes.md`). **`ui.root.close` ne retire la racine qu'après la lecture de la
   boîte** (t5 de la troisième lecture) : au point de service, elle ne fait que la marquer « à fermer » ;
   l'étape suivante lit d'abord sa boîte (sous-étape 1 : une lettre routée vers un champ de cette racine
-  par un passage fini avant sa borne y est livrée, comme chez Unreal, où la touche arrivée avant la
+  par un passage fini avant sa borne y est livrée, comme chez l'app de référence, où la touche arrivée avant la
   fermeture est traitée avant elle), puis la ferme à sa sous-étape 3 (une fermeture en attente : la
   main est publiée là, jamais au départ), et ses tables sont rendues au point de service qui suit
   (aucune libération dans l'image) ; une lettre arrivée entre la commande et la borne de cette étape va
@@ -168,7 +168,7 @@ temps, jamais une entrée. Trois sortes d'effets :
   flèches) à la fin de la sous-étape 7, ou à la main si rien n'a bougé. Une touche, un texte, un bouton
   de manette se routent dès la main ; une entrée du pointeur, une flèche ou une navigation à la
   manette dans une fenêtre dont la géométrie change à cette étape attend la géométrie (`HoldBefore`) :
-  chez Unreal, la grille d'un clic est celle de la dernière image peinte. Un pointeur **capturé** par
+  chez l'app de référence, la grille d'un clic est celle de la dernière image peinte. Un pointeur **capturé** par
   une vue de l'application ou **pris** par une prise de l'interface n'attend jamais la géométrie : il ne
   lit aucune cellule. Ce que l'attente de la géométrie coûte est au prix, plus bas (vii). **La boîte lue
   jusqu'à la marque du départ** (S2 de la seconde lecture DEC-279) : en partant, l'étape lit une fois la
@@ -340,6 +340,6 @@ temps, jamais une entrée. Trois sortes d'effets :
   elle-même, sauf la réponse à une question de choix, qu'elle publie.
 - **Une touche que personne ne prend** (aucun focus, dans un hôte sans application comme l'éditeur ;
   une touche qu'une portée déclare et que son composant n'emploie pas) est abandonnée et **comptée**
-  (`ui.input_unclaimed`, dans `ui.stats`), jamais donnée deux fois ni à une surface fermée ; Unreal la
+  (`ui.input_unclaimed`, dans `ui.stats`), jamais donnée deux fois ni à une surface fermée ; l'app de référence la
   perd sans trace. Essais `key_nobody_takes_is_counted_never_twice`, `stats_report_unclaimed_entries`.
 

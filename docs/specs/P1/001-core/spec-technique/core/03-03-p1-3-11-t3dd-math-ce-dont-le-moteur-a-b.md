@@ -14,7 +14,7 @@ mesurée** : glam en général, `wide` pour toute série où il est plus rapide 
 bruit (DEC-123). Là où la bibliothèque
 de Trillion3D est plus rapide **hors du bruit** (règle de DEC-103), sa **méthode** est
 réécrite dans `t3dd_math`, sous nos noms et sur nos types : c'est une réécriture, pas une
-copie de son code, et rien de ce qu'elle tient d'Unreal n'entre (DEC-071). Dans les tables
+copie de son code, et rien de ce qu'elle tient de l'app de référence n'entre (DEC-071). Dans les tables
 qui suivent, « Trillion3D » désigne donc une **méthode mesurée**, comparée aux
 bibliothèques ; jamais une crate dont le moteur dépendrait, ni du code qu'il reprendrait.
 **L'égalité au bit près avec le moteur web n'est plus un critère du cœur** (DEC-122) : elle se

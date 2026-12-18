@@ -11,7 +11,7 @@
 
 ## 1. Périmètre
 
-Cette spec décrit comment Unreal charge les assets cuits pendant l'exécution et comment il les maintient en mémoire : chargement asynchrone de paquets, chargement bloquant, couche d'entrées/sorties (E/S) par conteneurs, décompression, données volumineuses, désérialisation, streaming des textures et des niveaux de détail de maillages, interface de streaming de la géométrie virtualisée (Nanite), déchargement par ramasse-miettes, rechargement à chaud.
+Cette spec décrit comment de l'app de référence charge les assets cuits pendant l'exécution et comment il les maintient en mémoire : chargement asynchrone de paquets, chargement bloquant, couche d'entrées/sorties (E/S) par conteneurs, décompression, données volumineuses, désérialisation, streaming des textures et des niveaux de détail de maillages, interface de streaming de la géométrie virtualisée (Nanite), déchargement par ramasse-miettes, rechargement à chaud.
 
 Elle laisse à d'autres specs :
 
@@ -114,7 +114,7 @@ Lu dans le répartiteur d'E/S et sa configuration.
 
 Lu dans l'outil de construction des conteneurs et sa configuration.
 
-1. **Compression.** La méthode par défaut de l'outil est la compression zlib (valeur du code), par blocs de 64 Kio alignés sur 64 Kio. La méthode réelle d'une livraison est donnée par la ligne de commande (une liste de formats ; le premier format valide est pris, avec repli sur la méthode par défaut et un avertissement si aucun ne convient). Le format que le pipeline de livraison passe en pratique (Oodle, le compresseur commercial qu'Unreal fournit, est le candidat) n'est pas établi par cette lecture `[à vérifier]`. À part : la configuration livrée désigne l'encodeur de textures Oodle comme encodeur alternatif, avec la compression à optimisation débit-qualité éteinte.
+1. **Compression.** La méthode par défaut de l'outil est la compression zlib (valeur du code), par blocs de 64 Kio alignés sur 64 Kio. La méthode réelle d'une livraison est donnée par la ligne de commande (une liste de formats ; le premier format valide est pris, avec repli sur la méthode par défaut et un avertissement si aucun ne convient). Le format que le pipeline de livraison passe en pratique (Oodle, le compresseur commercial que l'app de référence fournit, est le candidat) n'est pas établi par cette lecture `[à vérifier]`. À part : la configuration livrée désigne l'encodeur de textures Oodle comme encodeur alternatif, avec la compression à optimisation débit-qualité éteinte.
 2. **Chiffrement.** Les clés symétriques (256 bits) se lisent dans la configuration du projet (valeur encodée en base 64, avec un identifiant) ou sur la ligne de commande ; chaque clé a un identifiant ; une clé principale est choisie, ou un identifiant imposé par conteneur. Un conteneur est chiffré avec la clé de son identifiant ; les clés absentes provoquent une erreur à la construction.
 3. **Signature.** Une paire de clés asymétriques se lit dans la configuration du projet ; quand la signature est demandée, les conteneurs, et la table globale, portent des signatures par bloc ; elles sont vérifiées au décodage des blocs (déjà décrit pour le chemin de lecture).
 4. **Réutilisation.** Les blocs compressés d'un conteneur de référence sont réutilisés si le hash du contenu et la taille de bloc sont les mêmes (décrit dans la spec du cook).
@@ -263,7 +263,7 @@ Constats de lecture, pas mesures.
 - **Chemin pak historique conservé à côté des conteneurs.** Raison : compatibilité ; coût : avertissements et ralentissement de la géométrie virtualisée.
 - **Suivi du streaming par composants de scène.** Un chemin expérimental, désactivé par défaut, existe pour les assets sans composant : cela montre que le suivi par composants est une contrainte d'architecture et non un besoin.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Identité par hachage stable** des paquets, des chunks et des exports publics : pas de recherche par chaîne sur le chemin chaud, références inter-paquets sous forme de couples (identifiant, hash).
 - **En-tête lisible en place** (tables relatives à un tampon, sans copie) et **plan d'exécution écrit à la cuisson** (séquence de création/désérialisation, dépendances d'export) : une partie du travail est déplacée hors ligne.

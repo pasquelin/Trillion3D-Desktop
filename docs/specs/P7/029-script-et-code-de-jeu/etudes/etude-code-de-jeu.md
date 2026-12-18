@@ -166,7 +166,7 @@ est marqué « non vérifié » doit être lu avant d'être proposé à un desig
 | Fyrox (`fyrox-impl`, `fyrox-dylib`) | plugins dynamiques | 1.0.1 | **non vérifié** (je crois MIT) | ? | actif ; la fonction « expérimentale » |
 | `abi_stable`, `stabby`, `xabi` | frontière ABI stable | `abi_stable` récent (docs.rs), `stabby` 5.0.0 ou 72.x selon la source | **non vérifié** | ? | `xabi` 0.1.x, jeune |
 | Wasmtime | hôte WASM | 44.0.x (docs.rs, page de stabilité) | **non vérifié** ici ; `deny.toml` cite déjà Wasmtime et la licence double de `ittapi` (le projet l'admet donc déjà) | oui, d'après `deny.toml` | Pulley : niveau 2 ; `aarch64-apple-ios` : niveau 3 |
-| `bevy_enhanced_input` | entrées (à titre de comparaison) | 0.26.0 | **non vérifié** | ? | actif ; **inspiré d'Unreal** |
+| `bevy_enhanced_input` | entrées (à titre de comparaison) | 0.26.0 | **non vérifié** | ? | actif ; **inspiré de l'app de référence** |
 | `bevy_simple_subsecond_system`, `bevy_hotpatching_experiments` | Bevy + Subsecond | 0.1.0 ; 0.4.0 | **non vérifié** | ? | communautaires |
 | `bevy_yarnspinner` / Yarn Spinner | dialogue | — | **non vérifié** (Yarn Spinner : MIT pour l'existant, YSPL pour les nouvelles offres) | ? | actif |
 | `cargo-nextest` | exécution des tests | 0.9.x | **non vérifié** | ? | actif |
@@ -219,7 +219,7 @@ Trois points distinguent ce que nous proposons de ce qui existe.
    d'image ; (2) le *code natif* se recharge sur poste par correctif binaire (Subsecond ou
    équivalent, à mesurer) avec, si le banc le préfère, une bibliothèque dynamique en
    secours ; (3) le *code non fiable* et les *mods* tournent en WASM. En livraison, tout est
-   statique. Unreal n'offre un correctif binaire que sous Windows et par un produit fermé ;
+   statique. L'app de référence n'offre un correctif binaire que sous Windows et par un produit fermé ;
    Bevy et Fyrox rechargent le code mais restent « expérimentaux » et ne disent rien des
    consoles et d'iOS. Une réponse par plateforme, écrite et honnête sur ce qui ne marche pas,
    est une avance **documentée**, à prouver.
@@ -330,7 +330,7 @@ je défends.
    liaison dynamique de développement, Cranelift ; ne rien choisir sur les chiffres des
    auteurs. P7 ; banc `prep-liaison-rechargement` (critère C-1).
 6. **Une couche d'intentions, des commandes datées, un remappage en jeu et une accessibilité
-   dans le modèle** (XAG 107 comme plancher), avec nos noms, pas ceux d'Unreal. P2, P6b, P7 ;
+   dans le modèle** (XAG 107 comme plancher), avec nos noms, pas ceux de l'app de référence. P2, P6b, P7 ;
    banc `prep-entrees-intentions`.
 7. **Sauvegarde : photo de l'autorité à la frontière du pas, écriture atomique en fond,
    migrations Rust déclarées et fichiers d'or par version, refus des sauvegardes plus

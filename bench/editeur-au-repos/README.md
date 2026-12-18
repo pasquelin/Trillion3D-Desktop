@@ -99,6 +99,6 @@ C-5 (`docs/specs/P3b/009-editeur/spec-technique/editeur.md` §12) :
   par une place de son anneau et une file bornée, puis est écrite par le fil du journal : un verrou
   bref par ligne, et un peu de processeur compté dans le repos.
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet.

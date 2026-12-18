@@ -38,8 +38,8 @@ résultat prévisible en multijoueur ? Réponse courte, développée plus bas :
   **[inférence : arithmétique]**.
 - Un seul chiffre publié de coût de motion matching par personnage est ressorti : environ
   **0,25 ms de CPU pour la seule sélection de locomotion** d'un personnage, contre 0,008 ms pour
-  une machine d'état, dans une démonstration d'Unreal 5.7 ; la machine n'est pas nommée, la scène
-  ne contient qu'un personnage **[source : message de forum d'un utilisateur d'Unreal, « State
+  une machine d'état, dans une démonstration de l'app de référence ; la machine n'est pas nommée, la scène
+  ne contient qu'un personnage **[source : message de forum d'un utilisateur de l'app de référence, « State
   Machine vs. Motion Matching - Demo Performance Analysis Share », 2026 ; non reproductible]**.
   Cela fait 30 % d'une image de 8,33 ms pour trente personnages sur un seul cœur
   **[inférence]**. La conclusion : à 120 Hz, la recherche de motion matching doit être **étalée

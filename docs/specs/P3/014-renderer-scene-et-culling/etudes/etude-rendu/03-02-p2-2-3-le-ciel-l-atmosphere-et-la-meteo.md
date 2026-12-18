@@ -134,7 +134,7 @@ recherche) À 4K, impossible sans astuces.
 | **Frostbite (Hillaire 2016)** | nuages et brouillard dans un cadre physique unifié ; intégration analytique pour que la luminosité ne dépende pas du pas | non lu | diapositives **source** ; coûts **non vérifié** |
 | **Red Dead Redemption 2 (Bauer 2019)** | un seul tracé pour nuages proches et brouillard ; atmosphère composée à part ; quart de résolution + lissage temporel : résultat immédiat mais plus flou | non publié | via les diapositives de Hillaire 2020 **source** ; présentation de Bauer non lue |
 | **Flight Simulator 2024** | aucune source officielle ; les forums décrivent des voxels et une reconstruction temporelle | | **non vérifié** |
-| **Nuages matériaux d'Unreal (Hillaire 2020)** | une couche décrite par un graphe de matière ; diffusion multiple physique ; ombre de Beer | non lu | diapositives **source** (comparaison seulement) |
+| **Nuages matériaux de l'app de référence (Hillaire 2020)** | une couche décrite par un graphe de matière ; diffusion multiple physique ; ombre de Beer | non lu | diapositives **source** (comparaison seulement) |
 | **« Clouds in the Cloud », HPG 2023** | cache densité et lumière sur des sphères aux hauteurs des couches | non lu | résumé https://diglib.eg.org/handle/10.2312/hpg20231138 **source** ; contenu **non vérifié** |
 
 Techniques à retenir :
@@ -266,7 +266,7 @@ ciel, quand rien ne change, doit coûter une lecture de table par pixel plus la 
 fixer par un banc. **inférence** D16 le demande déjà (« Un soleil qui ne bouge pas ne coûte rien »,
 `P3c-image-complete.md` l.66).
 
-#### 2.3.8 Ce qu'Unreal fait mal, et ce qui a été difficile dans le moteur web
+#### 2.3.8 Ce que l'app de référence fait mal, et ce qui a été difficile dans le moteur web
 
 Comparaison seulement :
 

@@ -33,7 +33,7 @@ Le format de scène (`docs/specs/P1/006-monde/spec-technique/scene.md`) a été 
 | `.gitignore` et `.gitattributes` n'existent que pour le **dépôt du moteur** (`workspace.md`), pas pour un projet de jeu créé par `project.create` | `workspace.md`, `core.md` | source |
 | Rien sur : verrous de fichiers, LFS pour un projet de jeu, serveur de cache partagé, pilote de fusion installé | recherche textuelle dans `docs/design/` et `docs/plan/` | source |
 
-Ce que fait Unreal, d'après les specs (`core-modele-objet.md` §4.9) : un fichier par Actor (« One File Per Actor »), dont le chemin est fabriqué à partir d'un condensé du chemin de l'objet ; renommer un Actor déplace donc son fichier, et git y voit une suppression plus un ajout. « Aucune fusion automatique de deux versions d'un même paquet n'a été lue : l'unité de conflit est le fichier. » Les liens entre documents sont des chemins de noms qui cassent au renommage. **source**
+Ce que fait l'app de référence, d'après les specs (`core-modele-objet.md` §4.9) : un fichier par Actor (« One File Per Actor »), dont le chemin est fabriqué à partir d'un condensé du chemin de l'objet ; renommer un Actor déplace donc son fichier, et git y voit une suppression plus un ajout. « Aucune fusion automatique de deux versions d'un même paquet n'a été lue : l'unité de conflit est le fichier. » Les liens entre documents sont des chemins de noms qui cassent au renommage. **source**
 
 **Trou principal :** le format est bon pour git, mais personne ne possède encore trois choses : l'outil qui fusionne mieux que git (le conflit « deux champs voisins »), la politique des fichiers lourds (images, modèles, sons), la politique de ce qui est généré (cuisson, caches). **inférence**
 
@@ -41,7 +41,7 @@ Ce que fait Unreal, d'après les specs (`core-modele-objet.md` §4.9) : un fichi
 
 ## 2. L'état de l'art, outil par outil
 
-### 2.1 Unreal Engine (pour comparer)
+### 2.1 l'app de référence (pour comparer)
 
 **Un fichier par Actor (OFPA).** Epic dit qu'OFPA enregistre chaque Actor dans un fichier externe pour qu'un changement n'oblige pas à réenregistrer le niveau ; activé par défaut avec World Partition. Les noms de fichiers sont codés, ce qui rend les listes de changements illisibles ; l'éditeur affiche donc les noms d'Actors. Epic écrit qu'il faut soumettre depuis l'éditeur, que la prise en charge des « changelists » ne marche qu'avec Perforce, et qu'une soumission partielle peut laisser des références pendantes. **source** ([documentation Epic](https://dev.epicgames.com/documentation/en-us/unreal-engine/one-file-per-actor-in-unreal-engine))
 
@@ -55,7 +55,7 @@ Leçon : OFPA réduit les collisions sur le niveau, mais les fichiers restent bi
 
 **Multi-User Editing (Concert).** Un serveur héberge des sessions ; les participants partent du même contenu tiré du gestionnaire de versions, sur le même réseau local ou VPN. Epic écrit que la plupart des changements d'assets ne sont pas poussés tout de suite aux autres, et que sans soumission au gestionnaire de versions les autres ne verront pas ce qu'on a fait. Un témoignage de forum dit que l'hôte met en cache les opérations de gestionnaire de versions et doit soumettre à la fin. **source** ([aperçu Epic 4.27](https://docs.unrealengine.com/4.27/ProductionPipelines/MultiUserEditing/Overview/), [Anchorpoint](https://www.anchorpoint.app/blog/unreal-multi-user-editing)) ; le point sur l'hôte est **non vérifié**.
 
-**Lore, nouveau en 2026.** Epic a ouvert Lore sous licence MIT, en Rust : un système centralisé, adressé par contenu (arbres de Merkle), prévu pour les gros binaires, né d'« Unreal Revision Control ». Le dépôt dit « pre-1.0 », interfaces et formats susceptibles de changer ; le verrouillage « scalable » est seulement prévu. **source** ([dépôt Lore](https://github.com/EpicGames/lore), [presse](https://linuxiac.com/epic-games-open-sources-lore-version-control-system/)) La date et le lien avec Unreal Engine 6 viennent d'articles de presse. **non vérifié**
+**Lore, nouveau en 2026.** Epic a ouvert Lore sous licence MIT, en Rust : un système centralisé, adressé par contenu (arbres de Merkle), prévu pour les gros binaires, né d'« L'app de référence Revision Control ». Le dépôt dit « pre-1.0 », interfaces et formats susceptibles de changer ; le verrouillage « scalable » est seulement prévu. **source** ([dépôt Lore](https://github.com/EpicGames/lore), [presse](https://linuxiac.com/epic-games-open-sources-lore-version-control-system/)) La date et le lien avec l'app de référence viennent d'articles de presse. **non vérifié**
 
 ### 2.2 Unity
 
@@ -89,7 +89,7 @@ Leçon : deux mondes qui cohabitent mal (édition en direct et git) obligent à 
 ### 2.6 Git LFS, verrous, outils récents
 
 - **Git LFS** remplace les gros fichiers par de petits pointeurs et garde le contenu sur un serveur. `git lfs track "*.png" --lockable` marque un type verrouillable : en lecture seule tant qu'on n'a pas fait `git lfs lock`. Les verrous demandent un serveur qui implémente l'interface ; Git LFS n'empêche pas un push s'il ne peut pas vérifier les verrous. **source** ([wiki Git LFS](https://github.com/git-lfs/git-lfs/wiki/File-Locking)), page ancienne (époque 2.0) : à revérifier.
-- **Anchorpoint** : interface par-dessus git (GitHub, GitLab…), verrous exclusifs (jusqu'à 1 000 fichiers à la fois, dit le vendeur), greffons Unreal et Unity. **source**, vendeur ([Anchorpoint](https://www.anchorpoint.app/how-it-works), [Unreal](https://docs.anchorpoint.app/git/unreal/))
+- **Anchorpoint** : interface par-dessus git (GitHub, GitLab…), verrous exclusifs (jusqu'à 1 000 fichiers à la fois, dit le vendeur), greffons de l'app de référence et Unity. **source**, vendeur ([Anchorpoint](https://www.anchorpoint.app/how-it-works), [l'app de référence](https://docs.anchorpoint.app/git/unreal/))
 - **Diversion** : système de versions dans le nuage (pas git), synchronisation continue, verrous exclusifs pour ce qui ne se fusionne pas. **source**, vendeur ([Diversion](https://www.diversion.dev/game-development))
 - **Jujutsu (jj)** : compatible avec les dépôts git ; un conflit est un objet qu'on garde et résout plus tard, sans bloquer. Encore expérimental. **source** ([jj](https://docs.rs/crate/jj-lib/latest))
 - **Pilote de fusion personnalisé de git** : un programme par type de fichier, avec `.gitattributes` (`*.scene.toml merge=nom`) et une configuration dans `.git/config` (commande avec `%O %A %B`). Il ne tourne que si git ne sait pas fusionner seul. **source** ([Praqma](https://github.com/Praqma/git-merge-driver), [Git LFS merge driver](https://www.mankier.com/1/git-lfs-merge-driver))
@@ -100,7 +100,7 @@ Point pratique : la configuration du pilote vit dans `.git/config`, donc elle n'
 
 - **Figma** : pas un CRDT pur. Un serveur par document fait autorité ; deux changements de propriétés différentes d'un même objet ne se gênent pas ; sur la même propriété, le dernier arrivé au serveur gagne ; pas besoin d'horloge puisque le serveur ordonne. **source**, résumés de l'article d'Evan Wallace de 2019 ([madebyevan.com](https://madebyevan.com/figma/how-figmas-multiplayer-technology-works/)) ; l'original n'a pas été relu et les résumés se contredisent sur les égalités : **non vérifié**.
 - **Automerge / Ink & Switch** : documents partagés de type JSON qui se fusionnent seuls, avec historique, branches et fusion. **source** ([Automerge 2.0](https://automerge.org/blog/automerge-2/)) L'état de Patchwork : **non vérifié**.
-- **Unreal Multi-User** : en direct, mais séparé du gestionnaire de versions (§2.1). **source**
+- **L'app de référence Multi-User** : en direct, mais séparé du gestionnaire de versions (§2.1). **source**
 
 Leçon : pour un éditeur où toute action est une commande, le modèle Figma (un hôte ordonne les commandes, dernier arrivé gagne par champ) est plus simple et suffisant qu'un CRDT (type de données qui fusionne seul des copies divergées). `scene.md` écarte déjà les CRDT comme modèle du document. **source** pour `scene.md`, **inférence** pour la conclusion.
 
@@ -150,7 +150,7 @@ Un diff texte montre des lignes ; un humain veut lire « la caisse `Crate 12` es
 
 ### 3.5 Quoi découper, et comment
 
-Les designs offrent un fichier ou des tranches par hachage de l'identifiant. Pour les **équipes**, il manque une troisième idée, déjà possible avec les `[[include]]` (`scene.md` §3.9, §3.10) : **découper par zone de travail**, une scène par zone ou par propriétaire (niveau « ville », « donjon », éclairage, PNJ), assemblées par `include`. C'est ce que Unity conseille (scènes additives, prefabs) et ce qu'Unreal fait avec World Partition. **source** (§2.1, §2.2)
+Les designs offrent un fichier ou des tranches par hachage de l'identifiant. Pour les **équipes**, il manque une troisième idée, déjà possible avec les `[[include]]` (`scene.md` §3.9, §3.10) : **découper par zone de travail**, une scène par zone ou par propriétaire (niveau « ville », « donjon », éclairage, PNJ), assemblées par `include`. C'est ce que Unity conseille (scènes additives, prefabs) et ce que l'app de référence fait avec World Partition. **source** (§2.1, §2.2)
 
 Les tranches éparpillent des objets voisins dans 256 fichiers : bon pour la taille et la vitesse, mauvais pour savoir « qui possède quoi » (pas de règle de revue par dossier, pas de verrou par zone). Donc **tranches pour les données denses générées, zones pour le travail humain**. **inférence**
 
@@ -180,8 +180,8 @@ Toujours dans git : les sources (scènes, réglages du projet, code Rust, matér
 - **Verrou = commande** : `asset.lock`, `asset.unlock`, `asset.lock.list`, qui appellent `git lfs lock` avec git et LFS. Un fichier lourd ne se fusionne pas : le verrou est la politique. **inférence**
 - **Les verrous ne servent que pour ce qui ne se fusionne pas.** Scènes, matériaux, animations et réglages, qui sont du texte, **ne sont pas verrouillés** : programmeurs et designers ne voient jamais un verrou. **inférence**, répond à « non contraignant ».
 - **Formats d'asset du moteur en texte quand c'est possible** (matériau, graphe, animation, tables de données), pour profiter du pilote ; le binaire est réservé aux médias bruts. **inférence**
-- **Le cuit hors de git.** Le résultat de la cuisson est adressé par contenu (P4 le prévoit : « cook incrémental adressé par contenu », **source**), rangé dans un cache local, et un **cache partagé** (dossier réseau ou serveur HTTP) évite que chaque artiste recuise. Une machine de CI cuit à chaque commit de la branche principale et remplit le cache. Clé : empreinte de la source + réglages d'import + version du cuiseur. **inférence** ; le cache de données dérivées partagé d'Unreal : **non vérifié** ici.
-- **L'identité d'un asset ne dépend pas de son chemin.** Unreal casse les liens au renommage sans redirection (spec §4.9) ; Unity a ses `.meta`. Pour nous : un petit fichier texte d'accompagnement (identité de 128 bits, réglages d'import) rangé à côté de l'asset, déplacé avec lui par une commande `asset.move`, et la CI refuse un asset sans accompagnement ou l'inverse. **inférence** ; forme à valider par l'architecte de P4.
+- **Le cuit hors de git.** Le résultat de la cuisson est adressé par contenu (P4 le prévoit : « cook incrémental adressé par contenu », **source**), rangé dans un cache local, et un **cache partagé** (dossier réseau ou serveur HTTP) évite que chaque artiste recuise. Une machine de CI cuit à chaque commit de la branche principale et remplit le cache. Clé : empreinte de la source + réglages d'import + version du cuiseur. **inférence** ; le cache de données dérivées partagé de l'app de référence : **non vérifié** ici.
+- **L'identité d'un asset ne dépend pas de son chemin.** L'app de référence casse les liens au renommage sans redirection (spec §4.9) ; Unity a ses `.meta`. Pour nous : un petit fichier texte d'accompagnement (identité de 128 bits, réglages d'import) rangé à côté de l'asset, déplacé avec lui par une commande `asset.move`, et la CI refuse un asset sans accompagnement ou l'inverse. **inférence** ; forme à valider par l'architecte de P4.
 - **Ne pas lier le moteur à git seul.** Perforce reste le choix de beaucoup de studios ; Diversion et Lore apparaissent. Les commandes `vcs.*` s'écrivent contre une interface (« fournisseur de versions »), git en premier. Lore (MIT, Rust) est compatible avec `deny.toml` mais « pre-1.0 » : à surveiller, pas à adopter. **source** pour la licence et l'état, **inférence** pour la conduite.
 
 ### 3.9 En direct à plusieurs (P8)
@@ -190,11 +190,11 @@ Toujours dans git : les sources (scènes, réglages du projet, code Rust, matér
 
 Pourquoi il va bien chez nous : toute action est déjà une commande (règle 3, C-8), donc le flux de commandes **est** le flux de collaboration et le journal d'annulation ; DEC-136 pose déjà « un serveur qui fait foi » pour le jeu, même mécanique (commandes ordonnées, rejeu) ; une IA qui pilote l'éditeur par MCP est un membre comme un autre. **source** pour la règle et DEC-136, **inférence** pour la conséquence.
 
-**Présence** : pour chaque membre, nom, couleur, caméra et sélection visibles, et un marqueur « Alice édite cet objet » (verrou **conseillé**, pas bloquant). Le détail de la présence d'Unreal Multi-User n'a pas été lu. **inférence**, **non vérifié** pour Unreal.
+**Présence** : pour chaque membre, nom, couleur, caméra et sélection visibles, et un marqueur « Alice édite cet objet » (verrou **conseillé**, pas bloquant). Le détail de la présence de l'app de référence Multi-User n'a pas été lu. **inférence**, **non vérifié** pour l'app de référence.
 
 **Comment une session finit dans git :**
 
-1. Elle démarre sur un **commit de base** connu (comme Unreal) ; qui n'a pas ce commit est invité à le récupérer. **inférence**
+1. Elle démarre sur un **commit de base** connu (comme l'app de référence) ; qui n'a pas ce commit est invité à le récupérer. **inférence**
 2. Pendant la session, l'hôte garde l'état sur disque ; les opérations git (pull, changement de branche) sont désactivées sur la machine pour ne pas changer les fichiers sous les pieds de tous. **inférence**
 3. À la fin, **l'hôte fait un commit normal**, les autres membres en co-auteurs dans le message (la ligne `Co-authored-by` est une convention de git que GitHub comprend : **non vérifié** ici). Les autres reçoivent ce commit par un pull ordinaire.
 4. Si quelqu'un a travaillé hors session, c'est une fusion git ordinaire avec le pilote de §3.3.

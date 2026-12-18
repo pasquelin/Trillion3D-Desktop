@@ -27,7 +27,7 @@ commentaire de tête de la table dit que le niveau `cinematic` écrit « les val
 référence »). Trillion3D a dévié de cette échelle quand une mesure l'a justifié (section 8).
 
 **Provenance (T3D-10, DEC-071).** La table 10.0 donne la classe de chaque élément ; en résumé.
-**Établis repris d'Unreal** (le source le dit ; ne se reprennent pas) : l'échelle à cinq rangs et la
+**Établis repris de l'app de référence** (le source le dit ; ne se reprennent pas) : l'échelle à cinq rangs et la
 rangée de chaque niveau (les commentaires disent, réglage par réglage, que `smooth` est la première rangée
 de la référence, `max` la quatrième, `cinematic` la cinquième), ses échelles de distance 0,4 à 10, le
 découpage en groupes (les huit groupes en descendent pour l'essentiel : § 1.2), le groupe `foliage` et ses
@@ -37,7 +37,7 @@ la surface, des sondes et de leurs caches, des reflets (§ 2), la part de débit
 (§ 2.9), les niveaux de l'anticrénelage temporel (§ 2.2), les tests, les poids, la machine d'indice 100 et
 les seuils 18 / 42 / 105 / 115 de la mesure du matériel (§ 3.2), la pression du pool de géométrie (§ 3.4).
 **Origine à établir (indices permis, à mesurer)** : les cinq étiquettes `smooth`, `balanced`, `fine`, `max`,
-`cinematic` (aucune ligne ne dit qu'elles viennent d'Unreal : elles servent d'étiquettes aux cinq rangs
+`cinematic` (aucune ligne ne dit qu'elles viennent de l'app de référence : elles servent d'étiquettes aux cinq rangs
 repris), les étiquettes des niveaux de sondes d'écran, de reflets et d'anticrénelage, le brouillard
 volumétrique, les paliers de la fraction de résolution par défaut. **Du mainteneur (notions à peser)** :
 le mécanisme (niveaux nommés, groupes réglables séparément, choix automatique selon l'appareil, registre à
@@ -46,16 +46,16 @@ garde de cadence, la mesure en 3 s, les règles « aucune perte d'image » et «
 
 ### 1.2 Les huit groupes
 
-> Provenance (DEC-071) : découpage et noms de groupes en grande partie repris de la référence (Unreal), établi
+> Provenance (DEC-071) : découpage et noms de groupes en grande partie repris de la référence (l'app de référence), établi
 > par les commentaires qui parlent des « groupes de réglage de la référence » et des groupes « ombrage » et
 > « paysage » qu'elle a et que Trillion3D n'a pas : **ils ne se reprennent pas ; seul le mécanisme des
 > groupes est une notion**. Le groupe `foliage` est repris lui aussi du
-> groupe de qualité de végétation d'Unreal (message du commit `50653f063e` du 11 novembre 2026, relu par
+> groupe de qualité de végétation de l'app de référence (message du commit `50653f063e` du 11 novembre 2026, relu par
 > `git show -s`) ; seule la fusion de l'éclairage indirect et des reflets en un groupe, et la famille de
 > réglages, sont du mainteneur (§ 10.0). Les seuils de la dernière colonne sont ceux de la référence (§ 3.2).
 
 Le code compte **huit groupes**, pas sept : `foliage` a été ajouté le 11 novembre 2026 (commit
-`50653f063e`, dont le message dit qu'il reprend le groupe de qualité de végétation d'Unreal et ses trois
+`50653f063e`, dont le message dit qu'il reprend le groupe de qualité de végétation de l'app de référence et ses trois
 valeurs sous le maximum). Un commentaire de l'éditeur (`QualityPanel.tsx`) et `audit-parite.md` disent encore
 « sept groupes ».
 

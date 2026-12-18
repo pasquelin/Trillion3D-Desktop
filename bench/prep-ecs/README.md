@@ -877,7 +877,7 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `clock_step_ns` | ns | le pas de l'horloge (`Instant`), lu par `bench_runner::clock_step_ns` sur la machine, une fois les lancements finis |
 | `cases[].metrics[].ns_per_unit.clock_tick_ns`, `clock_tick_ns` de chaque statistique | ns par unité | ce pas dans l'unité des échantillons : divisé par les passes de l'échantillon le plus grossier et par les unités d'une passe (`null` sans le pas) ; la règle du bruit le lit |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces et des témoins.
 

@@ -6,17 +6,17 @@ Index : [trillion3d-lumiere-et-reflets.md](../trillion3d-lumiere-et-reflets.md)
 Trillion3D est une cible d'export (DEC-060) : ses noms et ses valeurs n'engagent pas Trillion3D
 Desktop, dont les noms l'emportent ; la correspondance se fait à l'export. Les `EX-#` sont des
 propositions de l'agent lecteur, que les designs pèsent. Les valeurs de Trillion3D sont des constats et
-des indices, à mesurer en natif (T3D-9). Ce que Trillion3D tient d'Unreal ne se reprend pas (T3D-10).
+des indices, à mesurer en natif (T3D-9). Ce que Trillion3D tient de l'app de référence ne se reprend pas (T3D-10).
 
-### 12.0 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+### 12.0 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 
-La « référence » dont parle le source de Trillion3D est le moteur de bureau Unreal Engine ; les
+La « référence » dont parle le source de Trillion3D est le moteur de bureau de l'app de référence ; les
 fonctionnalités publiques correspondantes sont les ombres virtuelles (Virtual Shadow Maps), Lumen
 (cache de surface, cache de radiance, sondes écran) et le post-traitement du moteur. Le tableau dit,
 élément par élément, ce que le source de Trillion3D déclare et **la classe** qui en résulte (celles de
-l'en-tête) : **1** établi repris d'Unreal, jamais repris ; **2** origine à établir, indice permis à
-mesurer ; **3** du mainteneur, notion à peser. Aucun nom interne d'Unreal n'est cité ici. Quand le source
-ne dit rien, la valeur est de classe 2 : une coïncidence avec les réglages publics d'Unreal n'en fait pas
+l'en-tête) : **1** établi repris de l'app de référence, jamais repris ; **2** origine à établir, indice permis à
+mesurer ; **3** du mainteneur, notion à peser. Aucun nom interne de l'app de référence n'est cité ici. Quand le source
+ne dit rien, la valeur est de classe 2 : une coïncidence avec les réglages publics de l'app de référence n'en fait pas
 une classe 1. L'étude des niveaux de rendu (10.0) fait foi pour les niveaux et l'anticrénelage temporel.
 
 | Élément | Ce que dit le source de Trillion3D | Classe |
@@ -116,7 +116,7 @@ exigence. « À l'export web » désigne une règle qui ne vaut que pour la cibl
 
 **Questions pour les designs**
 
-- **Q-1** (tous) Les noms hérités (cache de surface, cache de radiance, sondes écran, cartes d'ombre virtuelles) viennent d'un moteur tiers. La règle est tranchée : ce que Trillion3D tient d'Unreal ne se reprend pas (T3D-10, DEC-037), et nos noms l'emportent (DEC-060). Reste à nommer nos propres notions ; la correspondance se fait à l'export.
+- **Q-1** (tous) Les noms hérités (cache de surface, cache de radiance, sondes écran, cartes d'ombre virtuelles) viennent d'un moteur tiers. La règle est tranchée : ce que Trillion3D tient de l'app de référence ne se reprend pas (T3D-10, DEC-037), et nos noms l'emportent (DEC-060). Reste à nommer nos propres notions ; la correspondance se fait à l'export.
 - **Q-2** (illumination-globale) La marche de champ global et le parcours de triangles tiendront-ils les 2,3 à 5,2 ms des sondes écran sur M2 Max sans rayons matériels, ou faut-il viser les rayons matériels en premier ?
 - **Q-3** (illumination-globale) Les atomiques 64 bits permettent une rastérisation en une passe ; modifient-ils la chaîne d'impact (pages et cache de surface) ?
 - **Q-4** (ombres-virtuelles) Quelle valeur de `shadowRayCountDirectional` faut-il par défaut : 0 (filtre doux) ou ≥ 1 ? Le choix de Trillion3D est 0 pour supprimer les dents et le bruit.
@@ -127,7 +127,7 @@ exigence. « À l'export web » désigne une règle qui ne vaut que pour la cibl
 - **Q-9** (upscaling) Le redémarrage de l'historique des sondes à chaque pas de résolution dynamique (D-37) est-il acceptable ?
 - **Q-10** (illumination-globale) Quel oracle de vérité : la moyenne de `facteur²` images (Trillion3D), un traceur de chemins (module `pathTracing`, 2 048 échantillons, 32 rebonds par défaut), ou les deux ?
 - **Q-11** (eclairage) Les lumières échantillonnées sont-elles dans le périmètre de P3 ou de P10 ?
-- **Q-12** (illumination-globale) **Close** par T3D-5 et DEC-071 : les valeurs à `ultra` sont de classe 1 (repris d'Unreal, 12.0) ; elles ne sont ni un niveau retenu ni un point de départ, et le design choisit ses niveaux par la mesure sur la machine de référence. Numéro conservé.
+- **Q-12** (illumination-globale) **Close** par T3D-5 et DEC-071 : les valeurs à `ultra` sont de classe 1 (repris de l'app de référence, 12.0) ; elles ne sont ni un niveau retenu ni un point de départ, et le design choisit ses niveaux par la mesure sur la machine de référence. Numéro conservé.
 - **Q-13** (renderer) Ordre de livraison : Trillion3D a mesuré écran, puis champ de distance et cache, puis sondes (étapes L0 à L6 de sa stratégie : une leçon du mainteneur, classe 3). Le plan de Trillion3D Desktop (P3, P10) a-t-il un ordre propre, et que gagne-t-il à mesurer l'écran d'abord ?
 
 ## 13. Limites de l'étude

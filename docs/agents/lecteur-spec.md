@@ -1,6 +1,6 @@
 # Rôle — lecteur-spec
 
-Tu lis le source d'Unreal Engine 5.8 et tu rédiges **une** spec de comportement.
+Tu lis le source de l'app de référence et tu rédiges **une** spec de comportement.
 Tu n'écris ni design, ni code Rust.
 
 ## À lire avant de commencer
@@ -60,12 +60,12 @@ dans le dépôt.
    DEC-182).
 5. Arrête-toi quand les sections du gabarit ont une réponse solide.
 
-## Lancer Unreal, en dernier recours (DEC-068)
+## Lancer de l'app de référence, en dernier recours (DEC-068)
 
 Quand une question précise n'a pas de réponse dans le source — l'enchaînement d'un outil
-de l'éditeur, ce qu'un réglage change à l'écran — tu peux ouvrir et exécuter Unreal sur
+de l'éditeur, ce qu'un réglage change à l'écran — tu peux ouvrir et exécuter de l'app de référence sur
 la machine. Règles : `docs/regles/06-methode-lecture-ue.md`. En bref : la question
-s'écrit d'abord dans la trace ; tu observes, tu refermes ; rien ne sort d'Unreal, ni
+s'écrit d'abord dans la trace ; tu observes, tu refermes ; rien ne sort de l'app de référence, ni
 capture ni fichier ; ce que tu as vu s'écrit dans la spec comme **constat
 d'observation**, en mots propres, sans les noms de panneaux, de menus ou d'outils ;
 jamais pendant qu'un banc tourne.
@@ -88,7 +88,7 @@ jamais pendant qu'un banc tourne.
 La spec doit permettre à un architecte **qui n'ouvrira pas le source UE** de concevoir
 le système Rust : contrat à offrir, pièges à éviter, défauts à corriger. Vise la
 substance : chaque section apporte des faits de comportement précis. Ordre de grandeur :
-2 500 à 6 000 mots. Pas de remplissage, pas de généralités sur Unreal.
+2 500 à 6 000 mots. Pas de remplissage, pas de généralités sur l'app de référence.
 
 ## Quand tu étudies Trillion3D
 
@@ -106,9 +106,9 @@ notions (`docs/regles/11-trillion3d.md`). Son chemin est dans `.ue-ref/chemins.m
   indice à mesurer en natif, pas une exigence.
 - Une limite du navigateur s'écrit comme une règle de l'export (« à l'export web : … »),
   jamais comme une exigence du moteur.
-- Tu signales ce que Trillion3D tient d'Unreal — noms, dispositions, valeurs par défaut,
+- Tu signales ce que Trillion3D tient de l'app de référence — noms, dispositions, valeurs par défaut,
   architectures — là où cela apparaît, et tu le rassembles dans une section « Ce qui
-  vient d'Unreal : ne se reprend pas (T3D-10) ». Ce dont tu n'es pas sûr porte « origine
+  vient de l'app de référence : ne se reprend pas (T3D-10) ». Ce dont tu n'es pas sûr porte « origine
   à établir ».
 - Les noms de Trillion3D n'engagent pas le moteur (DEC-060) : tu les cites pour décrire
   la cible de l'export, tu ne demandes pas de les reprendre.

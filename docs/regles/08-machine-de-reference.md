@@ -90,40 +90,40 @@ le design du chantier indiqué, documentation Apple à jour à l'appui.
 | Ray queries matérielles | API présente, pas d'accélération dédiée sur M2 ; le repli logiciel est le chemin réaliste | P10 |
 | GPU à tuiles | cibles sans mémoire, shaders de tuile, passes fusionnées : à exploiter (T-GPU-8) | P2 |
 | Variable rate shading | mécanisme Metal différent | P3 |
-| Atomics 64 bits en compute | présents à partir de la génération de GPU du M2 d'après la lecture d'Unreal, absents du M1 : le plancher « apple-m1+ » du brief et la géométrie virtualisée sont en tension. Dans Unreal la condition porte aussi sur le système : macOS 15 au minimum | P10 |
+| Atomics 64 bits en compute | présents à partir de la génération de GPU du M2 d'après la lecture de l'app de référence, absents du M1 : le plancher « apple-m1+ » du brief et la géométrie virtualisée sont en tension. Dans l'app de référence la condition porte aussi sur le système : macOS 15 au minimum | P10 |
 
-## Ce que la lecture d'Unreal dit de cette plateforme
+## Ce que la lecture de l'app de référence dit de cette plateforme
 
 Constats issus des specs (détails dans `docs/specs/`). Ils fixent le point de
-comparaison : sur Mac, Unreal n'utilise pas tout ce que le brief vise.
+comparaison : sur Mac, l'app de référence n'utilise pas tout ce que le brief vise.
 
-- Dans le backend Metal d'Unreal, une seule file GPU : pas de calcul asynchrone
+- Dans le backend Metal de l'app de référence, une seule file GPU : pas de calcul asynchrone
   (`specs/rhi.md`).
 - Aucun allocateur de ressources transitoires avec recouvrement mémoire sur Metal
   (`specs/render-graph.md`).
-- L'itération à chaud la plus aboutie d'Unreal n'existe pas sous macOS
+- L'itération à chaud la plus aboutie de l'app de référence n'existe pas sous macOS
   (`specs/modules-et-build.md`).
-- La mesure de latence d'Unreal repose sur une technologie absente du Mac
+- La mesure de latence de l'app de référence repose sur une technologie absente du Mac
   (`specs/presentation-et-latence.md`).
 - Sur macOS, un jeu est plafonné à quatre workers par défaut, sans distinction entre
   cœurs performance et efficacité (`specs/core-taches-threads.md`).
-- La géométrie virtualisée d'Unreal, et avec elle ses ombres virtuelles, exigent sur Mac
+- La géométrie virtualisée de l'app de référence, et avec elle ses ombres virtuelles, exigent sur Mac
   la génération de GPU du M2 et macOS 15 au minimum (`specs/geometrie-virtualisee.md`,
   `specs/ombres-virtuelles.md`).
-- Sur Mac, Unreal n'active le ray tracing qu'au niveau de shader le plus récent de
+- Sur Mac, l'app de référence n'active le ray tracing qu'au niveau de shader le plus récent de
   Metal, donc avec la génération de GPU du M2 et macOS 15 au minimum, comme pour la
   géométrie virtualisée et les ombres virtuelles ; un M1 n'en a pas. Le source ne dit
   rien d'une accélération matérielle dédiée (`specs/illumination-globale.md`).
-- Le backend Mac d'Unreal ne se déclare pas « GPU à tuiles » et ne tire pas parti de
+- Le backend Mac de l'app de référence ne se déclare pas « GPU à tuiles » et ne tire pas parti de
   cette architecture des GPU Apple (`specs/rhi.md`, `specs/render-graph.md`) : c'est un
   terrain où le moteur peut faire nettement mieux (T-GPU-8).
-- D'après la lecture, sans essai `[à vérifier]`, le backend Metal d'Unreal ne prend pas
+- D'après la lecture, sans essai `[à vérifier]`, le backend Metal de l'app de référence ne prend pas
   en charge les ressources réservées : ses tampons de pages y sont des allocations
   ordinaires (`specs/geometrie-virtualisee.md`). Ce que Metal offre se vérifie dans la
   documentation Apple.
 
-Conséquence pour la comparaison : un écart mesuré ici entre le moteur et Unreal ne se
-transpose pas à une plateforme où le backend d'Unreal est complet.
+Conséquence pour la comparaison : un écart mesuré ici entre le moteur et l'app de référence ne se
+transpose pas à une plateforme où le backend de l'app de référence est complet.
 
 ## Protocole de mesure sur un portable
 

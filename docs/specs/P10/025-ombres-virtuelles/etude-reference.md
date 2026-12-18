@@ -228,7 +228,7 @@ Constats de lecture, pas mesures. « Passe » désigne un travail GPU de la fram
 - **Limites matérielles de conception codées en dur** : 128 × 128 par page, 8 mips, 16 lumières par pixel, nombre de vues par passe Nanite.
 - **Dépendance dure à Nanite et aux atomiques 64 bits** : toute plateforme sans eux perd les VSM.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Pages à la demande** : les ombres de très haute résolution ne coûtent que ce qui est vu ; une résolution quasi constante en espace écran sans réglage artiste.
 - **Séparation statique / dynamique** avec fusion : le coût du dynamique ne force pas à redessiner le statique.
@@ -287,7 +287,7 @@ Non lu, partiel ou incertain :
 - Internes de Nanite (multi-vues, rastérisation, streaming) : renvoi à `geometrie-virtualisee`.
 - Comblé le 2026-12-05 : le recouvrement non-Nanite par page et le masque de récepteurs (CL-18), et la composition de la clé de cache locale (CL-17).
 - Latence réelle de la boucle de régulation de charge par message GPU : [à vérifier].
-- Bascule entre les ombres virtuelles et les autres méthodes d'ombre : lue depuis, et décrite dans `ombres-ciel-et-image` (section 4.11) : le choix est global au projet et vaut pour toutes les lumières, lu à la création de chaque lumière, sans bascule par lumière ni par distance ; une plateforme sans support retombe sur les cascades et cartes classiques (un M1 entre dans ce cas). Reste non observé : ce que voit le joueur au moment d'un changement de méthode en cours d'exécution (aucun lancement d'Unreal).
+- Bascule entre les ombres virtuelles et les autres méthodes d'ombre : lue depuis, et décrite dans `ombres-ciel-et-image` (section 4.11) : le choix est global au projet et vaut pour toutes les lumières, lu à la création de chaque lumière, sans bascule par lumière ni par distance ; une plateforme sans support retombe sur les cascades et cartes classiques (un M1 entre dans ce cas). Reste non observé : ce que voit le joueur au moment d'un changement de méthode en cours d'exécution (aucun lancement de l'app de référence).
 - Pool sur Metal : l'absence de ressources réservées est constatée par l'absence de toute déclaration dans le backend, pas par un essai ; l'effet à l'exécution n'est pas observé.
 - Support des VSM sur Metal : levé par lecture ; les VSM exigent la géométrie virtualisée et les atomiques 64 bits, d'où les conditions du M2 et de macOS 15 ; seul l'effet réel à l'exécution n'est pas mesuré.
 - Un changement de rayon de lumière seul invalide-t-il le cache ? Lu : le rayon n'est pas dans la clé (CL-17) ; reste à établir s'il agit via la matrice de projection d'ombre `[à vérifier]`.

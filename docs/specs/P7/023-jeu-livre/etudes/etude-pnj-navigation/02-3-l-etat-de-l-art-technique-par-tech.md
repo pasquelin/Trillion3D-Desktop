@@ -132,7 +132,7 @@ seulement quand sa géométrie change, sur un travailleur de fond, puis publiée
 bloque une frame). Aucun chiffre de durée par tuile n'a été trouvé qui soit publié avec son
 matériel `[non vérifié]`.
 
-**Nos documents.** `monde.md` dit que la navigation d'Unreal garde les sommets en simple
+**Nos documents.** `monde.md` dit que la navigation de l'app de référence garde les sommets en simple
 précision *relativement au coin de la tuile* et la position en double `[source : docs/specs/P1/006-monde/etude-reference.md,
 §4.4 étape 5]` : c'est exactement la bonne forme pour notre `f64` canonique (ecs.md EX-24).
 Rien n'est conçu.

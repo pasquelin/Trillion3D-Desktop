@@ -520,7 +520,7 @@ le retard de mesure (frames en vol) est une source d'oscillation.
 - Valeurs « magiques » du limiteur (5 ms, 2 ms) sans lien avec la granularité mesurée de
   l'OS.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - L'attente du limiteur **avant** l'échantillonnage de l'entrée.
 - Des jalons de latence par frame avec une interface de fournisseur modulaire et des

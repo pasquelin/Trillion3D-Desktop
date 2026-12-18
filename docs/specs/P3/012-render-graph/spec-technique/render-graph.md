@@ -36,24 +36,24 @@ finie avant de lire ») : ce sont les synchronisations. Le graphe de rendu est l
 chaque passe dit une fois ce qu'elle lit et écrit, et le graphe en déduit seul l'ordre, les
 synchronisations et la mémoire.
 
-**Ce qu'Unreal fait, et ce que nous faisons mieux.**
+**Ce que l'app de référence fait, et ce que nous faisons mieux.**
 
-1. Unreal **jette et refait son graphe à chaque image**, même quand rien ne bouge. Ici, le graphe
+1. L'app de référence **jette et refait son graphe à chaque image**, même quand rien ne bouge. Ici, le graphe
    est **compilé une fois** et gardé ; il ne se recompile, en arrière-plan, que quand sa forme change
    (une passe ajoutée, une taille d'image qui dépasse sa marge). Une image ne paie que ce qui a changé.
-2. Unreal **réenregistre toutes les commandes à chaque image**. Ici, une passe dont rien n'a changé
+2. L'app de référence **réenregistre toutes les commandes à chaque image**. Ici, une passe dont rien n'a changé
    **réemploie ses commandes de l'image d'avant** (la « bande gardée » de `gpu.md`) ; une passe dont
    la sortie est gardée et dont les entrées n'ont pas changé **n'est même pas envoyée à la carte**.
    C'est le cas de la vue 3D de l'éditeur quand seul un panneau change : zéro travail pour la vue.
-3. Sur Mac, Unreal **ne partage pas la mémoire** entre images de travail qui ne vivent pas en même
+3. Sur Mac, l'app de référence **ne partage pas la mémoire** entre images de travail qui ne vivent pas en même
    temps. Ici, elles se partagent la mémoire sur les trois API, Mac compris ; le partage entre les
    fenêtres d'une même carte est proposé, sa contrepartie en temps de la carte mesurée (§13.4,
    question 2).
-4. Sur les puces d'Apple, Unreal **ne garde jamais les résultats dans la mémoire rapide de la puce**
+4. Sur les puces d'Apple, l'app de référence **ne garde jamais les résultats dans la mémoire rapide de la puce**
    (la « tuile »). Ici, les passes voisines qui le permettent sont fusionnées en une seule, et leurs
    images intermédiaires n'existent même pas en mémoire : moins de trafic, donc plus d'images par
    seconde, et un anticrénelage plus fin pour presque rien.
-5. Unreal **éteint sa détection d'erreurs** dès que l'enregistrement est parallèle, c'est-à-dire par
+5. L'app de référence **éteint sa détection d'erreurs** dès que l'enregistrement est parallèle, c'est-à-dire par
    défaut. Ici, une passe ne peut pas nommer une image qu'elle n'a pas déclarée (le compilateur Rust
    le refuse), et la couche de la carte vérifie les synchronisations dans le jeu livré lui-même.
 
@@ -119,15 +119,15 @@ c'est ce qu'il faut à la vue 3D de l'éditeur (`editeur.md`, pas 10) dès que l
 | Un fil de rendu et sa file de commandes | rien : il n'y en a pas (Q-3) ; le découplage vient des étages de `frame.md` |
 | Plusieurs GPU dans un même graphe | `gpu.md` §3.19, T-GPU-15 (module éteint) : un graphe par appareil, dit au §3.4 |
 
-**En quoi ce système fait mieux qu'Unreal.**
+**En quoi ce système fait mieux que l'app de référence.**
 
 | Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
-| Une image dont la forme du graphe ne change pas ne compile rien, n'alloue rien, et ne réenregistre que les passes changées : le coût processeur du graphe d'une image immobile, **tout compris** (empreintes, versions, rassemblement des bandes), est d'au plus **3 µs plus 30 ns par passe** sur la machine de mesure (9 µs pour 200 passes), contre la reconstruction complète d'Unreal | RDG-F1, RDG-F2, RDG-F15, §4.3 | B-GPU-9 `bench/graphe-rendu` (scénarios « immobile », « caméra seule », « un panneau ») ; C-5 ; essai `still_image_records_nothing_and_allocates_nothing` |
-| Les transitoires partagent la mémoire sur Metal (Unreal : aucun partage, objets entiers seulement) : le pic de mémoire des transitoires est publié avec son **écart à la borne basse** (la somme des ressources vivantes à la pire passe) ; seuil proposé : **écart au plus 10 %** sur les graphes du banc, et l'écart à l'optimum exact mesuré par un placeur exact, hors du moteur | RDG-F5, EX-4, §7 | B-GPU-5 `bench/prep-gpu-alias` et `bench/graphe-rendu` (pic, borne basse, somme, optimum) |
-| Fusion des passes en passes à phases avec cibles sans mémoire sur tout GPU à tuiles lu, Mac compris (Unreal : jamais sur Mac) ; fusion et asynchrone non exclusifs | RDG-F6, CL-4, CL-5, §17 | B-GPU-4 `bench/prep-gpu-tuiles` ; C-10 sur `cmp-*` (P3) |
-| L'accès non déclaré est impossible à écrire en Rust sûr, et le contrôle des accès de la carte reste actif en enregistrement parallèle et en production (Unreal : détection éteinte par défaut) | RDG-F13, CL-13, EX-11 | essais `undeclared_resource_cannot_be_bound`, `verifier_runs_with_parallel_recording` (de `gpu.md`) |
-| Le graphe réordonne les passes pour baisser le pic de mémoire et rapprocher les passes fusionnables (Unreal : l'ordre d'ajout, figé) | RDG-F12, Q-8, Q-13 | `bench/graphe-rendu` : pic de mémoire et temps GPU, ordre `declared` contre `memory` |
+| Une image dont la forme du graphe ne change pas ne compile rien, n'alloue rien, et ne réenregistre que les passes changées : le coût processeur du graphe d'une image immobile, **tout compris** (empreintes, versions, rassemblement des bandes), est d'au plus **3 µs plus 30 ns par passe** sur la machine de mesure (9 µs pour 200 passes), contre la reconstruction complète de l'app de référence | RDG-F1, RDG-F2, RDG-F15, §4.3 | B-GPU-9 `bench/graphe-rendu` (scénarios « immobile », « caméra seule », « un panneau ») ; C-5 ; essai `still_image_records_nothing_and_allocates_nothing` |
+| Les transitoires partagent la mémoire sur Metal (l'app de référence : aucun partage, objets entiers seulement) : le pic de mémoire des transitoires est publié avec son **écart à la borne basse** (la somme des ressources vivantes à la pire passe) ; seuil proposé : **écart au plus 10 %** sur les graphes du banc, et l'écart à l'optimum exact mesuré par un placeur exact, hors du moteur | RDG-F5, EX-4, §7 | B-GPU-5 `bench/prep-gpu-alias` et `bench/graphe-rendu` (pic, borne basse, somme, optimum) |
+| Fusion des passes en passes à phases avec cibles sans mémoire sur tout GPU à tuiles lu, Mac compris (l'app de référence : jamais sur Mac) ; fusion et asynchrone non exclusifs | RDG-F6, CL-4, CL-5, §17 | B-GPU-4 `bench/prep-gpu-tuiles` ; C-10 sur `cmp-*` (P3) |
+| L'accès non déclaré est impossible à écrire en Rust sûr, et le contrôle des accès de la carte reste actif en enregistrement parallèle et en production (l'app de référence : détection éteinte par défaut) | RDG-F13, CL-13, EX-11 | essais `undeclared_resource_cannot_be_bound`, `verifier_runs_with_parallel_recording` (de `gpu.md`) |
+| Le graphe réordonne les passes pour baisser le pic de mémoire et rapprocher les passes fusionnables (l'app de référence : l'ordre d'ajout, figé) | RDG-F12, Q-8, Q-13 | `bench/graphe-rendu` : pic de mémoire et temps GPU, ordre `declared` contre `memory` |
 
 **C-10 et C-11.** Le graphe ne dessine aucun pixel ; il donne au renderer du temps et de la mémoire.
 **C-10** : sur la machine de mesure, quatre leviers mesurés : la fusion en tuile (bande passante

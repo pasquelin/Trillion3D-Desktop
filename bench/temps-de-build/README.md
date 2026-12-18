@@ -762,7 +762,7 @@ dépendances externes (`serde`, `clap`, `rmcp` et les crates de macros qu'elles 
 et doit être tranchée chiffres à l'appui avant P2, où arrivent les grosses (`winit`,
 `objc2-metal`, `shader-slang`), puis `joltc-sys` (P5) et `wasmtime` (P7).
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet.
 

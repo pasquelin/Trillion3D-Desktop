@@ -62,7 +62,7 @@ l'indice atteint (0 à 3 : `smooth`, `balanced`, `fine`, `max`).
 | min(CPU, GPU) | 18, 42, 105 | `viewDistance`, `shadows`, `effects` |
 | GPU | 18, 42, 115 | `edgeSmoothing`, `indirectLight`, `imageEffects`, `textures`, `foliage` |
 
-Provenance : ces seuils, les tests de la table précédente, leurs poids et la machine d'indice 100 viennent de la référence (Unreal, 10.0) ; l'indice 100 n'a aucun lien avec notre machine de référence (9.3). Seuls la mesure en 3 s sur toute horloge, le plafond à `max` et la garde sont du mainteneur.
+Provenance : ces seuils, les tests de la table précédente, leurs poids et la machine d'indice 100 viennent de la référence (l'app de référence, 10.0) ; l'indice 100 n'a aucun lien avec notre machine de référence (9.3). Seuls la mesure en 3 s sur toute horloge, le plafond à `max` et la garde sont du mainteneur.
 
 Un indice sous 18 donne `smooth`, de 18 à moins de 42 `balanced`, de 42 à moins de 105 (ou 115) `fine`, au
 moins 105 (ou 115) `max`.
@@ -102,7 +102,7 @@ page nomme. Chaque pas relance l'historique des sondes d'écran (quelques images
 ajuste l'échelle d'après le temps GPU de l'image contre un budget.
 
 > Provenance : la documentation de Trillion3D compare cette résolution dynamique à celle de la référence
-> (Unreal) : elle dresse la liste de ses différences, donne la valeur de la référence pour le budget, 33,3 ms,
+> (l'app de référence) : elle dresse la liste de ses différences, donne la valeur de la référence pour le budget, 33,3 ms,
 > que Trillion3D remplace par l'intervalle d'images, et dit que la fraction par défaut suit, comme le
 > pourcentage d'écran de la référence, la résolution de l'affichage. **Classe 1** : le mécanisme (contrôleur
 > sur le temps GPU de l'image, réglé par les onze réglages) et la fraction qui suit la résolution de
@@ -110,7 +110,7 @@ ajuste l'échelle d'après le temps GPU de l'image contre un budget.
 > le visé sur diviseurs du rafraîchissement, la garde à 30 images par seconde, le plancher de `'auto'`.
 > **Classe 2** : les valeurs par défaut des dix autres réglages (historique 16, exposant 0,9, période 8,
 > seuil 2 %, amortissement 0,9, marge 10 %…) et les trois paliers d'affichage, que rien ne rattache à
-> Unreal ni ne dit réglés par le mainteneur : indices permis, à mesurer.
+> l'app de référence ni ne dit réglés par le mainteneur : indices permis, à mesurer.
 
 | Réglage (`world.dynamicResolution`) | Défaut | Borne |
 |---|---|---|
@@ -142,7 +142,7 @@ horodatages GPU, l'échelle reste à la fraction par défaut.
 **Cadence** (`framePace.ts`, `world.maxFrameRate`, infini par défaut). Le plafond dessine un nombre entier de rafraîchissements ; au-delà, le coût des images (le plus grand de leur temps GPU et CPU, 1 ms au moins, lu sur deux secondes sans le plus coûteux) les espace en rafraîchissements entiers. Un monde à jour à chaque rafraîchissement n'est jamais ralenti.
 
 **Pression des pools.** Pour le pool de géométrie, le message du commit `5e3284d815` (6 novembre) dit que
-la qualité sous pression du pool est celle de la référence (Unreal) : les demandes uniques lues en pourcentage
+la qualité sous pression du pool est celle de la référence (l'app de référence) : les demandes uniques lues en pourcentage
 des pages du pool, l'échelle de l'erreur qui tombe de 3 % par mise à jour au-dessus de 85 % et monte de 1 %
 après trente mises à jour sous 70 %. **Classe 1** : mécanisme et valeurs ; la table suivante les décrit, elle
 ne les propose pas. Les lignes des ombres et du pool refusé (moitié des pages, moitié des octets) sont du

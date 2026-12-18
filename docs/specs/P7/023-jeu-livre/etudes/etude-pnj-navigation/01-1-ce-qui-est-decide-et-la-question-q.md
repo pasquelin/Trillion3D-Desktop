@@ -48,5 +48,5 @@ de l'IA décidés par un budget et non par une distance (section 3.7).
 | Photo du monde, retour en arrière, `predicted` | `ecs.md` §3.17, `frame.md` §3.15, DEC-136 | oui, option `rollback` | l'état IA doit tenir dans la photo : colonnes compactes |
 | Foule animée sur GPU, continuité avec le chemin « héros » | `animation.md` EX-19, Q-10, ANI-F12 ; P6b banc `animation-foule` | à concevoir en P6b | le lien décision → animation n'est pas défini |
 | Mouvement de personnage synchrone, coût sériel | `physique.md` PHY-F8 ; contrôleur de personnage de Jolt prévu en P5 | oui | un PNJ conduit par la physique coûte trop cher pour une foule : il faut un chemin sans physique |
-| Navigation, IA | `core-modele-objet.md` : la lecture du module de foule de l'ECS d'Unreal n'a pas lu ses modules de mouvement ni de navigation | rien | aucune spec d'Unreal sur la navigation : l'étude est la seule base |
+| Navigation, IA | `core-modele-objet.md` : la lecture du module de foule de l'ECS de l'app de référence n'a pas lu ses modules de mouvement ni de navigation | rien | aucune spec de l'app de référence sur la navigation : l'étude est la seule base |
 

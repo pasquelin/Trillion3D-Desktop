@@ -95,10 +95,10 @@ première tentative d'intégration avait été abandonnée en 2021 après trois 
 « This Week In Veloren 70 »). C'est un bon rappel : l'hôte WASM et la parallélisation de
 l'ECS sont deux sujets liés.
 
-**Ce que fait Unreal, pour comparer** (source : la spec `script-et-code-de-jeu.md` §4.4,
+**Ce que fait l'app de référence, pour comparer** (source : la spec `script-et-code-de-jeu.md` §4.4,
 lecture du code, et un fil de discussion sur Live++) : rechargement historique fragile,
 correctif binaire **sous Windows seulement** (Live++, produit commercial de Molecular
-Matters, qui agit sur le code machine, source : forum Unreal et page JetBrains). Le défaut
+Matters, qui agit sur le code machine, source : forum de l'app de référence et page JetBrains). Le défaut
 à dépasser est double : une seule plateforme, et un produit fermé payant pour l'obtenir.
 
 ### 3.2 Ce qui est gardé au rechargement (l'état)

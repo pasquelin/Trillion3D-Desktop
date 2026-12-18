@@ -355,7 +355,7 @@ Niveau de rendu : sans objet (aucune image affichée).
 | p99 d'un chemin et d'un bâti | ns par image | médiane des p99 de chaque lancement ; avec l'écart interquartile de ces p99 |
 | seuil du bruit | ns | deux fois le plus grand des deux écarts interquartiles (`T3DD_BENCH_NOISE_IQR_PERMILLE`) |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : ce banc compare deux états du moteur.
 

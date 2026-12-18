@@ -124,7 +124,7 @@ Faits chiffrés (**source**, matériel nommé) :
 l'erreur est **cumulée** vers la racine (celle d'un parent n'est jamais inférieure à celle de ses
 enfants, sinon trous ou doublons) ; on la projette avec la distance minimale à la sphère
 englobante du groupe, et on garde un paquet si son erreur projetée est sous le seuil et celle de
-son parent au-dessus. **source** (principe publié ; Karis et al.) La spec d'Unreal stocke les
+son parent au-dessus. **source** (principe publié ; Karis et al.) La spec de l'app de référence stocke les
 erreurs sur 16 bits (NAN-F10) ; nous stockerons en 32 bits ou en « log » (**inférence**). Pour
 les formes ensuite déformées (vent, squelette), **borner la longueur des arêtes** (CL-6).
 **source**
@@ -137,7 +137,7 @@ retrouvé dans les diapositives : **non vérifié**. Bevy : 64 px de côté. Pla
 deux écritures 32 bits (profondeur puis identifiant), plus cher, indépendant des atomiques 64
 bits. **inférence**
 
-**Streaming des pages** : les paquets sont rangés en pages (32 Ko chez Unreal, spec). Le GPU
+**Streaming des pages** : les paquets sont rangés en pages (32 Ko chez l'app de référence, spec). Le GPU
 écrit la liste des pages dont il a besoin, le processeur les charge, l'image reste complète car
 on dessine au pire un paquet plus grossier. **source** (spec) Défauts à battre : pages racines
 jamais évincées avec arrêt fatal (NAN-F1), décision en retard de plusieurs images (F2),
@@ -277,7 +277,7 @@ Les gains les moins chers, à faire au cook (P4), dans cet ordre :
 #### 2.2.9 Personnages animés
 
 Les personnages sont ce que la virtualisation traite le moins bien : le squelette est « bêta »
-chez Unreal en 5.7. **source** (documents d'Epic cités par la recherche) Méthode classique : 3 à
+chez l'app de référence en 5.7. **source** (documents d'Epic cités par la recherche) Méthode classique : 3 à
 5 LOD par personnage, même squelette (moins d'os aux niveaux lointains), LOD de morphs
 (désactiver les cibles de forme trop fines), simplification qui protège les zones de déformation
 (coudes, épaules, visage) en les pondérant fortement dans l'erreur quadrique. **non vérifié**
@@ -323,7 +323,7 @@ pas mesuré, les personnages restent en classique (P6b).** **inférence**
   est virtualisé. **source** (doc Epic sur le vent par os)
 - P6c dépend des deux familles (virtualisée et classique). **inférence**
 
-#### 2.2.12 Les faiblesses d'Unreal à battre (spec, § 11)
+#### 2.2.12 Les faiblesses de l'app de référence à battre (spec, § 11)
 
 NAN-F1 pages racines non évictables avec arrêt fatal ; F2 décision de streaming en retard ; F3
 mises à jour de streaming en série avec allocations ; F4 aucun travail évité quand rien ne

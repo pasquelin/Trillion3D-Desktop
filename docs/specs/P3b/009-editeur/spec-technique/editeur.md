@@ -103,7 +103,7 @@ et le navigateur d'assets complet (P4, P8, `editeur-complet.md`) ; le système d
 l'inspecteur tiré de la réflexion et le document de scène sont les pas de P3b (§14.2, pas 9 à 12), qui
 seront écrits en détail par amendement de ce design quand le rendu existera.
 
-**En quoi l'éditeur fait mieux qu'Unreal.**
+**En quoi l'éditeur fait mieux que l'app de référence.**
 
 | Ce que l'éditeur fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|

@@ -10,7 +10,7 @@ le document de travail, pour l'agent qui écrira le banc. Pour l'agent de mesure
 (« Mesurer avant la porte »), `docs/regles/05-criteres-chiffres.md`, `bench/README.md`,
 `docs/gabarits/banc.md`. Les contraintes communes sont **celles de la demande de `core.md`**
 (`docs/plan/P1-bancs-preparatoires/core.md`, « Contraintes communes ») : aucune logique du moteur, aucun
-`unsafe`, aucun nom d'Unreal ; profil `release` du workspace, sans instrumentation, niveau de
+`unsafe`, aucun nom de l'app de référence ; profil `release` du workspace, sans instrumentation, niveau de
 CPU `apple-m2` ; mesure lancée dès que le banc est prêt, même si la machine travaille à côté
 (DEC-103), conditions de la machine relevées avant et après et dites dans la fiche ; médiane
 d'au moins 10 échantillons après échauffement, écart interquartile publié ; **un écart qui ne

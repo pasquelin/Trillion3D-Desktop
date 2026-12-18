@@ -22,7 +22,7 @@ Index : [etude-interface-jeu.md](../etude-interface-jeu.md)
 9. **Composition** : interface à la résolution de l'écran, au blanc de papier, après la mise à
    l'échelle.
 
-**Pourquoi cela bat ce qui existe.** Unreal refait tout chaque image ; Unity retient mais
+**Pourquoi cela bat ce qui existe.** L'app de référence refait tout chaque image ; Unity retient mais
 compose ses lots avec des limites de textures et de masques ; Godot a un texte en MSDF ou en
 bitmap sans bascule intelligente, un lecteur d'écran expérimental ; les bibliothèques Rust
 (egui, Iced, Masonry) n'ont ni notre multijoueur, ni notre pilotage, ni un budget d'image écrit.

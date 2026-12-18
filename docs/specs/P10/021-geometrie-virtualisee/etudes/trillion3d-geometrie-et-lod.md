@@ -3,7 +3,7 @@
 > **Notions, pas plafond (DEC-057).** Cette étude décrit Trillion3D, la cible de l'export web. Le moteur natif n'est pas tenu par elle : il vise plus haut, et on ne bride qu'à l'export. Les exigences `EX-#` sont des propositions de l'agent lecteur, à peser dans les designs (`docs/regles/11-trillion3d.md`).
 
 > **État lu le 2026-11-16.** Le mainteneur corrige en ce moment ce que Trillion3D tenait
-> d'Unreal : des noms, des valeurs par défaut, l'architecture de la lumière indirecte et
+> de l'app de référence : des noms, des valeurs par défaut, l'architecture de la lumière indirecte et
 > des ombres (DEC-037). Ces points ne se reprennent pas. Relire Trillion3D et remettre
 > cette étude à jour avant de s'en servir (`docs/regles/11-trillion3d.md`, T3D-11).
 
@@ -11,17 +11,17 @@
 > à rouvrir Trillion3D. Les deux projets appartiennent au même mainteneur : les noms de fichiers,
 > de types, de réglages et de formats de Trillion3D sont cités tels quels pour la correspondance à l'export ;
 > ils n'engagent pas Trillion3D Desktop, dont les noms l'emportent (DEC-060), et ceux que Trillion3D tient
-> d'Unreal ne se reprennent pas (12.0). Dernière lecture : 2026-11-16. Trillion3D bouge vite (17 772 commits depuis le
+> de l'app de référence ne se reprennent pas (12.0). Dernière lecture : 2026-11-16. Trillion3D bouge vite (17 772 commits depuis le
 > 2026-09-12) : les valeurs citées sont celles lues ce jour-là.
 > Ce document décrit. Il ne propose aucune architecture : les exigences (`EX-`) et les questions
 > (`Q-`) sont en section 12.
 
 > **Trois classes, partout dans cette étude (décision du mainteneur du 2026-11-16).** Chaque élément de
 > Trillion3D (nom, valeur, architecture, code) tombe dans une seule de ces classes, et l'étude dit laquelle.
-> 1. **Établi repris d'Unreal** : un commit, un commentaire ou un audit de Trillion3D le dit. Jamais repris
+> 1. **Établi repris de l'app de référence** : un commit, un commentaire ou un audit de Trillion3D le dit. Jamais repris
 >    (DEC-071, T3D-10). Ce n'est pas un indice : la valeur native se mesure sans partir de celle-là.
 > 2. **Origine à établir** : rien dans le source ne le dit. C'est un **indice permis**, un point de départ
->    possible, à mesurer avant tout usage (T3D-9). Cela ne se traite pas comme venu d'Unreal.
+>    possible, à mesurer avant tout usage (T3D-9). Cela ne se traite pas comme venu de l'app de référence.
 > 3. **Du mainteneur** : il l'a mesuré, corrigé ou réglé lui-même. Une notion à peser (T3D-2).
 >
 > « Selon toute vraisemblance » n'est pas une classe : ou le source le dit (classe 1), ou il ne le dit pas
@@ -36,7 +36,7 @@ préfixe sont relatifs à `Trillion3D-Motor/` (`Motor/`).
 `packages/sdk-browser/src/`. Un numéro hexadécimal court (`f088fb191d`) est un commit de
 Trillion3D, retrouvable par `git show`. Les noms internes d'un moteur tiers ne sont pas cités :
 quand Trillion3D dit qu'il « suit la référence », on écrit « moteur de bureau de référence » : c'est
-Unreal Engine (fonctionnalité Nanite pour la géométrie virtualisée). Ce qui en vient est rassemblé en 12.0.
+L'app de référence (fonctionnalité Nanite pour la géométrie virtualisée). Ce qui en vient est rassemblé en 12.0.
 
 ---
 
@@ -407,9 +407,9 @@ Mesures de natif : aucune `[à vérifier]`.
 | `trillion3d-math` (`packages/math/rust`) | vecteurs, boîtes, boules, tas indexé, union-find, aléa déterministe | ~5 400 lignes | primitives pures (sans état, sans horloge) | aucune hors `libm` | idem |
 | `trillion3d-compiler` (`packages/asset-compiler-rust`) | CLI, importeurs, cache adressé par contenu, pages, HLOD, textures, physique | ~186 650 lignes dont ~59 300 pour le HLOD | exécutable à trois flux (événements JSON sur stderr, pointeur sur stdout, annulation sur stdin) ; lib `trillion3d_compiler` | `serde_json`, `sha2`, `rayon`, `meshopt` 0.6 (décodage), `ufbx` 0.11.3, `image`, `zip`, `flate2`, `tar`, `yaml-rust2`, `texture2ddecoder`, `block_compression` =0.10.0 (BC7, BC6H), `exr`, `half`, `basisu`, `ruzstd`, `openusd`, `draco-core` 2.1.0, `mimalloc` | idem ; notices MIT, Apache-2.0, BSD-3 ; **aucune dépendance GPL ou LGPL repérée** `[à vérifier : arbre complet de Cargo non parcouru]` |
 
-Ce qui pourrait servir (DEC-071 : rien de ce que Trillion3D tient d'Unreal n'entre dans Trillion3D
+Ce qui pourrait servir (DEC-071 : rien de ce que Trillion3D tient de l'app de référence n'entre dans Trillion3D
 Desktop, ni par ses noms, ni par ses valeurs, ni par son architecture, ni par son code ; « on ne copie
-pas : on s'inspire et on fait mieux ». Une origine à établir (classe 2) n'est pas une origine Unreal : elle
+pas : on s'inspire et on fait mieux ». Une origine à établir (classe 2) n'est pas une origine de l'app de référence : elle
 donne un indice permis, jamais une obligation) :
 
 - **Forme de l'API.** Les trois crates de calcul (`trillion3d-geometry`, `trillion3d-page-codec`,
@@ -419,7 +419,7 @@ donne un indice permis, jamais une obligation) :
   **sans horloge**. Le parallélisme est isolé : le partitionneur du codec reçoit un **trait de
   parallélisme** (`Fork`, avec une version en série), et la crate de géométrie range ses boucles
   parallèles dans un module (`par.rs`) qui devient série dans le noyau Wasm du navigateur. Ces faits valent
-  aussi pour la bibliothèque de maths (11.1) ; aucun source ne les rattache à Unreal (classe 2 : une forme
+  aussi pour la bibliothèque de maths (11.1) ; aucun source ne les rattache à l'app de référence (classe 2 : une forme
   qui peut servir de point de départ) et ils sont conformes à la règle de
   Trillion3D Desktop « pas de générique dans une API publique entre crates ». C'est une **leçon de forme**,
   pas une raison d'importer le contenu.
@@ -441,9 +441,9 @@ Ce qui ne se reprend pas tel quel : le HLOD (couplé aux tables du monde de Tril
 pour la cuisson d'atlas ; et dont les noms et défauts sont de classe 1), les importeurs, le code
 TypeScript/WGSL de la coupe (à réécrire en MSL).
 
-Contraintes de nommage de Trillion3D Desktop : le dépôt interdit tout nom d'Unreal, et le moteur a ses
+Contraintes de nommage de Trillion3D Desktop : le dépôt interdit tout nom de l'app de référence, et le moteur a ses
 noms (DEC-060) : les noms de Trillion3D que cette étude cite servent à la correspondance à l'export, ils
-n'entrent pas dans le code natif, et ceux que Trillion3D tient d'Unreal n'entrent jamais (T3D-10). Le code
+n'entrent pas dans le code natif, et ceux que Trillion3D tient de l'app de référence n'entrent jamais (T3D-10). Le code
 de Trillion3D est commenté en anglais, comme Trillion3D Desktop l'exige.
 
 
@@ -479,7 +479,7 @@ que le moteur web (préparation des assets, export web).
 
 ## 12. Propositions et questions pour Trillion3D Desktop
 [12-01-12-propositions-et-questions-pour-tril.md](trillion3d-geometrie-et-lod/12-01-12-propositions-et-questions-pour-tril.md)
-### 12.0 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+### 12.0 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 [12-01-12-propositions-et-questions-pour-tril.md](trillion3d-geometrie-et-lod/12-01-12-propositions-et-questions-pour-tril.md)
 ### 12.1 Propositions
 [12-01-12-propositions-et-questions-pour-tril.md](trillion3d-geometrie-et-lod/12-01-12-propositions-et-questions-pour-tril.md)

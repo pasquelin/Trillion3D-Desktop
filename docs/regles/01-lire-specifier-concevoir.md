@@ -6,11 +6,11 @@
 
 ## 1. Principe
 
-Le source d'Unreal Engine est une **base d'étude**, rien d'autre. On le lit pour
+Le source de l'app de référence est une **base d'étude**, rien d'autre. On le lit pour
 comprendre comment un problème a été abordé, ses cas limites et ses pièges, dans un seul
 but : **faire mieux**. On ne fait jamais pareil.
 
-Unreal a deux rôles dans ce projet, et seulement deux : **objet d'étude** (les specs) et
+L'app de référence a deux rôles dans ce projet, et seulement deux : **objet d'étude** (les specs) et
 **point de comparaison** (les bancs et les rapports). Il n'est ni un modèle, ni une source
 de noms, ni une source de code.
 
@@ -18,15 +18,15 @@ Quatre interdits absolus :
 
 1. Traduire un fichier C++ ligne à ligne ou classe par classe vers Rust.
 2. Faire entrer dans le dépôt du code, des commentaires, des noms de fichiers internes
-   ou des structures de classes d'Unreal.
+   ou des structures de classes de l'app de référence.
 3. Écrire du code d'un sous-système avant que son design soit validé par le mainteneur.
    Seul le chantier P0, qui n'a pas de design à valider, en est dispensé (DEC-013).
-4. Donner à quoi que ce soit dans le moteur un nom venu d'Unreal, ou y faire référence à
-   Unreal : fonctions, variables, types, fichiers, crates, commandes, messages
+4. Donner à quoi que ce soit dans le moteur un nom venu de l'app de référence, ou y faire référence à
+   l'app de référence : fonctions, variables, types, fichiers, crates, commandes, messages
    (DEC-018).
 
 Et une obligation : **toujours faire mieux.** Chaque design dit en quoi son système fait
-mieux qu'Unreal, et par quelle mesure on le constatera. « Aussi bien » n'est pas un
+mieux que l'app de référence, et par quelle mesure on le constatera. « Aussi bien » n'est pas un
 objectif ; « pareil » n'est pas recevable.
 
 ## 2. Le cycle, étape par étape
@@ -63,7 +63,7 @@ Règles de passage :
 | Noms de classes, fonctions, champs, variables de console UE | interdit | autorisé |
 | Hiérarchies de classes, listes de membres | interdit | interdit |
 | Noms publics de systèmes et de fonctionnalités (TaskGraph, RDG, Nanite, Lumen, World Partition, Iris, Chaos, Blueprint…) | autorisé | autorisé |
-| Noms de modules (Core, RHI, RenderCore, Renderer, UnrealEd…) | autorisé | autorisé |
+| Noms de modules (Core, RHI, RenderCore, Renderer, l'app de référenceEd…) | autorisé | autorisé |
 | Description d'un comportement en mots propres | **attendu** | — |
 | Valeurs par défaut, seuils, tailles observés (« 2 frames de retard par défaut ») | autorisé, comme fait de comportement | — |
 
@@ -75,15 +75,15 @@ Conséquences pratiques :
   `.ue-ref/lecture/<systeme>.md`, qui n'est jamais versionnée.
 - Un design peut contenir des esquisses de signatures **Rust**. Jamais de C++.
 
-### Où Unreal peut être cité
+### Où l'app de référence peut être cité
 
-| Endroit | Unreal peut-il y être cité ? |
+| Endroit | L'app de référence peut-il y être cité ? |
 |---------|------------------------------|
 | `docs/specs/` : l'étude | oui, c'est leur objet |
 | `docs/plan/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
 | `docs/regles/`, `docs/plan/`, `docs/agents/`, `AGENTS.md`, `README.md` : l'organisation de l'étude | oui |
 | `docs/design/` | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
-| `docs/references/` : l'étude de Trillion3D | seulement pour signaler ce que Trillion3D tient d'Unreal, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |
+| `docs/references/` : l'étude de Trillion3D | seulement pour signaler ce que Trillion3D tient de l'app de référence, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |
 | `crates/`, `examples/`, code des bancs : **le moteur** | **jamais** |
 | `docs/help/` : la documentation d'utilisation | **jamais** |
 
@@ -92,19 +92,19 @@ Conséquences pratiques :
 Tout ce qui appartient au moteur porte un nom à nous : crates, fichiers, modules, types,
 fonctions, variables, commandes, formats, messages, libellés de l'interface.
 
-- Aucun nom de système, de fonctionnalité ou de type d'Unreal, même adapté, préfixé ou
+- Aucun nom de système, de fonctionnalité ou de type de l'app de référence, même adapté, préfixé ou
   traduit. Un système du moteur n'est pas « notre Nanite » : il a son nom, qui dit ce
   qu'il fait.
-- Aucun commentaire, aucune documentation de code qui renvoie à Unreal. Le code
+- Aucun commentaire, aucune documentation de code qui renvoie à l'app de référence. Le code
   s'explique par lui-même et par son design.
 - Les termes génériques du métier restent permis (render graph, meshlet, visibility
   buffer, ECS, culling…) : ils n'appartiennent à personne.
-- Le contrôle de conformité refuse les noms d'Unreal les plus reconnaissables dans le
+- Le contrôle de conformité refuse les noms de l'app de référence les plus reconnaissables dans le
   code et les noms de fichiers ; la relecture attrape le reste.
 
 ## 4. Qui lit le source, et pour quoi faire
 
-Décision du mainteneur (DEC-017) : **tout agent peut lire le source d'Unreal**, quel que
+Décision du mainteneur (DEC-017) : **tout agent peut lire le source de l'app de référence**, quel que
 soit son rôle. C'est une base d'étude ouverte à tous, pour comprendre comment mieux
 faire.
 
@@ -129,8 +129,8 @@ Lire donne des obligations :
    tête d'un agent, et le design continue de s'appuyer sur un document, pas sur un
    souvenir de code.
 
-**Lancer Unreal est permis aussi (DEC-068).** Quand la lecture du source ne suffit pas à
-saisir un fonctionnement d'ensemble, un agent peut ouvrir et exécuter Unreal sur la
+**Lancer de l'app de référence est permis aussi (DEC-068).** Quand la lecture du source ne suffit pas à
+saisir un fonctionnement d'ensemble, un agent peut ouvrir et exécuter de l'app de référence sur la
 machine de mesure pour l'observer. Les quatre obligations ci-dessus valent de la même
 façon : on observe, on referme, on ne fait jamais pareil, on n'emprunte aucun nom, et ce
 qu'on a appris va dans la spec. Modalités : `docs/regles/06-methode-lecture-ue.md`.
@@ -160,7 +160,7 @@ affirmation non vérifiée dans le source porte la mention `[à vérifier]`.
 
 Gabarit : `docs/gabarits/design.md`. Un design contient au minimum :
 
-- **en quoi le système fait mieux qu'Unreal**, par des affirmations mesurables ;
+- **en quoi le système fait mieux que l'app de référence**, par des affirmations mesurables ;
 - l'architecture Rust cible (crates, types, flux de données, threads), sous des noms à
   nous ;
 - une section **« Défauts évités »** : la liste D1–D16 cochée, plus chaque défaut local
@@ -192,7 +192,7 @@ l'étape `deny` de `tools/check.sh` sont exécutés en CI et avant toute remise 
 
 - aucun fichier C, C++ ou shader UE dans le dépôt ;
 - aucun extrait C++ ni chemin UE dans `docs/` ;
-- aucun nom d'Unreal dans le code du moteur ni dans ses noms de fichiers ;
+- aucun nom de l'app de référence dans le code du moteur ni dans ses noms de fichiers ;
 - aucune crate ne contient de code tant que le design dont elle dépend n'est pas `VALIDÉ` ;
 - toute licence absente de la liste blanche est refusée : GPL, LGPL, mais aussi MPL et
   CDLA (DEC-061 ; `cargo deny`, configuration `deny.toml`).

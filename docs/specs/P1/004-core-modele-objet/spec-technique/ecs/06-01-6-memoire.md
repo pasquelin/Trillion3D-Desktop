@@ -23,7 +23,7 @@ Index : [ecs.md](../ecs.md)
 12 (table des entités) + 8 (colonne des handles de l'archétype) + 12 + 12 + 4 (données) +
 3 × 4 (marques) = **60 octets**, plus les en-têtes de bloc divisés par le nombre de lignes.
 Sans marques par ligne : 48 — c'est désormais le cas par défaut de ces trois types, qui ne sont
-ni répliqués ni spatiaux (§3.6). La spec relève qu'une entité du cadre orienté données d'Unreal
+ni répliqués ni spatiaux (§3.6). La spec relève qu'une entité du cadre orienté données de l'app de référence
 pèse la somme de ses données plus 8 octets d'identifiant, et qu'un objet de jeu de
 l'éditeur pèse au moins 1 128 octets avant ses composants (relevé en build d'éditeur ; un jeu
 cuit est plus petit d'une quantité non relevée, `[à vérifier]` dans la spec : aucun choix n'en

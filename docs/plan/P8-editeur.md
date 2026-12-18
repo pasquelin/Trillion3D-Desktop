@@ -62,7 +62,7 @@ projet versionné. Le mainteneur les a confirmés tous les deux le 2026-11-16 (D
 - Le mode Play tourne dans un process enfant, connecté par protocole.
 - L'interface est celle de l'éditeur web de Trillion3D : mêmes panneaux, même
   disposition, même style (DEC-019, DEC-081). Les identifiants du code sont à nous
-  (DEC-018) ; un libellé affiché que l'éditeur web tiendrait encore d'Unreal le jour du
+  (DEC-018) ; un libellé affiché que l'éditeur web tiendrait encore de l'app de référence le jour du
   design est signalé à la porte.
 
 ## Défauts visés
@@ -115,16 +115,16 @@ commande.
 
 ## Points d'attention tirés des specs
 
-- Dans Unreal, le Play par défaut tourne dans le process et sur le thread de l'éditeur.
+- Dans l'app de référence, le Play par défaut tourne dans le process et sur le thread de l'éditeur.
   Le mode « nouveau process » n'est qu'un lancement détaché, sans protocole : le
   protocole éditeur ↔ jeu n'a **aucun équivalent à lire** et se conçoit entièrement.
-- Hors premier plan, l'éditeur d'Unreal se limite à quelques images par seconde, par un
+- Hors premier plan, l'éditeur de l'app de référence se limite à quelques images par seconde, par un
   réglage actif par défaut.
-- Unreal 5.8 contient des greffons expérimentaux pour assistants IA, dont un qui simule
+- l'app de référence contient des greffons expérimentaux pour assistants IA, dont un qui simule
   des clics dans l'interface : l'aveu que les commandes sont fermées.
 - La spec `editeur.md` n'a pas lu les éditeurs d'assets spécialisés ni l'extensibilité :
   sa section 15 le dit, et le chantier commence par compléter cette lecture. Lancer
-  Unreal est permis pour en saisir le fonctionnement d'ensemble (DEC-068).
+  l'app de référence est permis pour en saisir le fonctionnement d'ensemble (DEC-068).
 
 ## Déroulé
 

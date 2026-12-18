@@ -134,7 +134,7 @@ foules instanciées. **Son** : module `audio` sur Web Audio (écouteur, sons pla
 occlusion par rayon, classes, volumes audio, horloge de son) ; formats WAV/Ogg/MP3 selon le
 navigateur ; un tampon est décodé en entier. **Séquenceur** : pistes (nombre, booléen, énumération,
 couleur, transformation, événements, audio, animation, coupes de caméra), courbes à tangentes
-Unreal, lecteur, caméra ciné. **Terrain** : `terrain.create(world, {components, grain, quad,
+L'app de référence, lecteur, caméra ciné. **Terrain** : `terrain.create(world, {components, grain, quad,
 heights})` (exactement `composants · grain + 1` échantillons de côté), niveaux de détail, couches
 peintes, herbe, trous, collision en heightfield. **Particules** : pools GPU par émetteur,
 champs de forces. **Spline meshes**, **décalques** (domaine de graphe de matériau), **cheveux**

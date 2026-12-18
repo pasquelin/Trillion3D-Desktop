@@ -16,8 +16,8 @@
 | **C-7** | Latence entrée → affichage | **médiane ≤ 1,5 T et p99 ≤ 2,5 T**, T la période de l'écran ; mesurée et publiée à chaque rapport (DEC-251) | P2 | Le brief demande des marqueurs Reflex ou un capteur ; DEC-157 les écarte : la mesure passe par les marqueurs du moteur seuls (entrée datée par le système, heure d'affichage donnée par la présentation), sans capteur sur l'écran. Elle se publie comme latence mesurée par le moteur, jamais comme latence de bout en bout ; le banc `latence-materielle` est conçu, non lancé. Protocole défini dans le design P2. Le seuil vaut sur la machine de mesure, pour la caméra, une image en vol, à la cadence de l'écran ; la borne calculée du moteur étudié est publiée à côté, dite calculée (`presentation.md` §12 et §13.4, question 3). Les autres cas du protocole se publient sans seuil. |
 | **C-8** | Couverture de commande (règle n°3) | 100 % | P1 | Test de parité : chaque action existe dans le terminal, MCP et UTCP ; aucune action de l'interface sans commande. Ajouté par le mainteneur le 2026-11-16. |
 | **C-9** | Couverture des réglages (règle n°4) | 100 % | P1 | Test : chaque réglage déclaré a un défaut, des bornes et une description, et se lit et s'écrit par le terminal, MCP et UTCP. Le rapport liste toute valeur restée en dur comme un écart. Ajouté par le mainteneur le 2026-11-16. |
-| **C-10** | Avance sur Unreal (DEC-069) | **plancher** : strictement plus d'images par seconde qu'Unreal sur chaque scène de comparaison, en moyenne et sur le 1 % le plus lent ; **cible** : le double, lu sur la moyenne | P3 | Rapport entre les images par seconde du moteur et celles d'Unreal 5.8, scène par scène, sur les bancs `cmp-*`, lu avec le dernier C-11 mesuré. Le rapport publie le chiffre en moyenne et sur le 1 % le plus lent, dit si le plancher est tenu et si la cible est atteinte, et pour une cible manquée ce qui manque pour l'atteindre. Ajouté par le mainteneur le 2026-11-16 ; le double confirmé comme cible, non comme seuil, le même jour. |
-| **C-11** | Qualité d'image (DEC-069) | l'image du moteur est plus proche de l'image de référence que celle d'Unreal, sur chaque scène de comparaison ; elle est aussi stable ou plus stable d'une image à l'autre | P3c | Les deux moteurs rendent la même scène ; chaque image est comparée à la même image de référence : le rendu hors temps réel d'Unreal lui-même (DEC-075). L'écart du moteur doit être plus faible que celui d'Unreal. La mesure d'écart et la mesure de stabilité sont arrêtées dans `image-finale.md` (question O-18). Se mesure là où l'image complète change : P3c, P6 et P10 (DEC-074), et P3d et P6c, dont les briefs le demandent ; en P3, le rapport publie les captures côte à côte et écrit C-11 « non mesuré ». Ajouté par le mainteneur le 2026-11-16. |
+| **C-10** | Avance sur l'app de référence (DEC-069) | **plancher** : strictement plus d'images par seconde que l'app de référence sur chaque scène de comparaison, en moyenne et sur le 1 % le plus lent ; **cible** : le double, lu sur la moyenne | P3 | Rapport entre les images par seconde du moteur et celles de l'app de référence, scène par scène, sur les bancs `cmp-*`, lu avec le dernier C-11 mesuré. Le rapport publie le chiffre en moyenne et sur le 1 % le plus lent, dit si le plancher est tenu et si la cible est atteinte, et pour une cible manquée ce qui manque pour l'atteindre. Ajouté par le mainteneur le 2026-11-16 ; le double confirmé comme cible, non comme seuil, le même jour. |
+| **C-11** | Qualité d'image (DEC-069) | l'image du moteur est plus proche de l'image de référence que celle de l'app de référence, sur chaque scène de comparaison ; elle est aussi stable ou plus stable d'une image à l'autre | P3c | Les deux moteurs rendent la même scène ; chaque image est comparée à la même image de référence : le rendu hors temps réel de l'app de référence lui-même (DEC-075). L'écart du moteur doit être plus faible que celui de l'app de référence. La mesure d'écart et la mesure de stabilité sont arrêtées dans `image-finale.md` (question O-18). Se mesure là où l'image complète change : P3c, P6 et P10 (DEC-074), et P3d et P6c, dont les briefs le demandent ; en P3, le rapport publie les captures côte à côte et écrit C-11 « non mesuré ». Ajouté par le mainteneur le 2026-11-16. |
 
 ## Critères SHOULD
 
@@ -26,9 +26,9 @@
 | **C-S1** | Banc de rendu : 1 M d'instances, 10 k meshes uniques | ≥ 60 fps sur la machine de mesure | P3 | Banc `bench/rendu-1m-instances`. Résolution et réglages figés dans la fiche du banc. |
 | **C-S2** | Chargement d'un niveau de référence | < 2 s depuis un SSD NVMe | P4 | Du lancement de la commande de chargement à la première frame complète. Cache système vidé entre les essais. |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
-À partir de P3. Scènes reproduites à l'identique dans Unreal 5.8 et dans le moteur, sur la
+À partir de P3. Scènes reproduites à l'identique dans l'app de référence et dans le moteur, sur la
 machine de mesure.
 
 | Id | Scène | Ce qu'elle éprouve |
@@ -38,29 +38,29 @@ machine de mesure.
 | **CMP-3** | Traversée de monde ouvert | streaming, saccades |
 
 Mesures comparées : FPS moyen, 1 % les plus lents, temps de frame CPU et GPU, mémoire,
-latence, écart à l'image de référence, captures visuelles côte à côte. Unreal sert
+latence, écart à l'image de référence, captures visuelles côte à côte. L'app de référence sert
 uniquement de point de comparaison chiffré.
 
-### Unreal est le minimum (DEC-069)
+### L'app de référence est le minimum (DEC-069)
 
-Ce qu'Unreal atteint sur une scène est le niveau le plus bas admis, pas l'objectif. Le
+Ce que l'app de référence atteint sur une scène est le niveau le plus bas admis, pas l'objectif. Le
 moteur doit rendre **plus d'images par seconde** (C-10) **et une image plus belle** (C-11),
 sur la même scène et la même machine.
 
 | Règle | Détail |
 |-------|--------|
 | Les deux ensemble | C-10 ne se lit qu'avec C-11. Un gain d'images par seconde obtenu en rendant moins bien n'est pas un gain : quand C-11 est manqué, C-10 est écrit « manqué » lui aussi, et le rapport dit pourquoi. Là où C-11 n'est pas mesuré (DEC-074), C-10 se lit face au dernier C-11 mesuré : en P3, avant l'image complète, le rapport publie les captures côte à côte ; en P4 et P5, qui ne changent pas l'image, il renvoie au C-11 de P3c. |
-| Réglages équitables | Unreal est mesuré dans son meilleur réglage raisonnable pour la scène, écrit dans la fiche du banc, et jamais bridé pour faire gagner le moteur. Les deux rendent à la même résolution de sortie ; si l'un passe par un upscaler, l'autre aussi, à réglage comparable. |
+| Réglages équitables | L'app de référence est mesuré dans son meilleur réglage raisonnable pour la scène, écrit dans la fiche du banc, et jamais bridé pour faire gagner le moteur. Les deux rendent à la même résolution de sortie ; si l'un passe par un upscaler, l'autre aussi, à réglage comparable. |
 | Des images réellement rendues | C-10 compte les images calculées par le renderer. Une image interpolée ou générée entre deux images rendues ne compte d'aucun côté. |
-| Une référence commune | L'image de référence est le rendu hors temps réel d'Unreal lui-même, sur la même scène, décrit dans la fiche du banc (DEC-075). Le biais joue contre le moteur : un gain n'en est que plus sûr. Sa disponibilité sur la machine de mesure se vérifie en P2 ; si elle manque, le mainteneur choisit une autre référence. Le rendu de référence du moteur (T-RND-18) vérifie nos rendus temps réel : il ne juge pas la comparaison. |
-| Plancher et cible | Le plancher de C-10 est « strictement plus qu'Unreal ». La cible est le double : c'est l'exemple donné par le mainteneur, 120 images par seconde quand Unreal en rend 60. Un plancher manqué s'écrit « manqué », avec le chiffre et la cause, et le mainteneur arbitre à la porte du chantier ; une cible manquée est publiée avec ce qui manque pour l'atteindre : elle ne fait pas échouer un chantier (confirmé par le mainteneur le 2026-11-16). La cible se lit sur la moyenne ; le rapport sur le 1 % le plus lent est publié à côté. |
-| Ce que la mesure vaut | La comparaison se fait sur Mac, où le backend d'Unreal est moins complet qu'ailleurs (`08-machine-de-reference.md`). Un rapport ne transpose pas ce chiffre à une autre plateforme. |
+| Une référence commune | L'image de référence est le rendu hors temps réel de l'app de référence lui-même, sur la même scène, décrit dans la fiche du banc (DEC-075). Le biais joue contre le moteur : un gain n'en est que plus sûr. Sa disponibilité sur la machine de mesure se vérifie en P2 ; si elle manque, le mainteneur choisit une autre référence. Le rendu de référence du moteur (T-RND-18) vérifie nos rendus temps réel : il ne juge pas la comparaison. |
+| Plancher et cible | Le plancher de C-10 est « strictement plus que l'app de référence ». La cible est le double : c'est l'exemple donné par le mainteneur, 120 images par seconde quand de l'app de référence en rend 60. Un plancher manqué s'écrit « manqué », avec le chiffre et la cause, et le mainteneur arbitre à la porte du chantier ; une cible manquée est publiée avec ce qui manque pour l'atteindre : elle ne fait pas échouer un chantier (confirmé par le mainteneur le 2026-11-16). La cible se lit sur la moyenne ; le rapport sur le 1 % le plus lent est publié à côté. |
+| Ce que la mesure vaut | La comparaison se fait sur Mac, où le backend de l'app de référence est moins complet qu'ailleurs (`08-machine-de-reference.md`). Un rapport ne transpose pas ce chiffre à une autre plateforme. |
 
-Prérequis : un build d'Unreal 5.8 exécutable sur la machine de mesure, avec les mêmes
+Prérequis : un build de l'app de référence exécutable sur la machine de mesure, avec les mêmes
 réglages d'affichage (DEC-050).
 
 Jusqu'à P3c, le moteur n'a ni ombres, ni ciel, ni post-traitement (DEC-065) : en P3, les
-scènes de comparaison sont rendues sans eux **des deux côtés**, Unreal étant réglé de
+scènes de comparaison sont rendues sans eux **des deux côtés**, l'app de référence étant réglé de
 même, et la fiche du banc le dit. La comparaison sur image complète commence en P3c.
 C-11 commence en P3c, avec l'image complète (DEC-074) : en P3, aucun rendu hors temps
 réel ne correspond à une image sans ombres ni ciel, et le rapport publie les captures
@@ -123,7 +123,7 @@ détail lointains changent l'image, et en P10.
 | C-7 latence |  |  | ● | ● |  |  | — |  |  |  |  | — | — | — |  | ● |  | — | ● | — | ● | ● | — |
 | C-8 couverture de commande |  | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
 | C-9 couverture des réglages |  | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
-| C-10 avance sur Unreal |  |  |  | ● |  | ● | ● | ● | ● | ● |  | ● | — | — |  |  |  | — |  | — | — | ● | — |
+| C-10 avance sur l'app de référence |  |  |  | ● |  | ● | ● | ● | ● | ● |  | ● | — | — |  |  |  | — |  | — | — | ● | — |
 | C-11 qualité d'image |  |  |  |  |  | ● | ● |  |  | ● |  | ● | — | — |  |  |  | — |  | — | — | ● | — |
 | C-S1 1 M d'instances |  |  |  | ● |  | ● | — |  |  |  |  | — | — | — |  |  |  | — |  | — | — | ● | — |
 | C-S2 chargement < 2 s |  |  |  |  |  |  | — | ● |  | ● |  | — | — | — |  |  |  | — |  | — | — |  | — |

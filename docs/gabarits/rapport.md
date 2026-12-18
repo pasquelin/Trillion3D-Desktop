@@ -41,26 +41,26 @@ Chaque ligne cite le banc, la commande exacte et le commit. Critères :
 | `C-7` latence entrée → affichage | publiée, comme latence mesurée par le moteur, jamais de bout en bout (DEC-157) | | | | |
 | `C-8` couverture de commande | 100 % | | | | |
 | `C-9` couverture des réglages | 100 % | | | | |
-| `C-10` avance sur Unreal, par scène `cmp-*` | plancher : plus qu'Unreal, en moyenne et sur le 1 % le plus lent ; cible : le double, en moyenne | rapport moyen et rapport sur le 1 % le plus lent | plancher tenu · manqué ; cible atteinte · manquée | | |
-| `C-11` qualité d'image, par scène `cmp-*` (P3c, P6, P10, et P3d et P6c dont les briefs le demandent ; ailleurs « non mesuré ») | écart à la référence plus faible que celui d'Unreal ; image aussi stable ou plus stable | écart du moteur, écart d'Unreal, stabilité de chacun | | | |
+| `C-10` avance sur l'app de référence, par scène `cmp-*` | plancher : plus que l'app de référence, en moyenne et sur le 1 % le plus lent ; cible : le double, en moyenne | rapport moyen et rapport sur le 1 % le plus lent | plancher tenu · manqué ; cible atteinte · manquée | | |
+| `C-11` qualité d'image, par scène `cmp-*` (P3c, P6, P10, et P3d et P6c dont les briefs le demandent ; ailleurs « non mesuré ») | écart à la référence plus faible que celui de l'app de référence ; image aussi stable ou plus stable | écart du moteur, écart de l'app de référence, stabilité de chacun | | | |
 | `C-S1` 1 M d'instances, 10 k meshes | ≥ 60 fps | | | | |
 | `C-S2` chargement du niveau de référence | < 2 s | | | | |
 
-## 4. Comparaison avec Unreal
+## 4. Comparaison avec l'app de référence
 
 À partir de P3. Mêmes scènes, même machine. FPS moyen, 1 % les plus lents, temps de
 frame CPU et GPU, mémoire, latence, écart à l'image de référence, captures côte à côte.
 
-Unreal est le minimum (DEC-069). Pour chaque scène : le rapport entre les images par
-seconde du moteur et celles d'Unreal (C-10), et l'écart de chacun à l'image de référence,
-qui est le rendu hors temps réel d'Unreal (C-11, DEC-075). Les deux se lisent ensemble :
+L'app de référence est le minimum (DEC-069). Pour chaque scène : le rapport entre les images par
+seconde du moteur et celles de l'app de référence (C-10), et l'écart de chacun à l'image de référence,
+qui est le rendu hors temps réel de l'app de référence (C-11, DEC-075). Les deux se lisent ensemble :
 plus d'images par seconde pour une image moins belle s'écrit « manqué ». C-11 se mesure
 en P3c, P6 et P10 (DEC-074), et en P3d et P6c, dont les briefs le demandent : ailleurs, le rapport écrit « non mesuré », publie les
 captures côte à côte et lit C-10 face au dernier C-11 mesuré. La fiche du banc dit comment
-Unreal était réglé. Ce chiffre vaut pour la machine de mesure et ne se transpose pas à
+L'app de référence était réglé. Ce chiffre vaut pour la machine de mesure et ne se transpose pas à
 une autre plateforme.
 
-| Scène | Mesure | Moteur | Unreal 5.8 | Écart |
+| Scène | Mesure | Moteur | L'app de référence | Écart |
 |-------|--------|--------|------------|-------|
 | | | | | |
 
@@ -80,7 +80,7 @@ Si le chantier n'y ajoute rien, écrire « sans objet » et la raison.
 ### Réglages, notions et export
 
 - Valeurs restées en dur, et pourquoi (règle n°4) : chacune est un écart.
-- Mieux qu'Unreal : pour chaque système du chantier, ce que le natif fait de mieux,
+- Mieux que l'app de référence : pour chaque système du chantier, ce que le natif fait de mieux,
   mesure à l'appui.
 - Export web : ce que le chantier garde, réduit ou perd à l'export
   (`docs/regles/11-trillion3d.md`).

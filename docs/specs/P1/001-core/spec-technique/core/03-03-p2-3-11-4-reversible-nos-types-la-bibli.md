@@ -59,8 +59,8 @@ méthode est **réécrite** dans `t3dd_math` :
   (`Vec3`, `Quat`, `Ray`, `Aabb`, `Sphere`, `Frustum`, `WorldPosition` : R2), selon
   `07-conventions-rust.md` (Rust sûr, aucune valeur en dur, commentaires en anglais) ; aucun
   fichier, aucun identifiant ni commentaire de Trillion3D n'entre ;
-- **rien de ce qu'elle tient d'Unreal** (DEC-071) : les méthodes ci-dessous sont des
-  procédés publics du métier, et la lecture du §8 n'a rien trouvé d'Unreal dans cette
+- **rien de ce qu'elle tient de l'app de référence** (DEC-071) : les méthodes ci-dessous sont des
+  procédés publics du métier, et la lecture du §8 n'a rien trouvé de l'app de référence dans cette
   bibliothèque ; la relecture de conformité du lot L2 le vérifie méthode par méthode ;
 - **rien d'autre** : ni ses fonctions transcendantes (`scalar::acos`, `scalar::trig`, tirées
   de fdlibm, origine Sun : elles n'entrent pas, et la question de leur licence tombe), ni son

@@ -316,7 +316,7 @@ hors de la frame). Le travail reçoit un `TaskContext` qui donne `is_cancelled()
 **Le problème (B1).** Avec la première passe, le travail de fond n'avait que les workers de
 service : un seul sur un PC de 16 cœurs d'un seul niveau ; quatre cœurs lents sur la machine
 de mesure pendant qu'un écran de chargement laisse dormir les huit rapides. Le temps de
-chargement est un critère face à Unreal (C-S2, P4).
+chargement est un critère face à l'app de référence (C-S2, P4).
 
 **La règle.** Un travail de fond est écrit **en pas** : chaque appel fait un morceau et rend
 `JobStep::Continue` ou `JobStep::Done`. Les workers de frame prennent ces pas **quand aucune

@@ -7,16 +7,16 @@ Index : [etude-gpu-shaders.md](../etude-gpu-shaders.md)
 
 1. **Un modèle de liaison unique** (R1) : tas + indices + données poussées + résidence ; les trois API le traduisent. Le graphe et les shaders de tri ne voient jamais un « jeu » ou une « table ».
 2. **Une couche GPU sans suivi d'état en production** (R2) : le graphe sait, la couche exécute ; un vérificateur strict en développement. Cela évite la perte
-   observée sur certaines cartes quand on sur-synchronise (Blade) et la dette d'Unreal où les états sont à la charge de l'appelant.
+   observée sur certaines cartes quand on sur-synchronise (Blade) et la dette de l'app de référence où les états sont à la charge de l'appelant.
 3. **Des files reliées par compteurs** (R3), l'asynchrone **mesuré puis allumé** par paire de passes.
-4. **Un graphe compilé, gardé et réordonnant** (R4), avec alias, fusion à tuiles et rien d'alloué par image : la scène immobile ne coûte presque rien (C-5), là où le graphe d'Unreal est reconstruit à chaque image.
+4. **Un graphe compilé, gardé et réordonnant** (R4), avec alias, fusion à tuiles et rien d'alloué par image : la scène immobile ne coûte presque rien (C-5), là où le graphe de l'app de référence est reconstruit à chaque image.
 5. **Un pilotage par le GPU en trois niveaux** (R5), le premier partout, les deux autres là où le matériel les porte.
 6. **Mesh shaders et rayons comme chemins** (R6, R10), mesurés contre leurs repli.
 7. **Aucune saccade de pipeline** (R7) : inventaire propre, pipelines en morceaux, caches exportés vers les formats des trois systèmes.
 8. **Plusieurs GPU prévus dans l'API dès P2** (R8), un seul usage écrit au départ.
 9. **Un plantage qui s'explique** (R9) : fil d'Ariane maison, plus les outils de vendeur quand ils sont là.
 
-Pourquoi cela bat ce qui existe : Unreal est limité par ses choix (états à la main, graphe reconstruit, pas d'alias ni d'asynchrone sur Metal, compilation
+Pourquoi cela bat ce qui existe : l'app de référence est limité par ses choix (états à la main, graphe reconstruit, pas d'alias ni d'asynchrone sur Metal, compilation
 des pipelines tardive : source, specs du dépôt). Les moteurs ouverts (Granite, Blade, wgpu) montrent des morceaux (fusion, absence de suivi, sûreté), aucun ne
 réunit trois backends avec un graphe qui réordonne, des pipelines en morceaux et une gestion du second GPU (**inférence** ; je n'ai pas fait de revue exhaustive des
 moteurs).
@@ -64,7 +64,7 @@ moteurs).
 | `shaders-et-pipelines.md` | chaîne et cache | inventaire propre, trois exports, pipelines en morceaux, pipeline souple de Metal 4, politique du pipeline imprévu (réponse à Q-2) |
 | `presentation.md` | présentation hybride | lire quel GPU possède l'écran ; coût de la copie de présentation en marqueur de latence |
 | `docs/plan/P2-gpu-et-presentation.md` | « Machine de référence » | corriger : Metal 4 n'est pas « annoncé », il est la principale voie ; ajouter les bancs B-GPU-* |
-| `docs/specs/P2/010-rhi/etude-reference.md` | exigences | ajouter une exigence « structures d'accélération » et une exigence « ressources partagées entre devices » (les specs décrivent Unreal : l'ajout se fait côté design) |
+| `docs/specs/P2/010-rhi/etude-reference.md` | exigences | ajouter une exigence « structures d'accélération » et une exigence « ressources partagées entre devices » (les specs décrivent de l'app de référence : l'ajout se fait côté design) |
 
 ---
 
@@ -145,7 +145,7 @@ Tous se lancent un à la fois, sur le M2 Max ; ceux qui demandent un autre maté
   puces multi-puces (de mémoire, non vérifié) ; plantage du sérialiseur de Metal 4 rapporté sur macOS 27.2 bêta.
 - **PlayStation** : rien de public ; tout est à lire dans le kit du constructeur.
 - **D3D12** : les fences comme compteurs, ExecuteIndirect et SM 6.6 sont connus de mémoire dans cette étude hors de la proposition Vulkan.
-- **Moteurs concurrents** : aucune revue exhaustive de ce que font d'autres moteurs (au-delà d'Unreal, de Granite, de Blade et de wgpu).
+- **Moteurs concurrents** : aucune revue exhaustive de ce que font d'autres moteurs (au-delà de l'app de référence, de Granite, de Blade et de wgpu).
 
 ---
 

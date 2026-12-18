@@ -11,7 +11,7 @@
 
 ## 1. Périmètre
 
-Cette spec décrit le Virtual Texturing d'Unreal sous ses deux formes : les textures virtuelles « en streaming » (Streaming Virtual Texture), dont les tuiles sont lues sur disque, et les textures virtuelles « à l'exécution » (Runtime Virtual Texture), dont les pages sont rendues à la demande, par exemple pour le terrain. Elle couvre la table de pages et la texture d'indirection, le pool physique et son éviction, la taille des tuiles et leurs bordures, la boucle de rétroaction (le GPU signale les pages vues, le CPU les relit, les analyse et émet des requêtes), la production d'une page dans chaque variante, le coût d'échantillonnage dans un shader, le filtrage, les limites dures, l'articulation avec le streaming de textures classique, et le coût quand rien ne change.
+Cette spec décrit le Virtual Texturing de l'app de référence sous ses deux formes : les textures virtuelles « en streaming » (Streaming Virtual Texture), dont les tuiles sont lues sur disque, et les textures virtuelles « à l'exécution » (Runtime Virtual Texture), dont les pages sont rendues à la demande, par exemple pour le terrain. Elle couvre la table de pages et la texture d'indirection, le pool physique et son éviction, la taille des tuiles et leurs bordures, la boucle de rétroaction (le GPU signale les pages vues, le CPU les relit, les analyse et émet des requêtes), la production d'une page dans chaque variante, le coût d'échantillonnage dans un shader, le filtrage, les limites dures, l'articulation avec le streaming de textures classique, et le coût quand rien ne change.
 
 Sont aussi vus, en survol : la table de pages adaptative (textures à très haute résolution), les lightmaps virtuelles, la peinture de maillage virtuelle et l'adaptateur de debug. Ils réutilisent le même cœur.
 
@@ -223,7 +223,7 @@ Contrat attendu par les autres systèmes : un matériau peut échantillonner une
 - **Filtrage trilinéaire remplacé par bruit stochastique.** Raison : une seule lecture de table et un seul échantillon ; dépend de l'anticrénelage temporel pour être acceptable.
 - **Limitation à 4096 pages par axe et à des identifiants d'espace sur 4 bits.** Raison : tenir dans un mot de 32 bits de rétroaction.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Une seule abstraction de producteur**, avec « demander » puis « produire » et un statut en quatre valeurs (invalide, saturé, en cours, disponible) : elle permet de brancher le disque, le rendu, le procédural, et de rediriger par niveau entre deux sources.
 - **Fallback gracieux** : toujours servir la meilleure page résidente de niveau plus grossier, jamais de trou ; la racine verrouillée garantit un résultat ; la couleur de repli couvre le tout début.

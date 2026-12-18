@@ -47,7 +47,7 @@ des clés et des courbes.
 - **Ce que le web fait déjà chez le mainteneur** : le séquenceur de Trillion3D a des temps
   entiers en microsecondes « jamais de secondes flottantes, la dérive s'accumule » (**source** :
   `docs/specs/000-etudes-generales/trillion3d-sequenceur-et-navigation.md` §2.1). C'est une notion à garder.
-- **Unreal** (comparaison) : séquenceur à pistes avec clés par propriété ; rendu de film par une
+- **L'app de référence** (comparaison) : séquenceur à pistes avec clés par propriété ; rendu de film par une
   file à échantillons temporels et spatiaux (2.2) (**source** : documentation d'Epic).
 - **Blender, Houdini, Maya, Omniverse, Twinmotion, Godot, Notch, Disguise, Unity** : aucune page
   lue ; **non vérifié**. Seul fait lu : Disguise accepte OpenTrackIO (4.2).
@@ -70,7 +70,7 @@ après coup coûte une migration de chaque document.
 
 Le but : une image par image, en qualité maximale, sans dépendre de l'horloge réelle.
 
-- **La file de rendu d'Unreal** (comparaison) accumule des **échantillons temporels** (le temps
+- **La file de rendu de l'app de référence** (comparaison) accumule des **échantillons temporels** (le temps
   d'ouverture de l'obturateur découpé en tranches) et des **échantillons spatiaux** (décalages
   sous-pixel) ; il vaut mieux mettre les échantillons en temporel qu'en spatial, car ce qui ne
   bouge pas reçoit le même anticrénelage et ce qui bouge est flouté (**source** : documentation

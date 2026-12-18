@@ -13,7 +13,7 @@ Chaque affirmation porte une marque :
 
 **Aucun chiffre ci-dessous n'a été mesuré sur notre moteur.** Les chiffres publiés viennent
 d'autres machines, nommées chaque fois quand la source les donne. Les chiffres d'un design du
-dépôt sont ceux de ce design, qui les a lui-même marqués. Unreal n'est nommé que pour comparer.
+dépôt sont ceux de ce design, qui les a lui-même marqués. L'app de référence n'est nommé que pour comparer.
 Les requêtes envoyées sur internet ne portaient que le sujet technique. Date de la recherche :
 2026-11-18. Beaucoup de pages d'éditeurs m'ont été rendues par un outil qui les résume : quand
 c'est le cas et que le détail compte, je le marque « non vérifié ».
@@ -337,7 +337,7 @@ présentations (C-6). C'est solide. L'état de l'art ajoute :
 | 9 | **Tolérance sur les minuteurs de service** (regroupement des réveils) et **pause du travail de fond** quand l'énergie ou la température le demandent, sur toutes les plateformes qui les donnent | énergie, chaleur | banc « repos » ; test de pause |
 | 10 | **Ne pas changer** : Chase–Lev, plage coupée, pas de fibres, pas de BWoS ni de battement à thread, hors décision d'un banc élargi (C et D) | éviter de la complexité sans gain | bancs C et D élargis |
 
-**Pourquoi cette combinaison bat ce qui existe.** Unreal fixe ses nombres de workers par une
+**Pourquoi cette combinaison bat ce qui existe.** L'app de référence fixe ses nombres de workers par une
 formule figée, plafonnée sous macOS, et lit ses réglages de threads au démarrage (constats
 `TSK-F6`, `TSK-F7`, `TSK-F18` de la spec du dépôt). Unity, Bevy et les bibliothèques Rust
 traitent bien l'un ou l'autre : files par worker, graphe, sommeil. Aucun, à ma connaissance,

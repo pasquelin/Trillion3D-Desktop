@@ -13,7 +13,7 @@ Chaque affirmation porte une marque :
 d'autres machines, nommées chaque fois que la source les donne. Beaucoup de pages (Apple,
 Microsoft, Khronos) m'ont été rendues par un outil qui les résume : quand le détail compte et que
 je n'ai pas pu relire le texte, je l'écris. Les requêtes envoyées sur internet ne portaient que le
-sujet technique. Unreal n'est nommé que pour comparer. Un moteur de recherche m'a manqué en
+sujet technique. L'app de référence n'est nommé que pour comparer. Un moteur de recherche m'a manqué en
 cours de route (budget de recherches épuisé) : les sujets traités en dernier le sont avec des
 pages lues directement, et je le signale là où cela limite la preuve.
 
@@ -49,7 +49,7 @@ sans dépendre d'un fournisseur de carte graphique ? Et que doivent écrire dès
 
 Ordres de grandeur utiles (calcul, pas mesure) **[I]** : une image dure 8,33 ms à 120 Hz,
 4,17 ms à 240 Hz, 2,08 ms à 480 Hz, 16,7 ms à 60 Hz. À 120 images par seconde, **une seule image
-de retard vaut déjà 8,3 ms** ; trois images de retard (le défaut d'Unreal en régime où la carte
+de retard vaut déjà 8,3 ms** ; trois images de retard (le défaut de l'app de référence en régime où la carte
 graphique limite, d'après la spec, LAT-F1) font 25 ms avant même l'écran.
 
 ---
@@ -82,7 +82,7 @@ jamais manquer un rafraîchissement. Le réglage de cette file décide de la lat
   d'attente, même en fenêtre, sur les systèmes à plan matériel » **[S5]**, et il est obligatoire
   pour la fréquence variable **[S6]**.
 - Les statistiques de présentation sont disponibles aussi en fenêtré **[S5]**.
-- Unreal, d'après la spec : flip avec abandon, 3 tampons, **aucun objet d'attente de latence**
+- l'app de référence, d'après la spec : flip avec abandon, 3 tampons, **aucun objet d'attente de latence**
   (file par défaut du système) ; tearing autorisé s'il est supporté **[spec §6.5]**. C'est
   l'écart principal côté Windows.
 
@@ -94,7 +94,7 @@ jamais manquer un rafraîchissement. Le réglage de cette file décide de la lat
   traite les demandes dès qu'elles arrivent, FIFO_LATEST_READY pendant le blanking, ce qui est
   « utile avec une API de présentation à l'heure dite » **[S34, révision 1 du 2024-05-28, auteur
   NVIDIA ; ratifiée, promue en `VK_KHR_present_mode_fifo_latest_ready`]**.
-- Unreal choisit MAILBOX dès que le vsync est « demandé » et que le pilote l'offre, plus un
+- l'app de référence choisit MAILBOX dès que le vsync est « demandé » et que le pilote l'offre, plus un
   limiteur « très naïf » : gaspillage de carte graphique et rythme imprécis (LAT-F5, CL-4).
   Notre T-LAT-1 dit « Mailbox (ou Immediate + limiteur), jamais Fifo par défaut » **[brief P2]** :
   voir la recommandation R2 et la question Q2.
@@ -187,7 +187,7 @@ conducteur. Voir R1.
 **f) Entrée échantillonnée tard.** Le principe commun : lire l'entrée *après* l'attente du
 rythme et le plus près possible de l'usage (EX-2). AMD le dit explicitement (appel juste avant la
 lecture de l'entrée) **[S7]** ; Microsoft aussi (attendre l'objet, puis lire, puis dessiner)
-**[S4]**. Unreal : l'attente du limiteur précède le pompage, ce qui est bien **[spec INV-1]** ;
+**[S4]**. L'app de référence : l'attente du limiteur précède le pompage, ce qui est bien **[spec INV-1]** ;
 mais l'entrée est lue une fois par image et, selon le type (clavier macOS/Linux), vieillit d'une à
 deux images (LAT-F2, LAT-F3).
 
@@ -254,10 +254,10 @@ voit. C'est cohérent avec C-6.
   8 ms, `Sleep(1)` dure en moyenne environ 14,5 ms **[S33, 2020 ; la partie « minuteurs attendables »
   est du résumé non relu]**. Or notre pas nominal est de 8,3 ms à 120 Hz **[I]** : une attente par
   `Sleep` brut est impossible, et à 480 Hz (2,08 ms) il faut un minuteur à haute résolution suivi
-  d'une courte attente active **[I]**. Unreal dort jusqu'à 2 ms avant l'échéance puis cède son
+  d'une courte attente active **[I]**. L'app de référence dort jusqu'à 2 ms avant l'échéance puis cède son
   tour en boucle, avec des valeurs fixes de 5 ms et 2 ms **[spec §6.4]** : « valeurs magiques »
   (§12 de la spec).
-- **macOS** : l'écran ProMotion fait varier sa fréquence ; le moteur d'Unreal suppose 60 Hz
+- **macOS** : l'écran ProMotion fait varier sa fréquence ; le moteur de l'app de référence suppose 60 Hz
   (LAT-F14) **[spec]**. Une fenêtre de 40 à 120 Hz peut tenir une image de 8 à 25 ms ; une image qui
   arrive 9 ms après la précédente est montrée aussitôt (coût de 1 ms au lieu d'un saut de 16 ms
   sur un écran fixe) **[S19, WWDC21]**. Apple conseille alors de **présenter au rythme le plus
@@ -301,7 +301,7 @@ interpolation.
   meilleures mesures (Reflex allumé) elle l'augmente peu, dans d'autres de 9 à 12 ms **[S16]**
   (deux jeux, une carte, 4K).
 - **[I]** Pour notre but (120 images avec la latence la plus faible), elle ne doit jamais être
-  *le* moyen d'atteindre 120. Le critère C-10 (images par seconde face à Unreal) se compte en
+  *le* moyen d'atteindre 120. Le critère C-10 (images par seconde face à l'app de référence) se compte en
   **images rendues**, et le moteur rapporte séparément « rendues » et « affichées ». Elle sert aux
   écrans à très haute cadence (240–480 Hz) où le rendu seul ne suffit pas, et là elle doit exiger
   le mode basse latence actif, et publier sa latence ajoutée mesurée.
@@ -317,7 +317,7 @@ interpolation.
 - macOS : l'Adaptive-Sync demande un Mac pris en charge, un écran pris en charge avec VRR
   allumé, et **le mode plein écran** (WWDC 2021) ; on détecte l'écran avec `minimumRefreshInterval`
   ≠ `maximumRefreshInterval` **[S19]**. Si ce prérequis du plein écran tient encore aujourd'hui,
-  **non vérifié** : la session date de 2021, et la spec d'Unreal note que la bascule plein écran
+  **non vérifié** : la session date de 2021, et la spec de l'app de référence note que la bascule plein écran
   décide du vsync (CL-6). Sur iPad/iPhone ProMotion : 120 Hz non garanti (« Limiter la fréquence
   d'images » en Accessibilité, chauffe, Mode économie d'énergie plafonnent à 60 Hz) **[S19]** ;
   l'exigence d'une clé dans le fichier d'information de l'app pour dépasser 60 Hz sur iPhone vient
@@ -338,10 +338,10 @@ sauts de latence au bord de la plage VRR, et que le limiteur du pilote ajoutait 
 d'attente dans leurs anciens relevés **[S18, NV pour les chiffres]**. **[I]** Pour nous : le plafond
 n'est pas une valeur écrite en dur ; il est *calculé* à partir de la plage lue et de la précision
 mesurée de notre propre limiteur, et il se règle (règle n°4). Un limiteur *interne*, placé avant la
-lecture de l'entrée, donne la latence la plus basse ; c'est ce qu'Unreal fait bien (spec §13).
+lecture de l'entrée, donne la latence la plus basse ; c'est ce que l'app de référence fait bien (spec §13).
 
 **La cadence de l'écran, à lire et à suivre.** Windows donne la fréquence du mode courant ;
-macOS et Linux d'Unreal supposent 60 Hz (LAT-F14, CL-7) **[spec]**. Notre EX-13 exige la lecture à
+macOS et Linux de l'app de référence supposent 60 Hz (LAT-F14, CL-7) **[spec]**. Notre EX-13 exige la lecture à
 chaud sur chaque plateforme, y compris l'ajout et le retrait d'un écran **[spec]**.
 
 **Plusieurs écrans.** `VK_EXT_present_timing` précise que les mesures ne peuvent pas être
@@ -411,7 +411,7 @@ secondaire **[S5]**.
 | Caméra rapide / capteur maison | clic → pixel, de bout en bout | photodiode + microcontrôleur, ou caméra à ≥ 1000 images par seconde | oui, à construire | **[I]** |
 
 **Le « flash » comme point de repère.** NVIDIA dessine un petit rectangle blanc à chaque clic, que
-le capteur détecte **[S11]** ; Unreal fait de même au clic gauche (spec). **[I]** Nous l'adoptons : un
+le capteur détecte **[S11]** ; l'app de référence fait de même au clic gauche (spec). **[I]** Nous l'adoptons : un
 *indicateur de mesure* pilotable, avec une commande d'injection d'entrée (P2, déjà prévue par le
 brief) qui déclenche l'éclair par le même chemin que l'entrée réelle.
 
@@ -437,7 +437,7 @@ sur les jeux qui lisent l'entrée *plusieurs fois par image* **[S32, TechPowerUp
 test de souris]**. Les pourcentages de coût processeur d'autres blogs sont modélisés, pas mesurés
 **[S32]**.
 
-**Ce que fait Unreal** (spec) : la souris brute n'existe qu'en mode « haute précision » sous
+**Ce que fait l'app de référence** (spec) : la souris brute n'existe qu'en mode « haute précision » sous
 macOS ; sous Windows un fil d'entrée brute existe et est **éteint par défaut** ; les deltas sont
 accumulés et consommés **une fois par image** ; un lissage de souris est **actif par défaut**
 (LAT-F15) ; clavier et boutons macOS/Linux vieillissent de 0 à 2 images (LAT-F3).
@@ -447,7 +447,7 @@ accumulés et consommés **une fois par image** ; un lissage de souris est **act
 | Plateforme | Chemin | Remarque |
 |---|---|---|
 | Windows | fil d'entrée dédié, `WM_INPUT` tamponné, horodatage OS ; file sans verrou | coût processeur à mesurer avec une souris 8000 Hz (B6) |
-| macOS | deltas matériels par l'interface des manettes/souris (comme la spec le constate pour Unreal) | à confirmer dans la doc Apple **[NV]** |
+| macOS | deltas matériels par l'interface des manettes/souris (comme la spec le constate pour l'app de référence) | à confirmer dans la doc Apple **[NV]** |
 | Linux | `libinput`/`evdev` ou le protocole de pointeur relatif de Wayland | **[NV]** ; à lire avant le design |
 | Android | événements de toucher livrés par lots alignés sur l'écran ; demande de livraison sans lot (`requestUnbufferedDispatch`) existe | **[NV]** : le résumé d'outil n'a pas pu confirmer le niveau d'API |
 | iOS | prédiction de toucher du système | **[NV]** |

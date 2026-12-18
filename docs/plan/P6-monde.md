@@ -72,9 +72,9 @@ la colonne « à la place » de D12 : c'est la technique principale du chantier.
 
 | Critère | Banc | Remarque |
 |---------|------|----------|
-| CMP-3 traversée de monde ouvert | `bench/cmp-traversee` | reproduite dans Unreal 5.8 ; saccades et streaming |
-| C-10 avance sur Unreal | `bench/cmp-traversee` | plancher : plus d'images par seconde qu'Unreal, en moyenne et sur le 1 % le plus lent ; cible : le double (DEC-069) |
-| C-11 qualité d'image | `bench/cmp-traversee` | les niveaux de détail lointains changent l'image : écart au rendu hors temps réel d'Unreal plus faible que le sien, stabilité pendant la traversée (DEC-074, DEC-075) |
+| CMP-3 traversée de monde ouvert | `bench/cmp-traversee` | reproduite dans l'app de référence ; saccades et streaming |
+| C-10 avance sur l'app de référence | `bench/cmp-traversee` | plancher : plus d'images par seconde que l'app de référence, en moyenne et sur le 1 % le plus lent ; cible : le double (DEC-069) |
+| C-11 qualité d'image | `bench/cmp-traversee` | les niveaux de détail lointains changent l'image : écart au rendu hors temps réel de l'app de référence plus faible que le sien, stabilité pendant la traversée (DEC-074, DEC-075) |
 | C-6 régularité pendant la traversée | `bench/cmp-traversee` | écart-type et 1 % les plus lents |
 | C-S2 chargement du niveau | `bench/chargement-niveau` | avec un monde partitionné |
 | C-3 zéro compilation de pipeline | `bench/cmp-traversee` | pendant toute la traversée |
@@ -94,25 +94,25 @@ commandes.
 
 ## Points d'attention tirés de la spec
 
-- Dans Unreal, l'activation d'une cellule est séquentielle sur le thread de jeu, dans un
+- Dans l'app de référence, l'activation d'une cellule est séquentielle sur le thread de jeu, dans un
   budget de temps, un niveau à la fois.
 - Tout déchargement force un ramasse-miettes global.
 - Quand le streaming est en retard, le jeu est gelé par une vidange synchrone des
   chargements.
 - Par défaut, le serveur garde toutes les cellules actives.
-- Le grand monde d'Unreal est hybride : double précision en jeu, simple précision côté
+- Le grand monde l'app de référence est hybride : double précision en jeu, simple précision côté
   GPU avec décalage par tuile. Le recentrage d'origine hérité est sans lien avec la
   partition du monde.
 - L'hystérésis se réduit à une quantification de la position de la source : aucun écart
   entre rayon de chargement et rayon de déchargement n'a été lu.
-- Bien fait chez Unreal, donc barre à dépasser : les niveaux de détail lointains masqués quand la cellule source est
+- Bien fait chez l'app de référence, donc barre à dépasser : les niveaux de détail lointains masqués quand la cellule source est
   visible ; la physique déjà en double précision.
 
 ## Déroulé
 
 1. Relire la spec ; lever les `[à vérifier]` décisifs.
 2. Rédiger le design, relecture de conformité, **STOP-design**.
-3. Après validation : implémenter par lots, mesurer, comparer avec Unreal.
+3. Après validation : implémenter par lots, mesurer, comparer avec l'app de référence.
 4. `docs/plan/RAPPORT-P6.md`, puis **STOP-chantier**.
 
 ## Terminé quand

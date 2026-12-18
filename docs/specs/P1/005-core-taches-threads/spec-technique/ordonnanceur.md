@@ -22,7 +22,7 @@ d'une entrée possédée et son retour (§3.7, forme rejetée), et la forme rete
 pendant une étape — entrée déplacée, nœuds exclusifs, pas réarmés (§3.7) —, et le graphe d'un
 pas de `frame.md` dont les nœuds exclusifs s'enchaînent sur un même worker quand rien ne les
 sépare, avec la fin anticipée d'un lot (§3.7, essai `chain-essai`). Rien ici ne vient
-du source d'Unreal : les constats sur Unreal sont ceux de la spec.
+du source de l'app de référence : les constats sur l'app de référence sont ceux de la spec.
 
 
 ## Parties du document
@@ -82,9 +82,9 @@ Non-objectifs, et où ils sont traités :
 | Le mode jeu de macOS (clé du paquet de l'application) | P7, `application-native.md` (§8, état de l'art) |
 | Le panneau de l'éditeur qui montre les workers | P3c au plus tôt ; il n'appellera que les commandes du §9 |
 
-**En quoi ce système fait mieux qu'Unreal.** L'ordonnanceur ne touche pas à l'image :
+**En quoi ce système fait mieux que l'app de référence.** L'ordonnanceur ne touche pas à l'image :
 C-11 est sans objet. Il touche directement au temps de frame CPU (C-10, banc `cmp-1` à
-partir de P3). Unreal fixe le nombre de workers d'un jeu par une formule figée, plafonnée à
+partir de P3). L'app de référence fixe le nombre de workers d'un jeu par une formule figée, plafonnée à
 quatre sous macOS, sans distinguer les cœurs (TSK-F7, TSK-F6), et lit ses réglages de
 threads au démarrage seulement (TSK-F18). Ici, le nombre de workers est une règle sur ce
 que le processus a le droit d'utiliser, rejouée en marche. **Exemple de ce que la règle

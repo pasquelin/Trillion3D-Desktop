@@ -199,13 +199,13 @@ d'instance, de format, de champs et d'actions.
 | Boucle d'émetteur côté éditeur ; un pool par émetteur pour toute sa vie (D-28) | éditeur |
 | Vecteur de mouvement absent assumé : l'historique suit la scène (D-11) | commits du 2026-11-13 |
 
-### 9.2 Ce qui vient d'Unreal : ne se reprend pas
+### 9.2 Ce qui vient de l'app de référence : ne se reprend pas
 
-Ce qui suit est repris d'Unreal, le « moteur tiers » que les documents de Trillion3D citent. DEC-071 : rien de
-ce que Trillion3D tient d'Unreal n'entre dans Trillion3D Desktop, ni par ses noms, ni par ses valeurs, ni par son
-architecture, ni par son code ; « on ne copie pas : on s'inspire et on fait mieux » (DEC-069 : Unreal est le
+Ce qui suit est repris de l'app de référence, le « moteur tiers » que les documents de Trillion3D citent. DEC-071 : rien de
+ce que Trillion3D tient de l'app de référence n'entre dans Trillion3D Desktop, ni par ses noms, ni par ses valeurs, ni par son
+architecture, ni par son code ; « on ne copie pas : on s'inspire et on fait mieux » (DEC-069 : l'app de référence est le
 minimum à dépasser). Cette section ne range que ce dont un commentaire, un commit ou un audit établit l'origine : une origine
-« à établir » (9.3) n'est pas traitée comme venue d'Unreal, c'est un indice permis, à mesurer avant tout usage (T3D-9).
+« à établir » (9.3) n'est pas traitée comme venue de l'app de référence, c'est un indice permis, à mesurer avant tout usage (T3D-9).
 
 Le moteur écrit « comme le fait » ce moteur tiers pour presque chaque mécanisme. Ces reprises sont en cours
 de correction (DEC-037).
@@ -227,13 +227,13 @@ de correction (DEC-037).
 | Ordre entre pools : priorité puis loin-près par l'origine | rapporté à l'ordre des primitives translucides du tiers | |
 | Piste de séquence d'effet ; compte d'instances GPU | rapportés au tiers | |
 
-Fait de lecture : le test de l'éditeur interdit toute citation d'Unreal dans ses sources (« référence de
+Fait de lecture : le test de l'éditeur interdit toute citation de l'app de référence dans ses sources (« référence de
 conception, jamais quelque chose qu'il cite ») ; **le moteur, lui, cite son origine presque partout**.
 
 ### 9.3 Origine à établir : des indices permis (T3D-9)
 
 Rien, ni commentaire ni commit ni audit, ne dit d'où viennent ces valeurs : elles ne sont ni établies du tiers (9.2) ni établies du mainteneur (9.1). Ce sont des **indices**, points
-de départ possibles, à mesurer sur la machine de référence avant tout usage ; elles ne se traitent pas comme venues d'Unreal.
+de départ possibles, à mesurer sur la machine de référence avant tout usage ; elles ne se traitent pas comme venues de l'app de référence.
 
 Demi-largeur 0,1 m, vie 1 s, vitesse 1 m/s, couleur [1, 0,8, 0,5, 1] ; 1 024 rangs de tri ; 1 024 membres d'arène, fenêtre de 32 octets ; marge ×1,15 et plancher 16 de la capacité
 automatique ; marge de retrait 0,1 s.
@@ -380,7 +380,7 @@ noms de Trillion3D relève de l'export. Rien de la section 9.2 n'est demandé ic
   2026-11-15, une trentaine en entier ; vingt-six côté éditeur, cinq en entier) ; des fusions peuvent masquer
   l'ordre exact de quelques corrections.
 - Le jugement natif (section 10) est celui de l'étude.
-- **Aucune spec de lecture d'Unreal n'existe** pour les particules (ni pour la navigation, le séquenceur, le terrain, la végétation) : la barre à dépasser n'y est pas encore établie. Le mainteneur tranche la place de ces systèmes avec la question O-3 (DEC-051).
+- **Aucune spec de lecture de l'app de référence n'existe** pour les particules (ni pour la navigation, le séquenceur, le terrain, la végétation) : la barre à dépasser n'y est pas encore établie. Le mainteneur tranche la place de ces systèmes avec la question O-3 (DEC-051).
 - Non lus : `graphify-out`, la copie du moteur compilée dans l'éditeur, `node_modules`.
 
 ### 12.2 Sources lues
@@ -398,7 +398,7 @@ de pas, état, programme de dessin, arènes, cadre, ordre, mots de dessin, cible
 `bibliotheque.md`, `guide.md` (effets) ; `src/model/particleSystem.ts`, `particleTemplates.ts`,
 `particleLibrary/recipes.ts` ; `src/runtime/particles/plan.ts`, `effectInstance.ts`, `effects.ts` ;
 `src/runtime/game.d.ts` ; `src/features/particles/actions.ts`, `moduleFields.ts`, `previewWorld.ts` ;
-`src/model/level.ts` (acteur) ; `src/no-unreal.test.ts` ; journal git de l'éditeur.
+`src/model/level.ts` (acteur) ; `src/no-l'app de référence.test.ts` ; journal git de l'éditeur.
 
 Études de Trillion3D Desktop consultées pour les renvois : `trillion3d-niveaux-de-rendu.md` (2.9, EX-18, Q-9),
 `trillion3d-lumiere-et-reflets.md`, `trillion3d-export-web.md`.

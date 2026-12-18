@@ -1,13 +1,13 @@
 # État de l'art : la carte du tour de recherche (DEC-150) — partie 4/4
 Index : [etat-de-l-art.md](../etat-de-l-art.md)
 
-## 3. Ce qu'on fait mieux qu'Unreal
+## 3. Ce qu'on fait mieux que l'app de référence
 
-Ici seulement, Unreal se cite, pour comparer. Chaque ligne vient d'une étude ; ce sont les
+Ici seulement, l'app de référence se cite, pour comparer. Chaque ligne vient d'une étude ; ce sont les
 constats des études, pas des mesures de notre moteur. Le gain se prouve par le banc de la
 section 1.
 
-| Sujet | Unreal d'après l'étude | Ce que nous retenons à la place | Source |
+| Sujet | L'app de référence d'après l'étude | Ce que nous retenons à la place | Source |
 |-------|------------------------|---------------------------------|--------|
 | Graphe de rendu | reconstruit à chaque image | graphe compilé, gardé et réordonnant : une scène immobile ne coûte presque rien | GPU R4 (T-GPU-10) |
 | Latence d'affichage | trois images de retard dans un régime où la carte est la limite | présentation pilotée par l'heure d'affichage réelle, 1 ou 2 images en vol choisies à chaud | AFF R1, R2 (T-LAT-8, T-LAT-9) |
@@ -164,7 +164,7 @@ Les grands manques des études, réunis par thème, une ligne chacun.
 - Pays où le jeu sera vendu, état réel des taxes, brevets non encore publiés : non vérifiés (BRL).
 
 **Comportement des autres produits**
-- Documentation d'Unreal (Nanite, verrous Perforce, Multi-User Editing, Network Profiler) : 403, résumés ou forums (RND, EQP, DBG).
+- Documentation de l'app de référence (Nanite, verrous Perforce, Multi-User Editing, Network Profiler) : 403, résumés ou forums (RND, EQP, DBG).
 - Existence d'un décodeur GPU des codecs de meshoptimizer, de `meshopt` conforme à `deny.toml`, présence d'outils de Godot et d'Unity dans un jeu exporté : inconnus (RND, DBG).
 - Tout le code de l'export web de Trillion3D et le code des nuages et de l'atmosphère du moteur web : non relus (RND, WEB).
 

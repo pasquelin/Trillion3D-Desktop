@@ -13,7 +13,7 @@ Index : [render-graph.md](../render-graph.md)
 | C-6 | images régulières pendant une recompilation et un glissé de fenêtre | `bench/pacing` (scénario « recompilation en fond ») | écart-type < 0,5 ms |
 | C-7 | le verrou de la caméra placé juste avant la soumission | `bench/latence` (avec `presentation.md`) | seuil de C-7 |
 | C-8, C-9 | parité et réglages | essais de parité du registre | 100 % |
-| C-10 | fusion (B-GPU-4), temps processeur du graphe (B-GPU-9), passes sautées, coupures par carte | `bench/prep-gpu-tuiles`, `bench/graphe-rendu`, puis `cmp-*` en P3 | plancher : plus qu'Unreal ; cible : le double (P3) |
+| C-10 | fusion (B-GPU-4), temps processeur du graphe (B-GPU-9), passes sautées, coupures par carte | `bench/prep-gpu-tuiles`, `bench/graphe-rendu`, puis `cmp-*` en P3 | plancher : plus que l'app de référence ; cible : le double (P3) |
 | C-11 | sans objet ici : aucun pixel changé ; captures côte à côte en P3 | — | — |
 | B-GPU-9 graphe immobile | temps processeur par image et nombre d'enregistrements : immobile, caméra seule (avant et après G1), un panneau, résolution qui glisse, une passe changée sur 200, recompilation, allers et retours de niveaux | `bench/graphe-rendu` (annoncé, écrit au lot `graphe-L1`) | publié ; décide `order`, `extent.headroom_permille`, `cache.variants` |
 | B-GPU-5 partage de mémoire | pic, borne basse, écart à elle, écart à l'optimum exact (MiniMalloc, outil du banc), somme des tailles, ordre `memory` contre `declared`, regroupement par sorte de commande | `bench/prep-gpu-alias`, `bench/graphe-rendu` | **écart à la borne basse au plus 10 %** (proposé) |

@@ -11,7 +11,7 @@
 
 ## 1. Périmètre
 
-Cette spec décrit le réseau de jeu d'Unreal tel que le reste du moteur le vit : le modèle serveur autoritaire, les connexions, les canaux, les paquets et leurs fragments, la fiabilité et l'ordre, la poignée de main, la réplication classique des acteurs (propriétés et appels distants), le Replication Graph, le système Iris, la prédiction côté client (mouvement de personnage, Network Prediction, interpolation), la synchronisation du temps, la bande passante et, en survol, le chiffrement. Elle dit aussi comment le réseau s'appuie sur la réflexion du modèle objet, et ce que cela révèle d'un réseau ajouté après coup (défaut D12).
+Cette spec décrit le réseau de jeu de l'app de référence tel que le reste du moteur le vit : le modèle serveur autoritaire, les connexions, les canaux, les paquets et leurs fragments, la fiabilité et l'ordre, la poignée de main, la réplication classique des acteurs (propriétés et appels distants), le Replication Graph, le système Iris, la prédiction côté client (mouvement de personnage, Network Prediction, interpolation), la synchronisation du temps, la bande passante et, en survol, le chiffrement. Elle dit aussi comment le réseau s'appuie sur la réflexion du modèle objet, et ce que cela révèle d'un réseau ajouté après coup (défaut D12).
 
 Hors périmètre, renvoyé aux autres specs : la simulation physique (`physique`) ; la simulation et la prédiction côté physique sont dans `physique`, la réplication de l'état physique et la synchronisation des pas sont ici (flux 10) ; le monde, ses niveaux et le streaming (`monde`), l'identité, la réflexion et le ramasse-miettes (`core-modele-objet`), l'ordonnancement de la frame (`core-boucle-de-frame`), les tâches et threads (`core-taches-threads`). Le rejeu serveur, le canal vocal, les balises, le voyage transparent et la migration d'hôte ne sont pas lus. Les plateformes non ciblées sont ignorées.
 
@@ -87,7 +87,7 @@ Dépendent de lui : le gameplay (rôles, propriété, appels distants), l'animat
 ### Flux 4 — Un déplacement prédit (mouvement de personnage)
 
 1. Le client calcule son déplacement tout de suite (prédiction), enregistre le coup (entrée, durée, résultat), puis l'envoie au serveur avec horodatage et position estimée ; les coups proches sont combinés ; l'envoi est limité en cadence (environ 60 par seconde, 45 en charge) ; le client joint le coup important précédent pour compenser les pertes.
-2. Le serveur rejoue le coup avec l'entrée du client et la durée déduite de l'horodatage, compare sa position à celle du client ; si l'écart dépasse une tolérance (la valeur par défaut 3 est une **distance au carré** : le test compare le produit scalaire de l'écart par lui-même à 3, soit un écart d'environ 1,7 unité de monde, des centimètres dans la convention d'Unreal ; le désaccord de mode de mouvement déclenche aussi une correction), il prépare une **correction** ; sinon il acquitte le bon coup, au plus tous les quelques instants.
+2. Le serveur rejoue le coup avec l'entrée du client et la durée déduite de l'horodatage, compare sa position à celle du client ; si l'écart dépasse une tolérance (la valeur par défaut 3 est une **distance au carré** : le test compare le produit scalaire de l'écart par lui-même à 3, soit un écart d'environ 1,7 unité de monde, des centimètres dans la convention de l'app de référence ; le désaccord de mode de mouvement déclenche aussi une correction), il prépare une **correction** ; sinon il acquitte le bon coup, au plus tous les quelques instants.
 3. Le serveur envoie au plus une correction par paquet ; le client l'applique, jette les coups acquittés, **rejoue** les coups restants à partir de la position corrigée, puis lisse visuellement l'écart.
 4. Les copies simulées d'un personnage reçoivent la position répliquée et la **lissent** (interpolation linéaire par défaut) sans prédire.
 
@@ -318,7 +318,7 @@ Constats de lecture, pas de mesure.
 - Fermer la connexion lorsqu'un tampon fiable déborde plutôt que de refuser l'appel.
 - Un sérialiseur par type de champ, avec un cas particulier pour chaque type de gameplay.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Serveur autoritaire** avec des rôles clairs : autorité, autonome, simulé ; la propriété du joueur sur ses objets ; ces concepts structurent bien les jeux.
 - **Conditions de réplication par propriété** (initial, propriétaire, simulé, rejeu…) : peu coûteuses et très utiles.
@@ -361,7 +361,7 @@ Constats de lecture, pas de mesure.
 - EX-14. Chiffrement authentifié du transport de bout en bout, optionnel mais disponible en production ; compression en composant.
 - EX-15. Taille de paquet et en-têtes dimensionnés pour le réseau actuel ; fragmentation et reprise des gros états sans geler l'objet.
 - EX-16. Prédiction du joueur local avec rejeu d'entrées, séparation stricte entre état simulé et état affiché ; pas fixe pour les simulations prédites.
-- EX-17. Le comportement des copies simulées d'objets que le joueur local ne contrôle pas est explicite et réglable : on peut savoir, et choisir, par type d'objet et pour l'ensemble du projet, comment leur état affiché est produit entre deux états reçus du serveur. Aucune extrapolation ni aucune anticipation ne se fait en silence. Le défaut du moteur est justifié par une mesure qui met en regard la latence perçue et le coût de calcul et de correction. Les trois niveaux d'Unreal sont décrits dans le flux de prédiction.
+- EX-17. Le comportement des copies simulées d'objets que le joueur local ne contrôle pas est explicite et réglable : on peut savoir, et choisir, par type d'objet et pour l'ensemble du projet, comment leur état affiché est produit entre deux états reçus du serveur. Aucune extrapolation ni aucune anticipation ne se fait en silence. Le défaut du moteur est justifié par une mesure qui met en regard la latence perçue et le coût de calcul et de correction. Les trois niveaux de l'app de référence sont décrits dans le flux de prédiction.
 - EX-18. Un temps réseau partagé, avec estimation d'aller-retour, utilisé par la prédiction, la détection de triche d'horloge et la gameplay.
 - EX-19. Mode sans connexion : un monde à un seul joueur ne paie quasi rien du réseau.
 - EX-20. Tout réglage et toute commande listés en section 16 sont pilotables sans interface graphique, et un banc de saturation, de latence et de pertes est reproductible en ligne de commande.

@@ -73,15 +73,15 @@ Non-objectifs, et où ils sont traités :
 | Sélection du niveau de CPU au lancement | P7, `application-native.md` (écart, §13) |
 | PGO et BOLT (T-BUILD-3) | P3 et après |
 
-**En quoi ce système fait mieux qu'Unreal.** Le workspace ne touche pas à l'image : C-11
+**En quoi ce système fait mieux que l'app de référence.** Le workspace ne touche pas à l'image : C-11
 est sans objet. Il touche au temps de frame par deux voies, le profil release (T-BUILD-1)
 et le niveau de CPU (T-BUILD-2) ; leur effet sur C-10 se verra à partir de P3, sur les
 bancs `cmp-*`.
 
-**Aucune mesure comparative avec Unreal n'existe en P0.** La spec ne publie aucune durée
+**Aucune mesure comparative avec l'app de référence n'existe en P0.** La spec ne publie aucune durée
 de build : ses coûts sont des constats de lecture (`modules-et-build.md`, §10 et §15).
 Le brief de P7 mesure le délai d'itération sur le banc `iteration-code-de-jeu`, mais ne
-prévoit pas de le comparer à Unreal : aucune comparaison chiffrée de la boucle
+prévoit pas de le comparer à l'app de référence : aucune comparaison chiffrée de la boucle
 d'itération n'est donc prévue au plan. Les lignes ci-dessous comparent à des mécanismes
 constatés dans la spec, pas à des chiffres.
 
@@ -461,7 +461,7 @@ chez nous.
 | Messages JSON de Cargo pendant l'essai chronométré | savoir directement ce qui a été recompilé | ils coûtent du temps : l'essai ne serait plus le build qu'on tape |
 | `xtask` membre par défaut | `cargo build` le construirait | C-1 chronométrerait l'outil qui mesure |
 | Vérifier le graphe par `cargo-deny` seul | déjà installé | il ne connaît pas nos couches et ne voit pas une dépendance par chemin |
-| Tolérer une liste de cycles, comme Unreal | souplesse | c'est le défaut `BLD-F4` |
+| Tolérer une liste de cycles, comme l'app de référence | souplesse | c'est le défaut `BLD-F4` |
 | Arrêter le client Tracy par `unsafe` | vide la file à la sortie sous macOS | `unsafe` évitable (DEC-083) ; conditions qu'une interface sûre ne garantit pas |
 | `tracy-gizmos` à la place de `tracy-client` | arrêt sûr | Tracy 0.10.0, pas d'API GPU, plus maintenu |
 | Option `ondemand` du client | mémoire bornée sans profileur | une capture perdrait le démarrage ; piste d'option de build pour P1 (§13) |

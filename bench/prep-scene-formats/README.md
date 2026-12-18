@@ -494,7 +494,7 @@ ce fichier. Les chemins sous le dossier personnel sont écrits `<home>`.
 
 Seuils : voir « Règles de décision ».
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

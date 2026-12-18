@@ -37,11 +37,11 @@ Sur la machine de référence (MacBook Pro M2 Max) seulement.
 - La documentation officielle d'Epic sur les verrous sous OFPA avec Perforce, et l'état actuel du greffon git d'Epic : ce qui précède vient de forums et de vendeurs.
 - Multi-User Editing : seulement des résumés ; le comportement de l'hôte en fin de session est un témoignage de forum ; la présence et les verrous d'objets ne sont pas lus.
 - L'article original de Figma, lu par des résumés qui divergent sur les égalités.
-- Lore : la date d'annonce, le lien avec Unreal Engine 6, ses verrous et sa fusion (la page officielle n'en parle pas).
+- Lore : la date d'annonce, le lien avec l'app de référence, ses verrous et sa fusion (la page officielle n'en parle pas).
 - Anchorpoint, Diversion, Assembla, Perforce : tous les chiffres et comparaisons sont des arguments de vendeurs ; aucune mesure indépendante trouvée.
 - `gix` : état courant de `status`, `push` et de la fusion de commits ; licence non lue. `libgit2` : licence citée de mémoire.
 - La convention `Co-authored-by` : connue, non relue ici.
-- Les `.meta` d'Unity et le cache de données dérivées partagé d'Unreal : connaissance générale.
+- Les `.meta` d'Unity et le cache de données dérivées partagé de l'app de référence : connaissance générale.
 - Les besoins réels des artistes et designers : aucune étude indépendante, c'est ma synthèse des produits.
 - Les noms et numéros de design de la partie 4 ont été relus le 2026-11-18 ; une section peut bouger aux amendements.
 

@@ -11,7 +11,7 @@ cités, sans qu'on mesure encore notre moteur.
    avec schéma, classe d'effet, clés touchées, annulation. Résultat : l'annulation est cohérente
    (une pile par document), l'IA et le terminal ont la même puissance que la souris, la session en
    direct n'a qu'un journal à ordonner. Les concurrents lisent encore des centaines de rappels
-   d'interface sans nom (P8 le dit d'Unreal, **source** interne).
+   d'interface sans nom (P8 le dit de l'app de référence, **source** interne).
 2. **Un éditeur qui ne coûte rien au repos et rien à la vue 3D** (D16, DEC-039) : redessin à la
    demande par fenêtre, vue 3D sur le même device sans copie, Jouer dans un autre processus avec
    image partagée.
@@ -163,7 +163,7 @@ revendications. Aucune revendication n'a été lue en entier.
 - La licence de `yrs` (une source la dit GPL, ce qui me paraît faux) ; celles de Wasmtime, de
   `csgrs`, de GPUI et de Feathers ; la version exacte de la crate `loro`.
 - Les dates de Wasmtime et de WASI 0.3 sont contradictoires entre sources de presse.
-- Unreal 5.9 : une seule source pour ses outils d'agent ; les détails d'Unity AI viennent de la
+- l'app de référence : une seule source pour ses outils d'agent ; les détails d'Unity AI viennent de la
   presse et de la documentation de versions anciennes du paquet.
 - Aucun chiffre d'éditeur (ouverture de projet, latence d'entrée, mémoire de l'historique) n'a été
   trouvé publié avec son matériel. Les tailles de documents CRDT ci-dessus viennent d'un banc de

@@ -8,7 +8,7 @@ la portera. Tu n'écris ni design, ni spec, ni code (DEC-140).
 ## À lire avant de commencer
 
 1. `AGENTS.md` et `docs/00-brief.md` — le but : plus rapide, plus fluide, une image plus belle
-   qu'Unreal, dans tous les cas (DEC-069).
+   que l'app de référence, dans tous les cas (DEC-069).
 2. `docs/regles/02-defauts-a-eviter.md` (D1–D16), `docs/regles/03-techniques-de-pointe.md`
    (ce qui est déjà retenu) et `docs/regles/05-criteres-chiffres.md` (ce qui se mesure).
 3. `docs/plan/decisions.md`, surtout DEC-101 (modules), DEC-105 (rien ne suppose la
@@ -46,7 +46,7 @@ de travail dans le dépôt. Tu ne lances ni cargo, ni build, ni banc.
   prouvent pas.
 - **Le matériel** : ce que la machine de mesure (Apple Silicon, Metal) permet vraiment,
   d'après la documentation d'Apple ; ce que les autres plateformes ajoutent.
-- **Les faiblesses** d'Unreal et des autres sur le sujet : ce qu'il faut dépasser.
+- **Les faiblesses** de l'app de référence et des autres sur le sujet : ce qu'il faut dépasser.
 
 ## Le plan d'une étude
 
@@ -72,9 +72,9 @@ de travail dans le dépôt. Tu ne lances ni cargo, ni build, ni banc.
 - **Daté** : chaque source a sa date ; l'étude dit ce qui est récent et ce qui est dépassé.
 - **Honnête** : ce qu'un concurrent fait bien se dit ; une technique à la mode qui ne
   convient pas se dit aussi, avec la raison.
-- **Unreal** se nomme pour comparer, jamais comme modèle ; rien de son code, de ses noms ni
+- **L'app de référence** se nomme pour comparer, jamais comme modèle ; rien de son code, de ses noms ni
   de ses valeurs n'entre dans une recommandation (DEC-071). Ce que Trillion3D tient
-  d'Unreal se signale comme tel.
+  de l'app de référence se signale comme tel.
 - **Licences** : seules celles de la liste blanche sont recommandables ; une technique
   brevetée ou sous licence fermée se signale.
 - **Vie privée** : aucune requête sur internet ne contient le nom du mainteneur, du projet,

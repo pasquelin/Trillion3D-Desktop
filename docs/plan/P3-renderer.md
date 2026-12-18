@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **But** | Un renderer où le GPU décide de ce qui est dessiné : scène GPU, culling en deux passes, meshlets, visibility buffer, éclairage clusterisé, upscaling temporel. Première comparaison chiffrée avec Unreal. |
+| **But** | Un renderer où le GPU décide de ce qui est dessiné : scène GPU, culling en deux passes, meshlets, visibility buffer, éclairage clusterisé, upscaling temporel. Première comparaison chiffrée avec l'app de référence. |
 | **Specs d'entrée** | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md`, `upscaling-temporel.md` ; à connaître : `geometrie-virtualisee.md` |
 | **Références Trillion3D** | `trillion3d-geometrie-et-lod.md`, `trillion3d-lumiere-et-reflets.md`, `trillion3d-niveaux-de-rendu.md` |
 | **Designs à produire** | `renderer.md`, `eclairage.md`, `upscaling.md`, `niveaux-de-rendu.md` |
@@ -41,7 +41,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 ## Notions tirées de Trillion3D (DEC-057)
 
 Trillion3D sert au web et donne des notions. Le renderer natif vise plus haut : il doit
-faire mieux qu'Unreal dans tous les cas, et rien de ce que le navigateur impose ne le
+faire mieux que l'app de référence dans tous les cas, et rien de ce que le navigateur impose ne le
 bride. Chaque design de P3 lit ses études (`docs/regles/11-trillion3d.md`) pour :
 
 - savoir ce qui a posé problème au mainteneur et comment il l'a réglé : chaque
@@ -49,7 +49,7 @@ bride. Chaque design de P3 lit ses études (`docs/regles/11-trillion3d.md`) pour
   (T3D-4) ;
 - repérer les réglages qui méritent d'être exposés ; leurs valeurs sont des indices, les
   défauts de Trillion3D Desktop se mesurent sur la machine de référence (T3D-9) ;
-- ne rien importer de ce que Trillion3D tient d'Unreal, que le mainteneur corrige en ce
+- ne rien importer de ce que Trillion3D tient de l'app de référence, que le mainteneur corrige en ce
   moment (T3D-10) ; les études datent d'avant cette correction et se remettent à jour en
   début de chantier (T3D-11).
 
@@ -77,7 +77,7 @@ Trillion3D Desktop s'inspire :
 | Garde-fou | aucun niveau ne dégrade l'erreur en pixels de la géométrie |
 
 **Le mécanisme, pas l'échelle (DEC-071).** L'étude établit que l'échelle à cinq rangs,
-le découpage en groupes et plusieurs de leurs valeurs viennent d'Unreal. Ils ne se
+le découpage en groupes et plusieurs de leurs valeurs viennent de l'app de référence. Ils ne se
 reprennent pas : `niveaux-de-rendu.md` choisit le nombre de niveaux, leurs noms et leurs
 groupes, et mesure chaque valeur sur la machine de référence. Le tableau ci-dessus décrit
 Trillion3D ; il ne fixe rien pour le moteur.
@@ -135,37 +135,37 @@ tiers derrière la même interface.
 | Critère | Banc | Remarque |
 |---------|------|----------|
 | C-S1 1 M d'instances, 10 k meshes | `bench/rendu-1m-instances` | ≥ 60 fps sur la machine de référence |
-| CMP-1 objets dynamiques | `bench/cmp-objets-dynamiques` | reproduit dans Unreal 5.8 |
-| CMP-2 géométrie massive | `bench/cmp-geometrie-massive` | reproduit dans Unreal 5.8 |
-| C-10 avance sur Unreal | les deux bancs `cmp-*` | plancher : plus d'images par seconde qu'Unreal, en moyenne et sur le 1 % le plus lent ; cible : le double (DEC-069) |
+| CMP-1 objets dynamiques | `bench/cmp-objets-dynamiques` | reproduit dans l'app de référence |
+| CMP-2 géométrie massive | `bench/cmp-geometrie-massive` | reproduit dans l'app de référence |
+| C-10 avance sur l'app de référence | les deux bancs `cmp-*` | plancher : plus d'images par seconde que l'app de référence, en moyenne et sur le 1 % le plus lent ; cible : le double (DEC-069) |
 | C-11 qualité d'image | — | **non mesuré** en P3 (DEC-074) : l'image n'a ni ombres ni ciel, aucun rendu hors temps réel ne lui correspond. Le rapport publie les captures côte à côte ; la mesure commence en P3c |
 | C-5 scène immobile | `bench/scene-immobile-gpu` | avec une vraie scène |
 | C-1, C-2, C-3, C-6, C-7, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p3-scene` — une scène dense, pilotable par commandes.
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 P3 ouvre la comparaison. Prérequis à réunir **pendant P2** (DEC-050) :
 
-- Unreal 5.8 tourne déjà sur la machine de référence : un agent prépare les scènes, le
+- l'app de référence tourne déjà sur la machine de référence : un agent prépare les scènes, le
   mainteneur les lance ;
 - les scènes CMP-1 et CMP-2 décrites sans ambiguïté dans leur fiche de banc, pour être
   reconstruites à l'identique des deux côtés ;
 - les mêmes réglages d'affichage : résolution, fréquence, synchronisation ;
 - les mêmes fonctions de rendu des deux côtés : tant que le moteur n'a ni ombres, ni
-  ciel, ni post-traitement, Unreal est réglé sans eux, et la fiche du banc le dit. La
+  ciel, ni post-traitement, l'app de référence est réglé sans eux, et la fiche du banc le dit. La
   comparaison sur image complète se fait en P3c (DEC-065) ;
-- Unreal dans son meilleur réglage raisonnable pour la scène, jamais bridé. Son rendu
+- l'app de référence dans son meilleur réglage raisonnable pour la scène, jamais bridé. Son rendu
   hors temps réel, image de référence de C-11 (DEC-075), est essayé pendant P2 ; il ne
   sert qu'à partir de P3c.
 
-**Unreal est le minimum (DEC-069).** Ses chiffres, relevés pendant P2, sont le niveau le
+**L'app de référence est le minimum (DEC-069).** Ses chiffres, relevés pendant P2, sont le niveau le
 plus bas admis. Chaque design de P3 dit ce qu'il apporte à C-10 et à C-11, et les deux se
 lisent ensemble : plus d'images par seconde pour une image moins belle n'est pas un gain.
 En P3, C-11 n'est pas encore mesuré (DEC-074) : les captures côte à côte en tiennent lieu.
 
-La comparaison se fait sur Mac, où le backend d'Unreal est moins complet qu'ailleurs
+La comparaison se fait sur Mac, où le backend de l'app de référence est moins complet qu'ailleurs
 (`docs/regles/08-machine-de-reference.md`). Le rapport le rappelle : un écart mesuré ici
 ne se transpose pas tel quel à Windows.
 
@@ -181,13 +181,13 @@ ne se transpose pas tel quel à Windows.
 ## Points d'attention tirés des specs
 
 **Scène et culling**
-- Unreal balaie toutes les primitives côté CPU, par vue et par frame, puis fait un second
+- l'app de référence balaie toutes les primitives côté CPU, par vue et par frame, puis fait un second
   culling sur GPU : double travail.
 - Un draw indirect par commande fusionnée, soumis par le CPU ; tri et fusion refaits à
   chaque frame.
 - L'occlusion des objets classiques passe par des requêtes matérielles lues en retard.
 - Une primitive modifiée renvoie son enregistrement complet et toutes ses instances.
-- Bien fait chez Unreal, donc barre à dépasser : le culling d'instances sur GPU, avec arguments indirects et compteurs
+- Bien fait chez l'app de référence, donc barre à dépasser : le culling d'instances sur GPU, avec arguments indirects et compteurs
   atomiques, est déjà le bon modèle.
 
 **Upscaling**
@@ -207,7 +207,7 @@ ne se transpose pas tel quel à Windows.
 1. Relire les specs ; lever les `[à vérifier]` décisifs.
 2. Vérifier dans la documentation Apple les capacités Metal marquées `[à vérifier en P3]`.
 3. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
-4. Après validation : implémenter par lots, mesurer, comparer avec Unreal.
+4. Après validation : implémenter par lots, mesurer, comparer avec l'app de référence.
 5. `docs/plan/RAPPORT-P3.md`, puis **STOP-chantier**.
 
 ## Terminé quand

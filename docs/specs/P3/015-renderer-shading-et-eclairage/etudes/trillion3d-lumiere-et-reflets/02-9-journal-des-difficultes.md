@@ -72,7 +72,7 @@ Autres chiffres : `vsm.denoise` 3,9 ms pour deux itérations (+4,4 ms sur la fra
 > Trillion3D, pas ce que Trillion3D Desktop reprend. Chaque ligne dit la classe de son contenu (celles de
 > l'en-tête, détaillées en 12.0) : le champ de distance, le cache de surface, les sondes, les ombres par pages,
 > les réglages du suréchantillonnage temporel, la courbe filmique et le bloom sont de **classe 1**
-> (établis repris d'Unreal : cette architecture et ces valeurs ne se reprennent pas) ; la grille de lumières
+> (établis repris de l'app de référence : cette architecture et ces valeurs ne se reprennent pas) ; la grille de lumières
 > garde une architecture de classe 1 et des valeurs de classe 2 ; la pré-exposition, les corrections du
 > journal (jitter, historiques, fuites) sont de **classe 3**. Ce que la colonne garde, ce sont les limites du
 > web (règles de l'export) et les leçons.

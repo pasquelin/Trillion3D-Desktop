@@ -20,7 +20,7 @@ Une phrase. Puis ce qu'il ne mesure pas.
 ## Scène ou charge
 
 Contenu exact : nombre d'entités, de meshes, de lumières, résolution, durée, graine
-aléatoire. Tout ce qu'il faut pour la reconstruire à l'identique, y compris dans Unreal
+aléatoire. Tout ce qu'il faut pour la reconstruire à l'identique, y compris dans l'app de référence
 pour les bancs de comparaison.
 
 ## Protocole
@@ -62,23 +62,23 @@ dispensés.
 | 1 % les plus lents | fps | moyenne des 1 % de frames les plus longues, exprimée en fps |
 | allocations par frame | nombre | relevé par l'allocateur de test |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Pour les bancs `cmp-*` seulement ; sinon écrire « sans objet ». Règle :
-`docs/regles/05-criteres-chiffres.md`, « Unreal est le minimum » (DEC-069).
+`docs/regles/05-criteres-chiffres.md`, « L'app de référence est le minimum » (DEC-069).
 
 | Point | Ce que la fiche écrit |
 |-------|-----------------------|
-| Réglage d'Unreal | version, niveau de qualité, fonctions de rendu actives, upscaler et son réglage : son meilleur réglage raisonnable pour la scène, jamais bridé |
+| Réglage de l'app de référence | version, niveau de qualité, fonctions de rendu actives, upscaler et son réglage : son meilleur réglage raisonnable pour la scène, jamais bridé |
 | Parité | même résolution de sortie, même synchronisation, mêmes fonctions de rendu des deux côtés ; aucune image interpolée comptée |
-| Image de référence | le rendu hors temps réel d'Unreal sur la même scène (DEC-075) : avec quels réglages, combien d'échantillons, où elle est rangée. Sans objet là où C-11 n'est pas mesuré (DEC-074 : il l'est en P3c, P6 et P10, et en P3d et P6c, dont les briefs le demandent) |
+| Image de référence | le rendu hors temps réel de l'app de référence sur la même scène (DEC-075) : avec quels réglages, combien d'échantillons, où elle est rangée. Sans objet là où C-11 n'est pas mesuré (DEC-074 : il l'est en P3c, P6 et P10, et en P3d et P6c, dont les briefs le demandent) |
 | Mesure de l'image | la mesure d'écart à la référence et la mesure de stabilité d'une image à l'autre arrêtées par `image-finale.md` (question O-18) |
 
 | Métrique de comparaison | Unité | Définition exacte |
 |-------------------------|-------|-------------------|
-| rapport d'images par seconde, moyen | sans unité | images par seconde du moteur ÷ celles d'Unreal |
+| rapport d'images par seconde, moyen | sans unité | images par seconde du moteur ÷ celles de l'app de référence |
 | rapport d'images par seconde, 1 % le plus lent | sans unité | même rapport sur le 1 % des frames les plus longues |
-| écart à la référence, moteur et Unreal | selon la mesure retenue | sur les mêmes images de la trajectoire de caméra |
+| écart à la référence, moteur et l'app de référence | selon la mesure retenue | sur les mêmes images de la trajectoire de caméra |
 
 ## Format du résultat
 

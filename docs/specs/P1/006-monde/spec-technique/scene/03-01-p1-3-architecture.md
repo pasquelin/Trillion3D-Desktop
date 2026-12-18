@@ -332,7 +332,7 @@ exemples.
 | **format** plus récent que le moteur | le document ne s'ouvre pas : la grammaire elle-même peut avoir changé | `scene.format_too_new`, avec la version lue et celle du moteur ; aucun fichier n'est jamais réécrit par un moteur plus ancien |
 | nom de type inconnu mais alias connu | résolu par l'alias, écrit sous le nouveau nom à l'enregistrement | `scene.describe` le liste comme renommage en attente |
 
-Unreal refuse un document entier dès qu'un domaine est plus récent (`OBJ-F27`) ; ici seul le
+L'app de référence refuse un document entier dès qu'un domaine est plus récent (`OBJ-F27`) ; ici seul le
 bloc l'est, et il n'est jamais détruit.
 
 **Migrer en lot.** `scene.migrate {paths, dry_run}` ouvre, migre et enregistre une liste de
@@ -409,7 +409,7 @@ un composant (`scene.component.add` sans valeur) ; ensuite la valeur est celle d
 | un champ ajouté au type | les documents anciens reçoivent le défaut à la lecture, puis il est écrit au prochain enregistrement : gravé dès lors (§3.5, « Ce qui demande une version ») | `scene.field_filled` à chaque ouverture tant que le document n'est pas réenregistré ; le diff de l'enregistrement suivant montre le champ ajouté |
 | un champ retiré | l'ancienne valeur est gardée comme champ inconnu, réécrite telle quelle | `scene.field_unknown` |
 
-Pourquoi : Unreal, Godot et USD n'écrivent que ce qui diffère d'un défaut ou d'une valeur de
+Pourquoi : l'app de référence, Godot et USD n'écrivent que ce qui diffère d'un défaut ou d'une valeur de
 repli ; un changement de défaut change alors en silence tous les documents où la valeur n'était
 pas écrite, et un choix de l'auteur égal au défaut n'est pas gardé (`OBJ-F25`, CL-21). Une valeur
 qui doit suivre une source commune passe par une **composition** (§3.9), où ce qui suit la

@@ -166,7 +166,7 @@ Aucune de ces propositions ne retire une promesse d'un design validé (DEC-264) 
 - **TLAS partitionnée, OMM, grappes de rayons dans Metal** ; **vitesse des rayons logiciels sur M2 Max**.
 - **Les voxels** comme meilleure représentation lointaine ; **la couche d'ombre figée** ; **l'élagage avec vent** ; **le nombre de variantes** ; **tout chiffre de budget**.
 - **Dimensions des buissons** ; **dispersion de hauteur par espèce hors inventaire français** ; **licence de Savine (coefficients), de Conti (données), de RiLoD, de DynamicTree**.
-- **Unreal 5.8** : les notes de version ne mentionnent ni voxels ni assemblages dans les résultats trouvés ; l'état exact en 5.8 reste **non vérifié** ; la doc relue est titrée 5.9. La version Agility SDK 1.722.0-preview de la partie 1 n'a pas été revérifiée.
+- **L'app de référence** : les notes de version ne mentionnent ni voxels ni assemblages dans les résultats trouvés ; l'état exact en 5.8 reste **non vérifié** ; la doc relue est titrée 5.9. La version Agility SDK 1.722.0-preview de la partie 1 n'a pas été revérifiée.
 
 ## 18. Sources de cette partie (ouvertes le 2026-12-15 sauf mention)
 

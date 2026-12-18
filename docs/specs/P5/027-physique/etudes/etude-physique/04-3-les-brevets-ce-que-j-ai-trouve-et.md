@@ -54,7 +54,7 @@ suit ne suppose un trait de la machine.
 
 ## 5. Ce qui fera de nous les meilleurs : la combinaison recommandée
 
-**Contre Unreal.** La spec décrit un moteur physique à deux copies avec paquets datés, une
+**Contre l'app de référence.** La spec décrit un moteur physique à deux copies avec paquets datés, une
 interpolation avec lissage d'erreur, un filtrage riche, un historique borné par la latence, des
 requêtes en trois contextes **[source : `docs/specs/P5/027-physique/etude-reference.md`, section 13]**. Ce sont les
 points à égaler. Les défauts connus de la spec (section 11) sont ce qu'il faut dépasser. Ce que
@@ -229,7 +229,7 @@ chiffres. Noms indicatifs.
   corps rigides n'a été lu.
 - **Ragdolls appris, fluides en particules, tissu** : papiers cités par leurs résumés, aucun chiffre
   vérifié.
-- **Unreal** : tout ce que je dis de son comportement vient de la spec du dépôt (`physique.md`),
+- **L'app de référence** : tout ce que je dis de son comportement vient de la spec du dépôt (`physique.md`),
   pas d'une lecture neuve ; je n'ai rien lu de son code pour cette étude.
 - **Je n'ai pas mesuré** : aucun banc, aucun build, aucun cargo.
 

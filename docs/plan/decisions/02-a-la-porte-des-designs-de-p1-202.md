@@ -16,7 +16,7 @@ Index : [decisions.md](../decisions.md)
 - **DEC-116** : le monde d'un nouveau jeu avance 120 fois par seconde (réglable) ; l'export web adapte la cadence à ce que tiennent le moteur web et le navigateur. Détail : archive.
 - **DEC-117** : toute feature Cargo compile sur macOS, Linux et Windows sauf celles marquées « propre à une plateforme ». Précise DEC-099. Détail : archive.
 - **DEC-118** : la toolchain passe à Rust 1.100. Détail : archive.
-- **DEC-119** : l'outil de conformité est le seul code qui nomme Unreal ; l'historique en ligne n'est pas réécrit ; autres choix du 2026-11-17 gardés. Détail : archive.
+- **DEC-119** : l'outil de conformité est le seul code qui nomme de l'app de référence ; l'historique en ligne n'est pas réécrit ; autres choix du 2026-11-17 gardés. Détail : archive.
 - **DEC-120** : dans OpenCode, les sous-agents de code et relecture tournent sur Opus 5.5 même si la session aussi ; jamais de fork. Précise DEC-084. Détail : archive.
 - **DEC-121** : hors Claude Code, la relecture complète est lancée par le mainteneur dans Claude Code ; aucune relecture « à la main ». Précise DEC-078. Détail : archive.
 - **DEC-122** : maths du cœur : la forme la plus rapide mesurée calcul par calcul (glam, `wide`), la bibliothèque de Trillion3D n'est pas versée (méthodes gagnantes réécrites si hors du bruit) ; l'égalité au bit près avec le web se traite à l'export. Remplace DEC-109. Détail : archive.

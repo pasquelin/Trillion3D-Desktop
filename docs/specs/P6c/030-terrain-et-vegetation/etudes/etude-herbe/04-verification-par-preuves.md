@@ -63,7 +63,7 @@ Verdicts : **prouvé meilleur connu** (publié, relu, rien de mieux trouvé), **
 | Apple : « le `discard` n'est plus une pénalité sur A11+ » (2.15) | **corrigé** : non retrouvé | WWDC 2020 session 10632 (transcription lue) : trier opaque, puis « fragments à retour » (discard ou profondeur écrite ; « le feuillage alpha-testé tombe dans cette catégorie »), puis translucide. **Aucune phrase sur A11 et le discard.** La conclusion de l'étude (vrais brins opaques, sans discard) reste juste et reçoit un appui : la session classe le feuillage alpha-testé comme cas à part qui coûte. |
 | Tampon de visibilité pour le feuillage (Horizon Forbidden West) | **prouvé sur console, réserve ailleurs** | GDC 2022 (McLaren), page GDC Vault et page de Guerrilla : texturage différé en tuiles pour accélérer le feuillage ; recouvrement sur files de calcul PS4/PS5. Nixxes (portage PC, Digital Foundry, **rapporté**) : « n'a pas bien traduit sur PC » ; gain décrit comme propre à la console. À ne retenir que si le moteur a déjà un tampon de visibilité. |
 | Lancer de rayons sur végétation animée : trois familles | **prouvé** (existence), gains **rapportés** | Voir 2.20 corrigé en section 3. |
-| Unreal 5.8 : annonce, éditeur de végétation procédurale, MegaLights, Lumen Lite « jusqu'à deux fois plus rapide » | **prouvé** | Message d'annonce, forums d'Epic, posté **2026-06-17** (lu). Le texte ne donne pas de statut de maturité à l'éditeur de végétation ; un résumé de presse le dit expérimental et donne le 23 juin comme sortie (**rapporté**, écart non réglé). |
+| L'app de référence : annonce, éditeur de végétation procédurale, MegaLights, Lumen Lite « jusqu'à deux fois plus rapide » | **prouvé** | Message d'annonce, forums d'Epic, posté **2026-06-17** (lu). Le texte ne donne pas de statut de maturité à l'éditeur de végétation ; un résumé de presse le dit expérimental et donne le 23 juin comme sortie (**rapporté**, écart non réglé). |
 | Unity 6.3 : lots d'au plus 1 023, pas de sondes ni de cartes de lumière en instancié | **prouvé** | Documentation Unity 6.3, page terrain-grass (lue) : « rendus par lots de 1 023 ou moins » ; « l'éclairage instancié par sondes ou cartes de lumière n'est pas pris en charge » ; quatre modes (instancié, maillage éclairé par sommet, maillage d'herbe, texture d'herbe). |
 | 15 → 60 images/s avec PCG GPU (80.lv, 2025-09-12) | **prouvé comme anecdote** | Page 80.lv trouvée : un développeur indépendant, ses propres essais, aucune scène ni matériel. Ordre de grandeur seulement (déjà dit). |
 
@@ -123,7 +123,7 @@ Lecture (**inférence**) : la spec avait « gazon tondu de l'ordre de 2 à 8 cm 
 - Les diapositives de **Remedy**, d'**ARK**, de **Horizon Forbidden West** (aucun temps publié) ; le **tampon de coupe** de Yōtei.
 - Le **billet Unity 2018** sur la distance d'ombre.
 - **Aucune démonstration publique** n'existe pour : le semis emboîté, l'élargissement avec probabilité égale à la largeur, les deux couches d'ombre en mètres, la rastérisation logicielle de brins, une transmission avec ombre de transmission mesurée contre une référence. Ce sont **tous des paris à mesurer** (B-herbe-3, 4, 5, 6, 8).
-- Les **chiffres d'Unreal** (réglages, formules) viennent de la lecture du source par une autre session : cette passe n'y est pas revenue (rien n'est cité ici de son code).
+- Les **chiffres de l'app de référence** (réglages, formules) viennent de la lecture du source par une autre session : cette passe n'y est pas revenue (rien n'est cité ici de son code).
 
 ## 7. Compte des recherches
 

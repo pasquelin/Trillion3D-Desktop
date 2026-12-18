@@ -11,7 +11,7 @@ Chaque affirmation porte une marque :
   Une piste, jamais un fait.
 
 **Aucun chiffre n'a été mesuré sur notre moteur ni sur le M2 Max.** Chaque chiffre publié porte sa
-machine ; il ne vaut ni pour une autre plateforme ni pour un autre contenu (DEC-148). Unreal n'est
+machine ; il ne vaut ni pour une autre plateforme ni pour un autre contenu (DEC-148). L'app de référence n'est
 nommé que pour comparer (DEC-071) ; quand une technique nous vient de lui par un intermédiaire,
 c'est dit. Une conversion, qui est de l'arithmétique et non une mesure : **120 images par seconde
 laissent 8,33 ms par image** (60 en laissent 16,7) ; un coût de 2 ms « qui tient à 60 » en prend
@@ -27,8 +27,8 @@ en entier ; la section 10 le dit.
 
 | Décision | Ce qu'elle impose |
 |---|---|
-| DEC-069, DEC-070, DEC-130 | Plus d'images par seconde qu'Unreal pour une image plus belle ; toute technique récente qui gagne à la mesure ; pas de seuil de 10 %. |
-| DEC-071, DEC-060 | Aucun nom ni valeur d'Unreal. Une norme ouverte (OpenPBR, MaterialX) n'est pas un nom d'Unreal : elle peut servir de contrat. |
+| DEC-069, DEC-070, DEC-130 | Plus d'images par seconde que l'app de référence pour une image plus belle ; toute technique récente qui gagne à la mesure ; pas de seuil de 10 %. |
+| DEC-071, DEC-060 | Aucun nom ni valeur de l'app de référence. Une norme ouverte (OpenPBR, MaterialX) n'est pas un nom de l'app de référence : elle peut servir de contrat. |
 | DEC-052 | Le graphe de matière est admis : il décrit une apparence, compilé en shader à la préparation des assets. |
 | DEC-142 | Aucune fonction absente : un chemin sans matériel est écrit et bloqué, visible. Une table « capacité, chemin, repli » par technique. |
 | DEC-146, DEC-149 | Pas de famille ReSTIR (brevets) : arbre de lumières, caches et filtre à nous. |
@@ -37,7 +37,7 @@ en entier ; la section 10 le dit.
 
 **La question.** Pour la scène de rendu, le culling, le modèle de matière, l'éclairage direct de
 très nombreuses lumières et les matières difficiles (peau, cheveux et fourrure, yeux, tissu, eau
-et surfaces mouillées, verre), quelle combinaison, sur tous les matériels à égalité, bat Unreal
+et surfaces mouillées, verre), quelle combinaison, sur tous les matériels à égalité, bat de l'app de référence
 en vitesse et en beauté, vise les 120 images par seconde, évite les brevets, et que doivent
 prévoir P3 et P3c pour ne pas la fermer ?
 

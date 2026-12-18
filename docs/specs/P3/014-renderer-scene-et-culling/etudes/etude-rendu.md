@@ -34,7 +34,7 @@ Règle sur les chiffres : **aucun chiffre ci-dessous n'a été mesuré sur notre
 M2 Max.** Les chiffres publiés viennent d'autres machines, nommées chaque fois. Les chiffres
 du moteur web (Trillion3D) sont ceux de ce moteur, sous WebGPU : ils servent d'indice, pas de
 budget. Tout chiffre à nous viendra d'un banc de `bench/`, avec la machine, la commande et le
-commit. Unreal n'est nommé que pour comparer : rien de son code, de ses noms ni de ses
+commit. L'app de référence n'est nommé que pour comparer : rien de son code, de ses noms ni de ses
 valeurs n'entre dans une recommandation (DEC-071).
 
 Date de la recherche : 2026-11-18. Ce qui est récent et ce qui est dépassé est dit au fil du
@@ -48,8 +48,8 @@ texte.
 
 | Décision | Ce qu'elle impose à cette étude |
 |----------|---------------------------------|
-| DEC-069 | Le moteur rend plus d'images par seconde qu'Unreal, pour une image plus belle. Ce qu'Unreal atteint est le minimum. |
-| DEC-071 | Rien n'est repris d'Unreal ni de ce que Trillion3D tient d'Unreal. Les simplificateurs, les valeurs et les noms sont à nous. |
+| DEC-069 | Le moteur rend plus d'images par seconde que l'app de référence, pour une image plus belle. Ce que l'app de référence atteint est le minimum. |
+| DEC-071 | Rien n'est repris de l'app de référence ni de ce que Trillion3D tient de l'app de référence. Les simplificateurs, les valeurs et les noms sont à nous. |
 | DEC-130 | Tout gain lisible compte, il n'y a pas de seuil de 10 %. Les candidats se départagent par un banc, au-delà du bruit. |
 | DEC-138 (1) | P3c conçoit une lumière indirecte dynamique **sans rayons matériels** (sondes, passes à l'écran), l'occlusion ambiante et les reflets. C'est le chemin principal de la machine de référence. P10 garde le niveau à rayons et dit ce qu'il remplace. Le précalcul reste une option pour les appareils modestes et le web. |
 | DEC-138 (2) | Niveaux de détail classiques et simplificateur à nous, au cook (P4). Niveaux de détail pour ce que la géométrie virtualisée ne prend pas (personnages animés, transparence, feuillage). P10 dit comment la géométrie virtualisée traite feuillage, objets animés et relief ajouté. |
@@ -60,7 +60,7 @@ texte.
 ### 1.2 La question
 
 > Pour la lumière, la géométrie et le ciel, quelle combinaison de techniques, sur la machine de
-> référence (MacBook Pro M2 Max, Metal), bat Unreal en vitesse et en beauté, laisse la porte
+> référence (MacBook Pro M2 Max, Metal), bat de l'app de référence en vitesse et en beauté, laisse la porte
 > ouverte aux machines bien plus puissantes, et qu'est-ce que P1, P2 et P3 doivent prévoir
 > pour que ce choix ne soit pas fermé par erreur avant d'être mesuré ?
 
@@ -120,7 +120,7 @@ point de départ : l'architecte la précise.
 | Besoin | Design et section | Sujet |
 |---|---|---|
 | **Capacités déclarées à l'initialisation, choix du chemin d'après elles (jamais d'après un nom de machine), chemin forçable par commande et par réglage, fonction bloquée visible avec sa raison (DEC-142)** : rayons en calcul (Apple6), accélération matérielle (Apple9), mesh shaders (Apple7), dessin de mesh indirect (Apple9), atomiques 64 bits (Apple8 macOS), MetalFX débruitant ; **chaque chemin a un repli** ; limites des mesh shaders interrogées sur l'appareil, jamais supposées | `gpu.md` § 3 | tous |
-| **Passes de calcul asynchrones** et ressources transitoires dans le graphe : mise à jour des sondes et capture du ciel en parallèle de la passe graphique (le backend Metal d'Unreal n'avait pas l'asynchrone pour le matériel, LUM-F9 : à tester chez nous) | `render-graph.md` § 3 | lumière, ciel |
+| **Passes de calcul asynchrones** et ressources transitoires dans le graphe : mise à jour des sondes et capture du ciel en parallèle de la passe graphique (le backend Metal de l'app de référence n'avait pas l'asynchrone pour le matériel, LUM-F9 : à tester chez nous) | `render-graph.md` § 3 | lumière, ciel |
 | **Ressources persistantes entre images** (historiques, caches, tables du ciel, historiques de nuages et de brouillard avec la matrice de caméra précédente) gérées par le graphe, avec détection d'une taille qui change **sans reconstruction totale** (EX-4) | `render-graph.md` § 3 | tous |
 | **Séparation des passes de rayons et de mesh shaders** (note 6 d'Apple) | `render-graph.md` § 3 | géométrie, lumière |
 | **Lectures GPU vers CPU sans attente** : file de retours bornée (EX-10) ; lire l'exposition ou le ciel avec quelques images de retard | `gpu.md` § 3 | tous |
@@ -135,7 +135,7 @@ point de départ : l'architecte la précise.
 |---|---|---|
 | **Interface de dessin à deux voies** (mesh shaders avec élimination par object shader, calcul + dessin indirect) avec arguments de dessin écrits dans un tampon, pour que la voie indirecte M3+ (écrite, DEC-142) lise les mêmes arguments | `renderer.md` § 3 | géométrie |
 | **Format de meshlet figé tôt** : positions quantifiées par paquet, index 8 bits, bornes (sphère, cône), niveau, erreur propre et erreur du parent **déjà dans l'en-tête** même si le DAG n'existe qu'en P10, identifiants de groupe et de page réservés ; **le même format sert aux rayons** (EX-6) ; pas de maillage de repli différent | `renderer.md` § 3 ; P4 `assets.md` | géométrie, lumière |
-| **Visibility buffer 64 bits dès P3** (macOS), pas 32 ; **binning de matériaux** ; table de matériaux et identifiant de matériau par triangle assez haut (battre la limite de 64 par maillage d'Unreal) | `renderer.md` § 3, `eclairage.md` § 3 | géométrie |
+| **Visibility buffer 64 bits dès P3** (macOS), pas 32 ; **binning de matériaux** ; table de matériaux et identifiant de matériau par triangle assez haut (battre la limite de 64 par maillage de l'app de référence) | `renderer.md` § 3, `eclairage.md` § 3 | géométrie |
 | **Visibility buffer riche** : relire en un accès normale, albédo, rugosité, métal, émission, vitesse, profondeur après la passe de matière (T-RND-3) | `renderer.md`, `eclairage.md` | lumière |
 | **Traversée par niveaux** dès la forme des passes (pas de threads persistants) | `renderer.md` § 3 | géométrie |
 | **Champ « déformé après coup » et borne de déplacement** sur les paquets déformables, même vides au début | `renderer.md` § 3 | géométrie |

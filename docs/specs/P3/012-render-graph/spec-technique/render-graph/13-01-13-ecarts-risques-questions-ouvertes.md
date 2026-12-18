@@ -49,7 +49,7 @@ y est confirmée mot pour mot.
 1. **L'ordre des passes.** (a) **Recommandé** : le graphe réordonne pour baisser la mémoire
    (`render_graph.order = memory`), avec des ancres pour fixer ce qui doit l'être et l'ordre déclaré
    comme référence des essais ; la mesure peut rendre `declared` par défaut si elle gagne ; (b) garder
-   l'ordre de déclaration, comme Unreal et comme le squelette d'ordre d'Anvil.
+   l'ordre de déclaration, comme l'app de référence et comme le squelette d'ordre d'Anvil.
 2. **La mémoire de travail commune à toutes les fenêtres d'une carte, et à ses images en vol.**
    Le gain : l'éditeur à cinq fenêtres paie la mémoire de travail une fois au lieu de cinq ; sur
    l'écran du mainteneur, une seule image de travail en demi-précision pèse de l'ordre de 87 Mio. Le
@@ -91,7 +91,7 @@ y est confirmée mot pour mot.
 ### 13.5 Questions pour le lecteur de specs
 
 Aucune qui pèse sur un choix : la spec suffit. Deux lectures resteraient utiles à la comparaison de
-P3 : le coût mesuré, dans Unreal, de la mise en place et de la compilation de son graphe par image sur
+P3 : le coût mesuré, dans l'app de référence, de la mise en place et de la compilation de son graphe par image sur
 une scène `cmp-*` (sa statistique de graphe, lancée par le mainteneur, DEC-068), pour chiffrer
 RDG-F1 face à B-GPU-9.
 

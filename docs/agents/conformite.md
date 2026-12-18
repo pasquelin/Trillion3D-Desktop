@@ -17,7 +17,7 @@ tools/check.sh conformity
 ```
 
 Il attrape les fautes grossières : fichiers interdits, blocs de code dans les specs,
-sections manquantes, code sans design validé, noms d'Unreal reconnaissables dans le code,
+sections manquantes, code sans design validé, noms de l'app de référence reconnaissables dans le code,
 code qui contourne le compilateur ; les licences sont l'étape `tools/check.sh deny`. Il ne voit ni une traduction
 déguisée, ni un design creux. C'est pour cela que tu relis.
 
@@ -26,13 +26,13 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 | Question | Écart si… |
 |----------|-----------|
 | Est-ce écrit en mots propres ? | un passage suit une fonction pas à pas, reprend l'ordre et les noms des étapes d'un algorithme comme le ferait une traduction |
-| Y a-t-il des identifiants Unreal ? | un nom de fichier, de classe, de fonction, de champ ou de variable de console apparaît, même traduit ; un nom de panneau, de menu ou d'outil vu en lançant Unreal apparaît |
+| Y a-t-il des identifiants de l'app de référence ? | un nom de fichier, de classe, de fonction, de champ ou de variable de console apparaît, même traduit ; un nom de panneau, de menu ou d'outil vu en lançant de l'app de référence apparaît |
 | Décrit-elle ou conçoit-elle ? | elle propose une architecture Rust au lieu d'exigences et de questions |
 | Les affirmations sont-elles étayées ? | un défaut n'a ni mécanisme ni conséquence ; une incertitude n'est pas marquée `[à vérifier]` ; une valeur par défaut est donnée sans dire si elle vient du code ou de la configuration |
 | Les coûts sont-ils des constats de lecture ? | un chiffre de performance est présenté comme mesuré |
-| Dit-elle ce qu'Unreal fait bien ? | la section 13 est vide ou de pure forme |
+| Dit-elle ce que l'app de référence fait bien ? | la section 13 est vide ou de pure forme |
 | Inventorie-t-elle les actions pilotables ? | la section 16 est absente ou incomplète |
-| Permet-elle de concevoir sans ouvrir Unreal ? | un architecte devrait relire le source pour comprendre le contrat |
+| Permet-elle de concevoir sans ouvrir de l'app de référence ? | un architecte devrait relire le source pour comprendre le contrat |
 
 ## Relire une étude de Trillion3D
 
@@ -40,20 +40,20 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 |----------|-----------|
 | Ses exigences sont-elles des propositions ? | une `EX-#` dit « doit » ; une valeur de Trillion3D est posée comme exigence au lieu d'indice à mesurer (T3D-9) |
 | Le web reste-t-il à l'export ? | une limite du navigateur est écrite comme une exigence du moteur ou du projet (T3D-3) |
-| Ce qui vient d'Unreal est-il signalé ? | la section « Ce qui vient d'Unreal » manque ; un nom, une disposition ou une valeur repris d'Unreal n'y figure pas (T3D-10) |
+| Ce qui vient de l'app de référence est-il signalé ? | la section « Ce qui vient de l'app de référence » manque ; un nom, une disposition ou une valeur repris de l'app de référence n'y figure pas (T3D-10) |
 | Demande-t-elle de reprendre des noms ? | une exigence pousse à aligner les noms du moteur sur ceux de Trillion3D (DEC-060) |
 
 ## Relire un design
 
 | Question | Écart si… |
 |----------|-----------|
-| Est-il pensé pour Rust ? | il reprend le découpage ou la nomenclature d'Unreal |
-| Fait-il mieux qu'Unreal ? | il ne dit pas ce qu'il gagne, ou sans mesure ; il aboutit à la même solution |
-| Unreal est-il le minimum ? | un design qui touche à l'image ou au temps de frame ne dit pas ce qu'il apporte à C-10 et à C-11 ; il gagne des images par seconde en rendant moins bien ; il vise le niveau d'Unreal au lieu de le dépasser (DEC-069) |
+| Est-il pensé pour Rust ? | il reprend le découpage ou la nomenclature de l'app de référence |
+| Fait-il mieux que l'app de référence ? | il ne dit pas ce qu'il gagne, ou sans mesure ; il aboutit à la même solution |
+| L'app de référence est-il le minimum ? | un design qui touche à l'image ou au temps de frame ne dit pas ce qu'il apporte à C-10 et à C-11 ; il gagne des images par seconde en rendant moins bien ; il vise le niveau de l'app de référence au lieu de le dépasser (DEC-069) |
 | L'état de l'art est-il fait ? | la table « État de l'art » est vide, sans sources, ou « sans objet » sans raison (tous les designs y sont tenus) ; une technique plus récente et meilleure est écartée sans mesure ni raison (DEC-070) |
-| Porte-t-il nos noms ? | un système, un type ou une commande conçu porte un nom venu d'Unreal, même adapté |
+| Porte-t-il nos noms ? | un système, un type ou une commande conçu porte un nom venu de l'app de référence, même adapté |
 | Tout est-il réglable ? | une valeur de comportement n'est pas dans la table « Réglages » ; un défaut n'a pas de provenance ; une constante en dur n'est pas justifiée |
-| Trillion3D reste-t-il à sa place ? | une crate ou un morceau de code que Trillion3D tient d'Unreal est repris tel quel (DEC-071) ; un élément d'origine « à établir » est repris sans mesure (DEC-073) ; le compilateur d'assets de Trillion3D est lié ou copié dans le dépôt au lieu d'être lancé comme un programme séparé (DEC-077) ; une limite du navigateur est entrée dans le moteur natif ; le design se contente du niveau de Trillion3D au lieu de viser mieux qu'Unreal ; une difficulté du journal qui concerne le natif n'a pas de test ; un nom venu d'Unreal arrive par Trillion3D ; un nom est repris de Trillion3D au seul motif qu'il existe là-bas (DEC-060) ; une origine « à établir » est traitée comme sûre |
+| Trillion3D reste-t-il à sa place ? | une crate ou un morceau de code que Trillion3D tient de l'app de référence est repris tel quel (DEC-071) ; un élément d'origine « à établir » est repris sans mesure (DEC-073) ; le compilateur d'assets de Trillion3D est lié ou copié dans le dépôt au lieu d'être lancé comme un programme séparé (DEC-077) ; une limite du navigateur est entrée dans le moteur natif ; le design se contente du niveau de Trillion3D au lieu de viser mieux que l'app de référence ; une difficulté du journal qui concerne le natif n'a pas de test ; un nom venu de l'app de référence arrive par Trillion3D ; un nom est repris de Trillion3D au seul motif qu'il existe là-bas (DEC-060) ; une origine « à établir » est traitée comme sûre |
 | Le système est-il dans l'éditeur ? | à partir de P3c, la section « Dans l'éditeur » manque ou ne dit ni le panneau, ni la crate, ni le lot ; une action du panneau n'a pas de commande |
 | Les seize défauts sont-ils traités ? | une ligne manque, un « oui » n'a pas de vérification, un « non » n'est pas justifié |
 | Les défauts locaux des specs ont-ils une réponse ? | un `<SYS>-F#` de gravité haute est ignoré |
@@ -87,7 +87,7 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 | Chaque action est-elle une commande ? | une action n'est appelable que par l'interface ou par du code |
 | L'`unsafe` est-il justifié ? | un bloc n'a pas de commentaire `// SAFETY:` ; la crate n'était pas prévue pour ; la demande n'a pas sa recherche sur le web d'une solution sans `unsafe`, ses sources, ou la raison qui écarte chaque piste (DEC-083) |
 | Le code sent-il la traduction ? | structure, noms ou commentaires évoquent du C++ transposé : hiérarchies profondes, préfixes d'une lettre, accesseurs systématiques, pointeurs partout |
-| Le code nomme-t-il Unreal ? | un identifiant, un nom de fichier, un message ou un commentaire porte un nom d'Unreal ou y renvoie |
+| Le code nomme-t-il de l'app de référence ? | un identifiant, un nom de fichier, un message ou un commentaire porte un nom de l'app de référence ou y renvoie |
 | Une valeur est-elle en dur ? | un nombre littéral nu fixe un seuil, une taille, un budget, une limite ou un délai, sans être un réglage déclaré ni une constante nommée et justifiée |
 | Le code est-il propre ? | `unsafe` hors d'une crate-frontière autorisée ; une crate-frontière qui contient de la logique du moteur ; `#[allow]`, `transmute`, pointeur brut, `unwrap` d'évitement, `clone()` posé pour apaiser le vérificateur d'emprunts |
 

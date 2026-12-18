@@ -6,12 +6,12 @@
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-12-05 |
-| **Modules UE parcourus** | AutomationTool (commande de production, mise en place des fichiers, plateformes Mac et Apple), UnrealBuildTool (chaîne d'outils Apple, projet Xcode généré, règles de cible), Projects (descripteurs), Launch (démarrage Mac et boucle du moteur), PakFile, IoStoreUtilities, Core (conteneurs d'E/S, ligne de commande, chemins, application, divers Mac), DeveloperToolSettings (réglages d'empaquetage), Engine (système de sauvegarde, en lecture de surface) ; en survol : IoStore à la demande |
+| **Modules UE parcourus** | AutomationTool (commande de production, mise en place des fichiers, plateformes Mac et Apple), l'app de référenceBuildTool (chaîne d'outils Apple, projet Xcode généré, règles de cible), Projects (descripteurs), Launch (démarrage Mac et boucle du moteur), PakFile, IoStoreUtilities, Core (conteneurs d'E/S, ligne de commande, chemins, application, divers Mac), DeveloperToolSettings (réglages d'empaquetage), Engine (système de sauvegarde, en lecture de surface) ; en survol : IoStore à la demande |
 | **Design associé** | `docs/design/application-native.md` |
 
 ## 1. Périmètre
 
-Cette spec décrit ce qu'est un jeu livré pour Unreal : ce que la commande de production fait, dans quel ordre, de la compilation au dossier ou à l'archive remis à un joueur ; comment le contenu est rangé, compressé, chiffré et signé ; ce que la configuration de livraison retire de l'exécutable ; comment les symboles de débogage sont séparés ; comment l'application est signée sur Mac ; ce qui se passe du double-clic à la première image ; où le jeu écrit ses données de joueur ; comment un plantage est rapporté ; comment un correctif ou un contenu à la demande s'ajoute.
+Cette spec décrit ce qu'est un jeu livré pour l'app de référence : ce que la commande de production fait, dans quel ordre, de la compilation au dossier ou à l'archive remis à un joueur ; comment le contenu est rangé, compressé, chiffré et signé ; ce que la configuration de livraison retire de l'exécutable ; comment les symboles de débogage sont séparés ; comment l'application est signée sur Mac ; ce qui se passe du double-clic à la première image ; où le jeu écrit ses données de joueur ; comment un plantage est rapporté ; comment un correctif ou un contenu à la demande s'ajoute.
 
 Le cadre est la machine de référence, donc macOS en premier. Windows et Linux ne sont décrits que là où leur chemin diffère et a été lu ; Android, iOS, Xbox et PlayStation ne sont pas lus.
 
@@ -19,7 +19,7 @@ Elle laisse à d'autres specs : le cook lui-même et le format des paquets cook�
 
 ## 2. Rôle du système
 
-La chaîne de livraison d'Unreal :
+La chaîne de livraison de l'app de référence :
 
 - fabrique, depuis un projet, un jeu qui tourne sans l'éditeur ni les sources : compilation, cuisson, mise en place (staging), empaquetage, archivage ;
 - choisit, par une configuration de build, ce qui reste dans l'exécutable : journaux, vérifications, console, outils de profilage ;
@@ -194,7 +194,7 @@ Tout le reste dépend de la décision de ce système : un jeu qu'on ne sait pas 
 - Fixer un nom de société dans le chemin des données du joueur.
 - Écrire une valeur de gabarit « non haute résolution » comme défaut d'une application graphique moderne.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Une commande, des étapes sautables.** On peut rejouer seulement la mise en place ou l'empaquetage ; chaque étape est nommée.
 - **Les configurations sont tranchées à la compilation** : Shipping n'a ni journal, ni vérifications, ni console, ni marqueurs de GPU par défaut ; ce qui est retiré n'existe plus dans le code.
@@ -241,9 +241,9 @@ Tout le reste dépend de la décision de ce système : un jeu qu'on ne sait pas 
 
 - **Lu** : la commande de production (ordre, options), la mise en place (manifestes, configuration filtrée, fichier de ligne de commande, fabrication des archives et des conteneurs, options de compression, de chiffrement et de signature), les valeurs livrées des réglages d'empaquetage, les plateformes Mac et Apple de l'outil d'automatisation, le projet Xcode généré (signature, droits, version, copie du fichier de ligne de commande), les configurations de build et leurs défauts, le retrait des symboles Apple, la génération de dSYM, le démarrage Mac, le montage des archives, la notion d'« installé », le gestionnaire de plantage Mac, la clé de chiffrement.
 - **Lu en survol** : le contenu à la demande (fichiers listés seulement, pas leur logique), les chemins Windows et Linux (signature de fichiers, prérequis), le système de sauvegarde (voir `script-et-code-de-jeu`, complément).
-- **Non lu** : le format détaillé de l'index d'une archive, le protocole du contenu à la demande, la notarisation d'un jeu, l'effet réel des droits de bac à sable à l'exécution, la lecture du fichier de ligne de commande par le démarrage de bureau, l'installateur de prérequis Windows, l'empaquetage Linux, Android, iOS, Xbox, PlayStation, les chemins de fichiers sources présents dans l'exécutable livré (comparaison avec DEC-067 : aucune vérification faite sur Unreal), le temps réel de chaque étape.
+- **Non lu** : le format détaillé de l'index d'une archive, le protocole du contenu à la demande, la notarisation d'un jeu, l'effet réel des droits de bac à sable à l'exécution, la lecture du fichier de ligne de commande par le démarrage de bureau, l'installateur de prérequis Windows, l'empaquetage Linux, Android, iOS, Xbox, PlayStation, les chemins de fichiers sources présents dans l'exécutable livré (comparaison avec DEC-067 : aucune vérification faite sur l'app de référence), le temps réel de chaque étape.
 - **`[à vérifier]`** : l'effet réel du retrait de symboles (F1), la prise en compte de l'option « sans archive » en Shipping (F13), l'effet de la déclaration « non compatible haute résolution » (F8), le rôle de l'étape de déploiement pour un jeu de bureau, l'élagage de l'index par défaut, la valeur par défaut de la configuration binaire, la notarisation d'un jeu empaqueté.
-- **Lancer Unreal** n'a pas été jugé nécessaire : toutes les affirmations viennent de la lecture.
+- **Lancer de l'app de référence** n'a pas été jugé nécessaire : toutes les affirmations viennent de la lecture.
 - Dépend de : `assets-registre-et-cook`, `assets-chargement-et-streaming`, `shaders-et-pipelines`, `modules-et-build`, `presentation-et-latence`, `script-et-code-de-jeu`.
 
 ## 16. Actions et états pilotables

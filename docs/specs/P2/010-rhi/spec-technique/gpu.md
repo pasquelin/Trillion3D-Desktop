@@ -110,7 +110,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | La réalisation WebGPU (chemin 2 de l'export) | `export-web-webgpu.md` (P8b, DEC-215) ; ce design en écrit le contrat et le profil simulé (§3.24) |
 | Les panneaux de l'éditeur | P3b, P8 (« Dans l'éditeur », §9) |
 
-**En quoi ce système fait mieux qu'Unreal.** Unreal est le minimum (DEC-069). Cette couche
+**En quoi ce système fait mieux que l'app de référence.** L'app de référence est le minimum (DEC-069). Cette couche
 ne dessine rien : elle apporte à C-10 (plus d'images par seconde) par le coût processeur de
 la soumission, par le placement des barrières, par la mémoire de tuile et par l'asynchrone
 quand un banc le montre gagnant ; à C-11 (image plus belle), elle n'enlève rien (mêmes formats, mêmes précisions,

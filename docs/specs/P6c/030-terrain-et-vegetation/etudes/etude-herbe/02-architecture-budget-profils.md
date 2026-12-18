@@ -37,12 +37,12 @@ Tout est lu au démarrage, aucun trait supposé : taille de groupe, mémoire par
 
 ### 3.3 La combinaison qui bat l'existant (inférence)
 
-1. **Sans mémoire par brin** (Ghost of Tsushima, Yōtei, Horizon) mais **sans relecture par le processeur** (Yōtei et l'herbe d'Unreal en font une).
-2. **Tri en deux étages**, tuile puis brin, avec **occlusion** (Jahrmann ; absent de la démo étudiée et de l'herbe d'Unreal).
-3. **LOD continu emboîté**, couverture constante, élargissement sous le pixel : aucun saut ; Unreal crée et détruit des composants.
+1. **Sans mémoire par brin** (Ghost of Tsushima, Yōtei, Horizon) mais **sans relecture par le processeur** (Yōtei et l'herbe de l'app de référence en font une).
+2. **Tri en deux étages**, tuile puis brin, avec **occlusion** (Jahrmann ; absent de la démo étudiée et de l'herbe de l'app de référence).
+3. **LOD continu emboîté**, couverture constante, élargissement sous le pixel : aucun saut ; l'app de référence crée et détruit des composants.
 4. **Une seule écriture dans le tampon de surfaces du moteur** : l'herbe reçoit ombres, brouillard, ciel, indirect et TAA comme le reste, sans passe d'éclairage à part.
-5. **Contre-jour réel avec ombre de transmission** (le minimum d'Unreal), plus **couleur du sol à la racine** et **lumière indirecte prise au sol** (Lumen y échoue sur l'herbe, **rapporté**).
-6. **Vent et interaction partagés, en temps réel, sans effet sur les ombres lointaines** (Unreal : pas de champ natif).
+5. **Contre-jour réel avec ombre de transmission** (le minimum de l'app de référence), plus **couleur du sol à la racine** et **lumière indirecte prise au sol** (Lumen y échoue sur l'herbe, **rapporté**).
+6. **Vent et interaction partagés, en temps réel, sans effet sur les ombres lointaines** (l'app de référence : pas de champ natif).
 7. **Même générateur pour le jeu et le cinéma** : la différence est un jeu de réglages et un ou deux étages en plus (3.5).
 
 **Ce qui reste un pari** : la part de brins écartée par l'occlusion sur nos scènes ; le coût de la compaction sur Apple ; le débit des petits triangles sur GPU à tuiles ; le semis emboîté ; le « garder avec une probabilité égale à la largeur » ; la couche d'ombre figée de 10 à 30 m ; mesh shaders contre indirect.
@@ -55,7 +55,7 @@ Tout est lu au démarrage, aucun trait supposé : taille de groupe, mémoire par
 | jusqu'à `sward.shadow.static_distance` (départ 30 m) | les brins en **pose de repos** (sans vent), gardés en cache | non : jamais invalidé par le vent |
 | au-delà | **ombres de contact** en espace écran + occlusion de base | — |
 
-Raisons : Book of the Dead coupe la projection de la petite végétation vers 15 m (source) ; Ghost of Tsushima juge l'ombre complète trop chère (rapporté) ; RDR2 : réglage coûteux au maximum (guide tiers). Les seuils en mètres sont des **réglages**, pas des constantes. Au changement de vent ou de soleil, **seules** les pages touchées sont invalidées ; la décision « vent dans l'ombre » est quantifiée en puissances de 2 pour ne pas vaciller d'une image à l'autre (idée lue dans le source d'Unreal, **source** : session de l'audit).
+Raisons : Book of the Dead coupe la projection de la petite végétation vers 15 m (source) ; Ghost of Tsushima juge l'ombre complète trop chère (rapporté) ; RDR2 : réglage coûteux au maximum (guide tiers). Les seuils en mètres sont des **réglages**, pas des constantes. Au changement de vent ou de soleil, **seules** les pages touchées sont invalidées ; la décision « vent dans l'ombre » est quantifiée en puissances de 2 pour ne pas vaciller d'une image à l'autre (idée lue dans le source de l'app de référence, **source** : session de l'audit).
 
 ### 3.5 Le mode cinéma (inférence)
 

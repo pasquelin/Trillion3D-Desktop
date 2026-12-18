@@ -71,10 +71,10 @@ pub struct Mutant { pub name: &'static str, pub form: MutantForm, pub turns_red:
 
 | | **Mire** (`t3dd_test_scenes`) | **Banc** (`bench/<nom>`) | **Scène de comparaison** (`bench/cmp-*`) |
 |---|---|---|---|
-| sa question | « ce phénomène est-il juste ? » | « combien coûte, sur cette machine ? » | « fait-on mieux qu'Unreal ? » |
-| son monde | fait par du code, un phénomène | celui qu'il mesure ; **il prend le monde d'une mire quand il en existe un** (pas de second monde du même sujet) | reconstruite à l'identique dans Unreal 5.8 : des assets, une trajectoire, pas un monde par code |
+| sa question | « ce phénomène est-il juste ? » | « combien coûte, sur cette machine ? » | « fait-on mieux que l'app de référence ? » |
+| son monde | fait par du code, un phénomène | celui qu'il mesure ; **il prend le monde d'une mire quand il en existe un** (pas de second monde du même sujet) | reconstruite à l'identique dans l'app de référence : des assets, une trajectoire, pas un monde par code |
 | son verdict | vert ou rouge, avec un chiffre ; prouvé par un mutant | un résultat JSON publié, sa médiane et sa dispersion ; un seuil quand un critère en donne un | C-10 (plancher, cible), C-11 dès P3c |
-| où il tourne | partout pour les comptes et les images (CI comprise, sur les backends logiciels) ; sur une vraie machine et son écran pour la cadence et la latence (chiffres publiés : la machine de mesure) | sur la machine de mesure seulement | sur la machine de mesure, avec Unreal |
+| où il tourne | partout pour les comptes et les images (CI comprise, sur les backends logiciels) ; sur une vraie machine et son écran pour la cadence et la latence (chiffres publiés : la machine de mesure) | sur la machine de mesure seulement | sur la machine de mesure, avec l'app de référence |
 | qui le lance | la commande `test_scenes.run` (une mire) ou `test_scenes.batch.run` (une série, §3.8), l'étape `mires` de `tools/check.sh`, ou le banc `bench/mires` (qui n'appelle que `test_scenes.batch.run`) | sa commande, un banc à la fois | sa commande |
 
 Ce que cela donne sans doublon :
@@ -103,7 +103,7 @@ Ce que cela donne sans doublon :
   (`ordonnanceur.md` §3.7).
 - **`scale-render`** et `bench/rendu-1m-instances` (C-S1) partagent un monde : celui de la mire,
   pris par le banc.
-- **Les `cmp-*`** ne prennent aucune mire : leurs scènes doivent exister dans Unreal.
+- **Les `cmp-*`** ne prennent aucune mire : leurs scènes doivent exister dans l'app de référence.
 
 ### 3.4 Les mesures
 
@@ -120,7 +120,7 @@ banc ou design qui en a besoin le prend là (DEC-072), y compris le banc de cali
 | **le jumeau** : même mire, même mouvement, mêmes bruits, la signature de l'objet cachée jusqu'à l'arrêt | traînée d'une passe qui garde son histoire dans les boîtes de l'objet (lissage temporel, ombre de contact) | dès la passe |
 | **le monde frais** : un monde construit directement à la pose lue, qui n'a jamais bougé, rendu par les mêmes passes | traînée d'une passe qui porte l'objet plus loin que ses boîtes (lumière indirecte, ombres en cache, reflets) | dès la passe |
 
-Le rendu hors temps réel d'Unreal (DEC-075) n'est **pas** une vérité de mire : il juge C-11 aux
+Le rendu hors temps réel de l'app de référence (DEC-075) n'est **pas** une vérité de mire : il juge C-11 aux
 `cmp-*`.
 
 #### 3.4.2 Le travail compté, et ses trois lois

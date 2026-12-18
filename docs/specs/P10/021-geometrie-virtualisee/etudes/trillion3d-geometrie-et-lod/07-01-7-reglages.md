@@ -90,7 +90,7 @@ Réglages de l'approximation (`approximation`), en bref : `voxelClamp` 64–1290
 | `hlodWarmupTextureScale`, `hlodWarmupTextureClamp` | | 2 ; 2048 | |
 | `geometryPoolBytes`, `texturePoolBytes`, `world.budget.gpu` | | 512 Mio, 512 Mio, 2 007 Mio | |
 
-**Liens avec le niveau de qualité** : seul `cutViewDistanceScale` suit les niveaux : `smooth` 0,4, `balanced` 0,6, `fine` 0,8, `max` 1 (le défaut, rien d'écrit) et `cinematic` 10 (`qualityLevels.ts`). Ces échelles sont de classe 1, reprises d'Unreal (12.0) ; les noms de niveaux sont de classe 2 (étude des niveaux de rendu, 10.0). Le seuil `pixelError` a ses préréglages propres (`source`, `high`, `balanced`). Le
+**Liens avec le niveau de qualité** : seul `cutViewDistanceScale` suit les niveaux : `smooth` 0,4, `balanced` 0,6, `fine` 0,8, `max` 1 (le défaut, rien d'écrit) et `cinematic` 10 (`qualityLevels.ts`). Ces échelles sont de classe 1, reprises de l'app de référence (12.0) ; les noms de niveaux sont de classe 2 (étude des niveaux de rendu, 10.0). Le seuil `pixelError` a ses préréglages propres (`source`, `high`, `balanced`). Le
 benchmark matériel (`auto`) choisit un niveau mais n'a pas été lu en détail `[à vérifier]`.
 
 ---

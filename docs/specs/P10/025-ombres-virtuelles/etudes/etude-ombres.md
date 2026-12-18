@@ -10,7 +10,7 @@ Chaque affirmation porte une marque : **source** (page, présentation ou papier 
 **inférence** (mon raisonnement pour notre moteur) ou **non vérifié** (résumé, mémoire ou
 page inaccessible). Aucun chiffre n'est une mesure de notre moteur. Les chiffres de
 Trillion3D (le moteur web du mainteneur) sont donnés comme tels : ce sont des notions, pas
-des plafonds, et ce moteur tient ses cartes virtuelles d'Unreal (DEC-071, DEC-060).
+des plafonds, et ce moteur tient ses cartes virtuelles de l'app de référence (DEC-071, DEC-060).
 
 Un mot d'avance sur ce que cette étude ne contient pas : **aucun coût en millisecondes
 publié pour les cartes d'ombre virtuelles elles-mêmes n'a été trouvé** (voir la

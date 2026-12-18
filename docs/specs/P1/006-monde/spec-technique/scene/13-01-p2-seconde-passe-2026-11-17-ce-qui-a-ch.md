@@ -17,7 +17,7 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 | A5 les cœurs | les travaux de décodage, de résolution et de préparation sont **écrits en pas**, reprenables, sans entrée-sortie, `should_yield()` à chaque objet, sous `task.background_step_budget_fraction` (`ordonnanceur.md` §3.13) : les workers de frame les prennent entre deux exécutions ; gros blocs à la famille de service | §3.12, §5 |
 | B1 un document, plusieurs pistes | le document vit dans le **monde de sa piste d'édition** (ressource privée) ; ligne définitive de `commandes.md` §3.15 écrite ; la commande nomme sa piste dans l'enveloppe (piste principale par défaut, `scene.wrong_track` sinon) ; les autres mondes reçoivent des **paquets** comme **suites internes** dans leur file datée, ce qui les inscrit au relevé des appels et les rejoue à leur pas ; accès à la ressource par fermeture (`with_resource_mut`), en trois temps sans allocation | §3.11, §3.15, §4, §5, §9, §11 |
 | B2 ajouter un champ | un champ ajouté ou retiré ne demande pas de version : défaut pris à la lecture, signalé, gravé au prochain enregistrement ; seule une conversion que la lecture ne peut pas deviner demande une version et un pas ; gestes comptés ; le contrôle de `ecs.md` est resserré (accepté) | §3.5, §3.7, §1, §11 |
-| B3 relire le texte ; ouvrir mieux qu'Unreal | cache local pesé : attendu de P4 (le cook), clé définie ici ; banc annoncé `bench/cmp-scene-files` (B9) : plancher strictement plus rapide qu'Unreal, cible le double | §3.12, §12, §1 |
+| B3 relire le texte ; ouvrir mieux que l'app de référence | cache local pesé : attendu de P4 (le cook), clé définie ici ; banc annoncé `bench/cmp-scene-files` (B9) : plancher strictement plus rapide que l'app de référence, cible le double | §3.12, §12, §1 |
 | B4 durabilité sous macOS | lue dans le source de la bibliothèque standard (1.99.1) : `sync_all` et `sync_data` font `F_FULLFSYNC` ; page `fcntl(2)` : vidange complète du disque et barrière ; trois valeurs de `scene.save.sync`, dont `once` par `rustix` ; la durabilité d'un renommage reste à vérifier dans la documentation d'Apple | §3.13, §10 |
 | réservation des handles (`ecs.md` §13) | **réservation d'avance** (`World::reserve_entities` au nœud S4), pas les références locales : le travail réfléchi reste hors de la frame, l'aller et retour n'est qu'un délai, une fois par chargement | §3.11, §3.12, §11 |
 
@@ -180,7 +180,7 @@ Il ne reste aucun point à accorder avec un autre design de P1. Ce qui attend en
 |-------|-----------------|
 | le format de lecture (TOML ou JSON Lines), le lecteur (`toml_parser` ou le nôtre), le formateur des flottants, le grain des tranches, la fusion, la taille des tranches, la synchronisation (`full` ou `once`) | **tranchés par la mesure** du banc préparatoire `prep-scene-formats` (§12, « Résultats ») : TOML, `toml_parser` avec `simd`, `ryu` pour les `f32` et `zmij` ailleurs (DEC-221), 1 Mio, ordre de la hiérarchie, 256 tranches, `full` ; les quatre lectures de règle sont tranchées par le mainteneur (questions 8 à 11, DEC-125, DEC-221) |
 | les vitesses (ouverture, édition, enregistrement, mémoire par objet, compositions, travail en pas) et le délai de la réservation | une **mesure** : `bench/scene-document`, B1 à B8 et B10 ; à trancher par la mesure, avec leur défaut (§13, TM-S12 et TM-S14) |
-| ouvrir plus vite qu'Unreal | une **mesure** : `bench/cmp-scene-files`, B9, sur les scènes de comparaison de P3 (§13, TM-S13) |
+| ouvrir plus vite que l'app de référence | une **mesure** : `bench/cmp-scene-files`, B9, sur les scènes de comparaison de P3 (§13, TM-S13) |
 | le module au choix plutôt qu'au socle | **tranché** par le mainteneur (question 1, DEC-108) |
 | les autres choix par défaut (valeurs gravées, apparition progressive, annulation d'un pas précis, dernière écriture qui gagne, une seule tranche par défaut, champ ajouté sans version) | **tranchés** par le mainteneur (questions 2 à 7, DEC-108) |
 | la durabilité d'un renommage sur APFS après synchronisation du dossier | la **documentation d'Apple** (aucun banc ne la prouve) |
@@ -365,7 +365,7 @@ design applique en attendant ; aucune ne change un chiffre, chacune dit sur quoi
 ### Ce qui n'a pas pu être vérifié
 
 - **Les vitesses dans le moteur** : la lecture et l'écriture du format sont mesurées, mais hors du
-  moteur (banc préparatoire, §12) ; la projection, l'ouverture face à Unreal et le décodage par la
+  moteur (banc préparatoire, §12) ; la projection, l'ouverture face à l'app de référence et le décodage par la
   réflexion ne le sont pas : leurs chiffres sont des propositions ou des seuils, en attente des
   bancs annoncés (`bench/scene-document`, `bench/cmp-scene-files`).
 - **La fusion par git** de la forme canonique est mesurée (Q-SC5, `git` 2.54.0) sur des ajouts et
@@ -392,6 +392,6 @@ design applique en attendant ; aucune ne change un chiffre, chacune dit sur quoi
   pas essayée par ce design.
 - **Unity** : la perte de surcharges quand la cible est renommée ou déplacée dans la source n'est
   rapportée que par une source tierce ; le design n'en dépend pas.
-- **Les tailles d'un objet de jeu dans un jeu Unreal cuit** (spec, `[à vérifier]`) : la comparaison de
+- **Les tailles d'un objet de jeu dans un jeu de l'app de référence cuit** (spec, `[à vérifier]`) : la comparaison de
   B4 porte sur l'éditeur, comme le relevé de la spec ; B9 mesurera l'ouverture en jeu des deux côtés.
 

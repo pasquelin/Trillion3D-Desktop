@@ -7,7 +7,7 @@ Index : [trillion3d-niveaux-de-rendu.md](../trillion3d-niveaux-de-rendu.md)
 valeurs viennent de `QUALITY_LEVELS`. La colonne « Famille » est la famille de réglages (`world.<famille>`).
 
 > **Avertissement général (DEC-071).** Ces tables sont des constats de Trillion3D. La plus grande part de
-> leurs valeurs vient des rangées d'Unreal (le code les appelle « la référence », et le dit dans les
+> leurs valeurs vient des rangées de l'app de référence (le code les appelle « la référence », et le dit dans les
 > commentaires de chaque famille de réglages) : elles sont de classe 1, elles ne se reprennent pas, ni par
 > commodité ni comme point de départ. Les rares valeurs de classe 3 (écarts déclarés du mainteneur) sont
 > nommées dans la note de leur table. Chaque table porte sa propre note de provenance, et la table 10.0
@@ -16,7 +16,7 @@ valeurs viennent de `QUALITY_LEVELS`. La colonne « Famille » est la famille de
 ### 2.1 Distance d'affichage et géométrie (`viewDistance`)
 
 > Provenance : les échelles 0,4 / 0,6 / 0,8 / 1 et la valeur 10 de `cinematic` sont celles de la référence
-> (Unreal) selon le code, qui parle de sa « dernière rangée ». Elles ne se reprennent pas.
+> (l'app de référence) selon le code, qui parle de sa « dernière rangée ». Elles ne se reprennent pas.
 
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
 |---|---|---|---|---|---|---|
@@ -35,7 +35,7 @@ valeurs viennent de `QUALITY_LEVELS`. La colonne « Famille » est la famille de
 ### 2.2 Anticrénelage temporel (`edgeSmoothing`)
 
 > Provenance : le message du commit `81a7a3f50b` (20 octobre 2026) dit que la passe temporelle suit les passes
-> de la référence (Unreal), avec des niveaux de qualité ; le commentaire du code les appelle « les niveaux
+> de la référence (l'app de référence), avec des niveaux de qualité ; le commentaire du code les appelle « les niveaux
 > d'échelonnement 0 à 3 » de l'anticrénelage, et dit que chaque réglage de la passe a le défaut de la
 > référence. **Classe 1** : les niveaux, leurs boutons et l'écart de `cinematic` (l'historique en
 > demi-flottants) ne se reprennent pas. **Classe 2** : les noms `low`, `medium`, `high`, `max` (étiquettes
@@ -93,7 +93,7 @@ différence d'origine, un préfiltre, n'a pas de réglage.
 - Le pool est de 4096 pages au défaut ; 8192 demande une liaison de 512 Mio, et un appareil qui en accorde
   moins reçoit le plus grand pool qui tient.
 - Les nombres de rayons d'ombre valent 0 partout : aucun lancer de rayons d'ombre par défaut (écart déclaré du mainteneur).
-- Provenance : le commentaire de la table des réglages d'ombre dit que chaque réglage porte le nombre de la référence (Unreal) et les rangées de ses niveaux (`smooth` la première, `max` la quatrième, `cinematic` la cinquième), et que, quand le défaut de la référence diffère de la quatrième rangée, le défaut du réglage est celui de la rangée. **Classe 1** : les rangées de cette table, **pool de 4 096 pages compris** (la quatrième rangée ; l'arrondi en rangées de 128 pages est dit « règle de la référence »). **Classe 3**, écarts déclarés du mainteneur : les biais de résolution locaux dès `balanced` (30 octobre), le biais directionnel de `fine` (1er novembre), aucun rayon d'ombre par défaut (§ 8, § 10.0). Rien ne s'en reprend d'autre que la leçon des écarts.
+- Provenance : le commentaire de la table des réglages d'ombre dit que chaque réglage porte le nombre de la référence (l'app de référence) et les rangées de ses niveaux (`smooth` la première, `max` la quatrième, `cinematic` la cinquième), et que, quand le défaut de la référence diffère de la quatrième rangée, le défaut du réglage est celui de la rangée. **Classe 1** : les rangées de cette table, **pool de 4 096 pages compris** (la quatrième rangée ; l'arrondi en rangées de 128 pages est dit « règle de la référence »). **Classe 3**, écarts déclarés du mainteneur : les biais de résolution locaux dès `balanced` (30 octobre), le biais directionnel de `fine` (1er novembre), aucun rayon d'ombre par défaut (§ 8, § 10.0). Rien ne s'en reprend d'autre que la leçon des écarts.
 - Chaque unité de biais de résolution sous 0 double la résolution. Les biais « en mouvement » s'appliquent
   à une lumière qui bouge ou vient d'être créée, avec retour au biais de repos en 10 images
   (`shadowLightActiveFrameCount`).
@@ -103,7 +103,7 @@ différence d'origine, un préfiltre, n'a pas de réglage.
 ### 2.4 Lumière indirecte, sondes, cache de surface (`indirectLight`)
 
 > Provenance : les commentaires du code disent que les niveaux des sondes d'écran et du cache de surface sont
-> « les rangées d'échelonnement de la référence » (Unreal), de la plus basse rangée de l'éclairage global à
+> « les rangées d'échelonnement de la référence » (l'app de référence), de la plus basse rangée de l'éclairage global à
 > sa rangée cinématique, et que les niveaux des reflets sont les rangées d'échelonnement de ses reflets.
 > **Classe 1** : ces rangées et leurs valeurs ne se reprennent pas. **Classe 3** : les niveaux `balanced` et
 > `fine` de reflets en `high`, un cran au-dessus de la rangée de la référence, écarts mesurés par le
@@ -209,7 +209,7 @@ de marche, 70 sondes. `cinematic` : résolution de tracé 4, sonde de 16 texels,
 ### 2.5 Textures et mémoire (`textures`)
 
 > Provenance : le commentaire du code dit que ces niveaux sont les rangées 0 à 2 de la qualité des textures
-> de la référence (Unreal), les rangées haute et `cinematic` gardant les défauts. Ne se reprennent pas.
+> de la référence (l'app de référence), les rangées haute et `cinematic` gardant les défauts. Ne se reprennent pas.
 
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
 |---|---|---|---|---|---|---|
@@ -225,7 +225,7 @@ la taille des pools mémoire ni la résolution des textures** : cela relève des
 ### 2.6 Post-traitement (`imageEffects`)
 
 > Provenance : les commentaires du code disent, famille par famille, que chaque réglage a le défaut de la
-> référence (Unreal) et que les niveaux écrivent ses propres rangées d'échelonnement : le bloom (nombre de
+> référence (l'app de référence) et que les niveaux écrivent ses propres rangées d'échelonnement : le bloom (nombre de
 > flous gaussiens 3 / 3 / 4 / 5 / 6, « la dernière rangée de la référence » pour `cinematic`), le flou
 > gaussien, le flou de mouvement (échantillons 4 / 8 / 12 / 16), la profondeur de champ, la courbe filmique
 > et ses réglages, l'occlusion ambiante, l'étalonnage. **Classe 1** pour toute la table : elle ne se
@@ -278,7 +278,7 @@ la taille des pools mémoire ni la résolution des textures** : cela relève des
 ### 2.7 Ciel, atmosphère, translucides, sous-surface (`effects`)
 
 > Provenance : le code dit que les niveaux du ciel sont les rangées 0, 1, 2 et la cinquième de la référence
-> (Unreal), que les niveaux du volume de translucidité sont ses rangées d'effets 0 et 1 (24 et 32), et que
+> (l'app de référence), que les niveaux du volume de translucidité sont ses rangées d'effets 0 et 1 (24 et 32), et que
 > ceux de la diffusion sous la surface sont ses propres rangées. **Classe 1** pour toute la table : elle ne
 > se recopie pas.
 
@@ -310,7 +310,7 @@ translucidité (`smooth` et `balanced` seuls) et quatre réglages de la diffusio
 ### 2.8 Végétation (`foliage`)
 
 > Provenance : groupe, noms de réglages et valeurs 0 / 0,4 / 0,8 repris du groupe de qualité de végétation
-> d'Unreal (message du commit `50653f063e`, et commentaire du code : « les rangées de la référence »). Ils ne
+> de l'app de référence (message du commit `50653f063e`, et commentaire du code : « les rangées de la référence »). Ils ne
 > se reprennent pas ; seule la mécanique (une densité qui n'écrit que les copies concernées) est une notion.
 
 | Réglage | Famille | smooth | balanced | fine | max (défaut) | cinematic |
@@ -327,9 +327,9 @@ translucidité (`smooth` et `balanced` seuls) et quatre réglages de la diffusio
 ### 2.9 Particules
 
 > Provenance : le message du commit `74ce5e6b0c` (10 novembre 2026) dit que la part de débit par niveau de
-> qualité reprend le mécanisme d'échelle de nombre d'émissions du système de particules d'Unreal, et celui de
+> qualité reprend le mécanisme d'échelle de nombre d'émissions du système de particules de l'app de référence, et celui de
 > `c6adb51d7d` que la coupe par distance reprend sa mise à l'échelle par appareil. Ce sont des mécanismes
-> d'origine Unreal : l'idée d'une part par niveau peut s'étudier ; ni les noms ni l'exemple chiffré ne se
+> d'origine de l'app de référence : l'idée d'une part par niveau peut s'étudier ; ni les noms ni l'exemple chiffré ne se
 > reprennent.
 
 Les particules n'ont pas de groupe. Chaque émetteur peut porter une table `qualityShare` : la part de son

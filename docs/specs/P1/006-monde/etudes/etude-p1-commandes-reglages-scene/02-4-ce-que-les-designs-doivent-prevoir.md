@@ -159,7 +159,7 @@ Lues le 2026-11-18, sauf mention.
 - Unity, sérialisation YAML des préfabriqués : https://docs.unity.com/en-us/engine/current/manual/working-with-scenes/text-scene-format/yaml-prefab-serialization ; fusion intelligente : https://docs.unity.com/en-us/engine/6000.6/manual/get-started/project-configuration/version-control/smart-merge
 - OpenUSD, versions : https://aousd.org/blog/announcing-openusd-v26-08-key-features-and-improvements/ ; https://aousd.org/blog/openusd-v26-03/
 - Bevy 0.20 (2026-10-08) : https://bevy.org/news/bevy-0-20/ ; Bevy 0.19 : https://bevy.org/news/bevy-0-19/
-- Unreal, un fichier par acteur : https://dev.epicgames.com/documentation/unreal-engine/one-file-per-actor-in-unreal-engine
+- l'app de référence, un fichier par acteur : https://dev.epicgames.com/documentation/unreal-engine/one-file-per-actor-in-unreal-engine
 - Mergiraf : https://mergiraf.org/ ; https://mergiraf.org/conflicts.html ; https://docs.rs/crate/mergiraf/latest (0.20.0, 2026-09-26, GPL-3.0)
 - Projet Cambria : https://www.inkandswitch.com/cambria
 - Brouillon IETF de fusion JSON : https://ftp.sparcs.org/ietf/draft-jurkovikj-json-three-way-merge-00.html

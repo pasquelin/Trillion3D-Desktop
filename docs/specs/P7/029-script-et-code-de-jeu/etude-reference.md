@@ -6,12 +6,12 @@
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
-| **Modules UE parcourus** | Core, CoreUObject, Engine, BlueprintRuntime, Projects, UMG, KismetCompiler, Kismet, UnrealEd ; en survol : plugins Python Script, Modular Gameplay (descripteurs) |
+| **Modules UE parcourus** | Core, CoreUObject, Engine, BlueprintRuntime, Projects, UMG, KismetCompiler, Kismet, l'app de référenceEd ; en survol : plugins Python Script, Modular Gameplay (descripteurs) |
 | **Design associé** | `docs/design/code-de-jeu.md` (fondé sur cette spec) ; `docs/design/application-native.md` attendu par le brief P7, **sans base de lecture ici** (voir section 15) |
 
 ## 1. Périmètre
 
-Cette spec décrit comment la logique de jeu est écrite, compilée, exécutée et itérée dans Unreal, par ses deux voies : Blueprint (graphes visuels compilés en code d'octets, exécutés par une machine virtuelle) et les modules de jeu natifs (C++ compilé, chargé comme un module du moteur).
+Cette spec décrit comment la logique de jeu est écrite, compilée, exécutée et itérée dans l'app de référence, par ses deux voies : Blueprint (graphes visuels compilés en code d'octets, exécutés par une machine virtuelle) et les modules de jeu natifs (C++ compilé, chargé comme un module du moteur).
 
 Décision du mainteneur, postérieure au brief : le moteur Rust n'aura ni Blueprint, ni script visuel, ni C++ ; tout, jeux compris, s'écrit en Rust. Cette spec ne sert donc pas à reproduire Blueprint. Elle sert à **inventorier les besoins** que Blueprint et le code de jeu natif couvrent, pour qu'une approche tout-Rust les couvre aussi. La section 14 en tire des exigences, sans solution.
 
@@ -21,7 +21,7 @@ Hors lecture : l'animation pilotée par Blueprint (au-delà du drapeau d'exécut
 
 ## 2. Rôle du système
 
-Dans Unreal, la logique de jeu est le code que les créateurs écrivent par-dessus le moteur. Le système :
+Dans l'app de référence, la logique de jeu est le code que les créateurs écrivent par-dessus le moteur. Le système :
 
 - **réagit** aux événements du moteur et du jeu (début de jeu, tick, contacts, entrées, fin de vie) en exécutant la logique attachée à un objet ;
 - **assemble** des objets de jeu à partir de composants, avec un script de construction exécuté à la création ;
@@ -265,7 +265,7 @@ Constats de lecture, pas mesures.
 - **Nommer les liaisons par chaîne.** Par héritage de la sérialisation des délégués.
 - **Découverte des sous-systèmes par parcours des classes.** Inévitable dans un modèle réfléchi, évitable ailleurs.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **L'ergonomie de la logique d'événements.** Une logique peut être branchée sur un événement du moteur sans toucher au code natif : le natif expose des points d'insertion, le script les complète.
 - **La séparation donnée / logique.** Un objet sans comportement est de la donnée qui ne se compile pas : le compilateur écarte les Blueprints « données seules » du processus de compilation.
@@ -302,7 +302,7 @@ Chaque exigence est un besoin que Blueprint ou le code de jeu natif couvre aujou
 - **EX-13 Cadre de jeu.** Un découpage des responsabilités (session, règles, état partagé, joueur, personnage) que la logique de jeu étend sans réécrire le moteur.
 - **EX-14 Enregistrement du code de jeu.** Un projet déclare ses unités de code, leur phase de chargement et leurs plateformes ; le moteur les découvre sans parcours coûteux au démarrage.
 - **EX-15 Frontière moteur / jeu.** La frontière doit être explicite : ce que le jeu peut appeler, ce qu'il peut redéfinir, ce qui lui est interdit.
-- **EX-16 Itération.** Le temps entre une modification de logique et son effet en jeu en cours doit être défini et borné, avec un seuil proposé par le design pour la logique fréquemment retouchée (le critère de build incrémental C-1, moins de 5 s, en est le plancher) ; aucun chiffre de ce que fait Unreal n'a été lu pour le code natif ; un changement de disposition de données a un comportement documenté.
+- **EX-16 Itération.** Le temps entre une modification de logique et son effet en jeu en cours doit être défini et borné, avec un seuil proposé par le design pour la logique fréquemment retouchée (le critère de build incrémental C-1, moins de 5 s, en est le plancher) ; aucun chiffre de ce que fait l'app de référence n'a été lu pour le code natif ; un changement de disposition de données a un comportement documenté.
 - **EX-17 Débogage.** Points d'arrêt, pas à pas, inspection de variables, trace des appels et des erreurs, avec saut vers la source fautive ; le jeu en pause ne doit pas corrompre l'état.
 - **EX-18 Erreurs d'exécution.** Une erreur de logique de jeu doit être détectée, signalée avec sa source et son contexte, et **bornée dans ses effets**. Résultat à garantir : une logique de jeu qui ne rend pas la main (boucle sans fin, récursion sans fin, calcul démesuré) est détectée et contenue, **y compris dans un jeu livré** ; le moyen appartient au design.
 - **EX-19 Isolation.** Une erreur de logique de jeu ne doit pas pouvoir emporter l'éditeur ; un contenu non fiable (mod) doit s'exécuter avec des droits restreints, déclarés et révocables.

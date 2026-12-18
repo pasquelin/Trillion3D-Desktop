@@ -60,13 +60,13 @@ final, point 5). Un système ne peut pas envoyer une écriture de réglage : ref
 (question 6 de `reglages.md`, tranchée par le mainteneur : le code du jeu ne change pas un
 réglage en pleine partie, DEC-108).
 
-Ce qui fait défaut chez Unreal et ce qui le remplace : une pile mémoire dont une donnée
+Ce qui fait défaut chez l'app de référence et ce qui le remplace : une pile mémoire dont une donnée
 peut survivre à sa marque sans que rien ne le voie (`MEM-F6`, CL-12) ; ici c'est une erreur
 de compilation.
 
 ### 6.2 Rien ne dépend de « la bonne opération »
 
-Chez Unreal le sort d'un tableau réutilisé dépend de l'opération employée (`MEM-F2`, CL-4).
+Chez l'app de référence le sort d'un tableau réutilisé dépend de l'opération employée (`MEM-F2`, CL-4).
 Ici, les conteneurs de frame et les conteneurs gardés **n'ont qu'une opération pour se
 vider**, `recycle`, qui garde la capacité. Aucun seuil de rétrécissement, aucune opération
 qui libère par effet de bord. La capacité ne baisse que par `release_capacity`, que seule

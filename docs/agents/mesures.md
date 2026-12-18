@@ -26,7 +26,7 @@ ne vaut rien.
 
 - **Trois repères par chiffre** : la machine, la commande exacte, le commit.
 - **Un banc à la fois.** Rien d'autre ne tourne sur la machine : ni un autre agent qui
-  compile, ni Unreal, sauf quand c'est lui qu'on mesure. Exception pour les bancs préparatoires
+  compile, ni de l'app de référence, sauf quand c'est lui qu'on mesure. Exception pour les bancs préparatoires
   de P1 (DEC-103) : d'autres sessions du mainteneur peuvent travailler sur la machine ;
   la mesure part quand même, relève la charge avant et après, et la fiche le dit
   (« machine pas au repos », de combien).
@@ -53,35 +53,35 @@ livraison »). Tu ne fais pas cette relecture toi-même.
 Si la relecture corrige un banc, tu le relances et tu remplaces ses chiffres : un chiffre
 sorti d'un banc corrigé depuis ne se publie pas.
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 À partir de P3. La scène est décrite dans la fiche du banc assez précisément pour être
-reconstruite à l'identique dans Unreal 5.8. Mêmes réglages d'affichage des deux côtés.
-Tu mesures Unreal comme tu mesures le moteur : même protocole, mêmes conditions.
+reconstruite à l'identique dans l'app de référence. Mêmes réglages d'affichage des deux côtés.
+Tu mesures de l'app de référence comme tu mesures le moteur : même protocole, mêmes conditions.
 
-Tu rappelles dans le rapport que la comparaison se fait sur Mac, où le backend d'Unreal
+Tu rappelles dans le rapport que la comparaison se fait sur Mac, où le backend de l'app de référence
 est moins complet qu'ailleurs : un écart mesuré ici ne se transpose pas tel quel à une
 autre plateforme.
 
 Les deux moteurs rendent les mêmes fonctions. Tant que le moteur n'a ni ombres, ni ciel,
-ni post-traitement (jusqu'à P3c, DEC-065), Unreal est réglé sans eux ; la fiche du banc
-liste les réglages d'Unreal qui le garantissent, et le rapport le rappelle.
+ni post-traitement (jusqu'à P3c, DEC-065), l'app de référence est réglé sans eux ; la fiche du banc
+liste les réglages de l'app de référence qui le garantissent, et le rapport le rappelle.
 
-### Unreal est le minimum (DEC-069)
+### L'app de référence est le minimum (DEC-069)
 
 Pour chaque scène `cmp-*`, tu publies deux choses, et tu les lis ensemble :
 
-- **C-10** : le rapport entre les images par seconde du moteur et celles d'Unreal, en
+- **C-10** : le rapport entre les images par seconde du moteur et celles de l'app de référence, en
   moyenne et sur le 1 % le plus lent. Le plancher est « strictement plus » ; la cible est
   le double. Tu dis si le plancher est tenu, si la cible est atteinte, et sinon ce qui
   manque.
 - **C-11** : l'écart de chaque moteur à la même image de référence, et la stabilité d'une
   image à l'autre, avec la mesure arrêtée par `image-finale.md`. La référence est le rendu
-  hors temps réel d'Unreal sur la même scène (DEC-075). Tu le mesures en P3c, P6 et P10, et en P3d et P6c, dont les briefs le demandent
+  hors temps réel de l'app de référence sur la même scène (DEC-075). Tu le mesures en P3c, P6 et P10, et en P3d et P6c, dont les briefs le demandent
   (DEC-074). Ailleurs tu écris « non mesuré », tu publies les captures côte à côte, et tu
   lis C-10 face au dernier C-11 mesuré. Quand C-11 est manqué, C-10 l'est aussi.
 
-Unreal est mesuré dans son meilleur réglage raisonnable pour la scène, écrit dans la fiche
+L'app de référence est mesuré dans son meilleur réglage raisonnable pour la scène, écrit dans la fiche
 du banc : tu ne le brides jamais pour faire gagner le moteur. Même résolution de sortie des
 deux côtés ; aucune image interpolée ne compte. Plus d'images par seconde pour une image
 moins belle s'écrit « manqué ».

@@ -130,7 +130,7 @@ et un message qui dit quoi corriger. Sans client connecté, aucun fil ni aucune 
 **À quoi ça sert.** C'est ce que l'éditeur ouvre et enregistre, et ce que le jeu charge ; les commandes
 et l'annulation le modifient.
 
-**Ce que ça fait mieux.** Une scène s'ouvre et s'enregistre plus vite que dans Unreal, avec un fichier
+**Ce que ça fait mieux.** Une scène s'ouvre et s'enregistre plus vite que dans l'app de référence, avec un fichier
 lisible que git peut fusionner objet par objet et champ par champ.
 
 **Par défaut en attendant les mesures.**

@@ -17,8 +17,8 @@ standard de Rust au commit de la toolchain 1.99.1 (`58cf8f9c35`) pour l'attente,
 l'horloge et les canaux ; le source de `spin_sleep` 1.3.3, `mach2` 0.7.0 et `thread-priority`
 3.1.1 ; la documentation d'Apple et les sources publiques citées en §8. Trois essais compilés
 hors du dépôt (toolchain 1.99.1, édition 2024, `unsafe_code = "forbid"`, `crossbeam-queue`
-0.3.14), décrits là où ils servent (§3.3, §3.5, §3.9). Rien ici ne vient du source d'Unreal : les
-constats sur Unreal sont ceux de la spec.
+0.3.14), décrits là où ils servent (§3.3, §3.5, §3.9). Rien ici ne vient du source de l'app de référence : les
+constats sur l'app de référence sont ceux de la spec.
 
 **Ce que la seconde passe change**, pour la relecture : le pas devient **un seul graphe** de
 l'ordonnanceur, avec des nœuds exclusifs pour ses sections à un thread (§3.7) ; le point de
@@ -99,10 +99,10 @@ Non-objectifs, et où ils sont traités :
 | Les systèmes, leurs accès, la détection de changement, l'application des changements différés, la propagation du placement | `ecs.md` |
 | Le chargement d'une scène dans un monde | `scene.md` |
 
-**En quoi ce système fait mieux qu'Unreal.** Ce design ne produit pas d'image : C-11 est sans
-objet direct. Il touche à trois choses que l'on mesure face à Unreal, chacune avec sa scène et son
+**En quoi ce système fait mieux que l'app de référence.** Ce design ne produit pas d'image : C-11 est sans
+objet direct. Il touche à trois choses que l'on mesure face à l'app de référence, chacune avec sa scène et son
 banc, nommés dans la table ci-dessous et en §12 : la **régularité** du mouvement (C-6, lu face à
-Unreal sur la scène de comparaison CMP-1), le **temps de frame** (C-10 sur CMP-1 : aucun étage
+L'app de référence sur la scène de comparaison CMP-1), le **temps de frame** (C-10 sur CMP-1 : aucun étage
 n'attend un autre, aucun thread ne bloque sur le chemin d'une frame, et le processeur ne touche, à
 chaque pas, que ce qui a changé, jamais à chaque image), et la **latence d'entrée** (C-7).
 
@@ -110,13 +110,13 @@ chaque pas, que ce qui a changé, jamais à chaque image), et la **latence d'ent
 |------------------------------|-------------------------------------|------------------------|
 | Une scène immobile ne coûte presque rien : aucun pas, aucune image, aucun réveil périodique de la boucle ; au plus 1 réveil par seconde pour tout le processus (0,1 attendu du socle : journal réveillé par l'écrivain, pression relue toutes les 10 s au repos) | `FRM-F4`, CL-1 : les 29 étapes de la frame tournent à chaque cycle | **C-5** CPU, banc annoncé `bench/scene-immobile-cpu` (§12) |
 | Les étages se recouvrent **sans aucune attente bloquante** : le conducteur décide et dort, la propriété des données passe d'un étage à l'autre ; la seule contre-pression est comptée et dite | `FRM-F3` : jalons d'attente bloquants en fin de frame, qui se répercutent sur le pas de temps | `bench/frame-pipeline` : temps bloqué du conducteur = 0, recouvrement visible dans l'historique |
-| Le pas fixe n'ajoute pas un pas entier de retard : l'image montre l'état d'il y a « le temps de calculer un pas », mesuré, et ce que le joueur pilote peut être affiché depuis l'entrée la plus récente | `FRM-F5`, `FRM-F11`, CL-9 : latence d'entrée de plus d'une frame, non mesurée | chaîne de §3.12 ; C-7 en P2 (`bench/latence`), face à Unreal |
+| Le pas fixe n'ajoute pas un pas entier de retard : l'image montre l'état d'il y a « le temps de calculer un pas », mesuré, et ce que le joueur pilote peut être affiché depuis l'entrée la plus récente | `FRM-F5`, `FRM-F11`, CL-9 : latence d'entrée de plus d'une frame, non mesurée | chaîne de §3.12 ; C-7 en P2 (`bench/latence`), face à l'app de référence |
 | La simulation garde sa cadence, en temps entier : un rejeu donne **le même monde** quels que soient l'écran, le ralenti, le nombre de workers ou la machine (maths déterministes) | `FRM-F5` : rejeu non reproductible hors pas fixe | test `replay_is_exact_across_rates` |
 | L'attente d'une échéance passe par un sémaphore, sans cession du cœur ni attente active | `FRM-F6`, `FRM-F13` | `prep-frame-attente`, puis `bench/frame-pipeline` |
 | Pause, ralenti, pas-à-pas, cadence : des commandes du moteur ; le ralenti ne change jamais la taille du pas, donc pas la simulation | `FRM-F14`, CL-12 | C-8 ; test `time_scale_does_not_change_results` |
 | Plusieurs mondes avancent **en parallèle**, sans monde « courant » global | `FRM-F9` | test `tracks_run_concurrently` |
-| **Fluidité** : le mouvement affiché est plus régulier qu'Unreal sur la même scène — pas fixe en temps entier, D mesuré au lieu d'un pas de retard, verrouillage de phase quand les cadences s'accordent, aucune attente entre étages qui se répercute sur le pas (`FRM-F3`) | `FRM-F3`, `FRM-F5`, `FRM-F6` : pas variable sans interpolation, jalons d'attente bloquants, attente de cadence peu précise | **C-6 face à Unreal** sur CMP-1 en P3 (`bench/cmp-objets-dynamiques`, les deux moteurs, même scène, même cadence d'écran) : écart-type de l'intervalle entre deux présentations et 1 % le plus lent, plus faibles que ceux d'Unreal ; en plus du seuil absolu de C-6 (< 0,5 ms) |
-| **Temps de frame** : plus d'images par seconde qu'Unreal, ce design y apportant une boucle qui ne coûte rien de proportionnel au monde chez le conducteur et une publication bornée aux entités qui ont bougé | `FRM-F1`, `FRM-F3`, `FRM-F4` | **C-10** sur CMP-1 en P3 (`bench/cmp-objets-dynamiques`) ; la part de la boucle se lit dans le même banc : CPU du conducteur, temps des nœuds exclusifs et de la publication par image, publiés à côté du rapport des images par seconde |
+| **Fluidité** : le mouvement affiché est plus régulier que l'app de référence sur la même scène — pas fixe en temps entier, D mesuré au lieu d'un pas de retard, verrouillage de phase quand les cadences s'accordent, aucune attente entre étages qui se répercute sur le pas (`FRM-F3`) | `FRM-F3`, `FRM-F5`, `FRM-F6` : pas variable sans interpolation, jalons d'attente bloquants, attente de cadence peu précise | **C-6 face à l'app de référence** sur CMP-1 en P3 (`bench/cmp-objets-dynamiques`, les deux moteurs, même scène, même cadence d'écran) : écart-type de l'intervalle entre deux présentations et 1 % le plus lent, plus faibles que ceux de l'app de référence ; en plus du seuil absolu de C-6 (< 0,5 ms) |
+| **Temps de frame** : plus d'images par seconde que l'app de référence, ce design y apportant une boucle qui ne coûte rien de proportionnel au monde chez le conducteur et une publication bornée aux entités qui ont bougé | `FRM-F1`, `FRM-F3`, `FRM-F4` | **C-10** sur CMP-1 en P3 (`bench/cmp-objets-dynamiques`) ; la part de la boucle se lit dans le même banc : CPU du conducteur, temps des nœuds exclusifs et de la publication par image, publiés à côté du rapport des images par seconde |
 
 ## 2. Exigences reprises des specs
 

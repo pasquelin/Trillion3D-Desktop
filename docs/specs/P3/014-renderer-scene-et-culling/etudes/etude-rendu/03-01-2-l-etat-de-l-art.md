@@ -41,7 +41,7 @@ Conséquences, communes aux trois sujets :
 3. **Pas de threads persistants.** Tout algorithme où un groupe de threads attend qu'un autre
    ait fini peut se bloquer sur Apple. La traversée d'une hiérarchie se fait par **niveaux**
    (un lancement par niveau) ou par files à compteurs. **source** pour la limite ;
-   **inférence** pour la conséquence (la spec d'Unreal du dépôt, EX-7, arrive à la même).
+   **inférence** pour la conséquence (la spec de l'app de référence du dépôt, EX-7, arrive à la même).
 4. **Rayons et mesh shaders ne se combinent pas dans une même passe de dessin** (note 6 du
    tableau d'Apple). **source** Les passes sont séparées.
 5. **Pas d'unité de rayons avant M3.** Des rayons dans l'API de Metal tournent sur les unités
@@ -145,7 +145,7 @@ Un rayon avance dans une grille de distances (par objet, puis une grille globale
 emboîtées autour de la caméra, de plus en plus grossières) ; au point touché, on lit la
 lumière d'un cache de surfaces éclairées.
 
-- Unreal : décrit par `docs/specs/P10/022-illumination-globale/etude-reference.md`. **source** (fichier). Epic dit
+- l'app de référence : décrit par `docs/specs/P10/022-illumination-globale/etude-reference.md`. **source** (fichier). Epic dit
   s'être donné 4 ms pour GI et reflets ensemble sur console à 60 images par seconde et avoir
   choisi le lancer logiciel pour ce budget. **source** (blog technique Fortnite, Epic)
 - Godot : SDFGI, GI par SDF en cascades, présentée comme indépendante de la taille du monde ;
@@ -158,7 +158,7 @@ lumière d'un cache de surfaces éclairées.
   monde, sondes écran, occlusion courte portée). Ses mesures : sondes écran 2,29 à 5,16 ms,
   réflexions 0,01 à 5,08 ms, sur M2 Max, à l'échelle 0,5 de 4112×2294, en WebGPU. **source**
   (`docs/specs/P3/015-renderer-shading-et-eclairage/etudes/trillion3d-lumiere-et-reflets.md` §1, §4, §10). **Mesures du moteur web,
-  pas du nôtre.** Son architecture vient de la filiation avec Unreal et ne se reprend pas.
+  pas du nôtre.** Son architecture vient de la filiation avec l'app de référence et ne se reprend pas.
 - Qualité : bon en grande scène, sensible aux murs minces (le champ est une approximation) ;
   fuites réelles que Lumen combat par des biais « qui se compensent » (spec, CL-1, CL-2).
   **source**
@@ -195,7 +195,7 @@ entrée.
 - Sur M2 Max, des rayons dans une structure d'accélération Metal passent par les unités
   ordinaires. En petit nombre (reflets de miroir, ombres dures, vérifications de visibilité),
   oui ; pour un chemin tracé complet à 1440p, non. **inférence**
-- Dans Unreal, le lancer matériel sur Mac exige le niveau de shader le plus récent (M2 ou plus,
+- Dans l'app de référence, le lancer matériel sur Mac exige le niveau de shader le plus récent (M2 ou plus,
   macOS 15) et son backend Metal ne déclare ni construction asynchrone ni table persistante.
   **source** (spec, LUM-F9)
 - **ReSTIR DI** (Bitterli et al., 2020) : lumière directe avec très nombreuses lumières par

@@ -13,20 +13,20 @@ repos tant que la souris ne change pas d'élément sensible, là où le brouillo
 période de l'écran) ; la caméra au curseur libre garde sa relecture dans le cas prouvé. **Le prix qui
 reste** est celui de la liste ci-dessus ; rien n'en est mesuré.
 
-- **ce que ce routage fait mieux qu'Unreal** (règle 2 ; seulement ce qui est vrai et a sa mesure ou
+- **ce que ce routage fait mieux que l'app de référence** (règle 2 ; seulement ce qui est vrai et a sa mesure ou
   son essai, m3) : il ne tourne pas quand rien n'arrive, ni quand la souris bouge sans rien changer,
-  là où Unreal relève ses messages à chaque image (`ui.stats`, passages à zéro au repos,
+  là où l'app de référence relève ses messages à chaque image (`ui.stats`, passages à zéro au repos,
   `bench/interface-au-repos`) ; une entrée sans destinataire est comptée et lisible
-  (`ui.input_unclaimed`, essai `stats_report_unclaimed_entries`), là où Unreal la perd sans trace ;
-  Échap qui ferme une surface rend la lettre suivante au focus de l'historique, là où Unreal la perd
+  (`ui.input_unclaimed`, essai `stats_report_unclaimed_entries`), là où l'app de référence la perd sans trace ;
+  Échap qui ferme une surface rend la lettre suivante au focus de l'historique, là où l'app de référence la perd
   (essai `escape_closes_then_letter_goes_to_the_returning_focus`) ; une entrée arrivée après l'heure
   d'un appui long attend que l'étape ait décidé de lui (essai `long_press_menu_then_letter_goes_to_it`) ;
-  la caméra à la souris capturée garde la relecture d'avant l'envoi, qu'Unreal n'a pas (sa caméra est
+  la caméra à la souris capturée garde la relecture d'avant l'envoi, que l'app de référence n'a pas (sa caméra est
   mise à jour à la fin du travail du monde, `frame.md` §3.12 ; `bench/latence`, scénario « caméra
-  capturée », contre la borne calculée d'Unreal que publie le protocole de C-7) ; l'âge de chaque
-  entrée, porté par son enregistrement jusqu'à la commande de l'application, se lit dans le relevé de
+  capturée », contre la borne calculée de l'app de référence que publie le protocole de C-7) ; l'âge de chaque
+  entrée, porté par son enregistrement jusqu'à la commande l'application, se lit dans le relevé de
   la frontière (`presentation.md` §3.10). Garder l'ordre d'une touche et d'un clic n'est **pas** un
-  gain sur Unreal, qui traite aussi ses messages un par un : c'en est un sur la voie écartée.
+  gain sur l'app de référence, qui traite aussi ses messages un par un : c'en est un sur la voie écartée.
 
 **Chaque cas, rejoué** (la liste de la conformité DEC-279, point 1, et les cas de même famille ; « la
 main » : la table publiée ; « attend » : jusqu'à la publication nommée, que le passage relance) :
@@ -66,7 +66,7 @@ main » : la table publiée ; « attend » : jusqu'à la publication nommée, qu
 | l'arrêt du module `ui` pendant une attente, quelle qu'en soit la cause, son propre arrêt compris ou non (T4) | l'hôte des modules retire le routeur ; la frontière | tout ce qui attendait et tout ce qui suit va à l'application, dans l'ordre, comme sans interface ; la boîte part avec l'interface | `router_removed_while_held_delivers_in_order`, `router_removed_when_ui_fails_while_held` |
 | une touche tenue dont le relâché attend derrière un arrêt | la minuterie de l'étape, sur `routed_until` | la publication suivante | `nav_repeat_never_fires_past_a_pending_release` |
 | un raccourci de l'éditeur qui reprend la souris pendant une partie lancée | le producteur des touches baisse le mot (même fil que la souris) ; l'étape décide de la touche | le mouvement qui suit attend le passage | `break_chord_stops_camera_at_once` |
-| un raccourci marqué `keeps_capture` pendant une partie lancée ; un raccourci non marqué qui garde finalement la capture ; un accord qui ne suspend pas (P seul quand Ctrl+P suspend) | l'étape ; le producteur ne suspend pas, suspend, ne suspend pas (la table tient chaque accord d'une touche et de modificateurs, t6), sauf si le producteur ne connaît pas les modificateurs tenus (`[à vérifier au lot entrees-L4]`) : il suspend alors, par le repli | la caméra continue ; s'arrête puis rattrape (moins bien qu'Unreal, compté) ; continue, ou, par le repli, s'arrête à chaque appui puis rattrape (compté, `route.capture_break_fallback`) | `keeps_capture_shortcut_never_stops_camera`, `keeps_capture_refused_on_capture_command`, `break_table_holds_every_chord` |
+| un raccourci marqué `keeps_capture` pendant une partie lancée ; un raccourci non marqué qui garde finalement la capture ; un accord qui ne suspend pas (P seul quand Ctrl+P suspend) | l'étape ; le producteur ne suspend pas, suspend, ne suspend pas (la table tient chaque accord d'une touche et de modificateurs, t6), sauf si le producteur ne connaît pas les modificateurs tenus (`[à vérifier au lot entrees-L4]`) : il suspend alors, par le repli | la caméra continue ; s'arrête puis rattrape (moins bien que l'app de référence, compté) ; continue, ou, par le repli, s'arrête à chaque appui puis rattrape (compté, `route.capture_break_fallback`) | `keeps_capture_shortcut_never_stops_camera`, `keeps_capture_refused_on_capture_command`, `break_table_holds_every_chord` |
 | une capture retirée par une commande, une minuterie, une couche modale | l'étape, à l'instant | le mouvement d'après attend le passage | `stage_lowers_capture_at_decision` |
 | la molette sous capture ; un clic ou une touche pendant la capture | le producteur (sous le mot) ; le passage | dans l'ordre | `captured_wheel_follows_capture_word`, `app_key_and_click_keep_system_order` |
 | un accord injecté, ou un bouton de manette, qui suspend la capture pendant que la souris réelle bouge | le fil de l'accord, puis le passage | **le reste (1) ci-dessous** | `capture_after_break_counted` |
@@ -93,14 +93,14 @@ elle aussi, il n'en reste aucun) : (1) **sous capture, un accord qui la suspend 
 que la souris** (une manette, une injection) : la caméra tourne encore pendant le délai de lecture du
 fil de l'accord, environ 8 ms pour une manette en repli sous Windows, jusqu'à une image quand la
 simulation est en pause, et, pour un programme, le temps de son appel plus l'heure passée qu'il donne
-lui-même (« Ce qui reste de la capture », plus haut, avec la comparaison : Unreal, qui lit les manettes
+lui-même (« Ce qui reste de la capture », plus haut, avec la comparaison : l'app de référence, qui lit les manettes
 une fois par image, ne fait pas mieux pour la manette ; il n'a pas d'injection) ; c'est l'incertitude
 que la fusion a, pour toute entrée, entre deux fils (`presentation.md` §3.10) ; (2) **au curseur libre,
 la relecture d'avant l'envoi** peut montrer pour une image un mouvement que le passage donne ensuite au
 HUD, quand le pointeur sort de la zone à cet instant, sur le décalage des deux fils du mouvement et de
 la position ; l'image suivante le reprend, et aucune entrée n'en est mal routée : **moins juste
-qu'Unreal sur ce seul mouvement** (il n'a pas cette relecture, donc pas ce décalage), mais une caméra
-plus fraîche. **Ce qui n'est pas un reste mais un coût moins bon qu'Unreal**, rien n'y étant mal dirigé :
+que l'app de référence sur ce seul mouvement** (il n'a pas cette relecture, donc pas ce décalage), mais une caméra
+plus fraîche. **Ce qui n'est pas un reste mais un coût moins bon que l'app de référence**, rien n'y étant mal dirigé :
 la caméra arrêtée derrière un raccourci non marqué `keeps_capture` dont la commande garde finalement
 la capture, de s + w à T + s + w (S4), et de même derrière un accord qui n'a pas de bit dans la table,
 ou derrière une touche seule d'un tel raccourci quand le producteur ne connaît pas les modificateurs
@@ -253,12 +253,12 @@ distingue pas (un programme qui se fait passer pour la personne auprès du syst�
 portée et son historique (retour au précédent à la fermeture d'un menu). L'ordre de tabulation est
 l'ordre du lien ordonné dans la portée, déterministe ; une portée modale le garde en boucle (piège
 de focus d'un dialogue, charte §4.12). **Un appui hors d'un champ en saisie le valide**, même sur une
-zone qui ne prend pas le focus (comme Unreal, `editeur.md` §18.5), avec la cause `focus_lost` ; le focus
+zone qui ne prend pas le focus (comme l'app de référence, `editeur.md` §18.5), avec la cause `focus_lost` ; le focus
 va alors au **plus proche ancêtre sous le pointeur qui sait le recevoir** (spec `editeur.md` §18.5 ; s'il
 n'y en a aucun, plus aucun élément n'a le focus), et c'est cet élément que nomme l'entrée de la grille de choix de
 l'élément touché, pour que le passage de routage suive ce clic comme les autres (§3.7) ; essai
 `outside_press_commits_the_field` (lot `ui-saisie-texte`). **La prise et le verrouillage du pointeur sont communs à la vue**
-(une fenêtre n'a qu'un pointeur du système), comme chez Unreal ; le focus, la prise du clavier et de la
+(une fenêtre n'a qu'un pointeur du système), comme chez l'app de référence ; le focus, la prise du clavier et de la
 manette sont par joueur (EX-19 ; M5 de la seconde conformité ciblée).
 
 **La navigation à la manette et aux flèches** (T-UI-9, EX-13, Q-11) : d'abord les **arêtes

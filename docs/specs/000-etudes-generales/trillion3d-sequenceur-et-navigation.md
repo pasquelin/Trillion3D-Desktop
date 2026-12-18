@@ -4,7 +4,7 @@
 
 > **État lu le 2026-11-16.** Le mainteneur corrige en ce moment ce que Trillion3D tenait d'un
 > moteur tiers pris pour référence : des noms, des valeurs par défaut, des architectures
-> (DEC-037). Ce que le code ou les audits disent venir d'Unreal ne se reprend pas ; ce dont
+> (DEC-037). Ce que le code ou les audits disent venir de l'app de référence ne se reprend pas ; ce dont
 > l'origine n'est pas établie est un indice, à mesurer (T3D-9). Relire Trillion3D et remettre cette étude à jour
 > avant de s'en servir (`docs/regles/11-trillion3d.md`, T3D-11).
 
@@ -33,4 +33,4 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [01-1-ce-que-c-est-dans-trillion3d.md](trillion3d-sequenceur-et-navigation/01-1-ce-que-c-est-dans-trillion3d.md) | 442 | 1. Ce que c'est dans Trillion3D … 9.5 Animation |
-| [02-10-ce-qui-vient-d-unreal-ne-se-repre.md](trillion3d-sequenceur-et-navigation/02-10-ce-qui-vient-d-unreal-ne-se-repre.md) | 127 | 10. Ce qui vient d'Unreal : ne se reprend pas … 13.2 Sources lues |
+| [02-10-ce-qui-vient-d-app-de-reference-ne-se-repre.md](trillion3d-sequenceur-et-navigation/02-10-ce-qui-vient-d-app-de-reference-ne-se-repre.md) | 127 | 10. Ce qui vient de l'app de référence : ne se reprend pas … 13.2 Sources lues |

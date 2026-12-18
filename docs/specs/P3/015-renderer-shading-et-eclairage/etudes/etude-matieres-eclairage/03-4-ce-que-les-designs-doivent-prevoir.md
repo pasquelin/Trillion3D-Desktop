@@ -56,7 +56,7 @@ qualité d'abord.
 5. **Lumières surfaciques par LTC**, tables refaites par nous (2.5).
 6. **Peau : diffusion séparable à nous ; profil de Burley évité** (brevet actif, 2.6).
 7. **Cheveux : brins rastérisés en calcul, bornes dures réglables, troncature de brins, autoombrage
-   cuit, cartes en repli, rien repris d'Unreal** (2.7).
+   cuit, cartes en repli, rien repris de l'app de référence** (2.7).
 8. **Verre et effets : OIT à voxels adaptatifs unifié avec le brouillard local, WBOIT en repli ;
    mouillé = vernis d'eau ; décalques à grappes** (2.10 à 2.13).
 9. **Œil analytique à réfraction de calotte ; duvet par sheen LTC multi-diffusion** (2.8, 2.9).
@@ -94,7 +94,7 @@ qualité d'abord.
    brins en P10.
 4. **Peau : écarter le profil de Burley (brevet actif) et écrire le nôtre ?** *Oui ; le faire lire
    par un conseil si l'on veut un jour le modèle de Burley.*
-5. **Lire chez Unreal les parties « non lues » des specs (rect lights, IES, eau, cheveux,
+5. **Lire chez l'app de référence les parties « non lues » des specs (rect lights, IES, eau, cheveux,
    brouillard) avant les designs ?** *Non : cette étude suffit ; ne lire que ce qu'un design
    demande.* Autre : un lecteur-spec les lit.
 6. **Verre : OIT à voxels adaptatifs en principal, WBOIT en repli ?** *Oui, après le banc B7.*

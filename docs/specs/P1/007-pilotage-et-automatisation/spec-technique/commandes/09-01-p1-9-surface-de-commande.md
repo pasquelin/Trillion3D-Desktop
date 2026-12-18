@@ -185,7 +185,7 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   **Les domaines des chantiers à venir qui ne sont pas encore réservés** prennent le nom de leur
   module, en mot anglais courant : la végétation de P6c sera `vegetation` (module et crate
   `t3dd_vegetation`, `docs/plan/P6c-terrain-vegetation.md`), jamais le mot que Trillion3D tient
-  d'Unreal pour ce module (`trillion3d-actions-et-mcp.md`, « Provenance du vocabulaire », classe 1) ;
+  de l'app de référence pour ce module (`trillion3d-actions-et-mcp.md`, « Provenance du vocabulaire », classe 1) ;
   le terrain sera `terrain`. Un domaine réservé s'écrit sous sa forme courte de la liste ci-dessus
   (`anim`, `nav`, `net`, `ui`, `npc`), jamais sous une forme longue. Le banc
   `prep-commandes-recherche` le suit déjà : sa grammaire synthétique a reçu `vegetation` et ces
@@ -194,6 +194,6 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   participe passé (`module.started`, `memory.trimmed`) ou un nom (`job.progress`,
   `journal.record`).
 - **Codes d'erreur** : `domaine.raison` (§3.5.3).
-- Aucun nom ne reprend le vocabulaire d'Unreal ni celui que Trillion3D en tient
+- Aucun nom ne reprend le vocabulaire de l'app de référence ni celui que Trillion3D en tient
   (T3D-10) ; le contrôle du vocabulaire s'applique aux noms de commandes.
 

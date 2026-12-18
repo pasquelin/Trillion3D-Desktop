@@ -1,4 +1,4 @@
-# Méthode de lecture du code Unreal
+# Méthode de lecture du code l'app de référence
 
 > Autorité : `docs/00-brief.md`, section « Méthode de lecture du code UE ».
 > S'applique à tout agent qui ouvre le source : le lecteur-spec d'abord, mais aussi
@@ -13,21 +13,21 @@ Le chemin local du source UE n'est pas versionné. Il est écrit dans
 La carte « chantier → modules à lire » est dans `docs/plan/carte-lecture-ue.md`.
 Elle reste au niveau des modules : aucun nom de fichier.
 
-## Lancer Unreal pour comprendre (DEC-068)
+## Lancer de l'app de référence pour comprendre (DEC-068)
 
 Lire reste la méthode. Quand la lecture ne suffit pas à saisir un fonctionnement
 d'ensemble — l'enchaînement d'un outil de l'éditeur, le comportement visible d'un système,
-ce qu'un réglage change à l'écran — un agent peut **ouvrir et exécuter Unreal** sur la
+ce qu'un réglage change à l'écran — un agent peut **ouvrir et exécuter de l'app de référence** sur la
 machine de mesure. Le mainteneur l'autorise : c'est permis quand il faut vraiment
 comprendre.
 
 | Règle | Détail |
 |-------|--------|
-| En dernier recours | On lance Unreal quand une question précise n'a pas de réponse dans le source. La question s'écrit avant, dans la trace locale. |
-| Observer, pas emporter | Aucune capture, aucun asset, aucun fichier d'Unreal n'entre dans le dépôt. Seule exception : les images de nos scènes de comparaison rendues par Unreal, que les bancs `cmp-*` et les rapports publient côte à côte avec les nôtres (`05-criteres-chiffres.md`) ; ce sont des rendus de nos scènes, pas des captures de son éditeur ni de son contenu. Ce qu'on a compris s'écrit dans la spec, en mots propres, comme **constat d'observation**, distinct d'un constat de lecture. |
+| En dernier recours | On lance de l'app de référence quand une question précise n'a pas de réponse dans le source. La question s'écrit avant, dans la trace locale. |
+| Observer, pas emporter | Aucune capture, aucun asset, aucun fichier de l'app de référence n'entre dans le dépôt. Seule exception : les images de nos scènes de comparaison rendues par l'app de référence, que les bancs `cmp-*` et les rapports publient côte à côte avec les nôtres (`05-criteres-chiffres.md`) ; ce sont des rendus de nos scènes, pas des captures de son éditeur ni de son contenu. Ce qu'on a compris s'écrit dans la spec, en mots propres, comme **constat d'observation**, distinct d'un constat de lecture. |
 | Mêmes interdits | Nos noms, jamais pareil : un nom de panneau, de menu ou d'outil vu à l'écran ne passe pas plus dans le moteur qu'un nom lu dans le source. |
-| Rien n'est modifié | Un projet d'essai, s'il en faut un, vit hors du dépôt et hors du dossier d'Unreal. On ne touche ni à son installation ni à son source. |
-| Jamais pendant un banc | Unreal ouvert fausse toute mesure. Un seul banc à la fois, et rien d'autre sur la machine. |
+| Rien n'est modifié | Un projet d'essai, s'il en faut un, vit hors du dépôt et hors du dossier de l'app de référence. On ne touche ni à son installation ni à son source. |
+| Jamais pendant un banc | L'app de référence ouvert fausse toute mesure. Un seul banc à la fois, et rien d'autre sur la machine. |
 | Pas une mesure | Observer n'est pas mesurer. La comparaison chiffrée suit le protocole des bancs `cmp-*` (DEC-050). |
 
 L'emplacement de l'application est celui du source, noté dans `.ue-ref/chemins.md`.
@@ -81,7 +81,7 @@ On ne le reproduit pas. On le **signale** dans la spec, section « Comportements
 discutables », avec la raison : coût caché, surprise pour l'utilisateur, contrainte
 historique. La proposition de remplacement appartient au design, pas à la spec.
 
-À l'inverse, quand UE fait quelque chose de bien, on le note dans « Ce qu'Unreal fait
+À l'inverse, quand UE fait quelque chose de bien, on le note dans « Ce que l'app de référence fait
 bien : la barre à dépasser ». Ce n'est pas un modèle à reproduire : c'est le niveau que
 le moteur doit dépasser, par ses propres moyens et sous ses propres noms.
 

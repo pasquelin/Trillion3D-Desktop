@@ -253,7 +253,7 @@ qui contient les shaders et les pipelines », compilé par la plateforme par fam
 **Disponibilité, tranchée par le billet de Microsoft du 2026-10-21** : « largement disponible dans
 l'écosystème Windows », sur cartes AMD (RDNA 1 à 4), Intel (Arc B570, B580, Core Ultra séries 2 et 3),
 NVIDIA (toutes les RTX) et Qualcomm (Snapdragon X2), Windows 11 24H2 au moins, par le Microsoft Store
-et l'application Xbox sur PC, « bientôt » par l'Epic Games Store et Steam
+et l'application Xbox sur PC, « bientôt » par l'l'éditeur de l'app de référence Store et Steam
 ([billet](https://devblogs.microsoft.com/directx/advanced-shader-delivery-is-available-now-across-hardware)).
 **Plusieurs bases par jeu** (découpées par contenu téléchargeable) depuis Agility 1.620, mais « la
 prise en charge de plusieurs bases par titre depuis Xbox n'est pas disponible pour l'instant »

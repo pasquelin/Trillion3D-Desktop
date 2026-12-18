@@ -6,7 +6,7 @@
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-17 |
-| **Modules UE parcourus** | Core, CoreUObject, Engine, Renderer, RenderCore, RHI, Projects, Launch, HotReload, LiveCoding, outil de build (UBT), outil d'en-têtes (UHT, lecture de surface), Unreal Build Accelerator (UBA, lecture de surface) |
+| **Modules UE parcourus** | Core, CoreUObject, Engine, Renderer, RenderCore, RHI, Projects, Launch, HotReload, LiveCoding, outil de build (UBT), outil d'en-têtes (UHT, lecture de surface), l'app de référence Build Accelerator (UBA, lecture de surface) |
 | **Design associé** | `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` |
 
 ## 1. Périmètre
@@ -177,7 +177,7 @@ Distribution et cache : plusieurs exécuteurs distribués sont pris en charge, c
 - Le système de build dépend du système de contrôle de source pour savoir quoi compiler isolément.
 - Trois mécanismes d'itération coexistent (hot reload depuis l'éditeur, depuis l'IDE, Live Coding) avec des exclusions mutuelles.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - Séparation nette dépendance publique / privée et module d'inclusion seule : elle donne un graphe lisible.
 - Validation du graphe au build avec liste d'exceptions explicite : un nouveau cycle échoue.

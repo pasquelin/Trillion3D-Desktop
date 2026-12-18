@@ -486,7 +486,7 @@ froid de façon inégale ; la dispersion le montre.
 | `edit_checks[].trailing_comment`, `trailing_comment_kept` | — | le commentaire de fin de ligne de la clé dans C4 (`null` sans) ; s'il est encore au bout de la ligne de la clé dans le texte écrit (`null` sans commentaire) |
 | `comparisons[].ratio_b_over_a`, `verdict` | — | médiane de la candidate ÷ médiane de `toml_edit` ; `a faster`, `b faster` ou `in the noise` |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

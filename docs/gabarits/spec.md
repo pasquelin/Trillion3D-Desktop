@@ -7,7 +7,7 @@ Rappels impératifs :
 - noms publics de systèmes et de fonctionnalités autorisés (TaskGraph, RDG, Nanite…) ;
 - toute affirmation non vérifiée dans le source porte [à vérifier] ;
 - une valeur par défaut dit d'où elle vient : code ou configuration ;
-- ce qui a été vu en lançant Unreal s'écrit « constat d'observation », en mots propres ;
+- ce qui a été vu en lançant de l'app de référence s'écrit « constat d'observation », en mots propres ;
 - la spec décrit et critique ; elle ne conçoit pas. Les solutions vont dans le design.
 Supprimer ce commentaire une fois la spec rédigée.
 -->
@@ -93,7 +93,7 @@ Constats de lecture, pas mesures.
 Ce qu'UE fait pour des raisons historiques ou par contrainte d'architecture, et qu'un
 moteur neuf n'a pas à porter. La raison, pas la solution.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 Ce qu'UE fait bien : idées, garanties, ergonomie, outillage. Ce n'est pas un modèle à
 reproduire : c'est le niveau que le design devra **dépasser**, par ses propres moyens.

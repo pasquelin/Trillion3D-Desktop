@@ -71,9 +71,9 @@ Index : [mires.md](../mires.md)
 
 **Tranché par les règles déjà écrites, sans question** :
 
-- **Refaire chaque mire dans Unreal ?** Non. La règle 05 fixe la comparaison avec Unreal aux trois scènes
+- **Refaire chaque mire dans l'app de référence ?** Non. La règle 05 fixe la comparaison avec l'app de référence aux trois scènes
   `cmp-*` (CMP-1 à CMP-3), avec C-10 et C-11 (DEC-069, DEC-074) ; l'image de référence de C-11 est le
-  rendu hors temps réel d'Unreal, aux `cmp-*` seulement (DEC-075). Une mire juge notre image contre la
+  rendu hors temps réel de l'app de référence, aux `cmp-*` seulement (DEC-075). Une mire juge notre image contre la
   bonne image (§3.4.1) ; ajouter des scènes de comparaison serait un coût que personne n'a demandé (§11).
 - **Qui relève un seuil ?** Le mainteneur seul : relever un seuil retire une promesse, ce que DEC-264
   réserve au mainteneur ; DEC-080 veut qu'un défaut de performance se corrige. La commande

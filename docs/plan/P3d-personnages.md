@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Les matières qui font croire à un visage et à un vêtement : peau, cheveux et fourrure, yeux, tissu. Chacune a son chemin borné, son repli par palier de matériel et son banc. |
-| **Spec d'entrée** | aucune spec d'Unreal nouvelle : l'étude suffit, pas de lecture supplémentaire (DEC-162). À connaître : `renderer-shading-et-eclairage.md` |
+| **Spec d'entrée** | aucune spec de l'app de référence nouvelle : l'étude suffit, pas de lecture supplémentaire (DEC-162). À connaître : `renderer-shading-et-eclairage.md` |
 | **Études d'entrée** | `docs/specs/P3/015-renderer-shading-et-eclairage/etudes/etude-matieres-eclairage.md` (matières difficiles, nombreuses lumières, tables « capacité, chemin, repli » ; DEC-159, DEC-162), `docs/specs/P3/015-renderer-shading-et-eclairage/etudes/etude-brevets-rendu.md` (brevets de la peau, des cheveux et des LTC ; DEC-166), `docs/specs/P10/025-ombres-virtuelles/etudes/etude-ombres.md` (ombres des cheveux : visibilité cuite, volume, proxy ; DEC-162) |
 | **Designs à produire** | `peau-et-yeux.md`, `cheveux-et-tissu.md` |
 | **Porte** | **STOP-design** après chaque design. |

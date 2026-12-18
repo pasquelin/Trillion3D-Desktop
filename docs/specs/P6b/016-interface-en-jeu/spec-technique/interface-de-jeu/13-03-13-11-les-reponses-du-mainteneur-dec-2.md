@@ -1,7 +1,7 @@
-# interface-de-jeu — 13.11 Les réponses du mainteneur (DEC-276, DEC-277) et la lecture d'Unreal (spec `interface-en-jeu.md` §17, `editeur.md` §18), versées le 2026-11-30
+# interface-de-jeu — 13.11 Les réponses du mainteneur (DEC-276, DEC-277) et la lecture de l'app de référence (spec `interface-en-jeu.md` §17, `editeur.md` §18), versées le 2026-11-30
 Index : [interface-de-jeu.md](../interface-de-jeu.md)
 
-### 13.11 Les réponses du mainteneur (DEC-276, DEC-277) et la lecture d'Unreal (spec `interface-en-jeu.md` §17, `editeur.md` §18), versées le 2026-11-30
+### 13.11 Les réponses du mainteneur (DEC-276, DEC-277) et la lecture de l'app de référence (spec `interface-en-jeu.md` §17, `editeur.md` §18), versées le 2026-11-30
 
 **Les réponses** (DEC-276) : (1) l'éditeur du moteur est dessiné par le processeur (le dessin de
 référence, lot `ui-dessin-reference`) en attendant la carte graphique, sans vue 3D d'ici là, ses listes
@@ -17,31 +17,31 @@ nom, sa source et sa taille** : c'est leur premier critère de départ (§14). (
 lus (spec §17) ; ce qui suit en tient compte. (6) Les lots des fenêtres du système dans le moteur
 partent après le premier chantier.
 
-**DEC-277** (en cas de doute sur un comportement, la logique d'Unreal, ce que la personne voit et
+**DEC-277** (en cas de doute sur un comportement, la logique de l'app de référence, ce que la personne voit et
 obtient, au moins aussi bien ; une règle écrite du mainteneur passe avant) règle les deux questions non
 comprises : **13**, dont la voie a ensuite été tranchée par le mainteneur lui-même (**DEC-279**, « comme
-Unreal », ci-dessous, (1)), et **5** (les pièces de base dans
-un paquet à part, comme chez Unreal, spec Q-15 ; §3.16).
+L'app de référence », ci-dessous, (1)), et **5** (les pièces de base dans
+un paquet à part, comme chez l'app de référence, spec Q-15 ; §3.16).
 
 **Les exigences de la spec §17 :**
 
 | Exigence | Ce que ce design en fait |
 |----------|--------------------------|
-| EX-17 (une touche à la fois, la cible au moment de la touche ; jamais deux fois, jamais à un destinataire disparu) | **tenue, sans exception** (DEC-279) : le passage de routage livre les entrées une par une, dans l'ordre de la fusion, à ce qui a la main à cet instant, la main mise à jour entre deux ; ce que seul un composant peut décider fait attendre les suivantes jusqu'à la publication de l'étape (§3.7, « Une entrée après l'autre ») ; un relâché suit son appui (demande 1) ; **au-delà d'Unreal** : Échap qui ferme une surface donne la lettre suivante au focus rendu au lieu de la perdre, et une entrée que personne ne prend est comptée et lisible (`ui.input_unclaimed`) ; ce qu'une étape change d'elle-même ne prend effet que pour les entrées arrivées après le début de son image (la borne), comme chez Unreal ; la capture se retire à l'arrivée de la touche qui la retire ; le seul reste, l'ordre entre deux fils d'écriture (un accord injecté ou d'une manette pendant que la souris réelle bouge sous capture), est dit au §3.7 à sa taille ; nos menus du système (application, clic droit) laissent la touche suivante au système (DEC-272, DEC-275) |
-| EX-18 (au plus une image entre le message du système et sa lecture ; viser aucune) | **le minimum, comme Unreal** : le passage de routage tourne avant chaque image où une entrée est arrivée, et l'étape la lit à cette image : au plus une image ; viser moins demande une étape servie hors de l'image, non conçue ici ; latence publiée par `bench/latence` (le scénario de clic) |
-| EX-19 (modes d'entrée, verrouillage, capture ; focus par joueur ; dépassement possible : capture par joueur) | le mode d'une vue (`input_owner`, §3.2, §3.7) et la capture du pointeur par l'application, donnée et retirée par l'interface seule (§3.7) ; **focus et main du clavier et de la manette par joueur local** (la main du moment, tenue par le passage) ; **la capture et le verrouillage du pointeur restent communs à la vue, comme chez Unreal** : le bureau n'a qu'un pointeur par fenêtre, et rien ne gagne à les dédoubler aujourd'hui ; un changement de mode ou de main que le passage connaît prend effet à l'entrée suivante ; un autre, à la publication de l'étape qui le fait, les entrées arrivées après le début de son image, et celles qui suivent une entrée qui l'a causé, attendant cette publication (GUI-F18 : comme Unreal, une demande de l'application prend effet au début de l'image qui la traite) ; la capture retirée par une touche l'est à son arrivée ; « Les quatre règles de verrouillage et les cinq règles de capture du pointeur (EX-19) ne sont pas conçues ici : un amendement de ce design les conçoit (réglages `ui.pointer.lock_rule` et `ui.pointer.capture_rule` déclarés au §9 avec défauts, bornes et raison lue dans la spec §17.1 ; commande `ui.pointer.set` au §9 ; essais), relu en conformité et validé (DEC-233) avant tout code de cette part du lot `ui-entrees` ; le reste du lot n'en dépend pas. » (écart au §13.1) ; lot `ui-entrees` |
+| EX-17 (une touche à la fois, la cible au moment de la touche ; jamais deux fois, jamais à un destinataire disparu) | **tenue, sans exception** (DEC-279) : le passage de routage livre les entrées une par une, dans l'ordre de la fusion, à ce qui a la main à cet instant, la main mise à jour entre deux ; ce que seul un composant peut décider fait attendre les suivantes jusqu'à la publication de l'étape (§3.7, « Une entrée après l'autre ») ; un relâché suit son appui (demande 1) ; **au-delà de l'app de référence** : Échap qui ferme une surface donne la lettre suivante au focus rendu au lieu de la perdre, et une entrée que personne ne prend est comptée et lisible (`ui.input_unclaimed`) ; ce qu'une étape change d'elle-même ne prend effet que pour les entrées arrivées après le début de son image (la borne), comme chez l'app de référence ; la capture se retire à l'arrivée de la touche qui la retire ; le seul reste, l'ordre entre deux fils d'écriture (un accord injecté ou d'une manette pendant que la souris réelle bouge sous capture), est dit au §3.7 à sa taille ; nos menus du système (application, clic droit) laissent la touche suivante au système (DEC-272, DEC-275) |
+| EX-18 (au plus une image entre le message du système et sa lecture ; viser aucune) | **le minimum, comme l'app de référence** : le passage de routage tourne avant chaque image où une entrée est arrivée, et l'étape la lit à cette image : au plus une image ; viser moins demande une étape servie hors de l'image, non conçue ici ; latence publiée par `bench/latence` (le scénario de clic) |
+| EX-19 (modes d'entrée, verrouillage, capture ; focus par joueur ; dépassement possible : capture par joueur) | le mode d'une vue (`input_owner`, §3.2, §3.7) et la capture du pointeur par l'application, donnée et retirée par l'interface seule (§3.7) ; **focus et main du clavier et de la manette par joueur local** (la main du moment, tenue par le passage) ; **la capture et le verrouillage du pointeur restent communs à la vue, comme chez l'app de référence** : le bureau n'a qu'un pointeur par fenêtre, et rien ne gagne à les dédoubler aujourd'hui ; un changement de mode ou de main que le passage connaît prend effet à l'entrée suivante ; un autre, à la publication de l'étape qui le fait, les entrées arrivées après le début de son image, et celles qui suivent une entrée qui l'a causé, attendant cette publication (GUI-F18 : comme l'app de référence, une demande l'application prend effet au début de l'image qui la traite) ; la capture retirée par une touche l'est à son arrivée ; « Les quatre règles de verrouillage et les cinq règles de capture du pointeur (EX-19) ne sont pas conçues ici : un amendement de ce design les conçoit (réglages `ui.pointer.lock_rule` et `ui.pointer.capture_rule` déclarés au §9 avec défauts, bornes et raison lue dans la spec §17.1 ; commande `ui.pointer.set` au §9 ; essais), relu en conformité et validé (DEC-233) avant tout code de cette part du lot `ui-entrees` ; le reste du lot n'en dépend pas. » (écart au §13.1) ; lot `ui-entrees` |
 | EX-20 (champ de texte complet, au repos sans coût, rien n'écrase une saisie) | `TextDraft` (§3.15.3), lot `ui-saisie-texte` : sélection, annulation propre au champ par différences (une session d'édition, une étape, essai `edit_session_is_one_undo_step`), Échap qui rend toujours la valeur d'avant (d'abord le champ, puis la surface), validation avec sa cause, le texte venu d'ailleurs qui attend la fin de la saisie (§3.15.3), composition sous Windows, macOS et Linux par winit (préédition, demande 2), clavier virtuel (lot `ui-plateforme-saisie-mobile`) ; un champ au repos n'a aucun abonnement ni tick ; un texte venu d'ailleurs pendant une saisie attend sa fin (le brouillon a la main) |
 | EX-21 (presse-papiers du système, jamais fatal, type déclaré) | `arboard` (§3.19, `[clipboard]`), texte, image, et notre format déclaré (question 16) ; tout échec rend une erreur dite, jamais un arrêt ; la demande « peut-on coller ? » lit les formats offerts, pas le contenu |
 | EX-22 (cent mille lignes au coût des seules visibles ; branche touchée seule ; plages sans parcours ; aucune ligne refaite) | `RowWindow`, `RowSource`, réservoir de rangées recyclées par clé, hauteurs variables par arbre de sommes (lot `ui-rangees`, §3.15.1) ; la sélection est un drapeau « tout » ou une plage, plus des exceptions par clés, stable au tri (sélectionner tout ou une plage ne parcourt rien, §3.15.1) ; un arbre n'est refait que sous la branche changée (`RowChange`) |
-| EX-23 (styles nommés, parent, états ; thème à chaud ; dépassement : thèmes hors de l'éditeur, recalcul limité) | **en partie** : §3.9 : jetons par numéro, états qui ne touchent que la peinture (les styles nommés avec parent ne sont pas dans ce design : demandés à `editeur.md` sur les jetons, demande 29), palette réécrite (quelques kilo-octets) sans repeindre aucun élément ; **les thèmes existent aussi dans ce que l'on fabrique avec le moteur** (le même module `ui`, lot `ui-modele` et `ui-dessin-reference`) : au-delà d'Unreal |
+| EX-23 (styles nommés, parent, états ; thème à chaud ; dépassement : thèmes hors de l'éditeur, recalcul limité) | **en partie** : §3.9 : jetons par numéro, états qui ne touchent que la peinture (les styles nommés avec parent ne sont pas dans ce design : demandés à `editeur.md` sur les jetons, demande 29), palette réécrite (quelques kilo-octets) sans repeindre aucun élément ; **les thèmes existent aussi dans ce que l'on fabrique avec le moteur** (le même module `ui`, lot `ui-modele` et `ui-dessin-reference`) : au-delà de l'app de référence |
 | EX-24 (sens du texte et sens de la mise en page séparés ; miroir qui suit la langue) | sens du texte par paragraphe (Parley, §3.8) ; sens de la mise en page, entrée de la racine qui suit la langue par défaut (EX-10, §3.6) ; les icônes directionnelles se retournent par défaut, déclarées « directionnelles » dans le jeu d'icônes ; lots `ui-texte`, `ui-mise-en-page` |
-| EX-25 (accessibilité sur les trois bureaux, coût nul sans lecteur, pas de reparcours, une image au plus) | `accesskit` par `accesskit_winit` (§3.17, lot `ui-accessibilite`) : mises à jour par différence (un changement de parent n'envoie que les nœuds touchés) ; coût nul tant qu'aucun lecteur ne s'est annoncé ; les réponses au lecteur viennent de l'arbre déjà remis, sans attendre l'étape ; **Linux par `accesskit_unix` : au-delà d'Unreal**, qui n'y a aucun fournisseur |
+| EX-25 (accessibilité sur les trois bureaux, coût nul sans lecteur, pas de reparcours, une image au plus) | `accesskit` par `accesskit_winit` (§3.17, lot `ui-accessibilite`) : mises à jour par différence (un changement de parent n'envoie que les nœuds touchés) ; coût nul tant qu'aucun lecteur ne s'est annoncé ; les réponses au lecteur viennent de l'arbre déjà remis, sans attendre l'étape ; **Linux par `accesskit_unix` : au-delà de l'app de référence**, qui n'y a aucun fournisseur |
 
 **Les défauts GUI-F16 à GUI-F47** (spec §11 et §17), chacun évité, et par quoi : **F16** aucune
 entrée mal dirigée ; une entrée que personne ne prend est comptée et lisible (ci-dessus) ; **F17**
-**comme Unreal pour l'interface** (l'étape lit sa boîte une fois par image, donc au plus une image,
+**comme l'app de référence pour l'interface** (l'étape lit sa boîte une fois par image, donc au plus une image,
 mesuré par le scénario de clic de `bench/latence`) ; pour l'application, **moins bien que la voie
-écartée, et en partie comme Unreal** : une touche attend le passage avant chaque pas, et, derrière une
+écartée, et en partie comme l'app de référence** : une touche attend le passage avant chaque pas, et, derrière une
 entrée de l'interface qui fait attendre, jusqu'à une image plus le temps que met l'étape à publier sa
 main (au pire environ une image et demie ; l'exception à EX-11 acceptée par DEC-279, §3.7) ; **F18** un
 changement de main ou de mode que le passage connaît prend effet à l'entrée suivante ; un autre, à la
@@ -82,7 +82,7 @@ clavier ensemble ; **F47** mises à jour par différence (EX-25). Mesure qui dit
 CL-23 (F23). **Les questions** : **Q-14** répondue par EX-17 et DEC-277 (la touche va au focus du
 moment, décidé par l'interface, DEC-279 ; abandonnée s'il n'y en a pas, mais comptée) ; **Q-15** un paquet à part (DEC-277, ci-dessus) ;
 **Q-16** oui : la même liste de base sert l'éditeur et ce que l'on fabrique avec le moteur, avec le
-même réservoir de rangées (`ui-rangees`), là où Unreal n'en a une que dans sa couche de jeu.
+même réservoir de rangées (`ui-rangees`), là où l'app de référence n'en a une que dans sa couche de jeu.
 
 **La spec `editeur.md` §18** (sept comportements de pièces de base), en court ; chaque exigence est
 **portée par les pièces de base** (le paquet de composants, à concevoir par `editeur.md`, sur le
@@ -91,13 +91,13 @@ contrat du §3.5 ; ces choix lui sont demandés tels quels, §13.5, demande 29) 
   séparateur de milliers, un texte invalide laisse la valeur sans transaction) et EX-28 (expressions
   et affectations, par objet ; tout ce que le calculateur sait lire se tape, la racine comprise) : le
   champ de nombre ; Q-26 : **un réglage** dont le défaut est « les formats régionaux de l'ordinateur »
-  (Unreal prend un réglage de son éditeur ; ici le réglage existe aussi, et son défaut suit l'ordinateur,
+  (l'app de référence prend un réglage de son éditeur ; ici le réglage existe aussi, et son défaut suit l'ordinateur,
   règle 4 ; n4 de la seconde lecture), refus à la validation, dit dans le champ ; **EDT-F36 évité** : puissance, racine et reste calculés en double
   précision, comme le reste de l'expression ; **EDT-F40 évité** : en sélection multiple, un texte
   invalide ne réécrit aucune valeur (aucune transaction).
 - EX-29 (quitter valide, Échap abandonne, rien si la valeur est la même) : `TextDraft` (§3.15.3) ; un
   appui hors du champ, même sur une zone qui ne prend pas le focus, le valide (§3.7, « Le focus »),
-  **comme Unreal** (la moitié « clic » d'EDT-F35 a été retirée de la spec, Q-27 aussi ; l'autre
+  **comme l'app de référence** (la moitié « clic » d'EDT-F35 a été retirée de la spec, Q-27 aussi ; l'autre
   moitié, un texte invalide écarté sans message, est évitée : le refus est dit dans le champ, à la
   validation ; n3 de la seconde lecture) ; **EDT-F37 évité** : Échap
   rend **toujours** la valeur d'avant, dans tout champ (§3.15.3).
@@ -112,12 +112,12 @@ contrat du §3.5 ; ces choix lui sont demandés tels quels, §13.5, demande 29) 
   clavier seul et un lecteur d'écran aient une sortie.
 - EX-34 et **EDT-F34 évité** : la bande d'onglets a un plancher de largeur et une liste des onglets
   cachés, en réglages déclarés par `editeur.md` avec ce composant (Q-29).
-- EX-33 (le sélecteur de couleur) : **comme Unreal** (DEC-277 ; DEC-275 dit où il s'ouvre, une fenêtre
+- EX-33 (le sélecteur de couleur) : **comme l'app de référence** (DEC-277 ; DEC-275 dit où il s'ouvre, une fenêtre
   du système à notre contenu, pas quand il se ferme) : une fenêtre de l'éditeur à notre en-tête, non
   modale, qui **reste ouverte quand on clique ailleurs** ; la valeur, ce qu'il devient à chaque façon
   de fermer, et **EDT-F38 évité** sont à sa ligne du §3.15.5 ; Q-30 : Échap y vaut « annuler » ; Q-31 :
   le focus revient au champ qui l'a ouvert.
-- **Ce qu'Unreal fait bien (§18.9)** : relu ; ce design ne fait moins bien sur aucun de ces points (les
+- **Ce que l'app de référence fait bien (§18.9)** : relu ; ce design ne fait moins bien sur aucun de ces points (les
   expressions, la validation à la sortie du champ, les flèches aux bouts des rangées, la liste qui ne
   mange pas le clic, le conflit de raccourci dit avec son remplacement, la valeur du sélecteur en
   direct sont tenus tels quels).
@@ -130,7 +130,7 @@ un tour suivant (§3.15.5 ; `presentation.md` 14.6, 14.7).
 
 **Ce que le mainteneur tranche et valide à la porte, pour ce design** :
 
-**(1) Où va une entrée : tranché par vous le 2026-11-30, « comme Unreal » (DEC-279).** La règle :
+**(1) Où va une entrée : tranché par vous le 2026-11-30, « comme l'app de référence » (DEC-279).** La règle :
 chaque entrée (une touche, un bouton de manette, un clic, la molette, le mouvement de la souris) est
 livrée une par une, dans l'ordre où l'ordinateur l'a donnée, à ce qui a la main à cet instant, et c'est
 l'interface qui le dit. **Pour les touches, les boutons et les clics, elle est tenue partout, sans
@@ -166,11 +166,11 @@ Deux voies, avec leur prix ; aucun chiffre n'est mesuré :
   récente de Microsoft pour les manettes (GameInput) manque, **jusqu'à une image** (environ 17
   millièmes de seconde à 60 images par seconde) quand la simulation est en pause, moins ailleurs, non
   mesuré ; pour un programme, le temps de son appel, **plus l'heure passée qu'il donne lui-même** (un
-  rejeu peut dater un raccourci jusqu'à 10 secondes en arrière, par défaut) ; Unreal, qui ne lit les
+  rejeu peut dater un raccourci jusqu'à 10 secondes en arrière, par défaut) ; l'app de référence, qui ne lit les
   manettes qu'une fois par image, ne fait pas mieux pour une manette, et n'a rien d'équivalent pour un
   programme ; (2) au pointeur libre, quand la souris passe sur un bouton de l'interface à l'instant
   même où l'image part, cette image peut montrer la caméra bouger d'un mouvement qui ira au bouton ;
-  l'image suivante le reprend ; Unreal n'a pas ce décalage, mais sa caméra est plus vieille.
+  l'image suivante le reprend ; l'app de référence n'a pas ce décalage, mais sa caméra est plus vieille.
 - **(b) La souris attend aussi, comme votre phrase le disait.** Plus aucun cas ne reste, et le plan
   devient plus simple (il perd les sommes que tiennent les producteurs sous la capture, la table des
   raccourcis qui rendent la souris, la marque « garde la souris », la zone libre du pointeur et ses
@@ -181,7 +181,7 @@ Deux voies, avec leur prix ; aucun chiffre n'est mesuré :
   millionièmes de seconde pour le seul réveil du moteur, plus le tri, non mesuré) ; (iii) **un arrêt
   derrière toute entrée de l'interface qui fait attendre** (un raccourci, Entrée dans un champ), et non
   plus seulement derrière un raccourci qui pourrait rendre la souris : au pire environ une image et
-  demie, puis elle rattrape tout ; là, moins bien qu'Unreal, dont la caméra ne s'arrête pas. Et **C-7
+  demie, puis elle rattrape tout ; là, moins bien que l'app de référence, dont la caméra ne s'arrête pas. Et **C-7
   n'est plus tenue par construction** : ce serait une seconde exception à une promesse du plan de la
   fenêtre, à valider, comme votre décision le prévoyait.
 
@@ -202,7 +202,7 @@ Ce que vous validez à la porte :
   - juste après un clic sur un bouton de l'interface, un raccourci ou Entrée dans un dialogue, les
     touches suivantes attendent que l'interface ait fini de le traiter : souvent une petite fraction
     d'image, **au pire environ une image et demie** (25 millièmes de seconde à 60 images par seconde) ;
-    **au pire, c'est un peu moins bien qu'Unreal**, qui lit tout une fois par image et donne cette
+    **au pire, c'est un peu moins bien que l'app de référence**, qui lit tout une fois par image et donne cette
     touche au plus une image plus tard : l'écart est le temps que met l'interface à décider qui a la
     main, une petite part d'image, non mesurée ;
   - une touche tapée au début d'une image attend que l'interface ait décidé qui a la main pour cette
@@ -211,7 +211,7 @@ Ce que vous validez à la porte :
     (une barre qui glisse, un panneau animé), et ce qui le suit attend avec lui : au plus le temps de
     l'interface jusqu'à sa mise en page, une petite part d'image, non mesurée ; pour un clic destiné à
     ce que l'on fabrique, au pire un pas de simulation de retard ; quand l'interface bouge à chaque
-    image, cela touche une part des clics à chaque image ; ce n'est pas moins bien qu'Unreal : il attend
+    image, cela touche une part des clics à chaque image ; ce n'est pas moins bien que l'app de référence : il attend
     de toute façon l'image suivante pour lire ce clic, sur ce que montrait la même image ; ici, ce clic
     part plus tôt que chez lui ;
   - la toute dernière relecture faite juste avant d'envoyer l'image ne rafraîchit plus une touche ;
@@ -223,16 +223,16 @@ Ce que vous validez à la porte :
   pas. La limite de latence du plan de la fenêtre (C-7 : la moitié des mouvements à l'écran en 1,5
   image au plus, 99 sur 100 en 2,5 images) reste tenue sur ces deux cas, par construction ; le banc le
   vérifiera. Quand l'interface bouge à chaque image, la caméra au pointeur libre perd cette dernière
-  relecture et revient à la lecture du début de l'image, au moins aussi fraîche que chez Unreal. Le
+  relecture et revient à la lecture du début de l'image, au moins aussi fraîche que chez l'app de référence. Le
   raccourci de l'éditeur qui rend la souris pendant une partie lancée arrête la caméra à l'instant même
-  où on l'appuie, comme Unreal (pourvu que, sous macOS, le clavier et la souris arrivent par la même
+  où on l'appuie, comme l'app de référence (pourvu que, sous macOS, le clavier et la souris arrivent par la même
   file, ce que le lot des chemins natifs doit encore vérifier ; sinon, la caméra tourne encore le temps
   de lire la touche, comme pour une manette, compté) ; un raccourci marqué « garde la souris » (montrer
-  un panneau, par exemple) ne l'arrête pas, comme Unreal. **L'exception, moins bien qu'Unreal** : un raccourci de
+  un panneau, par exemple) ne l'arrête pas, comme l'app de référence. **L'exception, moins bien que l'app de référence** : un raccourci de
   l'éditeur qui *pourrait* rendre la souris, et ne la rend finalement pas (une commande qui n'ouvre sa
   fenêtre que dans certains cas, ou un raccourci de la personne qu'elle n'a pas marqué), arrête la
   caméra le temps que l'interface le traite (au pire environ une image et demie), puis elle rattrape tout
-  le mouvement d'un coup ; Unreal, lui, ne l'arrête pas ; c'est compté, avec la durée de l'arrêt. Un
+  le mouvement d'un coup ; l'app de référence, lui, ne l'arrête pas ; c'est compté, avec la durée de l'arrêt. Un
   bouton de manette qui commence un raccourci à deux boutons fait de même, même quand l'autre bouton
   n'est pas tenu (§3.7, le repli de la table des accords), compté. Et si le lot des chemins natifs
   (`entrees-L4`) montre que le moteur ne sait pas, à l'arrivée d'une touche, si Ctrl ou une touche de ce genre est tenue, une
@@ -261,7 +261,7 @@ Ce que vous validez à la porte :
 - **Le reste de l'amendement 14 du plan de la fenêtre** est à valider avec lui (`presentation.md`
   14.18).
 
-**Ce qui reste moins bien qu'Unreal, la liste complète** (avec la voie (a)) : (1) au pire, juste après
+**Ce qui reste moins bien que l'app de référence, la liste complète** (avec la voie (a)) : (1) au pire, juste après
 un clic de bouton, un raccourci ou Entrée dans un dialogue, une touche attend un peu plus que chez lui
 (le temps que met l'interface à décider qui a la main, une petite part d'image, non mesurée) ; (2) la
 caméra arrêtée derrière un raccourci qui pourrait rendre la souris et ne la rend pas (au pire environ
@@ -270,7 +270,7 @@ deux boutons, même quand l'autre bouton n'est pas tenu, ou, si le moteur ne sai
 comme Ctrl sont tenues (à vérifier au lot `entrees-L4`), derrière chaque appui d'une touche seule qui
 sert aussi à un tel raccourci (W, quand Ctrl+W rend la souris) (compté) ; (3) au pointeur libre, une image peut
 montrer un mouvement qui ira à un bouton (moins juste que lui sur ce seul mouvement, mais une caméra
-plus fraîche). Le clic qui attend la mise en page n'est pas dans cette liste : Unreal attend de toute
+plus fraîche). Le clic qui attend la mise en page n'est pas dans cette liste : l'app de référence attend de toute
 façon l'image suivante, et ce clic part plus tôt que chez lui. Ce que
 la version précédente laissait aussi, et qui est fermé : la caméra arrêtée pour rien quand plus de 64
 raccourcis pouvaient rendre la souris (la table tient maintenant chaque raccourci d'une touche et de modificateurs) ; une

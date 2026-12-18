@@ -124,7 +124,7 @@ Une entrée neuve s'écrit **ici, sous « Maintenant »** (en tête, une ligne p
 - Points ouverts, écrits, à régler dans les lots : le lot L0 de core.md remplace, et ne
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
 - Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
-- Dans Trillion3D : terminer la correction et le renommage de ce qu'il tient d'Unreal,
+- Dans Trillion3D : terminer la correction et le renommage de ce qu'il tient de l'app de référence,
 - À retirer par le mainteneur (DEC-131) : bench/resultats/P1/lieurs-1.100.txt, un essai de
 - Le dossier de build de 456 Mo (bench/prep-commandes-mcp-liste/timed/target/), entré dans
 

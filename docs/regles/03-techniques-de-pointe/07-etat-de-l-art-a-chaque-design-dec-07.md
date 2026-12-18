@@ -19,7 +19,7 @@ Les sources sont citées. Une technique plus récente et meilleure que celle de 
 identifiant : l'architecte propose l'identifiant et la ligne dans son design ; une fois le
 design validé, la ligne est ajoutée à cette page, à la demande du mainteneur.
 
-Les lectures se font dans des sources publiques. Rien n'y change pour Unreal : ce qu'on y
+Les lectures se font dans des sources publiques. Rien n'y change pour l'app de référence : ce qu'on y
 a lu reste une base d'étude, et aucune technique n'entre sous un nom ou une forme qui en
 vient (règle n°1).
 
@@ -34,7 +34,7 @@ validation. Deux voies, et deux seulement :
 | **Banc annoncé** | la mesure demande du code du moteur | le design écrit le banc qui la montrera ; le choix est confirmé après l'implémentation, et changé par amendement s'il le faut |
 
 L'architecte n'écrit pas de code. Un banc préparatoire reste soumis au contrôle de
-conformité : ni nom d'Unreal, ni `unsafe`. *Règle proposée par un agent le 2026-11-16,
+conformité : ni nom de l'app de référence, ni `unsafe`. *Règle proposée par un agent le 2026-11-16,
 confirmée par le mainteneur le même jour (DEC-088).*
 
 ## Trillion3D

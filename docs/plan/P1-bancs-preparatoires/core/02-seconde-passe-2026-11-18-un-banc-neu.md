@@ -18,7 +18,7 @@ autres fiches y renvoient.
 
 - **Celles de « Contraintes communes » ci-dessus**, avec Rust 1.100.0 (DEC-118), profil `release`
   du workspace, `apple-m2`, aucun `unsafe` dans le code du banc, aucune logique du moteur, aucun nom
-  d'Unreal. Quand une candidate n'offre pas la boucle telle quelle, le banc écrit la boucle de
+  de l'app de référence. Quand une candidate n'offre pas la boucle telle quelle, le banc écrit la boucle de
   référence la plus courte (`reference_*`), d'après une formule publique ou une phrase du design,
   jamais le code d'une crate du moteur.
 - **Machine au repos demandée** (`P1-lots.md` §1.8) : la commande attend une machine calme avec les
@@ -26,7 +26,7 @@ autres fiches y renvoient.
   chantier qui décide de lancer avec la levée du refus (DEC-103), et le résultat le dit
   (`machine_at_rest`, charge avant et après).
 - **Un seul banc à la fois** ; aucun agent ne compile, aucun commit n'entre dans l'arbre mesuré
-  pendant la mesure (DEC-124) ; Unreal n'est pas lancé (DEC-068).
+  pendant la mesure (DEC-124) ; l'app de référence n'est pas lancé (DEC-068).
 - **Bruit et lecture** : un écart ne se lit que s'il dépasse deux fois le plus grand écart
   interquartile des deux séries (DEC-103) ; l'option plus rapide au-delà du bruit est prise, quelle
   que soit la taille du gain ; dans le bruit, l'option en place reste et se remesure ; quand chacune

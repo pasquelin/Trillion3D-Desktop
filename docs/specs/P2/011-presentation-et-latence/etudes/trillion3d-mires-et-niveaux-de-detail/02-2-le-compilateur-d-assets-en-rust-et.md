@@ -169,7 +169,7 @@ Lu et sans mire : **la latence** (de l'entrée à l'image) ; **la présentation 
 
 Les 23 mires ne sont pas toutes lues : trois en-têtes de la famille B (`colour-bounce-lamps`, `colour-bounce-car`), les modules d'aide de chaque mire (`room.ts` en partie, `ghostWalk`, `ghostPlay`, `presencePlay`, `references`, `blocks`), le détail des preuves `tests/gpu/ghost/*.gpu.ts`, les valeurs des fichiers de seuils, les huit chemins de la mission, `bench/kit/controls.ts`, la page `chart.html` du site, `FORMAT.md` et ses pages, le code Rust du HLOD lui-même (`src/hlod/…`) restent `[non lus]`.
 
-### 3.e Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+### 3.e Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 
 L'étude de géométrie dresse la liste, élément par élément (12.0 de `trillion3d-geometrie-et-lod.md`) ; cette lecture-ci en confirme et en ajoute :
 

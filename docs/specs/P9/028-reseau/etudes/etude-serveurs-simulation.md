@@ -24,7 +24,7 @@ l'étude de 2026-11-18, elle le dit.
 ouvertes. Trois pages n'ont pas pu être ouvertes (le blog technique d'Epic, deux erreurs 403 ; la
 page technique de Riot sur les 128 images par seconde, erreur 504, remplacée par sa copie sur
 riotgames.com ; le billet d'architecture de New World sur AWS, tronqué). Les mots techniques sont
-expliqués la première fois. Unreal et les autres moteurs ne sont cités que pour comparer.
+expliqués la première fois. L'app de référence et les autres moteurs ne sont cités que pour comparer.
 Aucune requête n'a contenu le nom du projet ni un détail du dépôt.
 
 ---

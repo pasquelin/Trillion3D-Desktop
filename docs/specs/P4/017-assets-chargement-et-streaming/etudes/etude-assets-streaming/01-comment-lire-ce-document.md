@@ -13,7 +13,7 @@ requêtes (brevets, compression neuronale, kit NVIDIA, Intel, extensions Vulkan)
 vient de pages lues directement ; les exposés de conférences (GDC, SIGGRAPH) n'ont pas pu être
 cherchés par mots-clés et sont [NV] quand je les cite de mémoire. Beaucoup de pages m'ont été
 rendues par un outil qui les résume : quand le détail compte et que je n'ai pas pu le relire, je
-l'écris. Les requêtes ne portaient que le sujet technique ; Unreal n'est nommé que pour comparer.
+l'écris. Les requêtes ne portaient que le sujet technique ; l'app de référence n'est nommé que pour comparer.
 
 Mots expliqués : **cuisson (cook)** : transformer un fichier d'artiste en la forme que le jeu lit
 vite. **Adressé par le contenu** : le nom d'un fichier produit est une empreinte calculée sur ses
@@ -66,7 +66,7 @@ licence « BSD ou GPL » s'admet en prenant la branche BSD [I].
   générationnel) valables une exécution ; poignées comptées, libération à zéro ; la page ne dit pas
   si son cache de traitement est adressé par contenu [S51].
 - **Unity** : identifiant dans un `.meta` ; page non lue (redirection) : [NV].
-- **Unreal** (comparaison) : l'identité est le chemin ; renommer casse les liens sans redirecteur ;
+- **L'app de référence** (comparaison) : l'identité est le chemin ; renommer casse les liens sans redirecteur ;
   l'identifiant runtime est un hachage du nom (specs du dépôt, §9, §11, §12) [S0].
 
 Trois moteurs convergent : *un identifiant dans un fichier d'accompagnement versionné* + *un cache
@@ -88,7 +88,7 @@ liens de scène portent l'identifiant, le chemin n'est qu'un indice lisible.
   faux partagés. Des serveurs ouverts parlent le même protocole [S53].
 - **NativeLink** : licence FSL-1.1-Apache-2.0 (Apache-2.0 deux ans après chaque version) : **hors
   liste blanche** ; au mieux un *service* que le studio installe, jamais une dépendance [S54].
-- **Unreal** (comparaison) : un serveur de stockage sert de cache de données dérivées et de
+- **L'app de référence** (comparaison) : un serveur de stockage sert de cache de données dérivées et de
   magasin de sorties cuites ; la page le réserve aux builds de développement sur réseau de
   confiance [S55]. Les specs relèvent deux moteurs d'incrémental, des clés à versions écrites à la
   main, un démarrage fondé sur la date des fichiers [S0].
@@ -328,7 +328,7 @@ au cook, EX-5).
   nombre d'échantillons ; **8 à 16 pages transcodées par image** ; à 60 Hz et 16 pages de 128² :
   **≈ 15 mégatexels par seconde**, depuis une compression de type JPEG vers DXT [S30]. Ancêtre de tous
   les systèmes actuels. Même idée chez Barrett (GDC 2008) [S31].
-- **Unreal** (comparaison) : un échantillon virtuel coûte **au moins deux lectures** plus du calcul ;
+- **L'app de référence** (comparaison) : un échantillon virtuel coûte **au moins deux lectures** plus du calcul ;
   le streaming est **réactif** (« apparitions visibles possibles quand la caméra bouge ») ; trilinéaire
   **stochastique** lissé par l'anticrénelage temporel ; anisotropie **plafonnée par la bordure** (4 par
   défaut) [S32]. Les défauts VTX-F1 à F14 de la spec vont dans le même sens [S0]. **Unity** : streaming
@@ -442,7 +442,7 @@ neuronaux réservés et activés « à la charge » après les brevets ; (5) un 
 résidence, éparse matérielle ou table logicielle, rétroaction à zéro coût au repos ; (6) E/S par une
 interface unique remplie par l'interface native de chaque plateforme, avec le repli obligatoire.
 
-**Pourquoi cela bat l'existant.** Unreal charge et sauve sur un seul fil avec des collectes
+**Pourquoi cela bat l'existant.** L'app de référence charge et sauve sur un seul fil avec des collectes
 périodiques, rejoue sa rétroaction même immobile, perd des requêtes sans le dire, paie une bordure de
 13 % et un échantillon virtuel à deux lectures [S0, S32]. Nous : zéro coût au repos, zéro perte
 silencieuse, pas de bordure là où le matériel suit, un seul budget, un cache qui ne ment pas. Ce sont

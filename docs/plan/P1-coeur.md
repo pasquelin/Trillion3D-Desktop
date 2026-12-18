@@ -148,7 +148,7 @@ Ce que `scene.md` doit établir :
 - les identités stables : ce qui permet à une référence de survivre à un enregistrement,
   à un renommage et à une fusion de versions ;
 - le chargement sans blocage (D13) et l'absence de travail quand rien ne change (D16) ;
-- les noms sont à nous : le vocabulaire de la scène ne reprend ni celui d'Unreal, ni
+- les noms sont à nous : le vocabulaire de la scène ne reprend ni celui de l'app de référence, ni
   celui de Trillion3D (DEC-060) ; la conversion vers le document de niveau de Trillion3D
   est l'affaire de l'export web (P8b).
 
@@ -167,7 +167,7 @@ reprend les idées qui ont fait leurs preuves, et corrige ses manques relevés p
 
 **Nos noms (DEC-060).** `commandes.md` fixe la convention de nommage des commandes de
 Trillion3D Desktop sans s'aligner sur Trillion3D : une bonne part du vocabulaire d'actions
-de son éditeur vient d'Unreal, l'étude le signale, et il ne se reprend pas (T3D-10). La
+de son éditeur vient de l'app de référence, l'étude le signale, et il ne se reprend pas (T3D-10). La
 table qui relie nos commandes aux actions de Trillion3D appartient à l'export web (T3D-7).
 
 **Pas de crate UTCP (DEC-061).** `rs-utcp` tire une dépendance sous MPL-2.0, refusée. Le
@@ -273,7 +273,7 @@ moteur visant toutes les plateformes et tous les matériels à égalité (DEC-14
 
 ## Points d'attention tirés des specs
 
-Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
+Constats de lecture de l'app de référence que le design doit dépasser, pas contourner.
 
 **Mémoire**
 - L'allocateur général est le défaut pour toutes les durées de vie, y compris les données
@@ -309,13 +309,13 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
   la machine de référence a huit cœurs performance.
 - Aucune lecture des niveaux de cœurs performance et efficacité, aucune classe de qualité
   de service sur macOS.
-- Bien fait chez Unreal, donc barre à dépasser : les files locales avec vol de travail, et les tâches prises dans un pool
+- Bien fait chez l'app de référence, donc barre à dépasser : les files locales avec vol de travail, et les tâches prises dans un pool
   à cache par thread.
 
 **Boucle de frame**
 - La frame est séquentielle sur le thread de jeu ; le parallélisme est une option par
   fonction de tick.
-- Unreal recouvre déjà ses étages : par défaut le jeu a une frame d'avance sur le rendu,
+- l'app de référence recouvre déjà ses étages : par défaut le jeu a une frame d'avance sur le rendu,
   et le rendu sur la soumission au GPU. `frame.md` ne peut donc pas présenter le
   recouvrement comme son gain. Ce qui est à dépasser : des étages liés par des jalons
   d'attente bloquants en fin de frame (la profondeur, elle, se règle), des attentes qui
@@ -329,16 +329,16 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
   une frame, environ une fois par minute en jeu ; seule la destruction est étalée. C'est
   un pic de frame périodique, que `frame.md` et `core.md` n'ont pas le droit d'avoir.
 - Deux échéances égales n'ont pas d'ordre garanti (minuteries, mises à jour à intervalle).
-- Bien fait chez Unreal, donc barre à dépasser : les mises à jour de fin de frame ne traitent déjà que les composants
+- Bien fait chez l'app de référence, donc barre à dépasser : les mises à jour de fin de frame ne traitent déjà que les composants
   modifiés.
 
 **Modèle objet**
 - Le ramasse-miettes refait tout le marquage à chaque cycle ; la création d'un objet
   traverse plusieurs verrous globaux.
 - La hiérarchie de scène est un graphe de pointeurs.
-- Bien fait chez Unreal, donc barre à dépasser : les références faibles par index et numéro de série sont déjà des
+- Bien fait chez l'app de référence, donc barre à dépasser : les références faibles par index et numéro de série sont déjà des
   identifiants générationnels.
-- Unreal contourne son propre modèle objet avec Mass pour le volume : c'est un aveu utile.
+- l'app de référence contourne son propre modèle objet avec Mass pour le volume : c'est un aveu utile.
 
 **Réseau et monde, pour `ecs.md` (D12)**
 - L'origine déplacée change la position stockée de tout objet à chaque déplacement de
@@ -351,7 +351,7 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
   EX-22 à EX-28).
 
 **Modules, pour `core.md`**
-- Unreal n'a aucun graphe d'ordre de démarrage : neuf phases jouées, à gros grain, et dans une
+- l'app de référence n'a aucun graphe d'ordre de démarrage : neuf phases jouées, à gros grain, et dans une
   phase l'ordre vient de l'écriture d'un descripteur ou d'une table de hachage. Un module
   qui a besoin d'un autre le charge lui-même (`docs/specs/P1/008-modules-et-build/etude-reference.md`, §4.2).
 

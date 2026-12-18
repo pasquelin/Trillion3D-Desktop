@@ -8,11 +8,11 @@
 - Documentation de développement (`docs/`, hors `docs/help/`) : français. Elle est
   provisoire : elle sera supprimée quand le travail sera fait (DEC-059).
 - Documentation d'utilisation (`docs/help/`) : anglais. Elle sera traduite plus tard,
-  en une session dédiée. Elle ne cite jamais Unreal.
+  en une session dédiée. Elle ne cite jamais de l'app de référence.
 - Code, identifiants, commentaires, rustdoc, messages de commit : anglais.
 - **Nos noms, partout.** Crates, fichiers, modules, types, fonctions, variables,
-  commandes, formats, messages : rien ne porte un nom venu d'Unreal, même adapté ou
-  traduit, et rien dans le code ne fait référence à Unreal, pas même un commentaire
+  commandes, formats, messages : rien ne porte un nom venu de l'app de référence, même adapté ou
+  traduit, et rien dans le code ne fait référence à l'app de référence, pas même un commentaire
   (règle n°1, DEC-018). Un nom dit ce que la chose fait. Seule exception : l'outil de
   conformité, qui doit nommer ce qu'il cherche — ses motifs de recherche et les commentaires
   qui les expliquent, dans le seul fichier `tools/conformity/src/vocabulary_patterns.rs`
@@ -201,7 +201,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   `t3dd_gpu_metal`, qui y prennent la borne d'une attente (`TEST_WAIT_LIMIT`) ; les essais en
   version optimisée se jouent par le profil `test-optimized`, qui garde les assertions ; jamais
   dans le livré, l'option n'étant demandée que par une déclaration de `[dev-dependencies]`
-  (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme Unreal » ; `core.md`
+  (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme l'app de référence » ; `core.md`
   amendement 69 point 7 ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
   la seule durée » et « Corriger la phrase ») ; (6) l'option `self-test` de `t3dd_editor` et celle de
   `t3dd_controls` qu'elle allume (l'auto-essai de l'éditeur, ses modules `selftest` et

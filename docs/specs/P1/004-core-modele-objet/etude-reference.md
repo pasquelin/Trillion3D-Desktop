@@ -6,18 +6,18 @@
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-17 |
-| **Modules UE parcourus** | CoreUObject (dont versions de document, redirections, annulation), Engine (parties Actor, Component, monde, Level Instance, composants hérités des Blueprints, chargement d'un niveau), Core (délégués, versions par domaine), UnrealEd (annulation, réinstanciation), outil de génération de code (survol), MassEntity et MassGameplay (lecture) |
+| **Modules UE parcourus** | CoreUObject (dont versions de document, redirections, annulation), Engine (parties Actor, Component, monde, Level Instance, composants hérités des Blueprints, chargement d'un niveau), Core (délégués, versions par domaine), l'app de référenceEd (annulation, réinstanciation), outil de génération de code (survol), MassEntity et MassGameplay (lecture) |
 | **Design associé** | `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md`, `docs/specs/P1/006-monde/spec-technique/scene.md` |
 
 ## 1. Périmètre
 
-Cette spec décrit le modèle objet d'Unreal tel que le reste du moteur le vit : l'identité
+Cette spec décrit le modèle objet de l'app de référence tel que le reste du moteur le vit : l'identité
 et le cycle de vie des objets, le ramasse-miettes (GC), la réflexion exécutée au runtime,
 les références entre objets, les Actors et leurs Components, les délégués, et, en regard,
 le cadre d'entités orienté données Mass. Elle dit quels services ce modèle rend, pour que
 l'ECS du moteur Rust puisse les rendre autrement ou décider de s'en passer.
 
-Elle décrit aussi, pour le design de la scène (`scene.md`), ce qu'Unreal fait de trois sujets
+Elle décrit aussi, pour le design de la scène (`scene.md`), ce que l'app de référence fait de trois sujets
 qui touchent un document de monde : les versions d'un document et la relecture d'un fichier
 ancien (4.7), les compositions réutilisables et leurs surcharges (4.8), les identités qui
 survivent ou non à un renommage, un déplacement, une copie et une fusion (4.9), ainsi que la
@@ -252,7 +252,7 @@ réglé à 1 entrée.
 
 ### 4.6 Le cadre Mass, lu au-delà des en-têtes
 
-Mass est la réponse d'Unreal à ses propres limites sur le
+Mass est la réponse de l'app de référence à ses propres limites sur le
 volume d'entités. Ce qu'il fait, précisément :
 
 - *Identité.* Une entité est un identifiant de 64 bits : un index et un numéro de série
@@ -327,7 +327,7 @@ volume d'entités. Ce qu'il fait, précisément :
   graphe de traitement), l'affichage des données d'une entité, la sélection d'une entité de
   débogage, des points d'arrêt sur un type de données, un débogueur dans l'éditeur.
 
-Ce que cela montre : (1) pour des milliers d'entités, Unreal contourne son propre modèle
+Ce que cela montre : (1) pour des milliers d'entités, l'app de référence contourne son propre modèle
 objet ; (2) l'orienté données rend à bas coût l'identité (S1, S2), l'énumération par type
 (S5) et le parallélisme, mais laisse de côté nom, chemin, propriété hiérarchique, valeurs par
 défaut par classe, hiérarchie de transformations (S4, S7, S10) ; (3) Mass reste **attaché au
@@ -437,7 +437,7 @@ décrit ici ce que la forme des données et ses versions imposent.
 
 ### 4.8 Compositions réutilisables, variantes et surcharges
 
-Unreal n'a pas un mécanisme de composition, mais quatre, qui se recouvrent : la classe
+L'app de référence n'a pas un mécanisme de composition, mais quatre, qui se recouvrent : la classe
 assemblée par données (A, points 1 à 6), l'Actor imbriqué dans un Actor (A, point 7), le niveau
 instancié (B) et la surcharge par état de modification (C). On les décrit chacun avec la
 manière dont une instance se distingue de sa source.
@@ -774,7 +774,7 @@ compression du pointeur dans l'entrée n'est activée par aucun réglage du sour
 
 **Acteurs et composants (tailles relevées en observation).** Les tailles ci-dessous sont celles
 que chaque classe native déclare à son enregistrement, classes parentes comprises. Relevé du
-2026-11-17, **Unreal 5.8, build éditeur de développement, projet d'essai vide, lancé sans
+2026-11-17, **L'app de référence, build éditeur de développement, projet d'essai vide, lancé sans
 rendu** sur la machine de référence (DEC-068), par la commande d'inspection qui liste l'arbre
 des classes avec leur taille. Treize classes ont été relevées (la trace les liste) ; neuf
 sont reprises ici. Rien d'autre n'a été conservé. **Constat d'observation** :
@@ -1136,7 +1136,7 @@ Constats de lecture, pas mesures.
 - **Annuler en copiant l'objet entier par défaut** quand on n'en change qu'une propriété.
 - **Forcer une collecte complète à chaque niveau retiré.**
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Références faibles par index et numéro de série** : sûres, peu coûteuses, à détection
   de réutilisation. C'est exactement l'idée d'un identifiant générationnel.
@@ -1296,14 +1296,14 @@ Constats de lecture, pas mesures.
   par valeur ?
 - **Q-11** Les éléments épars (données rares hors des tableaux denses) valent-ils leur
   complexité face à des archétypes plus nombreux ?
-- **Q-12** Quelle taille de bloc de stockage (celle d'Unreal est de 128 Kio) selon la machine
+- **Q-12** Quelle taille de bloc de stockage (celle de l'app de référence est de 128 Kio) selon la machine
   de référence et les tailles d'entités visées ?
 - **Q-13** Les niveaux de détail et le taux de tick variable appartiennent-ils au socle
   d'entités ou à un système au-dessus ?
 - **Q-14** Quelle hiérarchie de transformations pour des entités légères, puisque Mass n'en
   propage pas (aucune n'existe dans le cadre, 4.6) ?
 - **Q-15** Quel est le plus petit élément du document qui porte une identité stable : l'entité,
-  le composant, la propriété, le fichier ? Unreal en a plusieurs à la fois (Actor, nœud de
+  le composant, la propriété, le fichier ? L'app de référence en a plusieurs à la fois (Actor, nœud de
   composant, propriété, paquet, objet désigné par identifiant), qui ne se recouvrent pas.
 - **Q-16** Un document porte-t-il une version unique ou une par domaine ? Que fait-on d'un domaine
   inconnu : refus, lecture partielle, conservation ?

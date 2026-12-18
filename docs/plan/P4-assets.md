@@ -44,7 +44,7 @@ Le compilateur d'assets de Trillion3D est en Rust, déterministe, à cache adres
 contenu : ces idées valent pour le natif, et `assets.md` dit ce qu'il en retient. Ce
 n'est pas un plafond : le pipeline natif vise plus haut (`docs/regles/11-trillion3d.md`).
 Son code ne s'importe pas tel quel : le simplificateur de maillages et la forme de la
-hiérarchie de clusters de sa crate de géométrie sont repris d'Unreal et se reconçoivent
+hiérarchie de clusters de sa crate de géométrie sont repris de l'app de référence et se reconçoivent
 (DEC-071).
 
 Ce compilateur sert surtout à l'export web (P8b) : c'est lui qui prépare les assets du
@@ -56,7 +56,7 @@ préparée pour Trillion3D Desktop ne s'importe pas telle quelle dans Trillion3D
 
 Le cook produit, pour chaque maillage, ses **niveaux de détail classiques** : génération
 automatique d'une chaîne de maillages de plus en plus simples, et simplification des
-triangles par **un simplificateur à nous**. Celui que Trillion3D tient d'Unreal ne se reprend
+triangles par **un simplificateur à nous**. Celui que Trillion3D tient de l'app de référence ne se reprend
 pas (DEC-071) : `assets.md` en conçoit un, avec ses attributs (normales, coordonnées de
 texture, os et poids de peau), ses arêtes verrouillées, son erreur mesurée en pixels, et le
 dit par la mesure (qualité à nombre de triangles égal, durée du cook). Il sert :
@@ -107,7 +107,7 @@ interface.
 | Durée d'un recook après modification d'un asset | `bench/cook-incremental` | chiffre publié ; seuil proposé dans `assets.md` |
 | C-3 zéro compilation de pipeline | `bench/chargement-niveau` | après la fin du chargement |
 | CMP-3, premier volet | `bench/cmp-traversee` | la traversée complète vient en P6 |
-| C-10 avance sur Unreal | `bench/cmp-traversee` | plancher : plus d'images par seconde qu'Unreal ; cible : le double. Lu face au C-11 de P3c : ce chantier ne change pas l'image (DEC-074) |
+| C-10 avance sur l'app de référence | `bench/cmp-traversee` | plancher : plus d'images par seconde que l'app de référence ; cible : le double. Lu face au C-11 de P3c : ce chantier ne change pas l'image (DEC-074) |
 | C-1, C-2, C-6, C-8, C-9 | — | toujours mesurés |
 
 Exemple : `examples/p4-assets` — importer, cuire, charger, modifier et recharger à chaud
@@ -132,7 +132,7 @@ un asset, le tout par commandes.
 ## Points d'attention tirés des specs
 
 **Registre et cook**
-- Le cook d'Unreal charge et sauvegarde sur le seul thread de jeu, avec des collectes
+- Le cook de l'app de référence charge et sauvegarde sur le seul thread de jeu, avec des collectes
   périodiques ; le multi-processus compense en répétant le chargement.
 - Les clés de données dérivées reposent sur des versions écrites à la main.
 - Deux moteurs d'incrémental coexistent ; le plus récent dépend d'un service externe.

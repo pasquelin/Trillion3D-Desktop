@@ -11,7 +11,7 @@
 
 ## 1. Périmètre
 
-Cette spec décrit comment Unreal 5.8 fait vivre des particules : la structure d'un effet (système, émetteurs, modules), la simulation sur processeur et sur GPU, la naissance et la mort des particules, les événements entre émetteurs et vers le jeu, le rendu (sprites, maillages, rubans, lumières, volumes), le tri et la transparence, les collisions, la mise à l'échelle (budgets, niveaux de détail, culling), le cache et la réutilisation, et ce que voit la personne qui fabrique l'effet. Elle recense aussi ce qu'elle ne couvre pas.
+Cette spec décrit comment de l'app de référence fait vivre des particules : la structure d'un effet (système, émetteurs, modules), la simulation sur processeur et sur GPU, la naissance et la mort des particules, les événements entre émetteurs et vers le jeu, le rendu (sprites, maillages, rubans, lumières, volumes), le tri et la transparence, les collisions, la mise à l'échelle (budgets, niveaux de détail, culling), le cache et la réutilisation, et ce que voit la personne qui fabrique l'effet. Elle recense aussi ce qu'elle ne couvre pas.
 
 Hors périmètre, couvert ailleurs : le rendu en général et la transparence (`renderer-scene-et-culling`, `renderer-shading-et-eclairage`, `ombres-ciel-et-image`), les éclairages et ombres que reçoivent les particules (`renderer-shading-et-eclairage`), la physique (`physique`), l'audio que déclenchent les particules (`audio`), le vent et la végétation (non lus ici). Non lus : l'ancien moteur de particules (Cascade, remplacé), la compilation des scripts (génération des shaders, caches), l'éclairage des particules translucides, les rubans en détail, les fluides et grilles en détail, le séquenceur, la réplication, l'éditeur au-delà de ce que les en-têtes disent. Chacun porte `[à vérifier]` en section 15.
 
@@ -35,7 +35,7 @@ Le reste du moteur en dépend : le rendu (lots de dessin, tri, lumière), la phy
 
 | Terme public UE | Notion neutre | Remarque |
 |-----------------|---------------|----------|
-| Niagara | moteur de particules et d'effets d'Unreal 5.8 | Remplace l'ancien moteur Cascade |
+| Niagara | moteur de particules et d'effets de l'app de référence | Remplace l'ancien moteur Cascade |
 | Niagara System | effet complet : un ou plusieurs émetteurs, des scripts de système, des paramètres exposés | Un asset ; ses instances vivent dans des composants |
 | Niagara Emitter | générateur d'un type de particules avec sa pile de modules et ses rendeurs | Cible de simulation : processeur ou GPU, choisie par émetteur |
 | Module, pile (stack) | fragment de logique ordonné qui lit et écrit des attributs de particule | Issu d'un graphe ; la pile a des étapes : naissance, mise à jour, événements |
@@ -205,7 +205,7 @@ Constats de lecture, pas mesures.
 - **Les tirages au sort non déterministes par défaut.**
 - **Les modules « sans état » comme troisième moteur** au lieu d'un seul moteur qui sait calculer en forme fermée quand c'est possible.
 
-## 13. Ce qu'Unreal fait bien : la barre à dépasser
+## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
 - **Un modèle de pile de modules** que la personne qui fabrique comprend : naissance, mise à jour, événements, rendu ; les mêmes modules servent sur processeur et sur GPU.
 - **Les émetteurs GPU à grands nombres** : tampons doubles, comptes sur GPU, arguments de dessin indirects, tri et culling par particule sur GPU, étapes de simulation supplémentaires pour des grilles (fumée, fluides).
@@ -289,7 +289,7 @@ Dépend d'autres specs : le rendu des éléments de particules et le tri (`rende
 
 ## 16. Actions et états pilotables
 
-Les noms de variables de console et de commandes d'Unreal ne sont pas repris ; seules les actions sont décrites.
+Les noms de variables de console et de commandes de l'app de référence ne sont pas repris ; seules les actions sont décrites.
 
 | Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|

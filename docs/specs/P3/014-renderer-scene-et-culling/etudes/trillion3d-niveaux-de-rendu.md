@@ -3,26 +3,26 @@
 > **Notions, pas plafond (DEC-057).** Cette étude décrit Trillion3D, la cible de l'export web. Le moteur natif n'est pas tenu par elle : il vise plus haut, et on ne bride qu'à l'export. Les exigences `EX-#` sont des propositions de l'agent lecteur, à peser dans les designs (`docs/regles/11-trillion3d.md`).
 
 > **État lu le 2026-11-16.** Le mainteneur corrige en ce moment ce que Trillion3D tenait
-> d'Unreal : des noms, des valeurs par défaut, l'architecture de la lumière indirecte et
+> de l'app de référence : des noms, des valeurs par défaut, l'architecture de la lumière indirecte et
 > des ombres (DEC-037). Ces points ne se reprennent pas. Relire Trillion3D et remettre
 > cette étude à jour avant de s'en servir (`docs/regles/11-trillion3d.md`, T3D-11).
 
-> **Ce que le mainteneur a décidé (DEC-069, DEC-071).** Unreal est le minimum à dépasser : Trillion3D
+> **Ce que le mainteneur a décidé (DEC-069, DEC-071).** L'app de référence est le minimum à dépasser : Trillion3D
 > Desktop doit toujours tenir plus d'images par seconde que lui, pour une image plus belle. Rien de ce que
-> Trillion3D tient d'Unreal n'entre dans Trillion3D Desktop, ni par ses noms, ni par ses valeurs, ni par son
+> Trillion3D tient de l'app de référence n'entre dans Trillion3D Desktop, ni par ses noms, ni par ses valeurs, ni par son
 > architecture, ni par son code ; on ne copie pas, on s'inspire et on fait mieux. Pour les niveaux de rendu,
 > seul **le mécanisme** et **les leçons du mainteneur** sont des notions : des niveaux nommés, des groupes
 > réglables séparément, un choix automatique selon l'appareil. **Le nombre de niveaux, le découpage en
-> groupes et les valeurs, que cette étude établit venir d'Unreal, ne se reprennent pas** : le design choisit
+> groupes et les valeurs, que cette étude établit venir de l'app de référence, ne se reprennent pas** : le design choisit
 > les siens (les noms des niveaux, eux, sont d'origine à établir : § 10.0 ; ils n'engagent pas Desktop de
 > toute façon, DEC-060).
 
 > **Trois classes, partout dans cette étude (décision du mainteneur du 2026-11-16).** Chaque élément de
 > Trillion3D (nom, valeur, architecture, code) tombe dans une seule de ces classes, et l'étude dit laquelle.
-> 1. **Établi repris d'Unreal** : un commit, un commentaire ou un audit de Trillion3D le dit. Jamais repris
+> 1. **Établi repris de l'app de référence** : un commit, un commentaire ou un audit de Trillion3D le dit. Jamais repris
 >    (DEC-071, T3D-10). Ce n'est pas un indice : la valeur native se mesure sans partir de celle-là.
 > 2. **Origine à établir** : rien dans le source ne le dit. C'est un **indice permis**, un point de départ
->    possible, à mesurer avant tout usage (T3D-9). Cela ne se traite pas comme venu d'Unreal.
+>    possible, à mesurer avant tout usage (T3D-9). Cela ne se traite pas comme venu de l'app de référence.
 > 3. **Du mainteneur** : il l'a mesuré, corrigé ou réglé lui-même. Une notion à peser (T3D-2).
 >
 > « Selon toute vraisemblance » n'est pas une classe : ou le source le dit (classe 1), ou il ne le dit pas
@@ -33,7 +33,7 @@
 Étude de référence pour le chantier P3 (renderer) de Trillion3D Desktop. Source : le moteur Trillion3D
 (`Trillion3D-Motor`, état du 16 novembre 2026, dernier commit lu `4fa3b9d2d8`) et son éditeur
 (`Trillion3D-Editor`). Trillion3D est le projet du même mainteneur : ses noms sont cités tels quels pour la
-correspondance à l'export ; ils n'engagent pas Trillion3D Desktop (DEC-060), et ceux qu'il tient d'Unreal ne
+correspondance à l'export ; ils n'engagent pas Trillion3D Desktop (DEC-060), et ceux qu'il tient de l'app de référence ne
 se reprennent pas (§ 10.0). Le document décrit ce qui existe, sans proposer d'architecture. Les valeurs viennent du
 code (`qualityLevels.ts` et les tables `*_PRESET_LEVELS`) et du schéma généré de l'éditeur
 (`schema.json`, bloc `quality.levelWrites`), qui concordent. Quand la documentation du moteur
@@ -285,17 +285,17 @@ revenue par le mainteneur (`81e86aec39`).
 
 **Rien ne se transpose tel quel (T3D-9, DEC-071).** Trillion3D est la cible de l'export web, pas un modèle ;
 et Trillion3D Desktop doit viser bien plus haut qu'un plancher de 30 images par seconde (DEC-069 : toujours
-plus d'images par seconde qu'Unreal, pour une image plus belle). Ce qui suit se classe selon les trois
+plus d'images par seconde que l'app de référence, pour une image plus belle). Ce qui suit se classe selon les trois
 classes de l'en-tête.
 
 - **Notions du mainteneur (classe 3), lisibles pour peser** : le registre à cinq sources ; la validation par
   type et bornes ; le schéma généré ; le principe du choix automatique selon l'appareil (mesurer, garder le
   résultat, ouvrir sans attendre à un niveau sûr), sans sa forme par indices pondérés et seuils, qui est celle
-  d'une mesure reprise d'Unreal (classe 1, ci-dessous) ; le visé sur diviseurs du rafraîchissement ; les
+  d'une mesure reprise de l'app de référence (classe 1, ci-dessous) ; le visé sur diviseurs du rafraîchissement ; les
   refus nommés ; « plus grossier, jamais refusé » ; les actions de lecture et d'écriture ; la preuve par niveau
   épinglé ; la garde de cadence (réglage du mainteneur pour une page web, § 8 : sa valeur de 30 images par
   seconde est celle d'un portable, elle ne dit rien du natif).
-- **Établi repris d'Unreal (classe 1), qui ne se reprend ni en forme ni en valeur** : l'échelle à cinq rangs
+- **Établi repris de l'app de référence (classe 1), qui ne se reprend ni en forme ni en valeur** : l'échelle à cinq rangs
   et la rangée de chaque niveau, le découpage en huit groupes, les valeurs de `QUALITY_LEVELS` (§ 2 : chaque
   note de table le dit), la mesure du matériel (tests, poids, machine d'indice 100, seuils 18, 42, 105 ou
   115), les niveaux de l'anticrénelage temporel, le mécanisme de la résolution dynamique et sa fraction par
@@ -326,7 +326,7 @@ Ces points ne sont pas dans Trillion3D ; ils sont déduits de ses manques.
 
 ## 10. Propositions pour Trillion3D Desktop
 [10-01-10-propositions-pour-trillion3d-deskto.md](trillion3d-niveaux-de-rendu/10-01-10-propositions-pour-trillion3d-deskto.md)
-### 10.0 Ce qui vient d'Unreal : ne se reprend pas (T3D-10)
+### 10.0 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 [10-01-10-propositions-pour-trillion3d-deskto.md](trillion3d-niveaux-de-rendu/10-01-10-propositions-pour-trillion3d-deskto.md)
 ### 10.1 Propositions
 [10-01-10-propositions-pour-trillion3d-deskto.md](trillion3d-niveaux-de-rendu/10-01-10-propositions-pour-trillion3d-deskto.md)
@@ -348,7 +348,7 @@ Ces points ne sont pas dans Trillion3D ; ils sont déduits de ses manques.
 - **Site** (`Trillion3D-Site`) et pages d'exemples (`choose-your-quality`) : non lus.
 - **Cohérence** : table du code et schéma de l'éditeur concordent ; les textes de documentation dérivent
   (section 8, point 6).
-- **Source tierce** : les commentaires du code citent les rangées d'un autre moteur (Unreal) ; cette étude
+- **Source tierce** : les commentaires du code citent les rangées d'un autre moteur (l'app de référence) ; cette étude
   n'écrit aucun nom interne de ce moteur. Ce qu'elle en tire est dans § 10.0, qui range chaque élément dans
   une des trois classes ; restent de classe 2 (origine à établir) les étiquettes de niveau, le brouillard
   volumétrique par niveau, les paliers de la fraction de résolution et dix défauts de la résolution dynamique.
