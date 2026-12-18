@@ -175,8 +175,10 @@ struct TrialShared {
     members_seen: AtomicUsize,
     /// The reserve of movers for which the root asked a larger box last; 0 before any.
     room_asked: AtomicUsize,
-    /// The reserve of the box in force, or of the one made and not yet taken.
-    reserved: [AtomicUsize; 2],
+    /// The movers of the reserve of the box in force, or of the one made and not yet taken.
+    reserved_movers: AtomicUsize,
+    /// The records of that reserve.
+    reserved_records: AtomicUsize,
 }
 
 impl TrialShared {
@@ -198,10 +200,8 @@ impl TrialShared {
             retired_box: BoundedQueue::new(ONE_BOX),
             members_seen: AtomicUsize::new(0),
             room_asked: AtomicUsize::new(0),
-            reserved: [
-                AtomicUsize::new(reserve.movers),
-                AtomicUsize::new(reserve.records),
-            ],
+            reserved_movers: AtomicUsize::new(reserve.movers),
+            reserved_records: AtomicUsize::new(reserve.records),
         }
     }
 
@@ -223,10 +223,9 @@ impl TrialShared {
 
     /// The reserve in force, or the one made and not yet taken.
     fn reserved(&self) -> Reserve {
-        let [movers, records] = &self.reserved;
         Reserve {
-            movers: movers.load(Ordering::Acquire),
-            records: records.load(Ordering::Acquire),
+            movers: self.reserved_movers.load(Ordering::Acquire),
+            records: self.reserved_records.load(Ordering::Acquire),
         }
     }
 
@@ -250,9 +249,8 @@ impl TrialShared {
         sizes: &TrialSizes,
         make: impl FnOnce(Reserve) -> Result<ImageState, ErrorCode>,
     ) {
-        while let Some(retired) = self.retired_box.pop() {
-            drop(retired);
-        }
+        // A place of one box: one pop empties it.
+        drop(self.retired_box.pop());
         if !self.next_box.is_empty() {
             return;
         }
@@ -268,9 +266,9 @@ impl TrialShared {
         if let Ok(state) = make(wanted)
             && self.next_box.push(Box::new(state)).is_ok()
         {
-            let [movers, records] = &self.reserved;
-            movers.store(wanted.movers, Ordering::Release);
-            records.store(wanted.records, Ordering::Release);
+            self.reserved_movers.store(wanted.movers, Ordering::Release);
+            self.reserved_records
+                .store(wanted.records, Ordering::Release);
         }
     }
 
@@ -597,8 +595,9 @@ impl RootNode {
         let mut state = self.shared.take_larger(state);
         let now = input.request.at;
         self.read_copies(&mut state, &input.copies);
-        let snap = f64::from_bits(self.shared.snap_distance_m.load(Ordering::Acquire));
-        if snap.to_bits() != state.snap_distance_m.to_bits() {
+        let snap_bits = self.shared.snap_distance_m.load(Ordering::Acquire);
+        if snap_bits != state.snap_distance_m.to_bits() {
+            let snap = f64::from_bits(snap_bits);
             state.interpolation.set_snap_distance(snap);
             state.snap_distance_m = snap;
         }
