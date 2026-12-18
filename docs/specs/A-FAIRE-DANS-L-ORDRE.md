@@ -9,6 +9,10 @@
 - [x] [`frame-publication-sans-allocation`](P1-coeur-du-moteur/341-boucle-d-image-publication-sans-allocation) — zéro allocation pendant l'image sous naissances et morts — fusionné le 2026-12-18
 - [ ] [`ecs-vidage-sans-colonnes`](P1-coeur-du-moteur/059-monde-vidage-sans-reparcours) — le vidage de S5 ne reparcourt pas ce que les nœuds des magasins ont vidé : World::trim gag
 - [ ] [`frame-L7-suite`](P1-coeur-du-moteur/343-boucle-d-image-reste-de-la-piste-principale) — ce que frame-L7 laisse : `frame.output.rate_hz`, étage d'essai, lockstep, B6, `every_ticks`, StepValues, deux allocations C-2 (créé le 2026-12-17 ; contenu : spec 343) — **en cours**
+- [ ] Écart vu par `frame-L7-suite` (spec 343, point 6 a) : `script.run` ne date pas ses lignes au pas relevé (`t3dd_command/src/record.rs:1604`, sans `.at(...)` ; `scripts.rs:950-981` donne les lignes en retard). À corriger dans `t3dd_command` (ajouté le 2026-12-18)
+- [ ] Écart vu par `frame-L7-suite` (spec 343, point 6 b) : `ScriptRun` prend pour résultat d'une ligne le premier `pending` sans travail (`record.rs:1622-1636`, `1707-1722`) ; il doit attendre la réponse finale d'un appel tenu (ajouté le 2026-12-18)
+- [ ] Écart vu par `frame-L7-suite` : une ligne `demo.move` datée pendant les pas d'un `frame.step` (pas 3 010) bloque le rejeu au pas 3 030, jusqu'à l'abandon (ajouté le 2026-12-18)
+- [ ] Écart vu par `frame-L7-suite` (spec 343, point 5) : les 640 octets de `frame.step.boundary` viennent de l'enveloppe de `hold_its_answer` (`t3dd_command/src/boundary.rs:1133`) ; une réserve d'enveloppes dans `t3dd_command` les retire (ajouté le 2026-12-18)
 
 ## Étape 2 — le rendu de base (jusqu'à la première image 3D)
 - [x] [`graphe-L1`](P3-rendu-3d-editeur-et-personnages/325-graphe-de-rendu-passes-et-pipelines) — les passes déclarées, la liste des pipelines de chaque forme
