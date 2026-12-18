@@ -37,19 +37,19 @@ tient aucune mémoire de carte et n'ordonnance aucun système.
 
 | Module | Crate | Contenu | Dans un projet neuf | Requiert | Pourquoi ce défaut |
 |--------|-------|---------|---------------------|----------|--------------------|
-| `shadows` | `t3dd_shadows` (existante, vide) | visibilité unique, table des ombres, budget, cascades, atlas, contact, ombres colorées, vues d'ombre, carte du dessus (pour `weather`) | pris, actif | `render` (`014`), `render_graph`, `shader` | une image sans ombre n'est pas une image complète (brief) |
+| `shadows` | `t3dd_shadows` (existante, vide) | `LightId`, `LightShadow` (DEC-349), visibilité unique, table des ombres, budget, cascades, atlas, contact, ombres colorées, vues d'ombre, carte du dessus (pour `weather`) | pris, actif | `render` (`014`), `render_graph`, `shader` | une image sans ombre n'est pas une image complète (brief) |
 | `sky` | `t3dd_sky` (existante, vide) | milieu, tables, astres, heure, lumière du ciel, couches de nuages 2,5D, voile lointain, brouillard de hauteur analytique | pris, actif | `render`, `weather` | ciel et voile sont la base de l'éclairage extérieur |
 | `weather` | `t3dd_weather` (neuve, couche 3) | champ météo à tuiles, cellules, vent, humidité, eau stagnante, fonctions d'échantillonnage pour la carte | pris, actif (temps clair, rien ne tourne) | `ecs`, `frame` ; carte du dessus de `shadows` en option | DEC-334 : la météo vit dans le ciel ; temps clair = coût nul |
 | `fog_volume` | `t3dd_fog_volume` (neuve, couche 3) | volume de froxels, volumes locaux, rayons de lumière, voile proche | pris ; actif aux niveaux moyen et au-dessus | `sky`, `shadows` | le brouillard de hauteur analytique de `sky` suffit aux niveaux bas (`015` §2.13, point 4) |
 | `clouds_volume` | `t3dd_clouds_volume` (neuve, couche 3) | nuages proches en volume : briques de densité, champ de distance, grille de lumière | pris ; actif aux niveaux haut et sans plafond | `sky`, `weather` | DEC-334 : « nuages en volume pour les nuages proches aux niveaux hauts » |
-| `transparency` | `t3dd_transparency` (neuve, couche 3) | ordre des transparents, trois méthodes, couche transparente pour `032`, réfraction du verre trié | pris, actif | `render`, `shadows` ; voile de `sky` | EX-13 : actif d'office |
+| `transparency` | `t3dd_transparency` (neuve, couche 3) | ordre des transparents, interface et liste des méthodes, trois méthodes écrites ici, `extinction_grid` écrite par `026` (DEC-341), couche transparente pour `032`, réfraction du verre trié | pris, actif | `render`, `shadows` ; voile de `sky` | EX-13 : actif d'office |
 | `final_image` | `t3dd_final_image` (existante, vide) | exposition, bloom, exposition locale (éteinte), table d'étalonnage, courbe `peak_adaptive`, bruit de lissage | pris, actif | `render`, `present` | DEC-163 : exposition, bloom, tonalité actifs d'office |
 | `camera_effects` | `t3dd_camera_effects` (neuve, couche 3) | flou de mouvement, profondeur de champ, grain, éclats d'objectif | **non pris** | `final_image` | DEC-163, T-RND-48 : éteints par défaut ; non pris, ils ne pèsent rien dans le jeu livré |
 
-**Pourquoi cinq crates neuves.** Une crate porte un module (`[package.metadata.t3dd.module]`, comme
+**Pourquoi cinq crates neuves (DEC-348 : accordé).** Une crate porte un module (`[package.metadata.t3dd.module]`, comme
 `t3dd_render_graph`). Le découpage provisoire (`docs/regles/16-decoupage-en-crates.md`, DEC-015) met
-nuages et brouillard dans `t3dd_sky` et la transparence dans `t3dd_final_image`. Ce design les sépare
-pour trois raisons : un projet peut prendre le ciel sans le volume de froxels (appareil modeste, web) ;
+nuages et brouillard dans `t3dd_sky` et la transparence dans `t3dd_final_image`. Ce design les sépare,
+comme DEC-348 l'accorde, pour trois raisons : un projet peut prendre le ciel sans le volume de froxels (appareil modeste, web) ;
 la transparence n'a pas la même place dans l'image que la fin d'image (section `Translucent` contre
 section `Finish`) ; deux lots ne touchent jamais le même fichier (§14). Le lot
 `ombres-ciel-image-L0-crates` écrit les cinq coquilles, leurs lignes de `tools/crates.tsv` et repointe
@@ -96,6 +96,8 @@ quelle ; ce design n'en écrit aucune autre version.
 | Les mesures d'image (FLIP en Rust, scintillement, traînée) | `P2-…/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (`mires-L2`) | juges des bancs |
 | Les demi-flottants et le code octaédrique d'une direction | `crates/t3dd_math/src/half.rs`, `crates/t3dd_math/src/octahedral.rs` | conversions des champs de `ShadowRecord` et de `WeatherTile` ; essais de l'atlas octaédrique |
 | Les positions en `f64` et la réduction relative à la caméra | `crates/t3dd_math/src/double.rs`, `world.rs` ; `014` §3.5 | tuiles météo, cellules, centres des tranches |
+| Les niveaux de rendu et le choix selon l'appareil | crate `t3dd_render_levels` (design `niveaux-de-rendu` à venir) | chaque réglage de ce design y déclare sa valeur par niveau ; cinq niveaux (DEC-348) |
+| Les ombres virtuelles à pages (P10) | crate `t3dd_virtual_shadows` (vide, design `025`) | le barreau `pages` y vivra ; ce design n'y écrit rien et lui réserve la table et la fonction de visibilité (§3.21) |
 | Les crates vides `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` | `crates/*/Cargo.toml` | le lot L0 repointe leur champ `design` vers ce fichier |
 
 ### 3.4 Qui possède quoi : les frontières avec les sujets voisins
@@ -104,7 +106,10 @@ Une ligne par chose ; une seule colonne « possède ». Aucun recouvrement.
 
 | Chose | Possédée par | Ce que ce design en fait |
 |-------|--------------|--------------------------|
-| Les lumières (composants, unités, grille, arbre de lumières, liste gardée) | `015` éclairage et matières (`eclairage.md`, DEC-325) | il lit l'indice d'une lumière et sa version ; il ajoute le composant `LightShadow` |
+| Les lumières locales (composants, unités, grille, arbre de lumières, liste gardée) | `015` éclairage et matières (DEC-325) | il lit la version d'une lumière locale |
+| **Le nom de l'indice de lumière `LightId`** | **ce design** (DEC-349), dans `t3dd_shadows` (§4.1) | `015` l'emploie pour sa liste gardée et le lit d'ici ; `015` retire son `LightSlot` |
+| **La demande d'ombre d'une lumière, `LightShadow`** | **ce design** (DEC-349) | `015` la lit ; `015` retire son champ `LightSource.shadow` |
+| **Le soleil** : direction, diamètre, éclairement hors atmosphère, nombre de soleils (`CelestialLight`, `sky.lights.max`) | **ce design** (DEC-349), module `sky` (§3.27 à §3.29) | `015` lit ces valeurs pour la lumière directe ; `015` retire `LightShape::Sun` et `lighting.sun.capacity` |
 | L'évaluation des matières, le vernis d'eau (T-RND-26), la réponse au mouillé | `015` | il donne la fonction `wetness_at` et ses textures (demande `R-OCI-5`) |
 | Les bits d'ombre et de voile d'une matière (EX-20) | `015` (table GPU unique, DEC-325 Q-7) | il lit les bits ; il en fixe le sens (demande `R-OCI-6`) |
 | L'éclairage direct des surfaces opaques | `015` | il appelle `shadow_visibility` (demande `R-OCI-7`) |
@@ -113,6 +118,7 @@ Une ligne par chose ; une seule colonne « possède ». Aucun recouvrement.
 | L'agrandisseur, la gigue, l'historique de la vue, la résolution dynamique, le gel de la vue | `032` image temporelle | il lit les faits de coupure ; il donne l'état d'exposition, la couche transparente, le fait de pose |
 | La passe de vitesse, les masques de la vue | `014` §3.15 | il lit la vitesse dilatée de `032` pour le flou de mouvement |
 | La passe finale, la fonction de transfert, le profil, la composition de l'interface | `present` (P2), `014` §3.20 | il ajoute ses choix de courbe, sa table, son bruit de lissage (demandes `R-OCI-9`, `R-OCI-10`) |
+| La méthode de transparence `extinction_grid` : son code, ses shaders, ses réglages `transparency.extinction.*` | `026` (DEC-341 ; `026/012-…` ligne « Méthode de transparence `extinction_grid` », `026/016-…` §3.30), en fichiers neufs de `t3dd_transparency` | ce design tient l'interface des méthodes et leur liste ; `026` y ajoute une ligne |
 | Les particules de pluie, les éclaboussures, le ruban de l'éclair, la fumée | `026` particules (P6) | il donne le champ météo, la carte du dessus et le vent ; les particules lisent |
 | La transparence des effets | `026` (T-EFX-6) | les effets passent par **les mêmes** méthodes de `transparency` |
 | Le vent appliqué à la végétation et au tissu | P6 (terrain, végétation, animation) | il donne `wind_at` ; la végétation lit |

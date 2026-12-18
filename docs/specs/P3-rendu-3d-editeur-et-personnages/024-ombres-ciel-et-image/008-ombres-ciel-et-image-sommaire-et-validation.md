@@ -4,16 +4,16 @@
 |---|---|
 | **Chantier** | P3 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-12-18 (décisions DEC-160, DEC-161, DEC-163, DEC-199, DEC-294, DEC-313, DEC-323 à DEC-337 ; recherches web du même jour) |
+| **Date** | 2026-12-18 (décisions DEC-160, DEC-161, DEC-163, DEC-199, DEC-294, DEC-313, DEC-323 à DEC-349 ; recherches web du même jour ; reprise après relecture : DEC-341, DEC-348, DEC-349) |
 | **Specs d'entrée** | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/001-etude-reference.md` (lecture de l'app de référence, version 5.8) ; études `002` à `007` du même dossier (état de l'art du 2026-12-18) ; brief `../000-presentation-du-chantier/003-chantier-image-complete.md` |
-| **Crates concernées** | existantes et vides : `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` ; neuves (couche 3) : `t3dd_weather`, `t3dd_fog_volume`, `t3dd_clouds_volume`, `t3dd_transparency`, `t3dd_camera_effects` ; touchées par ligne de déclaration ou fichier neuf accordé : `t3dd_renderer` (interface de visibilité), `t3dd_editor` (panneaux) |
-| **Designs dont celui-ci dépend** | validés : `012-graphe-de-rendu`, `013-shaders-et-pipelines`, `014-rendu-de-la-scene` ; P2 : `010-carte-graphique` (`gpu`), `011-affichage-a-l-ecran-et-latence` (`present`, `mires`) ; P1 : socle, réglages, commandes, boucle, ECS ; brouillon voisin sans recouvrement : `032-image-temporelle-et-montee-en-resolution` ; à venir, lus par leurs études : `015` éclairage et matières, `lumiere-indirecte`, `niveaux-de-rendu` ; P6 : `026` particules ; P10 : `025` ombres détaillées |
+| **Crates concernées** | existantes et vides : `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` ; neuves (couche 3) : `t3dd_weather`, `t3dd_fog_volume`, `t3dd_clouds_volume`, `t3dd_transparency`, `t3dd_camera_effects` ; touchées par ligne de déclaration ou fichier neuf accordé : `t3dd_renderer` (interface de visibilité, deux lignes de la lumière simple), `t3dd_editor` (panneaux), `t3dd_present` (une valeur de `present.final.tone_curve`) ; `t3dd_transparency` reçoit aussi les fichiers de la méthode `extinction_grid`, écrits par `026` (DEC-341) |
+| **Designs dont celui-ci dépend** | validés : `012-graphe-de-rendu`, `013-shaders-et-pipelines`, `014-rendu-de-la-scene` ; P2 : `010-carte-graphique` (`gpu`), `011-affichage-a-l-ecran-et-latence` (`present`, `mires`) ; P1 : socle, réglages, commandes, boucle, ECS ; brouillon voisin sans recouvrement : `032-image-temporelle-et-montee-en-resolution` ; brouillon voisin : `015` éclairage et matières (il lit `LightId`, `LightShadow` et le soleil de ce design, DEC-349) ; à venir : `lumiere-indirecte`, `niveaux-de-rendu` ; P6 : `026` particules ; P10 : `025` ombres détaillées |
 
 Sources de ce design, lues le 2026-12-18 : la spec et les six études du dossier, en entier ; le brief de
 P3 ; les designs `012`, `013`, `014`, les parties de `gpu`, `present` et `mires` citées ; le brouillon
 `032` (parties 007 à 017) ; les études de `015` (§2.11, §2.13, mises à jour du 2026-12-18) et de `025`
 (§2.1 à §2.5, §5) ; l'étude de Trillion3D de `015` (`009-…` à `012-…`) ; les décisions DEC-160, DEC-161,
-DEC-163, DEC-199, DEC-294, DEC-313 et DEC-323 à DEC-337 ; les crates `t3dd_shadows`, `t3dd_sky`,
+DEC-163, DEC-199, DEC-294, DEC-313 et DEC-323 à DEC-349 (DEC-341 : transparence par grille d'extinction de `026` ; DEC-348 : crates, niveaux, courbe, arcs-en-ciel, brevet Warner ; DEC-349 : 024 possède le soleil, `LightShadow` et `LightId`) ; les crates `t3dd_shadows`, `t3dd_sky`,
 `t3dd_final_image`, `t3dd_math` (`half`, `octahedral`), `t3dd_editor` (`panels.rs`, `session.rs`). Sur
 internet (sources `[W1]` à `[W15]`, partie 018 §10.4) : l'article de Hillaire (2020) et ses diapositives,
 une implémentation ouverte de sa table de vue, la présentation de *RDR2* (2019), les annonces de Rockstar
@@ -164,7 +164,7 @@ Le chemin de chaque plateforme et son état viennent de la table des chemins (§
 | `T-RND-38` chaque matière déclare son ombre | SHOULD | oui | §3.19 ; `R-OCI-6` | — |
 | `T-RND-39` ombre lointaine | SHOULD | en partie : tranche `far` en roulement ; champ de distance en P6, P10 | §3.13 | à mesurer ici |
 | `T-RND-40` niveaux de qualité d'ombre par palier | SHOULD | oui | cinq niveaux, partie 017 | défauts à mesurer |
-| `T-RND-17` transparence indépendante de l'ordre | SHOULD | oui : mémoire de tuile et WBOIT ; voxels adaptatifs bloqués (T-NON-34) | §3.52 | conçu sans être mesuré (`B-oci-9`) |
+| `T-RND-17` transparence indépendante de l'ordre | SHOULD | oui : mémoire de tuile, WBOIT, et la grille d'extinction écrite par `026` dans ce module (DEC-341, voie hors des revendications) | §3.52 | conçu sans être mesuré (`B-oci-9`) |
 | `T-RND-16`, `T-LAT-12` grande plage jusqu'à l'écran, tonalité au pic réel | SHOULD | oui (courbe et crête) ; profils à `present` | §3.63, §3.64 | à vérifier à l'écran de la machine de mesure |
 | `T-RND-47` chaîne finale (histogramme, bloom pyramidal, table 3D neutre, deux courbes, bruit après l'agrandisseur) | SHOULD | oui | §3.58 à §3.69 | à mesurer ici (`B-oci-10`) |
 | `T-RND-48` flou, profondeur de champ, grain, éclats éteints, coût nul | SHOULD | oui | §3.66 à §3.68 | à mesurer ici |
@@ -185,7 +185,7 @@ Le chemin de chaque plateforme et son état viennent de la table des chemins (§
 | `T-FILM-2`, `T-FILM-5` image par image, accumulation | MUST | oui : effets de caméra exacts en accumulation | §3.66, §3.67 ; `R-OCI-16` | — |
 | `T-FILM-10` gestion des couleurs | MUST | en partie : espace de travail lu, table ; OpenColorIO plus tard | §3.63 | — |
 | `T-CAO-9` unités photométriques, ciel physique | SHOULD | oui : VE100, milieu physique | §3.23, §3.58 | — |
-| `T-NON-5`, `T-NON-6`, `T-NON-34` | à ne pas faire | respectés | §3.38, §3.50, §3.52 | — |
+| `T-NON-5`, `T-NON-6`, `T-NON-34` | à ne pas faire | respectés ; T-NON-34 : DEC-341 remplace AVBOIT par une voie à nous, `extinction_grid`, écrite par `026` | §3.38, §3.50, §3.52 | — |
 
 Aucune technique MUST du chantier n'est en écart du fait de ce design.
 
@@ -264,11 +264,11 @@ Règle : `docs/regles/09-tout-pilotable.md`. Le détail des commandes, de leurs 
 | `shadows.cache.freeze`, `shadows.cache.invalidate` | `frozen` ; `scope`, `dry_run?` | état ; marqués | figer pour inspecter ; refaire | non | `shadows.cache_frozen`, `shadows.invalidated` |
 | `shadows.debug.view`, `shadows.atlas.dump` | `view`, `mode` ; `path` | — | diagnostic | non | — |
 | `sky.status`, `sky.time.get`, `sky.medium.get`, `sky.cloud_layer.list` | — | état du ciel | lecture | non | — |
-| `sky.time.set`, `sky.sun.set`, `sky.medium.set`, `sky.cloud_layer.set`, `sky.light.capture` | champs | état posé | écriture datée ou transaction | non | `sky.time_changed`, `sky.medium_changed`, `sky.cloud_layer_changed`, `sky.light_captured` |
+| `sky.time.set`, `sky.sun.set`, `sky.medium.set`, `sky.cloud_layer.set`, `sky.ambient.capture` | champs | état posé | écriture datée ou transaction | non | `sky.time_changed`, `sky.medium_changed`, `sky.cloud_layer_changed`, `sky.ambient_captured` |
 | `weather.status`, `weather.tile.get`, `weather.cells.list` | — | état de la météo | lecture | non | — |
 | `weather.cell.spawn`, `weather.cell.remove`, `weather.climate.set`, `weather.region.set`, `weather.force`, `weather.ground.set`, `weather.lightning.strike` | champs | état posé | écriture datée ou transaction | `weather.cell.remove` : oui (annulable) | `weather.cell_born`, `weather.cell_died`, `weather.forced`, `weather.lightning` |
 | `fog.status`, `fog.wake` | `view?` | état ; — | lecture ; réveil | non | `fog.woken` |
-| `transparency.status`, `transparency.methods.list` | `view?` | état | lecture | non | `transparency.method_refused` |
+| `transparency.status`, `transparency.methods.list` | `view?` | état (les quatre méthodes, `extinction_grid` comprise) | lecture | non | `transparency.method_refused` |
 | `image.status`, `image.exposure.measured` | `view?` | état ; exposition relue en différé | lecture | non | — |
 | `image.exposure.set`, `image.grading.set`, `camera.lens.set` | champs | état posé | écriture | non | `image.exposure_changed`, `image.grading_changed` |
 | `image.capture` | `view`, `stage`, `path` | ticket | image d'une étape écrite hors de l'image | non | `image.captured` |
@@ -331,7 +331,7 @@ Rien n'est accessible uniquement par ce panneau : il n'appelle que des commandes
 | stocker la lumière réfléchie dans la carte du dessus pour en tirer le rebond du sol | une carte de plus réutilisée | couvert par US 12,263,404 ; hors de ce design |
 | écrêtage d'historique par variance dans les froxels ([S30]) | bons résultats publiés | DEC-163 et le brevet US 10,116,916 ; boîte min et max à la place |
 | agrandir la grille de froxels avant de produire l'image | brouillard plus net | demandes de Sony ([P6], [P7]) ; la grille du niveau suffit, lue en trilinéaire |
-| transparence à voxels adaptatifs comme chemin principal | recommandée par l'étude de `015` | T-NON-34 : pas avant l'avis du conseil |
+| reprendre AVBOIT tel que publié comme chemin principal | recommandé par l'étude de `015` | DEC-341 : une voie à nous, inspirée, hors des revendications : `extinction_grid` de `026` |
 | tri par pixel par listes chaînées | ordre exact | 530 à 754 Mo en 4K (`015` §2.11) ; la mémoire de tuile le fait sans mémoire globale |
 | pré-exposition relue par le processeur | valeur connue avant l'image | retard, copies en attente, point de synchronisation (`IMG-F12`) ; le tampon de la carte suffit |
 | courbe de sortie cuite dans la table de couleurs | une seule lecture | un changement de crête force un recalcul ; deux crêtes figées chez Unreal |

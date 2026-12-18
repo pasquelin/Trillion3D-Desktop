@@ -53,7 +53,10 @@ elle, `tile_exact` est bloqué et dit, `weighted` prend la place.
 Bibliothèques à `unsafe` interne dont ce design dépend : aucune de plus que celles des designs dont il
 dépend (`012`, `013`, `014`, `gpu.md`).
 
-### 10.4 Sources ajoutées par ce design (lues le 2026-12-18)
+### 10.4 Sources ajoutées par ce design (consultées le 2026-12-18)
+
+Une source marquée « lu » ou « extrait » a été ouverte. Une source marquée « **non relu ici** » est citée par
+son titre : le lot nommé la lit avant d'écrire l'algorithme qui s'y appuie (DEC-313).
 
 | Id | Source | Ce qu'elle appuie |
 |----|--------|-------------------|
@@ -66,12 +69,17 @@ dépend (`012`, `013`, `014`, `gpu.md`).
 | W7 | Rockstar (Owen Shepherd) cité par Game Informer, 2026-09-29, repris par Eurogamer le 2026-09-30, https://www.eurogamer.net/gta6-rockstar-weather-systems-hurricanes-rainbows-rain | §3.32, §3.37, §3.45 |
 | W8 | Rockstar (Aaron Garbut) cité par Edge n° 430, repris par Notebookcheck le 2026-11-05 | §3.32, §3.43 |
 | W9 | Digital Foundry, critique de *GTA 6*, 2026-11-18, https://www.digitalfoundry.net/reviews/grand-theft-auto-6-a-landmark-achievement-that-redefines-a-console-generation | §3.32, §3.36 |
-| W10 | Ottosson, « A perceptual color space for image processing », 2020, https://bottosson.github.io/posts/oklab/ (**non relu ici** : à relire par le lot L16) | §3.64 |
+| W10 | Ottosson, « A perceptual color space for image processing », 2020, https://bottosson.github.io/posts/oklab/ (**non relu ici** : lu par le lot L18) | §3.64 |
 | W11 | revendications 1 de US 12,263,404 B2, US 10,685,152 B2, US 11,534,688 B2 (Take-Two), https://patents.justia.com/patent/12263404, …/10685152, …/11534688 | §3.42, §3.43 |
-| W12 | Rong et Tan, « Jump Flooding in GPU with Applications to Voronoi Diagram and Distance Transform », I3D 2006 (**non relu ici**) | §3.39 |
-| W13 | Engelhardt et Dachsbacher, « Octahedron Environment Maps », VMV 2008 (**non relu ici**) | §3.15 |
-| W14 | Chen, Paris et Durand, « Real-time Edge-Aware Image Processing with the Bilateral Grid », SIGGRAPH 2007 ; Mertens, Kautz et Van Reeth, « Exposure Fusion », Pacific Graphics 2007 (**non relus ici**) | §3.62 |
-| W15 | Andersson et coll., « Visualizing Errors in Rendered High Dynamic Range Images », Eurographics 2021 (**non relu ici**) | §3.70 |
+| W12 | Rong et Tan, « Jump Flooding in GPU with Applications to Voronoi Diagram and Distance Transform », I3D 2006 (**non relu ici** : lu par le lot L15) | §3.39 |
+| W13 | Engelhardt et Dachsbacher, « Octahedron Environment Maps », VMV 2008 (**non relu ici** : lu par le lot L4) | §3.15 |
+| W14 | Chen, Paris et Durand, « Real-time Edge-Aware Image Processing with the Bilateral Grid », SIGGRAPH 2007 ; Mertens, Kautz et Van Reeth, « Exposure Fusion », Pacific Graphics 2007 (**non relus ici** : lus par le lot L17) | §3.62 |
+| W15 | Andersson et coll., « Visualizing Errors in Rendered High Dynamic Range Images », Eurographics 2021 (**non relu ici** : lu par le lot L21) | §3.70 |
+| W16 | FHWA, *Wet Weather Exposure Measures*, FHWA-RD-87-105, 1988, https://rosap.ntl.bts.gov/view/dot/897/dot_897_DS1.pdf (extrait lu : durée de séchage, tableaux 24 et 25, figure 27) | §3.43 |
+| W17 | « Prediction of pavement water film depth and estimation of critical rainfall conditions », 2025, https://pmc.ncbi.nlm.nih.gov/articles/PMC11825053/ (extrait lu) | §3.43 |
+| W18 | Atlas, « Optical Extinction by Rainfall », *Journal of Meteorology* 10, 1953, doi 10.1175/1520-0469(1953)010<0486:OEBR>2.0.CO;2 (lu) | §3.44 |
+| W19 | McGuire et Bavoil, « Weighted Blended Order-Independent Transparency », JCGT 2(2), 2013, https://jcgt.org/published/0002/02/09/ (extrait lu : équations 7 à 10) | §3.52 |
+| W20 | revendication 1 de US 12,315,068 B2 (Warner), https://patents.google.com/patent/US12315068B2/en (lue) | §3.15 |
 
 ## 12. Plan de tests et de mesures
 
@@ -147,6 +155,7 @@ Un banc à la fois, sur la machine de mesure du moment, qui n'est pas une réfé
 | `fog_freezes_after_convergence`, `fog_dirty_columns_only` | §3.50 |
 | `fog_grid_is_never_upsampled` | voie de [P6] |
 | `no_transparent_no_pass` | EX-13 |
+| `extinction_grid_slot_is_listed` | la méthode de `026` a sa place dans la liste ; sans le module de `026`, elle est refusée et dite |
 | `tile_exact_matches_sorted_reference` | `OCI-INV-8` |
 | `translucent_reads_fog_per_pixel` | EX-14 |
 | `exposure_never_reads_back` | `OCI-INV-9`, EX-15 |
@@ -207,14 +216,14 @@ compte » (DEC-130) s'appliquent.
 | `B-oci-2` | `shadows.sun.texels_per_pixel`, `.cascades.count`, `.split_blend`, `.direction_step_deg`, `.distance_m` | valeurs de la partie 017 |
 | `B-oci-3` | `shadows.filter.taps`, `.penumbra_m`, biais, `shadows.contact.*` ; ombres à moments pour `far` ou non | PCF, biais de Trillion3D (leçon D-2) |
 | `B-oci-4` | centiles, cases, temps d'adaptation, poids de l'estimation a priori | estimation éteinte |
-| `B-oci-5` | `sky.recompute.*`, `sky.tables.samples`, `sky.light.threshold`, phase par table ou non | phase HG aux niveaux bas |
+| `B-oci-5` | `sky.recompute.*`, `sky.tables.samples`, `sky.ambient.threshold`, phase par table ou non | phase HG aux niveaux bas |
 | `B-oci-6`, `B-oci-14` | tailles et répartition du voile lointain | 64 × 32 × 32, répartition au carré |
 | `B-oci-7` | `sky.clouds.steps.max`, `.trace.*`, `.octaves`, `.history.max_speed_px`, voxel du volume | valeurs de la partie 017 |
-| `B-oci-8` | `fog.volume.grid`, `.distribution`, `.history_weight`, `.freeze_after_images`, fusion des passes | 160 × 90 × 64 au niveau `haut` |
+| `B-oci-8` | `fog.volume.grid`, `.slice_law`, `.history_weight`, `.freeze_after_images`, fusion des passes | 160 × 90 × 64 au niveau `haut` |
 | `B-oci-9` | `auto` de `transparency.method`, `tile_exact.layers`, `effects.prefer_weighted` | `tile_exact` là où la capacité est lue |
-| `B-oci-10` | `image.bloom.*`, courbe par défaut, exposition locale | `neutral` d'ici le banc (question Q4) |
+| `B-oci-10` | `image.bloom.*`, courbe par défaut, exposition locale | `neutral` d'ici le banc (DEC-348) |
 | `B-oci-12` | `shadows.budget.*`, `shadows.atlas.redraw_tiles_max` | valeurs de la partie 017 |
-| `B-oci-13` | constantes de mouillage, de séchage, de flaques, de brume de pluie ; arc-en-ciel par niveau | valeurs de la mire `drying-street` |
+| `B-oci-13` | vérifie les constantes de mouillage, de séchage, de flaques et de brume de pluie contre leurs sources ; arc-en-ciel aux niveaux hauts (DEC-348) | FHWA-RD-87-105 ([W16]), Gallaway ([W17]), Atlas 1953 ([W18]) |
 | `B-oci-15` | `shadows.method.blend_images` | 8 |
 
 ### 12.9 Les réglages équitables face à Unreal
@@ -292,7 +301,7 @@ porte des difficultés qui concernent aussi le natif. Chacune reçoit ici son ca
 | L13 | déterminisme des éclairs ; mire `rainbow` | `B-oci-13` (orage) |
 | L14 | `fog_freezes_after_convergence`, `fog_dirty_columns_only`, `fog_grid_is_never_upsampled` | `B-oci-8` |
 | L15 | `clouds_volume_off_costs_nothing` | `B-oci-7` (volume) |
-| L16 | `no_transparent_no_pass`, `tile_exact_matches_sorted_reference`, `translucent_reads_fog_per_pixel`, `adaptive_voxels_is_blocked` | `B-oci-9` |
+| L16 | `no_transparent_no_pass`, `tile_exact_matches_sorted_reference`, `translucent_reads_fog_per_pixel`, `extinction_grid_slot_is_listed` | `B-oci-9` |
 | L17 | `exposure_never_reads_back`, `frozen_view_keeps_its_exposure` | `B-oci-4` |
 | L18 | `bloom_conserves_energy`, `peak_change_keeps_the_grading_table` | `B-oci-10` |
 | L19 | `motion_blur_follows_shutter_time`, `camera_effects_off_costs_nothing` | B7 de `032` |

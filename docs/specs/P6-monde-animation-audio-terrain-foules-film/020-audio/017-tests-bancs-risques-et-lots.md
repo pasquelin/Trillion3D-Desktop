@@ -34,6 +34,7 @@ instrumentation. Les seuils marqués « à confirmer » viennent de calculs de c
 | groupe de travail Apple | fil auxiliaire avec et sans le groupe | B-AUD-20 `bench/audio-groupe-de-travail` | décide `audio.render.helper_threads` |
 | audibilité | niveau quadratique contre masquage, ABX sur foules | B-AUD-21 `bench/audio-culling` | décide l'estimateur |
 | son de rattrapage | seuil d'écoute de `frame.effects.late_max_ms` | B-AUD-22 `bench/audio-rattrapage` | valeur proposée au mainteneur |
+| sons des effets (R-PTC-10 de `026`) | écoute à l'aveugle d'une gerbe d'étincelles à 8, 16, 32, 64 demandes par image et par effet | B-AUD-24 `bench/audio-sons-effets` | valeur de `effects.audio.max_per_image` proposée à `026` (défaut actuel 32) |
 | codeur Opus de la cuisson | octets identiques ARM et x86-64, qualité contre libopus 1.6.1, débit | B-AUD-23 `bench/audio-codeur` | décide le codeur |
 | formes de lecture (Q-5) | coût de la période, mémoire, chargement, sur un jeu de sons réel, aux seuils 128, 512, 2 048 Kio | `bench/audio-formes` | confirme ou change les défauts de Q-5 |
 | module éteint | poids du jeu livré avec et sans `audio` ; coût d'un pas | `bench/audio-module-eteint` ; essai `disabled_audio_costs_nothing` | rien ; une comparaison par pas |
@@ -52,8 +53,14 @@ instrumentation. Les seuils marqués « à confirmer » viennent de calculs de c
   `first_velocity_is_zero`, `teleport_crossfades_never_glides`, `pitch_stays_in_bounds`,
   `per_player_mix_renders_each_listener`, `zone_fade_follows_game_clock`, `far_world_positions_stay_exact`.
 - **Propagation** : `ray_results_never_awaited`, `occlusion_interpolates_between_updates`,
-  `reverb_sets_coefficients_only` (garde-fou de brevet : aucune somme pondérée de filtres fixes, revue
-  et essai sur la structure), `etc_keeps_no_path_memory`.
+  `reverb_sets_coefficients_only` (garde-fou de brevet : aucune somme pondérée de filtres fixes ;
+  l'égaliseur d'atténuation de chaque ligne est une **cascade** de sections, jamais un banc parallèle dont les
+  sorties se somment ; l'essai inspecte la structure du nœud et vérifie qu'un changement de paramètres ne
+  change que des coefficients), `etc_keeps_no_path_memory`, `acoustic_rays_compiled_at_load` (D6 : le
+  pipeline de `acoustic_rays.slang` est dans la liste cuite du module et prêt avant le premier rayon ;
+  le compteur de compilations de pipeline ne bouge pas après le chargement, C-3).
+- **Raccords** : `contact_hit_plays_impact_sound`, `anim_contact_uses_ground_material`,
+  `effects_sound_batch_keeps_order` (R-PTC-10).
 - **Sons** : `late_decode_silences_one_voice`, `stream_starvation_is_counted`, `unloaded_sound_fades_out`,
   `resident_budget_demotes_least_recent`, `device_rate_change_resamples_in_background`.
 - **Périphérique** : `period_setting_is_honoured_or_refused`, `device_change_keeps_mix`,
@@ -73,8 +80,9 @@ instrumentation. Les seuils marqués « à confirmer » viennent de calculs de c
 2. Marqueurs : instant monotone du pas (`frame.md`), échantillon visé (planificateur), échantillon rendu
    (rappel), instant de lecture du périphérique (`cpal`, champ « lecture »).
 3. Boucle physique : la sortie casque de la machine de mesure rebouclée sur son entrée (câble) ; un détecteur
-   de seuil sur l'entrée donne l'instant réel ; la latence d'entrée du système se soustrait par une mesure de
-   l'entrée seule (`[méthode à confirmer au lot ; aucun outil sous licence refusée]`).
+   de seuil sur l'entrée donne l'instant réel ; l'instant réel est l'instant de **capture** du bloc d'entrée que donne `cpal`
+   (`InputCallbackInfo` ; latence de l'appareil incluse dans ses estampilles, d'après son journal des
+   versions, `004-…` §2.1), plus la position du seuil dans ce bloc ; ni soustraction ni outil tiers.
 4. Périodes 64, 128, 256, 512 trames ; 120 pas par seconde ; image chargée et image vide.
 5. Publier médiane, 95e, 99e centiles, par étage et au total ; même protocole sur Unreal (son meilleur
    réglage raisonnable, écrit dans la fiche) pour `bench/cmp-audio-latence`.
@@ -146,7 +154,7 @@ sons spatialisés, un menu) ; tout se pilote par commandes (`audio.event.play`, 
 
 | Écart | À quoi | Coût | Pourquoi |
 |-------|--------|------|----------|
-| ambisonique **éteinte** par défaut ; voix légères en binaural structurel | T-AUD-6 (MUST : ambisonique pour le reste) | moins de précision spatiale pour les voix légères tant que le module n'est pas pris | DEC-297 (« l'ambisonique en option ») est plus récente ; question 2 ci-dessous |
+| ambisonique **en option par projet** ; voix légères en binaural structurel par défaut | T-AUD-6 (MUST : ambisonique pour le reste) | moins de précision spatiale pour les voix légères tant que le module n'est pas pris | DEC-297 et DEC-347 (« en option par projet ») sont plus récentes que T-AUD-6 |
 | piste LTC hors de ce design | T-AUD-15 | aucune pour le jeu | appartient au design du film et de la régie (§3.49 de la partie 015) |
 | module `voice` hors de ce design | T-AUD-17 | — | réseau (P9) |
 | synthèse modale et granulaire plus tard | T-AUD-18 (NICE) | — | lecture du brevet US 12,243,510 par le conseil d'abord |
@@ -165,28 +173,28 @@ sons spatialisés, un menu) ; tout se pilote par commandes (`audio.event.play`, 
 | coût de la HRTF par voix sur petite machine | peu de voix complètes | budget en temps ; HRTF plus courte en surcharge ; binaural structurel |
 | refus du changement de période sous Windows en mode partagé | mode repos inopérant | dit, mode repos éteint (§3.8) |
 | licences des données de HRTF (texte de HUTUBS et SADIE II non relu ; SONICOM contradictoire) | profil par défaut retardé | lecture des textes au lot `audio-dsp-espace` ; le mainteneur valide les données (DEC-187) |
-| brevet US 7,391,875 non lu | limiteur retardé | lecture par le conseil avant le lot `audio-dsp-sortie` ; écrêtage doux de repli jamais brut |
 | `ebur128` non vérifié contre BS.1770-5 | sonie fausse | B-AUD-18 contre une mesure de référence ; mètre à nous sinon |
 | fil du rappel sans classe temps réel sous Linux sans droits ni `rtkit` | sous-alimentations | période plus grande, dite ; B-AUD-2 sur Linux (conçu sans être mesuré) |
 
-### 13.3 Questions pour le mainteneur
+### 13.3 Réponses du mainteneur (DEC-347)
 
-1. **Q — Le retard de propagation est-il physique par défaut (une explosion à 1 km s'entend 2,9 s plus
-   tard) ? ; A (recommandé) : oui, physique, avec le curseur de réalisme par catégorie pour l'adoucir
-   (DEC-337 : défaut physique) ; B : aucun retard par défaut, le jeu l'active par catégorie.**
-2. **Q — L'ambisonique (champ commun rendu en binaural par MagLS) est-elle active par défaut ? ; A
-   (recommandé) : non, en option comme DEC-297 le dit ; les voix légères restent en binaural structurel ;
-   B : oui, active par défaut comme T-AUD-6 le demande, ordre 2.**
-3. **Q — Les sons décodés en mémoire sont-ils gardés en entiers de 16 bits ? ; A (recommandé) : oui, `i16`,
-   moitié de la mémoire, 96 dB de dynamique ; B : flottants de 32 bits, précision de studio, mémoire double.**
-4. **Q — Le lot du limiteur attend-il la lecture du brevet US 7,391,875 par le conseil ? ; A (recommandé) :
-   oui, les autres lots avancent ; B : non, on écrit le limiteur d'après les articles publiés (DAFx 2002, IFC
-   2022) sans attendre.**
+Les quatre questions de la première remise sont tranchées par DEC-347 (2026-12-18) ; ce design les
+applique à la lettre.
+
+| Question | Réponse (DEC-347) | Où elle s'applique |
+|----------|-------------------|--------------------|
+| retard de propagation | **physique par défaut** ; le curseur de réalisme l'adoucit par catégorie | partie 014, §3.27 ; réglage `audio.propagation.delay` |
+| ambisonique | **en option par projet** (module `audio_ambisonics`) ; binaural actif par défaut au casque (DEC-297) | partie 012, §3.3 ; partie 014, §3.26 |
+| sons décodés | **entiers de 16 bits** | partie 015, §3.37 ; réglage `audio.resident.sample_format` |
+| Q-5 | décodés une fois sous un budget ; trois formes ; seuils fixés par `bench/audio-formes` | partie 011 (« Q-5 ») |
+| limiteur et US 7,391,875 | **aucune attente** : la revendication 1 est lue, notre voie est hors d'elle (DEC-332) | partie 014, §3.36 ; partie 013, §3.13 |
+
+Aucune question ne reste ouverte pour le mainteneur dans ce design.
 
 ### 13.4 Ce qui n'a pas pu être vérifié
 
 - Le texte des licences de HUTUBS et de SADIE II ; la licence de SONICOM (`008-…` §17.2).
-- Les revendications de US 7,391,875, US 12,328,569, des brevets de HRTF personnalisée ; un brevet sur le
+- Les revendications de US 12,328,569, des brevets de HRTF personnalisée ; un brevet sur le
   regroupement de sources de Tsingos et al.
 - ISO 9613-1, Brown et Duda (1998), Pulkki (1997), AllRAD : textes non relus le 2026-12-18 ; les formules se
   vérifient au lot.
@@ -244,6 +252,7 @@ fusionnent reprend `develop` et accorde ces lignes.
 | Couture | Fichier (possédé par) | Ce qu'un lot y ajoute |
 |---------|-----------------------|-----------------------|
 | modules des crates | `A/src/lib.rs`, `D/src/lib.rs`, `K/src/lib.rs`, `B/src/lib.rs` (`audio-squelette`) | la ligne `mod` de ses modules |
+| modules des dossiers partagés | `A/src/mix/mod.rs`, `A/src/offline/mod.rs`, `A/src/device/mod.rs`, `A/src/propagation/mod.rs` (`audio-squelette`) | la ligne `mod` de ses fichiers |
 | réglages et commandes du module | `A/src/settings/mod.rs`, `A/src/commands/mod.rs` (`audio-squelette`) | la ligne `mod` ; ses réglages et commandes dans ses fichiers neufs |
 | options du module | `A/Cargo.toml` (`audio-squelette`) | une ligne d'option (`audio_propagation`, `audio_ambisonics`, `audio_objects`, `audio_music`, `audio_offline`, `audio_iamf`, `audio-rtsan`) |
 | clés de l'espace de travail | `Cargo.toml` (racine) | la clé de sa dépendance, avec ses options nommées |
@@ -258,19 +267,19 @@ fusionnent reprend `develop` et accorde ces lignes.
 |-----|---------|-------------------|------------------|-----------|----------------|
 | `audio-squelette` | crates neuves, manifestes, coutures, clés, table des crates ; manifeste de `t3dd_audio` vers ce design | `D/Cargo.toml`, `C/Cargo.toml`, `K/Cargo.toml`, `B/Cargo.toml`, les `lib.rs` et `mod.rs` de couture, `A/Cargo.toml` | `Cargo.toml` (clés `cpal`, `rubato`, `realfft`, `rustfft`, `sofar`, `ebur128`, `thread-priority`, `zbus`, candidats Opus, `lewton`, `claxon`, `ogg`, `rtsan-standalone`) ; `tools/crates.tsv` (4 lignes neuves, ligne de `t3dd_audio` : design) | ce design `VALIDÉ` | `tools/check.sh` passe ; `cargo deny list` ne montre ni `audio_thread_priority` ni licence refusée |
 | `audio-dsp-noyaux` | blocs, gains et rampes, filtres, interpolateur sinc, lecture à retard variable, mixage SIMD | `D/src/block.rs`, `gain.rs`, `filter/**`, `interp/**`, `delay.rs`, `mix_simd.rs`, `D/tests/kernels/**` | `D/src/lib.rs` | `audio-squelette` | essais du noyau ; repliement ≤ −100 dB (B-AUD-17) |
-| `audio-dsp-sortie` | limiteur à crête vraie, détecteur, sonie | `D/src/limiter/**`, `D/src/loudness/**`, `D/tests/output/**` | `D/src/lib.rs` | `audio-dsp-noyaux` ; lecture de US 7,391,875 (question 4) | B-AUD-18 |
+| `audio-dsp-sortie` | limiteur à crête vraie, détecteur, sonie | `D/src/limiter/**`, `D/src/loudness/**`, `D/tests/output/**` | `D/src/lib.rs` | `audio-dsp-noyaux` | B-AUD-18 |
 | `audio-dsp-espace` | convolution partitionnée, HRTF, SOFA, binaural structurel, ambisonique, MagLS, puissance constante, VBAP ; profils de HRTF livrés | `D/src/space/**`, `D/tests/space/**`, `assets/audio/hrtf/**` | `D/src/lib.rs`, `Cargo.toml` (`sofar`) | `audio-dsp-noyaux` ; licences des données lues et validées | essais `constant_power_pan_sums_power`, `vbap_power_is_constant` ; B-AUD-3 (HRTF) |
 | `audio-dsp-reverberation` | FDN, filtres d'atténuation à 12 bandes, premières réflexions | `D/src/reverb/**`, `D/tests/reverb/**` | `D/src/lib.rs` | `audio-dsp-noyaux` | `reverb_sets_coefficients_only` ; B-AUD-6 (coût) |
 | `audio-codecs` | `SoundDecoder`, décodeur Opus retenu, PCM | `C/src/**`, `C/tests/**` | `Cargo.toml` (décodeur retenu) | `audio-squelette` ; B-AUD-5 | conformité RFC 8251 ; zéro allocation par trame |
-| `audio-priorite-temps-reel` | crate-frontière (MMCSS, groupe de travail, forme de la sortie) ; FIFO et `rtkit` sous Linux ; poseur de classe | `B/src/**`, `A/src/device/realtime.rs` | `B/src/lib.rs` ; `tools/frontieres-autorisees.txt` (**écrite par l'agent qui conduit seulement**, DEC-086) ; un fichier de `t3dd_tasks` pour le poseur (nommé au départ) et sa précision dans le texte de `ordonnanceur.md` | `audio-squelette` | `realtime_refusal_is_visible` ; classe relue sur macOS |
+| `audio-priorite-temps-reel` | crate-frontière (MMCSS, groupe de travail, forme de la sortie) ; FIFO et `rtkit` sous Linux ; poseur de classe | `B/src/mmcss.rs`, `B/src/workgroup.rs`, `B/src/output_form.rs`, `A/src/device/realtime.rs` | `B/src/lib.rs` ; `tools/frontieres-autorisees.txt` (**écrite par l'agent qui conduit seulement**, DEC-086) ; un fichier de `t3dd_tasks` pour le poseur (nommé au départ) et sa précision dans le texte de `ordonnanceur.md` | `audio-squelette` | `realtime_refusal_is_visible` ; classe relue sur macOS |
 | `audio-peripherique` | ouverture, faits, période adaptée, changement d'appareil, horloge, base de temps, repos | `A/src/device/{open,facts,period,change,idle}.rs`, `A/src/clock/**` | `A/src/lib.rs` | `audio-squelette`, `audio-priorite-temps-reel` | `device_change_keeps_mix`, `period_setting_is_honoured_or_refused` ; B-AUD-11, B-AUD-12 |
 | `audio-melangeur` | rappel, commandes, retours, programme compilé, bus, voix complètes et légères, sortie, pause | `A/src/render/**`, `A/src/mix/compile.rs`, `A/src/mix/program.rs` | `A/src/lib.rs` | `audio-dsp-noyaux`, `audio-dsp-sortie`, `audio-peripherique` | essais d'allocation et de verrou ; `start_is_sample_accurate` ; B-AUD-2 |
 | `audio-voix-et-planification` | fil du planificateur, prise des événements, audibilité, admission, virtualisation, budget, surcharge, état, journal | `A/src/plan/**` | `A/src/lib.rs` | `audio-melangeur` | essais des voix (§12.2) ; B-AUD-4 |
 | `audio-espace-et-mouvement` | écouteurs et modes, distance, air, panoramique, vitesse, Doppler, sauts, zones | `A/src/space/**` | `A/src/lib.rs` | `audio-voix-et-planification`, `audio-dsp-espace` | essais d'espace (§12.2) ; B-AUD-16 |
 | `audio-sons-et-residence` | type d'asset « son » (`RuntimeKind`), formes, budget, décodage d'avance, client de résidence | `A/src/sound/**` | `A/src/lib.rs` | `audio-codecs`, `audio-melangeur` ; 017 et 018 livrés | essais des sons (§12.2) ; `bench/audio-formes` |
 | `audio-cuisson` | cuiseur des sons : import, rééchantillonnage, descripteurs, forme, Opus, morceaux | `K/src/sound/**`, `K/tests/sound/**` ; `crates/t3dd_opus_encode_bridge/**` seulement si B-AUD-23 le prend | `K/src/lib.rs` ; table des cuiseurs de `t3dd_cook` ; `tools/crates.tsv` (ligne du pont, si pris) | `audio-codecs`, `audio-dsp-noyaux` ; 018 livré | B-AUD-23 ; cuisson identique octet pour octet (DEC-328) |
-| `audio-propagation` | service de propagation, rayons sur le processeur et sur la carte, matériaux, histogrammes, paramètres de FDN, curseurs | `A/src/propagation/**`, `A/shaders/acoustic_rays.slang` | `A/src/lib.rs` ; inscription de la passe de fond auprès du design des rayons (nommée au départ) | `audio-espace-et-mouvement`, `audio-dsp-reverberation` ; API de rayons de 027 ; structures de P10 pour le chemin de la carte | B-AUD-6, B-AUD-13, B-AUD-15 |
-| `audio-sondes-cuites` | placement, cuisson par rayons, format, lecture | `K/src/probes/**`, `A/src/propagation/probes.rs` | `K/src/lib.rs` ; table des cuiseurs | `audio-propagation` | essais des sondes ; cuisson identique |
+| `audio-propagation` | service de propagation, rayons sur le processeur et sur la carte, matériaux, histogrammes, paramètres de FDN, curseurs | `A/src/propagation/{service,rays_cpu,rays_gpu,materials,energy_histogram,reverb_params,realism}.rs`, `A/shaders/acoustic_rays.slang`, `A/tests/acoustic_rays_pipeline.rs` | `A/src/lib.rs` ; inscription de la passe de fond auprès du design des rayons (nommée au départ) | `audio-espace-et-mouvement`, `audio-dsp-reverberation` ; API de rayons de 027 ; structures de P10 pour le chemin de la carte | B-AUD-6, B-AUD-13, B-AUD-15 |
+| `audio-sondes-cuites` | placement, cuisson par rayons, format, lecture | `K/src/probes/**`, `A/src/probes/**` | `K/src/lib.rs` ; table des cuiseurs | `audio-propagation` | essais des sondes ; cuisson identique |
 | `audio-mixage-donnees` | bus, instantanés, ducking par bandes, chaîne latérale, cibles de sonie, rechargement | `A/src/mix/{data,snapshot,ducking,sidechain}.rs`, `K/src/mix/**` | `K/src/lib.rs` ; table des cuiseurs | `audio-melangeur` | `swap_program_without_click` |
 | `audio-evenements-et-graphe` | événements sonores, graphe sonore compilé, sources générées | `A/src/event/**`, `A/src/graph/**`, `K/src/event/**`, `K/src/graph/**` | `K/src/lib.rs` ; table des cuiseurs | `audio-voix-et-planification` | `sound_graph_compiles_to_program` |
 | `audio-musique` | horloges musicales, départs quantifiés, couches | `A/src/music/**` | `A/Cargo.toml` (`audio_music`) | `audio-melangeur` | `quantized_start_on_sample` |

@@ -58,7 +58,11 @@ valeurs par défaut, `AUD-F17`) ; **nous faisons** l'air actif et la vitesse cal
 
 ### 3.26 Le panoramique, le binaural et l'ambisonique (Q-7, Q-16, Q-21, EX-23, EX-26, DEC-297)
 
-**Selon la sortie** (forme lue ou `audio.output.form`) :
+**Selon la sortie** (forme lue ou `audio.output.form`). DEC-347 : **binaural actif par défaut au casque** ;
+ambisonique en option par projet. Sous Windows et Apple, la forme se lit (`t3dd_audio_bridge`). Sous Linux et
+Android, elle ne se lit pas : au premier lancement, le jeu et l'éditeur demandent « casque ou haut-parleurs »
+par un écran de réglage (la page `audio`), qui écrit `audio.output.form` en portée utilisateur ; la commande
+`setting.set audio.output.form headphones` fait de même ; sans réponse, `speakers`.
 
 | Sortie | Voix complète | Voix légère | Champ ambisonique (module `audio_ambisonics`) |
 |--------|---------------|-------------|-----------------------------------------------|
@@ -106,8 +110,8 @@ relie, sans formule de vitesse : la variation de τ change la vitesse de lecture
   interpoler vers une valeur connue ; le rappel interpole τ **linéairement** sur l'intervalle (recommandé par
   Acta Acustica 2024, §4.3 et §5.4 : supprime le tremblement de hauteur et le Doppler exagéré).
 - **Retard de propagation physique** : réglage `audio.propagation.delay` par catégorie (défaut `physical` :
-  une explosion à 1 km s'entend 2,9 s plus tard ; le curseur de réalisme peut le réduire). Question au
-  mainteneur pour le défaut (partie 017, §13).
+  une explosion à 1 km s'entend 2,9 s plus tard ; le curseur de réalisme l'adoucit par catégorie). Défaut
+  tranché par DEC-347 : physique.
 - **Vitesse d'une source** (DEC-333 Q-24) : calculée **par l'audio** depuis les positions publiées ; la
   première position est **celle de la création** (vitesse nulle au départ, contre `CL-17`).
 - **Sauts de position** : un saut est (1) signalé par le jeu ou la scène (drapeau « téléporté » d'une
@@ -166,8 +170,11 @@ humidité.
   §3.21, structures de P10) et écrit (instance, primitive, distance) dans des tampons du module, lus en
   différé (`gpu.md` §3.13), **jamais** dans la même image (T-AUD-9) ; l'identifiant de matériau acoustique
   d'une instance vient d'un tampon que le module tient à jour (une écriture par instance qui change) ; (2) sur
-  le processeur, requêtes groupées de la physique (demande à 027) rendant distance, normale et matériau de
-  16 bits. **Choix** : carte quand les structures existent et que B-AUD-13 montre que la concurrence avec le
+  le processeur, la porte de requêtes de la physique telle que sa spec l'écrit (`027-…/013-…` §3.8.4 et
+  §3.8.5, ligne « son : occlusion ») : un `QueryBatch` en colonnes (sorte `Ray`, mode `Closest` ou
+  `All { max }`), gardé et réutilisé de cycle en cycle, lancé par `QueryGate::run` sur
+  `lease_published`, hors du pas ; les résultats en `HitColumns` (distance, normale, `material: u16`).
+  Aucun type de lot à nous. **Choix** : carte quand les structures existent et que B-AUD-13 montre que la concurrence avec le
   rendu tient ; sinon processeur ; les deux sont écrits (DEC-142), choix lu et forcé par
   `audio.propagation.path`.
 - **Occlusion et transmission** : rayons directs de la source vers l'écouteur, jittés sur le volume de la
@@ -214,18 +221,40 @@ diffracté remplace la direction géométrique quand le direct est bloqué : le 
 
 ### 3.32 Les matériaux acoustiques
 
-`AcousticMaterialTable` : une ligne par identifiant de matériau physique de 16 bits (DEC-334) : absorption,
-diffusion et transmission sur 3 bandes. Données de projet, avec défauts par famille (bois, béton, verre,
-tissu, métal, terre, eau, feuillage) `[valeurs de départ à prendre d'une table publiée au lot ; non relues le
-2026-12-18]`. Un composant `AcousticSurface` force un matériau sur une entité. **Lien au matériau
+`AcousticMaterialTable` : une ligne par identifiant de matériau de la physique (`Material::id`, `u16`, table de
+`027-…/014-…` §3.11, DEC-334) : absorption, diffusion et transmission sur 3 bandes (basse, médium, aigu).
+Données de projet. **Défauts** : les onze préréglages publiés par Steam Audio (Apache-2.0), lus le 2026-12-18
+dans ses fichiers de données `unity/src/project/SteamAudioUnity/Assets/Plugins/SteamAudio/Resources/Materials/*.asset`
+(dernière modification 2021-07-22) ; ce sont des **valeurs**, reprises sous Apache-2.0 avec mention, aucun
+code :
+
+| Famille | Absorption (basse, médium, aigu) | Diffusion | Transmission (basse, médium, aigu) |
+|---------|----------------------------------|:---:|------------------------------------|
+| défaut | 0,10 ; 0,20 ; 0,30 | 0,05 | 0,100 ; 0,050 ; 0,030 |
+| brique | 0,03 ; 0,04 ; 0,07 | 0,05 | 0,015 ; 0,015 ; 0,015 |
+| béton | 0,05 ; 0,07 ; 0,08 | 0,05 | 0,015 ; 0,002 ; 0,001 |
+| céramique | 0,01 ; 0,01 ; 0,02 | 0,05 | 0,060 ; 0,044 ; 0,011 |
+| gravier | 0,60 ; 0,70 ; 0,80 | 0,05 | 0,031 ; 0,012 ; 0,008 |
+| moquette | 0,24 ; 0,69 ; 0,73 | 0,05 | 0,020 ; 0,005 ; 0,003 |
+| verre | 0,06 ; 0,03 ; 0,02 | 0,05 | 0,060 ; 0,044 ; 0,011 |
+| plâtre | 0,12 ; 0,06 ; 0,04 | 0,05 | 0,056 ; 0,056 ; 0,004 |
+| roche | 0,13 ; 0,20 ; 0,24 | 0,05 | 0,015 ; 0,002 ; 0,001 |
+| bois | 0,11 ; 0,07 ; 0,06 | 0,05 | 0,070 ; 0,014 ; 0,005 |
+| métal | 0,20 ; 0,07 ; 0,06 | 0,05 | 0,200 ; 0,025 ; 0,010 |
+
+Steam Audio reste un comparateur hors du moteur livré (DEC-187) ; seules ces valeurs de données entrent,
+avec leur mention dans le manuel. Un composant `AcousticSurface` force un matériau sur une entité. **Lien au matériau
 physique** (`009-…` §28) : aucun champ de plus dans la physique, la table vit ici.
 
 ### 3.33 La réverbération à réseau de retards (DEC-337)
 
 **Structure.** Un FDN de `audio.reverb.lines` lignes (défaut 16 ; 8 sur petite machine, 32 au niveau
 haut) avec une matrice de rétroaction orthogonale ; sur chaque ligne, un **filtre d'atténuation** :
-égaliseur paramétrique à 12 bandes dont les gains suivent le temps de décroissance par bande (Ibnyahya et
-Reiss, DAFx 2025 : 38 % des opérations d'une référence à 31 bandes, `007-…` §13.1) ; longueurs de lignes
+égaliseur paramétrique de `audio.reverb.attenuation_sections` sections (défaut 12) **en cascade** (la
+sortie d'une section entre dans la suivante ; **jamais** un banc de filtres en parallèle dont les sorties se
+somment par des poids : c'est la forme que lit la revendication 1 de US 9,510,125, §3.36), dont les gains
+suivent le temps de décroissance par bande (Ibnyahya et Reiss, DAFx 2025 : 38 % des opérations d'une
+référence à 31 bandes, `007-…` §13.1) ; essai `reverb_sets_coefficients_only` ; longueurs de lignes
 réglées par la taille de la salle ; un filtre de correction de timbre en sortie.
 
 **Combien de FDN.** Un par écouteur en `per_player`, un par groupe d'écouteurs en `shared`, plus un par
@@ -235,7 +264,8 @@ réglées par la taille de la salle ; un filtre de correction de timbre en sorti
 **Les paramètres** (temps de décroissance sur 10 bandes d'octave, niveau des premières réflexions, niveau
 de la queue, retard de la queue, taille) viennent de trois sources, mêlées par poids d'interpolation :
 
-1. **rayons à l'exécution** : histogramme énergie-temps par écouteur, 32 cases × 8 bandes, moyenne
+1. **rayons à l'exécution** : histogramme énergie-temps par écouteur, `audio.reverb.etc_bins` cases sur
+   `audio.reverb.etc_span_ms` × `audio.reverb.etc_bands` bandes (défaut 32 × 8 sur 2 s), moyenne
    exponentielle des cases (constante `audio.reverb.etc_smoothing_ms`, défaut 500 ms), **sans mémoire de
    chemin** ; la décroissance se lit par une régression sur l'histogramme ;
 2. **sondes cuites** (§3.35), interpolées entre les sondes voisines ;
@@ -284,7 +314,8 @@ Réglage `audio.category.<nom>.realism.<effet>`.
 | US 10,679,407 B2 (Université de Caroline du Nord) | regrouper les rayons diffus par **suite de parcelles** traversées, sommer avec l'image précédente | histogramme énergie-temps par bande et par écouteur, moyenne exponentielle des cases, sans mémoire de chemin (§3.33) |
 | US 12,099,784 B2 (Suntracker) | radiosité acoustique : parcelles à **échogramme**, distribuer et réfléchir la puissance de la parcelle la plus chargée | aucune parcelle, aucune radiosité : rayons et FDN |
 | US 12,243,510 B2 (Harman) | synthèse de moteur par **PSOLA** sur segments par zone de régime | hors de ce design ; la synthèse de moteur attend le conseil (T-AUD-18) ; voie prévue : rééchantillonnage asynchrone ou synthèse harmonique |
-| US 7,391,875 B2 | « mélangeur à limitation de crête » ; revendications **non lues** ; échéance probable passée | le lot du limiteur attend la lecture du conseil (partie 017, §13) |
+| US 7,391,875 B2 (déposé 2004-06-21) | rev. 1, telle que la relecture du 2026-12-18 la donne : une **atténuation lissée par signal, posée avant le mixage**, dont le surplus est reporté sur un autre signal ; brevet **expiré** (20 ans après le dépôt, 2024-06-21) | notre limiteur pose **un seul gain sur la somme**, après le mixage, sans gain par signal ni report entre signaux (partie 013, §3.13) : hors de la revendication ; **aucune attente** (DEC-347, DEC-332) |
+| US 9,510,125 B2 (rappel, rev. 1) | — | l'égaliseur d'atténuation de chaque ligne du FDN est une **cascade**, jamais un banc parallèle sommé ; vérifié par `reverb_sets_coefficients_only` (§3.33) |
 | US 9,940,922 B1, US 9,977,644 B2 | « Expired - Fee Related » d'après Google Patents (supposition) ; non relus | nos filtres par rayons ne dépendent pas de leur échéance |
 | HRTF personnalisée (Dolby US 11,778,403, US 12,096,200 ; US 10,659,908) | non relues | aucune personnalisation par photo ou mesure (DEC-187) |
 | regroupement de sources de Tsingos et al. (2004) | brevet associé **non cherché** | élimination par niveau seulement ; regroupement après lecture du conseil (B-AUD-21) |

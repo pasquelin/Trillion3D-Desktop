@@ -121,8 +121,11 @@ compagnon (`014` §3.20).
 | Courbe | Propriétaire | Ce qu'elle fait |
 |--------|--------------|-----------------|
 | `neutral` | `present` (existe) | Khronos PBR Neutral, prolongée jusqu'à la crête par `present` (`014` §3.20) |
-| `peak_adaptive` | ce design (choix ajouté à `present.final.tone_curve`) | courbe à volume de couleur dont la crête est un paramètre (§3.64) |
+| `peak_adaptive` | ce design : une valeur de plus du réglage `present.final.tone_curve` de `present` (`014` §3.20, validé), ajoutée par le lot L18 ; aucun réglage de courbe propre à ce design | courbe à volume de couleur dont la crête est un paramètre (§3.64) |
 | `none` | `present` | diagnostic |
+
+**Le défaut (DEC-348).** `present.final.tone_curve` reste `neutral` jusqu'au banc `B-oci-10` ; il passe à
+`peak_adaptive` si le banc la montre au moins aussi juste, et le mainteneur le confirme.
 
 **Le film.** Une transformation de sortie de type ACES 2.0 n'est pas une troisième courbe codée : elle
 entre par la lecture d'une configuration OpenColorIO cuite dans la table (T-FILM-10), plus tard, hors de

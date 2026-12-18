@@ -41,7 +41,7 @@ Les identifiants `[W#]` sont les sources ajoutées par ce design (partie 018, §
 | `EX-10` | perspective aérienne adaptée au monde ; un seul arbitre du voile lointain | table du voile lointain indexée par direction du monde et distance non linéaire ; portée tirée de la visibilité et de la taille du monde ; brouillard de hauteur dans le même milieu (DEC-326 Q-8) | §3.26, §3.47 |
 | `EX-11` | nuages : qualité par niveau, historique rejeté si trop rapide, ombre au sol, plusieurs couches | couches 2,5D, volume aux niveaux hauts (DEC-334) ; valeurs par niveau ; rejet par vitesse apparente ; ombre au sol lue dans la carte de couverture | §3.32 à §3.38 |
 | `EX-12` | brouillard volumétrique : ombres, lumières locales, historique, gel ; rayons de lumière tirés de lui | un seul volume de froxels ; visibilité unique ; grille de lumières de `015` ; gel après convergence ; rayons de lumière = diffusion du volume | §3.46 à §3.51 |
-| `EX-13` | transparence sans ordre activée d'office, coût nul sans transparent ; masque de réactivité et vecteur de mouvement | trois méthodes réelles derrière une interface ; aucune passe sans surface transparente visible ; couche transparente au format de `032` ; vitesse de la couche dominante | §3.52 à §3.56 |
+| `EX-13` | transparence sans ordre activée d'office, coût nul sans transparent ; masque de réactivité et vecteur de mouvement | quatre méthodes derrière une interface (trois écrites ici, `extinction_grid` par `026`) ; aucune passe sans surface transparente visible ; couche transparente au format de `032` ; vitesse de la couche dominante | §3.52 à §3.56 |
 | `EX-14` | ombres et brouillard lus par les translucides à pleine qualité | le translucide appelle la même visibilité et lit le volume de froxels **par pixel** | §3.55 |
 | `EX-15` | exposition calculée sur la carte ; pré-exposition connue dans l'image, sans copie vers le processeur ; banc de saut de lumière | état d'exposition de 16 octets sur la carte, lu par l'éclairage de l'image suivante ; aucune relecture ; banc `B-oci-4` | §3.58 à §3.60 |
 | `EX-16` | grande plage de bout en bout ; crête lue de l'écran ; blanc du papier réglable ; table recalculée au changement | table d'étalonnage stable et courbe de sortie analytique dont la crête est un paramètre d'image ; crête lue à chaque image par `present` | §3.63, §3.64 |
@@ -62,7 +62,7 @@ Les identifiants `[W#]` sont les sources ajoutées par ce design (partie 018, §
 | `Q-6` seuil de recalcul du ciel | Trois seuils réglables : direction du soleil (`sky.recompute.sun_step_deg`, 0,1°), altitude de la caméra (`sky.recompute.altitude_step_m`, 50 m), version du milieu (toute modification). Les tables se refont **d'un coup** au seuil ; seule la capture de la lumière du ciel est répartie sur plusieurs images (DEC-331). | §3.25, §3.30 |
 | `Q-7` couches de nuages et représentation | Couches 2,5D pour le ciel lointain, nuages en volume pour les nuages proches aux niveaux hauts, tous deux dès P3 (DEC-334, qui révise DEC-326 Q-7). Jusqu'à quatre couches (réglable). | §3.32 à §3.38 |
 | `Q-8` accord atmosphère, perspective aérienne, brouillard de hauteur | Un seul milieu décrit les trois ; le brouillard de hauteur lit couleur et densité dans l'atmosphère (DEC-326 Q-8) ; le voile lointain et le voile proche se raccordent par une seule formule, sans compter deux fois. | §3.23, §3.47 |
-| `Q-9` transparence sans ordre : principal, repli, brevets | `auto` = mémoire de tuile exacte là où la capacité est lue, sinon WBOIT ; tri par objet pour le verre « héros » ; la méthode à voxels adaptatifs reste bloquée et dite jusqu'à l'avis du conseil (T-NON-34, DEC-199). | §3.52, §3.53 |
+| `Q-9` transparence sans ordre : principal, repli, brevets | `auto` = mémoire de tuile exacte là où la capacité est lue, sinon WBOIT ; tri par objet pour le verre « héros » ; quatrième méthode `extinction_grid` (grille d'extinction, voie à nous inspirée d'AVBOIT, hors des revendications, DEC-341), écrite par `026` en fichiers neufs de `t3dd_transparency`. | §3.52, §3.53 |
 | `Q-10` exposition avant l'éclairage sans lecture processeur, pompage | L'éclairage de l'image N lit l'état écrit par l'image N−1 dans un tampon de la carte ; une estimation a priori par le ciel peut le précéder (à mesurer) ; adaptation à deux échelles de temps ; banc de saut de lumière. | §3.58 à §3.61 |
 | `Q-11` profondeur de champ et flou de mouvement : avant ou après l'agrandisseur | Après, à la définition de sortie (DEC-331 révise DEC-324 Q-4 ; DEC-326 Q-11). L'ordre « avant » reste possible pour le seul banc B7, sur l'ancre `before_upscale` de `032`. | §3.66, §3.67 |
 | `Q-12` espace et courbe de base, adaptation à la crête | Espace de travail lu dans le fait `render.working_color_space` de `014` ; table d'étalonnage neutre à nous (T-RND-47) ; deux courbes prêtes : `neutral` (celle de `present`) et `peak_adaptive` (à nous, crête en paramètre). | §3.63, §3.64 |
@@ -88,6 +88,9 @@ Les identifiants `[W#]` sont les sources ajoutées par ce design (partie 018, §
 | DEC-331 | ombres du soleil par vue, atmosphère et nuages partagés, vues très proches partagent aussi ; tables du ciel recalculées d'un coup au seuil, seule la capture répartie ; profondeur de champ après l'agrandissement | §3.20, §3.25, §3.30, §3.67 |
 | DEC-332 | jamais une technique brevetée ; une autre voie, dite par brevet | §13.3 (partie 019) et chaque section concernée |
 | DEC-334 | champ météo unique (couverture, type, pluie, vent, humidité du sol) dans le ciel ; lu par ciel, brouillard, sol, particules ; sol qui sèche ; changement par tuiles sans coût quand rien ne change ; couches et volume dès P3 ; brevets Take-Two à éviter | §3.39 à §3.45 |
+| DEC-341 | la transparence sans ordre principale des effets est une voie à nous inspirée d'AVBOIT, hors des revendications : la méthode `extinction_grid`, écrite par `026` dans `t3dd_transparency` ; WBOIT reste le repli prêt | §3.52 |
+| DEC-348 | cinq crates neuves ; cinq niveaux de rendu partout (`032` s'aligne) ; courbe `peak_adaptive` si `B-oci-10` la valide, `neutral` d'ici là ; arcs-en-ciel et éclairs dès P3 aux niveaux hauts ; Warner US 12,315,068 lu et évité par une voie hors de la revendication 1 | §3.2, partie 017, §3.63, §3.45, §3.15 |
+| DEC-349 | 024 possède le soleil (direction, diamètre, éclairement, nombre de soleils), `LightShadow` et le nom `LightId` ; `015` lit ces valeurs | §3.4, §3.27, §4.1 |
 | DEC-335 | données du ciel sous licences libres seulement (domaine public, CC0, CC BY, MIT) ; étoiles calculées en attendant | §3.28 |
 | DEC-148, DEC-105 | aucune machine supposée ; toutes plateformes à égalité | §3.8, §3.9 |
 
@@ -252,7 +255,7 @@ font les autres moteurs, et reste un réglage :
 |-------|-------------------|-----------------|
 | `etude-ombres.md` | toutes les lumières portent une ombre à coût plafonné, atlas à cache, soleil mobile, visibilité en trois segments (T-RND-29 à T-RND-31, T-RND-34, T-RND-35, T-RND-38, T-RND-40, DEC-160) | §3.10 à §3.21 ; le segment « rayon » est à P10 |
 | `etude-image-temporelle.md` | chaîne finale, flou, profondeur de champ, grain, éclats (T-RND-46 à T-RND-48, DEC-163) | §3.58 à §3.69 ; le réseau (T-RND-42, T-RND-46) est à `032` |
-| `etude-matieres-eclairage.md` | transparence sans ordre à voxels adaptatifs, vernis d'eau, décalques, brouillard local (T-RND-17, T-RND-26, T-RND-27) | §3.49, §3.52 ; voxels adaptatifs bloqués (T-NON-34) ; vernis d'eau à `015` (`R-OCI-5`) ; décalques à `015` |
+| `etude-matieres-eclairage.md` | transparence sans ordre à voxels adaptatifs, vernis d'eau, décalques, brouillard local (T-RND-17, T-RND-26, T-RND-27) | §3.49, §3.52 ; la grille d'extinction est la voie de DEC-341, écrite par `026` dans `transparency` ; vernis d'eau à `015` (`R-OCI-5`) ; décalques à `015` |
 | `etude-gpu-shaders.md` | structures d'accélération comme ressource du graphe (T-GPU-17) | sans objet ici : aucun rayon matériel en P3 |
 | `etude-affichage-latence.md` | sortie HDR par profil (T-LAT-12) | §3.64 ; profils et transfert à `present` |
 | `etude-brevets-rendu.md` | règles « à ne pas faire » de la transparence, du tirage de lumières, de l'agrandissement (T-NON-5, T-NON-6) | §13.3 (partie 019) |
@@ -276,7 +279,7 @@ La spec relève ce que l'app de référence expose (§16). Chaque ligne a ici sa
 | activer le cache des tranches | `shadows.cache.enabled` (vrai) |
 | plafond mémoire et budget de mises à jour | `shadows.budget.memory_mib`, `.gpu_ms`, `shadows.atlas.redraw_tiles_max` |
 | visualiser les ombres | `shadows.debug.view` |
-| position, couleur, disque du soleil et de la lune | `sky.time.set`, `sky.sun.set`, `AtmosphereLight` |
+| position, couleur, disque du soleil et de la lune | `sky.time.set`, `sky.sun.set`, `CelestialLight` |
 | paramètres de l'atmosphère | `sky.medium.set`, `sky.medium.get` |
 | résolution et échantillons des tables | `sky.tables.*`, `sky.aerial.*` |
 | teinte du soleil par scène ou par pixel | toujours par pixel (§3.27) ; aucun réglage nécessaire |
@@ -285,7 +288,7 @@ La spec relève ce que l'app de référence expose (§16). Chaque ligne a ici sa
 | version d'ACES | sans objet : courbes `neutral` et `peak_adaptive`, ACES 2.0 plus tard par OpenColorIO |
 | plage de luminance étendue | `image.exposure.ev_min`, `.ev_max` (une seule plage, sans aide contradictoire) |
 | désactiver le versionnement des tables | sans objet : la version vient de la détection de changement |
-| capture du ciel en temps réel, faces par image | `sky.light.spread_images`, `sky.light.capture` |
+| capture du ciel en temps réel, faces par image | `sky.light.spread_images`, `sky.ambient.capture` |
 | couche, hauteur, distance, échantillons des nuages | `CloudLayer`, `sky.clouds.*`, `sky.cloud_layer.set` |
 | mode de la cible des nuages, remontée | `sky.clouds.trace.scale`, `.pixel_share` |
 | cartes d'ombre et d'occlusion des nuages | sans carte : `cloud_transmittance` (§3.36) ; diagnostic `sky.debug.view cloud_shadow` |

@@ -20,7 +20,7 @@ Index : [jeu livré](025-jeu-livre-sommaire-et-validation.md)
    ├─ notarize, staple (Apple, niveau production)
    └─ archive   : image disque, zip, tar.zst, dossier de boutique
  project.patch.generate : parties de correctif, fusion (partie 028)
- project.crash.read     : rapport + magasin de symboles → texte lisible (partie 031)
+ project.crash.read     : rapport + magasin de symboles → texte lisible (partie 030)
 ```
 
 Deux règles tiennent l'ensemble :
@@ -39,7 +39,7 @@ Deux règles tiennent l'ensemble :
 | `t3dd_windows_crash_bridge` (neuve, crate-frontière) | 4 | frontière | Windows : filtre d'exception, contexte, `MiniDumpWriteDump` appelé par le veilleur, pour les cibles que `crash-handler` et `minidump-writer` ne couvrent pas (aarch64) | `windows` (clé de l'espace de travail) |
 | `t3dd_update` (neuve) | 4 | module `update` | client de notre canal : manifeste neuf, installation par 017, échange atomique, correctif de l'exécutable | `t3dd_base`, `t3dd_settings`, `t3dd_command`, `t3dd_module`, `t3dd_io`, `t3dd_streaming` (plan d'installation d'avance), `t3dd_asset` (lecture du manifeste), `t3dd_user_folders`, `t3dd_zstd_c_bridge` |
 
-Modules de `t3dd_bundle` (un fichier ou un dossier chacun ; noms des fichiers au §14 de la partie 033) :
+Modules de `t3dd_bundle` (un fichier ou un dossier chacun ; noms des fichiers au §14 de la partie 031) :
 
 | Module | Contenu |
 |--------|---------|
@@ -139,6 +139,63 @@ démarrage (018 §3.37) et le cache de pipelines appartient à `013-shaders-et-p
 | journal en texte, interruption du processus (§16) | événements structurés, annulation qui arrête l'arbre des processus | pilotable par MCP et UTCP comme le reste | essai `bundle_cancel_stops_child_tree` |
 | trois `xcodebuild`, binaire supprimé puis refait (`LVR-F5`) | zéro `xcodebuild` | durée fixe en moins, échecs lisibles | `bench/signature-mac` |
 
+#### 3.6.1 Les fichiers d'état et la disposition de la sortie
+
+```
+<projet>/build/bundles/<version>/<cible>/<sortie>-<niveau>/
+  .t3dd-bundle/steps.json     état des étapes (format t3dd.bundle_steps.v1)
+  .t3dd-bundle/stage.json     liste des fichiers livrés (format t3dd.bundle_stage.v1)
+  .t3dd-bundle/report.json    rapport de production (format t3dd.bundle_report.v1)
+  <forme assemblée>           .app, dossier, APK…
+  <fichiers à remettre>       .dmg, .zip, .tar.zst et .sig, AAB, IPA, dossier de boutique
+<projet>/build/bundles/releases.json   versions produites au niveau production, par cible (compteur de build_number)
+<projet>/build/symbols/…               magasin de symboles (partie 029, §3.34)
+```
+
+`steps.json` : un objet par étape : `name`, `input_fingerprint` (64 chiffres hexadécimaux), `outputs`
+(chemin et empreinte de chaque fichier produit), `tool_versions`, `duration_ms`, `finished_unix_s`. Écrit par
+l'écriture durable (D-12) à la fin de chaque étape : une coupure perd au plus l'étape en cours.
+
+`stage.json` : un objet par fichier livré : `path` (relatif à la racine de la forme), `bytes`, `digest`,
+`class` (`FileClass`), `origin` (étape ou module qui l'a fourni), `warning` (pour un fichier non classé).
+
+`report.json` (rendu aussi par `project.bundle.describe`) : la requête ; la version ; la marque de
+construction lue ; la taille totale et par module (lue dans la liste des fichiers et, pour l'exécutable, par
+`bench/build-application`) ; les réglages `writer = player` ; les commandes ouvertes au joueur ; les droits
+posés et leur origine ; les avertissements ; le résultat de `verify` ; la durée de chaque étape.
+
+#### 3.6.2 Un plan rendu par `dry_run` (exemple)
+
+```json
+{"target":"macos","output":"production","level":"check",
+ "steps":[{"name":"compile","needs":[],"will_run":false},
+          {"name":"cook","needs":[],"will_run":true},
+          {"name":"stage","needs":["compile","cook"],"will_run":true},
+          {"name":"symbols","needs":["compile"],"will_run":false},
+          {"name":"assemble","needs":["stage"],"will_run":true},
+          {"name":"sign","needs":["assemble","symbols"],"will_run":true},
+          {"name":"verify","needs":["sign"],"will_run":true}],
+ "tools":[{"tool":"codesign","found":true},{"tool":"syspolicy_check","found":true}],
+ "refusals":[]}
+```
+
+#### 3.6.3 Une production Mac de bout en bout (niveau `production`, profil `direct`)
+
+1. `compile` : deux compilations en parallèle (aarch64 au plancher `apple-m1`, x86_64), informations de
+   débogage à part, préfixes de chemins remplacés ;
+2. `cook` : `cook.release`, `cook.release.control`, `cook.release.seal` (018) ;
+3. `symbols` : `dsymutil`, puis `dump_syms`, rangés dans le magasin, en parallèle de `cook` ;
+4. `stage` : liste des fichiers ; avertissements nommés ;
+5. `assemble` : `lipo`, `.app` (fiche, icône, droits du profil), dossier `<Nom>/` avec `content/` ;
+6. `sign` : `codesign` Developer ID, runtime durci, horodatage ;
+7. `verify` : règles du livré, traces du binaire, `codesign --verify --strict`, `syspolicy_check
+   notary-submission` ;
+8. `notarize` et `staple` : application zippée, envoi, attente, journal lu, agrafage ;
+9. `archive` : image disque, signature, second envoi, agrafage, `syspolicy_check distribution`.
+
+Rejouée sans changement, seules les étapes 8 et 9 refont un envoi si l'image n'existe plus ; toutes les
+autres rendent `reused`.
+
 ### 3.7 Deux axes : la sortie et le niveau de preuve
 
 **La sortie** (DEC-113) dit **ce que contient le binaire**. **Le niveau** (DEC-343) dit **comment ce
@@ -183,7 +240,7 @@ rien dans le manifeste : les informations partent dans un fichier à part (`.dSY
 **Les chemins de la machine de build** (DEC-067, DEC-095) : la commande ajoute à `RUSTFLAGS`
 `--remap-path-prefix=<racine du dépôt>=.`, `--remap-path-prefix=<CARGO_HOME>=/cargo`,
 `--remap-path-prefix=<sysroot de rustup>=/rustc` ; quand le mainteneur passe à Cargo 1.101,
-`trim-paths = "object"` au profil `game-release` remplace ces options (question, partie 033, §13).
+`trim-paths = "object"` au profil `game-release` remplace ces options (question, partie 031, §13).
 
 ### 3.9 Le niveau de processeur (T-BUILD-2, DEC-096, DEC-154)
 
@@ -220,7 +277,7 @@ système (lettres, chiffres, `-`), réglage `project.bundle.identity.file_name` 
 `resources`, puis `user_data`) ; le premier dossier qui porte un `game.t3dm` à la signature valide gagne.
 **Piège connu** : sous macOS, une application lancée depuis l'emplacement de son téléchargement sans avoir
 été déplacée est copiée par le système dans un dossier temporaire caché (« translocation »), et `content/`
-n'est plus à côté. La commande en fait un risque mesuré (R-3, partie 033) ; le jeu, s'il ne trouve aucun
+n'est plus à côté. La commande en fait un risque mesuré (R-3, partie 031) ; le jeu, s'il ne trouve aucun
 contenu, affiche une fenêtre qui dit de déplacer le dossier entier, au lieu de démarrer vide.
 
 ### 3.11 Table des chemins (DEC-142, DEC-148)
@@ -232,7 +289,7 @@ contenu, affiche une fenêtre qui dit de déplacer le dossier entier, au lieu de
 | notariser, contrôler en local | SmartScreen : aucune procédure ; `signtool verify /pa` | — | `notarytool`, `stapler`, `syspolicy_check` | — | — | `check` sans envoi | macOS mesuré ici |
 | séparer les symboles | `.pdb` | `.dwp` (DWARF séparé), lien de débogage | `.dSYM` par `dsymutil` | kit | — | aucun | macOS mesuré ici |
 | relancer au niveau v3 | processus enfant | `exec` | sans objet | sans objet | sans objet | `cpu.select = off` | conçu sans être mesuré |
-| écrire un minidump | x86-64 : `minidump-writer` ; aarch64 : `t3dd_windows_crash_bridge` | x86-64 : `minidump-writer` ; aarch64 : `minidump-writer` (« non testé » chez l'auteur : banc d'abord) ; Android : `minidump-writer` (« non testé ») | macOS aarch64 et x86-64 : `minidump-writer` ; iOS : non écrit chez l'auteur → rapport texte seul | kit | web : perdu | rapport texte seul (pile du fil fautif lue par le gestionnaire, partie 031, §3.51) | macOS mesuré ici ; autres conçus |
+| écrire un minidump | x86-64 : `minidump-writer` ; aarch64 : `t3dd_windows_crash_bridge` | x86-64 : `minidump-writer` ; aarch64 : `minidump-writer` (« non testé » chez l'auteur : banc d'abord) ; Android : `minidump-writer` (« non testé ») | macOS aarch64 et x86-64 : `minidump-writer` ; iOS : non écrit chez l'auteur → rapport texte seul | kit | web : perdu | rapport texte seul (pile du fil fautif lue par le gestionnaire, partie 030, §3.51) | macOS mesuré ici ; autres conçus |
 | dossier des données du joueur | `%LOCALAPPDATA%` | `$XDG_DATA_HOME` ; Android : stockage interne | `~/Library/Application Support` ; conteneur sous bac à sable | kit | navigateur : `WebStorage` | aucun : un dossier absent est un fait absent, le jeu le dit | macOS mesuré ici |
 
 ### 3.12 Très petite et très grosse machine (DEC-105, DEC-141)

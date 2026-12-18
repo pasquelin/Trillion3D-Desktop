@@ -21,25 +21,32 @@ pub struct SoundListener { pub player: PlayerIndex, pub attenuation_offset: Vec3
 pub struct AcousticZone { pub shape: ZoneShape, pub inside: ZoneMix, pub outside: ZoneMix,
                           pub fade_in: GameDuration, pub fade_out: GameDuration,
                           pub reverb: Option<ReverbParams>, pub priority: i16, pub air: Option<AirState> }
-pub struct AcousticSurface { pub material: AcousticMaterialId }      // 16 bits, the physics id (DEC-334)
+pub struct AcousticSurface { pub material: AcousticMaterialId }
+pub type AcousticMaterialId = u16;   // = `Material::id` of t3dd_physics_rules (027 §3.11, MATERIAL_ID_BITS, DEC-334); no second id
 
 // Playing: always a named event, never a path (commandes.md §3.16).
-pub struct SoundHandle { pub index: u32, pub generation: u32 }
+t3dd_base::define_handle! { pub struct SoundHandle; }    // over RawHandle (crates/t3dd_base/src/handle.rs); no new handle type
 pub struct PlayRequest {
     pub event: SoundEventId,
-    pub at: PlayAt,                      // when
+    pub at: PlayDate,                    // when
     pub place: SoundPlace,               // where
-    pub key: PresentationKey,            // (entity, kind, step): de-duplication and seed
+    pub key: PresentationKey,            // ecs.md §3.22.5: { source, kind, tick, rank }; de-duplication and seed
     pub params: [ParamValue; 4],
 }
-pub enum PlayAt { Earliest, Sample(RationalTime), Step(TickIndex), Sequence { sequence: StableId, at: RationalTime },
-                  NextBoundary { clock: MusicClockId, boundary: Boundary } }
+pub enum PlayDate {
+    Earliest,
+    Date(t3dd_command::DateTarget),      // crates/t3dd_command/src/play.rs: Tick, SequenceTime, AudioSample, Timecode; not redefined
+    NextBoundary { clock: MusicClockId, boundary: Boundary },   // the only form of our own: a musical boundary
+}
 pub enum SoundPlace { World(Vec3d), Attached(EntityId), Head, Screen }
 
 pub trait AudioPlay {                                   // offered by the module to game systems
     fn play(&mut self, request: &PlayRequest) -> Result<SoundHandle, PlayRefusal>;  // never blocks; Refusal: unknown event, module off
     fn stop(&mut self, sound: SoundHandle, fade: Option<Duration>);
     fn set_param(&mut self, sound: SoundHandle, slot: u8, value: ParamValue);
+    // R-PTC-10 of 026: a batch of named sounds, admitted in the order given (effects sort by instance and
+    // birth index before the call); one admission pass, no reordering; refusals counted per batch.
+    fn play_batch(&mut self, requests: &[PlayRequest], out: &mut [Result<SoundHandle, PlayRefusal>]);
 }
 
 // State read by the game, without lock, at any time (Q-3).
@@ -67,6 +74,8 @@ pub enum RealtimeClassState { Posed(PosedClass), Refused { reason: ErrorCode, fa
 // The render entry, the only code the device callback runs.
 pub struct RenderContext<'a> { pub out: &'a mut [f32], pub frames: u32, pub info: CallbackTimes }
 pub struct CallbackTimes { pub callback: Nanos, pub playback: Nanos }
+// The render time of a period is read by t3dd_base::ThreadStopwatch (crates/t3dd_base/src/time.rs), started and
+// lapped on the callback thread; no clock of our own.
 pub trait AudioRenderer: Send { fn render(&mut self, cx: RenderContext<'_>); }   // no alloc, no lock, no syscall
 ```
 
@@ -77,6 +86,10 @@ pub trait AudioRenderer: Send { fn render(&mut self, cx: RenderContext<'_>); }  
 pub struct RenderCommand { pub at: u64, pub epoch: u16, pub kind: CommandKind, pub flags: u8, pub target: u32, pub payload: [u8; 32] } // 48 bytes
 #[repr(C)] #[derive(Clone, Copy)]
 pub struct RenderFeedback { pub at: u64, pub kind: FeedbackKind, pub flags: u8, pub target: u32, pub payload: [u8; 18] } // 32 bytes
+// `target` of a voice: the compact code of a RawHandle of the render's slot pool (index 16 bits,
+// generation 16 bits); built from and checked against the RawHandle the planner holds; never a second kind of handle.
+pub struct VoiceSlot(u32);
+impl VoiceSlot { pub fn pack(raw: RawHandle) -> Option<VoiceSlot>; pub fn matches(self, raw: RawHandle) -> bool; }
 pub enum CommandKind { StartVoice, VoiceParams, StopVoice, BusParams, SwapProgram, ClockCommand, Pause, Resume, MasterParams }
 pub enum FeedbackKind { VoiceEnded, VoiceStarved, RenderTime, BusLevels, ProgramReleased, ClockState, Underrun }
 ```
@@ -134,13 +147,16 @@ pub fn opus_decoder(channels: u16) -> Box<dyn SoundDecoder>;   // the one the be
 ### 4.6 `t3dd_audio` : propagation, sons, horloges musicales
 
 ```rust
-pub trait AcousticRayCaster: Send + Sync {                    // filled by the physics path or the GPU path
-    fn submit(&self, batch: &AcousticRayBatch) -> RayTicket;  // never blocks
-    fn poll(&self, ticket: RayTicket, out: &mut AcousticRayResults) -> RayPoll;  // Ready, Pending, Failed(ErrorCode)
+// Processor path: no batch type of ours. The service fills a t3dd_physics_query::QueryBatch (kind Ray, mode
+// Closest or All { max }, reused from cycle to cycle) and reads HitColumns (distance, normal, material: u16),
+// through QueryGate::lease_published + run, off the step (027 §3.8.4, §3.8.5 row « son : occlusion »).
+// GPU path: the same columns, written by the background pass into buffers of ours (instance, primitive, t),
+// the material read from the instance → AcousticMaterialId buffer the module keeps.
+pub trait AcousticRaySource: Send + Sync {                   // two implementations: PhysicsRays, GpuRays
+    fn submit(&self, batch: &t3dd_physics_query::QueryBatch, cycle: u64) -> RayTicket;  // never blocks
+    fn poll(&self, ticket: RayTicket, out: &mut t3dd_physics_query::HitColumns) -> RayPoll;  // Ready, Pending, Failed(ErrorCode)
     fn path(&self) -> RayPath;                                // Gpu, Cpu
 }
-pub struct AcousticRayBatch<'a> { pub origins: &'a [Vec3f], pub directions: &'a [Vec3f], pub max_t: &'a [f32], pub cycle: u64 }
-pub struct AcousticHit { pub t: f32, pub normal: Vec3f, pub material: AcousticMaterialId, pub instance: u32 }
 
 pub enum SoundForm { Decoded, Compressed, Streamed }
 pub struct SoundAssetInfo { pub form: SoundForm, pub cooked_form: SoundForm, pub frames: u64, pub rate: Rate, pub channels: u16, pub bytes: u64 }
@@ -232,7 +248,7 @@ Règle : `docs/regles/10-tout-reglable.md`. Préfixe `audio.`. « Règle » = d�
 | `audio.device.shrink_after_s` | entier | 60 (à mesurer, B-AUD-2) | 5 à 3 600 | s | plateforme | immédiat | — |
 | `audio.device.poll_ms` | entier | 1 000 | 100 à 10 000 | ms | plateforme | immédiat | — |
 | `audio.device.switch_fade_ms` | flottant | 10 | 1 à 100 | ms | projet | immédiat | — |
-| `audio.output.form` | choix | `auto` (lu ; `speakers` si inconnu) | `auto`, `headphones`, `speakers` | — | utilisateur | immédiat | — |
+| `audio.output.form` | choix | `auto` (lu sous Windows et Apple ; `speakers` si inconnu). Sous Linux et Android, la forme n'est pas lue : la personne la choisit une fois dans la page `audio` des réglages, ou par `setting.set audio.output.form headphones` ; l'éditeur et le jeu proposent ce choix au premier lancement ; au casque, le binaural est actif par défaut (DEC-297, DEC-347) | `auto`, `headphones`, `speakers` | — | utilisateur | immédiat | — |
 | `audio.thread.plan_class` | classe | `critical` | classes de `t3dd_topology` | — | plateforme | rechargement | — |
 | `audio.thread.device_class` | classe | `prompt` | idem | — | plateforme | rechargement | — |
 | `audio.thread.rt_priority` | entier | 50 (Linux, FIFO ; à mesurer) | 1 à 99 | — | plateforme | rechargement | — |
@@ -286,7 +302,7 @@ Règle : `docs/regles/10-tout-reglable.md`. Préfixe `audio.`. « Règle » = d�
 | `audio.air.speed_of_sound` | flottant ou `auto` | `auto` : calculée de la température | 100 à 2 000 | m/s | projet, catégorie | immédiat | — |
 | `audio.doppler.amount` | flottant | 1 (physique, DEC-333) | 0 à 1 | — | catégorie | immédiat | — |
 | `audio.doppler.history_ms` | entier | 250 | 0 à 2 000 | ms | projet | réouverture | — |
-| `audio.propagation.delay` | choix | `physical` (question au mainteneur, partie 017) | `physical`, `none` | — | catégorie | immédiat | — |
+| `audio.propagation.delay` | choix | `physical` (DEC-347 : physique par défaut, adouci par le curseur de réalisme) | `physical`, `none` | — | catégorie | immédiat | — |
 | `audio.motion.jump_speed_mps` | flottant ou `auto` | `auto` : 0,9 × c | 10 à 10 000 | m/s | projet | immédiat | — |
 | `audio.motion.jump_fade_ms` | flottant | 20 | 1 à 200 | ms | projet | immédiat | — |
 | `audio.spatial.hrtf_taps` | entier | 256 | 32 à 1 024 | points | projet | rechargement | bas 128 ; moyen 256 ; haut 512 |
@@ -308,7 +324,7 @@ Règle : `docs/regles/10-tout-reglable.md`. Préfixe `audio.`. « Règle » = d�
 | `audio.probes.rays` | entier | 16 384 | 256 à 1 048 576 | rayons | projet | cuisson | — |
 | `audio.resident.budget_bytes` | entier ou `auto` | `auto` : 1/256 de la mémoire physique, borné à 8 Mio et 2 Gio | 1 Mio à 64 Gio | octets | plateforme | immédiat | — |
 | `audio.resident.max_decoded_kib` | entier | 512 (Q-5 ; à mesurer, `bench/audio-formes`) | 16 à 65 536 | Kio | projet | cuisson | — |
-| `audio.resident.sample_format` | choix | `i16` (question au mainteneur) | `i16`, `f32` | — | projet | rechargement | — |
+| `audio.resident.sample_format` | choix | `i16` (DEC-347) | `i16`, `f32` | — | projet | rechargement | — |
 | `audio.resident.promote_triggers_per_min` | flottant | 6 | 0 à 10 000 | déclenchements par minute | projet | immédiat | — |
 | `audio.resident.trim_age_s` | entier | 30 | 1 à 3 600 | s | plateforme | immédiat | — |
 | `audio.stream.min_seconds` | flottant | 20 (Q-5 ; à mesurer) | 1 à 3 600 | s | projet | cuisson | — |
@@ -320,7 +336,12 @@ Règle : `docs/regles/10-tout-reglable.md`. Préfixe `audio.`. « Règle » = d�
 | `audio.graph.max_bytes` | entier | 262 144 | 4 096 à 16 Mio | octets | projet | rechargement | — |
 | `audio.graph.silent_ms` | entier | 500 | 10 à 60 000 | ms | projet | immédiat | — |
 | `audio.music.prepare_ms` | durée ou `auto` | `auto` : avance de datation + avance de décodage de la forme | 0 à 2 000 | ms | horloge | immédiat | — |
-| `audio.impact.min_impulse` | flottant | à mesurer | 0 à 10⁶ | N·s | projet | immédiat | — |
+| `audio.impact.min_speed_mps` | flottant ou `auto` | `auto` : la valeur de `physics.events.hit_speed_mps` (1 m/s, réglage de 027 qui filtre déjà les `ContactHit`) ; une valeur plus haute ne garde que les chocs plus forts | 0 à 1 000 | m/s | projet, événement | immédiat | — |
+| `audio.reverb.etc_bins` | entier | 32 (cases de l'histogramme énergie-temps, de 0 à `audio.reverb.etc_span_ms`) | 8 à 256 | cases | projet | rechargement | bas 16 ; moyen 32 ; haut 64 |
+| `audio.reverb.etc_span_ms` | entier | 2 000 (couvre la décroissance de 60 dB d'une grande salle) | 100 à 10 000 | ms | projet | rechargement | — |
+| `audio.reverb.etc_bands` | entier | 8 (octaves de 63 Hz à 8 kHz, lues par régression puis étendues aux 10 bandes des sondes) | 3 à 10 | bandes | projet | rechargement | — |
+| `audio.reverb.attenuation_sections` | entier | 12 (Ibnyahya et Reiss, DAFx 2025 : 12 bandes égalent une référence de 31 bandes) | 3 à 31 | sections en cascade | projet | rechargement | bas 6 ; moyen 12 ; haut 12 |
+| `audio.render.degrade_taps` | liste d'entiers | 32, 16, 8 (paliers de l'interpolateur en surcharge ; 32 = sinc de 31 points de `008-…` §18.2, puis moitiés) | chaque palier 2 à 128 | points | projet | immédiat | — |
 | `audio.offline.budget_fraction` | flottant | 8 | 1 à 1 000 | périodes | outil | immédiat | — |
 | `audio.offline.rays_scale` | flottant | 4 | 1 à 64 | facteur | outil | immédiat | — |
 | `audio.offline.stems` | liste de bus | le bus principal | bus du projet | — | outil | immédiat | — |

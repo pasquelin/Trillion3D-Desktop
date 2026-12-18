@@ -264,23 +264,34 @@ aussi (demande `R-OCI-13`).
 
 ### 3.43 Le sol mouillé et les flaques (DEC-334, T-RND-26)
 
-**L'état d'une tuile.** L'humidité `W` et l'eau stagnante `S` (de 0 à 1) évoluent au pas météo :
+**L'état d'une tuile.** Deux grandeurs en millimètres d'eau, ramenées entre 0 et 1 pour la carte : le
+**film** `h` (eau mince sur la surface) et l'**eau stagnante** `S` (eau dans les creux). Au pas météo :
 
-- `W` monte avec le taux de pluie (`weather.wet.rate_per_mm`) et descend en séchant ;
-- le séchage suit le soleil (élévation, couverture), le vent et l'humidité de l'air :
-  `dW/dt = k_mouille · pluie − k_sèche · f(soleil, vent) · W` ; les constantes sont des réglages à
-  mesurer sur la mire `drying-street` (`B-oci-13`) ;
-- `S` monte quand la pluie dépasse `weather.puddle.fill_mm_h` et descend plus lentement que `W`.
+| Phase | Loi | Défaut et source |
+|-------|-----|------------------|
+| pluie | `h` monte du taux de pluie (mm/h) jusqu'au film saturé `h_sat` ; l'excès part dans `S` | `h_sat = weather.wet.saturated_film_mm` = 0,47 mm : épaisseur évaporée d'une chaussée d'essai mouillée (FHWA-RD-87-105, 1988, figure 27 : 0,467 mm en 46 min) |
+| fin de la pluie, ruissellement | `S` perd la part qui s'écoule pendant `weather.runoff_minutes` | 5 min : durée typique de l'écoulement après la pluie, de 0 à 10 min (FHWA-RD-87-105, conclusion 6) |
+| séchage du film | décroissance exponentielle ; la durée `T` pour passer de `h_sat` au seuil de mouillé `h_min` suit le modèle additif de la FHWA ; constante de temps `τ = T / ln(h_sat / h_min)` | `T` = 31,6 min en moyenne (`weather.dry.mean_minutes`), corrigé par les écarts du tableau 24 (`weather.dry.factors` : soleil −17,2 min ciel clair, +11,6 min nuit ou couvert ; vent −11,6 / +11,6 min ; humidité −4,5 / +6,1 min ; température −3,0 / +3,7 min), borné à 3 min au moins (`weather.dry.min_minutes`) (FHWA-RD-87-105, tableaux 24 et 25) ; `h_min = weather.wet.dry_threshold_mm` = 0,05 mm, seuil de mouillé qui réduit l'adhérence (même source) |
+| évaporation de l'eau stagnante | `S` baisse de `weather.puddle.evaporation_mm_h` multiplié par `31,6 / T` (le même modèle accélère ou ralentit) | 0,61 mm/h : vitesse d'évaporation mesurée d'un film sur chaussée (FHWA-RD-87-105, figure 27) |
+| profondeur d'une flaque pleine | `S` ramené à 1 pour `weather.puddle.full_mm` | 3 mm : dix fois le film d'environ 0,3 mm que le modèle de Gallaway prédit sous une pluie modérée ([W17]) ; inférence d'échelle, réglage d'auteur |
 
-Le sol sèche donc avec le temps (DEC-334), et deux rues n'ont pas la même humidité si l'averse n'est passée
-que sur l'une ([W8] : « les surfaces sèchent à des vitesses différentes »).
+Sources : FHWA, *Wet Weather Exposure Measures*, FHWA-RD-87-105, février 1988,
+https://rosap.ntl.bts.gov/view/dot/897/dot_897_DS1.pdf (extrait lu le 2026-12-18, [W16]) ; « Prediction of
+pavement water film depth and estimation of critical rainfall conditions », 2025,
+https://pmc.ncbi.nlm.nih.gov/articles/PMC11825053/ (extrait lu le 2026-12-18, [W17]). La FHWA note qu'un
+modèle d'évaporation de bac ne prédit pas le séchage d'une chaussée : nous prenons donc son modèle mesuré.
+
+Le sol sèche donc avec le temps (DEC-334), plus vite au soleil et au vent, et deux rues n'ont pas la même
+humidité si l'averse n'est passée que sur l'une ([W8] : « les surfaces sèchent à des vitesses
+différentes »). La mire `drying-street` vérifie la courbe contre le tableau 25 de la FHWA.
 
 **Le pixel.** La fonction Slang `wetness_at(position, normale, matière) -> Wetness { mouillé, flaque,
-normale_ondes }` de `weather` donne à l'évaluation des matières de `015` :
+normale_ondes }` (le seul `wetness_at` du moteur ; la requête processeur des valeurs d'une tuile s'appelle
+`ground_water_at`, §4.3) de `weather` donne à l'évaluation des matières de `015` :
 
 | Terme | Calcul |
 |-------|--------|
-| mouillé | `W` de la tuile (bilinéaire) × abri (carte du dessus, filtrée sur 3 × 3 texels) × orientation (une face vers le haut prend toute la pluie ; une face verticale en prend selon le vent) |
+| mouillé | film `h / h_sat` de la tuile (bilinéaire) × abri (carte du dessus, filtrée sur 3 × 3 texels) × orientation (une face vers le haut prend toute la pluie ; une face verticale en prend selon le vent) |
 | flaque | pour les faces vers le haut : `lissage(S − bruit_de_flaque(position) − hauteur_de_la_matière)` ; l'eau remplit d'abord les creux |
 | ondes | normale animée d'une texture d'anneaux (256 × 256 RG8, générée par nous au chargement), seulement sous la pluie |
 
@@ -309,8 +320,11 @@ de P6 : la demande `R-OCI-14` lui transmet cette voie à éviter.
 
 ### 3.44 La brume et le rideau de pluie
 
-La pluie d'une tuile ajoute au milieu une brume (extinction et diffusion de type Mie) proportionnelle à son
-taux (`weather.rain_fog.per_mm_h`, à mesurer). Proche, le volume de froxels la porte (§3.48) ; loin, le
+La pluie d'une tuile ajoute au milieu une brume (extinction et diffusion de type Mie) d'extinction
+`σ = a · R^b` km⁻¹, `R` en mm/h, avec `a = weather.rain_fog.coefficient_per_km` = 0,25 et
+`b = weather.rain_fog.exponent` = 0,63 : valeurs médianes pour la pluie non orographique (Atlas, « Optical
+Extinction by Rainfall », *Journal of Meteorology* 10, 1953, doi 10.1175/1520-0469(1953)010<0486:OEBR>2.0.CO;2,
+lu le 2026-12-18, [W18]). Proche, le volume de froxels la porte (§3.48) ; loin, le
 rideau de pluie sous la couche la porte (§3.37). Les gouttes et les éclaboussures sont des particules de
 `026`, qui lisent le taux, le vent et la carte du dessus.
 

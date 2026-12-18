@@ -235,12 +235,22 @@ Essai `quantized_start_on_sample` (10⁴ transitions, écart nul) ; essai `music
 
 ### 3.47 Les raccords avec le jeu, la physique, l'animation
 
-- **Contacts de la physique** (027, DEC-334) : un système du module lit les tableaux de contacts du pas et
-  émet un événement d'impact quand l'impulsion dépasse `audio.impact.min_impulse` (défaut à mesurer) ; la
-  variante suit la paire de matériaux ; le gain suit l'impulsion par une courbe de l'événement.
-- **Pas de l'animation** (019, DEC-339) : messages de classe « présentation », dédoublonnés par clé ; la
-  surface vient du matériau du sol porté par l'événement.
-- **Particules** (DEC-297) : événements de présentation par la même prise.
+- **Contacts de la physique** (spec brouillon 027) : un système du module lit les événements `ContactHit`
+  du pas (`027-…/014-…` §3.9.1 : événement de présentation « pour les sons et les éclats », émis quand la
+  vitesse d'approche dépasse `physics.events.hit_speed_mps`, 1 m/s, et que la forme le demande). Aucun seuil
+  à nous en double : `audio.impact.min_speed_mps` vaut par défaut ce même réglage. La variante suit la paire
+  `material_a`, `material_b` (`surface_map`) ; le gain suit la vitesse d'approche par la courbe de
+  l'événement (plate si l'événement n'en donne pas) ; le point vient du champ `point`.
+- **Pas de l'animation** (spec brouillon 019, partie 012) : `AnimEventRecord` (32 octets, trié par pas,
+  entité, événement, lecteur), suivi pour un pied posé d'un `AnimContactRecord` qui porte le matériau du sol
+  (`u16`, lu avant le calcul, DEC-339) et le point relatif à la racine ; le son se place par la racine du même
+  pas. DEC-349 : les pas des figurants lointains sont remplacés par une **ambiance de foule** (un bus de zone,
+  partie 013, §3.14) ; les proches gardent leurs pas.
+- **Particules** (spec brouillon 026, R-PTC-10) : les effets demandent leurs sons par **lot**
+  (`AudioPlay::play_batch`), déjà triés par instance et indice de naissance, au plus
+  `effects.audio.max_per_image` (32, réglage de 026) par image et par effet ; le planificateur les admet
+  **dans l'ordre donné**, en une passe, et compte les refus par lot ; le choix des voix suit la règle commune
+  (DEC-333 Q-9). La valeur de `effects.audio.max_per_image` se mesure à l'écoute par B-AUD-24.
 - **Séquenceur** : commandes datées `SequenceTime` ; la voix part à l'échantillon ; aucune
   resynchronisation à corriger (notion de Trillion3D dépassée, tête §8).
 

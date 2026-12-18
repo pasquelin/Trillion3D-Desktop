@@ -9,13 +9,16 @@ types concrets, traits objets aux frontières froides. Les structures partagées
 de `014`. Les noms `NameKey`, `define_handle!`, `ErrorCode` viennent de `core.md` ; `Component`, `Reflect`,
 `EntityRef`, `AssetRef` d'`ecs.md` ; `PassSetBuilder`, `VersionCell`, `DeclaredTexture` de `012` ;
 `SectionHook`, `ViewFacts`, `ViewResources`, `ViewSection` de `014` ; `BindIndex`, `TextureId`, `BufferId`
-de `gpu.md` ; `DVec2`, `DVec3`, `Vec3`, `LinearRgb` de `t3dd_math`. `LightId` est l'indice d'une lumière de
-la liste gardée de `015` (DEC-325 Q-5) ; avant le design de `015`, l'indice de la lumière simple de `014`.
+de `gpu.md` ; `DVec2`, `DVec3`, `Vec3`, `LinearRgb` de `t3dd_math`. `LightId` est **défini ici**, dans
+`t3dd_shadows` (DEC-349 : 024 possède ce nom) ; `015` l'emploie pour indexer sa liste gardée (DEC-325 Q-5).
 
 ### 4.1 `t3dd_shadows`
 
 ```rust
-// --- what the author puts on a light (component, reflected, saved with the scene) ---
+// --- the index of a light, owned here (DEC-349); 015 reads it ---
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Reflect)] pub struct LightId(pub u32);   // stable for the life of the light
+
+// --- what the author puts on a light (component, reflected, saved with the scene; owned here, DEC-349) ---
 #[derive(Component, Reflect)]
 pub struct LightShadow {
     pub enabled: bool,
@@ -89,9 +92,10 @@ pub struct CelestialClock { pub utc: CivilDateTime, pub latitude_deg: f64, pub l
                             pub time_scale: f32, pub mode: ClockMode }
 pub enum ClockMode { Astronomical, Manual { sun_dir: Vec3, moon_dir: Option<Vec3> } }
 
-#[derive(Component, Reflect)]                       // on a directional light of 015
-pub struct AtmosphereLight { pub role: AtmosphereRole, pub angular_diameter_deg: f32, pub limb_darkening: bool }
-pub enum AtmosphereRole { Sun, Moon, Other }
+#[derive(Component, Reflect)]                       // the sun and the other bodies, owned here (DEC-349); 015 reads them
+pub struct CelestialLight { pub role: CelestialRole, pub angular_diameter_deg: f32, pub limb_darkening: bool,
+                            pub illuminance_lux: f32, pub colour: LinearRgb }   // illuminance outside the atmosphere
+pub enum CelestialRole { Sun, Moon, Other }
 
 #[derive(Component, Reflect)]
 pub struct CloudLayer { pub base_m: f32, pub thickness_m: f32, pub kind: CloudKind, pub coverage: CoverageSource,
@@ -102,18 +106,18 @@ pub enum CoverageSource { Weather { channel: u8 }, Constant(f32) }
 pub struct SkyModule { /* tables, versions, altitude buckets, capture state */ }
 impl SkyModule {
     pub fn status(&self) -> SkyStatus;
-    pub fn sky_light(&self) -> SkyLightOutputs;          // for lumiere-indirecte, fog, clouds, transparency
+    pub fn sky_ambient(&self) -> SkyAmbientOutputs;          // for lumiere-indirecte, fog, clouds, transparency
     pub fn veil_binding(&self, view: ViewKey) -> VeilBinding;
     pub fn register_near_veil(&mut self, source: Box<dyn NearVeilSource>) -> Result<(), SkyError>;  // fog_volume
-    pub fn request_capture(&mut self) -> CaptureTicket;   // command sky.light.capture
+    pub fn request_capture(&mut self) -> CaptureTicket;   // command sky.ambient.capture
 }
-pub struct SkyLightOutputs { pub sh: BufferId, pub cube: TextureId, pub version: u64 }
+pub struct SkyAmbientOutputs { pub sh: BufferId, pub cube: TextureId, pub version: u64 }
 pub struct VeilBinding { pub far_inscatter: BindIndex, pub far_transmittance: BindIndex, pub far_range_m: f32,
                          pub near: Option<NearVeilBinding>, pub version: u64 }
 pub trait NearVeilSource: Send + Sync + 'static {   // cold boundary: called off the image
     fn binding(&self, view: ViewKey) -> Option<NearVeilBinding>;
 }
-pub struct NearVeilBinding { pub integrated: BindIndex, pub far_m: f32, pub distribution: f32 }
+pub struct NearVeilBinding { pub integrated: BindIndex, pub far_m: f32, pub slice_law: u32 }
 ```
 
 Fonctions Slang publiées par `sky` : `atmosphere_light_transmittance`, `cloud_transmittance`,
@@ -134,10 +138,11 @@ pub enum CellKind { Shower, Storm, CumulusCongestus, Cumulonimbus, FogBank, Gust
 #[derive(Component, Reflect)] pub struct WeatherState { /* active tiles, saved with the scene */ }
 
 pub struct WeatherQueries { /* read-only view of the published tiles, lock-free (frame.md slots) */ }
+pub struct GroundWater { pub wetness: f32, pub standing_water: f32 }   // tile values, 0 to 1 (§3.43)
 impl WeatherQueries {
     pub fn tile_at(&self, at: DVec2) -> WeatherTile;
     pub fn wind_at(&self, at: DVec3, time_s: f64) -> Vec3;
-    pub fn wetness_at(&self, at: DVec2) -> (f32, f32);        // (ground wetness, standing water)
+    pub fn ground_water_at(&self, at: DVec2) -> GroundWater;  // tile values: wetness and standing water, 0 to 1
 }
 pub struct WeatherModule { /* systems, window, versions */ }
 impl WeatherModule { pub fn status(&self) -> WeatherStatus; pub fn window_binding(&self) -> WeatherWindowBinding; }
@@ -166,7 +171,8 @@ impl CloudsVolumeModule { pub fn status(&self) -> CloudsVolumeStatus; }
 ### 4.5 `t3dd_transparency`
 
 ```rust
-pub enum TransparencyMethod { Auto, TileExact, Weighted, Sorted, AdaptiveVoxels /* blocked, T-NON-34 */ }
+pub enum TransparencyMethod { Auto, TileExact, Weighted, Sorted, ExtinctionGrid /* code written by 026, DEC-341 */ }
+// the list of methods lives in TR/src/methods.rs (lot L16); 026 adds the line of ExtinctionGrid's implementation
 pub enum TransparencyClass { Default, HeroGlass, Effect }       // stored in 015's material table (R-OCI-6)
 pub struct TransparencyModule { /* method in effect, refusals, last visible count */ }
 impl TransparencyModule {
@@ -232,7 +238,7 @@ voit que des lumières (`L`), des tranches, des cases et des compteurs de régio
 | `sky_view_and_far_veil` | `Scene` | `sky` | calcul | `sun_step`, `altitude_step`, `medium_version`, brume | oui |
 | `clouds_light_grid` | `Scene` | `sky` | calcul, 4 tranches par image | soleil, couverture | oui |
 | `clouds_far_panorama` | `Scene` | `sky` | calcul, 1/16 par image | couche, soleil | oui |
-| `sky_light_capture` | `Scene` | `sky` | rendu et calcul, une face par image | seuil de la lumière du ciel | oui (filtrage) |
+| `sky_ambient_capture` | `Scene` | `sky` | rendu et calcul, une face par image | seuil de la lumière du ciel | oui (filtrage) |
 | `clouds_volume_bricks` | `Scene` | `clouds_volume` | calcul, réparti | naissance ou stade d'une cellule | oui |
 | `atlas_clear_dirty`, vues d'ombre des cases sales | `Scene` | `shadows` | dessins indirects | version de case | non |
 | `shadow_dirty_tiles` | `Scene` / `Shadows` | `shadows` | calcul | journal de scène dans la portée | non |

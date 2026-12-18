@@ -48,8 +48,9 @@ verrou en essai, remet à zéro 8 Kio, signale un événement et peut journalise
 un rappel qui calcule tout ; gain : aucun appel au système dans le fil le plus sensible ; essais
 `render_callback_takes_no_lock`, `render_callback_never_logs`.
 
-**Temps mesuré.** Le rappel lit un compteur monotone au début et à la fin (lecture du registre de temps du
-processeur, sans appel au système, `quanta` existant dans l'espace de travail) et rend la durée par
+**Temps mesuré.** Le rappel démarre un `ThreadStopwatch` du socle au début de la période et le lit à la
+fin (`crates/t3dd_base/src/time.rs` : une lecture du compteur, sans appel au système, propre au fil ;
+étalonné au démarrage du moteur par la façade) ; aucun chronomètre à nous. Il rend la durée par
 l'anneau des retours ; le planificateur en tire la moyenne glissante et le maximum par fenêtre (§3.20).
 
 ### 3.12 Les commandes et les retours (EX-4, DEC-185)
@@ -131,8 +132,11 @@ appliquée à son échantillon ; gain : zéro allocation, départ à l'échantil
   du gain par détecteurs de crête en cascade (Sanfilippo, IFC 2022) ; plafond `audio.master.limiter.ceiling_dbtp`
   (défaut −1 dBTP, valeur des cibles de sonie publiées, `004-…` §2.7) ; relâchement
   `audio.master.limiter.release_ms` (défaut 80 ms, à mesurer). Le retard ajouté est déclaré dans le budget de
-  latence. **Brevet** : US 7,391,875 (« mélangeur à limitation de crête », déposé 2004-06-21) n'a pas ses
-  revendications lues ; le lot du limiteur attend sa lecture par le conseil (partie 017, §13).
+  latence. **Brevet** : US 7,391,875 (« mélangeur à limitation de crête », déposé 2004-06-21). Sa revendication 1
+  pose une **atténuation lissée par signal, avant le mixage**, et reporte le surplus d'atténuation sur un
+  autre signal. Notre limiteur pose **un seul gain sur la somme**, après le mixage : il est hors de la
+  revendication ; le brevet est en outre expiré (20 ans après le dépôt). Aucune attente (DEC-347, DEC-332) ;
+  lecture détaillée en partie 014, §3.36.
 - **Sonie.** Mesure ITU-R BS.1770-5 (filtre « K », blocs de 400 ms à 75 % de recouvrement, double seuil)
   sur le bus principal et sur les bus abonnés, **hors du rappel** : le rappel copie les blocs dans un anneau
   seulement si un lecteur est abonné ; la tâche de mesure calcule sonie courte, intégrée et crête vraie.
@@ -200,8 +204,10 @@ signal :
 
 ### 3.17 La prise des événements de présentation (T-AUD-14)
 
-Un son de jeu part d'un **événement de présentation** daté au pas, avec une clé stable `(entité, type,
-pas)` (`frame.md`, option `rollback`) :
+Un son de jeu part d'un **événement de présentation** daté au pas, avec la clé stable du monde,
+`PresentationKey { source, kind, tick, rank }` (`ecs.md` §3.22.5 : identité stable de la source, type
+d'événement, pas, rang dans le pas ; émise de nouveau avec la même clé par une resimulation). Le registre des
+clés jouées est au consommateur, ici le planificateur (`ecs.md` §3.22.5) :
 
 - clé déjà jouée : rien ;
 - après une correction, clé disparue : fondu court de `audio.rollback.fade_ms` (défaut 20 ms) ;
@@ -265,7 +271,8 @@ défaut 4), dans cet ordre, avec hystérésis :
 
 1. passer en virtuelles les voix les **moins audibles** (DEC-333) ;
 2. passer des voix complètes en légères, des moins audibles aux plus audibles ;
-3. baisser la qualité des filtres : interpolateur de 32 à 16 puis 8 points, HRTF plus courte
+3. baisser la qualité des filtres : interpolateur selon les paliers de `audio.render.degrade_taps` (défaut
+   32, 16, 8 points), HRTF plus courte
    (`audio.spatial.hrtf_taps_min`) ;
 4. couper les effets facultatifs déclarés (`optional = true` dans le programme de mixage) ;
 5. dire l'état (`audio.overload`), et remonter d'un cran après `audio.render.recover_ms` (défaut 2 000 ms)

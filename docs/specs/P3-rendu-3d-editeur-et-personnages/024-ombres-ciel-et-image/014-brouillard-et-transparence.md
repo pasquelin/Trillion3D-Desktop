@@ -40,7 +40,7 @@ référence).
 
 **La grille.** Un froxel est une cellule en tronc de pyramide alignée sur la caméra (étude `005` §1). La
 grille suit l'écran en largeur et en hauteur, la profondeur en tranches réparties de façon exponentielle
-entre le plan proche et `fog.volume.far_m`, avec le facteur `fog.volume.distribution`.
+entre le plan proche et `fog.volume.far_m`, selon la loi `fog.volume.slice_law` (par défaut, la profondeur d'un froxel égale sa largeur à sa distance).
 
 | Niveau | Grille (largeur × hauteur × tranches) | `fog.volume.far_m` | Source de l'ordre de grandeur |
 |--------|----------------------------------------|--------------------|-------------------------------|
@@ -158,16 +158,18 @@ n'est pas ombré : les rayons s'arrêtent à `D_f` (limite dite ; `fog.volume.fa
 Le volume est **par vue** (DEC-326 Q-5 : « ciel, brouillard et exposition par vue »). Deux vues d'une paire
 stéréo partagent la grille de la première œil (inférence : leurs troncs se recouvrent presque ; à mesurer).
 
-### 3.52 La transparence : trois méthodes réelles (Q-9, EX-13, T-RND-17, DEC-199)
+### 3.52 La transparence : quatre méthodes réelles (Q-9, EX-13, T-RND-17, DEC-199, DEC-341)
 
 | Méthode | Ce qu'elle fait | Où | Défaut |
 |---------|-----------------|----|--------|
 | `tile_exact` | jusqu'à `transparency.tile_exact.layers` couches (4) triées par pixel dans la mémoire de la tuile, résolues sans quitter la tuile ; au-delà, les couches les plus lointaines se fondent en une | cartes à mémoire de tuile et ordre de tramage : blocs d'image et groupes d'ordre de tramage de Metal ([S37]) ; Vulkan avec lecture locale et verrou de fragment, si la capacité est lue (à lire, `gpu.md`) | choisie par `auto` là où la capacité est lue |
-| `weighted` | WBOIT : somme pondérée par la profondeur en une passe, puis une résolution | partout | choisie par `auto` ailleurs ; repli prêt dès le départ (DEC-199, T-NON-34) |
+| `weighted` | WBOIT : somme pondérée par la profondeur en une passe, puis une résolution | partout | choisie par `auto` ailleurs ; repli prêt dès le départ (DEC-199, DEC-341) |
 | `sorted` | ordre par objet sur la carte (tri par base de 32 bits, noyaux de `333`), éventuellement les triangles d'une instance dans un ordre précalculé par direction ; réfraction | partout | pour les matières de classe `hero_glass` (pare-brise, vitrine) : `015` §2.11 recommande le tri et la réfraction pour la netteté |
-| `adaptive_voxels` | transparence à extinction en voxels adaptatifs | — | **bloquée et dite** jusqu'à l'avis du conseil sur le brevet d'Activision (T-NON-34, DEC-199) |
+| `extinction_grid` | grille d'extinction : la lumière qu'un fragment laisse passer ne dépend que de l'extinction rangée devant lui ; voie à nous inspirée d'AVBOIT, hors de ses revendications (DEC-341) | partout où le calcul et les textures 3D existent | choisie par la classe `effect` et par les matières qui la demandent ; son code, ses shaders et ses réglages `transparency.extinction.*` sont **écrits par `026`** (lot `particules-transparence-extinction`, `026/016-…` §3.30), en fichiers neufs de `t3dd_transparency` ; ce design tient l'interface et la liste des méthodes, `026` y ajoute une ligne |
 
-**Le choix.** `transparency.method = auto` : `tile_exact` si la capacité est lue, sinon `weighted`.
+**Le choix.** `transparency.method = auto` : `tile_exact` si la capacité est lue, sinon `weighted` ;
+`extinction_grid` remplace `auto` pour la classe `effect` dès que le lot de `026` est fusionné et que
+`B-oci-9` le confirme.
 Une matière déclare sa classe de transparence dans la table de `015` (`default`, `hero_glass`, `effect`).
 Les effets de `026` passent par **les mêmes** méthodes (T-EFX-6). Chaque refus est dit
 (`transparency.method_refused`, avec la raison).
@@ -178,8 +180,9 @@ couches utile ne sont pas mesurés (« conçu sans être mesuré », `015` §2.1
 WBOIT et au tri, en millisecondes, en mémoire et en erreur FLIP contre une image triée par pixel (mode de
 référence de `014`).
 
-**Les poids de WBOIT.** La fonction de poids de McGuire et Bavoil (JCGT 2013), avec `transparency.weighted.depth_scale`
-réglable ; une surface proche doit peser lourd (`015` §2.11).
+**Les poids de WBOIT.** La fonction de poids générique de McGuire et Bavoil (JCGT 2013, équation 7 :
+`w = α · max(10⁻², min(3·10³, 10 / (10⁻⁵ + (|z|/5)² + (|z|/200)⁶)))`), ses deux échelles réglables
+(`transparency.weighted.near_scale_m`, `.far_scale_m`) ; une surface proche doit peser lourd (`015` §2.11).
 
 **Autres voies écartées.** Transparence en trame par pointillés (brevet US 8,633,948, T-NON-6) ;
 transparence stochastique accélérée ([S38], affiche sans chiffres lus) : non retenue sans banc.
@@ -201,7 +204,7 @@ méthode a servi.
 |-------------------------------------------------|---------------|----------|
 | `default` | `transparency.method` (`auto`) | vitres ordinaires, plastiques, feuilles translucides |
 | `hero_glass` | `sorted`, avec réfraction | pare-brise, vitrine, verre à boire en gros plan |
-| `effect` | `auto`, ou `weighted` si `transparency.effects.prefer_weighted` | fumée, étincelles, pluie proche (`026`) |
+| `effect` | `extinction_grid` (DEC-341) ; `weighted` si le module de `026` n'est pas pris ou si `transparency.effects.prefer_weighted` | fumée, étincelles, pluie proche (`026`) |
 | réservé | — | — |
 
 ### 3.53 Coût nul sans transparent (EX-13)
@@ -266,7 +269,7 @@ aucune copie.
 
 | Sujet | Où | Garantie de ce design |
 |-------|----|-----------------------|
-| transparence à voxels adaptatifs unifiée avec le brouillard local (recommandation de `015` §2.11) | après l'avis du conseil (T-NON-34) | la méthode a sa place dans l'énumération, bloquée et dite ; le volume de froxels est déjà le « voile partagé » qu'elle lirait |
+| transparence par grille d'extinction (DEC-341) | `026` (lot `particules-transparence-extinction`) | la méthode a sa place dans l'interface et la liste ; ses fichiers sont ceux de `026` ; le volume de froxels reste le voile qu'elle lit |
 | fumée et feu en volume | `026` | la fumée s'injecte dans le volume milieu (`R-OCI-15`) ; elle reçoit ombres et lumières comme le brouillard |
 | eau à couche unique, océan, rivières | P6 (T-RND-26) | la surface d'eau est un translucide `sorted` qui lit le voile par pixel |
 | cheveux translucides | P3, chantier des personnages | lisent la visibilité unique |

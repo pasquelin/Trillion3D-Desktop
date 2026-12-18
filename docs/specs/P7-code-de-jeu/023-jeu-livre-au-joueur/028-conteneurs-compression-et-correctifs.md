@@ -127,6 +127,24 @@ reconstruit chez le joueur ; aucun assemblage par le serveur.
 `patch_is_byte_identical_twice`) : l'ordre des paquets est celui de la table de N, l'ordre des étendues
 écrites celui des paquets.
 
+#### 3.16.1 Un correctif, chiffre par chiffre (exemple de calcul, pas une mesure)
+
+Livraison N−1 : un conteneur de base `world.t3c` de 2 Gio, 10⁴ paquets, environ 10⁵ étendues. Livraison N :
+une texture couleur de 4 096² change (mip 0 retouché) et un son neuf est ajouté.
+
+| Élément | Dans la partie de correctif | Désigné dans la base |
+|---------|-----------------------------|----------------------|
+| entrée du paquet de la texture (64 octets) et ses 14 entrées d'étendues (96 octets chacune) | oui | — |
+| étendue du mip 0 changé (256 Kio décodés, environ 180 Kio sur le disque après zstd 19, valeur d'exemple) | oui | — |
+| 13 autres étendues de la texture | — | oui (`file` = 1) |
+| paquet du son neuf, ses étendues | oui | — |
+| paquet de démarrage (registre : deux rangs de conteneur changés) | oui (quelques centaines de Kio pour 10⁴ assets) | — |
+| manifeste N | fichier à part, quelques Ko | — |
+
+Le joueur télécharge la partie (de l'ordre du Mio) et le manifeste ; la base de 2 Gio ne bouge pas. Une
+boutique qui découpe nos fichiers en morceaux de 1 Mio voit un fichier neuf d'environ un Mio et deux petits
+fichiers changés. Le banc `bench/delta-livraison` remplace ces valeurs d'exemple par des mesures.
+
 ### 3.17 Ce qu'un petit correctif exige de la mise en page
 
 Les règles de Valve, d'Epic et de Riot (022 §6.3 ; 024 §4) sont tenues par construction :
@@ -189,6 +207,19 @@ Les parties s'empilent. Une fusion remplace la base et ses parties par des **con
 neuve soit installée et vérifiée, puis efface ce qu'aucun manifeste actif ne nomme. Un joueur très en
 retard reçoit plusieurs parties, ou la base fusionnée si elle pèse moins (le client compare les octets à
 télécharger des deux chemins et prend le plus petit).
+
+#### 3.20.1 Le choix du client : parties ou base fusionnée
+
+Le client `update` connaît la version installée `v` et lit le manifeste du canal. Il calcule :
+
+1. `parties` = somme des tailles des conteneurs de rôle `patch` de version > `v` qu'il n'a pas, plus les
+   fichiers de l'application changés ;
+2. `base` = taille des conteneurs de base neufs, si le canal a fusionné depuis `v`, plus les fichiers de
+   l'application ;
+3. il prend le plus petit ; à égalité, la base (moins de couches à monter) ;
+4. si l'espace mort local dépasserait `update.dead_space_max_fraction` après installation des parties, il
+   prend la base même plus grosse ;
+5. il vérifie la place libre avant de commencer (`update.no_space` sinon, avec les octets qui manquent).
 
 ### 3.21 La mise à jour sur notre canal (module `update`)
 

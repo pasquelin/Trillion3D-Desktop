@@ -141,7 +141,12 @@ transmittance `T = T_froxel(0, D_f) · T_tab(0, d) / T_tab(0, D_f)`. Les deux vo
 milieu : rien n'est compté deux fois (DEC-326 Q-8). Sans `fog_volume`, `D_f = 0` et la table seule
 donne le voile, brouillard de hauteur compris (**inférence**, `B-oci-14`).
 
-### 3.27 Le soleil et sa lumière (CL-18)
+### 3.27 Le soleil et sa lumière (CL-18, DEC-349)
+
+**Qui possède le soleil.** DEC-349 : ce design possède le soleil (direction, diamètre, éclairement hors
+atmosphère, nombre de soleils). Le composant `CelestialLight` (§4.2) le porte, sur une lumière
+directionnelle ; `sky.lights.max` borne le nombre de soleils de plus. `015` lit ces valeurs pour sa lumière
+directe et n'a plus ni sorte de lumière « soleil » ni capacité de soleils à lui.
 
 **La transmittance par pixel.** La lumière d'atmosphère garde son éclairement **hors atmosphère**. La
 fonction `atmosphere_light_transmittance(position, light)` lit la table de transmittance à l'altitude
@@ -202,22 +207,22 @@ suivent leur propre pas (§3.14).
 | Sortie | Format | Lue par |
 |--------|--------|---------|
 | neuf coefficients d'harmoniques sphériques par canal (diffus) | tampon de 27 flottants | `lumiere-indirecte`, `fog_volume` (ambiance), `clouds` |
-| cube filtré par rugosité (spéculaire) | `sky.light.capture_size` (64 à 256) × 6 faces, niveaux de réduction, RGBA16F | `lumiere-indirecte`, `transparency` |
+| cube filtré par rugosité (spéculaire) | `sky.ambient.capture_size` (64 à 256) × 6 faces, niveaux de réduction, RGBA16F | `lumiere-indirecte`, `transparency` |
 | occlusion du ciel par les nuages | comprise dans la capture (les couches de nuages y sont dessinées) | idem |
 
 **Ce qui est capturé.** La table de vue, les couches de nuages, la lune, les étoiles, **sans** le disque
 solaire (**source** : Frostbite capture le ciel sans le disque solaire, [S2], diapositives 20 et 60). Le
 sol sous l'horizon prend l'albédo du milieu multiplié par la lumière qui l'atteint (option
-`sky.light.lower_hemisphere = ground_albedo` ; `black` en option, comme le défaut d'Unreal).
+`sky.ambient.lower_hemisphere = ground_albedo` ; `black` en option, comme le défaut d'Unreal).
 
 **Quand.** Au seuil seulement (DEC-326 Q-13) : la capture repart quand la table de vue ou une couche de
-nuages a changé de version **et** que l'écart estimé de luminance dépasse `sky.light.threshold` (2 % par
+nuages a changé de version **et** que l'écart estimé de luminance dépasse `sky.ambient.threshold` (2 % par
 défaut, à mesurer). L'écart s'estime sur le processeur à partir des faits (pas du soleil, version de la
 couverture), sans lecture de la carte.
 
 **Répartie, en double tampon (DEC-331).** Une capture se fait sur `sky.light.spread_images` images (6
 par défaut) : une face par image, puis le filtrage et les harmoniques. Le résultat neuf se mêle à
-l'ancien sur `sky.light.blend_images` images. Rien ne fige le moteur pendant une capture (leçon D-38 de
+l'ancien sur `sky.ambient.blend_images` images. Rien ne fige le moteur pendant une capture (leçon D-38 de
 Trillion3D : « boucle d'images bloquée par une capture de ciel »). Le premier chargement capture tout
 dans l'image, hors de la frame, pendant la porte de chargement.
 
@@ -229,7 +234,7 @@ donne à cette interface les mêmes sorties, sans aucune passe.
 
 | Elle reçoit | Elle ne reçoit pas |
 |-------------|--------------------|
-| la lumière du ciel (harmoniques, cube filtré) avec sa version, et l'événement `sky.light_captured` | une capture à chaque image : seulement au seuil |
+| la lumière du ciel (harmoniques, cube filtré) avec sa version, et l'événement `sky.ambient_captured` | une capture à chaque image : seulement au seuil |
 | l'occlusion du ciel par les nuages, comprise dans la capture | une carte d'occlusion des nuages à part (Unreal en fait une de 2 048 texels, `001` §4.6) |
 | la visibilité unique des lumières (§3.10), pour ses propres rayons d'ombre si elle en a | une carte vue d'en haut de la lumière réfléchie par le sol (brevet US 12,263,404, `R-OCI-13`) |
 | l'état d'exposition (§3.58), pour pré-exposer ce qu'elle écrit | une exposition relue par le processeur |
@@ -264,9 +269,9 @@ de vue (`014` §3.17) quand ses faits n'ont pas bougé.
 | `sky_view` | calcul, un fil par texel (256 × 128) | transmittance, diffusion multiple, directions des lumières, altitude | table de vue du palier | au seuil |
 | `sky_far_veil` | calcul, un fil par colonne (64 × 32), marche le long des 32 tranches en accumulant | idem | lumière diffusée et transmittance du voile lointain | au seuil |
 | `atmosphere_compose` | plein écran, un fil par pixel de rendu | profondeur, tables, voile proche, nuages, astres | couleur de scène (ciel sur les pixels lointains, voile sur les opaques) | à chaque image où la vue tourne |
-| `sky_light_capture_face` | rendu d'une face du cube (64 à 256 de côté) | tables, table lointaine des nuages, astres | une face du cube neuf | une face par image pendant une capture |
-| `sky_light_filter` | calcul, un niveau de réduction par lancement, filtrage par rugosité | cube neuf | cube filtré neuf | fin de capture |
-| `sky_light_sh` | calcul, un groupe, réduction | cube neuf | 27 coefficients | fin de capture |
+| `sky_ambient_capture_face` | rendu d'une face du cube (64 à 256 de côté) | tables, table lointaine des nuages, astres | une face du cube neuf | une face par image pendant une capture |
+| `sky_ambient_filter` | calcul, un niveau de réduction par lancement, filtrage par rugosité | cube neuf | cube filtré neuf | fin de capture |
+| `sky_ambient_sh` | calcul, un groupe, réduction | cube neuf | 27 coefficients | fin de capture |
 
 **L'ordre dans `atmosphere_compose`, pour un pixel.** (1) Pixel lointain (profondeur du plan infini) :
 étoiles, Voie lactée et lune multipliées par la transmittance RGB de la direction ; puis la table de vue ;

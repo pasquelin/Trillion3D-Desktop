@@ -16,8 +16,9 @@ flags : SCREEN_PIXEL (pixel valide : contact et bruit fixe lus), VOLUME (froxel 
         biais de volume), TRANSLUCENT (récepteur translucide), CHEAP (un seul échantillon filtré)
 ```
 
-Elle lit la **table des ombres** : un enregistrement de 32 octets par lumière, indexé par l'indice de
-la lumière dans la liste gardée de `015` (DEC-325 Q-5). Les structures sont écrites en Slang et
+Elle lit la **table des ombres** : un enregistrement de 32 octets par lumière, indexé par `LightId`.
+DEC-349 : ce design possède le nom `LightId` et le composant `LightShadow` ; `015` les lit et indexe
+sa liste gardée (DEC-325 Q-5) par le même `LightId`. Les structures sont écrites en Slang et
 générées en Rust (`013` §3.7), comme celles de `014`.
 
 | Champ de `ShadowRecord` | Taille | Rôle |
@@ -287,12 +288,22 @@ temps. Priorité : lumières neuves, déplacées ou redimensionnées ; puis case
 ancienneté. **source** : s&box limite les cartes locales redessinées par image et sert d'abord les
 plus « périmées », pondérées par leur taille à l'écran [S24] (source faible).
 
-**Brevet US 12,315,068 B2 ([P2], Warner, accordé le 2025-05-27).** La revendication 1 alloue des cartes
-de résolutions différentes, **les comprime en quantifiant chaque texel**, les range dans une structure
-lue par un groupe de fils par tuiles. Notre voie : les cases sont **tramées directement** dans leur
-format de profondeur ; aucune étape ne comprime ni ne requantifie une carte rendue ; l'éclairage lit la
-case par la fonction de visibilité, sans structure de cartes comprimées par tuile. Le conseil relit
-(DEC-161) ; d'ici là, `shadows.atlas.depth_format = d32f` reste offert et gardé par l'essai de qualité.
+**Brevet US 12,315,068 B2 ([P2], Warner, accordé le 2025-05-27) : la revendication 1, élément par
+élément.** Texte lu le 2026-12-18 sur https://patents.google.com/patent/US12315068B2/en (priorité
+2019-07-26). La revendication porte sur « une méthode pour générer un groupe de fils de shader en tuiles
+pour un rendu d'ombres en temps réel ». Elle exige les quatre éléments ensemble (DEC-348, DEC-332) :
+
+| Élément de la revendication 1 | Ce que fait ce design | Dedans ? |
+|-------------------------------|-----------------------|:---:|
+| (a) allouer une ou plusieurs cartes d'ombre **distinctes**, à des résolutions différentes, pour chaque lumière, faites de texels | l'atlas donne à chaque lumière une case de taille propre (§3.15) | **oui** ; cet élément seul est courant et ne suffit pas |
+| (b) **comprimer** ces cartes **en quantifiant chaque texel** | aucune étape de compression. La case est tramée une fois, par le tramage matériel, directement dans son format de profondeur (`d16` ou `d32f`), choisi à l'allocation de l'atlas. Aucune représentation plus précise n'existe avant ; aucune passe ne lit une carte pour en écrire une forme plus petite. La description du brevet montre ce que « comprimer » veut dire chez lui : quadtree, plans de profondeur, quantification vectorielle par arbre, environ 30:1. Rien de cela n'est fait ici | **non** |
+| (c) ranger les cartes comprimées dans une structure **conçue pour un groupe de fils de calcul en tuiles** | l'atlas est une texture unique, lue par la fonction de visibilité depuis n'importe quel étage (fragment, calcul par froxel, translucide), à l'adresse donnée par la table des ombres indexée par lumière. Il n'est ni découpé ni trié pour des groupes de calcul en tuiles d'écran ; les listes de lumières par cellule appartiennent à la grille de `015`, qui ne contient aucune carte | **non** |
+| (d) afficher, au rendu, les cartes comprimées rangées dans la structure | les cases ne sont ni comprimées (b) ni rangées ainsi (c) | **non** |
+
+Trois éléments sur quatre manquent : la voie est hors de la revendication 1. **Règle écrite pour garder la
+voie** : aucune compression d'une carte d'ombre (quadtree, plans de profondeur, quantification, blocs
+compressés) n'entre dans ce design ni dans ses lots ; un lot qui en aurait besoin passe par le mainteneur.
+La relecture du lot L4 le vérifie. `d16` reste le défaut ; `d32f` reste un réglage de qualité.
 
 | Unreal fait | Nous faisons | Gain attendu | Banc |
 |-------------|--------------|--------------|------|

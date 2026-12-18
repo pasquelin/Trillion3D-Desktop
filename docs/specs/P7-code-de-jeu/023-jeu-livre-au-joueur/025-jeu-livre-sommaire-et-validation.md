@@ -20,7 +20,7 @@ designs listés ci-dessus, aux sections citées dans la partie 026 ; le code de 
 `tools/crates.tsv`. Vérifié sur internet le 2026-12-18 (DEC-313) : la stabilité de `profile.trim-paths`
 (Cargo 1.101), la durée des certificats d'Artifact Signing, la couverture de `minidump-writer` et de
 `crash-handler`, l'interpréteur Pulley de Wasmtime, `MiniDumpWriteDump`, les versions et licences par
-l'interface de crates.io (§8, « État de l'art » ; §10 de la partie 032). **Rien ici ne vient du source de
+l'interface de crates.io (§8, « État de l'art » ; §10 de la partie 031). **Rien ici ne vient du source de
 l'app de référence** : les constats sur elle sont ceux de la spec (`LVR-F#`, `CL-#`, §4 à §13 de `001-…`).
 
 **L'app de référence est le concurrent à battre, jamais un modèle** (DEC-069, DEC-323). Chaque choix porte,
@@ -39,10 +39,8 @@ les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son 
 | [027-architecture-crates-et-commande-de-production.md](027-architecture-crates-et-commande-de-production.md) | 3.1 à 3.12 : vue d'ensemble, crates, module ou socle, la commande de production (plan, étapes, travail, rien refait), sorties et niveaux de preuve, profils de compilation, niveaux de processeur, disposition livrée par plateforme, table des chemins, petite et grosse machine |
 | [028-conteneurs-compression-et-correctifs.md](028-conteneurs-compression-et-correctifs.md) | 3.13 à 3.24 : index racine et index par partie, montage paresseux, compression livrée, parties de correctif lues par recouvrement, fusion rare, version croissante et expiration, mise à jour sur notre canal, livraison aux boutiques, correctif de l'exécutable |
 | [029-signature-notarisation-et-symboles.md](029-signature-notarisation-et-symboles.md) | 3.25 à 3.36 : signature et notarisation par plateforme (macOS, Windows, Linux, Android, iOS, consoles, web), droits par module, fiche d'identité, symboles séparés, chemins de la machine de build, magasin de symboles |
-| [030-demarrage-donnees-reglages-et-mods.md](030-demarrage-donnees-reglages-et-mods.md) | 3.37 à 3.46 : du lancement à la première image, repères publiés, dossiers des données du joueur, options de lancement, réglages du joueur, commandes ouvertes au joueur, mods, sauvegarde, langues, haute résolution |
-| [031-plantages-et-rapports.md](031-plantages-et-rapports.md) | 3.47 à 3.56 : le module `crash`, le processus veilleur, le minidump nettoyé, le rapport lisible, l'accord du joueur, l'envoi, Windows et Linux sur ARM64, la lecture d'un rapport avec les symboles |
-| [032-api-commandes-reglages-et-editeur.md](032-api-commandes-reglages-et-editeur.md) | 4. API publique ; 9. Surface de commande ; Réglages ; Dans l'éditeur ; 10. Stack et dépendances ; Frontières non Rust |
-| [033-tests-bancs-risques-et-lots.md](033-tests-bancs-risques-et-lots.md) | 12. Plan de tests et de mesures ; 13. Écarts, risques, questions ouvertes ; 14. Découpage en lots |
+| [030-demarrage-donnees-mods-et-plantages.md](030-demarrage-donnees-mods-et-plantages.md) | 3.37 à 3.46 : du lancement à la première image, repères publiés, dossiers des données du joueur, options de lancement, réglages du joueur, commandes ouvertes au joueur, mods, sauvegarde, langues, haute résolution ; 3.47 à 3.56 : le module `crash`, le processus veilleur, le minidump nettoyé, le rapport lisible, l'accord du joueur, l'envoi, Windows et Linux sur ARM64, la lecture d'un rapport avec les symboles |
+| [031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md) | 4. API publique ; 9. Surface de commande ; Réglages ; Dans l'éditeur ; 10. Stack et dépendances ; Frontières non Rust ; 12. Plan de tests et de mesures ; 13. Écarts, risques, questions ouvertes ; 14. Découpage en lots |
 
 ## 1. Objectifs et non-objectifs
 
@@ -111,11 +109,11 @@ résolution native de l'écran par défaut (EX-14), là où l'app de référence
 ### 3.25 à 3.36 Signature, notarisation, symboles
 [029-signature-notarisation-et-symboles.md](029-signature-notarisation-et-symboles.md)
 ### 3.37 à 3.46 Démarrage, données, réglages, mods
-[030-demarrage-donnees-reglages-et-mods.md](030-demarrage-donnees-reglages-et-mods.md)
+[030-demarrage-donnees-mods-et-plantages.md](030-demarrage-donnees-mods-et-plantages.md)
 ### 3.47 à 3.56 Plantages et rapports
-[031-plantages-et-rapports.md](031-plantages-et-rapports.md)
+[030-demarrage-donnees-mods-et-plantages.md](030-demarrage-donnees-mods-et-plantages.md)
 ## 4. API publique
-[032-api-commandes-reglages-et-editeur.md](032-api-commandes-reglages-et-editeur.md)
+[031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md)
 
 ## 5. Modèle d'exécution
 
@@ -128,7 +126,7 @@ le jeu : il ne démarre pas le moteur.
 |---------|----|-------|-----------------|
 | la commande de production | un travail de fond de `t3dd_command` (`job.*`, `commandes.md` §3.4) dans l'outil `t3dd` ou l'éditeur | à la demande | étapes en graphe ; les étapes indépendantes en parallèle (compilations par cible et par niveau de processeur, signatures de fichiers, symboles par binaire) ; progression en événements `project.bundle.progress` ; annulation par `job.cancel` |
 | les programmes externes (Cargo, outils d'Apple, `signtool`, `apksigner`, conteneur du SDK de Steam) | processus enfants, par `t3dd_process_transport` (arbre de processus arrêté entier à l'annulation) | dans leur étape | sortie lue ligne à ligne, jamais en attente active |
-| le gestionnaire de plantage | contexte du signal ou de l'exception, dans le jeu | au plantage | aucun verrou, aucune allocation : il remplit un tampon réservé au démarrage et réveille le veilleur par le canal déjà ouvert (partie 031) |
+| le gestionnaire de plantage | contexte du signal ou de l'exception, dans le jeu | au plantage | aucun verrou, aucune allocation : il remplit un tampon réservé au démarrage et réveille le veilleur par le canal déjà ouvert (partie 030) |
 | le processus veilleur | le binaire du jeu relancé en mode veilleur, un fil | du démarrage du jeu à sa fin | il dort sur son canal ; il écrit le minidump d'un processus **externe** (le jeu) |
 | la mise à jour sur notre canal | tâches de fond du module `update` ; lectures par la classe `Background` de `t3dd_io` | quand le jeu le demande, hors du chemin d'une image | le manifeste neuf ne devient actif qu'au lancement suivant, par un échange atomique (partie 028, §3.21) |
 | les repères de démarrage | la façade (demande à `core.md`, partie 026) | aux huit étapes de `core.md` §3.7 et à la première présentation | horloge monotone de `core.md` ; rien d'écrit sur le chemin d'une image |
@@ -222,7 +220,7 @@ design la reprend, la recoupe et l'a complétée le 2026-12-18 (points neufs mar
 
 | Technique récente | Source et date | Gain attendu ici (images par seconde, qualité d'image) | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
 |-------------------|----------------|----------------------------------------------------------|:---:|---------------------------------------------------|
-| ★ `profile.trim-paths` stable dans Cargo 1.101 (2026-12-24) : chemins des sources remplacés dans les binaires (`"object"`), fichier `*.trim-paths.json` de correspondance à ne pas livrer ; sous macOS, `split-debuginfo = "packed"` garde les entrées OSO hors de l'exécutable | Cargo Book, « Profiles », et CHANGELOG de Cargo 1.101 (doc.rust-lang.org, lus le 2026-12-18) ; PR rust-lang/cargo #17488 (fusionnée le 2026-10-06) | 0 chemin de la machine de build dans le binaire (DEC-067) ; aucun effet sur les images par seconde | oui : aujourd'hui `--remap-path-prefix` posé par la commande (toolchain 1.100.0) ; `trim-paths = "object"` au profil `game-release` quand le mainteneur passe à 1.101 (DEC-118 ; question partie 033) | `bench/binaire-sans-trace` |
+| ★ `profile.trim-paths` stable dans Cargo 1.101 (2026-12-24) : chemins des sources remplacés dans les binaires (`"object"`), fichier `*.trim-paths.json` de correspondance à ne pas livrer ; sous macOS, `split-debuginfo = "packed"` garde les entrées OSO hors de l'exécutable | Cargo Book, « Profiles », et CHANGELOG de Cargo 1.101 (doc.rust-lang.org, lus le 2026-12-18) ; PR rust-lang/cargo #17488 (fusionnée le 2026-10-06) | 0 chemin de la machine de build dans le binaire (DEC-067) ; aucun effet sur les images par seconde | oui : aujourd'hui `--remap-path-prefix` posé par la commande (toolchain 1.100.0) ; `trim-paths = "object"` au profil `game-release` quand le mainteneur passe à 1.101 (DEC-118 ; question partie 031) | `bench/binaire-sans-trace` |
 | ★ Certificats d'Azure Artifact Signing valables trois jours ; horodatage `http://timestamp.acs.microsoft.com` indispensable ; `signtool` 10.0.2261.755 au moins, bibliothèque `Azure.CodeSigning.Dlib.dll` par `/dlib` et `/dmdf` | Microsoft Learn, « Set up signing integrations to use Artifact Signing » (2026-05-16) ; paquet NuGet `Microsoft.ArtifactSigning.Client` (lus le 2026-12-18) ; tranche l'écart 24 h contre 72 h de 023 §2.5 : **72 h** | signature sans clé matérielle chez l'auteur | oui, une des deux voies (DEC-343) | essai `windows_signing_command_line_per_way` |
 | Notarisation : Developer ID, runtime durci, horodatage, 75 envois par jour, 5 à 15 min ; `syspolicy_check` refait les contrôles en local | 023 §2.1 [S1, S3, S4] | contrôle en dizaines de secondes au lieu d'un envoi | oui (niveaux `check` et `production`) | `bench/signature-mac` |
 | Données lourdes hors du paquet signé (vérification proportionnelle au paquet) | 022 §3.1 [S1, S9] | première ouverture plus courte | oui, profil Mac « direct » (DEC-343) | `bench/demarrage-premier-lancement` (paquet 0,1 / 1 / 20 Go, données dedans et dehors) |
@@ -260,15 +258,15 @@ Le moteur natif n'est jamais bridé : c'est l'export qui réduit.
 | mods | réduite | même interface WebAssembly ; décision de l'export |
 
 ## 9. Surface de commande
-[032-api-commandes-reglages-et-editeur.md](032-api-commandes-reglages-et-editeur.md)
+[031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md)
 ### Réglages
-[032-api-commandes-reglages-et-editeur.md](032-api-commandes-reglages-et-editeur.md)
+[031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md)
 ### Dans l'éditeur
-[032-api-commandes-reglages-et-editeur.md](032-api-commandes-reglages-et-editeur.md)
+[031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md)
 ## 10. Stack et dépendances
-[032-api-commandes-reglages-et-editeur.md](032-api-commandes-reglages-et-editeur.md)
+[031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md)
 ### Frontières non Rust
-[032-api-commandes-reglages-et-editeur.md](032-api-commandes-reglages-et-editeur.md)
+[031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md)
 
 ## 11. Alternatives rejetées
 
@@ -294,11 +292,11 @@ Le moteur natif n'est jamais bridé : c'est l'export qui réduit.
 | Compilation à la volée des mods par défaut sur Mac | 10 fois plus rapide | droit `allow-jit` qui rend Gatekeeper plus strict ; DEC-343 : interprétés par défaut |
 
 ## 12. Plan de tests et de mesures
-[033-tests-bancs-risques-et-lots.md](033-tests-bancs-risques-et-lots.md)
+[031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md)
 ## 13. Écarts, risques, questions ouvertes
-[033-tests-bancs-risques-et-lots.md](033-tests-bancs-risques-et-lots.md)
+[031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md)
 ## 14. Découpage en lots
-[033-tests-bancs-risques-et-lots.md](033-tests-bancs-risques-et-lots.md)
+[031-api-commandes-reglages-tests-et-lots.md](031-api-commandes-reglages-tests-et-lots.md)
 
 ## 15. Précisions après validation
 

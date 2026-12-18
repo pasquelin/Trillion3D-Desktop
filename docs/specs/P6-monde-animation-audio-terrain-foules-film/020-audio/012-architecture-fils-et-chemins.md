@@ -49,13 +49,13 @@ sa cadence propre, le rendu est dans le rappel, et aucun étage n'attend.
 | `SoundListener` | composant : un écouteur, son joueur, son mode de mélange | ECS (jeu) |
 | `AcousticZone` | composant : volume d'intérieur ou d'extérieur, fondus, réverbération forcée, priorité | ECS (jeu) |
 | `AcousticSurface` | composant : matériau acoustique forcé d'une entité | ECS (jeu) |
-| `SoundHandle` | poignée générationnelle d'un son joué (32 + 32 bits) | réserve du module, côté planificateur |
+| `SoundHandle` | poignée d'un son joué, faite par `define_handle!` sur `RawHandle` du socle (`crates/t3dd_base/src/handle.rs`) | réserve du module, côté planificateur |
 | `SoundEventDef` | événement sonore cuit : variantes, poids, aléa sans répétition, couches, gains, catégorie, bus, admission | asset (lu en place) |
 | `SoundData` | échantillons d'un son sous une de ses trois formes | asset, résidence (017) |
 | `MixProgram` | programme de mixage compilé : bus, envois, effets, ordre | planificateur (construit), rappel (exécute), rendu par l'anneau des retours |
 | `RenderCommand` | commande de 48 octets, copiable, datée | anneau des commandes |
 | `RenderFeedback` | retour de 32 octets, copiable | anneau des retours |
-| `VoiceSlot` | emplacement de voix du rappel (index 16 bits, génération 16 bits) | rappel |
+| `VoiceSlot` | codage compact (index 16 bits, génération 16 bits) d'un `RawHandle` de la réserve des voix, pour tenir dans le champ `target` d'une commande ; vérifié contre le `RawHandle` que tient le planificateur ; aucun second genre de poignée | rappel |
 | `VoicePlanner` | l'étage de planification | fil `t3dd-audio-plan` |
 | `AudioClock` | horloge du périphérique en échantillons, époque de périphérique | rappel (écrit), tous (lisent, atomique) |
 | `PropagationService` | rayons, filtres d'occlusion, histogrammes, paramètres de réverbération | planificateur et travaux de fond |
@@ -164,7 +164,7 @@ part et `audio.status` le dit (DEC-142). Essai `realtime_refusal_is_visible` (re
 Un coup de feu, au pas k, à 120 pas par seconde, périphérique à 48 kHz et période de 128 trames (2,67 ms) :
 
 1. **Pas k, fil de l'image.** Le jeu émet un événement de présentation (nom `weapon.rifle.fire`, entité,
-   clé stable `(entité, type, pas)`). Le système `audio.intake` le copie dans la file du planificateur à la
+   clé stable `PresentationKey { source, kind, tick, rank }` de `ecs.md` §3.22.5). Le système `audio.intake` le copie dans la file du planificateur à la
    publication du pas.
 2. **Planificateur, cycle suivant.** Il lit l'événement, calcule l'échantillon visé (`instant du pas` par la
    droite du §3.5.1, plus l'avance `audio.schedule.lead`), choisit la variante (aléa semé par la clé),

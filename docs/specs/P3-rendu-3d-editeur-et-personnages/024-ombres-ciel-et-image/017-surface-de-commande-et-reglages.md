@@ -38,7 +38,7 @@ l'éditeur (DEC-113).
 | `sky.medium.set` | champs de `SkyMedium`, ou `preset` | version neuve | écrit le milieu (transaction) | non | non | `sky.medium_changed` |
 | `sky.cloud_layer.list` | — | couches, refus | lecture | non | non | — |
 | `sky.cloud_layer.set` | `layer`, champs | couche posée | écrit (transaction) | non | non | `sky.cloud_layer_changed`, `sky.cloud_layer_refused` |
-| `sky.light.capture` | — | ticket | force une capture de la lumière du ciel, répartie | non | non | `sky.light_captured` |
+| `sky.ambient.capture` | — | ticket | force une capture de la lumière du ciel, répartie | non | non | `sky.ambient_captured` |
 | `sky.debug.view` | `view`, `mode` : `off`, `transmittance`, `sky_view_table`, `far_veil`, `near_veil`, `clouds_only`, `cloud_shadow`, `light_grid`, `history_reject` | mode posé | vue de diagnostic | non | oui | — |
 
 ### 9.3 Météo (`weather.*`)
@@ -101,7 +101,7 @@ t3dd transparency.methods.list
 
 Règle : `docs/regles/10-tout-reglable.md`. Colonne « Valeur par niveau » : `minimal / bas / moyen / haut /
 sans plafond` (T-RND-40 : niveaux de 0 « mini » à 4 « sans plafond » ; les noms sont ceux que choisira
-`niveaux-de-rendu`). « À mesurer » : défaut provisoire, fixé par le banc nommé (REG-3). Portées : `m`
+`niveaux-de-rendu` ; DEC-348 : cinq niveaux dans toutes les specs, `032` s'aligne). « À mesurer » : défaut provisoire, fixé par le banc nommé (REG-3). Portées : `m`
 moteur, `n` niveau, `p` projet, `pf` plateforme, `s` scène, `u` utilisateur. Prise d'effet : `i` immédiat
 (frontière d'image), `r` rechargement (reconstruction de la contribution hors de l'image, aucune image
 perdue).
@@ -191,12 +191,12 @@ perdue).
 | `sky.moon.enabled`, `sky.stars.enabled`, `sky.milky_way.enabled` | bool | vrai | — | — | n, p, s | i | non pour Voie lactée en `minimal` |
 | `sky.moon.angular_diameter_deg` | f32 | 0,518 (astronomie) | 0 à 30 | ° | s | i | — |
 | `sky.stars.count` | u32 | 9 000, inférence (étoiles visibles à l'œil nu, ordre de grandeur) | 0 à 10⁶ | — | n, p | r | 2 000 / 5 000 / 9 000 / 9 000 / 50 000 |
-| `sky.light.capture_size` | u16 | à mesurer | 16 à 1 024 | texels | n | r | 64 / 64 / 128 / 128 / 256 |
-| `sky.light.threshold` | f32 | 0,02, à mesurer `B-oci-5` | 0 à 1 | part de luminance | n, p | i | — |
+| `sky.ambient.capture_size` | u16 | à mesurer | 16 à 1 024 | texels | n | r | 64 / 64 / 128 / 128 / 256 |
+| `sky.ambient.threshold` | f32 | 0,02, à mesurer `B-oci-5` | 0 à 1 | part de luminance | n, p | i | — |
 | `sky.light.spread_images` | u8 | 6 (DEC-331) | 1 à 64 | images | n, p | i | — |
-| `sky.light.blend_images` | u8 | 8 | 0 à 120 | images | m, p | i | — |
-| `sky.light.lower_hemisphere` | enum `ground_albedo`, `black` | `ground_albedo` | — | — | p, s | i | — |
-| `sky.rainbow.enabled` | bool | à mesurer `B-oci-13` | — | — | n, p, s | r | non / non / non / oui / oui |
+| `sky.ambient.blend_images` | u8 | 8 | 0 à 120 | images | m, p | i | — |
+| `sky.ambient.lower_hemisphere` | enum `ground_albedo`, `black` | `ground_albedo` | — | — | p, s | i | — |
+| `sky.rainbow.enabled` | bool | niveaux hauts dès P3 (DEC-348) | — | — | n, p, s | r | non / non / non / oui / oui |
 | `sky.clouds.max_layers` | u8 | 4 | 0 à 8 | couches | n, p | r | 1 / 2 / 2 / 4 / 4 |
 | `sky.clouds.coverage_detail_m` | f32 | 8 000 | 500 à 100 000 | m | p, s | i | — |
 | `sky.clouds.trace.scale` | f32 | ½ | ¼ à 1 | part de la définition | n, p | r | ¼ / ½ / ½ / ½ / 1 |
@@ -224,10 +224,16 @@ perdue).
 | `weather.step_s` | f32 | 1 | 0,1 à 60 | s de temps du monde | p | r | — |
 | `weather.window_tiles` | u16 | 64 | 8 à 512 | tuiles | n, p | r | 32 / 64 / 64 / 64 / 128 |
 | `weather.tiles.max_active` | u32 | 16 384 | 64 à 10⁶ | tuiles | p | r | — |
-| `weather.wet.rate_per_mm` | f32 | à mesurer `B-oci-13` | 0 à 10 | par mm | p, s | i | — |
-| `weather.dry.base_per_hour` | f32 | à mesurer `B-oci-13` | 0 à 100 | par heure | p, s | i | — |
-| `weather.puddle.fill_mm_h` | f32 | à mesurer | 0 à 200 | mm/h | p, s | i | — |
-| `weather.rain_fog.per_mm_h` | f32 | à mesurer | 0 à 1 | extinction par mm/h | p, s | i | — |
+| `weather.wet.saturated_film_mm` | f32 | 0,47 (FHWA-RD-87-105, 1988, figure 27 ; [W16]) | 0,01 à 10 | mm | p, s | i | — |
+| `weather.wet.dry_threshold_mm` | f32 | 0,05 (FHWA-RD-87-105 ; [W16]) | 0,001 à 1 | mm | p, s | i | — |
+| `weather.runoff_minutes` | f32 | 5 (FHWA-RD-87-105, conclusion 6) | 0 à 60 | min | p, s | i | — |
+| `weather.dry.mean_minutes` | f32 | 31,6 (FHWA-RD-87-105, tableau 24) | 1 à 600 | min | p, s | i | — |
+| `weather.dry.factors` | table de huit écarts | soleil −17,2 / +11,6 ; vent −11,6 / +11,6 ; humidité −4,5 / +6,1 ; température −3,0 / +3,7 (FHWA-RD-87-105, tableau 24) | −120 à 120 | min | p, s | i | — |
+| `weather.dry.min_minutes` | f32 | 3 (FHWA-RD-87-105) | 0 à 60 | min | p, s | i | — |
+| `weather.puddle.evaporation_mm_h` | f32 | 0,61 (FHWA-RD-87-105, figure 27) | 0 à 10 | mm/h | p, s | i | — |
+| `weather.puddle.full_mm` | f32 | 3 : dix fois le film de Gallaway sous pluie modérée ([W17]), réglage d'auteur | 0,1 à 100 | mm | p, s | i | — |
+| `weather.rain_fog.coefficient_per_km` | f32 | 0,25 (Atlas 1953 ; [W18]) | 0 à 5 | km⁻¹ | p, s | i | — |
+| `weather.rain_fog.exponent` | f32 | 0,63 (Atlas 1953 ; [W18]) | 0,1 à 1,5 | — | p, s | i | — |
 | `weather.occlusion.extent_m` | f32 | 128 | 16 à 2 048 | m | n, p | r | 64 / 96 / 128 / 128 / 256 |
 | `weather.occlusion.resolution` | u32 | 1 024 | 128 à 8 192 | texels | n | r | 256 / 512 / 1 024 / 1 024 / 2 048 |
 | `weather.ripples.enabled` | bool | vrai dès `bas` | — | — | n, p | r | non / oui / oui / oui / oui |
@@ -240,14 +246,14 @@ perdue).
 | `fog.volume.enabled` | bool | niveaux moyen et plus (§3.2) | — | — | n, p, s | r | non / non / oui / oui / oui |
 | `fog.volume.grid` | [u16; 3] | §3.48 | 16 à 512 | cellules | n, p | r | — / — / 128×72×48 / 160×90×64 / 240×135×128 |
 | `fog.volume.far_m` | f32 | §3.48 | 8 à 2 000 | m | n, p, s | r | — / — / 96 / 128 / 200 |
-| `fog.volume.distribution` | f32 | à mesurer `B-oci-8` | 1 à 64 | — | n, p | r | — |
+| `fog.volume.slice_law` | enum `auto`, `logarithmic`, `linear_blend` | `auto` : règle géométrique, la profondeur d'un froxel égale sa largeur à sa distance (tranches logarithmiques), ce que donne la grille du niveau ; à vérifier au banc `B-oci-8` | — | — | n, p | r | — |
 | `fog.volume.history_weight` | f32 | 0,9 en mouvement, à mesurer | 0 à 0,99 | — | n, p | i | — |
 | `fog.volume.freeze_after_images` | u32 | 32, à mesurer | 1 à 1 000 | images | m, p | i | — |
 | `fog.volume.octaves` | u8 | à mesurer | 0 à 3 | — | n | r | — / — / 0 / 1 / 2 |
 | `fog.local.max_per_column` | u8 | 32 | 1 à 255 | volumes | n | r | — |
 | `transparency.method` | enum `auto`, `tile_exact`, `weighted`, `sorted` | `auto` | — | — | n, p, pf | r | — |
 | `transparency.tile_exact.layers` | u8 | 4, à mesurer `B-oci-9` | 2 à 8 | couches | n, pf | r | 2 / 4 / 4 / 4 / 8 |
-| `transparency.weighted.depth_scale` | f32 | à mesurer | 0,01 à 1 000 | m | p | i | — |
+| `transparency.weighted.near_scale_m`, `.far_scale_m` | f32 | 5 et 200 : fonction de poids générique, équation 7 de McGuire et Bavoil (JCGT 2(2), 2013, https://jcgt.org/published/0002/02/09/), réglée pour 0,1 ≤ \|z\| ≤ 500 en demi-flottants ; [W19] | 0,01 à 10 000 | m | p | i | — |
 | `transparency.sort.triangles` | bool | faux | — | — | p | r | — |
 | `transparency.effects.prefer_weighted` | bool | faux, à mesurer `B-oci-9` | — | — | p, pf | r | — |
 | `transparency.velocity_alpha_min` | f32 | 0,5 | 0 à 1 | — | p | i | — |
@@ -276,7 +282,7 @@ perdue).
 | `image.bloom.level_weights` | [f32; 10] | égaux, normalisés | 0 à 1, somme 1 | — | p | i | — |
 | `image.bloom.intensity` | f32 | 0,04, à mesurer `B-oci-10` | 0 à 1 | part | p, s, u | i | — |
 | `image.grading.lut_size` | u8 | 33 | 16 à 65 | côtés | n | r | 17 / 33 / 33 / 33 / 65 |
-| `image.output.curve` | enum `neutral`, `peak_adaptive`, `none` | `peak_adaptive` quand le module est pris, à confirmer au banc | — | — | p, u | i | — |
+| `present.final.tone_curve` (réglage de `present`, `014` §3.20) | enum : ce design ajoute la valeur `peak_adaptive` | `neutral` jusqu'au banc `B-oci-10` (DEC-348) | — | — | p, u | i | — |
 | `image.output.channel_mix` | f32 | 0,2, à mesurer | 0 à 1 | — | p | i | — |
 | `image.dither.enabled` | bool | vrai | — | — | p | i | — |
 | `camera.motion_blur.enabled` | bool | faux (DEC-163) | — | — | p, s, u | r | — |

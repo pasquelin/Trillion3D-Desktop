@@ -11,7 +11,7 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les huit études ci-dessus en entier ; les
 décisions DEC-105, DEC-142, DEC-148, DEC-181, DEC-185, DEC-186, DEC-187, DEC-297, DEC-313, DEC-323,
-DEC-329, DEC-330, DEC-332, DEC-333, DEC-334, DEC-337, DEC-339 (`docs/regles/13-decisions.md`, texte dans
+DEC-329, DEC-330, DEC-332, DEC-333, DEC-334, DEC-337, DEC-339, DEC-347, DEC-349 (`docs/regles/13-decisions.md`, texte dans
 `docs/regles/14-decisions-texte-complet.md`) ; les règles `docs/regles/02` à `05` et `07` à `11` ; les
 designs validés listés ci-dessus, aux sections citées dans la partie 011 ; les crates `t3dd_collections`
 (`SpscRing`, `BoundedQueue`), `t3dd_topology` (`ThreadClass::RealtimeAudio`), `t3dd_tasks`
@@ -181,7 +181,8 @@ son n'ont **aucun point d'attente commun**.
 - **Morceaux diffusés** : le budget `Cpu` du client « sons » de 017 (§3.31), dimensionné pour
   `stream.sound.min_voices` voix.
 - **Propagation** : tampons de rayons réservés par lot (`audio.propagation.rays_per_batch`), sur la carte
-  ou en mémoire ; histogrammes énergie-temps par écouteur, 32 cases × 8 bandes.
+  ou en mémoire ; histogrammes énergie-temps par écouteur, `audio.reverb.etc_bins` × `audio.reverb.etc_bands` cases
+  (défaut 32 × 8, 1 Kio en `f32`).
 - **Durée de vie** : l'audio ne détruit jamais ce qu'il a reçu (T-AUD-2) : un programme de mixage
   remplacé, un son déchargé, un état de voix repartent par l'anneau des retours et sont rendus côté
   planificateur, au point de service suivant. Aucun `Rc`, aucun `Arc` dans les données de jeu (D1).
@@ -192,12 +193,12 @@ son n'ont **aucun point d'attente commun**.
 
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
-| D1 | oui | Émetteurs, écouteurs, zones : composants de l'ECS ; sons joués : poignées générationnelles (`SoundHandle`) dans une réserve du module ; aucun `Rc` ni `Arc` ; un asset déchargé pendant une lecture ne casse rien : la voix tient une poignée, le planificateur la tait par un fondu (contre `AUD-F12`, `CL-14`) | essai `unloaded_sound_fades_out` ; revue (aucun `Arc` dans `t3dd_audio`) |
+| D1 | oui | Émetteurs, écouteurs, zones : composants de l'ECS ; sons joués : poignées générationnelles (`SoundHandle`, faite par `define_handle!` sur `RawHandle` du socle) dans une réserve du module ; aucun `Rc` ni `Arc` ; un asset déchargé pendant une lecture ne casse rien : la voix tient une poignée, le planificateur la tait par un fondu (contre `AUD-F12`, `CL-14`) | essai `unloaded_sound_fades_out` ; revue (aucun `Arc` dans `t3dd_audio`) |
 | D2 | oui | Aucune logique de voix dans le graphe d'image : le planificateur a son fil, les émetteurs nombreux passent par les tâches de service ; le rendu n'attend aucune tâche du jeu (contre `AUD-F3`, `AUD-F5`) | essai `no_voice_logic_in_frame_graph` ; B-AUD-2 |
 | D3 | oui | L'audio lit la publication du pas N pendant le pas N+1 ; aucun point d'attente commun avec le rendu | revue du graphe ; essai `audio_reads_published_step` |
 | D4 | oui | Rappel, commandes, planificateur : zéro allocation après l'ouverture ; réserves fixes ; commandes en petites structures copiables (contre `AUD-F6`) | essais `render_callback_allocates_nothing`, `plan_cycle_allocates_nothing` (allocateur qui compte de `core.md`) ; `rtsan` en essai (option de test) ; C-2 |
 | D5 | oui | Événements sonores, bus, graphes : données cuites lues en place ; réglages par la réflexion à la compilation | revue ; essai `sound_event_reads_in_place` |
-| D6 | non | Sans objet : aucun pipeline de dessin ; la passe de rayons de la carte suit la liste cuite des pipelines de son module (018, F-14) | — |
+| D6 | oui | Un seul pipeline de calcul, celui de `A/shaders/acoustic_rays.slang` (rayons de fond sur la carte) : il entre dans la liste cuite des pipelines du module (018, F-14), se compile au chargement, avant le premier rayon, par la chaîne de `013-shaders-et-pipelines` ; aucune compilation en jeu | essai `acoustic_rays_compiled_at_load` ; C-3 (compteur de compilations immobile après le chargement) |
 | D7 | non | Sans objet : ce système ne dessine pas ; les vues de diagnostic de l'éditeur passent par les outils de l'éditeur | — |
 | D8 | oui | La passe de rayons sur la carte est déclarée au graphe de rendu ; ses lectures sont différées (`gpu.md` §3.13), jamais attendues | essai `ray_results_never_awaited` |
 | D9 | oui | Graphe sonore et événements en données compilées vers notre programme de nœuds, jamais interprétés nœud par nœud | essai `sound_graph_compiles_to_program` |
@@ -282,7 +283,7 @@ design la reprend et l'a complétée le 2026-12-18 (points neufs marqués ★).
 | ★ Décodeur et codeur Opus en Rust pur, proches de libopus : décodage CELT stéréo 128 kb/s à 532 fois le temps réel (libopus : 615), SILK à 985 fois, codage plus rapide que libopus | `opus-pure` 0.2.6 (2026-11-30, BSD-3-Clause), README lu sur crates.io le 2026-12-18 ; Apple M1 Pro | décodeur Rust sûr à la vitesse du C ; codeur pour la cuisson sans pont natif | oui, au banc | B-AUD-5 (conformité RFC 8251, débit, octets identiques entre ARM et x86-64) |
 | ★ Second décodeur Opus en Rust : 0,67 du temps de décodage de libopus 1.6.1 (moyenne de 28 scénarios, Apple M4 Pro) | `opus1` 0.3.0 (2026-10-29, BSD-3-Clause), dépôt `RealEffect/opus1`, mesure du 2026-10-18 | décodage plus rapide que le C | oui, au banc | B-AUD-5 |
 | ★ Le pré-roulement d'Opus : 80 ms à décoder avant tout point de recherche | RFC 7845 §4.6 (avril 2016), lu le 2026-12-18 | prouve le coût d'une reprise d'un son compressé (Q-5) | oui (règle) | essai `compressed_resume_preroll_is_planned` |
-| ★ Coût du décodage par rapport au PCM : 64 voix, Vorbis 6,88 % du bloc, FADPCM 3,10 %, PCM 1,59 % | FMOD Engine 2.04.01 (manuel du 2026-12-10), « Platform Details, Windows » ; Intel i7 860 | le décodage domine le coût d'une voix (Q-5) | oui (règle) | B-AUD-19 |
+| ★ Coût du décodage par rapport au PCM : 64 voix, « DSP with Vorbis » 6,88 %, FADPCM 3,10 %, PCM 1,59 % **du processeur pour le DSP** (unité de FMOD : temps du mélange rapporté à la durée du bloc) | FMOD Engine 2.04.01, « Platform Details, Windows », texte vu dans un résultat de recherche le 2026-12-18 (la page n'a pas pu être ouverte directement) ; source secondaire : VoxBooster, d'après le manuel 2.03 ; Intel i7 860, Windows 7 | le décodage domine le coût d'une voix (Q-5) | oui (règle) | B-AUD-19 |
 | ★ Décompresser au chargement les petits sons pour éviter le coût de décodage en jeu ; mémoire ×10 pour Vorbis | Unity 7000.0, « Audio Clip Import Settings reference » (mise à jour d'octobre 2026, lue le 2026-12-18) | confirme la forme « décodé » pour les courts (Q-5) | oui | B-AUD-19 |
 | ★ `cpal` 0.18.2 sans `realtime` : Windows pose seulement `THREAD_PRIORITY_TIME_CRITICAL`, ALSA ne pose rien | source de `cpal` au tag `v0.18.2` (`src/host/wasapi/stream.rs`, `src/host/alsa/mod.rs`), lu le 2026-12-18 | prouve le besoin de notre classe temps réel (MMCSS, FIFO, rtkit) | oui | B-AUD-2 |
 | Groupes de travail audio d'Apple : le fil de rendu du cadre audio y est déjà ; un fil auxiliaire doit le rejoindre | Apple, « Understanding Audio Workgroups » ; WWDC20 session 10224 (`008-…` §21.1) | rendre dans le rappel ne demande aucune pose sur Apple | oui | B-AUD-20 |
@@ -371,7 +372,7 @@ la chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé.
 | `opus-pure` | 0.2.6 | défaut | BSD-3-Clause | aucune dépendance | admise, au banc |
 | `opus1` | 0.3.0 | sans `libm`, sans `portable-atomic` | BSD-3-Clause | aucune avec ces options | admise, au banc |
 | `opus-decoder` | 0.1.1 | défaut | MIT ou Apache-2.0 | `thiserror` | admise, au banc |
-| `lewton` | 0.10.2 | défaut | MIT ou Apache-2.0 | `ogg`, `byteorder`, `tinyvec` : à lire au lot | admise (cuisson) sous réserve du lot |
+| `lewton` | 0.10.2 | `default-features = false` (aucune option : ni `ogg` 0.8 en double, ni `futures` 0.1, ni `tokio-io` 0.1) ; le conteneur se lit par `ogg` 0.9.2, à nous de le relier | MIT ou Apache-2.0 | `byteorder` 1.5.1 (Unlicense ou MIT : la branche MIT passe), `tinyvec` 1.13.3 (Zlib ou Apache-2.0 ou MIT) ; lu sur crates.io le 2026-12-18 | admise (cuisson seulement) |
 | `claxon` | 0.4.3 | défaut | Apache-2.0 | aucune | admise (cuisson) |
 | `ogg` | 0.9.2 | défaut | BSD-3-Clause | `byteorder` | admise (cuisson) |
 | `rubato` | 5.1.1 | `fft_resampler` (tire `realfft`, `num-complex`) | MIT ou Apache-2.0 | `audioadapter`, `audioadapter-buffers` (MIT ou Apache-2.0), `num-integer`, `num-traits`, `visibility`, `windowfunctions` (MIT) | admise |
@@ -379,7 +380,8 @@ la chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé.
 | `sofar` | 0.4.1 | sans options | MIT ou Apache-2.0 | `arrayvec`, `bitflags`, `log`, `miniz_oxide`, `thiserror`, `winnow` | admise |
 | `ebur128` | 0.1.11 | défaut | MIT | `bitflags`, `dasp_frame`, `dasp_sample`, `smallvec` | admise |
 | `thread-priority` | 3.1.1 | défaut | MIT | `bitflags`, `cfg-if`, `libc`, `log`, `rustversion`, `windows` | admise |
-| `zbus` | 6.7.0 | à nommer au lot (client seul) | MIT | à lire au lot | admise sous réserve du lot |
+| `zbus` | 6.7.0 | `default-features = false`, `features = ["default-rt", "proxy"]` (client par mandataire, exécuteur interne `zruntime` : aucun `tokio`, aucun service, aucun `tracing`) ; Linux seulement (`[target.'cfg(target_os = "linux")']`) | MIT | `zbus_macros` 6.7.0, `zbus_utils` 6.2.0, `zcheapstr` 1.4.0, `zruntime` 0.2.5, `zocket` 0.2.1, `endi` 1.1.1, `winnow` 1.0.5 (MIT) ; `serde`, `serde_repr`, `futures-core`, `ordered-stream`, `async-trait`, `uuid`, `hex`, `bitflags`, `libc` (MIT ou Apache-2.0) ; lu sur crates.io le 2026-12-18 | admise ; `cargo deny` le confirme au lot `audio-priorite-temps-reel` |
+| `objc2-core-audio` | 0.3.2 | `AudioHardware` (lecture de la source de données de l'appareil) | Zlib ou Apache-2.0 ou MIT | famille `objc2` (même licence), déjà tirée par `cpal` | admise, dans `t3dd_audio_bridge` seulement |
 | `windows` | 0.101.0 (famille déjà tirée) | `Win32_Media_Multimedia`, `Win32_System_Threading` | MIT ou Apache-2.0 | dans la liste blanche | admise, dans la crate-frontière seulement |
 | `rtsan-standalone` | 0.3.0 | option de test seulement | Apache-2.0 | à lire au lot | admise en essai, jamais dans le jeu livré |
 | `kira`, `firewheel`, `symphonia`, `audio_thread_priority`, `assert_no_alloc` | — | — | MPL-2.0 (chaîne) ou BSD-1-Clause | — | **refusées** (DEC-061, DEC-185) |
@@ -389,7 +391,7 @@ la chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé.
 | Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
 | `t3dd_audio_bridge` (neuve, couche 2) ; lot `audio-priorite-temps-reel` ; sa ligne de `tools/frontieres-autorisees.txt` est **demandée** à l'agent qui conduit (DEC-086) | Windows : service multimédia (`AvSetMmThreadCharacteristicsW`, `AvRevertMmThreadCharacteristics`) par `windows` 0.101 ; Apple : `os_workgroup_join` et `os_workgroup_leave` (fils auxiliaires seulement, éteints par défaut) et lecture de la forme de sortie (casque ou haut-parleurs) par `objc2-core-audio` 0.3.2 ; Windows : facteur de forme du point de sortie | 2026-12-18 : `thread-priority` 3.1.1 (pas de MMCSS ni de groupe de travail dans sa page) ; `audio_thread_priority` (MPL-2.0, refusée) ; `kessel-audio` et `NeuralAmpModeler-rs` (docs.rs, lus le 2026-12-18) : la pose de groupe de travail y est en `unsafe` interne, liée à leur moteur, pas une crate séparée ; recherche « rust crate os_workgroup_join audio workgroup » : aucune crate sûre ; `objc2-core-audio` : les appels de propriété sont `unsafe` | MMCSS et groupes de travail sont des appels du système sans enveloppe sûre publiée ; sous Linux, Android et le web, aucune pose `unsafe` n'est nécessaire (Linux : `thread-priority` et `zbus`, Rust sûr ; Android : le système pose ; web : le navigateur) | `promote_mmcss(task: ProAudio) -> MmcssGuard`, `revert_mmcss` ; `join_device_workgroup(device) -> WorkgroupGuard`, `leave` ; `output_form(device) -> OutputForm` |
-| `t3dd_opus_encode_bridge` (neuve, couche 5, outil de cuisson ; **livrée seulement si libopus gagne le banc**, sinon jamais écrite, DEC-131) | libopus 1.6.1 (C, BSD-3-Clause) compilée par `cc` | DEC-332 permet le pont natif dans le cuiseur ; `opus-pure` 0.2.6 (Rust pur) est la voie sans `unsafe` et passe d'abord au banc | seulement si le codeur Rust ne donne pas les mêmes octets sur ARM et x86-64, ou perd en qualité au banc | `encode_frame`, `set_bitrate`, `set_complexity` |
+| `t3dd_opus_encode_bridge` (neuve, couche 5, outil de cuisson ; **livrée seulement si libopus gagne le banc**, sinon jamais écrite, DEC-131) | libopus 1.6.1 (C, BSD-3-Clause) compilée par `cc`, en virgule fixe (`FIXED_POINT`) pour des octets identiques entre architectures | 2026-12-18, crates.io : `opus-pure` 0.2.6 (codeur Rust pur, BSD-3-Clause, README : codage plus rapide que libopus 1.6.1 sur M1 Pro) ; `opus1` 0.3.0 (codeur Rust pur, BSD-3-Clause, dépôt `RealEffect/opus1` : codage à 0,57 du temps de libopus 1.6.1, M4 Pro, mesure du 2026-10-18) ; `tphakala/go-opus` (Go, hors sujet) ; recherche « Opus decoder speed benchmark … libopus 1.5 » ; DEC-332 permet le pont natif dans le cuiseur | les deux codeurs Rust sont la voie sans `unsafe` et passent d'abord à B-AUD-23 ; aucun ne publie l'identité des octets entre ARM et x86-64 (exigée par DEC-328) ; le pont n'existe que si les deux échouent à cette identité ou à l'écoute | `encode_frame`, `set_bitrate`, `set_complexity` |
 
 Les crates tierces à `unsafe` interne admises : `cpal` (couches du système), `realfft` et `rustfft` (SIMD),
 `opus-pure` ou `opus1` (noyaux SIMD), `wide` ; chacune est publiée, testée par son auteur et tenue par des
@@ -421,7 +423,7 @@ millions de téléchargements (sauf `opus1` : 15 843 ; le banc de conformité la
 | Pont vers Wwise ou FMOD | outils connus | DEC-186 |
 | Steam Audio dans le jeu livré | propagation complète | DEC-187 : comparateur hors du moteur livré ; « tout en Rust » |
 | HRTF personnalisée par photo | réalisme | brevets ; DEC-187 : profils ouverts et SOFA en v1 |
-| Ambisonique active par défaut | spatial hybride de T-AUD-6 | DEC-297 la met en option ; question au mainteneur (partie 017, §13) |
+| Ambisonique active par défaut | spatial hybride de T-AUD-6 | DEC-297 et DEC-347 la mettent en option par projet ; binaural actif par défaut au casque |
 
 ## 12. Plan de tests et de mesures
 [017-tests-bancs-risques-et-lots.md](017-tests-bancs-risques-et-lots.md)
