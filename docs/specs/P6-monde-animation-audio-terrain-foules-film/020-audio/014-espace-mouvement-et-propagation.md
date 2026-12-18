@@ -48,8 +48,9 @@ essai `default_distance_is_inverse`, écoute ABX.
   ouverte]`) ; rendue par un filtre en étagère haut pour une voix complète, un filtre à un pôle pour une voix
   légère ; défaut **actif** (EX-30). Réglages `audio.air.temperature_c` (défaut 20), `audio.air.humidity_pct`
   (défaut 50) ; une zone peut les changer (désert, brouillard).
-- **Vitesse du son** : `c = 331,3 + 0,606 × T` m/s (T en °C ; formule usuelle de l'acoustique), soit
-  343,4 m/s à 20 °C ; réglage `audio.air.speed_of_sound` (défaut `auto` : calculée de la température ;
+- **Vitesse du son** : `c = 331,3 + 0,606 × T` m/s (T en °C ; approximation linéaire courante de
+  l'acoustique, `[source non relue le 2026-12-18 ; la formule exacte en racine de la température absolue se
+  vérifie au lot, essai `speed_of_sound_matches_reference`]`), soit 343,4 m/s à 20 °C ; réglage `audio.air.speed_of_sound` (défaut `auto` : calculée de la température ;
   sinon une valeur), **par catégorie** possible (EX-19).
 
 **Unreal fait** un filtre d'air éteint par défaut et une vitesse du son figée à 330 m/s dans un nœud (spec,
@@ -185,6 +186,32 @@ qui met à jour l'audio, éteint par défaut (`CL-5`, `AUD-F13`) ; **nous faison
 tout fil de jeu ou de rendu, à 3 bandes avec transmission et diffraction ; gain : occlusion continue et
 physique, aucun coût sur le fil du jeu ; bancs B-AUD-6, B-AUD-13, B-AUD-15.
 
+### 3.31.1 Le résultat de propagation d'un émetteur
+
+Une ligne par couple (émetteur, écouteur) touché, dans un tableau par champ du planificateur, réservé :
+
+| Champ | Taille | Sens |
+|-------|:---:|------|
+| `cycle`, `age` | 8 + 4 octets | cycle qui l'a produit, âge en microsecondes |
+| `direct_gain` | 3 × f16 | transmission du chemin direct par bande |
+| `path_gain`, `path_extra_m` | 3 × f16, f32 | meilleur chemin diffracté ou par portail : gain par bande, longueur en plus du direct |
+| `path_dir` | 2 × i16 | direction d'arrivée du meilleur chemin (azimut, élévation) vue de l'écouteur |
+| `early` | 8 × (f16 gain, f16 retard, 2 × i16 direction) | premières réflexions (voix complètes seulement) |
+| `room` | u16 | identifiant de la zone ou de la sonde la plus proche, pour le choix du FDN |
+| `flags` | u8 | bloqué, en retard, chemin de repli |
+
+Les gains de bande s'interpolent linéairement entre deux résultats (§3.31) ; la direction du chemin
+diffracté remplace la direction géométrique quand le direct est bloqué : le son vient de la porte, pas du mur.
+
+### 3.31.2 Table des chemins de la propagation (DEC-142)
+
+| Capacité | Chemin principal | Repli | Bloqué si | État |
+|----------|------------------|-------|-----------|------|
+| rayons sur la carte | passe de fond sur la scène de rayons partagée (structures de P10) | rayons sur le processeur | les structures n'existent pas ou la carte ne les porte pas | conçu ; bloqué et visible tant que P10 manque |
+| rayons sur le processeur | requêtes groupées de la physique (027) | zones et portails seuls | le module physique est absent | conçu ; mesurable dès 027 |
+| graphe de zones et de portails | design des PNJ (lu) | zones posées à la main | le module des PNJ est absent | conçu |
+| sondes cuites | lecture des sondes du paquet | rayons à l'exécution | aucune sonde cuite | mesurable |
+
 ### 3.32 Les matériaux acoustiques
 
 `AcousticMaterialTable` : une ligne par identifiant de matériau physique de 16 bits (DEC-334) : absorption,
@@ -264,3 +291,17 @@ Réglage `audio.category.<nom>.realism.<effet>`.
 
 Aucune de ces lectures n'est un avis juridique ; le conseil de DEC-172 tranche. Les statuts sont ceux de
 Google Patents, qui précise qu'ils sont des suppositions.
+
+### 3.36.1 « Unreal fait, nous faisons » : l'espace et la propagation
+
+| Unreal fait (spec) | Nous faisons | Gain attendu | Banc ou essai |
+|---|---|---|---|
+| écouteur le plus proche pour tout son (`CL-18`) | `per_player` ou `shared`, au choix du jeu | chaque joueur entend sa position | `per_player_mix_renders_each_listener` |
+| distance linéaire, coupure à 40 m (`AUD-F23`) | inverse de la distance, sans coupure, curseur | son lointain plausible | `default_distance_is_inverse`, ABX |
+| air éteint ; vitesse du son figée | air actif ; vitesse calculée de la température | timbre lointain juste | `air_absorption_matches_reference_table` |
+| panoramique linéaire ; binaural par greffon | puissance constante ; binaural intégré ; VBAP | aucun creux au centre ; hauteur perçue | `constant_power_pan_sums_power`, B-AUD-8 |
+| Doppler par nœud, sans borne, depuis l'origine | lecture à retard variable de toute source, depuis la création | aucun saut d'octave ; retard de propagation physique | B-AUD-16 |
+| un rayon booléen synchrone, éteint par défaut | rayons groupés, 3 bandes, transmission, diffraction | occlusion continue | B-AUD-6, B-AUD-15 |
+| une réverbération à plaques par appareil | FDN par écouteur, paramètres de rayons ou de sondes | la bonne salle pour chacun | B-AUD-6 |
+| fondus de zone sur l'horloge du système | horloge du jeu | suivent la pause et la dilatation | `zone_fade_follows_game_clock` |
+| greffon de remplacement de position pour la propagation | direction du chemin diffracté, intégrée | le son vient de la porte | essai `diffracted_sound_comes_from_portal` |

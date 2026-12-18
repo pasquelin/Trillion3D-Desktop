@@ -18,6 +18,30 @@ La preuve du choix est en partie 011 (« Q-5 »). Les formes :
 - Un son en **échantillons bruts** est la forme « décodé » : il passe par la même table et le même noyau de
   lecture (EX-25), sans copie par bloc ni conversion par tâche (contre spec §7, lecteur des sons bruts).
 
+**Mémoire, exemples chiffrés** (calculs, 48 kHz) :
+
+| Son | Durée, canaux | Décodé `i16` | Décodé `f32` | Compressé (Opus 64 kb/s par canal) + tête de 100 ms en `i16` | Forme par la règle |
+|-----|---------------|--------------|--------------|------------------------------------------------------------|--------------------|
+| impact | 0,4 s, mono | 37,5 Kio | 75 Kio | 3,1 Kio + 9,4 Kio | décodé |
+| pas | 0,25 s, mono | 23,4 Kio | 46,9 Kio | 2 Kio + 9,4 Kio | décodé |
+| tir avec queue | 2,5 s, stéréo | 469 Kio | 938 Kio | 39 Kio + 18,8 Kio | décodé (sous 512 Kio en `i16`) |
+| réplique de dialogue | 6 s, mono | 563 Kio | 1 125 Kio | 47 Kio + 9,4 Kio | compressé |
+| boucle d'ambiance | 15 s, stéréo | 2,8 Mio | 5,5 Mio | 234 Kio + 18,8 Kio | compressé |
+| musique | 180 s, stéréo | 33 Mio | 66 Mio | 2,8 Mio | diffusé |
+
+Un projet de 2 000 sons courts de 0,5 s en mono tient en 92 Mio décodés en `i16` : au-dessus du budget par
+défaut d'une machine de 16 Gio (64 Mio) ; les moins déclenchés redescendent en compressé, sans perte de son.
+
+### 3.37.1 La préparation d'un son (`RuntimeKind` de 017)
+
+| Pas (`prepare`, en pas reprenables) | Ce qu'il fait | Coût visé |
+|-------------------------------------|---------------|-----------|
+| 1 | lire la fiche cuite en place, vérifier la version | O(1) |
+| 2 | forme « décodé » : décoder les paquets par lots de `audio.prepare.packets_per_step` (défaut 50, une seconde) | ≈ 2 ms par seconde de son stéréo (532 fois le temps réel, `opus-pure`) |
+| 3 | si le taux du périphérique diffère du taux de cuisson : rééchantillonner par FFT synchrone (`rubato`) | à mesurer (B-AUD-17) |
+| 4 | forme « compressé » ou « diffusé » : décoder la tête seulement | ≈ 0,2 ms |
+| 5 | rendre `PreparedAsset` ; l'installation (`install`, au point de service) inscrit le son dans la table des résidents du module | O(1) |
+
 ### 3.38 Le budget des sons décodés
 
 - Budget `audio.resident.budget_bytes` (défaut : règle, 1/256 de la mémoire physique lue au démarrage,
@@ -83,6 +107,22 @@ Le cuiseur `t3dd_audio_cook` se branche par le **contrat par type** de 018 (moit
 8. **Fiche cuite** : forme, taux, canaux, longueur exacte en trames, descripteurs, table des morceaux, tête ;
    lue en place (D5).
 
+**La fiche cuite d'un son** (lue en place, alignée sur 8 octets) :
+
+| Champ | Taille | Sens |
+|-------|:---:|------|
+| `version` | 2 octets | version du format |
+| `form`, `cooked_form` | 1 + 1 octet | forme forcée et forme de la règle |
+| `rate`, `channels`, `layout` | 4 + 2 + 2 octets | taux de cuisson, canaux, disposition (mono, stéréo, ambisonique d'ordre N) |
+| `frames` | 8 octets | longueur exacte en trames, pré-saut d'Opus retiré |
+| `preskip` | 2 octets | pré-saut d'Opus (RFC 7845) |
+| `loop_start`, `loop_end` | 8 + 8 octets | boucle, en trames |
+| `descriptor_offset`, `descriptor_count` | 4 + 4 octets | niveaux par fenêtre de 100 ms (i8 en demi-décibels) |
+| `true_peak_db`, `integrated_lkfs` | 4 + 4 octets | crête vraie, sonie |
+| `head_offset`, `head_frames` | 4 + 4 octets | tête décodée (forme « compressé ») |
+| `packets_offset`, `packet_count` | 4 + 4 octets | table des paquets Opus (taille, trames) |
+| `chunks_offset`, `chunk_count` | 4 + 4 octets | table des morceaux (forme « diffusé ») : premier paquet, trame de départ, étendue du conteneur |
+
 **Unreal fait** cinq formats, dont deux en bibliothèques fermées, un format différent par plateforme, et une
 conversion de taux linéaire à l'exécution (`AUD-F21`, `AUD-F24`) ; **nous faisons** Opus partout, converti à
 la cuisson par FFT ; gain : un seul décodeur, aucune licence fermée, aucune conversion à l'exécution (sauf si
@@ -141,6 +181,23 @@ de son décrit un signal, pas une logique de jeu : il est permis (AGENTS.md, « 
 - **Briques** écrites par nous ; `fundsp` (MIT ou Apache-2.0) reste une source d'idées, pas une dépendance
   (une seule écriture des noyaux, `t3dd_audio_dsp`).
 
+**Familles de nœuds de la première version** (chacune est un `DspNode` de `t3dd_audio_dsp`, partie 016,
+§4.4) :
+
+| Famille | Nœuds | Remarque |
+|---------|-------|----------|
+| sources | lecteur de son (une des trois formes), oscillateurs (sinus, dent de scie, carré, triangle à bande limitée), bruits (blanc, rose, brun) | les oscillateurs à bande limitée évitent le repliement |
+| enveloppes | attaque-déclin-maintien-relâchement, rampe, suiveur d'enveloppe | dates à l'échantillon |
+| filtres | biquadratiques (passe-bas, passe-haut, passe-bande, étagères, en cloche), à variables d'état, à un pôle | coefficients en rampe |
+| retards | retard fixe, retard variable (sinc), peigne | historique réservé |
+| dynamique | gain, compresseur, porte, limiteur | le limiteur est celui de la sortie |
+| mélange | somme, produit, fondu enchaîné, panoramique | — |
+| contrôle | déclencheur, compteur, aléa semé, échantillonneur-bloqueur, paramètre du jeu | aléa semé par la clé stable |
+| mathématiques | addition, multiplication, conversion décibels et linéaire, courbe en données | — |
+
+Les nœuds d'une synthèse de moteur de véhicule (granulaire, par régime) attendent la lecture de US 12,243,510
+par le conseil ; la voie prévue n'emploie pas de superposition synchrone à la hauteur (§3.36 de la partie 014).
+
 ### 3.46 Les horloges musicales (EX-21, EX-33, T-AUD-13, Q-10, Q-15)
 
 - `MusicClock` vit **dans le rappel** : tempo (en `RationalTime` de battements par minute), mesure (numérateur,
@@ -158,6 +215,21 @@ de son décrit un signal, pas une logique de jeu : il est permis (AGENTS.md, « 
   sans verrou (contre `AUD-F20`).
 - **Couches** : des voix démarrées sur la même limite sont alignées à l'échantillon ; une couche s'ouvre ou se
   ferme par une rampe de gain datée.
+
+**Calcul exact d'une limite.** Avec un tempo `T` battements par minute (rationnel), un taux `R` et une
+position de départ `p0` en trames, la limite du battement `k` tombe à `p0 + k × 60 × R / T` trames, calculé en
+`RationalTime` puis arrondi **une seule fois** à la trame la plus proche (`Rounding` de `core.md`) : aucune
+erreur ne s'accumule d'une mesure à l'autre (contre un compteur en flottant). Un triolet divise la croche par
+3 dans le même calcul ; une pointée multiplie par 3/2.
+
+| Limite | Durée en battements (mesure en 4/4) | À 120 bpm et 48 kHz |
+|--------|-------------------------------------|---------------------|
+| mesure | 4 | 96 000 trames |
+| temps | 1 | 24 000 trames |
+| croche | 1/2 | 12 000 trames |
+| croche de triolet | 1/3 | 8 000 trames |
+| noire pointée | 3/2 | 36 000 trames |
+| triple croche | 1/8 | 3 000 trames |
 
 Essai `quantized_start_on_sample` (10⁴ transitions, écart nul) ; essai `music_clock_takes_no_lock`.
 
@@ -203,6 +275,16 @@ flottants ; gain : précision de film, longueurs exactes.
 - **Code temporel** : un point de départ en `Timecode` est écrit dans l'en-tête BW64 ; la piste LTC
   appartient au design du film et de la régie.
 
+| Format | Module | Échantillons | Pistes | Taille maximale | État |
+|--------|--------|--------------|--------|-----------------|------|
+| WAV | `audio_offline` | 32 bits flottants (24 bits entiers en option) | une piste par fichier, ou entrelacée jusqu'à 8 canaux | 4 Gio (limite du format RIFF) | toujours |
+| BW64 | `audio_offline` | 32 bits flottants | plusieurs pistes, disposition déclarée | au-delà de 4 Gio | toujours, après lecture de la norme |
+| IAMF | `audio_iamf` | Opus ou PCM selon la spécification | éléments audio par bus | — | module éteint (DEC-337) |
+
+Le nom de chaque piste suit le nom de son bus ; la sortie est **identique au bit près** d'un rendu à l'autre
+sur une même machine (§3.48), ce que l'essai `offline_is_bit_identical` compare par empreinte BLAKE3 (clé
+`blake3` existante).
+
 ### 3.50 Ce que le hors temps réel garde et perd
 
 | Fonction | Hors temps réel | Pourquoi |
@@ -212,3 +294,15 @@ flottants ; gain : précision de film, longueurs exactes.
 | sortie du périphérique | perdue | aucun périphérique |
 | mode repos, période adaptée | perdus | pas fixe |
 | rayons sur la carte | gardés si présents, avec **plus de rayons** (`audio.offline.rays_scale`, défaut 4) | le temps n'est pas compté |
+
+### 3.50.1 « Unreal fait, nous faisons » : sons, musique, hors temps réel
+
+| Unreal fait (spec) | Nous faisons | Gain attendu | Banc ou essai |
+|---|---|---|---|
+| sons compressés redécodés à chaque lecture, sans cache PCM (`AUD-F7`) | sons courts décodés une fois, sous budget (Q-5) | décodage hors de la boucle ; reprise sans pré-roulement | B-AUD-19, `bench/audio-formes` |
+| décodage par tâche qui fait attendre le rendu (`AUD-F4`) | décodage d'avance en fond, anneau par voix | une voix en retard se tait seule | `late_decode_silences_one_voice` |
+| sons bruts recopiés et convertis par bloc (spec §7) | lecture directe des échantillons décodés | aucune copie par bloc | B-AUD-19 |
+| source générée muette tant que son graphe se construit (flux F) | admission seulement quand le programme est prêt | aucun départ muet | `sound_graph_compiles_to_program` |
+| horloges quantifiées sous un verrou partagé avec le jeu (`AUD-F20`) | horloges dans le rappel, état publié sans verrou | aucun retard de bloc dû au jeu | `music_clock_takes_no_lock` |
+| préparation d'un départ quantifié figée à 40 ms (flux F) | préparation réglée par horloge, calculée de la forme | départs justes même pour un son compressé | `quantized_start_on_sample` |
+| hors temps réel en 16 bits, en-tête de 5 s (`AUD-F28`) | 32 bits flottants, longueur exacte, multipiste | précision de film | B-AUD-9, `bw64_header_is_exact` |

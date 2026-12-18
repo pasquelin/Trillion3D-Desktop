@@ -76,6 +76,24 @@ l'anneau des retours ; le planificateur en tire la moyenne glissante et le maxim
 | `Pause` / `Resume` | met en pause les bus qui suivent le temps du jeu, à l'échantillon |
 | `MasterParams` | marge, limiteur, mètre |
 
+**Charge utile de chaque sorte (32 octets, petit-boutiste, aucun pointeur).**
+
+| Sorte | Octets 0 à 7 | Octets 8 à 15 | Octets 16 à 23 | Octets 24 à 31 |
+|-------|--------------|---------------|----------------|----------------|
+| `StartVoice` | indice du son résident (u32) ou de l'anneau de décodage (u32, bit haut), forme (u8), sorte de voix (u8), bus (u16) | position de départ en trames du son (u64) | gain linéaire (f32), hauteur (f32) | retard de propagation initial en trames (f32), direction compressée (azimut i16, élévation i16) |
+| `VoiceParams` | gain cible (f32), hauteur ou retard cible (f32) | gains des 3 bandes d'occlusion (3 × f16), absorption de l'air (f16) | azimut, élévation (2 × i16), distance (f16), écouteur (u8), drapeaux (u8) | durée de la rampe en trames (u32), gains d'envoi de réverbération (2 × f16) |
+| `StopVoice` | durée du fondu en trames (u32), motif (u8) | — | — | — |
+| `BusParams` | bus (u16), paramètre (u16), valeur cible (f32) | durée de la rampe en trames (u32) | valeurs d'effet supplémentaires | — |
+| `SwapProgram` | emplacement de programme (u8), version (u32) | durée des fondus (u32) | — | — |
+| `ClockCommand` | horloge (u16), action (u8), limite (u8) | tempo en `RationalTime` (num u32, den u32) | voix à démarrer (u32), mesure (2 × u8) | — |
+| `Pause`, `Resume` | portée (u8) | — | — | — |
+| `MasterParams` | marge (f32), plafond (f32) | relâchement (f32) | — | — |
+
+Une voix complète a besoin de plus de paramètres que 32 octets (rampes de HRTF, premières réflexions) : ils
+partent en plusieurs `VoiceParams` du même cycle, appliqués ensemble à leur échantillon (drapeau « suite »).
+Les gains de bande et les retards se codent en demi-flottants : leur précision suffit (11 bits de mantisse)
+et la rampe lisse l'écart.
+
 **Retour : 32 octets.** `VoiceEnded`, `VoiceStarved` (une voix a manqué d'échantillons), `RenderTime`,
 `BusLevels` (crête et moyenne quadratique, seulement pour les bus abonnés), `ProgramReleased`,
 `ClockState`, `Underrun`.
@@ -174,7 +192,7 @@ signal :
 
 - **Descripteur cuit** : la moyenne quadratique pondérée K par fenêtre de `audio.cook.descriptor_window_ms`
   (défaut 100 ms), cuite avec le son (1 à 4 Kio par seconde de son d'après Gallo et al., 2005, `008-…`
-  §16.1 ; ici 40 octets par seconde à 100 ms et 4 octets par fenêtre). Le niveau quadratique est la
+  §16.1 ; ici 10 octets par seconde : un octet par fenêtre de 100 ms, en demi-décibels). Le niveau quadratique est la
   métrique de compromis de Gallo et al. (ICAD 2005).
 - **Seuil d'audibilité** : `audio.voice.audible_floor_db` (défaut −60 dB sous le niveau courant du bus
   principal mesuré, et jamais au-dessus de −90 dBFS absolus) ; sous ce seuil, le son est virtuel.

@@ -112,6 +112,126 @@ lecture SIMD. `f32` se choisit par projet. Question au mainteneur en partie 017,
 revient à l'échantillon près sans pré-roulement ; le départ ne dépend d'aucune préparation par image (contre
 `CL-3`). Coût : la mémoire du budget, dite et réglée.
 
+### Réponses aux cas limites de la spec (`CL-1` à `CL-24`)
+
+| Cas limite | Réponse | Où |
+|------------|---------|----|
+| `CL-1` sous-alimentation, journal depuis le rappel | compteur atomique, aucun journal dans le rappel ; le planificateur journalise et émet `audio.underrun` ; une sous-alimentation fait grandir la période | partie 012, §3.7 ; partie 013, §3.11 |
+| `CL-2` commandes qui s'empilent sans borne | anneau borné ; plein, le planificateur garde ses commandes et le dit ; aucune « réparation » par échange d'appareil | partie 013, §3.12 |
+| `CL-3` son court qui démarre tard, testé une fois par image | aucun test par image : un son n'est admis que prêt ; un son décodé ou à tête décodée part à son échantillon ; un son qui n'est pas chargé est refusé avec le motif `NotReady` | partie 015, §3.37 |
+| `CL-4` départ au bloc | départ à l'échantillon | partie 013, §3.11 et §3.12 |
+| `CL-5` un rayon synchrone par son | rayons groupés, hors des fils du jeu et du rendu, versionnés | partie 014, §3.31 |
+| `CL-6` réverbération globale | FDN par écouteur | partie 014, §3.33 |
+| `CL-7` macOS : changement d'appareil absent, tampon du système modifié | changement suivi ; aucune période du système modifiée | partie 012, §3.7 |
+| `CL-8` taille de bloc ignorée | période demandée, relue, refus dit | partie 012, §3.7 |
+| `CL-9` taux jamais lu | taux lu et suivi | partie 012, §3.7 |
+| `CL-10` boucles seules virtualisées | tout son | partie 013, §3.19 |
+| `CL-11` coupure nette en pénurie | réserve de fondus | partie 013, §3.14 |
+| `CL-12` tri instable | ordre stable par clé | partie 013, §3.22 |
+| `CL-13` pause et sons d'interface | attribut par bus ; la position d'un son virtuel se calcule avec la pause de son bus | partie 013, §3.13 et §3.19 |
+| `CL-14` ramasse-miettes | aucun : poignées, fondu avant libération | partie 015, §3.37 |
+| `CL-15` famine de flux, cache plein | morceaux demandés en avance ; famine d'une voix comptée ; le budget du cache vient de 017 | partie 015, §3.40 |
+| `CL-16` seuil de commande binaire | aucun seuil lié au remplissage ; les paramètres partent seulement quand une époque change | partie 013, §3.15 |
+| `CL-17` Doppler d'une source téléportée, départ depuis l'origine | vitesse nulle à la création ; saut en fondu | partie 014, §3.27 |
+| `CL-18` plusieurs écouteurs | deux modes au choix du jeu | partie 014, §3.23 |
+| `CL-19` éviction après la création | admission jugée avant la création | partie 013, §3.18 |
+| `CL-20` redéclenchement sur l'horloge du système | horloge du jeu | partie 013, §3.17 |
+| `CL-21` source générée muette | silence déclaré défaut après `audio.graph.silent_ms` ; voix libérée | partie 015, §3.45 |
+| `CL-22` précache par défaut | trois formes par règle et budget | partie 015, §3.37 |
+| `CL-23` macOS : changement et taux | voir `CL-7` et `CL-9` ; B-AUD-11 vérifie le suivi de l'appareil par défaut | partie 012, §3.7 |
+| `CL-24` priorité du fil de rendu sous macOS | le rendu est dans le rappel, fil temps réel du système et membre du groupe de travail | partie 012, §3.5 |
+
+### Ce qu'Unreal fait bien : la barre à dépasser (spec §13)
+
+| Ce qu'Unreal fait bien | Ce que ce design en fait | Comment il le dépasse |
+|------------------------|--------------------------|-----------------------|
+| rappel qui ne calcule rien, sous-alimentation traitée proprement | le rappel calcule, mais sans verrou ni attente ; la sous-alimentation se compte et adapte la période | une période de latence en moins ; aucune file de blocs |
+| fondus globaux d'entrée et de sortie, fondus d'arrêt de voix (`INV-6`) | fondus d'ouverture, de fermeture, de changement d'appareil, d'arrêt, d'éviction, de programme | aucun cas de coupure nette, même en pénurie |
+| gestion des voix riche (priorité pondérée, concurrence, ducking, redéclenchement) | une note d'admission unique, avant la création, préréglages nommés | atomique, sans travail perdu |
+| virtualisation des boucles, trois modes de reprise | tout son ; reprise à la position, calculée | aucun son perdu ; coût d'une entrée |
+| planificateur de graphe qui casse les cycles | programme compilé qui **refuse** un cycle à la compilation | aucun cycle cassé en silence |
+| sous-mix avec effets, analyse, enregistrement | bus compilés, mètres à l'abonnement, sonie BS.1770-5, export des bus | coût nul sans lecteur |
+| catégories et mixes | catégories (curseurs de réalisme, Doppler), instantanés empilés | ducking par bandes |
+| flux avec anticipation, premier morceau retenu | client « sons » de 017, premier morceau dans le paquet par défaut (DEC-329) | famine d'une voix seule |
+| outillage (traces, solo, muet, analyse, diagnostic de blocage) | commandes `audio.*`, auditeur, journal de décision | tout par commande, cause dite |
+| horloges quantifiées à l'échantillon, préparation 40 ms | horloges dans le rappel, sans verrou ; préparation réglée par horloge | aucun verrou ; avance calculée de la forme du son |
+| sources générées avec coût relatif | graphe compilé, coût mesuré au budget | aucune source muette en silence |
+| extensions de spatialisation, champs sonores | binaural intégré, ambisonique en module, point d'extension en Rust | aucun greffon tiers nécessaire |
+| rendu hors temps réel réutilisant le mélangeur | même chaîne, pilotée par l'image, 32 bits | précision de film |
+| fondus d'intérieur et d'extérieur par écouteur | zones par écouteur, sur l'horloge du jeu | suivent la pause |
+| marge de niveau par plateforme | marge sur le total seulement | plein niveau à peu de voix |
+| lecteur par format, décodage résident ou en flux | trois formes par règle et budget | un seul codec |
+
+### Valeurs par défaut d'Unreal et les nôtres (spec §16)
+
+| Réglage | Unreal (spec) | Nous | Provenance du nôtre |
+|---------|---------------|------|---------------------|
+| voix jouées en même temps | 32 + 8 en arrêt | budget en temps (`audio.render.budget_fraction` 0,5), au plus 256 complètes | règle mesurée (B-AUD-3) |
+| fondu d'arrêt d'une voix | 512 échantillons | 240 trames (5 ms à 48 kHz) | à mesurer à l'écoute |
+| taux du mélangeur | 48 000 Hz | celui du périphérique | DEC-333 |
+| bloc de rendu, macOS | 1 024, non réglable | période lue, 128 trames au plus bas | règle (DEC-105) |
+| blocs en file de sortie | 2 | aucun : rendu dans le rappel | DEC-185 |
+| tampon matériel | 256 imposé au système | aucune modification du système | `CL-7` |
+| fil audio | chaîne de tâches, inactive dans l'éditeur | fil de planification partout, éditeur compris | D2 |
+| marge de plateforme | −6 dB sur chaque source | 0 dB sur le total | DEC-333 |
+| format de compression | Bink Audio ; macOS Vorbis | Opus partout | T-AUD-5, DEC-187 |
+| cache de flux | 64 Mio, blocs de 4 800 trames | budget `Cpu` de 017 ; morceaux de 018 | 017, 018 |
+| hauteur | 0,4 à 2,0 | 1/4 à 4 | à mesurer (B-AUD-17) |
+| concurrence sans réglage | 16 sons, « plus loin puis plus ancien » | aucune limite par défaut ; le budget décide | règle |
+| atténuation | sphère de 4 m, linéaire sur 36 m | inverse de la distance, référence 1 m, sans coupure | DEC-333 |
+| panoramique | linéaire, mono à −6 dB | puissance constante, mono à −3 dB | DEC-333 |
+| absorption de l'air | éteinte | active, ISO 9613-1 | EX-30 |
+| occlusion | éteinte ; 0,1 s | active ; un pas à 200 ms selon l'audibilité | EX-11, DEC-337 |
+| envoi de réverbération | linéaire, 0,3 à 0,95 | énergie diffuse physique, curseur | DEC-337 |
+| fondus de zones | 0,5 s sur l'horloge du système | réglés par zone, horloge du jeu | EX-32 |
+| virtualisation | boucles, réévaluation de 0,1 à 3 s | tout son, réévaluation à la cadence de l'émetteur | EX-10 |
+| sous-mix muet | désactivé après 0,1 s | silence mesuré, queue déclarée | Q-6 |
+| départ quantifié : préparation | 40 ms | réglée par horloge, calculée | EX-33 |
+| graphe procédural | 100 blocs par seconde | la période du périphérique | même chaîne |
+| hors temps réel | blocs de 256 trames, 16 bits | longueurs de l'image, 32 bits flottants | DEC-333 |
+| Doppler | 330 m/s, lissage éteint, dans un nœud | calculé de la température, retard interpolé, toute source | DEC-333 |
+
+### Actions pilotables de la spec (§16) et nos commandes
+
+| Action ou état chez Unreal | Canal chez Unreal | Notre commande |
+|----------------------------|-------------------|----------------|
+| couper le son, volume principal | console, hors version finale pour le muet | `audio.bus.set` (bus principal), toutes versions |
+| taille de bloc, tampons, nombre de voix | ligne de commande, partiel | `audio.device.reopen`, réglages `audio.device.*`, `audio.voices.*` |
+| fil audio, priorité | configuration, console | `audio.status` (classe posée) ; réglages `audio.thread.*` |
+| jouer un son | script, deux commandes de triche | `audio.event.play` |
+| arrêter, tout arrêter | partiel | `audio.sound.stop`, `audio.stop_all` |
+| pause | état du moteur | `audio.pause`, `audio.resume` |
+| mix de catégories | script seulement | `audio.snapshot.push`, `audio.snapshot.pop` |
+| lister sons, voix, virtuels | partiel, éditeur graphique | `audio.voice.list`, `audio.voice.why` |
+| mesures de rendu | console, traces | `audio.status`, `audio.latency.get` |
+| solo, muet | hors version finale | `audio.bus.set` (`solo`, `mute`) |
+| occlusion, virtualisation, cache : réglages de diagnostic | console | réglages `audio.propagation.*`, `audio.voice.*`, `audio.resident.*` |
+| loudness et crête | console, outil | `audio.loudness.get`, `audio.bus.meter.subscribe` |
+| choix du périphérique | éditeur, inutilisable sous macOS | `audio.device.list`, `audio.device.select` |
+| fin de son, enveloppe, temps de lecture | délégués de script | événements `audio.sound_ended` ; `audio.sound.get` |
+| latence de bout en bout | aucune | `audio.latency.get` |
+| écouteur | code seulement | `audio.listener.list`, `audio.listener.mode.set` |
+| Doppler | éditeur, nœud | réglages `audio.doppler.*` par catégorie |
+| règle de concurrence | éditeur, asset | `audio.concurrency.list`, `audio.concurrency.set` |
+| horloges quantifiées | script, code | `audio.music.*` |
+| rendu hors temps réel | ligne de commande et code | `audio.render.offline` |
+| spatialisation, champ sonore, ordre | éditeur, ligne de commande | `audio.hrtf.*`, réglage `audio.spatial.ambisonic_order` |
+| format de compression d'une onde | éditeur | réglages de cuisson `audio.cook.*` par asset |
+| passerelle externe | script, code, éditeur | aucune (DEC-186) |
+| capture du micro | script, code | hors de ce design (module `voice`, P9) |
+
+### Points restés ouverts dans la spec (§15) et leur suite
+
+| Point ouvert de la spec | Ce que ce design en fait |
+|-------------------------|--------------------------|
+| conversion de format de champ sonore, coût d'un décodeur ambisonique ou binaural | mesuré par B-AUD-3 et B-AUD-8 ; le module ambisonique est éteint par défaut tant que le coût n'est pas publié |
+| qualité de la conversion de taux du système, suivi de l'appareil par défaut | sans objet : nous ne laissons pas le système convertir (taux du périphérique, DEC-333) ; le suivi se vérifie par B-AUD-11 |
+| contenu de la chaîne principale par défaut chez Unreal (limiteur, réverbération de départ) | sans effet sur notre choix : notre chaîne a toujours un limiteur ; `bench/cmp-audio-latence` relève la chaîne d'Unreal au réglage du banc |
+| chiffres de latence d'Unreal dérivés des constantes, non mesurés | B-AUD-1 et `bench/cmp-audio-latence` les mesurent par le même protocole |
+| panoramique et montée mono d'Unreal déduits du code | sans effet : DEC-333 fixe les nôtres |
+| graphes sonores anciens, capture du micro, mobile | non repris ; capture au module `voice` (P9) ; mobile conçu par la table des chemins |
+| nœuds du graphe procédural un à un | sans objet : nos familles de nœuds sont les nôtres (partie 015, §3.45) |
+
 ## Ce qui existe déjà et que ce design réutilise
 
 Recherche faite le 2026-12-18 dans `crates/` (`grep` sur `audio`, `spsc`, `RealtimeAudio`, `Peripheral`,

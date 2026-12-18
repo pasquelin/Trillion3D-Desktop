@@ -99,6 +99,30 @@ minuteurs), tient sa cadence sans dépendre de la charge de l'image. Il dort qua
 ajouter, l'ordonnanceur le fait déjà. Le fil de planification ne garde pas de cœur : il travaille moins de
 `audio.plan.budget_fraction` de sa période (défaut 1/4), mesuré.
 
+### 3.4.1 Quand un étage est en retard
+
+Aucun étage n'attend un autre : un retard se voit, se compte et se dit, sans geler le reste.
+
+| Étage en retard | Ce que voit l'étage suivant | Effet audible | Ce qui le dit |
+|-----------------|-----------------------------|---------------|---------------|
+| l'image (pas long, chargement) | le planificateur garde la dernière publication ; les positions s'extrapolent sur `audio.plan.extrapolate_max_ms` (défaut 50 ms), puis se figent | aucun ; un son neuf part plus tard | `audio.latency.get` (champ `step_ms`) |
+| le planificateur (cycle hors budget) | le rappel garde ses rampes jusqu'à leur cible, puis tient la valeur | aucun clic ; mouvements moins fins | `audio.plan_over_budget` |
+| une tâche de décodage | la voix lit un anneau vide | silence **de cette voix**, fondu de 32 trames | `audio.voice_starved` |
+| un résultat de rayons | la dernière valeur interpolée tient | occlusion figée un temps | `propagation_late` dans `audio.propagation.status` |
+| le rappel lui-même (période rendue trop tard) | le périphérique joue ce qu'il a | une sous-alimentation, **une seule** : la période grandit aussitôt | `audio.underrun` |
+| le fil du périphérique (réouverture lente) | l'ancien flux continue s'il vit encore ; sinon silence | silence pendant la réouverture, fondus aux deux bouts | `audio.device_changed` avec la durée |
+
+### 3.4.2 Démarrage et arrêt sans claquement (`INV-6`)
+
+1. **Démarrage** : le flux s'ouvre ; les `audio.device.start_silence_periods` premières périodes (défaut 2)
+   sont du silence, le temps que la droite de l'horloge se forme ; puis le bus principal monte par un fondu de
+   `audio.device.switch_fade_ms`.
+2. **Arrêt du module** (fin du jeu, `audio.enabled = false`) : le bus principal descend par le même fondu,
+   daté ; le rappel rend ensuite du silence jusqu'à la fermeture ; les sons, programmes et tampons reviennent
+   par l'anneau des retours et partent côté planificateur.
+3. **Suspension de l'application** (mobile, mise en veille) : même chemin que l'arrêt ; au retour, même chemin
+   que le démarrage ; les voix gardent leur position en temps.
+
 ### 3.5 La classe temps réel, par plateforme
 
 Le rappel tourne sur le fil que le système ou `cpal` crée. Ce que ce fil a déjà, ce que ce design pose :
@@ -219,6 +243,17 @@ seulement pendant que le flux est ouvert. Procédure :
 
 Essai `device_change_keeps_mix` (appareil simulé), B-AUD-11 (câble, Bluetooth, sur la machine de mesure).
 
+**Les faits lus et ce qu'ils règlent** (aucun n'est supposé, DEC-105, DEC-148) :
+
+| Fait lu | Règle qui en dépend |
+|---------|---------------------|
+| taux du périphérique | taux du mélangeur ; conversion des sons décodés à la préparation ; base de temps `AudioSample` |
+| canaux et disposition | programme de mixage (stéréo, multicanal, binaural) ; panoramique ou VBAP |
+| plage de périodes, rafale | période `auto`, pas de croissance, mode repos |
+| forme de la sortie | binaural (casque) ou haut-parleurs |
+| latence du matériel | budget de latence publié ; avertissement Bluetooth |
+| cœurs, mémoire physique (`core.md`) | budget des sons décodés ; découpage des émetteurs nombreux |
+
 **Latence annoncée.** La latence du matériel se lit à chaque période ; au-delà de `audio.latency.warn_ms`
 (défaut 40 ms), l'événement `audio.latency_warning` part et l'éditeur l'affiche (T-AUD-16 ; Bluetooth : 32 à
 250 ms selon le codec, `004-…` §2.1, sources de faible confiance).
@@ -260,3 +295,14 @@ d'avance pour ces voix seulement (`audio.render.helper_threads`, défaut 0).
 | SIMD des noyaux | SSE2, AVX2 lus à l'exécution | NEON, SSE2, AVX2 | NEON | kit | SIMD de WebAssembly | scalaire | NEON mesuré ici |
 | rayons sur la carte | D3D12 avec les structures de P10 | Vulkan idem | Metal idem | kit | — | requêtes groupées de la physique | conçu ; bloqué tant que les structures de P10 n'existent pas |
 | rendu hors temps réel | toutes | toutes | toutes | outils | — | — | mesurable |
+
+### 3.9.1 « Unreal fait, nous faisons » : les fils, le périphérique, la latence
+
+| Unreal fait (spec) | Nous faisons | Gain attendu | Banc |
+|---|---|---|---|
+| fil de rendu à priorité ordinaire sous Apple, sans classe temps réel ni groupe de travail (`CL-24`) | rendu dans le rappel, fil temps réel du système, membre du groupe de travail | moins de coupures quand la machine baisse sa fréquence (à mesurer) | B-AUD-2, B-AUD-20 |
+| logique de voix sur une chaîne de tâches suspendue pendant la collecte des objets (`AUD-F5`, `CL-14`) | fil de planification propre, aucune collecte | aucune pause de l'audio liée au jeu | B-AUD-2 |
+| attente d'un réveil du rendu jusqu'à 5 s puis échange forcé de l'appareil (flux C) | aucune attente : le rappel est appelé par le périphérique | aucun « échange de réparation » | B-AUD-11 |
+| réveils permanents à environ 47 par seconde au repos (`AUD-F8`) | planificateur endormi, rappel en chemin court, mode repos | réveils du planificateur : 0 ; du flux : ÷ 8 en mode repos | B-AUD-12 |
+| période du système imposée à toutes les applications (`CL-7`) | période demandée pour notre flux seulement | aucun effet de bord | revue |
+| aucune lecture de la latence de bout en bout (spec §16) | budget par étage et centiles mesurés, par commande | latence lisible à l'exécution | B-AUD-1 |
