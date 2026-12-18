@@ -72,10 +72,12 @@ mod settings {
     pub(crate) mod surface;
     pub(crate) mod tape;
     pub(crate) mod timing;
+    pub(crate) mod validate;
     pub(crate) mod watch;
 }
 mod surface;
 mod system;
+mod timing;
 mod tape {
     pub(crate) mod chunk_pool;
     pub(crate) mod cut;
@@ -91,19 +93,21 @@ pub mod test_support;
 // rule of the test aids: the option `test-support` alone, see the head of the module).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_images;
+mod verify;
 mod watch;
 
 pub use backend::objects::{EpochHold, GrowthRefusal, NativeTableReading, ServiceNote};
 pub use backend::{
     ATTACHMENT_WITHOUT_TARGET_USE, BackendOptions, BatchKind, BatchList, COPY_ACROSS_FORMATS,
     COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, ChainImage,
-    CopiedOutput, CreateRequest, DeviceBackend, DeviceOptions, DeviceSurfaceBackend,
-    DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink, EncodeReport, FinalPath, FinalStep,
-    Footprint, FrameRateRange, GpuBackend, HdrMetadata, HeadCuts, KeptBatch, KeptEntry, KeptStale,
-    LinkUpdate, MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait,
-    NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED,
-    PresentMode, PresentModes, PresentedKind, PresentedTime, READ_OF_ANOTHER_FORMAT, ReadRingId,
-    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages,
+    CopiedOutput, CreateRequest, DECLARED_WAITS, DeclaredPass, DeclaredUse, DeclaredView,
+    DeclaredWait, DeviceBackend, DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend,
+    DisplayLinkDesc, DisplayLinkSink, EncodeReport, EntryPlaces, FinalPath, FinalStep, Footprint,
+    FrameRateRange, GpuBackend, HdrMetadata, HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate,
+    MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
+    OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED, PresentMode,
+    PresentModes, PresentedKind, PresentedTime, READ_OF_ANOTHER_FORMAT, ReadRingId, Realization,
+    RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages,
     SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
     SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
     SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind, check_apart,
@@ -182,7 +186,8 @@ pub use settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PUSH_DATA_HIGHEST, PoolCounts, TapeOptions, TapeSizes,
 };
-pub use settings::timing::GpuTimingSettings;
+pub use settings::timing::{GpuTimingSettings, TimingScopes};
+pub use settings::validate::GpuValidateSettings;
 pub use settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
     GpuWatchSettings, MetalWatchMode, WatchOptions,
@@ -209,4 +214,10 @@ pub use tape::recorder::{
     CommandTape, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind, PassRecorder, PassRegion,
     TapeChunks, TapeReader,
 };
+pub use timing::{
+    ClockSample, GpuImageTime, GpuTimestamp, NumberedImage, TickPeriod, TimedRange, TimestampMark,
+    TimingCounts,
+};
+pub use verify::LastAccess;
+pub use verify::entry::declared_entry_places;
 pub use watch::ReserveCount;

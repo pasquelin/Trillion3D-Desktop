@@ -17,7 +17,7 @@ use t3dd_tasks::{
 };
 
 use super::ServiceGraph;
-use super::nodes::{ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication};
+use super::nodes::{GroupCheckNode, ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication};
 use super::swap::ServiceHookNode;
 use crate::step::{FRAME_MODULE, StepTarget, errors};
 use crate::track::FrameError;
@@ -25,6 +25,8 @@ use crate::track::FrameError;
 /// Fixed (format): the name of the graph of service, as `task.graph.list` shows it.
 const SERVICE_GRAPH_NAME: &str = "frame.service";
 
+/// Fixed (format): the name of node S0, the check of a group.
+pub const GROUP_CHECK_NODE: &str = "frame.service.group_check";
 /// Fixed (format): the name of node S1, the intake of the settings service.
 const INTAKE_NODE: &str = "frame.service.settings_intake";
 /// Fixed (format): the name of node S2, the publication of the settings.
@@ -56,6 +58,18 @@ pub enum ServicePlace {
     AfterTrim,
 }
 
+/// Which graph of service the template compiles, chosen at its compilation as the variant of
+/// the graph of steps is (`docs/design/frame.md` amendment 17 point 153).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum ServiceVariant {
+    /// The graph of any track: no node S0.
+    #[default]
+    Plain,
+    /// The graph of the first track of a group that has a check: node S0 at its head, which
+    /// runs the check in the lot the conductor launches for it.
+    CheckedGroup,
+}
+
 /// A node added to the template by a crate above the frame.
 struct AddedNode {
     place: ServicePlace,
@@ -67,6 +81,7 @@ struct AddedNode {
 /// The template of the graph of service of a track.
 pub struct ServiceTemplate {
     main: Option<MainService>,
+    variant: ServiceVariant,
     added: Vec<AddedNode>,
     /// The parallel nodes of the trim of the stores of the world the graph is compiled for, one
     /// per store (`for_world`); none: the stores are trimmed by node S5 alone.
@@ -80,6 +95,7 @@ impl ServiceTemplate {
     pub fn track() -> Self {
         Self {
             main: None,
+            variant: ServiceVariant::Plain,
             added: Vec::new(),
             stores: Vec::new(),
             trim: None,
@@ -94,6 +110,7 @@ impl ServiceTemplate {
         let clock = commands.clock();
         Self {
             main: Some(MainService { commands, clock }),
+            variant: ServiceVariant::Plain,
             added: Vec::new(),
             stores: Vec::new(),
             trim: None,
@@ -103,6 +120,14 @@ impl ServiceTemplate {
     /// Whether it is the template of the graph of service of the main track.
     pub fn is_main(&self) -> bool {
         self.main.is_some()
+    }
+
+    /// The same template, compiled as `variant`: the graph of the first track of a group that
+    /// has a check holds node S0, any other none.
+    #[must_use]
+    pub fn with_variant(mut self, variant: ServiceVariant) -> Self {
+        self.variant = variant;
+        self
     }
 
     /// The same template, compiled for the world of `target`: before node S5, one parallel node
@@ -152,11 +177,15 @@ impl ServiceTemplate {
     pub fn assemble(self) -> GraphSpec {
         let Self {
             main,
+            variant,
             mut added,
             stores,
             trim: _,
         } = self;
         let mut spec = GraphSpec::new(SERVICE_GRAPH_NAME, Vec::new());
+        if variant == ServiceVariant::CheckedGroup {
+            push_after(&mut spec, GROUP_CHECK_NODE, Box::new(GroupCheckNode));
+        }
         // A stable sort: at an equal rank, the order of the calls.
         added.sort_by_key(|node| match node.place {
             ServicePlace::BeforeTrim(rank) => (0, rank),

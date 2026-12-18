@@ -62,8 +62,7 @@ fn the_buffers_of_the_system_keep_their_room() -> Outcome {
         ..LinkSettings::default()
     };
     let mut stepped = Stepped::open(settings)?;
-    let mut raw = stepped.raw()?;
-    send_raw(&mut raw, &hello(&stepped.token))?;
+    let _raw = stepped.raw_greeted()?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     let (ours, _theirs) = UnixStream::pair()?;

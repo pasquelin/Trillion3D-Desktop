@@ -411,12 +411,12 @@ impl SliderField {
 #[cfg(test)]
 mod tests {
     use super::super::Rect;
-    use super::super::test_kit::{canvas, changed_box, look, text};
+    use super::super::test_kit::{canvas, changed_box, look_and_text};
     use super::Slider;
 
     #[test]
     fn a_readout_keeps_its_value_within_its_row() {
-        let (look, text) = (look(1.0), text(1.0));
+        let (look, text) = look_and_text();
         // A row narrower than the value: the value gives way, never the row.
         let row = Rect::new(100, 0, 20, look.control);
         let blank = canvas(200, 40);

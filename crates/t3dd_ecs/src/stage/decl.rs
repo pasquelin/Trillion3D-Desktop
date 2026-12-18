@@ -1,11 +1,14 @@
 //! The declaration of a system (docs/design/ecs.md §3.9): static, written by `#[system]`, and
 //! what building it gives — its accesses, its activation, and its node for the scheduler.
 
+use std::sync::Arc;
+
 use t3dd_base::{ModuleName, is_dotted_name};
 use t3dd_reflect::ValueKind;
 use t3dd_settings::{DeclIndex, Lookup, ReloadTarget, SettingKey, TakesEffect};
 use t3dd_tasks::{NodeKind, NodeOrigin, NodeRank, NodeSpec};
 
+use crate::change::step::NodeRewind;
 use crate::deferred::AuthorityCheck;
 use crate::entity::world::WorldId;
 use crate::query::AccessMode;
@@ -431,6 +434,9 @@ pub struct BuiltSystem {
     pub(crate) stamp: u64,
     /// The writer of its deferred changes, for a system that records them.
     pub(crate) writer: Option<WriterCell>,
+    /// The rewind its node holds: where each plan notes its version, read by the view of the
+    /// systems of its graph (`GraphSystems::systems`).
+    pub(crate) rewind: Arc<NodeRewind>,
 }
 
 impl BuiltSystem {

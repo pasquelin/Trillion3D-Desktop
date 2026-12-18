@@ -79,12 +79,12 @@ impl NameEdit {
 #[cfg(test)]
 mod tests {
     use super::super::Key;
-    use super::super::test_kit::{NONE, text};
+    use super::super::test_kit::{NONE, look_and_text};
     use super::*;
 
     /// A name opened at `rect`, `typed` over it, then `last` given: what it meant.
     fn typed_then(name: &str, typed: &str, last: Event<'_>) -> Option<String> {
-        let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+        let (look, text) = look_and_text();
         let rect = Rect::new(0, 0, 200, look.control);
         let mut edit = NameEdit::new(48);
         edit.open(name);

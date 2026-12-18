@@ -56,7 +56,8 @@ use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     TapeOptions, carry_tape_setting, check_reservoir,
 };
-use crate::settings::timing::GpuTimingSettings;
+use crate::settings::timing::{GpuTimingSettings, carry_timing_setting};
+use crate::settings::validate::{GpuValidateSettings, carry_validate_setting};
 use crate::settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
     GpuWatchSettings, WatchOptions, carry_watch_setting,
@@ -120,6 +121,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuMetalTimesSettings::DECL,
     GpuPipelineSettings::DECL,
     GpuPipelineCacheSettings::DECL,
+    GpuValidateSettings::DECL,
 ];
 
 /// Fixed (format): the name of the thread that opens a device (amendment 52).
@@ -628,6 +630,7 @@ struct Values {
     watch: WatchOptions,
     surfaces: SurfaceOptions,
     pipelines: PipelineOptions,
+    validate: GpuValidateSettings,
     /// The clock of the engine the preparation gives; none outside a preparation.
     clock: Option<MonotonicClock>,
 }
@@ -680,6 +683,7 @@ impl Values {
                 context.settings_or_default(GpuPipelineCacheSettings::DECL),
                 context.facts(),
             ),
+            validate: context.settings_or_default(GpuValidateSettings::DECL),
             clock: Some(context.clock()),
         }
     }
@@ -719,6 +723,7 @@ impl Values {
             watch: self.watch.clone(),
             surfaces: self.surfaces.clone(),
             pipelines: self.pipelines.clone(),
+            validate: self.validate.clone(),
         };
         // The places of the reserves checked before any opening: refused here by the name of
         // the setting to change, as every opening refuses them again.
@@ -802,6 +807,8 @@ impl ModuleDefinition for GpuModule {
         declared.commands(&commands::read::SET);
         declared.commands(&commands::surface::SET);
         declared.commands(&commands::pipeline::SET);
+        declared.commands(&commands::validate::SET);
+        declared.commands(&commands::timing::SET);
         declared.resources(&GPU_RESOURCES);
         declared.stop_wait(GpuDeviceSettings::CLOSE_WAIT_MS_NAME);
         Ok(declared)
@@ -1008,6 +1015,8 @@ impl RunningModule for Running {
             carry_watch_setting(device, values);
             carry_surface_setting(device, values);
             carry_pipeline_setting(device, values);
+            carry_validate_setting(device, values);
+            carry_timing_setting(device, values);
         }
     }
 
@@ -1037,6 +1046,13 @@ impl RunningModule for Running {
         // Before the objects, whose service ends the service point and wakes the tools that
         // wait for it: they find the reservoir grown.
         device.serve_tapes();
+        // The verifier turned on or off as `gpu.validate.tracking` asks: three loads otherwise.
+        // Its state given back, a list refused while it was held waits behind: read again.
+        if device.verify.serve() {
+            device.reread_every_queue();
+        }
+        // Before the objects too: a tool that waits for the service point reads the times.
+        device.serve_timing();
         live.objects.serve(device, state.as_mut());
         live.pipelines.serve(device);
         if let Some(state) = &mut state

@@ -17,8 +17,8 @@ use std::path::PathBuf;
 
 use crate::BridgeError;
 use crate::access::{
-    AccessCheck, AccessEntry, AccessMask, CutEntry, LastAccess, PassEntry, QueueRole, StageMask,
-    SubmitEntry,
+    AccessCheck, AccessEntry, AccessMask, CutEntry, LastAccess, QueueRole, StageMask,
+    flat::{Flat, Nested},
 };
 use crate::common::{options, paths};
 use crate::compute::DISPATCH_ARGUMENTS_BYTES;
@@ -675,14 +675,14 @@ fn depth_test_keeps_the_nearest_surface() {
 
 /// The two passes of a batch where a kernel writes the arguments a draw reads: the write in the
 /// pass of compute, the read in the pass of drawing, with or without the cut between them.
-fn write_then_read<'a>(args: &'a [AccessEntry; 2], cuts: &'a [CutEntry]) -> [PassEntry<'a>; 2] {
+fn write_then_read<'a>(args: &'a [AccessEntry; 2], cuts: &'a [CutEntry]) -> [Nested<'a>; 2] {
     [
-        PassEntry {
+        Nested {
             queue: MAIN,
             accesses: &args[..1],
             cuts: &[],
         },
-        PassEntry {
+        Nested {
             queue: MAIN,
             accesses: &args[1..],
             cuts,
@@ -770,10 +770,7 @@ fn indirect_draw_reads_what_the_gpu_wrote() {
         let refused = stage.device().submit_declared(
             &mut batches,
             &[],
-            &SubmitEntry {
-                passes: &without,
-                waits: &[],
-            },
+            &Flat::of(&without, &[]).entry(),
             &mut spent,
         );
         assert_eq!(
@@ -794,13 +791,7 @@ fn indirect_draw_reads_what_the_gpu_wrote() {
         );
         assert_eq!(batches.len(), 1, "{:?}: nothing submitted", stage.api);
         let with = write_then_read(&accesses, &[WRITE_TO_INDIRECT]);
-        stage.run_declared(
-            batches.pop().must(),
-            &SubmitEntry {
-                passes: &with,
-                waits: &[],
-            },
-        );
+        stage.run_declared(batches.pop().must(), &Flat::of(&with, &[]).entry());
         let texels = stage.texels(target);
         assert!(
             all_texels(&texels, TRIANGLE_TEXEL),

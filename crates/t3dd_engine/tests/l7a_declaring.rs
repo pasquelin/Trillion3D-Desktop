@@ -101,10 +101,7 @@ impl ModuleDefinition for Lanes {
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         PREPARED.store(true, Ordering::Relaxed);
-        Err(EngineError::new(
-            t3dd_module::codes::STEP_FAILED,
-            t3dd_base::message!("a module only declared is never prepared"),
-        ))
+        t3dd_engine::test_support::never_prepared()
     }
 }
 

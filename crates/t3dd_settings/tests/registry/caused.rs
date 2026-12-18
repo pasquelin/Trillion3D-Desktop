@@ -127,6 +127,24 @@ fn both_pass(registry: &SettingsRegistry, address: t3dd_settings::Address) -> bo
         && under(read("bx.base"), read("bx.top"), &[]).is_ok()
 }
 
+/// The refusals of a project file whose lines 2 and 3 make a combination false.
+fn lines_2_and_3_refused() -> [(String, t3dd_base::ErrorCode, u32, u32); 2] {
+    [
+        (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1),
+        (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 3, 1),
+    ]
+}
+
+/// `start` frozen, its project file refused at lines 2 and 3 for a combination made false.
+#[track_caller]
+fn frozen_with_two_refusals(start: SettingsBuilder) -> SettingsRegistry {
+    let Ok((registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    assert_eq!(refusals(&report.file_errors), lines_2_and_3_refused());
+    registry
+}
+
 #[test]
 fn a_set_another_set_makes_false_is_judged_again_at_the_freeze() {
     // The second set passes with `ax.x` at 6; the first refuses `ax.x`, which goes back to 5;
@@ -134,16 +152,7 @@ fn a_set_another_set_makes_false_is_judged_again_at_the_freeze() {
     let mut start = held_together();
     let probe = start.decl_index().clone();
     start.add_source_file(breaking_project(&probe));
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
-    assert_eq!(
-        refusals(&report.file_errors),
-        [
-            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1),
-            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 3, 1)
-        ]
-    );
+    let registry = frozen_with_two_refusals(start);
     assert_eq!(value(&registry, "bx.base"), SettingValue::Unsigned(10));
     assert_eq!(
         value(&registry, "bx.top"),
@@ -164,13 +173,7 @@ fn a_set_another_set_makes_false_is_judged_again_while_running() {
         ))],
         0,
     );
-    assert_eq!(
-        crate::swap_refused(&replies),
-        [
-            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1),
-            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 3, 1)
-        ]
-    );
+    assert_eq!(crate::swap_refused(&replies), lines_2_and_3_refused());
     assert!(both_pass(&registry, t3dd_settings::Address::Common));
 }
 
@@ -381,16 +384,7 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
             ("bm.base", SettingValue::Unsigned(8)),
         ],
     ));
-    let Ok((registry, report)) = start.freeze() else {
-        panic!("the registry freezes");
-    };
-    assert_eq!(
-        refusals(&report.file_errors),
-        [
-            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 2, 1),
-            (String::from(PROJECT_FILE), codes::INVALID_COMBINATION, 3, 1)
-        ]
-    );
+    let registry = frozen_with_two_refusals(start);
     assert_eq!(value(&registry, "bm.cap"), SettingValue::Unsigned(5));
     assert_eq!(
         value(&registry, "bm.base"),
@@ -629,15 +623,7 @@ fn a_dry_run_of_an_auto_is_judged_as_its_value() {
         )],
         0,
     );
-    assert!(
-        matches!(
-            &replies[..],
-            [t3dd_settings::ReplyOutcome::Written(Err(
-                t3dd_settings::Refusal::Judged { .. }
-            ))]
-        ),
-        "the write is refused as its dry run: {replies:?}"
-    );
+    crate::assert_judged(&replies);
     assert_eq!(value(&registry, "dx.base"), SettingValue::Unsigned(4));
 }
 
@@ -862,15 +848,7 @@ fn a_dry_run_of_a_global_field_is_judged_in_each_world() {
         vec![set("gx.cap", SettingValue::Unsigned(4))],
         0,
     );
-    assert!(
-        matches!(
-            &replies[..],
-            [t3dd_settings::ReplyOutcome::Written(Err(
-                t3dd_settings::Refusal::Judged { .. }
-            ))]
-        ),
-        "the write is refused as its dry run: {replies:?}"
-    );
+    crate::assert_judged(&replies);
     for tried in crate::dry_runs(
         &mut registry,
         t3dd_settings::Source::Session,
@@ -1022,15 +1000,7 @@ fn a_write_against_a_value_that_waits_is_refused() {
         vec![set("rx.high", SettingValue::Unsigned(2))],
         0,
     );
-    assert!(
-        matches!(
-            &replies[..],
-            [t3dd_settings::ReplyOutcome::Written(Err(
-                t3dd_settings::Refusal::Judged { .. }
-            ))]
-        ),
-        "{replies:?}"
-    );
+    crate::assert_judged(&replies);
     assert_eq!(
         value(&registry, "rx.high"),
         SettingValue::Unsigned(u64::from(RxSettings::HIGH_DEFAULT))

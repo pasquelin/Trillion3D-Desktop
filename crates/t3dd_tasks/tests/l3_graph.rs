@@ -11,6 +11,7 @@ use t3dd_base::test_support::{
 };
 use t3dd_topology::CpuTopology;
 mod bound;
+mod graph_slot;
 mod image_period;
 mod l3_common;
 mod poll;
@@ -24,13 +25,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use atomic_refcell::AtomicRefCell;
+use graph_slot::reserved_slot;
 use l3_common::{
     Back, FILL, FILLED, Harness, Par, Track, Versions, back_track, config, counter_at,
     drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
 };
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::test_support::{
-    AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, current_worker_role, pumped_until,
+    AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, bound, compiled, current_worker_role,
+    installed, pumped_until,
 };
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
@@ -592,21 +595,21 @@ fn refused_bind_keeps_absent_nodes_idle() {
         assert_eq!(runs.load(Ordering::Acquire), 2 * 4);
         // The module stops (S3 sets it absent), then the graph without it does not bind.
         presence.set_absent();
-        let compiled = match harness.scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![
-                excl("frontier", |_, _| ExclusiveOutcome::Continue),
-                NodeSpec::new(
-                    "refuses",
-                    TEST_MODULE,
-                    NodeKind::Parallel(Box::new(Refuses)),
-                ),
-                step_end("end"),
-            ],
-        )) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
+        let compiled = compiled(
+            &harness.scheduler,
+            GraphSpec::new(
+                "test",
+                vec![
+                    excl("frontier", |_, _| ExclusiveOutcome::Continue),
+                    NodeSpec::new(
+                        "refuses",
+                        TEST_MODULE,
+                        NodeKind::Parallel(Box::new(Refuses)),
+                    ),
+                    step_end("end"),
+                ],
+            ),
+        );
         assert!(compiled.bind(&mut ()).is_err());
         // The old graph serves on: a thousand steps, and none plays a node of the module.
         let plans_before = plans.load(Ordering::Acquire);
@@ -664,23 +667,23 @@ fn bind_refused_returns_graph() {
     within(|| {
         let mut harness = Harness::new(&config(1), &one_level(2));
         let seen = counter();
-        let compiled = match harness.scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![
-                NodeSpec::new(
-                    "needs_share",
-                    TEST_MODULE,
-                    NodeKind::Parallel(Box::new(NeedsShare {
-                        share: None,
-                        seen: Arc::clone(&seen),
-                    })),
-                ),
-                step_end("end"),
-            ],
-        )) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
+        let compiled = compiled(
+            &harness.scheduler,
+            GraphSpec::new(
+                "test",
+                vec![
+                    NodeSpec::new(
+                        "needs_share",
+                        TEST_MODULE,
+                        NodeKind::Parallel(Box::new(NeedsShare {
+                            share: None,
+                            seen: Arc::clone(&seen),
+                        })),
+                    ),
+                    step_end("end"),
+                ],
+            ),
+        );
         // Another value than the one awaited: refused, the node named, the graph given back.
         let refused = match compiled.bind(&mut 5_u64) {
             Ok(_) => panic!("bound to the wrong value"),
@@ -692,10 +695,7 @@ fn bind_refused_returns_graph() {
             Ok(bound) => bound,
             Err(refused) => panic!("refused again: {}", refused.node),
         };
-        let slot = match harness.scheduler.reserve_graph_slot() {
-            Ok(slot) => slot,
-            Err(error) => panic!("{error}"),
-        };
+        let slot = reserved_slot(&harness.scheduler);
         assert!(harness.scheduler.install_graph(slot, bound).is_ok());
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
         assert_eq!(back.outcome, RunOutcome::Done);
@@ -1061,20 +1061,12 @@ fn bound_batch_never_lost_and_a_small_inbox_refused() {
         loop {
             let mut again = par("bound_again", 1, |_, _| {});
             again.affinity = Some(me);
-            let compiled = match harness
-                .scheduler
-                .compile_graph(GraphSpec::new("test", vec![again]))
-            {
-                Ok(compiled) => compiled,
-                Err(error) => panic!("{error}"),
-            };
-            let Ok(bound) = compiled.bind(&mut ()) else {
-                panic!("not bound");
-            };
-            let Ok(other) = harness.scheduler.reserve_graph_slot() else {
-                panic!("no slot");
-            };
-            match harness.scheduler.install_graph(other, bound) {
+            let graph = t3dd_tasks::test_support::bound(
+                &harness.scheduler,
+                GraphSpec::new("test", vec![again]),
+            );
+            let other = reserved_slot(&harness.scheduler);
+            match harness.scheduler.install_graph(other, graph) {
                 Err(refused) => {
                     assert_eq!(refused.error, GraphError::InboxTooSmall);
                     // Refused at the exact place: the first graph keeps one place, each
@@ -1693,20 +1685,15 @@ fn a_thread_gone_between_runs_fails_its_bound_node() {
             let (id, leave, gone) = attach_elsewhere(scheduler, scope);
             let mut bound = par("bound", 1, |_, _| {});
             bound.affinity = Some(id);
-            let compiled = match scheduler.compile_graph(GraphSpec::new(
-                "test",
-                vec![bound, excl("end", |_, _| ExclusiveOutcome::Finish)],
-            )) {
-                Ok(compiled) => compiled,
-                Err(error) => panic!("{error}"),
-            };
-            let Ok(graph) = compiled.bind(&mut ()) else {
-                panic!("not bound");
-            };
-            let Ok(slot) = scheduler.reserve_graph_slot() else {
-                panic!("no slot");
-            };
-            assert!(scheduler.install_graph(slot, graph).is_ok());
+            let slot = reserved_slot(scheduler);
+            installed(
+                scheduler,
+                slot,
+                GraphSpec::new(
+                    "test",
+                    vec![bound, excl("end", |_, _| ExclusiveOutcome::Finish)],
+                ),
+            );
             // The thread leaves between two runs, the graph still installed.
             let _ = leave.send(());
             let _ = gone.recv();
@@ -1736,26 +1723,21 @@ fn a_thread_gone_with_its_bound_node_in_its_inbox_fails_it() {
             let mut bound = par("bound", 1, |_, _| {});
             bound.affinity = Some(id);
             bound.order = vec![OrderConstraint::After(0)];
-            let compiled = match scheduler.compile_graph(GraphSpec::new(
-                "test",
-                vec![
-                    par("before", 1, move |_, _| {
-                        before_bound.store(true, Ordering::Release);
-                    }),
-                    bound,
-                    excl("end", |_, _| ExclusiveOutcome::Finish),
-                ],
-            )) {
-                Ok(compiled) => compiled,
-                Err(error) => panic!("{error}"),
-            };
-            let Ok(graph) = compiled.bind(&mut ()) else {
-                panic!("not bound");
-            };
-            let Ok(slot) = scheduler.reserve_graph_slot() else {
-                panic!("no slot");
-            };
-            assert!(scheduler.install_graph(slot, graph).is_ok());
+            let slot = reserved_slot(scheduler);
+            installed(
+                scheduler,
+                slot,
+                GraphSpec::new(
+                    "test",
+                    vec![
+                        par("before", 1, move |_, _| {
+                            before_bound.store(true, Ordering::Release);
+                        }),
+                        bound,
+                        excl("end", |_, _| ExclusiveOutcome::Finish),
+                    ],
+                ),
+            );
             let ticket = launch(me, slot, Band::Frame);
             // The node bound waits in the inbox of a thread that never pumps; it leaves.
             assert!(comes(&posted));
@@ -1846,10 +1828,7 @@ fn starts_posted_from_outside_wake_by_their_graph() {
             (0..3).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
         // Graphs in slots 0, 64 and 128: the slots between stay reserved, empty.
         let reserved: Vec<t3dd_tasks::GraphSlot> = (0..129)
-            .map(|_| match harness.scheduler.reserve_graph_slot() {
-                Ok(slot) => slot,
-                Err(error) => panic!("no slot: {error}"),
-            })
+            .map(|_| reserved_slot(&harness.scheduler))
             .collect();
         let slots: Vec<t3dd_tasks::GraphSlot> = woken
             .iter()
@@ -2240,17 +2219,17 @@ fn a_panicking_step_mark_gives_the_input_back() {
 fn a_panicking_binding_gives_the_graph_back() {
     within(|| {
         let harness = Harness::new(&config(1), &one_level(2));
-        let compiled = match harness.scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "binds",
-                TEST_MODULE,
-                NodeKind::Parallel(Box::new(BindPanics)),
-            )],
-        )) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
+        let compiled = compiled(
+            &harness.scheduler,
+            GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "binds",
+                    TEST_MODULE,
+                    NodeKind::Parallel(Box::new(BindPanics)),
+                )],
+            ),
+        );
         match compiled.bind(&mut ()) {
             Err(refused) => {
                 assert_eq!(refused.node, "binds");
@@ -2499,8 +2478,27 @@ fn a_slow_helper_runs_the_last_batch_when_the_fast_ones_are_busy() {
     });
 }
 
-/// The participants a lot of light or heavy nodes ran on, as a set of bits.
-fn participants_of(seen: &AtomicU64) -> u32 {
+/// Plays eight lots of `slot`, each to its end: the stopwatch learns the cost of its nodes.
+fn taught(harness: &mut Harness, slot: t3dd_tasks::GraphSlot) {
+    for _ in 0..8 {
+        let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
+        assert_eq!(back.outcome, RunOutcome::Done);
+    }
+}
+
+/// One run of `slot` whose gate `quiet` opens once every other worker is asleep: the
+/// participants its light or heavy nodes ran on, which they note in `seen` as a set of bits.
+fn quiet_turn(
+    harness: &mut Harness,
+    quiet: &Gate,
+    seen: &AtomicU64,
+    slot: t3dd_tasks::GraphSlot,
+) -> u32 {
+    seen.store(0, Ordering::Release);
+    let closed = quiet.close();
+    let ticket = launch(&mut harness.me, slot, Band::Frame);
+    quiet.open_when_asleep(closed, &harness.scheduler, 1);
+    assert_eq!(ended(&harness.me, ticket), Some(RunOutcome::Done));
     seen.load(Ordering::Acquire).count_ones()
 }
 
@@ -2530,21 +2528,13 @@ fn light_nodes_stay_on_one_worker() {
         nodes.push(excl("end", |_, _| ExclusiveOutcome::Finish));
         let slot = harness.install(GraphSpec::new("test", nodes));
         // Lots that teach the cost of a row.
-        for _ in 0..8 {
-            let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
-            assert_eq!(back.outcome, RunOutcome::Done);
-        }
+        taught(&mut harness, slot);
         // The cost the plan weighs is learned by the stopwatch, which a preemption during the
         // timed stores can swell past a wake: a turn spread now and then says nothing of the
         // rule (amendment 26 point 20 (e)). The rule shows in a clear majority of the turns.
         let mut spread = 0;
         for _ in 0..LIGHT_TURNS {
-            seen.store(0, Ordering::Release);
-            let closed = quiet.close();
-            let ticket = launch(&mut harness.me, slot, Band::Frame);
-            quiet.open_when_asleep(closed, &harness.scheduler, 1);
-            assert_eq!(ended(&harness.me, ticket), Some(RunOutcome::Done));
-            if participants_of(&seen) > 1 {
+            if quiet_turn(&mut harness, &quiet, &seen, slot) > 1 {
                 spread += 1;
             }
         }
@@ -2600,20 +2590,10 @@ fn heavy_nodes_spread() {
         }));
         nodes.push(excl("end", |_, _| ExclusiveOutcome::Finish));
         let slot = harness.install(GraphSpec::new("test", nodes));
-        for _ in 0..8 {
-            let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
-            assert_eq!(back.outcome, RunOutcome::Done);
-        }
+        taught(&mut harness, slot);
         // A loaded machine may keep the workers woken off their cores for a whole run: one run
         // of several that spreads is enough.
-        let spread = (0..TRIES).any(|_| {
-            seen.store(0, Ordering::Release);
-            let closed = quiet.close();
-            let ticket = launch(&mut harness.me, slot, Band::Frame);
-            quiet.open_when_asleep(closed, &harness.scheduler, 1);
-            assert_eq!(ended(&harness.me, ticket), Some(RunOutcome::Done));
-            participants_of(&seen) >= 2
-        });
+        let spread = (0..TRIES).any(|_| quiet_turn(&mut harness, &quiet, &seen, slot) >= 2);
         assert!(spread, "heavy nodes stayed on one participant");
     });
 }
@@ -2706,10 +2686,7 @@ fn service_graph_replaced_between_lots() {
             let compiler = scope.spawn(move || {
                 while let Ok(with_module) = asked.recv() {
                     std::thread::sleep(Duration::from_micros(200));
-                    let graph = match scheduler.compile_graph(version(with_module)) {
-                        Ok(graph) => graph,
-                        Err(error) => panic!("{error}"),
-                    };
+                    let graph = t3dd_tasks::test_support::compiled(scheduler, version(with_module));
                     if give.send((with_module, graph)).is_err() {
                         return;
                     }
@@ -3146,17 +3123,10 @@ fn a_signal_still_to_play_keeps_a_new_graph_out() {
             Ok(RunWait::Finished(RunOutcome::Ended { .. }))
         ));
         let new_graph = || {
-            let compiled = match harness
-                .scheduler
-                .compile_graph(GraphSpec::new("test", vec![par("other", 1, |_, _| {})]))
-            {
-                Ok(compiled) => compiled,
-                Err(error) => panic!("{error}"),
-            };
-            match compiled.bind(&mut ()) {
-                Ok(bound) => bound,
-                Err(_) => panic!("not bound"),
-            }
+            bound(
+                &harness.scheduler,
+                GraphSpec::new("test", vec![par("other", 1, |_, _| {})]),
+            )
         };
         match harness.scheduler.install_graph(slot, new_graph()) {
             Err(refused) => assert_eq!(refused.error, GraphError::Busy),

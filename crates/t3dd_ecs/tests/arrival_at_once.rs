@@ -7,10 +7,13 @@
 
 #[path = "common/holders.rs"]
 mod holders;
+#[path = "common/kinds.rs"]
+mod kinds;
 #[path = "common/rounds.rs"]
 mod rounds;
 
 use holders::holders_of;
+use kinds::{Count, Follows, Mark, Note, Spot, Tally};
 use rounds::{MEASURED, WARM};
 use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::query::QueryState;
@@ -23,47 +26,15 @@ use t3dd_reflect::Reflect;
 
 use t3dd_base::test_support::Outcome;
 
-/// A count: every entity of the tests has one.
+/// A flag without a value, of this program alone: its name takes the prefix of the module of the
+/// shared kinds only because the set of the types it joins is declared under that module.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "arrival.count")]
-struct Count(u32);
-
-/// A mark the tests give an entity.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "arrival.mark")]
-struct Mark(u16);
-
-/// A tally the tests give an entity.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "arrival.tally")]
-struct Tally(u64);
-
-/// A flag without a value.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "arrival.flag")]
+#[reflect(name = "kinds.flag")]
 struct Flag;
-
-/// A spot: given with its companion, `Mark`, when the entity has none.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "arrival.spot")]
-#[component(companion = Mark)]
-struct Spot(u32);
-
-/// A note kept by entity: it moves no row.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "arrival.note")]
-#[component(storage = "keyed")]
-struct Note(u8);
-
-/// What an entity follows: a link, one target.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
-#[reflect(name = "arrival.follows")]
-#[component(relation(targets = "one", on_target_destroyed = "remove"))]
-struct Follows;
 
 /// The types of the tests.
 static ARRIVAL: t3dd_ecs::ComponentSet =
-    component_set!(arrival: Count, Mark, Tally, Flag, Spot, Note, Follows);
+    component_set!(kinds: Count, Mark, Tally, Flag, Spot, Note, Follows);
 
 /// A world of the types of the tests, its structure log at the floor of `ecs.log.max_bytes`:
 /// its two rings reach their bound within the warm rounds and stop growing (docs/design/ecs.md

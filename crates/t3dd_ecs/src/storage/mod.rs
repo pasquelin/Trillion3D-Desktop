@@ -42,7 +42,7 @@ use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
 use column::{Chunk, ChunkCell, ColumnMetas, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
 
-pub(crate) use column::ChunkMeta;
+pub(crate) use column::{ChunkMeta, HeardBefore};
 pub(crate) use layout::Tail;
 pub(crate) use replay::{
     RefTally, ReplaySource, SinkParts, SinkSlot, StoreOp, ValueAt, set_entity,
@@ -154,6 +154,9 @@ pub(crate) fn column_for<T: Reflected>(
 struct StoreSlot {
     cell: Option<AtomicRefCell<Box<dyn ErasedColumns>>>,
     version: AtomicU64,
+    /// Whether the type was written again at or before the version said last, since it was
+    /// said (`Stores::note_written`): the telling says it once more, and only it.
+    again: AtomicBool,
 }
 
 impl StoreSlot {
@@ -175,6 +178,7 @@ impl StoreSlot {
         Ok(CacheAligned(Self {
             cell,
             version: AtomicU64::new(0),
+            again: AtomicBool::new(false),
         }))
     }
 
@@ -183,6 +187,7 @@ impl StoreSlot {
         CacheAligned(Self {
             cell: None,
             version: AtomicU64::new(0),
+            again: AtomicBool::new(false),
         })
     }
 }
@@ -220,6 +225,11 @@ pub(crate) struct Stores {
     /// read of the layouts still holds while the count has not moved, read in one load by each
     /// walk of the query.
     layout_changes: AtomicU64,
+    /// The version the structure events said last, and whether something was written at or
+    /// before it since (`World::tell_structure`), alone on its cache line, read by every
+    /// change and every raise of a version, written only by the telling and by a write at a
+    /// version already said: at a boundary, never in a step.
+    told: CacheAligned<ToldMark>,
     /// The writes of the versions of the types, counted for the tests only: one per node and
     /// per type, the version read before it is written (docs/design/ecs.md amendment 24
     /// point 1).
@@ -259,6 +269,7 @@ impl Stores {
             tails: CacheAligned(TailSums::default()),
             chunks_made: AtomicU64::new(0),
             layout_changes: AtomicU64::new(0),
+            told: CacheAligned(ToldMark::default()),
             #[cfg(test)]
             type_version_writes: AtomicU64::new(0),
             #[cfg(test)]
@@ -365,7 +376,14 @@ impl Stores {
     /// lower, so that the tasks of one node, which all write the same version, take the line
     /// once (docs/design/ecs.md §3.6).
     pub(crate) fn raise_type_version(&self, key: ComponentKey, version: u64) {
-        if let Some(slot) = self.stores.get(key.index())
+        let slot = self.stores.get(key.index());
+        if self.note_written(version)
+            && let Some(slot) = slot
+            && !slot.0.again.load(Ordering::Relaxed)
+        {
+            slot.0.again.store(true, Ordering::Relaxed);
+        }
+        if let Some(slot) = slot
             && raise_shared(&slot.0.version, version)
         {
             #[cfg(test)]
@@ -902,6 +920,27 @@ impl Change<'_> {
         self.store(key)?.assign_staged(archetype, row, version)?;
         self.stores.raise_type_version(key, version);
         Ok(())
+    }
+
+    /// Writes `value` into the row `row` of the column of `key`, in place, `before` hearing
+    /// the value held first (`ErasedColumns::assign_reflected`): `Ok(false)`, nothing written,
+    /// for a value the store does not write in place, which the caller stages.
+    pub(crate) fn assign_reflected(
+        &mut self,
+        key: ComponentKey,
+        archetype: ArchetypeId,
+        row: Row,
+        value: &dyn Reflect,
+        before: HeardBefore<'_>,
+    ) -> Result<bool, EcsError> {
+        let version = self.version;
+        let written = self
+            .store(key)?
+            .assign_reflected(archetype, row, value, version, before)?;
+        if written {
+            self.stores.raise_type_version(key, version);
+        }
+        Ok(written)
     }
 
     /// Moves the row `row` of `from` to the row `to_row` (just taken) of `to`: each column of
@@ -1547,6 +1586,72 @@ impl<'s> StoreGuard<'s> {
         f: &mut dyn FnMut(u32, &dyn Reflect),
     ) -> Result<u32, EcsError> {
         self.0.changed_rows(archetype, block.0, since, f)
+    }
+}
+
+/// How far the structure events of a world were said, for the writes that come after at the
+/// same version (`World::tell_structure`, docs/design/ecs.md amendment 79 point 2): the
+/// versions of a step all come after the version said, so a write in a step only reads the
+/// mark; a write at the boundary, at a version already said, sets `again`, once.
+struct ToldMark {
+    /// The version said last, plus one; 1 before the first telling, so that what is written
+    /// at the version 0 of a world just made (a loader before its first step) is noted for the
+    /// first telling, type by type.
+    past: AtomicU64,
+    /// Whether something was written at or before the version said, since it was said.
+    again: AtomicBool,
+}
+
+impl Default for ToldMark {
+    fn default() -> Self {
+        Self {
+            past: AtomicU64::new(1),
+            again: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Stores {
+    /// A write at `version`: notes it when that version was said already (one read; one write
+    /// the first time only); whether it was.
+    pub(crate) fn note_written(&self, version: u64) -> bool {
+        let told = &self.told.0;
+        let again = version < told.past.load(Ordering::Relaxed);
+        if again && !told.again.load(Ordering::Relaxed) {
+            told.again.store(true, Ordering::Relaxed);
+        }
+        again
+    }
+
+    /// Whether the type of `key` was written again at or before the version said last, since
+    /// it was said.
+    pub(crate) fn type_written_again(&self, key: ComponentKey) -> bool {
+        self.stores
+            .get(key.index())
+            .is_some_and(|slot| slot.0.again.load(Ordering::Relaxed))
+    }
+
+    /// Whether something was written at or before the version said last, since it was said.
+    pub(crate) fn written_again(&self) -> bool {
+        self.told.0.again.load(Ordering::Relaxed)
+    }
+
+    /// The structure of the world is said up to `version`: a later write at that version or
+    /// before is noted.
+    pub(crate) fn mark_told(&self, version: u64) {
+        let told = &self.told.0;
+        told.past
+            .store(version.saturating_add(1), Ordering::Relaxed);
+        // The marks of the types, cleared only after a telling that said a write again: a
+        // walk of the types in that rare case alone.
+        if told.again.load(Ordering::Relaxed) {
+            for slot in &self.stores {
+                if slot.0.again.load(Ordering::Relaxed) {
+                    slot.0.again.store(false, Ordering::Relaxed);
+                }
+            }
+            told.again.store(false, Ordering::Relaxed);
+        }
     }
 }
 

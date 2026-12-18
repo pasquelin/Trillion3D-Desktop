@@ -35,7 +35,7 @@ mod decide;
 mod rest;
 mod wake;
 
-pub(crate) use decide::{AwakeSystems, ImagesWanted, SleepRule};
+pub(crate) use decide::{AWAKE_NAMES_SAID, AwakeBy, AwakeSystems, ImagesWanted, SleepRule};
 pub(crate) use rest::Rest;
 pub use rest::{RestArming, arm_at_rest, at_rest, drains_refused, rest_turns};
 pub(crate) use wake::{

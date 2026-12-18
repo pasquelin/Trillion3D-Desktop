@@ -37,6 +37,14 @@ const PLAYER: &str = r#"{
 }
 "#;
 
+/// The arguments of the command line `read` refused: the code of each and its rank.
+fn refused_arguments(read: &t3dd_settings::file::CommandLineRead) -> Vec<(String, u32)> {
+    read.errors
+        .iter()
+        .map(|error| (error.code.to_string(), error.argument))
+        .collect()
+}
+
 #[test]
 fn player_file_reads_every_form() {
     let index = index();
@@ -268,11 +276,7 @@ fn command_line_reads_values_facts_and_files() {
             (String::from("shadow.atlas_size"), EntryValue::Auto, 7),
         ]
     );
-    let refused: Vec<_> = read
-        .errors
-        .iter()
-        .map(|error| (error.code.to_string(), error.argument))
-        .collect();
+    let refused = refused_arguments(&read);
     assert_eq!(
         refused,
         [
@@ -811,11 +815,7 @@ fn a_wrong_argument_has_its_own_code() {
         &index,
         &own(),
     );
-    let refused: Vec<_> = read
-        .errors
-        .iter()
-        .map(|error| (error.code.to_string(), error.argument))
-        .collect();
+    let refused = refused_arguments(&read);
     assert_eq!(
         refused,
         [

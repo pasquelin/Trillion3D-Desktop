@@ -233,6 +233,30 @@ pub struct CallSite<'a> {
     /// Where a command whose end is an event notes it (`ControlCtx::end_on_event`): open at the
     /// gate only, for a command that declares an `ending`.
     pub(crate) ending: EndingSlot,
+    /// What the holder of the boundary lends the handlers of its track for the call
+    /// (`BoundaryInput::owner_state`; docs/design/commandes.md, amendment 38 point 1): present at
+    /// node 1 only, for the calls of the surfaces, the plans of their dry runs and the commands
+    /// the systems sent; absent everywhere else (the gate, its plans, a read at node 2, the end
+    /// of a job applied at the boundary, a job, node S2 and its plans, the steps of a batch).
+    /// This crate never reads it.
+    pub(crate) owner_state: Option<&'a mut (dyn Any + Send)>,
+    /// Where a handler holds its answer (`CallSite::hold_answer`): lent at node 1 only, for a
+    /// call of a surface applied there; absent everywhere else.
+    pub(crate) hold: Option<HoldLend<'a>>,
+}
+
+/// The table of the answers held of a track, lent to a call applied at its boundary, and where
+/// the call notes the place it takes (docs/design/commandes.md, amendment 38 point 2 (a)): the
+/// boundary hands its envelope over to that place once the handler answered.
+pub(crate) struct HoldLend<'a> {
+    /// The answers the track holds now: where the handler takes its place, or finds the one it
+    /// took at a run before.
+    pub(crate) table: &'a mut crate::boundary::HeldAnswers,
+    /// The receipt the handler took, if it held its answer.
+    pub(crate) asked: &'a mut Option<crate::boundary::HeldCall>,
+    /// The place the call took at a run before, kept on its envelope (`Envelope::held_place`):
+    /// found again in constant time, and noted when the call takes one.
+    pub(crate) place: &'a mut Option<u32>,
 }
 
 /// Where a handler notes that the end of its call is an event.
@@ -294,6 +318,38 @@ impl<'a> CallSite<'a> {
     pub fn handed(&mut self) -> Option<&mut (dyn Any + Send)> {
         self.prepared.as_deref_mut()?.handed.as_deref_mut()
     }
+
+    /// Holds the answer of this call, to give it later at the boundary of its track
+    /// (`TrackCommands::answer_held`; docs/design/commandes.md, amendments 38 point 2 and 40
+    /// point 1): once the handler answers, its envelope goes out `pending`, recorded at its rank
+    /// and marked that its answer follows, and a new envelope of the same call, which keeps its
+    /// arguments and the result the handler wrote, waits in a place of the table of the track.
+    /// The receipt names the call and its place; a second hold of the same call, at the same run
+    /// or at a run again at the next boundary, gives the same receipt and the same place. A
+    /// handler that fails, goes on as a job, or answers without asking at its last run gives the
+    /// place back: its receipt then names no call held. Refused with `command.busy`, worth
+    /// retrying, when every place the opener of the track asked is taken; with
+    /// `command.unavailable`, never worth retrying, on a track opened without a place, and off
+    /// the boundary of a track (a plan, a job, the gate, node S2, a command a system sent), where
+    /// no call is held. No allocation, no lock.
+    pub fn hold_answer(&mut self) -> Result<crate::boundary::HeldCall, CommandError> {
+        let Some(hold) = self.hold.as_mut().filter(|hold| hold.table.has_places()) else {
+            return Err(CommandError::new(
+                codes::UNAVAILABLE,
+                t3dd_base::message!(
+                    "only a call applied at the boundary of a track opened with places for answers held holds its answer"
+                ),
+            ));
+        };
+        let place = hold
+            .table
+            .take_for(self.invocation, *hold.place)
+            .ok_or_else(|| self.registry.busy(self.track))?;
+        *hold.place = Some(place);
+        let held = crate::boundary::HeldCall::new(self.invocation, place);
+        *hold.asked = Some(held);
+        Ok(held)
+    }
 }
 
 /// What an `observe` handler receives: reads only.
@@ -329,6 +385,43 @@ impl<'a> ObserveCtx<'a> {
     /// The scopes of the caller: a plan says what the call would do for this caller.
     pub fn caller_grants(&self) -> crate::endpoint::Grants {
         self.site.grants
+    }
+
+    /// What the holder of the boundary of the track lends its handlers, to read
+    /// (docs/design/commandes.md, amendment 38 point 1): present when node 1 runs this handler,
+    /// the plan of a dry run judged there included; absent everywhere else (a read at node 2,
+    /// the gate and its plans, a job, node S2 and its plans, the steps of a batch).
+    pub fn owner_state(&self) -> Option<&(dyn Any + Send)> {
+        self.site.owner_state.as_deref()
+    }
+
+    /// Answers this call when a condition of the module holds on its topics, or at the end of
+    /// a bounded wait (docs/design/commandes.md, amendment 40 point 3, amendment 41 point 1):
+    /// what an `observe`, `immediate` command gives back in place of its answer. The wait is
+    /// held by the endpoint of the caller, as `event.read` with a duration, no thread blocked:
+    /// counted among the readers of each of its topics (never among their subscriptions), then
+    /// among the waits of the sorter; the level of the sorter read; then the condition judged
+    /// on the state the module published (`TopicCondition::holds`). True, the answer is written
+    /// in `out` at once (`Applied::Done`). Otherwise the module is asked to publish again
+    /// (`TopicCondition::nudge`) and the call answers `pending`, its answer to follow: judged on
+    /// each event of its topics (`met`), again on the state after a gap, and at its deadline,
+    /// where it answers what it reads, never a failure. A caller that cannot wait, a wait of no
+    /// length, or a call without a source to hold the wait, has the answer of the state now.
+    /// `wait_ms` is bounded by `event.read_wait_max_ms`; the waits of a source by
+    /// `command.max_waiting_calls` (full: `command.busy`). Off any frame: the topics are copied
+    /// into the wait.
+    pub fn wait_on_topics(
+        &mut self,
+        wait: crate::events::TopicWait<'_>,
+        out: &mut dyn t3dd_reflect::Reflect,
+    ) -> Result<crate::decl::Applied, CommandError> {
+        let site = &mut self.site;
+        site.registry.wait_on_topics(
+            site.source.as_deref_mut(),
+            (site.invocation, site.track),
+            wait,
+            out,
+        )
     }
 }
 
@@ -366,6 +459,14 @@ impl<'a> ControlCtx<'a> {
     /// gate: the same for a command applied at once, at a boundary or at node S2.
     pub fn caller_grants(&self) -> crate::endpoint::Grants {
         self.site.grants
+    }
+
+    /// What the holder of the boundary of the track lends its handlers for the call, to write
+    /// (docs/design/commandes.md, amendment 38 point 1): present at node 1 (a call of a surface,
+    /// a command a system sent), absent everywhere else (the gate, a job, node S2, a batch).
+    /// The handler knows its type and reads it by `downcast_mut`.
+    pub fn owner_state(&mut self) -> Option<&mut (dyn Any + Send)> {
+        self.site.owner_state.as_deref_mut()
     }
 
     /// Notes that the end of this call is an event (docs/design/commandes.md, amendment 44

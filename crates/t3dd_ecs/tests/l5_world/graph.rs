@@ -318,6 +318,24 @@ fn sized(base: Setup) -> Outcome<Vec<(Setup, Sight)>> {
         .collect()
 }
 
+/// Each world of `expected` (`sized`) played on one runner of `workers` workers, the order of
+/// its tasks mixed by `seed`: the same world as the one expected, at each size.
+fn same_sized(expected: &[(Setup, Sight)], workers: u32, seed: Option<u64>) -> Outcome {
+    let mut runner = Runner::mixed(workers, seed)?;
+    for (base, expected) in expected {
+        let mut setup = *base;
+        setup.workers = workers;
+        setup.seed = seed;
+        assert_eq!(
+            played(&mut runner, setup, STEPS)?,
+            *expected,
+            "{workers} workers, seed {seed:?}, {} rows",
+            setup.shape.rows
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn same_world_any_machine() -> Outcome {
     let expected = sized(setup(1))?;
@@ -327,18 +345,7 @@ fn same_world_any_machine() -> Outcome {
         .into_iter()
         .chain((0..10).map(|seed| (8, Some(seed))));
     for (workers, seed) in machines {
-        let mut runner = Runner::mixed(workers, seed)?;
-        for (base, expected) in &expected {
-            let mut setup = *base;
-            setup.workers = workers;
-            setup.seed = seed;
-            assert_eq!(
-                played(&mut runner, setup, STEPS)?,
-                *expected,
-                "{workers} workers, seed {seed:?}, {} rows",
-                setup.shape.rows
-            );
-        }
+        same_sized(&expected, workers, seed)?;
     }
     Ok(())
 }
@@ -348,17 +355,7 @@ fn same_world_zero_workers() -> Outcome {
     let expected = sized(setup(0))?;
     // The same world at 0, then at 1 and 8 workers.
     for workers in [0, 1, 8] {
-        let mut runner = Runner::start(workers)?;
-        for (base, expected) in &expected {
-            let mut setup = *base;
-            setup.workers = workers;
-            assert_eq!(
-                played(&mut runner, setup, STEPS)?,
-                *expected,
-                "{workers} workers, {} rows",
-                setup.shape.rows
-            );
-        }
+        same_sized(&expected, workers, None)?;
     }
     Ok(())
 }
@@ -393,17 +390,7 @@ fn regroup_same_any_machine() -> Outcome {
     base.shape.mix = Mix::Groups;
     let expected = sized(base)?;
     for workers in [1, 8] {
-        let mut runner = Runner::start(workers)?;
-        for (base, expected) in &expected {
-            let mut setup = *base;
-            setup.workers = workers;
-            assert_eq!(
-                played(&mut runner, setup, STEPS)?,
-                *expected,
-                "{workers} workers, {} rows",
-                setup.shape.rows
-            );
-        }
+        same_sized(&expected, workers, None)?;
     }
     Ok(())
 }

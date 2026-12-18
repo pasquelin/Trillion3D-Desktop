@@ -3,7 +3,7 @@
 //! its fields once and writes them and reads them back in that order, a word each (an array of
 //! counts, a word per count, a rate in two words, an absent part in as many absent words).
 
-use t3dd_base::Rate;
+use t3dd_base::{NAME_KEY_MAX_BYTES, NameKey, Rate};
 
 use crate::clock::{ClockMode, StepMode};
 use crate::clock_source::ClockSourceKind;
@@ -185,6 +185,44 @@ impl Words for Rate {
     }
 }
 
+/// Fixed (format): the bytes of a word.
+const WORD_BYTES: usize = 8;
+
+/// A short name, its bytes in place, zeros after its text, eight to a word: no text, no heap.
+impl Words for NameKey {
+    /// Fixed (format): the words its bytes fill.
+    const LEN: usize = NAME_KEY_MAX_BYTES.div_ceil(WORD_BYTES);
+    /// Its first byte, a letter or a zero, never fills a word with ones.
+    const FIRST_BOUNDED: bool = true;
+
+    fn put(&self, out: &mut WordsOut<'_>) {
+        let bytes = self.padded_bytes();
+        for chunk in bytes.chunks(WORD_BYTES) {
+            let mut word = [0u8; WORD_BYTES];
+            word[..chunk.len()].copy_from_slice(chunk);
+            out.put(u64::from_le_bytes(word));
+        }
+    }
+
+    fn take(words: &mut WordsIn<'_>) -> Self {
+        Self::take_some(words).unwrap_or(crate::conductor::MAIN_OUTPUT)
+    }
+
+    fn take_some(words: &mut WordsIn<'_>) -> Option<Self> {
+        let mut bytes = [0u8; NAME_KEY_MAX_BYTES];
+        // Every word taken, in their order, whether they name a key or not.
+        for chunk in bytes.chunks_mut(WORD_BYTES) {
+            let word = words.take().to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+        let used = bytes
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(bytes.len());
+        NameKey::new(core::str::from_utf8(&bytes[..used]).ok()?).ok()
+    }
+}
+
 /// Counts by kind, a word each, in their order.
 impl<const N: usize> Words for [u64; N] {
     const LEN: usize = N;
@@ -272,6 +310,7 @@ choice_words!(
     super::RoleWord => super::RoleWord::Authority,
     super::StateWord => super::StateWord::Awake,
     super::DueWord => super::DueWord::Now,
+    super::HoldWord => super::HoldWord::Free,
     StepMode => StepMode::Fixed,
     ClockMode => ClockMode::Realtime,
     WaitMethod => WaitMethod::Park,

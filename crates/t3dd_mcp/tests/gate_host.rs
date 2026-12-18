@@ -79,7 +79,9 @@ pub struct Number {
 pub mod relay {
     use std::sync::atomic::Ordering;
 
-    use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan};
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, ObserveCtx, Plan,
+    };
 
     use super::{Number, Relayed, Text, ValueArgs};
 
@@ -143,6 +145,32 @@ pub mod relay {
         Ok(Plan::default())
     }
 
+    /// Hold the answer at the boundary of the main track, for the test to give later.
+    ///
+    /// Its receipt is kept in the cell the boundary lends; the value is left in the result held.
+    #[command(name = "relay.answer.wait", effect = control, example(args = r#"{"value": 1}"#))]
+    fn held_later(
+        args: &ValueArgs,
+        result: &mut Relayed,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let held = ctx.site().hold_answer()?;
+        result.value = args.value;
+        if let Some(cell) = ctx
+            .owner_state()
+            .and_then(|state| state.downcast_mut::<super::HeldReceipt>())
+        {
+            cell.0 = Some(held);
+        }
+        Ok(Applied::Pending)
+    }
+
+    /// What `relay.answer.wait` would change.
+    #[plan]
+    fn held_later_plan(_args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
     /// Give the value back in a job, stepped by the test.
     #[command(name = "relay.value.run", effect = observe, phase = background,
               example(args = r#"{"value": 1}"#))]
@@ -198,6 +226,15 @@ use t3dd_command::{EVENT_READ, EVENT_SUBSCRIBE, JOB_CANCEL, JOB_WAIT, SESSION_IN
 
 /// [`registry`] under the settings of the commands `settings`.
 fn registry_with(settings: &CommandSettingsValues) -> Outcome<(Arc<Registry>, Boundary)> {
+    registry_holding(settings, 0)
+}
+
+/// [`registry_with`], its main track opened with `held_places` places for the answers its
+/// handlers hold, as the loop opens its tracks.
+fn registry_holding(
+    settings: &CommandSettingsValues,
+    held_places: usize,
+) -> Outcome<(Arc<Registry>, Boundary)> {
     let mut builder = RegistryBuilder::new(
         DIRECTORY,
         settings,
@@ -210,7 +247,7 @@ fn registry_with(settings: &CommandSettingsValues) -> Outcome<(Arc<Registry>, Bo
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&relay::SET)?;
     let registry = Arc::new(builder.freeze()?);
-    let boundary = Boundary::open(&registry)?;
+    let boundary = Boundary::open(&registry, held_places)?;
     registry.set_runner(Box::new(Arc::clone(&boundary.jobs)));
     Ok((registry, boundary))
 }
@@ -224,10 +261,14 @@ struct Boundary {
 }
 
 impl Boundary {
-    /// The main track of `registry`, opened.
-    fn open(registry: &Registry) -> Outcome<Self> {
+    /// The main track of `registry`, opened with `held_places` places for answers held.
+    fn open(registry: &Registry, held_places: usize) -> Outcome<Self> {
         Ok(Self {
-            lot: TestServiceLot::open_with(registry, vec![Box::new(OpenDocuments::default())])?,
+            lot: TestServiceLot::open_holding(
+                registry,
+                vec![Box::new(OpenDocuments::default())],
+                held_places,
+            )?,
             jobs: Arc::default(),
         })
     }
@@ -2842,5 +2883,62 @@ fn a_marked_answer_by_the_boundary_waits_for_its_end_through_the_plan_b() -> Out
     assert_eq!(envelope["status"], "done", "{answer}");
     assert_eq!(envelope["result"]["player"], 1, "{answer}");
     assert!(envelope.get("answer_follows").is_none(), "{answer}");
+    Ok(())
+}
+
+/// The cell the boundary of the tests lends the handlers of the main track, as the loop lends
+/// the cell of control of a track: the receipt of the last call `relay.answer.wait` held.
+#[derive(Default)]
+struct HeldReceipt(Option<t3dd_command::HeldCall>);
+
+/// The places of answers held the loop asks for each of its tracks. Its one source will be the
+/// loop's, in `t3dd_frame`, once `frame-L6b` opens its tracks holding answers
+/// (`docs/design/commandes/amendements/111.md`, point 10); until then this number stands for it
+/// here and as `LOOP_PLACES` in the tests of `t3dd_command` (`src/tests/held_answers.rs`).
+const LOOP_HELD_PLACES: usize = 2;
+
+/// What the end of a call held writes in its result.
+const GIVEN_LATER: u32 = 9;
+
+#[test]
+fn held_answer_reaches_an_mcp_client() -> Outcome {
+    let (registry, mut boundary) = registry_holding(&command_settings(), LOOP_HELD_PLACES)?;
+    let gate = gate(&registry)?;
+    let caller = cancellable_call(
+        &gate,
+        HeldLaterCommand::NAME,
+        value_args(1),
+        &Arc::default(),
+    );
+    // The boundary that applies the call holds its answer: its `pending`, marked, is never the
+    // answer.
+    let mut cell = HeldReceipt::default();
+    until("the call held at the boundary", || {
+        boundary.lot.run_boundary_lending(&registry, &mut cell);
+        cell.0.is_some()
+    })?;
+    let held = cell.0.ok_or("the receipt")?;
+    // Two boundaries later, its holder gives it, before the boundary of the step: the client has
+    // its end.
+    boundary.lot.run_boundary_lending(&registry, &mut cell);
+    boundary.lot.run_boundary_lending(&registry, &mut cell);
+    assert!(!caller.is_finished(), "answered before its end");
+    boundary.lot.answer_held(
+        &registry,
+        held,
+        t3dd_command::HeldEnd {
+            outcome: t3dd_command::HeldOutcome::Done,
+            write: &mut |result| {
+                if let Some(relayed) = t3dd_reflect::value_as_mut::<Relayed>(result) {
+                    relayed.value = GIVEN_LATER;
+                }
+            },
+        },
+    )?;
+    let answer = json_of(&joined(caller, "the answer held")?)?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(answer["result"]["value"], GIVEN_LATER, "{answer}");
+    assert!(answer.get("answer_follows").is_none(), "{answer}");
+    assert_eq!(gate.unclaimed_envelopes(), 0);
     Ok(())
 }

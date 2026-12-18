@@ -47,12 +47,14 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, f
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::BoundedQueue;
+use t3dd_frame::conductor::ImageInput;
 use t3dd_journal::journal;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::{
-    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch,
+    BatchKind, BatchList, DeclaredEntry, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts,
+    KeptBatch, NativeBatch,
 };
 use crate::device::GpuDevice;
 #[cfg(test)]
@@ -69,11 +71,22 @@ use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
 use crate::tape::cut::PassKinds;
 use crate::tape::recorder::CommandTape;
+use crate::timing::NumberedImage;
+use crate::verify::entry::{BACKGROUND_ENTRY, LIST_ENTRY, declare_tape, entry_full, fits};
 use crate::watch::image_thread;
 
 /// The node that submits the batches of an image (§3.11), exclusive, after the encoding. It
 /// holds its device through the gate of the image only, for the time of its run: the gate
 /// closed, it does nothing.
+///
+/// In an image of the conductor, it notes the image with each submission, for the ranges of
+/// timing (`docs/design/gpu.md` §3.21): its output (the place of the stage and the generation
+/// of the place: the stage for its whole life, whatever node submits for it, never one that
+/// took the place after) and the number the conductor gave it. It deposits in the image the
+/// time of the card of the last image of the same output the service point timed
+/// (`ImageInput::gpu_ns`, which feeds `FrameLoad::gpu_ns`): an image some images in flight
+/// back, never a wait for the card; empty before the first one timed and while
+/// `gpu.timing.scopes` is `off` (the conductor empties it at each image).
 #[derive(Debug)]
 pub struct SubmitTask {
     access: ImageAccess,
@@ -92,11 +105,22 @@ impl ExclusiveTask for SubmitTask {
     fn run(
         &self,
         _ctx: &TaskContext<'_>,
-        _input: &mut dyn RunInput,
+        input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        if let Some(device) = self.access.enter() {
-            device.submit_image();
-        }
+        let Some(device) = self.access.enter() else {
+            return Ok(ExclusiveOutcome::Continue);
+        };
+        let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() else {
+            device.submit_image(None);
+            return Ok(ExclusiveOutcome::Continue);
+        };
+        let image = NumberedImage {
+            output: input.output().to_raw(),
+            generation: input.output_generation(),
+            number: input.image,
+        };
+        device.submit_image(Some(image));
+        input.gpu_ns = device.image_gpu_ns(image.output_key());
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -173,6 +197,10 @@ struct TicketCase {
     /// The code of its refusal, its rank in `codes::ALL`, written before the word says
     /// `REFUSED`: one atomic word, which no reader can hold against a later writer.
     refusal: AtomicU32,
+    /// The declared entry of its submission (`docs/design/gpu.md` amendment 79 line 1): filled
+    /// by the thread that took the case, exchanged with the list of its queue as it leaves.
+    /// Reserved only when something reads it.
+    entry: AtomicRefCell<DeclaredEntry>,
 }
 
 /// The rank of `code` in `codes::ALL`, to keep in one atomic word; past the list for a code
@@ -216,6 +244,9 @@ struct CaseLoad {
     /// nothing on it has any.
     case_roles: u32,
     parts: Vec<u32>,
+    /// The image the list carries, noted for the ranges of timing once its drainer has its
+    /// value.
+    image: Option<NumberedImage>,
 }
 
 /// A case of image of a native queue: the image that holds the region `r` of the upload ring
@@ -302,7 +333,15 @@ impl BackgroundWork {
     /// (`gpu.images_in_flight_capacity`) with a list of `max_per_queue` places each
     /// (`gpu.pools.max_per_queue`) and `kept_tapes` kept entries (`gpu.kept.max_tapes`),
     /// `max_per_queue` cases of ticket, and a queue of `max_per_queue` + `images` places.
-    pub(crate) fn new(natives: u32, max_per_queue: u32, kept_tapes: u32, images: u32) -> Self {
+    /// Each list declares its passes in an entry of `entry` places (`verify::entry::declared_entry_places`),
+    /// each case of ticket in an entry of `background` places
+    /// (`verify::entry::background_entry_places`).
+    pub(crate) fn new(
+        natives: u32,
+        max_per_queue: u32,
+        (kept_tapes, entry, background): (u32, EntryPlaces, EntryPlaces),
+        images: u32,
+    ) -> Self {
         let places = |count: u32| NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN);
         let free_tickets = || {
             let free = BoundedQueue::new(places(max_per_queue));
@@ -316,10 +355,12 @@ impl BackgroundWork {
             word: AtomicU64::new(0),
             generation: AtomicU32::new(0),
             refusal: AtomicU32::new(code_rank(codes::QUEUE_BUSY)),
+            entry: AtomicRefCell::new(DeclaredEntry::with_places(background)),
         };
         let case = || ImageCase {
             load: AtomicRefCell::new(CaseLoad {
-                list: BatchList::with_places(widen(max_per_queue), widen(kept_tapes)),
+                list: BatchList::with_places(widen(max_per_queue), widen(kept_tapes))
+                    .declaring(entry),
                 waits: [NativeWait {
                     queue: NativeQueue(0),
                     value: 0,
@@ -327,6 +368,7 @@ impl BackgroundWork {
                 count: 0,
                 case_roles: 0,
                 parts: Vec::with_capacity(widen(kept_tapes)),
+                image: None,
             }),
             word: AtomicU64::new(0),
             owed: AtomicU8::new(0),
@@ -461,8 +503,9 @@ impl GpuDevice {
     }
 
     /// Submits the batches and the kept forms of the image in progress, one submission per
-    /// native queue: no wait, no allocation.
-    pub(crate) fn submit_image(&self) {
+    /// native queue: no wait, no allocation. Each submission notes `image`, the image of the
+    /// conductor it carries, for the ranges of timing.
+    pub(crate) fn submit_image(&self, image: Option<NumberedImage>) {
         let work = &self.image;
         // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
         let region = work.region.load(Ordering::Relaxed);
@@ -538,10 +581,14 @@ impl GpuDevice {
             let (count, cases) =
                 self.this_image_waits(&tapes, queue, (&values, deposited), (&mut waits, count));
             let waits = waits.get(..count).unwrap_or(&[]);
-            match self.send(queue, region, list, (waits, cases), &notes) {
+            self.declare_waits(&tapes, list, &values);
+            match self.send(queue, region, list, (waits, cases), (&notes, image)) {
                 Sent::Value(value) => {
                     if let Some(sent) = values.get_mut(widen(queue.0)) {
                         *sent = Some(value);
+                    }
+                    if let Some(image) = image {
+                        self.timing.note_image(queue, value, image);
                     }
                 }
                 Sent::Deposited => deposited |= queue_bit(queue),
@@ -611,6 +658,9 @@ impl GpuDevice {
                 Some(block.saturating_sub(first)),
             );
             if !batch.is_empty() {
+                if encoded.refused.is_none() && !self.declare_block(list, block) {
+                    work.refuse(codes::TABLE_FULL);
+                }
                 work.push_or_discard(self, list, batch, Some(codes::TABLE_FULL));
             }
         }
@@ -619,6 +669,134 @@ impl GpuDevice {
                 self.push_noted(list, notes, (queue_at(rank), cursor), None);
             }
         }
+    }
+
+    /// Sends `list` on `queue` after `waits`, the one path every list takes to its native queue:
+    /// judged first by the strict verifier when it tracks (`docs/design/gpu.md` amendment 77
+    /// line 6 (a)), then sent, then written into its state with the value received, or its
+    /// state given back as it was.
+    ///
+    /// # Errors
+    ///
+    /// What the verifier refuses (`gpu.cut_missing`, `gpu.layout_mismatch`), nothing sent and
+    /// the list discarded, as the realization discards a list it refuses; `gpu.queue_busy` while
+    /// another queue holds its state, the list left as it was, to go again; what the realization
+    /// refuses, the list discarded by it.
+    pub(crate) fn submit_list(
+        &self,
+        queue: NativeQueue,
+        list: &mut BatchList,
+        waits: &[NativeWait],
+    ) -> Result<u64, GpuError> {
+        let judged = match self.verify.judge(self.queues(), list) {
+            Ok(judged) => judged,
+            // Refused while another queue held the state: its holder rereads, never this one.
+            Err(GpuError::QueueBusy) => return Err(GpuError::QueueBusy),
+            Err(error) => {
+                // Discarded as the realization discards a list it refuses: whoever sent it, a
+                // deposit drained included, finds it empty, its cases and its kept forms given
+                // back. A batch of another device or generation is never in a list of the layer.
+                let _ = self.backend_ref().discard(list);
+                // Refused after holding the state, given back: a list another queue deposited
+                // meanwhile is read again now, as after a send.
+                if self.verify.take_contended() {
+                    self.reread_every_queue();
+                }
+                return Err(error);
+            }
+        };
+        let sent = self.backend_ref().submit(queue, list, waits);
+        if let (Some(judged), Ok(value)) = (judged, &sent) {
+            judged.sent(*value);
+        }
+        // A list refused while the state was held waits behind its token: reread now.
+        if self.verify.take_contended() {
+            self.reread_every_queue();
+        }
+        sent
+    }
+
+    /// Declares in the entry of `list` the tapes of the block `block`, in the order of its
+    /// encoding: `false` when the entry is full (`gpu.table_full`). Nothing when the entry is
+    /// not reserved (nobody reads it).
+    fn declare_block(&self, list: &mut BatchList, block: u32) -> bool {
+        let entry = list.declared_mut();
+        if !entry.reserved() {
+            return true;
+        }
+        let work = &self.image;
+        let Some(tapes) = work.lent() else {
+            return true;
+        };
+        let mut full = None;
+        let declared = work.blocks.write(block, |case| {
+            case.each_tape(self, &tapes, &mut |tape, head| {
+                full = declare_tape(entry, tape, head, self).err();
+                full.is_none()
+            })
+        });
+        match (declared, full) {
+            (Ok(true), _) => true,
+            (_, Some(full)) => {
+                entry_full(full, entry, LIST_ENTRY);
+                false
+            }
+            // The block not found: refused all the same, never judged in part.
+            (_, None) => false,
+        }
+    }
+
+    /// Writes into the entry of `list` its waits by logical queue (`docs/design/gpu.md`
+    /// amendment 77 line 4): for each logical queue with a pass in it, each queue it waits for
+    /// by value, or in this image at the value its list received (`values`, per native queue);
+    /// a queue folded on the same native queue, `SAME_QUEUE`; a list of this image deposited
+    /// elsewhere, its value left at zero, read when the deposit leaves (`finish_case_waits`).
+    fn declare_waits(
+        &self,
+        tapes: &ImageTapes,
+        list: &mut BatchList,
+        values: &[Option<u64>; QueueRole::COUNT],
+    ) {
+        let queues = self.queues();
+        let entry = list.declared_mut();
+        let present = entry.queues();
+        for on in QueueRole::ALL
+            .into_iter()
+            .filter(|on| present & (1 << on.rank()) != 0)
+        {
+            for of in QueueRole::ALL.into_iter().filter(|of| *of != on) {
+                let by_value = tapes.wait_value(on, of);
+                let this_image = tapes.holds(of) && tapes.waits_this_image(on, of);
+                if by_value == 0 && !this_image {
+                    continue;
+                }
+                let value = if this_image {
+                    values
+                        .get(widen(queues.native(of).0))
+                        .copied()
+                        .flatten()
+                        .unwrap_or(0)
+                        .max(by_value)
+                } else {
+                    by_value
+                };
+                entry.add_wait(DeclaredWait::between(queues, on, of, value));
+            }
+        }
+    }
+
+    /// Gives the waits of the entry of `list` left at zero (a list of the image deposited on
+    /// another queue) the values `waits` holds for their native queue as the deposit leaves.
+    fn finish_case_waits(&self, list: &mut BatchList, waits: &[NativeWait]) {
+        let queues = self.queues();
+        list.declared_mut().finish_waits(|of| {
+            let native = queues.native(of);
+            waits
+                .iter()
+                .filter(|wait| wait.queue == native)
+                .map(|wait| wait.value)
+                .max()
+        });
     }
 
     /// Pushes into `list`, from `cursor`, the kept forms of `notes` on `queue` that come before
@@ -649,6 +827,21 @@ impl GpuDevice {
                 continue;
             };
             work.push_kept_or_discard(self, list, &form, Some(codes::TABLE_FULL));
+            // Its declared entry, made once with the form, beside it in the order of the list.
+            if list.declared_mut().reserved() {
+                let appended = self
+                    .kept_entry_of(note.part)
+                    .map(|entry| list.declared_mut().append(&entry));
+                match appended {
+                    Some(Ok(())) => {}
+                    Some(Err(full)) => {
+                        entry_full(full, list.declared_mut(), LIST_ENTRY);
+                        work.refuse(codes::TABLE_FULL);
+                    }
+                    // Never: a kept form is made with its entry whenever an entry is read.
+                    None => work.refuse(codes::TABLE_FULL),
+                }
+            }
         }
     }
 
@@ -704,7 +897,7 @@ impl GpuDevice {
         region: u32,
         list: &mut BatchList,
         (waits, cases): (&[NativeWait], u32),
-        notes: &[KeptNote],
+        (notes, image): (&[KeptNote], Option<NumberedImage>),
     ) -> Sent {
         let work = &self.image;
         let behind = self
@@ -714,9 +907,9 @@ impl GpuDevice {
         if behind || cases != 0 {
             // A deposit left after the drain (its token held, or a case it waits for not
             // written yet), or a list it waits for deposited: the list goes behind it.
-            return self.deposit_or_refuse(queue, region, list, (waits, cases), notes);
+            return self.deposit_or_refuse(queue, region, list, (waits, cases), (notes, image));
         }
-        match self.backend_ref().submit(queue, list, waits) {
+        match self.submit_list(queue, list, waits) {
             Ok(value) => {
                 // The cuts owed published once the list took its place, before anything reads
                 // the value of the image.
@@ -729,7 +922,7 @@ impl GpuDevice {
             }
             // The token held: the batches wait behind it, never thrown.
             Err(GpuError::QueueBusy) => {
-                self.deposit_or_refuse(queue, region, list, (waits, cases), notes)
+                self.deposit_or_refuse(queue, region, list, (waits, cases), (notes, image))
             }
             Err(error) => {
                 work.discard_list(self, list);
@@ -747,9 +940,9 @@ impl GpuDevice {
         region: u32,
         list: &mut BatchList,
         waits: (&[NativeWait], u32),
-        notes: &[KeptNote],
+        carried: (&[KeptNote], Option<NumberedImage>),
     ) -> Sent {
-        if self.deposit_image(queue, region, list, waits, notes) {
+        if self.deposit_image(queue, region, list, waits, carried) {
             Sent::Deposited
         } else {
             let work = &self.image;
@@ -804,9 +997,9 @@ impl GpuDevice {
         self.drain_deposits(main);
         let waits = waits.get(..count).unwrap_or(&[]);
         if deposited == 0 {
-            self.send(main, region, list, (waits, 0), &[]);
+            self.send(main, region, list, (waits, 0), (&[], None));
         } else {
-            self.deposit_or_refuse(main, region, list, (waits, deposited), &[]);
+            self.deposit_or_refuse(main, region, list, (waits, deposited), (&[], None));
         }
     }
 
@@ -856,7 +1049,7 @@ impl GpuDevice {
         region: u32,
         list: &mut BatchList,
         (waits, case_roles): (&[NativeWait], u32),
-        notes: &[KeptNote],
+        (notes, image): (&[KeptNote], Option<NumberedImage>),
     ) -> bool {
         let Some(deposits) = self.background.queue(queue) else {
             return false;
@@ -881,6 +1074,7 @@ impl GpuDevice {
             }
             load.count = waits.len();
             load.case_roles = case_roles;
+            load.image = image;
             load.parts.clear();
             for note in notes.iter().filter(|note| note.queue == queue) {
                 // A place per part: never full.
@@ -1070,14 +1264,18 @@ impl GpuDevice {
             count,
             case_roles,
             parts,
+            image,
         } = &mut *load;
+        let image = *image;
         let mut all = *waits;
         let Some(count) = self.read_case_waits(index, *case_roles, &mut all, *count) else {
             // Not ready: it stays at the head, as behind a held token.
             return false;
         };
         let waits = all.get(..count).unwrap_or(&[]);
-        let submitted = self.backend_ref().submit(queue, list, waits);
+        // The waits by case of its entry, read now (`docs/design/gpu.md` amendment 77 line 4).
+        self.finish_case_waits(list, waits);
+        let submitted = self.submit_list(queue, list, waits);
         // Submitted or discarded: the epoch holds the objects its forms name, and each part is
         // let go.
         if !matches!(submitted, Err(GpuError::QueueBusy)) {
@@ -1089,6 +1287,11 @@ impl GpuDevice {
         let word = match submitted {
             Err(GpuError::QueueBusy) => return false,
             Ok(value) => {
+                // The image the deposit carries, noted now that it has its value, in the ring of
+                // the drainer of `queue`: the node may be writing its own at the same time.
+                if let Some(image) = image {
+                    self.timing.note_drained_image(queue, value, image);
+                }
                 self.seal_image_region(queue, index, value);
                 self.arm_submitted(queue, value);
                 value
@@ -1201,8 +1404,19 @@ impl GpuDevice {
                 return Err(deposit);
             }
         }
+        let ticket = deposits.tickets.get(widen(deposit.case));
+        // Its entry leaves with it, exchanged with that of the list, and comes back after: the
+        // case is the deposit's until its word is written.
+        let mut entry = ticket.and_then(|ticket| ticket.entry.try_borrow_mut().ok());
+        if let Some(entry) = entry.as_deref_mut() {
+            core::mem::swap(list.declared_mut(), entry);
+        }
         let waits = deposit.waits.get(..deposit.count).unwrap_or(&[]);
-        let submitted = self.backend_ref().submit(queue, &mut list, waits);
+        let submitted = self.submit_list(queue, &mut list, waits);
+        if let Some(entry) = entry.as_deref_mut() {
+            core::mem::swap(list.declared_mut(), entry);
+        }
+        drop(entry);
         if matches!(submitted, Err(GpuError::QueueBusy)) {
             // The list left as it was: its batch back into the deposit.
             if let Some(batch) = list.drain().next() {
@@ -1211,7 +1425,7 @@ impl GpuDevice {
             return Err(deposit);
         }
         drop(list);
-        let Some(ticket) = deposits.tickets.get(widen(deposit.case)) else {
+        let Some(ticket) = ticket else {
             return Ok(());
         };
         let ring = self.upload_ring();
@@ -1304,6 +1518,7 @@ impl GpuDevice {
             });
         }
         let queue = self.queues().native(role);
+        let waits_given = waits;
         let (waits, count) = self.native_waits(queue, waits)?;
         let deposits = self
             .background
@@ -1319,7 +1534,6 @@ impl GpuDevice {
             return Err(GpuError::QueueBusy);
         };
         let ticket = self.take_ticket(role, queue, deposits, case);
-        let mut batch = NativeBatch::empty(BatchKind::Background, queue);
         // A wait on its own native queue (a logical queue folded on it): the first pass begins
         // with a cut, which the boundary lets the wait go for; the wait is kept all the same, for
         // an empty batch or a first command of another kind (§3.9).
@@ -1338,6 +1552,15 @@ impl GpuDevice {
         let owed = self.image.owed_now(self, queue);
         // One rank at most: never full.
         let _ = cuts.add(0, owed);
+        // Its entry checked to hold it before the encoding, so that a submission it cannot hold
+        // is refused before any batch is made; filled after.
+        if let Err(error) = self.background_fits(deposits, case, tapes, &cuts) {
+            give_encoding_back(tapes);
+            // A place per case: never full.
+            let _ = deposits.free_tickets.push(case);
+            return Err(error);
+        }
+        let mut batch = NativeBatch::empty(BatchKind::Background, queue);
         let report = self
             .backend_ref()
             .encode(tapes, &self.handles(), 0, cuts, &mut batch);
@@ -1348,6 +1571,7 @@ impl GpuDevice {
             return Err(error);
         }
         say_skipped(&report, "a background submission");
+        self.declare_background(deposits, case, (role, tapes, waits_given), &cuts);
         if let Some(lease) = lease {
             ring.give_lease(lease);
         }
@@ -1398,6 +1622,76 @@ impl GpuDevice {
         match self.background_state(ticket) {
             Ok(BackgroundState::Submitted(point)) => Ok(BackgroundSubmit::Submitted(point)),
             _ => Ok(BackgroundSubmit::Queued(ticket)),
+        }
+    }
+
+    /// Checks that the entry of the case of ticket `case` holds the passes of `tapes`, marked by
+    /// `cuts`, before they are encoded (`docs/design/gpu.md` amendment 79 line 1 (d)): counted at
+    /// most, never written. Nothing when the entry is not reserved.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.table_full` when its passes, its accesses or its cuts would not hold, said in the
+    /// journal.
+    fn background_fits(
+        &self,
+        deposits: &QueueDeposits,
+        case: u32,
+        tapes: &[&CommandTape],
+        cuts: &HeadCuts,
+    ) -> Result<(), GpuError> {
+        let Some(entry) = deposits
+            .tickets
+            .get(widen(case))
+            .and_then(|ticket| ticket.entry.try_borrow().ok())
+        else {
+            return Ok(());
+        };
+        if !entry.reserved() {
+            return Ok(());
+        }
+        let head = |rank| cuts.after_of(rank).unwrap_or(PassKinds::NONE);
+        fits(entry.places(), tapes, head).map_err(|full| entry_full(full, &entry, BACKGROUND_ENTRY))
+    }
+
+    /// Declares in the entry of the case of ticket `case` the passes of `tapes`, a background
+    /// submission on `role` after `waits`, once encoded, its tapes marked by `cuts`
+    /// (`docs/design/gpu.md` amendment 79 line 1 (b)), and its waits by logical queue: each queue
+    /// it waits for at its value, `SAME_QUEUE` for one folded on its native queue. Nothing when
+    /// the entry is not reserved. Never full: `background_fits` counted it first.
+    fn declare_background(
+        &self,
+        deposits: &QueueDeposits,
+        case: u32,
+        (role, tapes, waits): (QueueRole, &[&CommandTape], &[TimelinePoint]),
+        cuts: &HeadCuts,
+    ) {
+        let Some(mut entry) = deposits
+            .tickets
+            .get(widen(case))
+            .and_then(|ticket| ticket.entry.try_borrow_mut().ok())
+        else {
+            return;
+        };
+        if !entry.reserved() {
+            return;
+        }
+        entry.clear();
+        for (rank, tape) in (0_u32..).zip(tapes) {
+            let head = cuts.after_of(rank).unwrap_or(PassKinds::NONE);
+            if let Err(full) = declare_tape(&mut entry, tape, head, self) {
+                // Never, the entry counted first: judged as nothing rather than in part.
+                entry_full(full, &entry, BACKGROUND_ENTRY);
+                entry.clear();
+                return;
+            }
+        }
+        let queues = self.queues();
+        for point in waits
+            .iter()
+            .filter(|point| point.value > 0 && point.role != role)
+        {
+            entry.add_wait(DeclaredWait::between(queues, role, point.role, point.value));
         }
     }
 
@@ -1576,6 +1870,14 @@ impl GpuDevice {
     pub(crate) fn image_case_word(&self, queue: NativeQueue, region: u32) -> Option<u64> {
         let case = self.background.queue(queue)?.images.get(widen(region))?;
         Some(case.word.load(Ordering::Acquire))
+    }
+
+    /// For the tests: the cases of ticket of `queue` free.
+    #[cfg(test)]
+    pub(crate) fn free_ticket_cases(&self, queue: NativeQueue) -> usize {
+        self.background
+            .queue(queue)
+            .map_or(0, |deposits| deposits.free_tickets.len())
     }
 }
 
@@ -2090,22 +2392,34 @@ pub(crate) mod tests {
         // The first images settle what is made once.
         for _ in 0..2 {
             encode(&device);
-            device.submit_image();
+            device.submit_image(None);
             assert!(device.take_back_image_tapes().is_some());
         }
         encode(&device);
-        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+        // An image of the conductor: its mark noted with its submission, without allocation.
+        let image = |number| NumberedImage {
+            output: 3,
+            generation: 1,
+            number: t3dd_base::FrameIndex(number),
+        };
+        let counted =
+            t3dd_base::test_support::allocations_of!(|| device.submit_image(Some(image(1))));
         assert_eq!(counted, 0, "the submission allocates nothing");
+        assert_eq!(device.timing.marks().last(), Some(&(main, image(1))));
         assert!(device.take_back_image_tapes().is_some());
-        // The token held: the deposit, then its drain, allocate nothing either.
+        // The token held: the deposit, then its drain, allocate nothing either; the deposit
+        // carries its image, noted by the drain once it has its value.
         reference(&device).hold_token(main, true);
         encode(&device);
-        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+        let counted =
+            t3dd_base::test_support::allocations_of!(|| device.submit_image(Some(image(2))));
         assert_eq!(counted, 0, "the deposit allocates nothing");
+        assert_eq!(device.timing.marks().last(), Some(&(main, image(1))));
         assert!(device.take_back_image_tapes().is_some());
         reference(&device).hold_token(main, false);
         let counted = t3dd_base::test_support::allocations_of!(|| device.drain_every_queue());
         assert_eq!(counted, 0, "the drain allocates nothing");
+        assert_eq!(device.timing.marks().last(), Some(&(main, image(2))));
         assert_eq!(words(&device, each), [1, 2, 3, 4]);
         assert_eq!(refused_images(&device), 0);
         // A kept form between two recorded tapes: resubmitted, closing a block.
@@ -2124,7 +2438,7 @@ pub(crate) mod tests {
                 ],
             );
             encoding.run();
-            let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+            let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image(None));
             if round > 0 {
                 assert_eq!(counted, 0, "a form resubmitted allocates nothing");
             }
@@ -2281,7 +2595,7 @@ pub(crate) mod tests {
         // main queue deposited behind its case, nothing submitted there, the region not sealed.
         reference(&device).hold_token(copy, true);
         let before = device.last_submitted(main);
-        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image(None));
         assert_eq!(counted, 0, "the deposits allocate nothing");
         assert!(device.take_back_image_tapes().is_some());
         assert_eq!(device.image_case_word(copy, 0), Some(PENDING));

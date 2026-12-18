@@ -139,10 +139,40 @@ pub(crate) struct GpuStatus {
     pub(crate) native_table: NativeTableStatus,
     /// The gate of the image of the device, read on it at the call.
     pub(crate) image_gate: ImageGateStatus,
+    /// The validation of the API (`gpu.validate.api`): `off` when not asked, `on` when in force,
+    /// `needs_relaunch` when asked and not in force (the process is to be launched again with
+    /// it); empty without a device. `gpu.validate.status` says the verifier.
+    #[reflect(trusted)]
+    pub(crate) api_validation: String,
+    /// The check of the declared accesses at each submission
+    /// (`gpu.validate.declared_accesses`): `on`, or `off`, an exception the project chose, said
+    /// at the opening too; empty without a device.
+    #[reflect(trusted)]
+    pub(crate) declared_access_check: String,
+    /// The history of the ranges of timing of the card, read on it at the call.
+    pub(crate) timing: TimingHistoryStatus,
     /// The devices of this process kept until its end, their watcher having stopped waiting for
     /// a task of an image that did not leave the gate; read at the call, with or without a
     /// device.
     pub(crate) devices_kept: u64,
+}
+
+/// The history of the ranges of timing of the card, as `gpu.status` says it: read when the
+/// command is called, a snapshot; `gpu.timing.get` says the ranges.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.timing_history_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TimingHistoryStatus {
+    /// Its places now: `gpu.timing.history_images` × `gpu.timing.ranges_per_image`, at most
+    /// `gpu.timing.range_history_bytes` ÷ 56; 0 without a device.
+    pub(crate) places: u64,
+    /// The images it holds now.
+    pub(crate) images_held: u32,
+    /// Whether `gpu.timing.range_history_bytes`, a ceiling of safety, cut the size the
+    /// settings ask: the history reaches less far back than `gpu.timing.history_ms`.
+    pub(crate) capped: bool,
+    /// The sizes that ceiling cut since the opening.
+    pub(crate) cuts: u64,
 }
 
 /// The gate of the image of the device, as `gpu.status` says it: read when the command is
@@ -243,7 +273,7 @@ pub(crate) fn pools_status_of(device: &GpuDevice) -> PoolsStatus {
 
 /// `status`, the copy written at the last change, with what `gpu.status` reads on `device` at the
 /// call. Off the frame: it allocates its lists.
-fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
+pub(crate) fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
     status.retire.waiting_on_views = device.waiting_on_views();
     status.retire.exhausted_slots = device.exhausted_slots();
     let [held_ms, open_batches, open_background, stalls] = device.epoch_reading();
@@ -264,6 +294,21 @@ fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
         reached_epoch: table.reached_epoch,
     };
     status.image_gate = device.gate.reading();
+    device
+        .verify
+        .api_validation_text()
+        .clone_into(&mut status.api_validation);
+    device
+        .verify
+        .declared_access_text()
+        .clone_into(&mut status.declared_access_check);
+    let timing = device.timing_counts();
+    status.timing = TimingHistoryStatus {
+        places: timing.history_places,
+        images_held: timing.images_held,
+        capped: timing.history_capped,
+        cuts: timing.history_cuts,
+    };
     status
 }
 
@@ -650,6 +695,9 @@ impl GpuState {
                 pools: PoolsStatus::default(),
                 native_table: NativeTableStatus::default(),
                 image_gate: ImageGateStatus::default(),
+                api_validation: String::new(),
+                declared_access_check: String::new(),
+                timing: TimingHistoryStatus::default(),
                 devices_kept: 0,
             },
             adapters: AdapterList {
@@ -862,6 +910,41 @@ mod tests {
                 slots: table.slots,
                 spent_slots: 0,
                 reached_epoch: None,
+            }
+        );
+    }
+
+    /// `timing` of `gpu.status` (`docs/design/gpu.md` amendment 75 line 5): the size of the
+    /// history of the ranges, and a ceiling that cuts it said and counted. Fault seen failing:
+    /// the cut said by `gpu.timing.get` alone.
+    #[test]
+    fn the_status_says_the_history_of_the_times_and_its_cuts() {
+        use crate::settings::timing::GpuTimingSettings;
+        let device = device(&DeviceOptions::default());
+        let status = live_status(GpuStatus::default(), &device);
+        assert_eq!(
+            status.timing,
+            TimingHistoryStatus {
+                places: 64_000,
+                images_held: 2_000,
+                capped: false,
+                cuts: 0,
+            }
+        );
+        let resized = device.timing.carry(&GpuTimingSettings {
+            range_history_bytes: 65_536,
+            ..GpuTimingSettings::default()
+        });
+        assert!(resized, "a size asked anew");
+        device.serve_timing();
+        let status = live_status(GpuStatus::default(), &device);
+        assert_eq!(
+            status.timing,
+            TimingHistoryStatus {
+                places: 65_536 / 56,
+                images_held: 65_536 / 56 / 32,
+                capped: true,
+                cuts: 1,
             }
         );
     }

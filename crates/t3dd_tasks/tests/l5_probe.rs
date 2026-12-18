@@ -4,6 +4,7 @@
 //! names the task whose count moved. A task that allocates on purpose is named; a task that
 //! allocates nothing is not, nor a task inside which another ran on the spot and allocated.
 
+mod graph_slot;
 mod l5_common;
 mod l5_graphs;
 

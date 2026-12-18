@@ -792,6 +792,12 @@ impl BridgeDevice {
         (self.table.capacity(), self.table.exhausted())
     }
 
+    /// The slot of this device a word of [`NativeSlot::packed`] names, if its rank is inside the
+    /// table: its generation is checked where it is read.
+    pub fn slot_of_packed(&self, packed: u64) -> Option<NativeSlot> {
+        self.table.slot_of_packed(packed)
+    }
+
     /// `K`: every object retired at this epoch or before is given back at the next release.
     pub fn reached_epoch(&self) -> u64 {
         self.epochs.reached()
@@ -1510,8 +1516,12 @@ pub(crate) mod tests {
             waited += step;
             assert!(waited < FAULT_DELAY, "the GPU never reached {value}");
         }
+        // The feedback, then the floor of the returns it raises a moment after: what a reading of
+        // the device (`completed`, a readback slot) compares.
         let start = std::time::Instant::now();
-        while !opened.device.timelines().feedback_up_to(queue, value) {
+        while !opened.device.timelines().feedback_up_to(queue, value)
+            || opened.device.completed(queue) < value
+        {
             assert!(start.elapsed() < FAULT_DELAY, "no feedback up to {value}");
             std::thread::yield_now();
         }

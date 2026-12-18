@@ -22,14 +22,14 @@ use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{
-    ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHostValues, ModuleState,
-    PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
-    codes,
+    ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues,
+    ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport,
+    ServiceContext, codes,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
 use t3dd_settings::commands::SettingsService;
-use t3dd_tasks::ThreadWatch;
+use t3dd_tasks::{Scheduler, ThreadWatch};
 
 /// The settings of the lingering modules of the tests.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -171,6 +171,38 @@ fn outlived(heard: &mut Heard, commands: &Registry) -> u64 {
         .sum()
 }
 
+/// What the host of a test of a lingering module gives: the host, its registry, what it heard,
+/// its settings service.
+type LingeringParts = (ModuleHost, Arc<Registry>, Heard, SettingsService);
+
+/// The host of the lingering module `module`, asked on, the events of `topic` heard, the margin
+/// `grace_ms`.
+fn lingering(
+    module: &'static PresentModule,
+    scheduler: &Scheduler,
+    topic: &str,
+    grace_ms: u64,
+) -> Outcome<LingeringParts> {
+    let (host, commands) = said_host(&[module], true, scheduler)?;
+    let heard = Heard::of(&commands, &[topic])?;
+    let service = service(grace_ms)?;
+    Ok((host, commands, heard, service))
+}
+
+/// Waits past the margin `grace_ms` from now, the stop just served, then serves
+/// `SERVICE_POINTS_PAST` service points: a thread past its time is then said, or not.
+fn served_past_the_grace(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    service: &mut SettingsService,
+    grace_ms: u64,
+) {
+    assert!(past(Instant::now(), grace_ms));
+    for _ in 0..SERVICE_POINTS_PAST {
+        serve_with(host, ctx, service);
+    }
+}
+
 static CLOSED_SEEN: Lingers = Lingers::new();
 static CLOSED: Lingering = Lingering {
     seen: &CLOSED_SEEN,
@@ -185,9 +217,12 @@ static P_CLOSED: PresentModule = present("closed", &[], &CLOSED);
 fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
     let scheduler = scheduler()?;
     let let_go = CLOSED_SEEN.let_go();
-    let (mut host, commands) = said_host(&[&P_CLOSED], true, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
-    let mut service = service(long_grace_ms()?)?;
+    let (mut host, commands, mut heard, mut service) = lingering(
+        &P_CLOSED,
+        &scheduler,
+        "module.stop_left_over",
+        long_grace_ms()?,
+    )?;
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until_with(
@@ -232,10 +267,9 @@ const SERVICE_POINTS_PAST: usize = 3;
 fn stop_wait_extends_the_grace() -> Outcome {
     let scheduler = scheduler()?;
     let let_go = EXTENDED_SEEN.let_go();
-    let (mut host, commands) = said_host(&[&P_EXTENDED], true, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
     let grace_ms = short_grace_ms()?;
-    let mut service = service(grace_ms)?;
+    let (mut host, commands, mut heard, mut service) =
+        lingering(&P_EXTENDED, &scheduler, "module.stop_left_over", grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until_with(
@@ -247,11 +281,7 @@ fn stop_wait_extends_the_grace() -> Outcome {
     ));
     ask(&host, "linger", false, 3)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
-    let stopped = Instant::now();
-    assert!(past(stopped, grace_ms));
-    for _ in 0..SERVICE_POINTS_PAST {
-        serve_with(&mut host, &mut ctx, &mut service);
-    }
+    served_past_the_grace(&mut host, &mut ctx, &mut service, grace_ms);
     assert_eq!(watched(&commands)?, 1);
     assert_eq!(outlived(&mut heard, &commands), 0);
     drop(let_go);
@@ -277,10 +307,9 @@ static P_OUTLIVING: PresentModule = present("outliving", &[], &OUTLIVING);
 fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
     let scheduler = scheduler()?;
     let let_go = OUTLIVING_SEEN.let_go();
-    let (mut host, commands) = said_host(&[&P_OUTLIVING], true, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
     let grace_ms = short_grace_ms()?;
-    let mut service = service(grace_ms)?;
+    let (mut host, commands, mut heard, mut service) =
+        lingering(&P_OUTLIVING, &scheduler, "module.stop_left_over", grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until_with(
@@ -292,11 +321,7 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
     ));
     ask(&host, "outliving", false, 4)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
-    let stopped = Instant::now();
-    assert!(past(stopped, grace_ms));
-    for _ in 0..SERVICE_POINTS_PAST {
-        serve_with(&mut host, &mut ctx, &mut service);
-    }
+    served_past_the_grace(&mut host, &mut ctx, &mut service, grace_ms);
     let place = place(&host, "outliving")?;
     let said: Vec<[u64; 3]> = heard
         .said(&commands)
@@ -332,10 +357,9 @@ static P_PANICKED: PresentModule = present("panicked_linger", &[], &PANICKED);
 fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
     let scheduler = scheduler()?;
     let let_go = PANICKED_SEEN.let_go();
-    let (mut host, commands) = said_host(&[&P_PANICKED], true, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
     let grace_ms = short_grace_ms()?;
-    let mut service = service(grace_ms)?;
+    let (mut host, commands, mut heard, mut service) =
+        lingering(&P_PANICKED, &scheduler, "module.stop_left_over", grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until_with(
@@ -348,11 +372,7 @@ fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
     let mut trimmed = TrimReport::new();
     host.trim(TrimScope::All, &mut trimmed, None);
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).failed, 1);
-    let stopped = Instant::now();
-    assert!(past(stopped, grace_ms));
-    for _ in 0..SERVICE_POINTS_PAST {
-        serve_with(&mut host, &mut ctx, &mut service);
-    }
+    served_past_the_grace(&mut host, &mut ctx, &mut service, grace_ms);
     assert_eq!(outlived(&mut heard, &commands), 1);
     drop(let_go);
     scheduler.stop();
@@ -445,10 +465,9 @@ const LATE_INVOCATION: u64 = 8;
 fn a_restart_past_its_delay_fails() -> Outcome {
     let scheduler = scheduler()?;
     let let_go = LATE_SEEN.let_go();
-    let (mut host, commands) = said_host(&[&P_LATE], true, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let grace_ms = short_grace_ms()?;
-    let mut service = service(grace_ms)?;
+    let (mut host, commands, mut heard, mut service) =
+        lingering(&P_LATE, &scheduler, "module.start_failed", grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until_with(
@@ -507,9 +526,8 @@ static P_QUIET: PresentModule = present("quiet_stop", &[], &QUIET);
 fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let let_go = QUIET_SEEN.let_go();
-    let (mut host, commands) = said_host(&[&P_QUIET], true, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.stopped"])?;
-    let mut service = service(long_grace_ms()?)?;
+    let (mut host, commands, mut heard, mut service) =
+        lingering(&P_QUIET, &scheduler, "module.stopped", long_grace_ms()?)?;
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until_with(
@@ -758,10 +776,9 @@ static P_AGAIN: PresentModule = present("again_after_outlived", &[], &AGAIN);
 fn a_preparation_reads_the_threads_of_earlier_lives_still_alive() -> Outcome {
     let scheduler = scheduler()?;
     let let_go = AGAIN_SEEN.let_go();
-    let (mut host, commands) = said_host(&[&P_AGAIN], true, &scheduler)?;
-    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
     let grace_ms = short_grace_ms()?;
-    let mut service = service(grace_ms)?;
+    let (mut host, commands, mut heard, mut service) =
+        lingering(&P_AGAIN, &scheduler, "module.stop_left_over", grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(serve_until_with(
@@ -774,11 +791,7 @@ fn a_preparation_reads_the_threads_of_earlier_lives_still_alive() -> Outcome {
     assert_eq!(AGAIN_SEEN.earlier_alive.load(Ordering::Relaxed), 0);
     ask(&host, "again_after_outlived", false, 61)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
-    let stopped = Instant::now();
-    assert!(past(stopped, grace_ms));
-    for _ in 0..SERVICE_POINTS_PAST {
-        serve_with(&mut host, &mut ctx, &mut service);
-    }
+    served_past_the_grace(&mut host, &mut ctx, &mut service, grace_ms);
     assert_eq!(outlived(&mut heard, &commands), 1, "the thread is said");
     assert_eq!(watched(&commands)?, 0, "and left the watch");
     ask(&host, "again_after_outlived", true, 62)?;

@@ -316,29 +316,61 @@ pub(crate) fn json_value(value: &Plain, out: &mut String) {
         }
         Plain::Float(value, bits) => float_text(*value, *bits, out),
         Plain::Text(text) => json_string(text, out),
-        Plain::List(items) => {
-            out.push('[');
-            for (at, item) in items.iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                json_value(item, out);
-            }
-            out.push(']');
-        }
+        Plain::List(items) => write_list(items.iter(), json_value, out),
         Plain::Table(fields) => {
             out.push('{');
-            for (at, (key, item)) in fields.iter().enumerate() {
-                if at > 0 {
-                    out.push_str(", ");
-                }
-                json_string(key, out);
-                out.push_str(": ");
-                json_value(item, out);
-            }
+            write_separated(
+                fields,
+                |(key, item), out| {
+                    json_string(key, out);
+                    out.push_str(": ");
+                    json_value(item, out);
+                },
+                out,
+            );
             out.push('}');
         }
     }
+}
+
+/// Writes `items` on one line, `[a, b]`, each by `write`: the one writing of a list of the
+/// files, in JSON as in TOML.
+pub(crate) fn write_list<T>(
+    items: impl IntoIterator<Item = T>,
+    write: impl FnMut(T, &mut String),
+    out: &mut String,
+) {
+    out.push('[');
+    write_separated(items, write, out);
+    out.push(']');
+}
+
+/// Writes `items` one after the other, separated by `, `, each by `write`: the one writing of
+/// the entries of a list or of a table of the files, in JSON as in TOML.
+pub(crate) fn write_separated<T>(
+    items: impl IntoIterator<Item = T>,
+    mut write: impl FnMut(T, &mut String),
+    out: &mut String,
+) {
+    for (at, item) in items.into_iter().enumerate() {
+        if at > 0 {
+            out.push_str(", ");
+        }
+        write(item, out);
+    }
+}
+
+/// A table holding a text and a list, under a bare key and a dotted one: the value the tests
+/// of each written form (JSON, TOML) write on one line.
+#[cfg(test)]
+pub(super) fn nested_table() -> Plain {
+    Plain::Table(vec![
+        (String::from("named"), Plain::Text(String::from("studio"))),
+        (
+            String::from("a.b"),
+            Plain::List(vec![Plain::Unsigned(1), Plain::Float(0.5, 64)]),
+        ),
+    ])
 }
 
 #[cfg(test)]
@@ -408,13 +440,7 @@ mod tests {
 
     #[test]
     fn tables_and_lists_stay_on_one_line() {
-        let value = Plain::Table(vec![
-            (String::from("named"), Plain::Text(String::from("studio"))),
-            (
-                String::from("a.b"),
-                Plain::List(vec![Plain::Unsigned(1), Plain::Float(0.5, 64)]),
-            ),
-        ]);
+        let value = nested_table();
         assert_eq!(json(&value), "{\"named\": \"studio\", \"a.b\": [1, 0.5]}");
         assert_eq!(json(&Plain::Null), "null");
     }

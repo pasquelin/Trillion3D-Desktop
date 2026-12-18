@@ -36,6 +36,9 @@ pub(crate) const FOUNDATION_LISTS: &[(CodeOwner, &CodeList)] = &[
     // Written by the board of the modules, which opens the window of loading.
     of_crate("t3dd_module", &t3dd_module::codes::loading::LIST),
     of_crate("t3dd_frame", &t3dd_frame::conductor::codes::LIST),
+    // Written by the commands of control: `frame.pause`, `frame.step`, `frame.resume`,
+    // `frame.idle.check`.
+    of_crate("t3dd_frame", &t3dd_frame::commands::control_codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::family::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::interp::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::publish::codes::LIST),
