@@ -53,8 +53,8 @@ const NEAREST: DepthState = DepthState {
 /// farthest. A pass with the pipeline that keeps the nearest gives red; with the one that tests
 /// nothing, green. In one pass, the one that keeps the nearest then the one that tests nothing
 /// gives green, the second drawn over all; the one that tests nothing then the one that keeps the
-/// nearest gives red. On each path. Fault seen failing: the state of depth posed once per pass, at
-/// its first pipeline.
+/// nearest gives red. On each path. Fault seen failing: the state of depth of the first pipeline
+/// posed kept for the next ones.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn depth_state_follows_its_pipeline() {
@@ -120,8 +120,8 @@ fn depth_state_follows_its_pipeline() {
 /// pushed last before its last draw. Then a pass of compute pushes four words to `write_args`,
 /// which writes them into a buffer: the words read back are those pushed. Pushed data in a pass
 /// without a region of the upload ring is skipped at its encoding (`gpu.usage_mismatch`, counted).
-/// On each path. Fault seen failing: the slice of the pushed data written at the start of its region at
-/// each push, so that every draw of a submission reads the last.
+/// On each path. Fault seen failing: the address of the first slice posed for every push, so that
+/// the last draw reads the first colour.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn push_data_reaches_the_shader() {
@@ -508,8 +508,11 @@ impl FoldedCompute {
 /// value read back is right, round after round. Case (f) orders a write after a read: the kernels
 /// of the package read no texture, so the read by a compute of what a render pass wrote, which
 /// amendment 28 line 4 names, is not played here (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 17). Fault seen failing: the mark of the
-/// wait ignored by the realization, case (d) reads a mark not written.
+/// `331-carte-graphique-metal-dessin-et-calcul` point 17). Faults seen failing: the mark of the
+/// wait ignored by the realization, case (d) reads a mark not written; the cut at the head reduced
+/// to the stage of the copy, case (e) dispatches by arguments not written. Case (f) showed neither
+/// on the card it was written on (the compute ran after the render pass all the same); it stays,
+/// for a card that runs them otherwise.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn folded_queue_wait_orders_the_tape_that_waits() {

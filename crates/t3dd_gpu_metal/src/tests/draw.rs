@@ -6,7 +6,6 @@
 //! the drawing, run by the step `bridge-alloc`, outside `sealed_tests` so that no test runs twice
 //! (`057-workspace-decision-049-validation.md` point 6 (c)).
 
-use core::time::Duration;
 use std::time::Instant;
 
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
@@ -24,8 +23,8 @@ use t3dd_gpu::{
 };
 
 use super::{
-    AFTER_COLOUR, AFTER_COPY, Card, EXTENT, READ_SLOT_BYTES, READ_SLOTS, WARM_ROUNDS, account,
-    buffer_desc, metal, name, open, reach, served_until,
+    AFTER_COLOUR, AFTER_COPY, Card, EXTENT, READ_SLOT_BYTES, READ_SLOTS, SETTLE, WARM_ROUNDS,
+    account, buffer_desc, metal, name, open, reach, served_until,
 };
 
 /// Fixed (test): both paths of Metal, played in turn; a path the adapter does not take is said
@@ -153,12 +152,12 @@ pub(crate) fn sealed_shaders(device: &GpuDevice) -> Option<SealedShaders> {
 }
 
 impl DrawCard {
-    /// The device of `api` with `options`; `None`, said, without an adapter at the floor, without
-    /// the path, or without the package.
-    pub(crate) fn open_with(api: MetalApi, options: DeviceOptions) -> Option<Self> {
+    /// The device of `api` with the options by default; `None`, said, without an adapter at the
+    /// floor, without the path, or without the package.
+    pub(crate) fn open(api: MetalApi) -> Option<Self> {
         let device = open(&DeviceOptions {
             metal_api: api,
-            ..options
+            ..DeviceOptions::default()
         })?;
         let shaders = sealed_shaders(&device)?;
         let ring = device
@@ -181,11 +180,6 @@ impl DrawCard {
             },
         );
         Some(Self { card, shaders, api })
-    }
-
-    /// The device of `api` with the options by default.
-    pub(crate) fn open(api: MetalApi) -> Option<Self> {
-        Self::open_with(api, DeviceOptions::default())
     }
 
     /// The device.
@@ -230,15 +224,10 @@ impl DrawCard {
 
     /// A buffer of [`ARGS_BYTES`] of `usage`.
     pub(crate) fn buffer(&mut self, usage: BufferUsage) -> BufferId {
-        self.sized_buffer(ARGS_BYTES, usage)
-    }
-
-    /// A buffer of `bytes` of `usage`.
-    pub(crate) fn sized_buffer(&mut self, bytes: u64, usage: BufferUsage) -> BufferId {
         let buffer = self
             .card
             .device
-            .create_buffer(&buffer_desc(bytes, MemoryKind::Device, usage), None)
+            .create_buffer(&buffer_desc(ARGS_BYTES, MemoryKind::Device, usage), None)
             .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
         self.card.buffers.push(buffer);
         buffer
@@ -422,7 +411,7 @@ pub(crate) fn copies_tape(
 
 /// A pass of copies on `role` of `card` that reads back `words` words of `buffer` from `offset`,
 /// after `cut`: the tape and its ticket.
-pub(crate) fn read_buffer_tape(
+fn read_buffer_tape(
     card: &Card,
     role: QueueRole,
     cut: SyncCut,
@@ -637,9 +626,6 @@ fn undeclared_direct_access_is_skipped() {
         }
     }
 }
-
-/// Fixed (test): the service points between two rounds of the test of the allocations.
-const SETTLE: Duration = Duration::from_millis(20);
 
 /// `encoding_draws_allocates_nothing_once_warm` (`151-gpu-decision-062-a-reprendre.md` line 8 (d);
 /// spec `331-carte-graphique-metal-dessin-et-calcul` point 16): once warm, the submission of a

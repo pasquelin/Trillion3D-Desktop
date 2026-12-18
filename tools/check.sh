@@ -105,7 +105,7 @@ sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader"
 # wrote the first sealed tests and added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
 # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 16); `shader-L1` adds `t3dd_shader` to both
 # (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3).
-sealed_required_crates="t3dd_metal_bridge t3dd_shader"
+sealed_required_crates="t3dd_metal_bridge t3dd_shader t3dd_gpu_metal"
 
 # What the seal gave: empty until it ran, then `passed` or `failed`; the code of its failure; why
 # it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled, read from its result.

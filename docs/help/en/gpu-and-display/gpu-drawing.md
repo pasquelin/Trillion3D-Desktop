@@ -40,6 +40,10 @@ When a render pipeline is posed, the viewport and the scissor cover the whole ta
 pass, depths from 0 to 1. A render pipeline posed outside a render pass is refused with
 `gpu.usage_mismatch`.
 
+A cut is refused inside a render pass. When a render pass reads what an earlier pass wrote (its
+indirect arguments, for example), record the cut at the end of the earlier pass: the encoding
+writes it at the start of the render pass.
+
 ## Passes of compute
 
 A pass of compute opens at the first command that needs one, in a tape recorded as a pass of
@@ -52,9 +56,13 @@ tape. The cuts between drawing, compute and copies are encoded.
 Metal, the encoding takes a slice of the upload ring in the region of the tape, writes the words
 there once, and poses the address of the slice. Nothing is copied again on the processor.
 
-- A device without an upload ring refuses pushed data with `gpu.usage_mismatch`.
-- A tape without a region of the upload ring refuses it with `gpu.usage_mismatch`.
-- A region that is full refuses it with `gpu.upload_full`.
+The recording takes the block in any pass. The encoding refuses it, and skips and counts the
+command:
+
+- on a device without an upload ring, with `gpu.usage_mismatch`;
+- in a tape without a region of the upload ring (`PassRegion::without()`), with
+  `gpu.usage_mismatch`;
+- in a region that is full, with `gpu.upload_full`.
 
 ## The indirect draw of one draw
 
@@ -94,6 +102,22 @@ See [Checking the order of the work of the graphics card](gpu-validation.md).
   need an indirect command buffer, which a later lot encodes.
 - **Pipelines of meshes and of tiles, stencils, several samples**: refused as above.
 
+## Testing with the sealed test shaders
+
+The tests that draw read a package of test shaders, sealed by the tooling under the key of the
+build. Without it, a conformance case that draws says it is unplayable, and a test of the
+realization says `skipped:`.
+
+1. Run `cargo xtask call dev.test_shaders.generate`. It needs `slangc`.
+2. Export the two variables it prints: `T3DD_GPU_SHADER_TRUST_KEY` and `T3DD_TEST_SHADERS`.
+3. Run the sealed tests of the realization, one at a time:
+   `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 sealed_tests::`.
+4. Run the test of the allocations of the drawing without debug assertions:
+   `cargo test --profile bridge-alloc -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 encoding_draws`.
+
+`tools/check.sh` does all of this in its steps `sealed-draw` and `bridge-alloc`. A package named by
+`T3DD_TEST_SHADERS` that cannot be read fails the tests: none passes without having run.
+
 ## Settings that matter
 
 | Setting | What it does |
@@ -113,3 +137,7 @@ generated from the registry: see [Settings](../settings/settings.md).
 - `crates/t3dd_gpu/src/tape/recorder.rs`: `draw_one_indirect` and `push_data`.
 - `crates/t3dd_gpu/src/conformance/indirect.rs`: the conformance case
   `one_indirect_draw_reads_its_arguments`.
+- `crates/t3dd_gpu/src/conformance/sealed.rs`: the reading of the sealed test shaders and the
+  pipelines they describe.
+- `crates/t3dd_gpu_metal/src/tests/draw.rs` and `src/tests/sealed_tests.rs`: the tests of the
+  drawing and of the compute.
