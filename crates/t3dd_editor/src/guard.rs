@@ -30,6 +30,8 @@
 
 use std::path::Path;
 
+use crate::test_kit::text_of;
+
 /// The files under `src/` that draw by nature, each with its reason.
 const ASIDE: [(&str, &str); 3] = [
     (
@@ -198,20 +200,26 @@ fn sources(
     }
 }
 
-#[test]
-fn no_file_outside_the_components_draws_anything_itself() {
+/// Every source file of the editor under `src/` and its text, its path from `src/` with `/`, but
+/// the files and folders `aside` leaves out ([`sources`]); enough of them to be its sources.
+#[track_caller]
+fn read_sources(aside: fn(&str) -> bool) -> Vec<(String, String)> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
+    sources(&folder, "", aside, &mut files);
+    assert!(files.len() > 10, "the sources are read: {files:?}");
+    files
+        .into_iter()
+        .map(|(name, path)| (name, text_of(&path)))
+        .collect()
+}
+
+#[test]
+fn no_file_outside_the_components_draws_anything_itself() {
     // But the files set aside.
     let set_aside = |named: &str| ASIDE.iter().any(|(aside, _)| *aside == named);
-    sources(&folder, "", set_aside, &mut files);
-    assert!(files.len() > 10, "the sources are read: {files:?}");
     let mut drawn = Vec::new();
-    for (name, path) in files {
-        let source = match std::fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) => panic!("{}: {error}", path.display()),
-        };
+    for (name, source) in read_sources(set_aside) {
         for primitive in found(&source) {
             drawn.push(format!("{name}: {primitive}"));
         }
@@ -312,10 +320,7 @@ fn no_component_is_written_twice() {
     );
     let mut twice = Vec::new();
     for (name, path) in files {
-        let source = match std::fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) => panic!("{}: {error}", path.display()),
-        };
+        let source = text_of(&path);
         for what in written_again(&name, &read(&source)) {
             twice.push(format!("{name}: {what}"));
         }
@@ -329,7 +334,7 @@ fn no_component_is_written_twice() {
     // Each debt still holds: one paid is taken off the list.
     for (file, what, _) in SECOND {
         let path = controls.join(file);
-        let source = std::fs::read_to_string(&path).unwrap_or_default();
+        let source = text_of(&path);
         let read = read(&source);
         let still = ONCE
             .iter()
@@ -591,10 +596,7 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
     // by the unification of a build of several crates (every option at once) is not the
     // editor's (docs/design/commandes.md, amendment 92 point 37).
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    let manifest = match std::fs::read_to_string(&manifest) {
-        Ok(manifest) => manifest,
-        Err(error) => panic!("{}: {error}", manifest.display()),
-    };
+    let manifest = text_of(&manifest);
     let takes_federation = asks_federation_of_the_facade(&manifest);
     for (left, why) in crate::engine_settings::LEFT_OUT {
         let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));
@@ -1037,17 +1039,9 @@ fn callee_before(code: &str, at: usize) -> &str {
 /// that go to the terminal, a journal or an error are not shown in the window.
 #[test]
 fn no_text_shown_is_written_in_the_code() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
     let aside = |named: &str| TEXTS_ASIDE.iter().any(|(file, _)| *file == named);
-    sources(&folder, "", aside, &mut files);
-    assert!(files.len() > 10, "the sources are read: {files:?}");
     let mut written = Vec::new();
-    for (name, path) in files {
-        let source = match std::fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) => panic!("{}: {error}", path.display()),
-        };
+    for (name, source) in read_sources(aside) {
         written.extend(
             texts_shown(&source)
                 .into_iter()
