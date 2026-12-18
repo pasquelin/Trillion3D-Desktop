@@ -149,8 +149,7 @@ taire l'erreur : DEC-327 veut un chargement bloquant journalisé comme erreur.
 **Qui possède quoi** : `tools/crates.tsv` donne le rechargement à chaud à `t3dd_cook` (couche 5, design de
 018). L'**orchestration** y vit : écouter les déclencheurs, comparer les empreintes, choisir les paquets,
 appeler la primitive. Ce design livre la **primitive** dans `t3dd_streaming` : `AssetLoader::replace`
-(étapes 2 à 5 ci-dessous), seule à toucher la table des résidents. Si le mainteneur veut toute la chaîne
-ici, question 10.
+(étapes 2 à 5 ci-dessous), seule à toucher la table des résidents. Le mainteneur garde ce partage (DEC-336).
 
 **Déclencheurs** (écoutés par `t3dd_cook`) : l'événement de 018 « paquet réécrit » (recuisson après un changement de source) ;
 la commande de rechargement de `t3dd_cook` (018), qui appelle `stream.replace` ; le remontage d'un conteneur dont la table a changé.

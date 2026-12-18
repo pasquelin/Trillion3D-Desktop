@@ -83,11 +83,10 @@ commandes ; ce design en livre la moitié « chargement » (lot `stream-exemple`
 
 | Écart | À quoi | Coût | Décision demandée |
 |-------|--------|------|-------------------|
-| Le mappage n'est pas « utilisable sur macOS » : il est écarté partout, par règle | lettre d'EX-3 | aucun mesuré ; `bench/io-mmap` le vérifie | accepter la règle (question 4) |
+| Le mappage n'est pas « utilisable sur macOS » : il est interdit partout, par règle | lettre d'EX-3 | aucun mesuré ; `bench/io-mmap` le vérifie | décidé : DEC-336 |
 | L'outil de conteneurs (EX-14) n'est pas dans ce design | EX-14 | aucun : il est à 018 | — (frontière, partie 008 §2.5) |
 | La décompression de Metal IO n'est pas employée | lettre de T-IO-1 (« Metal IO ») : la lecture l'est, la décompression non | aucun attendu (★ §8 de la tête) ; `bench/io-lecture` le vérifie | — |
 | `T-IO-10` (rétroaction) n'est pas livrée ici | SHOULD du chantier | appartient à la texture virtuelle (P10) | — |
-| HTTPS attend la question 3 ; le lot livre HTTP avec intégrité signée | DEC-327 (« complet ») | confidentialité des métadonnées seulement | question 3 |
 
 ### 13.2 Risques
 
@@ -95,7 +94,8 @@ commandes ; ce design en livre la moitié « chargement » (lot `stream-exemple`
 |----|--------|-------------------|
 | R-1 | Un brevet du chargement en flux (US 2024/0335746, US 10,987,579, et ceux de l'étage froid) couvre un mécanisme écrit ici | lots `io-telechargement` et `stream-etage-froid` gardés jusqu'à la lecture du conseil (DEC-214, DEC-329) ; revue du design après |
 | R-2 | Metal IO, en lot, bat le groupe de fils sur une machine et perd sur une autre | le choix est par machine (calibration), pas par plateforme |
-| R-3 | Le décodeur zstd le plus rapide est une préversion (`libzstd-rs-sys`) ou la version C | DEC-329 dit « le plus rapide à licence admise gagne » ; exiger une version stable, ou garder la version C au banc, n'y est pas : questions 8 et 9 au mainteneur |
+| R-3 | Le décodeur zstd le plus rapide est une préversion (`libzstd-rs-sys`) ou la version C | DEC-336 : une préversion n'est jamais livrée (le meilleur stable l'est) ; la version C est livrée si elle gagne, par `t3dd_zstd_c_bridge` |
+| R-8 | Livrer la version C sans script de build qui compile du C (`workspace.md`) : la libzstd du système n'existe pas sur toutes les plateformes (Windows, consoles, mobiles) | le lot `io-zstd-c` lie une libzstd **précompilée hors de cargo**, version épinglée (BSD), par plateforme, ou celle du système là où elle existe ; s'il ne trouve pas de forme admise par les règles du dépôt, il le dit à l'agent qui conduit avant tout code ; là où elle manque, le meilleur décodeur en Rust est livré, et le statut le dit |
 | R-4 | Les tuiles éparses de Metal coûtent plus à lier que la recréation placée pour de petites textures | `bench/stream-montee-mips` ; `stream.path.force` et un seuil de taille par réglage si le banc le demande (une précision dans le texte du design, DEC-322) |
 | R-5 | 018 refuse une exigence `F-#` | question au mainteneur ; ce design ne choisit pas pour 018 |
 | R-6 | Les sources communautaires sur macOS (S76 à S79, ★) se trompent | tous les défauts qui en viennent sont `to_measure` |
@@ -106,49 +106,44 @@ commandes ; ce design en livre la moitié « chargement » (lot `stream-exemple`
 | Design | Demande | Comment |
 |--------|---------|---------|
 | 018 (à écrire) | les exigences F-1 à F-17 (dont le jeu d'étendues témoin, F-17) ; `AssetHandle` ; la table d'enregistrement des types avec la moitié `RuntimeKind` ; l'événement « paquet réécrit » ; la cuisson des traces ; le format de préparation des textures et ses vecteurs d'essai | dans son design |
-| `gpu.md` | ligne `[file_to_gpu]` : fonctions Metal IO dans `t3dd_metal_bridge`, DirectStorage vers la carte ; création placée hors fil de rendu, mip minimal dans la table des ressources (pour la recréation placée) | précision dans son texte, sur la branche du lot **`io-metal`** (la part Metal IO) et du lot **`stream-textures`** (création placée, mip minimal), relue par la conformité ; la ligne `[sparse]` suit `t3dd_virtual_texture` (question 11) |
-| `renderer.md` (géométrie dense) | lecture par `t3dd_io`, codecs déplacés, réserve dans le budget unique (partie 012, §3.32) | précision dans son texte, lot `raccord-geometrie-dense` |
+| `gpu.md` | ligne `[file_to_gpu]` : fonctions Metal IO dans `t3dd_metal_bridge`, DirectStorage vers la carte ; création placée hors fil de rendu, mip minimal dans la table des ressources (pour la recréation placée) | précision dans son texte, sur la branche du lot **`io-metal`** (la part Metal IO) et du lot **`stream-textures`** (création placée, mip minimal), relue par la conformité ; la ligne `[sparse]` (liaison de tuiles groupée) est portée par le lot **`stream-textures-eparse`** |
+| `renderer.md` (géométrie dense), DEC-336 | lecture par `t3dd_io`, codecs déplacés, réserve dans le budget unique (partie 012, §3.32) | **précision à écrire** par le lot `raccord-geometrie-dense`, sur sa branche, dans `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/014-geometrie-dense-parcours-residence-et-disque.md`, **point 4.8**, à la fin du point, texte ci-dessous (§13.3.1) ; relue par la conformité |
 | `scene.md` | rien : la scène garde son interface de lecture (`DocumentFiles`, puis `StorageBackend`) ; le module `io` la remplit ; les poignées sont posées par un système de `streaming` (partie 011, §3.24.2) | lot `raccord-scene`, fichiers de `t3dd_io` et de `t3dd_streaming` seulement |
-| `tools/crates.tsv` | rien tant que le mainteneur ne répond pas aux questions 10 et 11 | — |
-| `tools/frontieres-autorisees.txt` | trois lignes neuves (`t3dd_uring_bridge`, `t3dd_directstorage_bridge`, `t3dd_zstd_reference_bridge`) et la mise à jour de l'entrée de `t3dd_metal_bridge` (Metal IO) : **demandées** par les lots `io-uring`, `io-windows`, `io-banc-zstd-c`, `io-metal`, écrites par l'agent qui conduit seul (DEC-086), dossier fait (§10 de la tête) | demande dans le rapport du lot |
+| `tools/crates.tsv` | **ligne 83** (`t3dd_virtual_texture`, « Virtual texturing and sparse texture streaming ») : retirer « and sparse texture streaming » ; **ligne de `t3dd_streaming`** : « Priority streaming by distance and visibility, sparse texture mip streaming ». Raison : DEC-336 range les textures éparses dans `t3dd_streaming`, livrées dès P4. La ligne 62 (`t3dd_cook`, rechargement à chaud) ne change pas (DEC-336) | précision portée par **l'agent qui conduit** (ce design n'écrit pas ce fichier) ; le lot `stream-textures-eparse` attend ce changement |
+| `tools/frontieres-autorisees.txt` | trois lignes neuves (`t3dd_uring_bridge`, `t3dd_directstorage_bridge`, `t3dd_zstd_c_bridge`, cette dernière livrée si la version C gagne, DEC-336) et la mise à jour de l'entrée de `t3dd_metal_bridge` (Metal IO) : **demandées** par les lots `io-uring`, `io-windows`, `io-zstd-c`, `io-metal`, écrites par l'agent qui conduit seul (DEC-086), dossier fait (§10 de la tête) | demande dans le rapport du lot |
 | `interface-de-jeu` (`016-interface-en-jeu`, brouillon) | polices et images par le chargeur (brief P4) | dans son design, avant sa validation |
 | audio (P6) | lire la source de morceaux du client « sons » | dans son design |
 
+### 13.3.1 Texte de la précision de `014-rendu-de-la-scene` (DEC-336)
+
+À ajouter à la fin du point 4.8 de `014-geometrie-dense-parcours-residence-et-disque.md`, par le lot
+`raccord-geometrie-dense`, sans changer aucune promesse du point :
+
+> **Précision (DEC-336, chargement en continu `017-…`).** Les lectures de la géométrie dense passent par
+> l'interface de lecture unique de `t3dd_io` : classe `visible` pour un groupe demandé par le parcours,
+> `soon` pour la prédiction ; le regroupement des lectures voisines devient la fusion de `t3dd_io`, que
+> `render.dense.read_merge_gap_kib` règle pour ses sources. Les codecs `lz4_flex`, `ruzstd` et GDeflate
+> vivent dans `t3dd_io` ; le codage de disque propre à la géométrie reste ici. La réserve GPU de la
+> géométrie dense compte dans le budget unique du gestionnaire de résidence (`017-…`, partie 012, §3.26) ;
+> `render.dense.stream_ms_per_image` reste son plafond propre, additionné au budget de temps du streaming.
+> Le format (DEC-320), la variante Apple, la règle de fermeture et l'ordre « plage prise, bloc écrit, case
+> résidente » ne changent pas ; les essais de ce point passent sur chaque chemin de `t3dd_io`.
+
 ### 13.4 Questions pour le mainteneur
 
-1. **Q — Valider ce design avant la lecture des brevets du chargement en flux ?** A (recommandé) : valider
-   maintenant ; les lots `io-telechargement` et `stream-etage-froid` attendent la lecture, le reste part.
-   B : tout attendre la lecture.
-2. **Q — La moitié « runtime » du contrat d'un type d'asset et la table des résidents vivent dans
+Tranchées par DEC-336 : validation avant la lecture des brevets (oui ; téléchargement et étage froid
+attendent), HTTPS par `rustls`, mappage interdit par règle, géométrie dense par `t3dd_io` et le budget unique,
+version C de zstd livrée si elle gagne, aucune préversion livrée, rechargement à chaud dans `t3dd_cook`,
+textures éparses dans `t3dd_streaming` dès P4. Restent ouvertes :
+
+1. **Q — La moitié « runtime » du contrat d'un type d'asset et la table des résidents vivent dans
    `t3dd_streaming`, le type `AssetHandle` dans `t3dd_asset` (018) ?** A (recommandé) : oui, comme écrit
    en partie 008 §2.5. B : tout dans `t3dd_asset`.
-3. **Q — HTTPS sans C : `rustls` + `rustls-graviola` (assembleur en Rust, `unsafe` interne) + racines du
-   système ?** A (recommandé) : oui, après `cargo deny` de toute la chaîne. B : HTTP signé seulement
-   (intégrité, pas de confidentialité des métadonnées). C : TLS du système par crates-frontière (trois
-   systèmes à écrire).
-4. **Q — Écarter le mappage partout, par règle, plutôt que le rendre « utilisable sur macOS » (EX-3) ?**
-   A (recommandé) : oui, `bench/io-mmap` le confirme. B : l'offrir en réglage éteint.
-5. **Q — La géométrie dense passe par `t3dd_io` et le budget unique par une précision dans le texte de
-   son design validé ?** A (recommandé) : oui, lot `raccord-geometrie-dense`, conformité relue. B : la
-   laisser à part jusqu'à P10.
-6. **Q — `petunia-zstd` (MPL-2.0) au banc des décodeurs ?** A (recommandé) : non, la licence l'écarte
+2. **Q — `petunia-zstd` (MPL-2.0) au banc des décodeurs ?** A (recommandé) : non, la licence l'écarte
    (DEC-061) ; les cinq autres suffisent. B : une exception de banc seulement, jamais livrée.
-7. **Q — Si le banc trouve le format de préparation de GACL nettement meilleur que le nôtre ?** A
+3. **Q — Si le banc trouve le format de préparation de GACL nettement meilleur que le nôtre ?** A
    (recommandé) : garder le nôtre et reprendre l'idée qui gagne, sans son code (DEC-331). B : prendre le
    format de GACL (MIT) pour que DirectStorage l'inverse.
-
-8. **Q — Si la version C de zstd gagne le banc, la livrer dans le jeu ?** A (recommandé) : non, la garder
-   comme référence de banc et livrer le meilleur décodeur en Rust (règle « tout en Rust ») ; B : oui,
-   DEC-329 à la lettre (« le plus rapide à licence admise gagne »), par `t3dd_zstd_reference_bridge`.
-9. **Q — Livrer un décodeur en préversion (`libzstd-rs-sys` 0.0.1-prerelease.2) s'il gagne ?** A
-   (recommandé) : non, attendre une version stable et livrer d'ici là le meilleur des stables ; B : oui.
-10. **Q — `tools/crates.tsv` donne le rechargement à chaud à `t3dd_cook` : le garder ainsi ?** A
-    (recommandé) : oui, l'orchestration dans `t3dd_cook`, la primitive `stream.replace` ici ; B : tout le
-    rechargement dans `t3dd_streaming` (changer `crates.tsv`).
-11. **Q — `tools/crates.tsv` donne le streaming des textures éparses à `t3dd_virtual_texture` (P10) :
-    DEC-167 veut deux chemins dès P4.** A (recommandé) : déplacer ce chemin dans `t3dd_streaming` (changer
-    `crates.tsv`), livré en P4 par le lot `stream-textures-eparse` ; B : le laisser en P10, et seulement la
-    recréation placée en P4 (écart à DEC-167).
 
 ### 13.5 Ce qui n'a pas pu être vérifié
 
@@ -177,28 +172,28 @@ lot de frontière le **demande** dans son rapport, avec son dossier (§10 de la 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | `io-socle` | service, file `BoundedQueue`, files par classe, âge, ordres, partage, annulation, réserve, chemin `ThreadPool`, sources `LocalFile`, montage, intégrité (`ContentHash`, Ed25519, AEAD), calibration disque et son fichier, commandes `io.*` de base | `IO/Cargo.toml`, `IO/src/lib.rs`, `IO/src/service/**`, `IO/src/queue/**`, `IO/src/paths/mod.rs`, `IO/src/paths/thread_pool.rs`, `IO/src/sources/mod.rs`, `IO/src/sources/local.rs`, `IO/src/integrity/**`, `IO/src/calibration/**`, `IO/src/settings/mod.rs`, `IO/src/settings/socle.rs`, `IO/src/commands/mod.rs`, `IO/src/commands/socle.rs`, `IO/tests/socle/**`, ligne de `tools/crates.tsv` | designs validés de P1 et P2 ; 018 validé pour F-1 à F-11 | essais du §12.2 de ce lot ; `bench/io-lecture` (fils), `bench/io-file-attente` |
-| `io-codecs` | décodage en tâches, LZ4, zstd (décodeurs au banc), dictionnaires, inversion de la préparation des textures | `IO/src/decode/mod.rs`, `IO/src/decode/tasks.rs`, `IO/src/decode/lz4.rs`, `IO/src/decode/zstd.rs`, `IO/src/condition/**`, `IO/src/settings/decode.rs`, `IO/tests/decode/**`, `bench/codecs-blocs/**` | `io-socle` | `bench/codecs-blocs` publié ; choix du décodeur écrit au rapport (questions 8 et 9 si besoin) |
-| `io-banc-zstd-c` | crate-frontière de banc `t3dd_zstd_reference_bridge` (libzstd du système par `pkg-config`, aucun C compilé, aucun `unsafe` chez nous) | `crates/t3dd_zstd_reference_bridge/**`, sa ligne de `tools/hors-livre.tsv` ; **demande** sa ligne de `tools/frontieres-autorisees.txt` | `io-socle` | ses essais ; branchée dans `bench/codecs-blocs` par un fichier à elle, `bench/codecs-blocs/src/c_reference.rs` |
+| `io-codecs` | décodage en tâches, LZ4, zstd (décodeurs au banc), dictionnaires, inversion de la préparation des textures | `IO/src/decode/mod.rs`, `IO/src/decode/tasks.rs`, `IO/src/decode/lz4.rs`, `IO/src/decode/zstd.rs`, `IO/src/condition/**`, `IO/src/settings/decode.rs`, `IO/tests/decode/**`, `bench/codecs-blocs/**` | `io-socle` | `bench/codecs-blocs` publié ; choix du décodeur écrit au rapport (DEC-336 : la version C livrée si elle gagne, aucune préversion) |
+| `io-zstd-c` | crate-frontière `t3dd_zstd_c_bridge` (libzstd liée sans C compilé par cargo, aucun `unsafe` chez nous, R-8) ; au banc, puis **livrée si elle gagne** (DEC-336), retirée sinon (DEC-131) | `crates/t3dd_zstd_c_bridge/**`, `IO/src/decode/zstd_c.rs`, `bench/codecs-blocs/src/c_reference.rs` ; **demande** sa ligne de `tools/frontieres-autorisees.txt` à l'agent qui conduit (DEC-086), dossier DEC-083 au §10 de la tête | `io-codecs` | ses essais ; `zstd_decoders_match_reference` ; banc publié |
 | `io-gdeflate` | décodeur GDeflate du rendu déplacé | `IO/src/decode/gdeflate/**` ; dans le rendu : `R/src/dense/gdeflate/mod.rs` (devient une réexportation) | `io-codecs`, `flux-gdeflate` du rendu | `gdeflate_matches_external_vectors` repris |
 | `io-metal` | chemin `MetalQueue` ; précision `[file_to_gpu]` (part Metal IO) de `gpu.md` | `crates/t3dd_metal_bridge/src/io/**`, `IO/src/paths/metal.rs`, `IO/src/settings/metal.rs`, `IO/tests/metal/**` ; la ligne `[file_to_gpu]` de `010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` ; **demande** la mise à jour de l'entrée `t3dd_metal_bridge` de `tools/frontieres-autorisees.txt` | `io-socle` | `every_path_reads_the_same_bytes` ; `bench/io-lecture` (Metal IO contre fils) |
 | `io-uring` | crate-frontière et chemin `Uring` | `crates/t3dd_uring_bridge/**`, `IO/src/paths/uring.rs` ; **demande** sa ligne de `tools/frontieres-autorisees.txt` | `io-socle` | essais sous Linux en CI ; conçu sans être mesuré |
 | `io-windows` | crate-frontière, `WindowsRing`, `DirectStorage`, état BypassIO | `crates/t3dd_directstorage_bridge/**`, `IO/src/paths/windows_ring.rs`, `IO/src/paths/directstorage.rs`, `IO/src/settings/windows.rs`, `bench/bypassio-etat/**` ; **demande** sa ligne de `tools/frontieres-autorisees.txt` | `io-socle` | CI Windows ; conçu sans être mesuré |
 | `io-decodage-carte` | décodage sur la carte pendant les chargements, sa calibration | `IO/src/gpu_decode/**`, `IO/tests/gpu_decode/**`, `bench/decodage-carte/**` | `io-gdeflate` ; file de fond de `gpu.md` | `gpu_decode_only_while_loading` ; banc Metal publié |
-| `io-telechargement` | source `Download`, plages, connexions, hôtes, cache d'installation et son journal, plans, commandes `io.download.*` | `IO/src/sources/download/**`, `IO/src/settings/download.rs`, `IO/src/commands/download.rs`, `IO/tests/download/**`, `bench/telechargement/**` | `io-socle` ; **lecture des brevets** (DEC-214) ; question 3 pour HTTPS | essais du §12.2 ; `bench/telechargement` |
+| `io-telechargement` | source `Download`, plages, connexions, hôtes, cache d'installation et son journal, plans, commandes `io.download.*` | `IO/src/sources/download/**`, `IO/src/settings/download.rs`, `IO/src/commands/download.rs`, `IO/tests/download/**`, `bench/telechargement/**` | `io-socle` ; **lecture des brevets** (DEC-214, DEC-336) | essais du §12.2 ; `bench/telechargement` |
 | `raccord-scene` | lecteur `IoDocumentFiles` qui remplit l'interface de lecture de la scène | `IO/src/scene_reader.rs`, `IO/tests/scene_reader.rs` | `io-socle` | essais de `scene.md` passent sur ce lecteur ; aucune tâche bloquante restante |
 | `stream-chargeur` | chargeur, tickets, clôtures, préparation, installation, publication, déchargement, chargement bloquant, références imprévues, `AssetRefTracker`, événements, commandes du chargeur, module et options | `ST/Cargo.toml`, `ST/src/lib.rs`, `ST/src/loader/**`, `ST/src/resident/**`, `ST/src/kinds/**`, `ST/src/tracker/**`, `ST/src/settings/mod.rs`, `ST/src/settings/loader.rs`, `ST/src/commands/mod.rs`, `ST/src/commands/loader.rs`, `ST/tests/loader/**`, `bench/chargement-niveau/**` | `io-socle` ; 018 (`t3dd_asset` lu) | essais ; C-S2 mesuré |
 | `stream-remplacement` | la primitive de permutation (`replace`, `stream.replace`) ; l'orchestration est un lot de 018 dans `t3dd_cook` | `ST/src/replace/**`, `ST/src/commands/replace.rs`, `ST/tests/replace/**`, `bench/rechargement/**` | `stream-chargeur` | `reload_swaps_at_boundary` ; banc (avec le lot de 018) |
 | `stream-residence` | gestionnaire, budgets, pression, priorité, époques, emballement | `ST/src/residency/**`, `ST/src/settings/residency.rs`, `ST/src/commands/residency.rs`, `ST/tests/residency/**`, `bench/stream-repos/**`, `bench/stream-reaction/**`, `bench/stream-pression/**` | `stream-chargeur` | C-5 ; essais |
 | `stream-textures` | client des textures, chemin recréation placée ; précision de `gpu.md` (création placée hors fil de rendu, mip minimal) | `ST/src/clients/textures/**`, `ST/src/settings/textures.rs`, `ST/tests/textures/**`, `bench/stream-montee-mips/**` ; le paragraphe « Placement et alias » de `010-carte-graphique/004-gpu-memoire-gpu-genres-tas-sous-allo.md` (précision) | `stream-residence` | `mip_raise_allocates_nothing` ; banc |
-| `stream-textures-eparse` | chemin éparse | selon la question 11 : `ST/src/clients/textures_sparse/**` (A) ou `crates/t3dd_virtual_texture/src/mip_tiles/**` (B, après son design) ; la ligne `[sparse]` du fichier `003-gpu-table-des-chemins-…` de `gpu.md` | `stream-textures` ; question 11 | `sparse_and_placed_show_same_texels` |
+| `stream-textures-eparse` | chemin éparse, livré dès P4 (DEC-336) ; précision `[sparse]` de `gpu.md` | `ST/src/clients/textures_sparse/**`, `ST/tests/textures_sparse/**` ; la ligne `[sparse]` de `010-carte-graphique/003-gpu-table-des-chemins-dec-142-dec-14.md` (précision) | `stream-textures` ; la précision de `tools/crates.tsv` portée par l'agent qui conduit (§13.3) | `sparse_and_placed_show_same_texels` |
 | `stream-maillages` | client des maillages | `ST/src/clients/meshes/**`, `ST/tests/meshes/**` | `stream-residence` | essais |
 | `stream-sons` | source de morceaux | `ST/src/clients/sounds/**`, `ST/src/settings/sounds.rs`, `ST/tests/sounds/**` | `stream-residence` | essais |
 | `stream-traces` | enregistrement, repères, rejeu | `ST/src/traces/**`, `ST/src/commands/traces.rs`, `ST/tests/traces/**`, `bench/stream-coupure/**` | `stream-residence` | `bench/stream-coupure` |
 | `stream-etage-froid` | étage froid, son index | `ST/src/cold/**`, `ST/src/settings/cold.rs`, `ST/src/commands/cold.rs`, `ST/tests/cold/**`, `bench/etage-froid/**` | `stream-residence` ; **lecture des brevets** (DEC-214, DEC-329) | essais ; banc |
-| `raccord-geometrie-dense` | géométrie dense cliente | `R/src/dense/stream.rs`, `R/src/dense/stream_paths.rs`, `R/src/dense/residency.rs`, `R/src/settings/dense_stream.rs`, `R/tests/dense_stream.rs` ; précision du texte de `014-rendu-de-la-scene/014-geometrie-dense-parcours-residence-et-disque.md` §4.8 | `stream-residence`, `io-codecs`, `io-gdeflate` | ses essais d'origine passent ; `every_stream_path_decodes_the_same_bytes` |
+| `raccord-geometrie-dense` | géométrie dense cliente | `R/src/dense/stream.rs`, `R/src/dense/stream_paths.rs`, `R/src/dense/residency.rs`, `R/src/settings/dense_stream.rs`, `R/tests/dense_stream.rs` ; précision du texte de `014-rendu-de-la-scene/014-geometrie-dense-parcours-residence-et-disque.md`, point 4.8 (texte du §13.3.1, DEC-336) | `stream-residence`, `io-codecs`, `io-gdeflate` | ses essais d'origine passent ; `every_stream_path_decodes_the_same_bytes` |
 | `stream-editeur` | panneaux de « Dans l'éditeur » | `crates/t3dd_editor/src/panels/streaming/**` | `stream-residence`, `stream-traces` | parité des commandes (PIL-11) |
 | `stream-exemple` | moitié chargement de `examples/p4-assets` | `examples/p4-assets/src/loading.rs`, `examples/p4-assets/tests/loading.rs` | `stream-remplacement` | l'exemple se pilote au terminal |
 
 Ordre conseillé : `io-socle` → (`io-codecs`, `io-metal`, `io-uring`, `io-windows`, `raccord-scene`,
 `stream-chargeur` en parallèle) → `stream-residence` → clients et raccords en parallèle → `stream-editeur`,
-`stream-exemple`. Les lots gardés par les brevets ou par une question partent à la réponse.
+`stream-exemple`. Les lots `io-telechargement` et `stream-etage-froid` attendent la lecture des brevets (DEC-336) ; le reste avance.

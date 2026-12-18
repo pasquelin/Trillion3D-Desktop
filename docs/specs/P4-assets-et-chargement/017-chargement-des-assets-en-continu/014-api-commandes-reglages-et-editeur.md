@@ -232,7 +232,7 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 | `io.decode.gpu_when` | choix | `loading_only` (DEC-329) | `loading_only`, `always`, `never` | — | projet, utilisateur | `next_boundary` | — |
 | `io.decode.max_inflight_bytes` | octets ou `auto` | `auto` = 2 × `io.read.pool_bytes` | 1 Mio à 4 Gio | octets | plateforme | `next_boundary` | — |
 | `io.decode.gpu_staging_bytes` | octets | 64 Mio ; `reasoning:` §3.13 | 8 Mio à 1 Gio | octets | plateforme | `reload(gpu_staging)` | — |
-| `io.decode.zstd_decoder` | choix | `auto` (banc, DEC-329, DEC-331) ; avant banc : `ruzstd` | décodeurs admis | — | moteur | `build` | — |
+| `io.decode.zstd_decoder` | choix | `auto` (banc, DEC-329, DEC-331 ; la version C livrée si elle gagne, aucune préversion, DEC-336) ; avant banc : `ruzstd` | décodeurs admis | — | moteur | `build` | — |
 | `io.decode.conditioning_on` | choix | `auto` : inversion sur le processeur en jeu, sur la carte en chargement si la calibration le permet | `auto`, `cpu`, `gpu` | — | plateforme | `next_boundary` | — |
 | `io.calibration.depth_target_fraction` | réel | 0,95 ; `reasoning:` au-delà, un fil de plus gagne moins qu'il ne coûte en mémoire de tampons ; `to_measure: bench/io-lecture` | 0,5 à 1 | — | plateforme | à la calibration suivante | — |
 | `io.calibration.latency_probes`, `.latency_probe_bytes` | entier ; octets | 64 ; 16 Kio (`F_ALIGN`) | 8 à 4 096 ; 4 Kio à 1 Mio | lectures ; octets | moteur | à la calibration suivante | — |
@@ -242,7 +242,7 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 | `io.verify.policy` | choix | `untrusted` ; §3.14 | `untrusted`, `all`, `none` | — | projet | `next_boundary` | — |
 | `io.trust.project_key` | clé publique | celle du projet (018) | — | — | projet | `reload(sources)` | — |
 | `io.dstorage.staging_bytes` | octets | 32 Mio ; [S16] | 8 Mio à 512 Mio | octets | plateforme | `reload(path)` | — |
-| `io.net.transport` | choix | `http_signed` tant que la question 3 n'est pas tranchée | `http_signed`, `https` | — | projet | `reload(net)` | — |
+| `io.net.transport` | choix | `https` (DEC-336) | `http_signed`, `https` | — | projet | `reload(net)` | — |
 | `io.net.hosts` | liste d'adresses | vide (le jeu les donne) | — | — | projet | `reload(net)` | — |
 | `io.net.merge_gap_bytes`, `.max_range_bytes` | octets ou `auto` | `auto` : produit débit × délai ; × 4 | 64 Kio à 64 Mio | octets | projet | `next_boundary` | — |
 | `io.net.max_range_cap_bytes` | octets | 16 Mio | 64 Kio à 256 Mio | octets | projet | `next_boundary` | — |

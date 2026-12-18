@@ -129,9 +129,9 @@ valeurs fixes du code (`001-…` §4.8 point 2). Nous fusionnons selon **le coû
   transport chiffré (HTTPS) protège en plus les métadonnées (quels paquets un joueur lit).
 - **HTTPS** : `rustls` avec un fournisseur **sans C** (`rustls-graviola`) et les racines du système
   (`rustls-platform-verifier`) ; `ring` et `aws-lc-rs` compilent du C, refusés ; `webpki-roots` est sous
-  CDLA, refusé (§10 de la tête). Ce choix n'est pas encore accordé : **question 3** au mainteneur. D'ici là,
-  `io.net.transport = http_signed` (HTTP, intégrité par signature) est le seul transport du lot, et le
-  statut le dit.
+  CDLA, refusé (§10 de la tête). Ce choix est **retenu par DEC-336**, après `cargo deny` de toute la chaîne ;
+  `io.net.transport = https` est le défaut ; `http_signed` (HTTP, intégrité par signature) reste un repli
+  réglable, et le statut dit le transport pris.
 - **Pas de secret dans le jeu** : aucune clé privée n'est livrée ; la clé publique du projet suffit à
   vérifier.
 

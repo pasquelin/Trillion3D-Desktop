@@ -118,10 +118,8 @@ nécessaire), contre au moins sept chez l'app de référence (`STR-F12`). Mesure
 
 ### 3.29 Les textures : deux chemins (Q-7, EX-18, `STR-F11`, T-RND-8)
 
-**Chemin éparse** (capacité `[sparse]` de `gpu.md`, lue ; **son code vit dans `t3dd_virtual_texture`**, que
-`tools/crates.tsv` charge du « sparse texture streaming » : c'est une crate de P10, codée seulement après la
-validation de son design ; jusque-là le client des textures de `t3dd_streaming` sert le chemin recréation
-placée partout, et DEC-167 (« deux chemins dès P4 ») n'est tenu qu'à la décision du mainteneur, question 11) : la texture est créée **une fois**, à son nombre
+**Chemin éparse** (capacité `[sparse]` de `gpu.md`, lue ; **son code vit dans `t3dd_streaming`, livré dès P4** (DEC-336, DEC-167) ; `tools/crates.tsv` ligne 83 le
+donne encore à `t3dd_virtual_texture` : précision à porter par l'agent qui conduit, §13.3 de la partie 015) : la texture est créée **une fois**, à son nombre
 complet de mips, comme ressource éparse ; ses mips sont adossés à des **tuiles** prises dans les tas de
 streaming (bloc de 64 Kio = une tuile Vulkan et Metal ; palier Direct3D lu) ; la queue de mips (les petits
 mips groupés que le matériel ne découpe pas) est toujours adossée. Monter le mip k : lire ses étendues

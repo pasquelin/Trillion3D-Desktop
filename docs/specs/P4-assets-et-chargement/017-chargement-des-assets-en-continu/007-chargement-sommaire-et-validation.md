@@ -4,14 +4,14 @@
 |---|---|
 | **Chantier** | P4 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-12-18 |
+| **Date** | 2026-12-18 (réponses du mainteneur DEC-336 reportées le même jour) |
 | **Specs d'entrée** | `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/001-etude-reference.md` (en entier, §14 à §16 compris) ; études `002-…` à `006-…` du même dossier (état de l'art du 2026-11-18, mis à jour le 2026-12-18) ; brief `docs/specs/P4-assets-et-chargement/000-presentation-du-chantier/001-chantier-assets.md` ; étude voisine `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/001-etude-reference.md` (frontière du format, §3.3 de la partie 008) |
 | **Crates concernées** | `t3dd_io` (couche 2), `t3dd_streaming` (couche 3) ; lots de raccord dans `t3dd_metal_bridge`, `t3dd_renderer`, `t3dd_editor` ; deux crates-frontière demandées (`t3dd_uring_bridge`, `t3dd_directstorage_bridge`, §10) |
 | **Designs dont celui-ci dépend** | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (mémoire, pression, pools, journal) ; `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` ; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` ; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` ; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` ; `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md` (géométrie dense, parties 013 à 016) ; en parallèle : le design de `018-registre-et-preparation-des-assets/` (à écrire), qui possède le format des paquets |
 
 Sources de ce design, lues le 2026-12-18 : la spec et les cinq études ci-dessus en entier ; les
 décisions DEC-142, DEC-148, DEC-167, DEC-214, DEC-295, DEC-313, DEC-320, DEC-323, DEC-327, DEC-328 et
-DEC-329, DEC-331 (`docs/regles/13-decisions.md`, texte dans `docs/regles/14-decisions-texte-complet.md`) ; les
+DEC-329, DEC-331, DEC-336 (`docs/regles/13-decisions.md`, texte dans `docs/regles/14-decisions-texte-complet.md`) ; les
 règles `docs/regles/02` à `05` et `07` à `11` ; les designs validés listés ci-dessus, aux sections
 citées dans la partie 008 ; les manifestes de `crates/t3dd_io`, `crates/t3dd_streaming`,
 `crates/t3dd_asset` (vides : aucune ligne de code) et la table `tools/crates.tsv` ; le manifeste de
@@ -228,7 +228,7 @@ Identifiants de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
 | `T-IO-2` formats lisibles sans désérialisation, streaming par priorité de distance et de visibilité | MUST | oui (pour sa part) | lecture en place : 018 ; priorité par taille projetée et visibilité : partie 012 | mesurable |
 | `T-IO-6` conteneur à blocs de 64 Kio, un codec par bloc, sans Oodle | MUST | oui (lecture) | lecteur d'étendues (offset, taille, codec) ; bloc de 64 Kio = unité d'adresse ; trame zstd de 1 à 4 blocs (DEC-329, Q2) ; l'écart de la géométrie dense (DEC-320) lu tel quel | mesurable |
 | `T-IO-8` interface de lecture unique, file profonde, priorités, annulation | MUST | oui | partie 010, §3.7 à §3.11 | mesuré ici (fils, Metal IO) ; autres conçus |
-| `T-IO-9` gestionnaire de résidence unique, budget en millisecondes, texture à deux chemins | MUST | oui (le chemin éparse : selon la question 11, `tools/crates.tsv` le range dans `t3dd_virtual_texture`) | partie 012 ; deux chemins de texture : éparse matérielle, recréation placée ; la texture virtuelle (P10) en client | éparse Metal : mesurable ici (Apple6 et plus) ; D3D12, Vulkan : conçus |
+| `T-IO-9` gestionnaire de résidence unique, budget en millisecondes, texture à deux chemins | MUST | oui (les deux chemins dans `t3dd_streaming`, livrés en P4, DEC-336 ; écart à `tools/crates.tsv` ligne 83, §13.3 de la partie 015) | partie 012 ; deux chemins de texture : éparse matérielle, recréation placée ; la texture virtuelle (P10) en client | éparse Metal : mesurable ici (Apple6 et plus) ; D3D12, Vulkan : conçus |
 | `T-IO-10` rétroaction à coût nul au repos | SHOULD | plus tard (P10) | appartient à la texture virtuelle (`031-…`) ; ce design livre l'entrée « demandes du GPU » du client (partie 012, §3.29) et le repos par époques | conçu |
 | `T-IO-11` rechargement par poignées, permutation à la frontière, libération par compte d'images | SHOULD | oui | partie 011, §3.23 | mesurable |
 | `T-CPU-7` grandes pages pour les gros tas d'assets | SHOULD | oui (réglage éteint) | les tas de streaming du processeur demandent les grandes pages quand `core.md` les offre (`memory.large_pages`) | conçu ; Apple : sans grandes pages exposées (`T-CPU-7`) |
@@ -302,7 +302,7 @@ crates tierces ci-dessous. `t3dd_streaming` dépend de `t3dd_io`, `t3dd_asset` (
 | signature de la table d'un conteneur | `ed25519-compact` (déjà dans l'espace de travail, signature des paquets de shaders, `gpu.md` §3.14) | — | — |
 | chiffrement par bloc | `aes-gcm` 0.11.1 (AES matériel des processeurs ARMv8 et x86-64) | `chacha20poly1305` 0.11.0 | le choix de l'algorithme appartient à l'écriture (018) ; la lecture offre les deux, banc de débit |
 | client HTTP pour le téléchargement (partie 013) | `hyper` 1.13 en client (déjà en serveur dans l'espace de travail) + `hyper-util` | — | ajout des options `client`, `http1`, `http2` |
-| chiffrement du transport | `rustls` 0.23.49 + fournisseur `rustls-graviola` 0.4.6 (sans C) + `rustls-platform-verifier` 0.7.1 (racines du système) | `ring` et `aws-lc-rs` : compilent du C, refusés (règle « tout en Rust », `workspace.md`) ; `webpki-roots` : CDLA, refusé (DEC-061) | question 3 au mainteneur (partie 015, §13.4) |
+| chiffrement du transport | `rustls` 0.23.49 + fournisseur `rustls-graviola` 0.4.6 (sans C) + `rustls-platform-verifier` 0.7.1 (racines du système) | `ring` et `aws-lc-rs` : compilent du C, refusés (règle « tout en Rust », `workspace.md`) ; `webpki-roots` : CDLA, refusé (DEC-061) | `rustls` retenu (DEC-336), après `cargo deny` de toute la chaîne |
 
 **Licences, sur toute la chaîne, avec les options retenues** (DEC-061). Lu sur crates.io le 2026-12-18 ;
 la chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé.
@@ -314,19 +314,19 @@ la chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé.
 | `rusty_zstd` | 0.5.2 | défaut (sans dépendance) | MIT OU Apache-2.0 | aucune | admise, au banc |
 | `lamelle-zstd` | 0.1.0 | défaut (décodeur seul) | MIT OU Apache-2.0 | aucune dépendance (crates.io, 2026-12-18) | admise, au banc |
 | `shiguredo_zstd` | 2026.1.0 | défaut | Apache-2.0 | aucune dépendance ; sans `unsafe` (README) | admise, au banc |
-| `petunia-zstd` | 0.1.2 | — | **MPL-2.0** | aucune | **refusée** (DEC-061) ; hors du banc ; question 6 |
-| `libzstd-rs-sys` | 0.0.1-prerelease.2 | décompression | BSD-3-Clause | à lire au lot | admise si la chaîne passe ; préversion ; la livrer ou non est la question 9 |
+| `petunia-zstd` | 0.1.2 | — | **MPL-2.0** | aucune | **refusée** (DEC-061) ; hors du banc ; question 2 (§13.4 de la partie 015) |
+| `libzstd-rs-sys` | 0.0.1-prerelease.2 | décompression | BSD-3-Clause | à lire au lot | admise si la chaîne passe ; préversion : **jamais livrée** (DEC-336) ; au banc seulement, livrable à sa version stable |
 | `blake3` | 1.8.7 (clé de l'espace de travail) | `std` | CC0-1.0 OU Apache-2.0 | dans la liste blanche (clé existante) | admise |
 | `ed25519-compact` | 2.6.1 (clé existante) | aucune | MIT | dans la liste blanche | admise |
 | `aes-gcm` | 0.11.1 | `aes`, `alloc` éteinte | Apache-2.0 OU MIT | famille RustCrypto, à lire au lot | admise sous réserve du lot |
 | `chacha20poly1305` | 0.11.0 | — | Apache-2.0 OU MIT | famille RustCrypto | admise sous réserve du lot |
 | `hyper` | 1.13.1 | `client`, `http1`, `http2` | MIT | `h2`, `http`, `httparse`… : à lire au lot | admise sous réserve du lot |
 | `hyper-util` | 0.1.22 | `client-legacy`, `tokio`, `http1`, `http2` | MIT | idem | admise sous réserve du lot |
-| `rustls` | 0.23.49 | sans fournisseur par défaut | Apache-2.0 OU ISC OU MIT | `rustls-webpki` (ISC), `subtle`, `zeroize` | admise sous réserve de la question 3 |
-| `rustls-graviola` | 0.4.6 | — | Apache-2.0 OU ISC OU MIT-0 | `graviola` (même licence) ; assembleur en `core::arch`, `unsafe` interne | question 3 |
-| `rustls-platform-verifier` | 0.7.1 | — | MIT OU Apache-2.0 | `security-framework` (Apple), `jni` (Android) : à lire | question 3 |
+| `rustls` | 0.23.49 | sans fournisseur par défaut | Apache-2.0 OU ISC OU MIT | `rustls-webpki` (ISC), `subtle`, `zeroize` | admise (DEC-336), sous réserve de `cargo deny` |
+| `rustls-graviola` | 0.4.6 | — | Apache-2.0 OU ISC OU MIT-0 | `graviola` (même licence) ; assembleur en `core::arch`, `unsafe` interne | admise (DEC-336), sous réserve de `cargo deny` |
+| `rustls-platform-verifier` | 0.7.1 | — | MIT OU Apache-2.0 | `security-framework` (Apple), `jni` (Android) : à lire | admise (DEC-336), sous réserve de `cargo deny` |
 | `io-uring` | 0.7.17 | — | MIT OU Apache-2.0 | `libc`, `bitflags` | admise, dans la crate-frontière seulement |
-| `zstd` (référence C du banc) | 0.14.5 | `zstd-sys` lié à la libzstd du système par `pkg-config`, sans compiler de C | BSD-3-Clause | `zstd-safe`, `zstd-sys` (MIT OU Apache-2.0), libzstd du système (BSD) | admise **au banc seulement**, dans `t3dd_zstd_reference_bridge` ; livraison : question 8 |
+| `zstd` (version C) | 0.14.5 | `zstd-sys` lié à la libzstd du système par `pkg-config`, sans compiler de C | BSD-3-Clause | `zstd-safe`, `zstd-sys` (MIT OU Apache-2.0), libzstd du système (BSD) | admise dans `t3dd_zstd_c_bridge` ; **livrée dans le jeu si elle gagne le banc** (DEC-336) |
 | `windows` | 0.101.0 (famille déjà tirée par `gdt-cpus`) | `Win32_Storage_FileSystem` (anneau d'E/S) | MIT OU Apache-2.0 | dans la liste blanche | admise, dans la crate-frontière seulement |
 
 Aucune dépendance de streaming n'est sous GPL, LGPL, MPL ou CDLA. `memmap2` n'est **pas** employée
@@ -338,10 +338,10 @@ Aucune dépendance de streaming n'est sous GPL, LGPL, MPL ou CDLA. `memmap2` n'e
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
 | `t3dd_metal_bridge` (existe ; lot `io-metal`, fichiers neufs `src/io/**`) | file d'entrées-sorties de Metal (`MTLIOCommandQueue`, `MTLIOFileHandle`, `MTLIOCommandBuffer`, événement partagé) | `objc2-metal` 0.3.2 (lu le 2026-12-18) : les appels portent des octets, des tailles et une synchronisation marqués `unsafe` (`003-…` §2.8, [S68]) ; aucune enveloppe sûre trouvée | la frontière Metal existe déjà (`gpu.md` §10) ; une seconde frontière Metal doublerait la propriété des objets natifs | créer la file, ouvrir un fichier, encoder `load_buffer`, `load_texture`, `load_bytes`, valider, annuler, lire l'état |
 | `t3dd_uring_bridge` (neuve) | `io_uring` du noyau Linux, par la crate `io-uring` 0.7.17 | `compio` 0.19.2 (MIT, lu le 2026-12-18) : porte l'`unsafe` lui-même, mais impose son exécuteur un fil par cœur, contraire à l'ordonnanceur unique (`07-conventions-rust.md` : aucun fil hors de l'ordonnanceur) ; `rustix` 1.1.6 : ses appels `io_uring` restent `unsafe` ; `io-uring` : chaque soumission est `unsafe` ([S23]) | aucune enveloppe sûre compatible avec un répartiteur à nous | créer l'anneau (et lire son refus), enregistrer tampons et fichiers, soumettre une lecture, récolter, annuler |
-| `t3dd_zstd_reference_bridge` (neuve, **banc seulement**, hors du jeu livré : `publish = false`, ligne de `tools/hors-livre.tsv`) ; lot `io-banc-zstd-c` | libzstd (C), par la crate `zstd` 0.14.5, liée à la bibliothèque du système (`pkg-config`) : aucun script de build ne compile de C (`workspace.md`) | DEC-083, recherche du 2026-12-18 sur crates.io et dans les dépôts : cinq décodeurs en Rust existent (`ruzstd`, `rusty_zstd`, `lamelle-zstd`, `shiguredo_zstd`, `libzstd-rs-sys`, lus §10) ; ils **sont** la solution sans C ; la version C n'est demandée que comme **référence** du banc (DEC-329 Q4) | aucune piste en Rust n'est la bibliothèque C elle-même : DEC-329 la nomme ; la crate `zstd` offre une API sûre : **aucun `unsafe` dans notre crate**, la frontière n'existe que pour isoler le C lié | `decompress_to(dst, src, dict)` (une trame), `decoder_with_dict(dict)` ; rien d'autre |
+| `t3dd_zstd_c_bridge` (neuve ; **livrée si elle gagne le banc**, DEC-336 ; sinon retirée, DEC-131) ; lot `io-zstd-c` ; sa ligne de `tools/frontieres-autorisees.txt` est **demandée** à l'agent qui conduit (DEC-086) | libzstd (C), par la crate `zstd` 0.14.5, liée à la bibliothèque du système (`pkg-config`) : aucun script de build ne compile de C (`workspace.md`) | DEC-083, recherche du 2026-12-18 sur crates.io et dans les dépôts : cinq décodeurs en Rust existent (`ruzstd`, `rusty_zstd`, `lamelle-zstd`, `shiguredo_zstd`, `libzstd-rs-sys`, lus §10) ; ils **sont** la solution sans C ; la version C est demandée par DEC-329 Q4 et livrée si elle gagne (DEC-336) | aucune piste en Rust n'est la bibliothèque C elle-même : DEC-329 la nomme ; la crate `zstd` offre une API sûre : **aucun `unsafe` dans notre crate**, la frontière n'existe que pour isoler le C lié | `decompress_to(dst, src, dict)` (une trame), `decoder_with_dict(dict)` ; rien d'autre |
 | `t3dd_directstorage_bridge` (neuve, Windows et Xbox) | DirectStorage 1.4 (bibliothèque chargée au lancement, `gpu.md` table `[file_to_gpu]`) et l'anneau d'E/S de Windows | `windows` 0.101 : appels COM `unsafe` ; aucune crate sûre de DirectStorage trouvée (recherche « directstorage rust crate safe », 2026-12-18) | interface COM seule | fabrique, file, requête vers tampon, vers texture, état BypassIO, statut ; anneau : créer, soumettre, récolter |
 
-Les crates tierces à `unsafe` interne admises : `zerocopy`, `graviola` (si la question 3 le prend),
+Les crates tierces à `unsafe` interne admises : `zerocopy`, `graviola` (transport, DEC-336),
 `libzstd-rs-sys` (si le banc le prend) ; chacune est une dépendance publiée, testée par son auteur,
 comme `zerocopy` (`003-…` §2.3).
 
@@ -351,7 +351,7 @@ comme `zerocopy` (`003-…` §2.3).
 |-------------|----------------------------------|---------------------------|
 | Un fil unique de chargement qui crée et désérialise (comme l'app de référence) | simple, ordre garanti | `STR-F2`, `CL-1` : un paquet lourd occupe le fil ; un fil de moins pour la machine ; nos tâches en pas prennent tous les cœurs libres |
 | Graphe de dépendances bâti à l'exécution, attentes transitives répétées | aucune donnée de plus à la cuisson | coût par paquet, cycles à l'exécution ; la clôture cuite (EX-5) le supprime |
-| Mappage des fichiers de conteneurs | zéro copie apparente | 2 à 20 fois plus lent une fois le cache plein, blocages de page, `SIGBUS`, `unsafe` ([S75]) |
+| Mappage des fichiers de conteneurs (interdit par règle, DEC-336) | zéro copie apparente | 2 à 20 fois plus lent une fois le cache plein, blocages de page, `SIGBUS`, `unsafe` ([S75]) |
 | Décompression sur la carte par défaut pendant le jeu | débit brut | perte de 18 à 25 % sur le 1 % bas sur une partie des cartes ([S83]) ; DEC-329 |
 | Décompression intégrée de Metal IO (format `.mtlio` propre) | moins de code | ★ va à la vitesse du décodeur du processeur (mesures de 2026-11 et 2026-12, communauté), impose une variante du conteneur (écart à T-IO-6), interdit zstd ; nos tâches font aussi bien sans variante |
 | Pool de textures à 70 % de la mémoire graphique | valeur éprouvée | c'est la valeur de l'app de référence (`006-…` §18) ; elle ignore la pression du système et les autres processus ; notre budget lit celui que le système donne |
@@ -362,8 +362,8 @@ comme `zerocopy` (`003-…` §2.3).
 | Une file d'attente par niveau de priorité avec un seul verrou | structure connue | `STR-F20` ; nos tas par classe sont possédés par un seul fil |
 | Abaisser la priorité seulement à la hausse | simple | `CL-15` ; EX-16 exige la baisse |
 | Livrer un bloc dont l'empreinte diffère avec un événement | souple | `STR-F19`, EX-17 |
-| `petunia-zstd` au banc des décodeurs (DEC-331 l'y nomme) | décodeur Rust pur récent | licence MPL-2.0, hors liste blanche (DEC-061) : la règle « licences lues d'abord » l'écarte ; question 6 |
-| Le format de préparation des textures de GACL, défait par DirectStorage | inversion gratuite sous Windows | DEC-331 : format à nous, GACL étalon seulement ; question 7 si le banc le trouve nettement meilleur |
+| `petunia-zstd` au banc des décodeurs (DEC-331 l'y nomme) | décodeur Rust pur récent | licence MPL-2.0, hors liste blanche (DEC-061) : la règle « licences lues d'abord » l'écarte ; question 2 (§13.4 de la partie 015) |
+| Le format de préparation des textures de GACL, défait par DirectStorage | inversion gratuite sous Windows | DEC-331 : format à nous, GACL étalon seulement ; question 3 (§13.4 de la partie 015) si le banc le trouve nettement meilleur |
 | `webpki-roots` pour les racines du transport | sans dépendance du système | licence CDLA, refusée (DEC-061) |
 | `ring` ou `aws-lc-rs` pour le transport chiffré | fournisseurs par défaut de `rustls` | ils compilent du C : refusés |
 | Un étage froid seulement par crochet, sans code en P4 | moins de risque | DEC-329 : écrit dès P4 (choix du mainteneur) |

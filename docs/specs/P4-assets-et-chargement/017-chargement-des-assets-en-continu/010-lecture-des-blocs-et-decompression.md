@@ -188,7 +188,7 @@ carte est compté dans le budget GPU du streaming (partie 012, §3.26).
 |-------|---------------------|----------------|-------|
 | `None` | copie (ou lecture droit dans la destination) | — | — |
 | `Lz4` | `lz4_flex` (chemins sûrs) | aucun | pris par le rendu |
-| `Zstd` | `bench/codecs-blocs` choisit parmi `libzstd-rs-sys`, `ruzstd`, `rusty_zstd`, `lamelle-zstd`, `shiguredo_zstd` (le `zstd-rs` de Shiguredo), et la bibliothèque C par la crate-frontière `t3dd_zstd_reference_bridge` (lot `io-banc-zstd-c`, §10 de la tête) ; le plus rapide à licence admise gagne (DEC-329 Q4, DEC-331) ; `petunia-zstd` est **écarté avant le banc** : licence MPL-2.0, hors liste blanche (DEC-061) ; défaut avant le banc : `ruzstd` (déjà dans l'espace de travail) ; si le gagnant est la version C ou une préversion, sa livraison est une question (8 et 9) | DirectStorage (Windows) | banc |
+| `Zstd` | `bench/codecs-blocs` choisit parmi `libzstd-rs-sys`, `ruzstd`, `rusty_zstd`, `lamelle-zstd`, `shiguredo_zstd` (le `zstd-rs` de Shiguredo), et la bibliothèque C par la crate-frontière `t3dd_zstd_c_bridge` (lot `io-zstd-c`, §10 de la tête) ; le plus rapide à licence admise gagne (DEC-329 Q4, DEC-331) ; `petunia-zstd` est **écarté avant le banc** : licence MPL-2.0, hors liste blanche (DEC-061) ; défaut avant le banc : `ruzstd` (déjà dans l'espace de travail) ; si la version C gagne, elle est livrée (DEC-336) ; une préversion n'est jamais livrée : le meilleur décodeur stable l'est (DEC-336) | DirectStorage (Windows) | banc |
 | `Zstd { dict }` | même décodeur, dictionnaire chargé une fois par conteneur (étendue F-7), gardé tant que le conteneur est monté | — | — |
 | `Gdeflate` | le décodeur du lot `flux-gdeflate` du rendu, **déplacé dans `t3dd_io`** (lot `io-gdeflate`) | DirectStorage, `VK_EXT_memory_decompression`, noyau `gdeflate.slang` du rendu | — |
 | `ReservedNeural` | refus `io.codec_reserved` | refus | DEC-167 |
@@ -199,7 +199,7 @@ carte est compté dans le budget GPU du streaming (partie 012, §3.26).
 |-------|---------|---------|---------------------------|-----------------------|:---:|
 | `lamelle-zstd` | 0.1.0 (2026-12-14) | MIT OU Apache-2.0 | aucune | décodeur seul, sortie vérifiée contre libzstd ; noyaux en assembleur et vecteurs choisis à l'exécution (x86-64, aarch64 ; `unsafe` interne), code portable sûr ailleurs ; son `BENCH.md` (relu le 2026-12-18 ; EPYC 7R13 et Graviton3, un cœur, images de lames) : ×1,08 à ×1,39 de libzstd 1.6.0 avec ses noyaux, ×0,57 à ×0,74 en code portable ; `ruzstd` à ×0,15 à ×0,30 | oui, décodeur seul ; les deux modes mesurés |
 | `shiguredo_zstd` (dépôt `shiguredo/zstd-rs`) | 2026.1.0 (2026-12-08) | Apache-2.0 | aucune | Rust pur, sans `unsafe`, `no_std`, dictionnaires, taille décodée bornée (README lu le 2026-12-18) | oui |
-| `petunia-zstd` | 0.1.2 (2026-12-08) | **MPL-2.0** | aucune | codeur et décodeur de trames entières | **non** : licence refusée (DEC-061) ; question 6 au mainteneur s'il veut une exception |
+| `petunia-zstd` | 0.1.2 (2026-12-08) | **MPL-2.0** | aucune | codeur et décodeur de trames entières | **non** : licence refusée (DEC-061) ; question 2 (§13.4 de la partie 015) au mainteneur s'il veut une exception |
 
 Le banc mesure chacun sur les mêmes étendues (1, 2 et 4 blocs par trame, avec et sans dictionnaire, avec
 et sans préparation des textures) ; un décodeur qui rend un octet faux contre la bibliothèque de
@@ -221,7 +221,7 @@ de lui. **Qui possède quoi** (sans recouvrement, §2.5 de la partie 008) :
 
 Sous DirectStorage, l'inversion de GACL faite par la bibliothèque ne lit pas notre format : notre
 inversion tourne alors sur nos tâches ou notre noyau, comptée ; si le banc montre que le format de GACL
-gagne nettement, la question revient au mainteneur (question 7), ce design ne le prend pas seul.
+gagne nettement, la question revient au mainteneur (question 3 du §13.4 de la partie 015), ce design ne le prend pas seul.
 
 **Calibration du décodage** (à la première phase de chargement qui suit la première image, avec les autres mesures, partie 009 §3.6.1, en pas) : chaque décodeur disponible
 décode le jeu d'étendues témoin ; la carte aussi, si elle est permise ; les débits sont gardés par
