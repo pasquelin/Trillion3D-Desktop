@@ -31,10 +31,6 @@ use self::common::{
 /// before it gives up and asks the stop.
 const GIVE_UP_AFTER: u32 = 600;
 
-/// Fixed (test): the longest span of a mover (`demo.lifespan_steps` at its bound), so that the
-/// mover the action names still lives when its step plays it.
-const LIFESPAN: &str = "--set=demo.lifespan_steps=3600";
-
 /// The first mover the watch saw, once it saw one.
 static MOVER: Mutex<Option<EntityHandle>> = Mutex::new(None);
 
@@ -177,7 +173,13 @@ static PRESENT: [&PresentModule; 3] = [&GAME, &WATCH_ENTRY, &ENTRY];
 #[test]
 fn demo_move_is_played_by_player_zero_of_the_main_track() {
     let folder = Folder::new();
-    let (engine, commands) = started(&folder, &PRESENT, &[LIFESPAN]);
+    // The longest span of a mover (`demo.lifespan_steps` at its bound), so that the mover the
+    // action names still lives when its step plays it.
+    let lifespan = format!(
+        "--set=demo.lifespan_steps={}",
+        world_demo::LIFESPAN_STEPS_MOST
+    );
+    let (engine, commands) = started(&folder, &PRESENT, &[&lifespan]);
     drop(commands);
     run_to_its_stop(engine);
     if let Some(refused) = WATCH_REFUSED.locked().take() {

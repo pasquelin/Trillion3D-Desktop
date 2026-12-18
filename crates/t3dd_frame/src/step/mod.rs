@@ -273,7 +273,7 @@ pub(crate) mod errors {
     }
 
     /// The table of the players of a track opened or born has no place for its player 0.
-    pub(crate) fn no_player_zero() -> FrameError {
+    pub(super) fn no_player_zero() -> FrameError {
         EngineError::new(
             t3dd_command::codes::TOO_MANY_PLAYERS,
             message!(
