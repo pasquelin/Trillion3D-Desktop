@@ -42,9 +42,17 @@ residency. Under Metal 3, a render pass that is suspended or resumed is refused 
 `gpu.path_blocked` (`render_pass_suspension`): only Metal 4 carries it.
 
 When a render pipeline is posed, the viewport and the scissor cover the whole targets of the
-pass, depths from 0 to 1. A render pipeline posed outside a render pass is refused with
-`gpu.usage_mismatch`. A draw with no render pipeline posed in its render pass, or a draw outside
-a render pass, is skipped and counted with `gpu.invalid_description`, on every graphics API.
+pass, depths from 0 to 1. A pipeline is posed only in a pass of its sort: a render pipeline
+outside a render pass ("a render pipeline outside a render pass"), or a pipeline of compute
+outside a pass of compute ("a pipeline of compute outside a pass of compute"), is skipped and
+counted with `gpu.usage_mismatch`, on every graphics API and on the reference. A draw with no
+render pipeline posed in its render pass, or a draw outside a render pass, is skipped and counted
+with `gpu.invalid_description`, on every graphics API.
+
+A render pass holds draws alone. A copy, a fill or a read back recorded in a render pass is
+skipped and counted with `gpu.usage_mismatch` ("a copy inside a render pass"), on every graphics
+API and on the reference. A read back skipped this way reads as never written. Record the copies
+in a pass of copies or of compute.
 
 Metal writes no cut inside a render pass. A cut recorded inside one is kept, and written when
 the pass ends: what it orders for the passes that follow holds. What it orders for the draws left
@@ -73,7 +81,8 @@ on the processor.
 The recording takes the block in any pass. The encoding refuses it, and skips and counts the
 command:
 
-- on a device without an upload ring, with `gpu.usage_mismatch`;
+- on a device without an upload ring, with `gpu.usage_mismatch` ("a region of an upload ring not
+  made");
 - in a tape without a region of the upload ring (`PassRegion::without()`), with
   `gpu.usage_mismatch` ("an upload in a pass without a region");
 - in a background region whose lease was given back before the encoding, with
@@ -105,12 +114,14 @@ A dispatch whose group counts the card reads (`dispatch_indirect`) is checked th
 
 When `gpu.validate.declared_accesses` is on, every command is tested against what its pass
 declares. The encoding reads the declaration of a tape once, at its start, into a room reserved
-when the device opens (`gpu.validate.declared_per_pass` accesses). A tape that declares more is
-refused whole: each command is skipped with `gpu.table_full`, which names that setting. The
+when the device opens (`gpu.validate.declared_per_pass` accesses). A pass that declares more
+buffers and textures than that is refused when its recording begins: `begin_render`,
+`begin_compute` and `begin_copy` return `gpu.table_full`, which names that setting, and keep
+nothing. The bound is the same for every graphics API. The
 boundary checks the targets and the arguments of a pass of drawing or of compute: it receives the
 declaration just before the pass opens, so nothing of one tape applies to the next. If it refuses
 the declaration, the command that opens the pass and every command after it in the tape are
-skipped. The realization checks the copies, the fills and the readings back itself, after their
+skipped. A read back skipped in any way reads as never written. The realization checks the copies, the fills and the readings back itself, after their
 checks of use. A resource used and not declared for that use skips the command with
 `gpu.access_undeclared`, which names the resource.
 See [Checking the order of the work of the graphics card](gpu-validation.md).
@@ -145,7 +156,7 @@ realization says `skipped:`.
 |---------|--------------|
 | `gpu.objects.max_pipelines` | the pipelines a device holds at once; read when the device opens |
 | `gpu.validate.declared_accesses` | the check of the declared accesses; takes effect at the reload of the module |
-| `gpu.validate.declared_per_pass` | the accesses a pass declares, which sizes the room of each batch |
+| `gpu.validate.declared_per_pass` | the most buffers and textures a pass declares while `gpu.validate.declared_accesses` is on: past it, the recording refuses the pass; it sizes the room of each batch |
 
 The reference of every setting, with its default, its range and when it takes effect, is
 generated from the registry: see [Settings](../settings/settings.md).
