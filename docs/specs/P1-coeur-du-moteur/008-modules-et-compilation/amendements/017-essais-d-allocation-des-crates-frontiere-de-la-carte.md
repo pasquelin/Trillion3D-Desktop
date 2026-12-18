@@ -2,7 +2,7 @@
 
 Spec : [`001-workspace-sommaire-et-validation.md`](../001-workspace-sommaire-et-validation.md) · amendement 17 de cette spec.
 
-Demandé par `gpu.md` amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md) (ligne 23, §13.6 ; DEC-246 (f) et (g)) : les crates-frontière de la
+Demandé par `gpu.md` amendement `002-ce-que-la-premiere-partie-de-metal-pont-l1` (ligne 23, §13.6 ; DEC-246 (f) et (g)) : les crates-frontière de la
 carte graphique prouvent « zéro allocation sur le chemin d'une image » par des essais qui comptent les
 allocations, et ces essais ne peuvent pas tourner avec les assertions de mise au point : la
 bibliothèque qui parle à la carte y vérifie chaque message, et cette vérification alloue.

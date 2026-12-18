@@ -218,4 +218,4 @@ pub fn write_save(photo: &SavePhoto, ctx: &mut PersistCtx<'_>, target: &SaveTarg
 
 **Précision A29.18.** **`EditedDocument::apply` reçoit la source d'identités** (`ids: &mut IdSource`) : seule une copie y tire ; l'appel par la piste en donne une part de la bonne taille (A29.16)
 
-Le canal du journal de la scène, `CHANNEL` (`pub(crate)`, sous l'option `engine`), est décrit par le §15.100 de `core.md`, point 5 ([core/amendements/102.md](../../P1/006-monde/spec-technique/core/amendements/102.md)).
+Le canal du journal de la scène, `CHANNEL` (`pub(crate)`, sous l'option `engine`), est décrit par le §15.100 de `core.md`, point 5 (core/amendements/102.md).

@@ -23,7 +23,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [03-01-p2-3-7-les-familles-de-l-image-le-cadre.md](004-mires-les-familles-de-l-image-le-cadre.md) | 141 | 3.7 Les familles de l'image : le cadre, le tableau complet … 3.13 Table des chemins (DEC-142, DEC-148) |
 | [09-01-9-surface-de-commande.md](005-mires-surface-de-commande.md) | 102 | 9. Surface de commande … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](006-mires-ecarts-risques-questions-ouvertes.md) | 81 | 13. Écarts, risques, questions ouvertes … 13.4 Questions pour le mainteneur |
-| [amendements/README.md](../../P2/011-presentation-et-latence/mires/amendements/README.md) | 376 | amendements 1 : un fichier par amendement, une ligne chacun dans cet index (4 fichiers) |
+| amendements/README.md | 376 | amendements 1 : un fichier par amendement, une ligne chacun dans cet index (4 fichiers) |
 
 ## 0. En mots de tous les jours
 [00-01-0-en-mots-de-tous-les-jours.md](002-mires-en-mots-de-tous-les-jours.md)
@@ -497,7 +497,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](../../P2/011-presentation-et-latence/mires/amendements/README.md) | 1 | 376 |
+| amendements/README.md | 1 | 376 |
 
 ## 16. Validation
 

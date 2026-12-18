@@ -4,7 +4,7 @@ Spec : [`001-workspace-sommaire-et-validation.md`](../001-workspace-sommaire-et-
 
 1. **La liste ne se recopie plus.** L'amendement [`030-les-cibles-de-telephone-dev-target-check-apple-mobile`](030-les-cibles-de-telephone-dev-target-check-apple-mobile.md) point 1 dit « sept crates aujourd'hui » et
    les nomme : cette liste est périmée (la crate-frontière `t3dd_apple_pressure_signal`, de
-   `core.md` amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](../001-socle-du-moteur-et-reglages/amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md), y entre, et d'autres l'avaient précédée). Son énumération des
+   `core.md` amendement `045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`, y entre, et d'autres l'avaient précédée). Son énumération des
    options, « aujourd'hui `t3dd_profiling` avec `instrumentation` », reste exacte (point 2). Les crates et leurs options sont celles de la constante `APPLE_MOBILE_CRATES`
    de `xtask/src/features.rs`, que l'essai de la garde tient exactes (amendement [`030-les-cibles-de-telephone-dev-target-check-apple-mobile`](030-les-cibles-de-telephone-dev-target-check-apple-mobile.md) point 3).
    Le manuel (`docs/help/en/tools/workspace-tools.md`, la sélection `apple_mobile`) renvoie de même à
