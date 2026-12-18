@@ -93,6 +93,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 |--------|---------|
 | Le brief d'origine | `docs/00-brief.md` |
 | **Quoi faire ensuite, dans l'ordre (une case par lot, la première non cochée d'abord)** | `docs/plan/A-FAIRE-DANS-L-ORDRE.md` |
+| **La règle d'organisation (mainteneur, 2026-12-18)** | les specs, les designs (un texte par système, sans amendement à côté) et **une seule liste** : `docs/plan/A-FAIRE-DANS-L-ORDRE.md`. Rien d'autre ne décide de l'ordre. |
 | Où en est le projet | `docs/plan/ETAT.md` (court : résumé, ouvertes en une ligne, parties dans `docs/plan/ETAT/`) |
 | L'histoire close du projet | `docs/plan/ETAT-archive.md` et ses parties (ne se lit qu'au besoin) |
 | Le plan et la ligne de conduite | `docs/plan/plan-action.md` |
@@ -106,7 +107,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Ce que fait Unreal, système par système | `docs/specs/` |
 | Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
 | La documentation technique, rangée par langue (anglais d'abord) | `docs/help/` |
-| L'architecture Rust, système par système | `docs/design/<x>.md` (index) ; ses parties dans `docs/design/<x>/`, un amendement par fichier dans `docs/design/<x>/amendements/` (index d'une ligne par amendement : `README.md`) |
+| L'architecture Rust, système par système | `docs/design/<x>.md` (index) et ses parties dans `docs/design/<x>/` : **le design est le seul texte qui fait foi** ; les anciens amendements y sont reversés, puis supprimés (ordre du mainteneur du 2026-12-18) |
 | Les rapports de chantier | `docs/rapports/` |
 | Le découpage en crates | `docs/architecture/crates.md` |
 | La machine de mesure | `docs/regles/08-machine-de-reference.md` |
@@ -225,7 +226,7 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
   design de son sujet dans la consigne (DEC-260) : les specs se respectent ; le compte rendu dit
   section par section ce qui est suivi et ce qui ne l'est pas encore.
 - Remplir un bloc « Validation ».
-- Dévier d'un design validé sans amendement.
+- Dévier d'un design validé, ou écrire un nouvel amendement : **plus aucun amendement** (ordre du mainteneur du 2026-12-18). Un lot qui doit préciser son design écrit la précision **dans le texte du design lui-même**, sur sa branche, et la conformité la relit ; une promesse ne se retire jamais sans le mainteneur (DEC-264).
 - Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par
   Trillion3D un code, une architecture ou une valeur qu'il tient d'Unreal.
 - Écrire une valeur en dur.
