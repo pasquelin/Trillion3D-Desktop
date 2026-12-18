@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/09-lignes-de-tableau-lot.md`
 
 - **Lot** : `metal-pont-image-cible`
 - **Design** : `gpu.md` amendement 16 ligne 16 (b) (la part `compose` de la frontière Metal)
@@ -15,4 +15,4 @@ Source : `docs/plan/P2-lots/09-lignes-de-tableau-lot.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

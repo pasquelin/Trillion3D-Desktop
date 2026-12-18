@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
 
 - **Banc** : `prep-maths`, complément B5
 - **Neuf ou complément** : complément
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

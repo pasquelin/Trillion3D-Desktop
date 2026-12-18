@@ -1,4 +1,4 @@
-# CI of the workspace, on GitHub Actions (DEC-043, docs/plan/decisions.md).
+# CI of the workspace, on GitHub Actions (DEC-043, docs/specs/000-suivi/decisions.md).
 #
 # When it runs (DEC-089): development happens on `develop`, and `main` is the branch of
 # the CI. The CI runs on a push to `main` and on a pull request, nowhere else. `main`

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
 
 - **Passe** : `core-LT5`
 - **Contenu** : `dev.hardcoded.check`, étapes `hardcoded` (bloquante) et `settings-coverage` ; **reprise sur sa branche (DEC-236, §1.9)** : l'admission des points 1, 5, 7, 9 et 10 de `reglages.md` amendement 19, la liste des constantes `Setting default` et `Setting bound` et la jointure du point 16, l'étape `settings-no-default` (le graphe lu sans options, E9 des réglages), `workspace.md` amendement 16 points 2 et 3 ; **fusionné seulement après les treize lots `levee-*`**, l'étape `hardcoded` bloquante (DEC-224, DEC-236)
@@ -14,4 +14,4 @@ Source : `docs/plan/P1-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

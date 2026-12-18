@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p23-lignes-de-tableau-id.md`
 
 - **Id** : `base-horloge-hote` (`workspace.md` amendement 17)
 - **Contenu** : **l'étape `web-target` repasse**, sans aucune permission dans le code : l'analyse du web pose une condition de compilation à elle (`t3dd_web_analysis`) ; dans `t3dd_base`, le côté hôte de l'horloge monotone et de la date porte, sous cette condition et celle de l'hôte, une attente écrite avec sa raison (`#[expect]`) là où il appelle ce que les listes du web refusent ; rien ne change pour le navigateur ni hors de cette étape ; l'analyse refuse aussi une attente qui n'est plus remplie ; le manuel de l'étape le dit. Aucun nombre en dur
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

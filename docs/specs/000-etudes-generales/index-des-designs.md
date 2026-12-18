@@ -1,7 +1,7 @@
 # Designs — l'architecture Rust
 
 Ce dossier est vide à dessein : aucun design n'a encore été écrit. Chaque chantier y
-dépose les siens, un par système, selon `docs/gabarits/design.md`.
+dépose les siens, un par système, selon `docs/regles/gabarits/design.md`.
 
 ## Règles
 
@@ -29,7 +29,7 @@ dépose les siens, un par système, selon `docs/gabarits/design.md`.
 ## Designs attendus
 
 Trente-sept, répartis sur quinze chantiers. La liste et leur état sont dans
-`docs/plan/ETAT.md` ; le contenu attendu de chacun est dans le brief de son chantier.
+`docs/specs/000-suivi/ETAT.md` ; le contenu attendu de chacun est dans le brief de son chantier.
 
 | Chantier | Designs |
 |:---:|---------|

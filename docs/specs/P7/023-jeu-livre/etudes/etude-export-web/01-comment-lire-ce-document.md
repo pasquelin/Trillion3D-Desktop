@@ -79,7 +79,7 @@ chemin 2.
 ## 1. Ce que le mainteneur a décidé, et la question que l'étude tranche
 
 Décisions qui encadrent le sujet (lues dans `AGENTS.md`, `docs/regles/11-trillion3d.md` et
-`docs/plan/P8b-export-web.md`) :
+`docs/specs/P8b/00-chantier-P8b-export-web.md`) :
 
 - Un jeu s'exporte d'abord **en application native** ; le web est une **cible d'export**, par
   Trillion3D (DEC-020, DEC-060). Le moteur natif **ne se bride jamais** ; **on bride à l'export**

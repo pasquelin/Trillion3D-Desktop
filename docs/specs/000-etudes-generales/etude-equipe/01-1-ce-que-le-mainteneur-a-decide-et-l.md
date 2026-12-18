@@ -31,7 +31,7 @@ Le format de scène (`docs/specs/P1/006-monde/spec-technique/scene.md`) a été 
 | Réglages en TOML, une clé par ligne ; le fichier du joueur seul est en JSON | `reglages.md` §3.11 | source |
 | P8 prévoit « l'outil de fusion à trois voies » et le travail à plusieurs sur un projet versionné (DEC-088) ; P3b ne dit rien du contrôle de version | `P8-editeur.md`, DEC-088 | source |
 | `.gitignore` et `.gitattributes` n'existent que pour le **dépôt du moteur** (`workspace.md`), pas pour un projet de jeu créé par `project.create` | `workspace.md`, `core.md` | source |
-| Rien sur : verrous de fichiers, LFS pour un projet de jeu, serveur de cache partagé, pilote de fusion installé | recherche textuelle dans `docs/design/` et `docs/plan/` | source |
+| Rien sur : verrous de fichiers, LFS pour un projet de jeu, serveur de cache partagé, pilote de fusion installé | recherche textuelle dans `docs/design/` et `docs/specs/000-suivi/` | source |
 
 Ce que fait l'app de référence, d'après les specs (`core-modele-objet.md` §4.9) : un fichier par Actor (« One File Per Actor »), dont le chemin est fabriqué à partir d'un condensé du chemin de l'objet ; renommer un Actor déplace donc son fichier, et git y voit une suppression plus un ajout. « Aucune fusion automatique de deux versions d'un même paquet n'a été lue : l'unité de conflit est le fichier. » Les liens entre documents sont des chemins de noms qui cassent au renommage. **source**
 

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p23-lignes-de-tableau-id.md`
 
 - **Id** : `tasks-liberation-graphes` (neuf, 2026-11-30 ; `ordonnanceur.md` amendement 31 point 30)
 - **Contenu** : **un défaut du moteur, dans du code fusionné** : un graphe retiré peut ne jamais être libéré si un worker se repose pendant la tâche de libération ; une piste dont le mode d'autorité change reste alors figée (trouvé par l'échec, une fois sous charge, de `authority_switch_never_loses_the_track` ; reproduit 1 fois sur 399 passages) ; la tâche qui remet un graphe relit les annonces et refait un tour, le repos et la tâche se voient l'un l'autre par une barrière forte
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

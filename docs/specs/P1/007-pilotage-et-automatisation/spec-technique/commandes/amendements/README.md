@@ -122,13 +122,13 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [097-3.md](097-3.md) | 15 | suite : 1 / Une option, comme la fédération ; session.calls_file passe dessous ; seuls les hôtes de longue durée la prennent. (a) La copie vit sous l'option … |
 | [097-4.md](097-4.md) | 11 | suite : 11 / La reprise après un arrêt brutal : on ne répare rien, on lit jusqu'à la coupure. (a) Une vie n'ajoute jamais à un segment d'une autre vie : … |
 | [097-5.md](097-5.md) | 12 | suite : 17 / Essais, mesure, coût. Chaque essai a sa faute posée (décision M10 de l'agent qui conduit) : la faute écrite entre parenthèses, que le lot pose … |
-| [097-6.md](097-6.md) | 9 | suite : 24 / Le lot commandes-releve-sur-disque (P1 ; sa ligne est à écrire dans docs/plan/P1-lots.md par l'agent qui conduit). Ordre, revérifié le … |
+| [097-6.md](097-6.md) | 9 | suite : 24 / Le lot commandes-releve-sur-disque (P1 ; sa ligne est à écrire dans docs/specs/P1/00-tableaux-des-lots.md par l'agent qui conduit). Ordre, revérifié le … |
 | [098.md](098.md) | 17 | Amendement 98, « Les noms des limites du jeu et le propriétaire des codes d'un lien rompu, tenus pour les crates qui ne voient pas leur déclaration ; … |
 | [100.md](100.md) | 22 | Amendement 100, « La charge d'un événement, écrite une fois : EventWords » — Validé par la session des doublons le 2026-12-14, pendant l'absence du … |
 | [099.md](099.md) | 5 | Amendement 99, « L'outil t3dd tel que la première passe de commandes-L6 l'écrit » — validé par l'agent qui conduit le 2026-12-14 (DEC-233), après … |
 | [099-2.md](099-2.md) | 32 | suite : 1 / L'outil prend la façade (t3dd_engine::start, genre tool, profil headless, option federation de la façade), comme l'hôte de réglages … |
 | [099-3.md](099-3.md) | 8 | suite : 28 / La conformité de la tête e09e64108 (décisions de l'agent qui conduit, 2026-12-14) : (a) la documentation de la crate ne lie plus d'élément … |
-| [099-4.md](099-4.md) | 5 | suite : Reste au lot, et le lot qui le porte (suivi dans docs/plan/ETAT.md) : le branchement des project.* sur t3dd_project (treize commandes, leurs … |
+| [099-4.md](099-4.md) | 5 | suite : Reste au lot, et le lot qui le porte (suivi dans docs/specs/000-suivi/ETAT.md) : le branchement des project.* sur t3dd_project (treize commandes, leurs … |
 | [101.md](101.md) | 13 | Amendement 101, « Un sujet nommé par le chemin de sa constante (note jumelle) » — Validé par la session des doublons le 2026-12-14, pendant l'absence … |
 | [102.md](102.md) | 15 | Amendement 102, « Le dossier du moteur chez l'utilisateur et les statuts de sortie du terminal, écrits une fois plus bas » — Validé par la session … |
 | [103.md](103.md) | 14 | Amendement 103, « Le nom de l'outil écrit une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, … |

@@ -4,7 +4,7 @@
 |---|---|
 | **Date** | 2026-11-18 |
 | **Auteur** | agent de recherche et développement (DEC-140) ; aucune ligne de design, de spec ni de code n'est écrite ici |
-| **Sujet** | le design `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` (archétypes, blocs, requêtes, détection de changement, changements différés, réflexion, réplication et prédiction, photo et retour en arrière, positions `f64`), ses lots `ecs-L1` à `ecs-L11` (`docs/plan/P1-lots.md`, §1.4) et le banc `docs/plan/P1-bancs-preparatoires/ecs.md` |
+| **Sujet** | le design `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` (archétypes, blocs, requêtes, détection de changement, changements différés, réflexion, réplication et prédiction, photo et retour en arrière, positions `f64`), ses lots `ecs-L1` à `ecs-L11` (`docs/specs/P1/00-tableaux-des-lots.md`, §1.4) et le banc `docs/specs/P1/00-bancs-preparatoires/ecs.md` |
 | **Lecture du design** | lu le 2026-11-18 dans l'état « SOUMIS », pendant que l'architecte le corrige : les numéros de section cités sont ceux lus ce jour-là (§3.5, §3.6, §3.8, §3.12, §3.17, §10, §12) et peuvent bouger |
 | **Règle d'or** | DEC-148 : la machine du mainteneur n'est pas une référence ; chaque plateforme et chaque matériel est une cible à égalité. Les chiffres de l'étude viennent de sources externes, avec leur matériel quand il est donné ; **aucun n'est une mesure de notre moteur** |
 

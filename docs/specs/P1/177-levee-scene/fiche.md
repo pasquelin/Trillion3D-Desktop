@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
 
 - **Id** : `levee-scene`
 - **Contenu** : `t3dd_scene` : la déclaration `SceneDocumentSettings` (9 réglages lus) ; les bornes du format nommées ; `compact_dead_factor` ; la fenêtre d'ancêtres en réglage de build ; la documentation de `DiffWindow` ; 51 constantes (`scene.md` amendement 19). Il crée le module `src/settings/` et y crée vide le fichier de `scene-L7`. Taille estimée : 450 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p23-lignes-de-tableau-id.md`
 
 - **Id** : `levee-mcp-utcp`
 - **Contenu** : `t3dd_mcp`, `t3dd_utcp` : `McpSettings` dérivé (dépendance `t3dd_settings`), défauts et bornes dans les attributs, `mcp.exposure`, `mcp.text_mirror`, `mcp.domains` compris (M3, `commandes.md` amendement 32 point 14) ; M2 (point 15) ; `mcp.pipe_bytes`, `mcp.pending_lines` (M9, point 16) ; 30 constantes (point 17). Taille estimée : 400 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

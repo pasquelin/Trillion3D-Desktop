@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
 
 - **Lot** : `commandes-source-locale`
 - **Design** : `commandes.md` amendement 82, partie B
@@ -17,4 +17,4 @@ Source : `docs/plan/P2-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

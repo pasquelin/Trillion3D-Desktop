@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
 
 - **Id** : `outils-lancer-un-banc`
 - **Contenu** : **un banc se lance par l'outil, avec ses réglages** (`workspace.md` amendement 23 point 2) : la commande `dev.bench.run` lance un banc avec les réglages `dev.bench.*` résolus (défaut, projet, session), passés par leurs variables ; `dev.bench.cooldown_seconds` et `dev.bench.clock_step_changes` ont ainsi leur lecteur
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

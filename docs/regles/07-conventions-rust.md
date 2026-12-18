@@ -30,7 +30,7 @@
 |-------|------|
 | Petites crates, une responsabilité chacune. Préfixe `t3dd_`. | D14 |
 | Chaque fonctionnalité du moteur est un module que le projet choisit (DEC-101). Non choisi : il n'est ni compilé dans le jeu livré, ni chargé. Choisi mais éteint pendant le jeu : il ne coûte rien — aucun système ordonnancé, aucune mémoire, aucune ressource GPU. Le socle (ce dont tout dépend) est la seule partie toujours présente ; `core.md` dit ce qui en fait partie. Un nouveau projet part d'un jeu de modules actifs par défaut : son auteur retire, il n'a pas tout à activer. | D14, D16 |
-| Dépendances acycliques, en couches (`docs/architecture/crates.md`). Une crate ne dépend que de crates de sa couche ou d'une couche inférieure, sans cycle. | D14 |
+| Dépendances acycliques, en couches (`docs/regles/crates.md`). Une crate ne dépend que de crates de sa couche ou d'une couche inférieure, sans cycle. | D14 |
 | Pas de génériques dans les API publiques entre crates, sauf justification dans le design. Préférer types concrets, traits objets aux frontières froides, fonctions non génériques qui délèguent. | D14 |
 | Les macros procédurales vivent dans des crates `*_macros` séparées et légères. | D14, D5 |
 | Code propre à une plateforme isolé par `cfg(target_os)` dans des modules dédiés, jamais dispersé. | — |
@@ -164,7 +164,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 - Tests unitaires dans la crate, à côté du code.
 - Un exemple exécutable par chantier dans `examples/`, lançable et pilotable depuis le
   terminal.
-- Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/gabarits/banc.md`).
+- Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/regles/gabarits/banc.md`).
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
 - **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
   `commandes.md` amendement 50, `ordonnanceur.md` amendement 40, `reglages.md` amendement 29 et
@@ -230,7 +230,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   `P1(ecs): add archetype storage`.
 - Deux lots ne modifient jamais le même fichier (section « Découpage en lots » du design).
 - Une livraison de code passe par une relecture complète avant d'être rendue (DEC-078,
-  `docs/agents/README.md`). Ses corrections reviennent à l'implémenteur, qui les committe
+  `docs/regles/agents/README.md`). Ses corrections reviennent à l'implémenteur, qui les committe
   sur la branche du lot.
 - Rien n'est fusionné sans relecture complète, sans relecture de conformité, ni sans
   passer `tools/check.sh`, qui comprend le contrôle de conformité (étape `conformity`). Un lot relu est

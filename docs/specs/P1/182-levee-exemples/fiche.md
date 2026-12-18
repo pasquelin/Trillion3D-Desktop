@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
 
 - **Id** : `levee-exemples`
 - **Contenu** : **les exemples tiennent la règle n°4** (`workspace.md` amendement 24 point 2) : les dix refus de `examples/p0-profilage/src/main.rs` levés (cinq par une phrase ; la pause de 10 ms en option du programme ; quatre défauts de la ligne de commande déclarés) ; `examples/*/src` entre au défaut de `dev.hardcoded.paths` ; **et les bancs neufs** (`workspace.md` amendement 26, DEC-254) : `bench/*/src` et `bench/*/*/src` entrent au défaut ; le réglage neuf `dev.hardcoded.excluded_paths` nomme les seize bancs préparatoires, un chemin absent y est un refus, et un essai tient la liste fermée
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

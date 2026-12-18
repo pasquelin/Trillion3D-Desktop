@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/04-01-4-incoherences-entre-les-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/04-01-4-incoherences-entre-les-14.md`
 
 - **22** : 23
 - **« réveil armé »** : ordonnanceur et conducteur dans `core-L7`

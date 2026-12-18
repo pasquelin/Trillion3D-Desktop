@@ -91,7 +91,7 @@ pub fn manifest_text(line: &TableLine) -> String {
 /// The library of a crate made for `line`.
 pub fn library_text(line: &TableLine) -> String {
     let package = if line.design == NO_DESIGN {
-        "//! No work package assigned yet: see open question O-3 in `docs/plan/decisions.md`.\n"
+        "//! No work package assigned yet: see open question O-3 in `docs/specs/000-suivi/decisions.md`.\n"
             .to_owned()
     } else {
         format!(

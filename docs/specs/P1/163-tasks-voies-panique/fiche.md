@@ -6,15 +6,15 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
 
 - **Id** : `tasks-voies-panique` (neuf, 2026-12-01 ; `ordonnanceur.md` amendement 34 point 22 (2) ; un amendement de ce design, validé, avant le code)
 - **Contenu** : **un vidage de voie qui panique rend la voie** : aujourd'hui, une panique pendant `lane::run_drain` (l'élément de l'application, ou le code du vidage) laisse le mot de la voie « en vidage » et le drapeau du tirage tenu, et ses dépôts ne sont plus jamais vidés, que le worker parte ou survive ; le vidage rendu par un garde quelle que soit la panique (le drapeau lâché, la place du vidage rendue, l'élément en cours compté perdu, la voie reprise au vidage suivant) ; ce garde ne marque « application » que l'appel de l'élément, comme `Departure` au point 19 : alors le worker est repris (point 21 (a)) ; une panique du code du vidage, le contrôle `debug_assert!` de `EngineLane::hold_head` compris, reste une panique du moteur, jamais reprise (point 21 (c) ; point 14, accord du 2026-12-01) ; rien de plus par élément qui ne panique pas
 - **Fichiers possédés** : `ordonnanceur.md` amendement 48 points 16 et 18 (validé le 2026-12-08) : `crates/t3dd_tasks/src/lane.rs`, `crates/t3dd_tasks/tests/l4_lanes.rs` ; exceptions `src/diagnostics.rs` (retrait de `clear_application_mark`, `LaneEntry::lost`) et une phrase de `docs/help/en/scheduler/scheduler.md` ; essais V1 à V8
 - **Dépend de** : la fusion de `tasks-fin-sans-blocage` (la frontière du worker, la marque, le point 21 (c)) ; son amendement de `ordonnanceur.md`, validé, avant le code ; avec `tasks-destructeurs-panique`, même `docs/help/en/scheduler/scheduler.md` : le second à partir attend la fusion du premier
-- **Critère de fin** : `tools/check.sh` ; chaque essai vu rouge sur sa faute posée ; le code machine de la boucle du vidage (par élément) lu avant et après, sur aarch64 et x86-64 : identique au retour (la règle du point 10) ; ferme à sa fusion l'écart ouvert de `docs/plan/ETAT.md` (site (2))
+- **Critère de fin** : `tools/check.sh` ; chaque essai vu rouge sur sa faute posée ; le code machine de la boucle du vidage (par élément) lu avant et après, sur aarch64 et x86-64 : identique au retour (la règle du point 10) ; ferme à sa fusion l'écart ouvert de `docs/specs/000-suivi/ETAT.md` (site (2))
 - **Tests et bancs portés** : essais nommés par son amendement, dont au moins : un élément de voie qui panique sur un worker, puis un dépôt suivant vidé, le worker repris ; avant la porte de P1 (aucun lot de P1 n'est reporté, DEC-239, DEC-258) ; son rang, après ce qui est en cours, est un choix du plan (DEC-266) ; un report après la porte irait au mainteneur ; hors du chemin de la première fenêtre ; **fusionné le 2026-12-09** : `ordonnanceur.md` amendement 48 validé par le conducteur, l'écart x86-64 accepté par le mainteneur ; trois tours de relecture complète, conformité et ses retouches ; `tools/check.sh` passé sauf deux essais d'allocation une fois sous une charge de 120 (verts seuls)
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

@@ -1,6 +1,6 @@
 # Règle n°2 — Défauts de l'app de référence à ne pas reproduire (D1–D16)
 
-> Autorité : `docs/00-brief.md`. Les identifiants D1–D16 sont stables : on les cite tels
+> Autorité : `docs/regles/00-brief.md`. Les identifiants D1–D16 sont stables : on les cite tels
 > quels dans les specs, les designs et les rapports.
 
 ## Principe : jamais pareil, toujours mieux

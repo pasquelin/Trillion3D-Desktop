@@ -1,6 +1,6 @@
 # Méthode de lecture du code de l'app de référence
 
-> Autorité : `docs/00-brief.md`, section « Méthode de lecture du code UE ».
+> Autorité : `docs/regles/00-brief.md`, section « Méthode de lecture du code UE ».
 > S'applique à tout agent qui ouvre le source : le lecteur-spec d'abord, mais aussi
 > l'architecte et l'implémenteur, qui peuvent le lire pour comprendre (DEC-017).
 > Lire sert à faire mieux, jamais à faire pareil.
@@ -10,7 +10,7 @@
 Le chemin local du source UE n'est pas versionné. Il est écrit dans
 `.ue-ref/chemins.md` (dossier ignoré par git). Version lue : **UE 5.8**.
 
-La carte « chantier → modules à lire » est dans `docs/plan/carte-lecture-ue.md`.
+La carte « chantier → modules à lire » est dans `docs/regles/carte-lecture-reference.md`.
 Elle reste au niveau des modules : aucun nom de fichier.
 
 ## Lancer de l'app de référence pour comprendre (DEC-068)

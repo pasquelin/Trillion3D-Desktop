@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md`
 
 - **Id** : `frame-etalonnage-photo` (`frame.md` amendement 62 point 2, brouillon, 2026-12-16)
 - **Contenu** : l'appel de l'étalonnage de la photo du monde (`t3dd_ecs::rollback`, écrit par `ecs-L10c`) au même endroit que `t3dd_ecs::spatial::calibrate_propagation`, hors de l'image, sur les workers de frame, sous `#[cfg(feature = "rollback")]` ; le résultat posé sur chaque monde qui prédit

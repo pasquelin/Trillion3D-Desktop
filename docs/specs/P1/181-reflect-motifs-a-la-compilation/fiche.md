@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
 
 - **Id** : `reflect-motifs-a-la-compilation` (`ecs.md` amendement 31 point 36 ; décision du mainteneur, questionnaire du 2026-11-29)
 - **Contenu** : **les motifs de texte préparés à la compilation** : chaque motif devient, dans la dérivation ou par `text_pattern!`, un automate déterministe rangé en donnée statique (`TextPattern`) ; la vérification d'un texte lit une ligne de table par octet, sans rien compiler, garder ni réserver sur la pile ; le compilateur des motifs n'a plus qu'une source, dans `t3dd_reflect_macros` ; `reflect.pattern.kept_on_stack`, `reflect.pattern.stack_room_bytes` et `reflect.pattern.interval_capacity` retirés, `reflect.pattern.program_capacity` gardé ; les codes `ecs.reflect_pattern_unsupported` et `ecs.reflect_pattern_too_complex` retirés ; dans la façade et l'ordonnanceur, le contrôle « pile d'un fil et place d'un motif » retiré (`core.md` amendement 25 point 31, `ordonnanceur.md` amendement 27 point 11). Taille estimée : 1 000 lignes écrites, 900 retirées. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

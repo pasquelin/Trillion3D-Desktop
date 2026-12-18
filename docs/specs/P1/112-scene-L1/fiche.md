@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `scene-L1`
 - **Contenu** : format et migration ; **seconde passe** : écrivain TOML 1.0, ligne `#:schema`, clés réservées, pistes, `meta`, `source_key`, chargement différé, fichiers d'or ; **DEC-223** : la courbe d'une piste écrite en sous-table `[object.track.curve]` (TOML 1.0), pentes d'hermite et poignées de bézier définies (§3.20) ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : `cell_delta_round_trips`, `cell_delta_base_mismatch_kept`, `sound_track_event_curve_round_trips`, `effect_instance_round_trips_seed`, `thumbnail_key_round_trips`, `save_golden_files_open_current`, `save_newer_than_game_refused`
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

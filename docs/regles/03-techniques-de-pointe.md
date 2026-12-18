@@ -1,6 +1,6 @@
 # Techniques de pointe à appliquer
 
-> Autorité : `docs/00-brief.md`. Ce fichier donne à chaque technique un identifiant
+> Autorité : `docs/regles/00-brief.md`. Ce fichier donne à chaque technique un identifiant
 > stable, son chantier, et son statut sur la machine de mesure.
 
 ## Parties du document

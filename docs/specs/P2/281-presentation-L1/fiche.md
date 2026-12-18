@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/05-lignes-de-tableau-6.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/05-lignes-de-tableau-6.md`
 
 - **Ordre** : 9
 - **Lot** : `presentation-L1`
@@ -16,4 +16,4 @@ Source : `docs/plan/P2-lots/05-lignes-de-tableau-6.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

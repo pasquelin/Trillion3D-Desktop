@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p8-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p8-lignes-de-tableau-id.md`
 
 - **Id** : `commandes-L4`
 - **Contenu** : `t3dd_mcp` ; **seconde passe** : `rmcp = "=3.11.0"`, `McpHost`, serveur minimal en plan B, `traceparent`, accord pour un outil nouveau, suite officielle de conformité ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : `mcp_default_is_read_only` ; **passe de cohérence** : pages de `tools/list` pré-sérialisées, retenues par `prep-commandes-mcp-liste`, test `mcp_list_pages_prebuilt`
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p8-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

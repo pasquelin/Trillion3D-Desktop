@@ -12,10 +12,10 @@ use common::{git, write};
 use conformity_check::crate_map::{self, CRATE_MAP, CRATE_TABLE, MAP_LAYER_HEADING};
 use conformity_check::spec_index::{self, SPEC_HEAD, SPEC_INDEX};
 
-/// Writes a brief of the plan, `docs/plan/<name>`, that git follows: `folder` is made a
+/// Writes a brief of the plan, `docs/specs/000-suivi/<name>`, that git follows: `folder` is made a
 /// repository of git the first time.
 fn write_brief(folder: &Path, name: &str) -> Result<(), String> {
-    let path = format!("docs/plan/{name}");
+    let path = format!("docs/specs/000-suivi/{name}");
     write(&folder.join(&path), "# Brief\n")?;
     if !folder.join(".git").is_dir() {
         git(folder, &["init", "-q"])?;
@@ -56,7 +56,7 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
         write(&scratch.join(CRATE_TABLE), row)?;
         assert_refused(crate_map::generate(&scratch), reason);
     }
-    assert_eq!(CRATE_MAP, "docs/architecture/crates.md");
+    assert_eq!(CRATE_MAP, "docs/regles/crates.md");
     Ok(())
 }
 
@@ -105,12 +105,12 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
     assert_refused(crate_map::generate(&scratch), "unknown work package");
     // So is one whose brief git does not follow: a draft on one machine names no work package
     // (second review of LT4, F5).
-    write(&scratch.join("docs/plan/P12-brouillon.md"), "# Draft\n")?;
+    write(&scratch.join("docs/specs/000-suivi/P12-brouillon.md"), "# Draft\n")?;
     write(&scratch.join(CRATE_TABLE), "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch), "unknown work package");
     // So is one whose brief git follows but that is gone from the disk, its removal not yet
     // given to git (third review of LT4, D-2).
-    fs::remove_file(scratch.join("docs/plan/P11-jumeaux.md")).map_err(|error| error.to_string())?;
+    fs::remove_file(scratch.join("docs/specs/000-suivi/P11-jumeaux.md")).map_err(|error| error.to_string())?;
     write(&scratch.join(CRATE_TABLE), "t3dd_x\tP11\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch), "unknown work package");
     Ok(())

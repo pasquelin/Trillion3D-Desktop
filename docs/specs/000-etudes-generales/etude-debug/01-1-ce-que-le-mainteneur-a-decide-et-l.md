@@ -34,7 +34,7 @@ Designs de P1 (déjà soumis) :
 
 ### 1.3 Ce qui manque
 
-Après recherche dans `docs/design/` et `docs/plan/` : **inférence**
+Après recherche dans `docs/design/` et `docs/specs/000-suivi/` : **inférence**
 
 - une interface de **dessin de débogage** commune (formes dans le monde) ;
 - un **enregistreur visuel** (journal de formes et de décisions daté par pas) ;

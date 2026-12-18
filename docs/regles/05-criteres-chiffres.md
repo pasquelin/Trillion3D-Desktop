@@ -1,6 +1,6 @@
 # Critères chiffrés
 
-> Autorité : `docs/00-brief.md`. Chaque rapport de chantier mesure ces critères.
+> Autorité : `docs/regles/00-brief.md`. Chaque rapport de chantier mesure ces critères.
 > Un chiffre sans machine, sans commande et sans commit n'est pas une mesure.
 
 ## Critères MUST
@@ -70,7 +70,7 @@ détail lointains changent l'image, et en P10.
 ## Règles de mesure
 
 1. **Banc reproductible.** Chaque chiffre vient d'un banc de `bench/`, lancé par une
-   commande, qui écrit un résultat JSON. Fiche de banc : `docs/gabarits/banc.md`.
+   commande, qui écrit un résultat JSON. Fiche de banc : `docs/regles/gabarits/banc.md`.
 2. **Trois repères obligatoires.** La machine, la commande exacte, le commit.
 3. **Profil.** Les mesures de performance se font en profil release, au niveau de CPU de
    la machine. Seul C-1 se mesure en profil dev.
@@ -129,7 +129,7 @@ détail lointains changent l'image, et en P10.
 | C-S2 chargement < 2 s |  |  |  |  |  |  | — | ● |  | ● |  | — | — | — |  |  |  | — |  | — | — |  | — |
 | CMP-1 à CMP-3 |  |  |  | ● |  | ● | ● | ● | ● | ● |  | ● | — | — |  |  |  | — |  | — | — | ● | — |
 
-Les chantiers P3d, P6c, P6d, P6e, P8c, P9b, P9c et P11 reprennent les critères que leur brief dans `docs/plan/` liste sous « Critères mesurés » ; « — » : le brief n'en donne pas.
+Les chantiers P3d, P6c, P6d, P6e, P8c, P9b, P9c et P11 reprennent les critères que leur brief dans `docs/specs/000-suivi/` liste sous « Critères mesurés » ; « — » : le brief n'en donne pas.
 
 P3b mesure C-5 sur l'interface immobile et sur l'éditeur au repos, et C-6 sur la vue 3D
 placée dans l'éditeur (DEC-039). P3c remesure C-S1, CMP-1 et CMP-2 avec l'image complète.

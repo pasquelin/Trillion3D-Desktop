@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
 
 - **Travail** : `calibreur-apercu`, temps 0
 - **Ce que le mainteneur voit** : le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, toutes les mires grisées, un volet vide qui décrit la mire choisie ; **rien ne joue**
@@ -15,4 +15,4 @@ Source : `docs/plan/P2-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

@@ -3,7 +3,7 @@ Index : [etude-editeur.md](../etude-editeur.md)
 
 ## 1. Ce que le mainteneur a décidé, et la question
 
-Décisions qui encadrent le travail (lues dans `docs/plan/decisions.md`) :
+Décisions qui encadrent le travail (lues dans `docs/specs/000-suivi/decisions.md`) :
 
 - **DEC-148** : la machine du mainteneur n'est jamais une référence. L'éditeur tourne sur
   Windows, Linux et macOS, et se pilote sans changement depuis tous les matériels. Rien

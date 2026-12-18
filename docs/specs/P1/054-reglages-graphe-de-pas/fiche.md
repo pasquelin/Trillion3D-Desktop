@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p12-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p12-lignes-de-tableau-id.md`
 
 - **Id** : `reglages-graphe-de-pas` (créé par le conducteur le 2026-12-10, conformité d'`ecs-L7d` ; `ecs.md` amendement 53 point 3, amendement 27 point 2, `reglages.md`)
 - **Contenu** : **une nouvelle valeur d'un réglage partagé à cible `step_graph` recompile le graphe de pas** : aujourd'hui `ecs.spatial.depth_passes` (et `ecs.authority.*`) changés sur un hôte en marche ne sont vus ni par `take_changed_sets` ni par `pending_reloads` ; le service des réglages expose les valeurs partagées qui attendent un rechargement de cette cible, le nœud S3 les lit, recompile, puis accuse `Reloaded` une fois les graphes en vigueur ; amendements de `reglages.md` et d'`ecs.md` à son départ
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p12-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
 
 - **Id** : `frame-jeton-arret`
 - **Contenu** : `ExternalClockSource::run` reçoit `&DedicatedContext` ; l'enveloppe `StopToken` de `t3dd_frame` est retirée (`frame.md` amendement 20 point 191, `ordonnanceur.md` amendement 30 point 19) ; environ 40 lignes
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

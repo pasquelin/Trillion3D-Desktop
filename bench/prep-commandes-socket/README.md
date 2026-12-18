@@ -2,7 +2,7 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
 porte »), banc 2 de la demande de l'architecte de `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`
-(`docs/plan/P1-bancs-preparatoires/commandes.md`, qui fait foi). Il ne mesure que des
+(`docs/specs/P1/00-bancs-preparatoires/commandes.md`, qui fait foi). Il ne mesure que des
 bibliothèques tierces et des appels de la plateforme ; aucune logique du moteur, aucune
 crate.
 
@@ -16,7 +16,7 @@ crate.
 
 **Résultats publiés** : `bench/resultats/P1/prep-commandes-socket.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
-`docs/plan/P1-bancs-preparatoires/commandes.md`, « Dépouillement des bancs 1 et 2 ». Ses
+`docs/specs/P1/00-bancs-preparatoires/commandes.md`, « Dépouillement des bancs 1 et 2 ». Ses
 chiffres valent pour la machine de mesure de ce jour-là seulement : elle n'est pas une machine
 de référence (DEC-148), et aucun chiffre d'une plateforme ne vaut pour une autre. Il a été écrit
 quand la règle (b) avait encore son seuil de 20 % au p99 : son `rules.b_unix_or_tcp.forms[].choice`
@@ -271,8 +271,8 @@ résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesur
 
 ## Remesure (troisième passe)
 
-Demandée avant la porte de `commandes.md` (`docs/plan/P1-lots.md` §1.8 ; fiche
-`docs/plan/P1-bancs-preparatoires/commandes.md`, « Ce qui reste à mesurer » ; question 2 du
+Demandée avant la porte de `commandes.md` (`docs/specs/P1/00-tableaux-des-lots.md` §1.8 ; fiche
+`docs/specs/P1/00-bancs-preparatoires/commandes.md`, « Ce qui reste à mesurer » ; question 2 du
 §13 du design) : la queue de la forme A au calme (256 octets, un client, et le saut du
 relais). Elle se lance seule sur la machine, depuis un terminal au premier plan, à la racine du
 dépôt, sur un commit, l'arbre propre, sans aucun commit pendant qu'elle tourne (DEC-124), la

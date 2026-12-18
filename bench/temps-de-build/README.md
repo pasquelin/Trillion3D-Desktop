@@ -144,11 +144,11 @@ sans rien relier. **Elle ne se compare pas aux 0,110 s de P0** (ni aux autres ch
   chemin ASCII (lecture du code par la relecture de conformité du lot ; aucune
   comparaison exécutée). Les séries publiées ne sont pas reprises (DEC-092).
 
-  **La règle et le choix.** `docs/agents/mesures.md` dit qu'un chiffre sorti d'un banc
+  **La règle et le choix.** `docs/regles/agents/mesures.md` dit qu'un chiffre sorti d'un banc
   corrigé depuis ne se publie pas. Prise à la lettre, la règle demande de reprendre les
   séries publiées après `e5d4741`, `46754db` et `b9888dc`, une commande par série
   (« Commandes »). Ne pas les reprendre est un choix de l'agent qui conduit le chantier,
-  fait en l'absence du mainteneur (DEC-090), consigné dans `docs/plan/ETAT.md`, à relire
+  fait en l'absence du mainteneur (DEC-090), consigné dans `docs/specs/000-suivi/ETAT.md`, à relire
   par lui ; il repose sur les comparaisons ci-dessus. La même règle touche **les
   variantes** : elles ont été lancées par les versions 1 et 2 du protocole (sans
   attente, puis avec une attente sur le seul processus le plus occupé), et les quatre

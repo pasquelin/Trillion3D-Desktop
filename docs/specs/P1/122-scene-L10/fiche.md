@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/02-01-2-ordre-de-lancement.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/02-01-2-ordre-de-lancement.md`
 
 - **Lot** : `scene-L10` (seconde passe)
 - **Lots qui en dépendent, directement ou non** : 9

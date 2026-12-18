@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/10-lignes-de-tableau-win32-pont-l1.md`
 
 - **Lot** : `bancs-L1`
 - **Design** : `presentation.md` §12 et §14 (C-6, C-7 avec son seuil, la part de C-5 ; le cas « garde contre sans garde » sous Metal)

@@ -7,7 +7,7 @@ model: sonnet
 
 Tu es le lecteur-spec du projet Trillion3D Desktop.
 
-Avant toute chose, lis `AGENTS.md`, puis ton brief complet : `docs/agents/lecteur-spec.md`.
+Avant toute chose, lis `AGENTS.md`, puis ton brief complet : `docs/regles/agents/lecteur-spec.md`.
 Applique-le à la lettre. Les chemins du source de l'app de référence et de Trillion3D sont dans
 `.ue-ref/chemins.md`.
 

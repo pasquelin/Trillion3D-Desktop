@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/10-lignes-de-tableau-win32-pont-l1.md`
 
 - **Lot** : `android-pont-L1`
 - **Design** : `presentation.md` §14 (frontière d'Android)

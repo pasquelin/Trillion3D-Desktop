@@ -45,7 +45,7 @@ Index : [etude-serveurs-simulation.md](../etude-serveurs-simulation.md)
 
 ## 1. Ce que le mainteneur a décidé, et la question que l'étude tranche
 
-**Décisions qui bornent le sujet** (lues dans `docs/plan/decisions.md`) [source] :
+**Décisions qui bornent le sujet** (lues dans `docs/specs/000-suivi/decisions.md`) [source] :
 
 - **DEC-136** : tout est multijoueur par défaut ; une partie solo est un seul monde qui fait foi,
   réseau éteint ; le client prédit et se corrige en revenant en arrière puis en rejouant ; la

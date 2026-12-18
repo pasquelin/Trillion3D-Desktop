@@ -12,7 +12,7 @@ une source de notions : le moteur natif vise bien plus haut et garde ses propres
 
 **Préparation terminée et relue, aucun chantier commencé.** Le dépôt contient les règles,
 le plan en quinze chantiers, 27 specs de lecture de l'app de référence, 9 études de Trillion3D et un
-workspace de 62 crates vides. Il ne contient encore aucune logique. Détail : [`docs/plan/ETAT.md`](docs/plan/ETAT.md).
+workspace de 62 crates vides. Il ne contient encore aucune logique. Détail : [`docs/specs/000-suivi/ETAT.md`](docs/specs/000-suivi/ETAT.md).
 
 ## Quatre règles
 
@@ -33,9 +33,9 @@ privé. L'éditeur naît dès que le renderer existe, et grandit avec le moteur.
 
 | Tu es… | Lis |
 |--------|-----|
-| le mainteneur | [`docs/plan/plan-action.md`](docs/plan/plan-action.md), puis [`docs/plan/decisions.md`](docs/plan/decisions.md) |
-| un agent | [`AGENTS.md`](AGENTS.md), puis [`docs/plan/ETAT.md`](docs/plan/ETAT.md) |
-| curieux du projet | [`docs/00-brief.md`](docs/00-brief.md) |
+| le mainteneur | [`docs/specs/000-suivi/plan-action.md`](docs/specs/000-suivi/plan-action.md), puis [`docs/specs/000-suivi/decisions.md`](docs/specs/000-suivi/decisions.md) |
+| un agent | [`AGENTS.md`](AGENTS.md), puis [`docs/specs/000-suivi/ETAT.md`](docs/specs/000-suivi/ETAT.md) |
+| curieux du projet | [`docs/regles/00-brief.md`](docs/regles/00-brief.md) |
 
 ## Arborescence
 

@@ -8,7 +8,7 @@ Design et lot : $ARGUMENTS
 1. Ouvre `docs/design/<design>.md`. Si son bloc « Validation » ne porte pas
    `Statut : VALIDÉ`, ou si son en-tête porte `AMENDÉ`, **arrête-toi** : rien ne se code
    avant validation. Seule exception : `workspace` (P0), dispensé par DEC-013 ; le lot est
-   alors une tâche numérotée de `docs/plan/P0-squelette.md`.
+   alors une tâche numérotée de `docs/specs/P0/00-chantier-P0-squelette.md`.
 2. Vérifie que le design et ce dont le lot dépend sont committés sur `develop` : l'arbre de
    travail du lot part de là. Sinon, committe-les toi-même (DEC-079), sans toucher au bloc
    « Validation ».
@@ -24,7 +24,7 @@ Design et lot : $ARGUMENTS
 4. Confie ensuite la relecture du code final au sous-agent `conformite`.
 5. Lance `tools/check.sh` dans l'arbre du lot.
 6. Si tout passe, fusionne la branche du lot dans `develop` (DEC-079, DEC-089), repasse les
-   contrôles sur `develop`, mets `docs/plan/ETAT.md` à jour dans le dossier principal et committe.
+   contrôles sur `develop`, mets `docs/specs/000-suivi/ETAT.md` à jour dans le dossier principal et committe.
    Rends compte : la branche du lot et ses commits, fichiers touchés, tests, compte rendu
    de la relecture complète, écarts au design relevés sans être appliqués. Pousse
    ensuite `develop` (DEC-085, DEC-089) : `develop` seulement, jamais une branche de lot,

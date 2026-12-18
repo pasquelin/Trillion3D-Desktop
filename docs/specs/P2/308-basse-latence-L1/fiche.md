@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/09-lignes-de-tableau-lot.md`
 
 - **Lot** : `basse-latence-L1`
 - **Design** : `presentation.md` §14 (outils des fabricants ; module pris par défaut, réponse 2)

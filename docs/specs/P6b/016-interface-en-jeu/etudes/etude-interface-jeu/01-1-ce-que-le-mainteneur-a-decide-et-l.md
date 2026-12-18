@@ -3,7 +3,7 @@ Index : [etude-interface-jeu.md](../etude-interface-jeu.md)
 
 ## 1. Ce que le mainteneur a décidé, et la question
 
-**Décisions qui cadrent l'étude** [source : `docs/plan/decisions.md`] :
+**Décisions qui cadrent l'étude** [source : `docs/specs/000-suivi/decisions.md`] :
 
 - DEC-025 et DEC-030 : l'interface en jeu est « le plus performant et le moins gourmand » ;
   un système à nous, en mode retenu, éléments dans l'ECS, dessin par le renderer du moteur,

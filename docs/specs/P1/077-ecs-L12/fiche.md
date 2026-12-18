@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p14-lignes-de-tableau-ecs-l10.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p14-lignes-de-tableau-ecs-l10.md`
 
 - **Id** : `ecs-L12` (`ecs.md` amendement 28 point 1, 2026-11-27)
 - **Contenu** : **la fenêtre de rangs** : un paramètre restreint, à son plan, la première requête de son nœud à une plage de rangs dans l'ordre de la requête ; le nœud ne planifie que les blocs touchés et chaque tâche reçoit sa plage, lignes coupées comprises ; rien par entité, les lignes hors de la fenêtre ne sont plus visitées ; signatures par amendement à son départ

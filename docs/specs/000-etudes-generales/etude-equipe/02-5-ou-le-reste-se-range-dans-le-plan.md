@@ -64,4 +64,4 @@ Sur la machine de référence (MacBook Pro M2 Max) seulement.
 
 Les liens sont dans le texte, à côté de chaque affirmation. Pages consultées le 2026-11-18.
 
-Dépôt : `docs/specs/P1/006-monde/spec-technique/scene.md` (§3.4, §3.8, §3.9, §3.10, §3.13, §9, §12), `reglages.md` (§3.11), `core.md` (§3.6, §9), `commandes.md` (§9.3), `workspace.md`, `docs/plan/decisions.md` (DEC-088, 101, 132, 136, 137, 141), `P4-assets.md`, `P8-editeur.md`, `docs/regles/08-machine-de-reference.md`, `docs/specs/P1/004-core-modele-objet/etude-reference.md` §4.9.
+Dépôt : `docs/specs/P1/006-monde/spec-technique/scene.md` (§3.4, §3.8, §3.9, §3.10, §3.13, §9, §12), `reglages.md` (§3.11), `core.md` (§3.6, §9), `commandes.md` (§9.3), `workspace.md`, `docs/specs/000-suivi/decisions.md` (DEC-088, 101, 132, 136, 137, 141), `P4-assets.md`, `P8-editeur.md`, `docs/regles/08-machine-de-reference.md`, `docs/specs/P1/004-core-modele-objet/etude-reference.md` §4.9.

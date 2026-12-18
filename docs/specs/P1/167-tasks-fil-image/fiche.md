@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
 
 - **Id** : `tasks-fil-image` (neuf, 2026-12-02 ; `ordonnanceur.md` amendement 35, validé par DEC-233 après deux lectures de sa conformité, `ed2c8931` ; demandé par `gpu.md` amendement 10 ligne 214 ; sur le chemin de la première fenêtre, DEC-258)
 - **Contenu** : **la lecture publique du fil appelant** : `CallingThread { FrameWorker, Conductor, FrameTask, Other }`, `calling_thread()`, `holds_an_image()`, `name()` ; la famille, l'ordonnanceur et la place d'un worker notés dans une case locale au fil à sa naissance ; le rôle `Conductor` noté à l'attache ; la bande jouée lue dans le mot `running` déjà écrit par `run_found` et `run_inline` ; rien d'écrit par tâche ; sans verrou, sans allocation, sans appel au système après le premier accès du fil à ses cases locales
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

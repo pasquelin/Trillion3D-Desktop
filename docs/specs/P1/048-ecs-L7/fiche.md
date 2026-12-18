@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/04-01-4-incoherences-entre-les-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/04-01-4-incoherences-entre-les-14.md`
 
 - **53** : 57
 - **quatrième relecture : la marche liée se règle en pas, dans les deux sens, par le crochet de la paire (`LotChoice::NotYet`, redemandé à la fin de chaque lot de pas de l'autre piste) : l'autorité ne joue que des pas finis par le miroir, le miroir ne prend jamais plus de 2J pas d'avance, et la paire ne peut pas se bloquer (preuve dans `frame.md` §3.15, test `pair_lockstep_never_deadlocks`) ; ne se photographie et ne se remet que ce qu'une rafale rejoue (les entités `Predicted`) ; aucune dépendance nouvelle** : huitième relecture : `GlobalPlacement` `predicted` et la propagation prédite (`ecs-L7`), la phase `react` gardée dans le graphe de resimulation, la publication qui suit un retour marquée téléportation, le plancher monté au dernier lot de création (`ecs-L10`, `ecs.rollback_before_load`) ; aucune dépendance nouvelle
@@ -14,4 +14,4 @@ Source : `docs/plan/P1-lots/04-01-4-incoherences-entre-les-14.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

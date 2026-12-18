@@ -5,7 +5,7 @@
 > Une spec décrit, en mots propres, ce que fait un système de l'app de référence, ce qu'il
 > coûte et ce qu'il fait mal. Elle ne contient ni code, ni nom de fichier, ni nom de
 > symbole de l'app de référence. Elle ne conçoit rien : la conception est dans les dossiers `spec-technique/` de `docs/specs/`.
-> Règles : `docs/regles/01-lire-specifier-concevoir.md`. Gabarit : `docs/gabarits/spec.md`.
+> Règles : `docs/regles/01-lire-specifier-concevoir.md`. Gabarit : `docs/regles/gabarits/spec.md`.
 
 ## D'où viennent ces specs
 
@@ -136,7 +136,7 @@ points du brief. Ils sont légitimes : le design de leur système doit y répond
   liste ce qui reste à lire avant les designs de P3b : saisie de texte, menus,
   glisser-déposer, arbres, panneaux ancrables, arbre de scène, gizmos, vues multiples.
 - **Une décision de design ne repose jamais sur un `[à vérifier]`.** L'architecte fait
-  lever le doute d'abord (`docs/plan/carte-lecture-ue.md`, « Compléter une lecture »).
+  lever le doute d'abord (`docs/regles/carte-lecture-reference.md`, « Compléter une lecture »).
 - **Les specs des chantiers lointains vieilliront** si de l'app de référence ou le brief changent d'ici
   là : elles se relisent au début de leur chantier.
 - **La plateforme lue en priorité est le Mac**, où le backend de l'app de référence est moins complet

@@ -10,7 +10,7 @@ Chaque ligne donne une étude de `docs/references/`. Les specs couvertes se trou
 - chaque recommandation retenue est entrée dans `docs/regles/03-techniques-de-pointe.md`, avec son
   chantier et sa mesure ;
 - l'étude est inscrite comme entrée obligatoire dans le brief du chantier ;
-- les questions qu'elle pose au mainteneur sont tranchées dans `docs/plan/decisions.md`.
+- les questions qu'elle pose au mainteneur sont tranchées dans `docs/specs/000-suivi/decisions.md`.
 
 Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 

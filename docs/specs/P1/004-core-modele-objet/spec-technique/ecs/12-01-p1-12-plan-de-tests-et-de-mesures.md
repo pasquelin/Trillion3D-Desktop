@@ -70,7 +70,7 @@ Index : [ecs.md](../ecs.md)
 
 **Banc préparatoire demandé** : `bench/prep-ecs/` (aucune logique du moteur, aucun
 `unsafe`) ; la demande détaillée — candidates, versions, options, charges, questions
-Q-ECS1 à Q-ECS11 et règles de décision — est dans `docs/plan/P1-bancs-preparatoires/ecs.md`.
+Q-ECS1 à Q-ECS11 et règles de décision — est dans `docs/specs/P1/00-bancs-preparatoires/ecs.md`.
 
 **Choix décidés par un banc préparatoire** (chaque `[à mesurer : banc préparatoire prep-ecs,
 Q-ECS…]` du design renvoyait ici ; la règle complète, avec ses charges, est dans la demande ; ce

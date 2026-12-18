@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `scene-L2`
 - **Contenu** : document, identités, index ; seconde passe : `AssetRef`, `source_key` ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : `ui_screen_literal_text_refused`, `ui_element_path_stable_after_reorder`
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

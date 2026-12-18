@@ -296,7 +296,7 @@ un accès.
   sauté, les suivants libérés ; remis à « présent », le nœud tourne de nouveau) et
   `refused_bind_keeps_absent_nodes_idle` (une liaison refusée après la pose à « absent » :
   l'ancien graphe tourne 10³ pas sans exécuter aucun nœud marqué absent). **Dans
-  `t3dd_module`, au lot `core-L6`**, qui les prend (`docs/plan/P1-lots.md`, point 5), et qui a l'hôte des
+  `t3dd_module`, au lot `core-L6`**, qui les prend (`docs/specs/P1/00-tableaux-des-lots.md`, point 5), et qui a l'hôte des
   modules et dépend de `frame-L3` (S3, S6, le conducteur) — `t3dd_module` dépend de
   `t3dd_frame`, pas l'inverse : ces tests ne peuvent pas vivre dans `t3dd_frame` —
   : `module_change_waits_for_graphs` (un module allumé pendant

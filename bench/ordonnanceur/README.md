@@ -11,7 +11,7 @@ jusqu'à « Les parties » est d'abord écrit pour « tir », la première.
 ## Partie « tir »
 
 Elle naît du
-lot `ordonnanceur-banc-tir` (`docs/plan/P1-lots.md`), qui avance une partie
+lot `ordonnanceur-banc-tir` (`docs/specs/P1/00-tableaux-des-lots.md`), qui avance une partie
 d'`ordonnanceur-L6` par la décision du mainteneur du 2026-12-02, « Mesurer d'abord » — « On
 écrit d'abord une mesure d'un tir de minuteur, et on décide sur le chiffre. » Ce qu'il mesure et
 la règle qui décide sont arrêtés par `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md`, amendement 34, **point 30**
@@ -885,7 +885,7 @@ interquartile ; au p99, la médiane des p99 des exécutions et l'écart interqua
 deux fois le plus grand écart interquartile, au pas de l'horloge divisé par N ; aucun seuil
 relatif (DEC-130) ; un contrôle « A contre A » passé dans la même séance. **Ce que fait le
 chiffre** (point 34 (c)) : **issue 1** (dans le bruit, ou plus rapide, au p50 et au p99) :
-l'écart suivi dans `docs/plan/ETAT.md` depuis la fusion de `tasks-fin-sans-blocage` se ferme, et
+l'écart suivi dans `docs/specs/000-suivi/ETAT.md` depuis la fusion de `tasks-fin-sans-blocage` se ferme, et
 le rapport de P1 donne les deux médianes, les deux p99 et leurs écarts interquartiles
 (`paths[0]`) ; **issue 2** (plus lent au-delà du bruit, au p50 ou au p99) : une perte (DEC-080),
 qui rouvre `run_pooled` avant la porte de P1 : un lot de correction le restructure (une forme qui

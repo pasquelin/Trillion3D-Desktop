@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `mondes-naissances` (créé par le conducteur le 2026-12-10, relecture de `mondes-graphe-de-pas` ; `ecs.md` amendement 57, `core.md` amendement 54)
 - **Contenu** : **un monde non principal naît et meurt par la façade** : aujourd'hui aucun chemin du moteur ne fait naître de monde autre que le principal (la façade ne remplit aucune naissance, `scene.open {into: new_track}` n'existe pas) ; la façade fait naître le monde d'une piste, appelle `hold_world_graph` (et `holds_world_graph`), et `release_world_graph` à la fin de la piste ; amendements à son départ
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
 
 - **Passe** : `core-LT7`
 - **Contenu** : **DEC-136** : étape `multiplayer-options` : `t3dd_command`, `t3dd_ecs`, `t3dd_frame` construits et testés sans option, avec chacune, avec toutes ; `p1-simulation` avec et sans `multiplayer-test` ; décrite depuis la seconde passe dans `workspace.md` §14 ; seconde passe : étapes `toml-1-0` (`tomllib` de Python épinglé, outil de contrôle seulement, DEC-189) et `scene-canonical` (la lecture des fichiers d'or de `scene-L1` par `tomllib` est jouée par `toml-1-0`, hors de `cargo test`) ; étape `xarch-identity` (demande d'`ecs.md`, B5 `prep-ecs-xarch`) : le test d'identité joué sur arm64, x86-64 et `wasm32-wasip1` sous `wasmtime`, outil de CI jamais lié ; **troisième passe** : étape `ecs-options` (`cell-key-128`, `full-photo`)

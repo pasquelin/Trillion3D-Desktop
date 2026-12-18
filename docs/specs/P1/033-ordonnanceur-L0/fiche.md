@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
 
 - **Id** : `ordonnanceur-L0`
 - **Contenu** : manifestes des deux crates (DEC-234 : métadonnées seulement, chaque lot ajoute ses dépendances ; `ordonnanceur.md` amendement 2), naguère « toutes les dépendances de tous les lots » ; seconde passe : `rustix` (Linux)
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

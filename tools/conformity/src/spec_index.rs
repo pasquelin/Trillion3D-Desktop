@@ -44,7 +44,7 @@ pub const GENERATED_FILES: usize = 2;
 
 /// Fixed (format): the field of the identifier of a defect in its row, counted from 1 as
 /// [`Row::field`] counts them (the first field is empty, before the first `|`): the first cell
-/// of the table of the defects of a spec (`docs/gabarits/spec.md`, section 11).
+/// of the table of the defects of a spec (`docs/regles/gabarits/spec.md`, section 11).
 const IDENTIFIER_FIELD: usize = 2;
 /// Fixed (format): the field of the defect itself in its row, the second cell of that table.
 const DEFECT_FIELD: usize = 3;
@@ -55,7 +55,7 @@ const DEFAULTS_FIELD_FROM_END: usize = 2;
 /// last cell of that table.
 const SEVERITY_FIELD_FROM_END: usize = 1;
 /// Fixed (format): the capitals of the prefix of the identifier of a defect (`<SYS>-F1`,
-/// `docs/gabarits/spec.md`, section 11).
+/// `docs/regles/gabarits/spec.md`, section 11).
 const PREFIX_CAPITALS: usize = 3;
 
 /// What a serious defect, and a defect outside the defaults of the brief, write in their cells.

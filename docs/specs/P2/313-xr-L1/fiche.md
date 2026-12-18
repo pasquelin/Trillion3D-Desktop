@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/10-lignes-de-tableau-win32-pont-l1.md`
 
 - **Lot** : `xr-L1`
 - **Design** : `presentation.md` §14 (module `xr` sous OpenXR, éteint par défaut ; amendement 2 : `t3dd-xr-frame` fil de présentation du casque, reprise bornée après `gpu.queue_busy`, réglage `xr.busy_retry_margin_permille`)

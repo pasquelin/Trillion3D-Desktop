@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p12-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p12-lignes-de-tableau-id.md`
 
 - **Id** : `ecs-L2`
 - **Contenu** : `#[derive(Reflect)]` ; seconde passe : attributs `color_space`, `display` ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : `editor_attributes_in_descriptor`, `exported_catalog_round_trips`, `exported_catalog_ignores_keys`
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p12-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

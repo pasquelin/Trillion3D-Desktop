@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
 
 - **Id** : `ordonnanceur-L6`
 - **Contenu** : banc `bench/ordonnanceur`, partie « canaux » comprise (DEC-136) ; seconde passe : parties « queue », « domaines » (conçue), « repos », profils à 2, 4 et beaucoup de cœurs ; **mesures de `prep-ordonnanceur`** (commit mesuré `51bdf39`, versé en `6312072`, machine de mesure seulement) : partie « étalonnage » : un réveil après un court sommeil (B4)

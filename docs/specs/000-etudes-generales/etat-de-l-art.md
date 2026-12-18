@@ -4,7 +4,7 @@ Cette carte rassemble, sujet par sujet, ce que les études de `docs/references/`
 comme la meilleure technique connue pour le moteur. Elle ne recommande rien de nouveau : elle
 reprend ce qui est écrit et verrouillé dans les études, dans
 `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de
-recherche ») et dans `docs/plan/decisions.md` (DEC-136 à DEC-218). Quand une décision a
+recherche ») et dans `docs/specs/000-suivi/decisions.md` (DEC-136 à DEC-218). Quand une décision a
 choisi autrement que l'étude, c'est la décision qui compte.
 
 ## Parties du document

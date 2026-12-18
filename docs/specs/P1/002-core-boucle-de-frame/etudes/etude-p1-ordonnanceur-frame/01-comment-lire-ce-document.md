@@ -22,7 +22,7 @@ c'est le cas et que le détail compte, je le marque « non vérifié ».
 
 ## 1. Ce que le mainteneur a décidé, et la question que l'étude tranche
 
-Décisions qui bornent le sujet (`docs/plan/decisions.md`) :
+Décisions qui bornent le sujet (`docs/specs/000-suivi/decisions.md`) :
 
 - **DEC-105** : le moteur ne suppose jamais la machine ; les nombres de workers sont une règle
   rejouée en marche. **DEC-141, DEC-142, DEC-148** : la machine du mainteneur n'est pas une

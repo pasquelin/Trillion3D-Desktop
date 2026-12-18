@@ -27,7 +27,7 @@ of the workspace in one go.
 | `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
 | `dev.crate_skeleton.create` | make the crates of `tools/crates.tsv` that do not exist yet, empty |
 | `dev.conformity.check` | check the rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code |
-| `dev.crate_map.generate` | write the map of the crates, `docs/architecture/crates.md`, from `tools/crates.tsv` |
+| `dev.crate_map.generate` | write the map of the crates, `docs/regles/crates.md`, from `tools/crates.tsv` |
 | `dev.spec_index.generate` | write the index of the specs and the head of the specs of P1 from the specs |
 | `dev.setting.describe` | give the schema of the settings of the tooling, or its fingerprint |
 | `dev.setting.list` | list the settings of the tooling, a page at a time, each with its value and where it comes from |
@@ -1014,7 +1014,7 @@ The layer of an engine crate is declared in three places that must agree:
 
 - the table `tools/crates.tsv`, which is the authority;
 - the manifest of the crate, in `[package.metadata.t3dd]`, under the key `couche`;
-- the generated map `docs/architecture/crates.md`.
+- the generated map `docs/regles/crates.md`.
 
 A crate may depend on a crate of its own layer or of a lower layer. Engine crates live in
 `crates/`. A member that lives elsewhere, such as tooling, has no layer: it may depend on
@@ -1105,7 +1105,7 @@ list for the engine and for this check.
 | `test-source-link` | a link lies under the `src/` of a shipped crate: the check never follows it | replace it with the files themselves |
 | `test-support-turns-on` | the option `test-support` of a crate turns on a dependency or a feature | declare it `test-support = []` |
 
-The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/architecture/crates.md`,
+The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/regles/crates.md`,
 `tools/hors-livre.tsv`, the designs of `docs/design/` and `docs/regles/04-stack-imposee.md`. If one is missing or
 cannot be read, or if no design has the section where dependencies are cited, the command
 fails with an error instead of reporting a pass.
@@ -2140,13 +2140,13 @@ this check.
 cargo xtask call dev.crate_map.generate
 ```
 
-It writes `docs/architecture/crates.md` from `tools/crates.tsv`: the crates by layer, then by
+It writes `docs/regles/crates.md` from `tools/crates.tsv`: the crates by layer, then by
 work package, with their design and their role, and the crates of each work package. Its fixed
 text is the template `tools/conformity/templates/crate-map.md`: change the template, never the
 map. The file is written only when it differs, through a file beside it renamed over it, so it
 is never left half written; the version it replaces stays in the history of git. The command
 answers `unchanged` when the map was already up to date. The work packages are those of the
-briefs of the plan that git follows, `docs/plan/P<number><letters>-….md`, in the order of their
+briefs of the plan that git follows, `docs/specs/000-suivi/P<number><letters>-….md`, in the order of their
 numbers, then of their letters: a work package added to the plan needs no change of the
 generator. A work package without a brief, or a layer outside the six, is refused. The heading
 of each layer is one constant, which the check of the crate graph reads too. When the map cannot

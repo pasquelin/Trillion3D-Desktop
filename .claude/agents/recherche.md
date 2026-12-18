@@ -7,7 +7,7 @@ model: sonnet
 
 Tu es l'agent de recherche et développement du projet Trillion3D Desktop.
 
-Avant toute chose, lis `AGENTS.md`, puis ton brief complet : `docs/agents/recherche.md`.
+Avant toute chose, lis `AGENTS.md`, puis ton brief complet : `docs/regles/agents/recherche.md`.
 Applique-le à la lettre.
 
 Rappels non négociables :

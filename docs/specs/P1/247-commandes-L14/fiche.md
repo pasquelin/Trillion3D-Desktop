@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
 
 - **Id** : `commandes-L14` (`commandes.md` amendement 38 points 1 et 2 ; `commandes.md` amendement 40 points 1, 3, 4, 2026-11-29)
 - **Contenu** : **ce que la boucle demande au registre pour ses commandes** : l'état du propriétaire de la frontière (`BoundaryInput::owner_state`, `ControlCtx::owner_state`, `ObserveCtx::owner_state`) ; la réponse gardée (`CallSite::hold_answer`, `HeldCall`, `TrackCommands::answer_held`, `HeldEnd`, les places gardées que l'ouvreur demande, deux pour la boucle) ; l'attente sur des sujets avec une condition déclarée (`ObserveCtx::wait_on_topics`, `TopicWait`, `TopicCondition` avec `holds`, `met`, `answer`, `TOPIC_WAIT_WORDS`, `WaitOn::Topics`) : comptée parmi les lecteurs du sujet et non parmi ses abonnements, inscrite dans un seul ordre (compte, niveau du tri, `holds`, puis `nudge` si elle n'est pas vraie), sans barrière ; `met` reçoit le registre, rejugée après un trou et au délai, bornée par `command.max_waiting_calls` ; signatures par un amendement à son départ
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

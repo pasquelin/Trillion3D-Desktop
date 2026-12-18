@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `scene-L4b` (créé par le conducteur le 2026-12-08, conformité finale de `scene-L4` ; `scene.md` amendement 27 point 10)
 - **Contenu** : **ce que `scene-L4` laisse, avec un porteur** : (a) la projection incrémentale et les paquets vers les autres pistes, leur boîte sortante, `scene.projection.outbox_max_bytes`, `scene.play.live_edit`, sur l'ensemble de changements de `scene-L5` ; (b) le décodage d'un fichier par plusieurs travaux en tranches de `scene.load.chunk_bytes`, et `scene.load.large_block_bytes` ; (d) le recouvrement « une tranche d'écart » du §3.11 étape 3 ; (e) les liens d'un type de lien écrits comme liens du lot, après l'amendement du format qui dit comment un document écrit un lien et sa cible ; (f) `project_cell` et `cell_projection_is_pure` (§3.22.1) ; (h) le relevé du pas d'application pour le rejeu (§3.15) ; (i) le renommage pendant la session (`scene.md` amendement 21 point 9 : identité vérifiée à l'ouverture, entrée de l'index marquée périmée et relue par un travail de fond, par exception les seules lignes de `src/index/resolve.rs` qui le font) ; (j) **le nœud S4 posé dans la façade** : le gabarit de service, la lecture de `ServiceDemand::SCENE` dans `crates/t3dd_engine/src/run/source.rs`, l'appel de `has_pending` ; (k) `World::cancel_creation_batch` rendu par tranches sous le budget (exception dans `t3dd_ecs`, par amendement d'`ecs.md`) ; aucun nombre en dur

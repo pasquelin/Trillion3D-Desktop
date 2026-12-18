@@ -1,5 +1,5 @@
 //! The traits of the machine, read at the start and written in the result, never assumed
-//! (DEC-148; `docs/plan/P1-bancs-preparatoires/core.md`, « Contraintes communes de la seconde
+//! (DEC-148; `docs/specs/P1/00-bancs-preparatoires/core.md`, « Contraintes communes de la seconde
 //! passe »): the logical processors and the levels of the cores, the caches of each kind of core,
 //! the cache line, the page and the physical memory. They serve to read the figures; nothing here
 //! refuses a run. A trait not read is written as not read, with why. The same reading as

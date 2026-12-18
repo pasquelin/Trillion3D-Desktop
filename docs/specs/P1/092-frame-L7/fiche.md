@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md`
 
 - **Id** : `frame-L7`
 - **Contenu** : piste principale, sortie d'essai, rejeu, C-2 des transitions ; seconde passe : script image par image, mode « repos puis reprise » ; **à trancher à son départ** (notés au troisième tour de `commandes-reveil`, 2026-11-28) : (1) les scripts endormis gardent une liste commune à toutes les pistes : quand deux pistes ont leur frontière en même temps, un script qui rejoue peut être vu un pas plus tard (une liste par piste, comme pour les fins de travaux, le fermerait) ; (2) un lot sans pas réveille les scripts dus au pas encore à ouvrir (il le faut : sans cela un `frame.resume` rejoué ne partirait jamais), si bien qu'un rejeu mis en pause à la main joue les lignes du pas k avant les commandes des systèmes du pas d'avant : le rejeu doit-il rester exact sous une pause posée à la main ? ; **`frame.md` amendement 14 point 129** : le rejeu des valeurs de pas relevées (quota de chaque famille, durée d'un pas variable) par le genre d'entrée datée `DatedItem::StepValues`, que le nœud 1 applique au lieu de calculer ; `frame.fingerprint.every_ticks` (une empreinte tous les n pas, rangée dans l'historique, pour voir une divergence au rejeu)

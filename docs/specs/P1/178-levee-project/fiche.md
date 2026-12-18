@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
 
 - **Id** : `levee-project`
 - **Contenu** : `t3dd_project` : `project.*` dérivé (dépendance `t3dd_settings`) ; les trois lignes du §9 ; `read_block_bytes`, `lock_reopen_tries` en réglages ; le `clamp` retiré ; **la marque lit `descriptions` et `t3dd-test` l'allume** (le défaut de `core-L8`) ; `GAME_EDITION` lu du manifeste ; 17 constantes (`core.md` amendement 24 points 13 à 17). Taille estimée : 550 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
 
 - **Id** : `alloc-sous-charge` (créé par le conducteur le 2026-12-09, après deux allocations sans trace d'`alloc_frame` sous charge ; `ordonnanceur.md` amendement 53)
 - **Contenu** : **un ouvrier fait ce qu'il garde avant de poser sa classe, et le démarrage l'attend** : épinglage, arène et cache à la classe de naissance, puis la classe ; le démarrage attend les ouvriers de service au plus `task.service.start_wait_ms` (défaut mesuré : 100 ms) et le dit une fois au journal au-delà ; un ouvrier né sous sa classe la relève d'abord ; `task.worker.list` dit `provisioned` (deux décisions du mainteneur par questionnaire du 2026-12-09 : le nouvel ordre, l'attente bornée)
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)
