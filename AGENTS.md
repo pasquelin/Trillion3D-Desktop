@@ -9,8 +9,8 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 ## Les specs : règle stricte
 
 - Un dossier `docs/specs/P#-<chantier>/NNN-<sujet>/` = une spec. Suis-la à la lettre.
-- Il contient seulement des fichiers `NNN-<nom>.md` (la spec, son design, ses études tant que la spec n'est pas écrite) et `rapport.md` quand la spec est faite. Aucun sous-dossier.
-- Aucun amendement, aucune note, aucun fichier à côté. Écris une précision dans le texte de la spec, sur la branche du lot. La conformité la relit.
+- Il contient seulement des fichiers `NNN-<nom>.md` (la spec, son design, ses études tant que la spec n'est pas écrite) et `rapport.md` quand la spec est faite. Un seul sous-dossier permis : `amendements/`, qui range les anciens amendements d'un design (DEC-365).
+- Aucun nouvel amendement, aucune note, aucun fichier à côté. Écris une précision dans le texte de la spec, sur la branche du lot. La conformité la relit.
 - Ne retire jamais une promesse de la spec sans le mainteneur (DEC-264). Signale un écart au mainteneur : ne l'écris pas.
 - L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : la première case non cochée. Inscris un lot neuf dans la liste avant son départ.
 - Supprime une étude quand sa spec est écrite.
