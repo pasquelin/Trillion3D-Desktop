@@ -881,3 +881,14 @@ Questions de la spec brouillon `027-physique/009-…` (§13).
 | Véhicules | un appel du moteur du véhicule à chaque sous-pas du moteur physique |
 | Contact pendant un rejeu par îlot | compté et surveillé ; la correction suivante le règle |
 | Box3D sans consoles ni mobiles | réponse du mainteneur : « on doit fonctionner sur tous les supports ; comment font les autres apps ? » ; question reformulée |
+
+## DEC-346 — moteur physique sur toutes les plateformes ; éclairage et brevets (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| Plateformes du moteur physique | seul un moteur qui tourne déjà sur PC, consoles, mobiles et web entre au choix. DEC-296 reste : le module Jolt partagé avec le web, la rupture, la déformation et le mélange écrits dans ce dépôt partagé ; le banc `prep-physique-moteurs` donne les chiffres. Box3D (C, bureaux 64 bits seulement) est hors du choix |
+| Retrait de la correction des ragdolls après le calcul | accordé par le mainteneur (DEC-345, DEC-264) : des sous-pas par îlot la remplacent |
+| 015 grille et brevets d'AMD | grille en grappes 3D décrite hors des revendications de US 10,803,655 et US 12,136,165 ; l'arbre de lumières est écrit en voie complète de repli ; rien de couvert n'est codé |
+| 015 seul chemin | la grille est le seul chemin ; aucune passe par lumière |
+| 015 défaut avant le banc de fusion | image intermédiaire de 16 octets par pixel |
+| 015 sous-tuiles | écrites seulement par une voie hors de NVIDIA US 12,299,801 ; sinon absentes |
