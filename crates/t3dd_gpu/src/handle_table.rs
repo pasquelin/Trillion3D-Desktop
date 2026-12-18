@@ -16,6 +16,7 @@ use crate::model::error::GpuError;
 use crate::pipeline::state::PipelineTable;
 use crate::retire::DeviceObjects;
 use crate::tape::format::{HandleKind, HandleWord};
+use crate::tape::recorder::PassRegion;
 
 /// What a handle word resolves to.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -55,6 +56,28 @@ impl core::fmt::Debug for HandleTable<'_> {
 }
 
 impl HandleTable<'_> {
+    /// Takes the slice of `bytes` of pushed data from the region of the upload ring `region`
+    /// names, by `take`, and returns its offset: the path of an upload of the recording, its
+    /// region checked in the state its pass expects and a refusal for want of room counted (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 9). `take` writes the slice as
+    /// `ObjectBackend::upload_write` does, given the region and the bytes: the realization keeps
+    /// the ring it found there, read once with the slice.
+    ///
+    /// # Errors
+    ///
+    /// Those of `take`; `gpu.usage_mismatch` for a pass without a region, a region not open, or a
+    /// lease spent.
+    pub fn take_pushed_slice(
+        &self,
+        region: PassRegion,
+        bytes: u64,
+        take: &mut dyn FnMut(u32, u64) -> Result<u64, GpuError>,
+    ) -> Result<u64, GpuError> {
+        self.objects
+            .upload
+            .take_slice((region.index(), region.expected()), (bytes, bytes), take)
+    }
+
     /// What `word` names now.
     #[inline]
     pub fn resolve(&self, word: HandleWord) -> Resolved {

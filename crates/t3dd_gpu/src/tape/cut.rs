@@ -60,7 +60,9 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             touches(PassKinds::RENDER, vertices != 0 && instances != 0)
         }
         Opcode::DrawMesh => touches(PassKinds::RENDER, every_word_set(&mut words, GROUP_AXES)),
-        Opcode::DrawIndirect | Opcode::DrawMeshIndirect => PassKinds::RENDER,
+        Opcode::DrawIndirect | Opcode::DrawOneIndirect | Opcode::DrawMeshIndirect => {
+            PassKinds::RENDER
+        }
         Opcode::Dispatch => touches(PassKinds::COMPUTE, every_word_set(&mut words, GROUP_AXES)),
         Opcode::DispatchIndirect | Opcode::BuildAccel => PassKinds::COMPUTE,
         Opcode::CopyBuffer | Opcode::FillBuffer => {
@@ -102,6 +104,15 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
     };
     (serves, PassKinds::NONE)
 }
+
+/// The accesses that read: a resource declared with one of them may be read by a command of its
+/// pass, as it may be when it is declared without a write (§3.9, "Ce que l'encodage vérifie en
+/// plus"); the same on the reference and on every realization (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 11).
+pub const DECLARED_READS: AccessMask = AccessMask::INDIRECT_READ
+    .with(AccessMask::SHADER_READ)
+    .with(AccessMask::DEPTH_READ)
+    .with(AccessMask::COPY_READ);
 
 /// Fixed (format): the words of a reading back before the kind of its source: its ring, its
 /// generation and its case, the words of its head but its kind.

@@ -174,10 +174,17 @@ impl PassRegion {
         }
     }
 
-    /// For the tests: the index of its region and the word an upload expects it in.
-    #[cfg(test)]
-    pub(crate) const fn parts(self) -> (u32, u64) {
-        (self.index, self.expected)
+    /// The index of its region: the one the encoding of pushed data takes its slice from (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 9); outside every ring for a pass without
+    /// one.
+    pub const fn index(self) -> u32 {
+        self.index
+    }
+
+    /// The word an upload expects its region in: open for an image, leased under the number of
+    /// its lease for the background, a state no region is ever in for a pass without one.
+    pub(crate) const fn expected(self) -> u64 {
+        self.expected
     }
 
     /// The region of an image named by a pass of a native queue other than the main one: it
@@ -413,7 +420,10 @@ impl<'d> PassRecorder<'d> {
     ///
     /// # Errors
     ///
-    /// `gpu.tape_full` past the words of a command.
+    /// `gpu.tape_full` past the words of a command. The bound of `gpu.validate.declared_per_pass`
+    /// is not tested here: the declaration is recorded whole, and each realization skips and
+    /// counts at its encoding a pass past it (spec `331-carte-graphique-metal-dessin-et-calcul`
+    /// point 10).
     fn write_accesses(&mut self, accesses: &[DeclaredAccess]) -> Result<(), GpuError> {
         if accesses.is_empty() {
             return Ok(());
@@ -732,6 +742,17 @@ impl<'d> PassRecorder<'d> {
     pub fn draw_indirect(&mut self, batch: &IndirectBatch) {
         self.command(Opcode::DrawIndirect, INDIRECT_WORDS, |sink| {
             sink.indirect(batch);
+        });
+    }
+
+    /// One draw whose four arguments the GPU reads in `args`: the vertices of an instance, the
+    /// instances, the first vertex and the first instance, as [`DrawArgs`] lays them, without a
+    /// count (`151-gpu-decision-062-a-reprendre.md` line 8 (b)). The same on every API; the range
+    /// is checked at the encoding: a buffer of the use `INDIRECT`, its sixteen bytes inside it, its
+    /// offset on four bytes.
+    pub fn draw_one_indirect(&mut self, args: BufferRange) {
+        self.command(Opcode::DrawOneIndirect, RANGE_WORDS, |sink| {
+            sink.range(&args);
         });
     }
 

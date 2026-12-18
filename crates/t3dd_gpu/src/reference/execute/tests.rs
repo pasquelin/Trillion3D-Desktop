@@ -16,13 +16,14 @@ use crate::encode::ImageTape;
 use crate::encode::tests::{at_the_case_floor, images, kept_back, lend_all};
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BindIndex, BufferId, TextureId};
+use crate::pipeline::tests::render_pipeline;
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
 use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::cut::{AccessMask, StageMask};
 use crate::tape::format::{
-    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
+    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, DrawArgs, IndirectBatch,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::kept::KeptTape;
@@ -453,29 +454,13 @@ fn indirect_batch_count_from_gpu() {
     // Room for four records of four words; the batch reads two at most.
     let args = buffer_with(&device, 64, BufferUsage::INDIRECT);
     let count = buffer_with(&device, 16, BufferUsage::INDIRECT);
-    let texture = device
-        .create_texture(
-            &TextureDesc {
-                usage: TextureUsage::RENDER_TARGET,
-                ..texture_desc(4)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a target: {error}"));
-    let colors = [ColorAttachment {
-        target: TextureRegion::corner(texture),
-        load: LoadAction::DontCare,
-        store: StoreAction::DontCare,
-    }];
-    let pass = RenderPassDesc {
-        colors: &colors,
-        depth: None,
-        resumes: false,
-        suspends: false,
-    };
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
+    let pipeline = render_pipeline(&device);
     let draws = device
         .begin_render(&pass, &HEADER)
         .and_then(|mut recorder| {
+            recorder.set_pipeline(pipeline)?;
             recorder.draw_indirect(&IndirectBatch {
                 args: whole(args, 64),
                 count: whole(count, 4),
@@ -489,7 +474,7 @@ fn indirect_batch_count_from_gpu() {
     let writes = |value| tape(&device, |pass| pass.fill_buffer(whole(count, 16), value));
     let three = writes(3);
     let report = run(&device, &[&three, &draws]);
-    assert_eq!(report.commands, 3);
+    assert_eq!(report.commands, 4);
     assert_eq!(
         reference(&device).indirect_draws(),
         2,
@@ -502,6 +487,7 @@ fn indirect_batch_count_from_gpu() {
     let past = device
         .begin_render(&pass, &HEADER)
         .and_then(|mut recorder| {
+            recorder.set_pipeline(pipeline)?;
             recorder.draw_indirect(&IndirectBatch {
                 args: whole(args, 64),
                 count: whole(count, 4),
@@ -514,6 +500,387 @@ fn indirect_batch_count_from_gpu() {
     let report = run(&device, &[&past]);
     assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
     assert_eq!(reference(&device).indirect_draws(), 3);
+}
+
+/// `one_indirect_draw_reads_its_arguments` on the reference (`151-gpu-decision-062-a-reprendre.md`
+/// line 8 (b)): one draw whose four words the card wrote in the same batch, read at its execution;
+/// a draw of no vertex draws nothing; a range off its word, a range shorter than four words and a
+/// buffer without the use `INDIRECT` are skipped and counted at the encoding, nothing drawn. Fault
+/// seen failing: the vertices read from the second word, the draw of no vertex is counted.
+#[test]
+fn one_indirect_draw_reads_its_arguments() {
+    let device = device(&DeviceOptions::default());
+    let args = buffer_with(
+        &device,
+        32,
+        BufferUsage::INDIRECT.with(BufferUsage::COPY_DESTINATION),
+    );
+    let plain = buffer(&device, 32);
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
+    let pipeline = render_pipeline(&device);
+    let draws = |ranges: &[BufferRange]| {
+        device
+            .begin_render(&pass, &HEADER)
+            .and_then(|mut recorder| {
+                recorder.set_pipeline(pipeline)?;
+                for range in ranges {
+                    recorder.draw_one_indirect(*range);
+                }
+                recorder.finish()
+            })
+            .unwrap_or_else(|error| panic!("a pass of one indirect draw: {error}"))
+    };
+    let at = |buffer, offset, bytes| BufferRange {
+        buffer: BufferRef::Buffer(buffer),
+        offset,
+        bytes,
+    };
+    // Three vertices of one instance at the start, nothing at 16.
+    let written = tape(&device, |pass| {
+        pass.fill_buffer(at(args, 0, 32), 0);
+        pass.fill_buffer(at(args, 0, 4), 3);
+        pass.fill_buffer(at(args, 4, 4), 1);
+    });
+    let one = draws(&[at(args, 0, 16), at(args, 16, 16)]);
+    let report = run(&device, &[&written, &one]);
+    assert_eq!(report.skipped, [0; SkipReason::COUNT]);
+    assert_eq!(
+        reference(&device).indirect_draws(),
+        1,
+        "the draw of no vertex draws nothing"
+    );
+    let refused = draws(&[at(args, 2, 16), at(args, 16, 12), at(plain, 0, 16)]);
+    let report = run(&device, &[&refused]);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 3);
+    assert_eq!(reference(&device).indirect_draws(), 1);
+}
+
+/// `a_draw_without_a_pipeline_is_skipped` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 12), as Metal skips it: in a render pass with no pipeline posed, every draw is skipped
+/// and counted `Faulty`, nothing drawn; outside a render pass too, a pipeline posed or not. Fault
+/// seen failing: the draws taken without a pipeline, the indirect ones drawn.
+#[test]
+fn a_draw_without_a_pipeline_is_skipped() {
+    let device = device(&DeviceOptions::default());
+    let args = buffer_with(&device, 32, BufferUsage::INDIRECT);
+    let count = buffer_with(&device, 16, BufferUsage::INDIRECT);
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
+    let draw_all = |recorder: &mut crate::tape::recorder::PassRecorder<'_>| {
+        recorder.draw(&DrawArgs {
+            vertex_count: 3,
+            instance_count: 1,
+            first_vertex: 0,
+            first_instance: 0,
+        });
+        recorder.draw_indirect(&IndirectBatch {
+            args: whole(args, 32),
+            count: whole(count, 4),
+            max_count: 2,
+            stride: 16,
+        });
+        recorder.draw_one_indirect(whole(args, 16));
+    };
+    let unposed = device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            draw_all(&mut recorder);
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let filled = tape(&device, |pass| {
+        pass.fill_buffer(whole(args, 32), 1);
+        pass.fill_buffer(whole(count, 16), 1);
+    });
+    let report = run(&device, &[&filled, &unposed]);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 3);
+    assert_eq!(report.commands, 3, "the fills and the opening of the pass");
+    assert_eq!(reference(&device).indirect_draws(), 0);
+    // Outside a render pass: a pass of copies and a pass of compute, a pipeline posed there.
+    let pipeline = render_pipeline(&device);
+    let copies = tape(&device, |pass| draw_all(pass));
+    let compute = device
+        .begin_compute(&HEADER)
+        .and_then(|mut recorder| {
+            recorder.set_pipeline(pipeline)?;
+            draw_all(&mut recorder);
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a pass of compute: {error}"));
+    let report = run(&device, &[&copies, &compute]);
+    // The three draws of each pass, and the render pipeline posed in the pass of compute.
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 7);
+    assert_eq!(reference(&device).indirect_draws(), 0);
+}
+
+/// `a_batch_of_draws_without_a_pipeline_is_refused_by_its_pipeline_first` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 12): a batch of draws that no realization
+/// encodes yet checks its pipeline first, as Metal does, so that a batch without a pipeline is
+/// skipped by the same refusal on both, whatever its arguments. Fault seen failing: the reference
+/// refused the batch off its word first (`gpu.out_of_bounds`).
+#[test]
+fn a_batch_of_draws_without_a_pipeline_is_refused_by_its_pipeline_first() {
+    let device = device(&DeviceOptions::default());
+    let args = buffer_with(&device, 32, BufferUsage::INDIRECT);
+    let count = buffer_with(&device, 16, BufferUsage::INDIRECT);
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
+    let unposed = device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            recorder.draw_indirect(&IndirectBatch {
+                args: BufferRange {
+                    buffer: BufferRef::Buffer(args),
+                    offset: 2,
+                    bytes: 16,
+                },
+                count: whole(count, 4),
+                max_count: 1,
+                stride: 16,
+            });
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let report = run(&device, &[&unposed]);
+    assert_eq!(
+        (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+        (1, Some(crate::DRAW_WITHOUT_PIPELINE)),
+        "{report:?}"
+    );
+}
+
+/// `a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 20): no realization writes yet a cut inside
+/// a render pass that holds back the draws left in it; the reference skips it as Metal does
+/// (`gpu.path_blocked`, `cut_inside_render_pass`), counted. A cut from the colour to the copies
+/// passes. Fault seen failing: the reference took every cut.
+#[test]
+fn a_cut_inside_a_render_pass_that_holds_back_its_draws_is_skipped() {
+    use crate::tape::cut::SyncCut;
+    let device = device(&DeviceOptions::default());
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
+    let with_cut = |after: StageMask| {
+        device
+            .begin_render(&pass, &HEADER)
+            .and_then(|mut recorder| {
+                recorder.cuts(&[SyncCut::Stages {
+                    before: StageMask::COLOR_OUTPUT,
+                    after,
+                    before_access: AccessMask::COLOR_WRITE,
+                    after_access: AccessMask::ALL,
+                }]);
+                recorder.finish()
+            })
+            .unwrap_or_else(|error| panic!("a render pass: {error}"))
+    };
+    let report = run(&device, &[&with_cut(StageMask::COPY)]);
+    assert_eq!(
+        (report.commands, report.skipped),
+        (2, [0; SkipReason::COUNT]),
+        "{report:?}"
+    );
+    let report = run(&device, &[&with_cut(StageMask::FRAGMENT)]);
+    assert_eq!(
+        (
+            report.skipped[SkipReason::PathBlocked.rank()],
+            report.first_skip
+        ),
+        (1, Some(crate::SKIPPED_CUT_INSIDE_RENDER_PASS.1)),
+        "{report:?}"
+    );
+}
+
+/// `pushed_data_takes_its_slice_as_on_a_realization` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 9): the reference takes the slice of the
+/// pushed data of a tape at its encoding by the path of the layer, as Metal does. A pass without a
+/// region and a lease given back before the encoding skip their pushed data
+/// (`gpu.usage_mismatch`, the refusals of the layer); a lease held takes it. Fault seen failing:
+/// the reference took every block, whatever its region.
+#[test]
+fn pushed_data_takes_its_slice_as_on_a_realization() {
+    let device = device(&DeviceOptions::default());
+    let pushes = |region: PassRegion| {
+        device
+            .begin_compute(&PassHeader::main(3, region))
+            .and_then(|mut recorder| {
+                recorder.push_data(&[7; 16])?;
+                recorder.finish()
+            })
+            .unwrap_or_else(|error| panic!("a pass of compute: {error}"))
+    };
+    // A region given back waits for its value: each service point may free it.
+    let lease = || {
+        let deadline = Instant::now() + TEST_WAIT_LIMIT;
+        loop {
+            match device.begin_background_region() {
+                Ok(lease) => return lease,
+                Err(GpuError::UploadRegionBusy { .. }) if Instant::now() < deadline => {
+                    let _ = crate::conformance::service_point(&device);
+                }
+                Err(error) => panic!("a background region: {error}"),
+            }
+        }
+    };
+    let report = run(&device, &[&pushes(PassRegion::without())]);
+    assert_eq!(
+        (report.commands, report.first_skip),
+        (
+            0,
+            Some(GpuError::UsageMismatch {
+                what: "an upload in a pass without a region"
+            })
+        ),
+        "{report:?}"
+    );
+    let spent = pushes(lease().pass_region());
+    let report = run(&device, &[&spent]);
+    assert_eq!(
+        (report.commands, report.first_skip),
+        (
+            0,
+            Some(GpuError::UsageMismatch {
+                what: "an upload into a lease spent"
+            })
+        ),
+        "{report:?}"
+    );
+    let held = lease();
+    let report = run(&device, &[&pushes(held.pass_region())]);
+    assert_eq!(
+        (report.commands, report.skipped),
+        (1, [0; SkipReason::COUNT]),
+        "{report:?}"
+    );
+}
+
+/// `a_pipeline_outside_its_pass_is_skipped` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 12): the reference knows the sort of each pipeline, as a realization does. A pipeline of
+/// compute posed in a render pass, a render pipeline in a pass of compute, and either in a pass of
+/// copies are skipped and counted `Faulty` (`gpu.usage_mismatch`); the pipeline of its own sort is
+/// posed. A draw after a pipeline of compute in a render pass is not skipped: the render pipeline
+/// posed before it stays. Fault seen failing: the sort not read, every pipeline posed in every pass.
+#[test]
+fn a_pipeline_outside_its_pass_is_skipped() {
+    use crate::backend::submit::{
+        COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, RENDER_PIPELINE_OUTSIDE_ITS_PASS,
+    };
+    use crate::pipeline::tests::compute_pipeline;
+    let device = device(&DeviceOptions::default());
+    let (render, compute) = (render_pipeline(&device), compute_pipeline(&device));
+    let args = buffer_with(&device, 16, BufferUsage::INDIRECT);
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
+    let filled = tape(&device, |pass| {
+        pass.fill_buffer(whole(args, 16), 0);
+        pass.cuts(&[crate::tape::cut::SyncCut::Stages {
+            before: StageMask::COPY,
+            after: StageMask::ALL,
+            before_access: AccessMask::COPY_WRITE,
+            after_access: AccessMask::ALL,
+        }]);
+    });
+    let drawn = device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            recorder.set_pipeline(render)?;
+            recorder.set_pipeline(compute)?;
+            recorder.draw_one_indirect(whole(args, 16));
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let report = run(&device, &[&filled, &drawn]);
+    assert_eq!(
+        (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+        (
+            1,
+            Some(GpuError::UsageMismatch {
+                what: COMPUTE_PIPELINE_OUTSIDE_ITS_PASS
+            })
+        ),
+        "{report:?}"
+    );
+    let computed = device
+        .begin_compute(&HEADER)
+        .and_then(|mut recorder| {
+            recorder.set_pipeline(compute)?;
+            recorder.set_pipeline(render)?;
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a pass of compute: {error}"));
+    let report = run(&device, &[&computed]);
+    assert_eq!(
+        (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+        (
+            1,
+            Some(GpuError::UsageMismatch {
+                what: RENDER_PIPELINE_OUTSIDE_ITS_PASS
+            })
+        ),
+        "{report:?}"
+    );
+    let copies = tape(&device, |pass| {
+        // Recorded: the recording does not read the sort of a pipeline.
+        let _ = pass.set_pipeline(render);
+        let _ = pass.set_pipeline(compute);
+    });
+    let report = run(&device, &[&copies]);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 2, "{report:?}");
+}
+
+/// `a_copy_inside_a_render_pass_is_skipped` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 8): a render pass holds draws alone, on every realization. A fill, a copy and a read back
+/// recorded in a render pass are skipped and counted `Faulty` (`gpu.usage_mismatch`), nothing
+/// written; the read back reads never written. Fault seen failing: the three run, the buffer
+/// filled and read.
+#[test]
+fn a_copy_inside_a_render_pass_is_skipped() {
+    use crate::backend::submit::COPY_INSIDE_RENDER_PASS;
+    let device = device(&DeviceOptions::default());
+    let (source, target) = (buffer(&device, 16), buffer(&device, 16));
+    let ring = device
+        .create_readback_ring(1, 16)
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    let seed = tape(&device, |pass| {
+        pass.fill_buffer(whole(source, 16), 5);
+        pass.fill_buffer(whole(target, 16), 3);
+    });
+    run(&device, &[&seed]);
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
+    let mut ticket = None;
+    let render = device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            recorder.fill_buffer(whole(target, 16), 9);
+            recorder.copy_buffer(&BufferCopy {
+                from: whole(source, 16),
+                to: target,
+                to_offset: 0,
+            });
+            ticket = Some(recorder.read_back(&ring, ReadSource::Buffer(whole(source, 16)))?);
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let report = run(&device, &[&render]);
+    assert_eq!(
+        (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+        (
+            3,
+            Some(GpuError::UsageMismatch {
+                what: COPY_INSIDE_RENDER_PASS
+            })
+        ),
+        "{report:?}"
+    );
+    let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        ring.try_take(&device, ticket, &mut |_| ()),
+        Ok(ReadOutcome::Unwritten)
+    );
+    let bytes = content(&device, target);
+    assert!(every_word_is(&bytes, 3_u32), "nothing written: {bytes:?}");
 }
 
 #[test]
@@ -888,6 +1255,25 @@ fn texture(device: &GpuDevice, usage: TextureUsage) -> TextureId {
     device
         .create_texture(&desc, None)
         .unwrap_or_else(|error| panic!("a texture: {error}"))
+}
+
+/// One color target of `device`, neither loaded nor stored.
+fn discarded_target(device: &GpuDevice) -> [ColorAttachment; 1] {
+    [ColorAttachment {
+        target: TextureRegion::corner(texture(device, TextureUsage::RENDER_TARGET)),
+        load: LoadAction::DontCare,
+        store: StoreAction::DontCare,
+    }]
+}
+
+/// A render pass on `colors`, without depth, neither resumed nor suspended.
+const fn render_pass(colors: &[ColorAttachment]) -> RenderPassDesc<'_> {
+    RenderPassDesc {
+        colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    }
 }
 
 #[test]
@@ -1989,7 +2375,10 @@ fn usage_mismatch_is_refused() {
         ("a count without indirect", BufferUsage::INDIRECT, without),
     ] {
         let (report, drawn) = indirect(args, count);
-        assert_eq!(report.commands, 2, "{what}: the fill and the pass only");
+        assert_eq!(
+            report.commands, 3,
+            "{what}: the fill, the pass and its pipeline only"
+        );
         assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{what}");
         assert!(
             matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
@@ -1998,13 +2387,14 @@ fn usage_mismatch_is_refused() {
         assert_eq!(drawn, 0, "{what}: nothing drawn");
     }
     let (report, drawn) = indirect(BufferUsage::INDIRECT, BufferUsage::INDIRECT);
-    assert_eq!(report.commands, 3, "{report:?}");
+    assert_eq!(report.commands, 4, "{report:?}");
     assert_eq!(drawn, 1);
 }
 
-/// A render pass into a target of its own that draws one indirect batch, its arguments in
-/// `args`, its count in the first word of `count`, at most one draw.
+/// A render pass into a target of its own that poses a pipeline and draws one indirect batch, its
+/// arguments in `args`, its count in the first word of `count`, at most one draw.
 fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> CommandTape {
+    let pipeline = render_pipeline(device);
     let target = texture(device, TextureUsage::RENDER_TARGET);
     let colors = [ColorAttachment {
         target: TextureRegion::corner(target),
@@ -2020,6 +2410,7 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
     device
         .begin_render(&pass, &HEADER)
         .and_then(|mut recorder| {
+            recorder.set_pipeline(pipeline)?;
             recorder.draw_indirect(&IndirectBatch {
                 args: whole(args, 16),
                 count: whole(count, 4),
@@ -2373,4 +2764,81 @@ fn undeclared_direct_access_is_skipped() {
     assert_eq!(report.commands, 3);
     assert!(every_word_is(&other, 5));
     assert!(every_word_is(&source, 9));
+}
+
+/// `a_declaration_past_the_place_of_its_list_skips_its_pass` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 10; `166-gpu-decision-077-…` line 8): while
+/// `gpu.validate.declared_accesses` is on, the passes of a list share the place of its accesses,
+/// `gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`. A pass that declares more
+/// live buffers and textures than `gpu.validate.declared_per_pass`, but no more than the place, is
+/// encoded and tested whole. A pass past the place is recorded whole, then skipped at its
+/// encoding, each command counted `gpu.table_full` naming the setting, as on Metal. An access of
+/// an object no command names is not counted. Off, nothing is tested. Fault seen failing: the pass
+/// of two accesses, past one access a pass, was skipped.
+#[test]
+fn a_declaration_past_the_place_of_its_list_skips_its_pass() {
+    let tapes = *crate::GpuTapeSettings::TAPES_PER_IMAGE_RANGE.start();
+    let place = widen(tapes);
+    let run_on = |declared: bool, sources: usize| {
+        let mut options = DeviceOptions::default();
+        options.tapes.tape.tapes_per_image = tapes;
+        options.validate.declared_per_pass = 1;
+        options.validate.declared_accesses = declared;
+        let device = device(&options);
+        let target = buffer(&device, 16);
+        let read: Vec<_> = (0..sources).map(|_| buffer(&device, 16)).collect();
+        let seed = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 3));
+        assert_eq!(run(&device, &[&seed]).commands, 1);
+        let written = DeclaredAccess {
+            resource: DeviceObject::Buffer(target),
+            stages: StageMask::COPY,
+            accesses: AccessMask::COPY_WRITE,
+            writes: true,
+        };
+        let heap = DeclaredAccess {
+            resource: DeviceObject::Heap(crate::model::handles::HeapId::from_raw(
+                t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN),
+            )),
+            ..written
+        };
+        let accesses: Vec<_> = [written, heap]
+            .into_iter()
+            .chain(read.iter().map(|source| DeclaredAccess {
+                resource: DeviceObject::Buffer(*source),
+                accesses: AccessMask::COPY_READ,
+                writes: false,
+                ..written
+            }))
+            .collect();
+        let header = PassHeader {
+            accesses: &accesses,
+            ..HEADER
+        };
+        let fill = crate::encode::tests::copy_tape(&device, &header, |pass| {
+            pass.fill_buffer(whole(target, 16), 9);
+        });
+        let report = run(&device, &[&fill]);
+        (report, content(&device, target))
+    };
+    let (report, target) = run_on(true, 1);
+    assert_eq!(report.commands, 1, "two accesses, past one a pass: tested");
+    assert!(every_word_is(&target, 9));
+    let (report, target) = run_on(true, place - 1);
+    assert_eq!(report.commands, 1, "the whole place, the heap not counted");
+    assert!(every_word_is(&target, 9));
+    let (report, target) = run_on(true, place);
+    assert_eq!(report.commands, 0, "the pass past the place is skipped");
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1);
+    assert_eq!(
+        report.first_skip,
+        Some(GpuError::TableFull {
+            table: crate::DECLARED_ACCESSES_TABLE,
+            capacity: tapes,
+            setting: crate::GpuValidateSettings::DECLARED_PER_PASS_NAME,
+        })
+    );
+    assert!(every_word_is(&target, 3), "nothing written");
+    let (report, target) = run_on(false, place);
+    assert_eq!(report.commands, 1, "off: nothing tested");
+    assert!(every_word_is(&target, 9));
 }
