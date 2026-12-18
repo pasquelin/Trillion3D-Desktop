@@ -1,0 +1,166 @@
+# Ombres, ciel et image — 13. Écarts, demandes, risques, questions ; 14. Découpage en lots (partie 11/11)
+Index : [Sommaire et validation](008-ombres-ciel-et-image-sommaire-et-validation.md)
+
+## 13. Écarts, risques, questions ouvertes
+
+### 13.1 Écarts au brief et aux règles
+
+| Écart | Raison | Coût |
+|-------|--------|------|
+| un design pour trois sujets du brief (`ombres.md`, `ciel-et-atmosphere.md`, `image-finale.md`) | DEC-323 : une spec, un design au format de P1, tête et parties ; la spec d'entrée couvre les trois | aucun : chaque sujet garde ses sections, ses modules et ses lots |
+| cinq crates neuves (`t3dd_weather`, `t3dd_fog_volume`, `t3dd_clouds_volume`, `t3dd_transparency`, `t3dd_camera_effects`) | une crate porte un module (DEC-101) ; lots disjoints ; le découpage de `16-decoupage-en-crates.md` est provisoire (DEC-015) | cinq manifestes ; la table des crates à mettre à jour par l'agent qui conduit (question Q1) |
+| la météo entre en P3 | DEC-334 la place « dans le ciel de P3 » ; l'étude de `026` la rangeait en P6 | trois lots de plus (L11 à L13) |
+| la lumière directe de `015` n'a pas encore de design | la visibilité se branche d'abord sur la lumière simple de `014` (`R-OCI-1`) | les ombres se voient dès L1, sur `shade_plain` |
+| cinq niveaux de rendu (`minimal` à `sans plafond`) contre quatre dans `032` | T-RND-40 : « 0 mini à 4 sans plafond » | `niveaux-de-rendu` tranche (question Q3) |
+
+### 13.2 Ce que ce design demande aux autres designs
+
+Chaque demande s'écrit dans le texte du design concerné, sur la branche de son lot (DEC-322). Aucune
+demande ne retire une promesse.
+
+| Id | À qui | Demande | Lot qui en a besoin | Sans elle |
+|----|-------|---------|---------------------|-----------|
+| `R-OCI-1` | `014` | un fichier Slang neuf d'interface de visibilité (`ShadowQuery`, `shadow_visibility`, variante neutre), réservé par `014` §3.21 et écrit par L1 ; `shade_plain` appelle `shadow_visibility` pour le soleil | L1 | les ombres attendent l'éclairage de `015` |
+| `R-OCI-2` | `014` | l'ordre des sections devient `… AfterGeometry, Shadows, Lighting, Atmosphere …` (aujourd'hui `Shadows` suit `Lighting`, `014` §3.9) | L1, L5 | le contact et les vues d'ombre de la vue passent dans `AfterGeometry`, par une ligne de déclaration accordée |
+| `R-OCI-3` | `014` | une section `Finish` entre `Resolve` et `Helpers` ; les aides et la grille restent nettes et hors de l'exposition | L17 à L19 | la fin d'image se loge au début de `Helpers` par une ancre |
+| `R-OCI-4` | `014` | écrire que la section `Scene` (une fois par sortie) peut écrire des importations à version (tables du ciel, caches d'ombre, fenêtre météo), sous interrupteur du module ; la règle « aucune passe de vue n'écrit une importation » reste | L3, L4, L7, L11 | les caches deviennent des historiques à deux couches : mémoire doublée |
+| `R-OCI-5` | `015` | l'évaluation des matières appelle `wetness_at` et applique le vernis d'eau (T-RND-26) | L12 | sol sec malgré la pluie |
+| `R-OCI-6` | `015` | dans la table GPU unique des matières (DEC-325 Q-7) : 2 bits de sorte d'ombre, 1 bit « transmet en couleur », 1 bit « reçoit le voile », 2 bits de classe de transparence | L1, L6, L16 | toutes les matières en `complete`, `default` |
+| `R-OCI-7` | `015` | l'éclairage des opaques appelle `shadow_visibility` et multiplie par `pre_current` lu dans l'état d'exposition ; la grille de lumières est lisible par les froxels et les translucides (T-RND-4) | L1, L14, L16, L17 | — |
+| `R-OCI-8` | `015` | une lumière éphémère datée (début, courbe, fin) dans la grille, pour l'éclair | L13 | éclair sans lumière sur la scène |
+| `R-OCI-9` | `present` | la passe finale reçoit à chaque image `peak_ratio` (marge EDR ou crête sur blanc du papier) ; `peak_adaptive` entre dans `present.final.tone_curve` ; la table d'étalonnage de `final_image` est liée par son indice | L18 | `neutral` seule ; crête de `present` seulement |
+| `R-OCI-10` | `present` | le bruit de lissage fourni par `final_image` est posé avant la quantification de sortie | L18 | bandes en 8 bits |
+| `R-OCI-11` | `014` | une vue `Shadow` accepte un masque de carreaux ; le tramage rejoue chaque dessin par carreau touché, découpé par quatre distances de découpe | L3, L4 | redessin d'une tranche ou d'une case entière à chaque changement |
+| `R-OCI-12` | `032` | lire la « vitesse de la couche transparente » (RG16F, facultative) en plus de la couche | L16 | réactivité seule |
+| `R-OCI-13` | `lumiere-indirecte` | ne pas faire le rebond du sol par une carte vue d'en haut qui stocke la lumière réfléchie (US 12,263,404) | — | — |
+| `R-OCI-14` | P6 (terrain) | les traces dans la neige et la boue évitent la revendication 1 de US 11,534,688 (marques gardées loin de la caméra puis rejouées) | — | — |
+| `R-OCI-15` | `026` | les particules lisent le champ météo, le vent et la carte du dessus ; la fumée s'injecte dans le volume milieu ; le ruban d'éclair suit l'événement `weather.lightning` ; les effets transparents passent par `transparency` | L11, L12, L14, L16 | — |
+| `R-OCI-16` | `014` | le mode de référence (accumulation) prend, par sous-image, un instant de l'obturateur et un point de pupille fournis par `camera_effects` | L19 | effets de caméra filtrés même en accumulation |
+| `R-OCI-17` | `gpu.md` | la capacité « ordre de tramage » (groupes d'ordre de tramage de Metal, vues ordonnées de Direct3D 12, verrou de fragment de Vulkan) et son attribut au fragment | L16 | `tile_exact` bloqué, `weighted` partout |
+| `R-OCI-18` | `niveaux-de-rendu` | cinq niveaux, ou une correspondance écrite avec les quatre de `032` | L0 | colonnes à rapprocher |
+| `R-OCI-19` | `020` audio | le tonnerre lit `weather.lightning` | L13 | éclair muet |
+
+**Ce que ce design accorde aux autres** : `032` R-U6 (état d'exposition, fait de pose, couche
+transparente, profondeur de champ après l'agrandissement) et R-U7 (coupures) ; `014` §3.21 (interface de
+visibilité, compteur, sections `Atmosphere` et `Translucent`, carte du dessus) ; `026` T-EFX-4 (carte du
+dessus) ; T-MON-13 (météo déterministe, vent unique).
+
+### 13.3 Brevets : les voies d'évitement (DEC-332, DEC-161, DEC-199)
+
+Règle : jamais une technique brevetée ; une autre voie, dite par brevet. Ce n'est pas un avis juridique ;
+le conseil relit (DEC-161, DEC-199).
+
+| Brevet | Revendication 1 (résumée) | Notre voie | Section | Essai qui la garde |
+|--------|---------------------------|------------|---------|---------------------|
+| US 12,746,467 B2 (Activision) | facteur composite appliqué uniformément à toutes les cartes quand la mémoire dépasse un pourcentage | descente rang par rang, lumière par lumière | §3.12 | `budget_never_scales_all_maps_together` |
+| US 12,315,068 B2 (Warner) | cartes de résolutions différentes, comprimées par quantification des texels, rangées pour un groupe de fils par tuiles | tramage direct dans le format de profondeur ; aucune étape de compression ; lecture par la fonction de visibilité | §3.15 | revue du lot L4 ; question Q2 |
+| US 11,810,241 B2 (EA) | rayon tracé seulement aux pixels de bord proches d'un occulteur, qui remplace la carte | contact sur tous les pixels éclairés, marche dans la profondeur de l'écran, multiplie la carte | §3.16 | revue du lot L5 |
+| US 11,308,684 B2 (NVIDIA) | posemètres virtuels tracés par rayons pour l'exposition | histogramme et estimation par le ciel ; aucun rayon | §3.58 à §3.60 | — |
+| US 9,582,929 B2 (Confetti) | profondeur et poids accumulés dans une texture par trois formules de mélange | profondeur moyenne calculée dans la marche | §3.35 | — |
+| GB2643037A, EP4687106A1, US 19/284,557 ; GB2643549A (Sony, demandes) | grille volumétrique agrandie par interpolation ou par un modèle vers une grille plus fine | lecture trilinéaire au pixel, aucune grille intermédiaire | §3.48 | `fog_grid_is_never_upsampled` |
+| US 10,116,916 B2 (NVIDIA, DEC-163) | rejet d'historique par moyenne ± écart-type | boîte min et max, tests de profondeur | §3.38, §3.50 | revue des lots L10, L14 |
+| US 12,263,404 B2 (Take-Two) | carte vue d'en haut qui stocke la lumière réfléchie, profondeur de même taille, rebond du sol par pixel | la carte du dessus ne porte que de la profondeur, pour l'abri | §3.42 | `top_down_map_holds_depth_only` |
+| US 10,685,152 B2 (Take-Two) | écoulement de fluides sur une surface 2D en cellules, gravité par cellule, échanges entre voisines | aucune simulation d'écoulement ; eau par tuile sans échange | §3.43 | `standing_water_never_flows_between_tiles` |
+| US 11,534,688 B2 (Take-Two) | marques des personnages gardées loin de la caméra, carte de traces mise à jour à l'approche | humidité qui évolue partout par la pluie ; aucune marque gardée | §3.43 | revue du lot L11 ; `R-OCI-14` |
+| T-NON-34 (Activision, AVBOIT) | statut non cherché | méthode bloquée et dite | §3.52 | `adaptive_voxels_is_blocked` |
+| T-NON-6 (US 8,633,948) | transparence en trame par pointillés | non utilisée | §3.52 | — |
+| familles de Dolby (gestion des écrans) | non lues | lues par le lot L16 avant la courbe | §3.64 | revue du lot L18 |
+| flou de mouvement par tuiles | non cherchés | lus par le lot L19 avant d'écrire | §3.66 | revue du lot L19 |
+
+### 13.4 Risques et comment les lever
+
+| Risque | Effet | Moyen de le lever |
+|--------|-------|-------------------|
+| `tile_exact` n'a aucune mesure publique ; le nombre de couches utile est inconnu | coût ou qualité pires que WBOIT | `B-oci-9` avant de fixer `auto` ; `weighted` reste prêt |
+| tramer un octaèdre en huit projections centrales n'a pas été essayé ici | coutures, coût de huit vues | essai `octahedral_tile_has_no_seam` ; repli : six faces dans une case (cube déplié), dit |
+| les chiffres de Nubis³ sont de seconde main | gain de la grille de lumière surestimé | `B-oci-7` ; la grille reste juste même si le gain est moindre |
+| la grille de 160 × 90 × 64 est un exemple de diapositive, pas un réglage livré ([S19]) | brouillard flou | `B-oci-8` ; le niveau `sans plafond` garde 240 × 135 × 128 |
+| la courbe de *GT7* n'est connue que par la presse | courbe `peak_adaptive` moins bonne | elle est écrite à nous et départagée au banc `B-oci-10` ; `neutral` reste |
+| la largeur d'onde de 64 de Bend ne vaut pas partout | contact lent | variantes 16, 32, 64 choisies au chargement |
+| D16 et le brevet de Warner | réécriture des formats | `d32f` déjà offert ; question Q2 |
+| constantes de la météo (mouillage, séchage, flaques) sans mesure | sols qui sèchent trop vite ou trop lentement | mire `drying-street`, `B-oci-13` |
+| la table du voile lointain ne porte pas les variations horizontales du milieu | voile lointain faux dans un brouillard local très étendu | les volumes locaux et la brume de pluie au-delà de `D_f` passent par le rideau des nuages ; `B-oci-6` mesure l'erreur |
+| la carte du dessus coûte une vue de plus sous la pluie | coût sous la pluie | même cache défilant ; n'existe que sous la pluie |
+| changer de niveau en jeu réalloue | pic hors de l'image | réallocation hors de l'image pendant la recompilation en fond ; mesurée par `bench/image-complete` |
+
+### 13.5 Questions pour le mainteneur
+
+Q1 — Ce design crée cinq crates neuves pour cinq modules (météo, volume de brouillard, nuages en volume,
+transparence, effets de caméra). Faut-il les garder séparées ?
+A (recommandé) : oui ; un module par crate, lots disjoints, un jeu livré ne paie que ce qu'il prend.
+B : tout regrouper dans `t3dd_sky` et `t3dd_final_image`, avec des options de compilation.
+
+Q2 — Les cartes d'ombre en profondeur 16 bits touchent-elles le brevet de Warner (cartes comprimées par
+quantification) ?
+A (recommandé) : garder 16 bits tramés directement par défaut, `d32f` offert, et faire relire par le
+conseil ; aucune étape de compression n'existe.
+B : passer en 32 bits partout jusqu'à l'avis du conseil (mémoire des ombres doublée).
+
+Q3 — Combien de niveaux de rendu ?
+A (recommandé) : cinq (`minimal`, `bas`, `moyen`, `haut`, `sans plafond`), comme T-RND-40 ; `032` ajoute
+sa colonne `minimal`.
+B : quatre, comme `032` ; `minimal` se fond dans `bas`.
+
+Q4 — Quelle courbe de sortie par défaut quand le module de fin d'image est pris ?
+A (recommandé) : `peak_adaptive` dès que le banc `B-oci-10` la montre au moins aussi juste que `neutral` ;
+`neutral` d'ici là.
+B : `neutral` toujours, `peak_adaptive` au choix du projet.
+
+Q5 — L'arc-en-ciel et la lueur des éclairs dans les nuages viennent-ils dès P3 ?
+A (recommandé) : oui, aux niveaux `haut` et `sans plafond`, chacun derrière son banc ; ils comptent pour
+C-11 face à la barre de *GTA 6*.
+B : en P6, avec les particules et l'océan.
+
+### 13.6 Ce qui n'a pas pu être vérifié
+
+- L'article de Hillaire (2020) n'a été lu que par extraits (§5.3, figure 4) ; ses coefficients de la Terre
+  sont à recopier par le lot L7 (§3.23).
+- Les diapositives de Nubis³, de *GT7* et de *RDR2* n'ont pas été lues : notes de tiers et presse.
+- La technique météo de *GTA 6* n'est pas publiée : seuls des comportements décrits par la presse.
+- Le guide de Slang sur la spécialisation à l'édition de liens n'a pas été relu (§3.10).
+- Le coût de l'ombre de contact de Bend, des ombres à moments, du bloom pyramidal, de `tile_exact` : aucun
+  chiffre sur la machine de mesure ; aucun banc lancé.
+- Le HDR sous Windows, Vulkan, Linux, Android : détails non vérifiés (étude `006` §3.2).
+- L'éphéméride : formules non relues (§3.29).
+- Les revendications 2 et suivantes des brevets, et leur état juridique.
+- Le rendu de l'app de référence lors d'un changement de méthode d'ombre (aucun lancement).
+
+## 14. Découpage en lots
+
+Abréviations : `SH/` = `crates/t3dd_shadows/`, `SK/` = `crates/t3dd_sky/`, `WE/` = `crates/t3dd_weather/`,
+`FV/` = `crates/t3dd_fog_volume/`, `CV/` = `crates/t3dd_clouds_volume/`, `TR/` = `crates/t3dd_transparency/`,
+`FI/` = `crates/t3dd_final_image/`, `CE/` = `crates/t3dd_camera_effects/`. Les lots portent le nom court de la
+spec, `ombres-ciel-image`, un numéro et un nom en français ; « L3 » veut dire
+`ombres-ciel-image-L3-tranches-du-soleil`. **Chaque fichier a un seul propriétaire.** La seule exception,
+nommée ligne par ligne, est une **ligne de déclaration** (`mod …;`, l'enregistrement d'une passe, d'une
+commande ou d'un crochet) dans un fichier d'un autre lot, accordée au seul lot qui l'ajoute, comme dans
+`014` et `032`. Chaque lot vit dans son arbre git, sur sa branche (DEC-062). Chaque lot qui écrit un
+algorithme refait sa recherche d'état de l'art (DEC-313) et passe par une relecture complète (DEC-078).
+
+| Lot | Contenu | Fichiers possédés | Lignes de déclaration ailleurs | Dépend de | Critère de fin |
+|-----|---------|-------------------|--------------------------------|-----------|----------------|
+| `ombres-ciel-image-L0-crates` | coquilles des cinq crates neuves (manifeste avec **toutes** les dépendances internes du §3.2, `lib.rs` qui ne porte que la documentation de la crate) ; manifestes des trois crates existantes repointés vers ce design, dépendances internes comprises ; table des crates | `WE/Cargo.toml`, `WE/src/lib.rs`, `FV/Cargo.toml`, `FV/src/lib.rs`, `CV/Cargo.toml`, `CV/src/lib.rs`, `TR/Cargo.toml`, `TR/src/lib.rs`, `CE/Cargo.toml`, `CE/src/lib.rs`, `SH/Cargo.toml`, `SK/Cargo.toml`, `FI/Cargo.toml` | `tools/crates.tsv` (cinq lignes) | validation du design | `tools/check.sh` vert ; essai des couches |
+| `ombres-ciel-image-L1-visibilite` | table des ombres, `ShadowRecord`, `LightShadow`, échelle, fonction de visibilité et sa variante neutre, faits, réglages de base, `shadows.status`, branchement sur `shade_plain` | `SH/src/lib.rs`, `SH/src/record.rs`, `SH/src/ladder.rs`, `SH/src/table.rs`, `SH/src/facts.rs`, `SH/src/settings.rs`, `SH/src/commands/mod.rs`, `SH/src/commands/status.rs`, `SH/shaders/visibility.slang`, `SH/tests/visibility.rs`, `crates/t3dd_renderer/shaders/shadow_visibility_interface.slang` (fichier neuf, `R-OCI-1`) | l'appel dans `shade_plain` de `014` (`R-OCI-1`) | L0 ; `014` `rendu-L2` | `same_visibility_for_all_callers`, `pages_slot_is_reserved` verts |
+| `ombres-ciel-image-L2-budget-et-rangs` | rang, descente et remontée, modèle de coût, événements, `shadows.budget.status`, `shadows.lights.list` | `SH/src/rank.rs`, `SH/src/budget.rs`, `SH/src/events.rs`, `SH/src/commands/budget.rs`, `SH/tests/budget.rs`, `bench/ombres-foule/**` | `mod rank; mod budget; mod events;` dans `SH/src/lib.rs` | L1 | `every_degradation_is_said`, `budget_never_scales_all_maps_together` ; `B-oci-12` publié |
+| `ombres-ciel-image-L3-tranches-du-soleil` | découpe, taille par densité, stabilité, couche statique en anneau, carreaux mobiles, région sale, pas du soleil et roulement, tranche `far`, vue de diagnostic | `SH/src/cascades/**`, `SH/shaders/cascades.slang`, `SH/shaders/dirty_tiles.slang`, `SH/tests/cascades.rs`, `bench/ombres-tranches/**` | `mod cascades;` dans `SH/src/lib.rs` ; la vue à carreaux (`R-OCI-11`) dans `014` | L1, L2 ; `R-OCI-2`, `R-OCI-4`, `R-OCI-11` | `B-oci-1` (ombres) et `B-oci-2` publiés ; `cascades_are_rotation_stable` vert |
+| `ombres-ciel-image-L4-atlas` | allocateur, projections (projecteur, octaèdre, demi-octaèdre), statique et mobile, hystérésis, expiration, budget de redessin, carte du dessus pour `weather` | `SH/src/atlas/**`, `SH/src/top_down.rs`, `SH/shaders/atlas.slang`, `SH/shaders/octahedral.slang`, `SH/tests/atlas.rs` | `mod atlas; mod top_down;` dans `SH/src/lib.rs` | L2 ; `R-OCI-4`, `R-OCI-11` | `octahedral_tile_has_no_seam`, `atlas_tiles_are_powers_of_two` ; `bench/ombres-foule` publié |
+| `ombres-ciel-image-L5-contact` | masque de contact, variantes de largeur d'onde, bruit fixe | `SH/src/contact.rs`, `SH/shaders/contact.slang`, `SH/tests/contact.rs`, `bench/ombres-contact/**` | `mod contact;` dans `SH/src/lib.rs` | L1 ; `R-OCI-2` | `B-oci-3` (contact) publié ; `contact_mask_is_stable_when_still` |
+| `ombres-ciel-image-L6-ombres-colorees` | cases de transmittance colorée, filtrage et biais en mètres, mire `colored-glass-shadow`, mire `shadow-acne-grazing` | `SH/src/translucent.rs`, `SH/src/filter.rs`, `SH/shaders/translucent.slang`, `SH/shaders/filter.slang`, `SH/tests/filter.rs` | `mod translucent; mod filter;` dans `SH/src/lib.rs` ; deux mires dans `mires` | L3, L4 ; `R-OCI-6` | `colored_glass_tints_shadow` ; `B-oci-3` publié |
+| `ombres-ciel-image-L7-milieu-et-tables` | `SkyMedium`, préréglages, tables du milieu, table de vue, table du voile lointain, transmittance par pixel, composition du ciel et du voile, vue de l'espace | `SK/src/lib.rs`, `SK/src/medium.rs`, `SK/src/tables.rs`, `SK/src/veil.rs`, `SK/src/compose.rs`, `SK/src/settings.rs`, `SK/src/commands/mod.rs`, `SK/src/commands/medium.rs`, `SK/shaders/tables.slang`, `SK/shaders/veil.slang`, `SK/shaders/compose.slang`, `SK/assets/media/**`, `SK/tests/tables.rs`, `bench/ciel-tables/**` | — | L0 ; `R-OCI-4` | `sky_view_table_is_rotation_free`, `veil_is_counted_once` ; `B-oci-5`, `B-oci-6`, `B-oci-14` publiés |
+| `ombres-ciel-image-L8-astres-et-heure` | `CelestialClock`, éphéméride, `AtmosphereLight`, disque solaire, lune, étoiles, Voie lactée, nuit | `SK/src/clock.rs`, `SK/src/ephemeris.rs`, `SK/src/bodies.rs`, `SK/shaders/bodies.slang`, `SK/src/commands/time.rs`, `SK/tests/ephemeris.rs` | `mod clock; mod ephemeris; mod bodies;` dans `SK/src/lib.rs` | L7 | `ephemeris_matches_published_positions`, `three_suns_are_drawn`, `night_sky_has_moon_and_stars` |
+| `ombres-ciel-image-L9-lumiere-du-ciel` | capture répartie, double tampon, harmoniques, cube filtré, mode `baked` | `SK/src/sky_light.rs`, `SK/shaders/sky_light.slang`, `SK/tests/sky_light.rs` | `mod sky_light;` dans `SK/src/lib.rs` | L7, L8 | `sky_capture_is_spread_and_double_buffered` |
+| `ombres-ciel-image-L10-nuages-couches` | `CloudLayer`, bruits et profils générés, grille de lumière, trace, reconstruction, table lointaine, rideau de pluie, historique et rejet, `cloud_transmittance` | `SK/src/clouds/**`, `SK/shaders/clouds_*.slang`, `SK/assets/cloud_profiles/**`, `SK/tests/clouds.rs`, `bench/nuages/**` | `mod clouds;` dans `SK/src/lib.rs` | L7, L11 | `still_clouds_trace_nothing`, `fast_clouds_reject_history`, `cloud_layer_overflow_is_refused` ; `B-oci-7` publié |
+| `ombres-ciel-image-L11-meteo-champ` | tuiles, climat, régions, cellules, systèmes du pas, persistance, fenêtre et envoi, vent, requêtes, commandes, événements | `WE/src/**` (sauf `WE/src/lib.rs`, `WE/src/ground.rs`, `WE/src/storms.rs`), `WE/shaders/weather.slang`, `WE/tests/field.rs`, `bench/meteo/**` | les lignes `mod …;` de ses modules dans `WE/src/lib.rs` | L0 | `idle_weather_costs_nothing`, `weather_is_deterministic_across_machines`, `weather_persists_through_save_and_load` |
+| `ombres-ciel-image-L12-meteo-sol` | demande de carte du dessus, `wetness_at`, eau stagnante, anneaux, brume de pluie, mire `drying-street` | `WE/src/ground.rs`, `WE/shaders/ground.slang`, `WE/tests/ground.rs` | `mod ground;` dans `WE/src/lib.rs` | L4, L11 ; `R-OCI-5` | `ground_dries_over_time`, `top_down_map_holds_depth_only`, `standing_water_never_flows_between_tiles` ; `B-oci-13` publié |
+| `ombres-ciel-image-L13-orages-et-arc-en-ciel` | éclairs déterministes, lueur dans les nuages, table de phase des gouttes, arc-en-ciel, outil de cuisson de la table | `WE/src/storms.rs`, `SK/src/rainbow.rs`, `SK/shaders/rainbow.slang`, `tools/table-de-phase/**`, `SK/tests/rainbow.rs` | `mod storms;` dans `WE/src/lib.rs` ; `mod rainbow;` dans `SK/src/lib.rs` | L10, L12 ; `R-OCI-8`, `R-OCI-19` | mire `rainbow` ; essai de déterminisme des éclairs |
+| `ombres-ciel-image-L14-brouillard-volume` | grille, injection, diffusion, intégration, volumes locaux, colonnes sales, gel, historique, source du voile proche | `FV/src/**` (sauf `FV/src/lib.rs`), `FV/shaders/**`, `FV/tests/**`, `bench/brouillard/**` | les lignes `mod …;` dans `FV/src/lib.rs` ; l'enregistrement de la source du voile proche dans `SK/src/veil.rs` | L1, L7 ; `R-OCI-7` | `fog_freezes_after_convergence`, `fog_dirty_columns_only`, `fog_grid_is_never_upsampled` ; `B-oci-8` publié |
+| `ombres-ciel-image-L15-nuages-volume` | briques, champ de distance, grille par cellule, marche, fondu avec les couches | `CV/src/**` (sauf `CV/src/lib.rs`), `CV/shaders/**`, `CV/tests/**` | les lignes `mod …;` dans `CV/src/lib.rs` ; l'appel du volume dans `SK/src/clouds/trace.rs` | L10, L11 | `clouds_volume_off_costs_nothing` ; `B-oci-7` (volume) publié |
+| `ombres-ciel-image-L16-transparence` | méthodes `tile_exact`, `weighted`, `sorted`, refus de `adaptive_voxels`, couche transparente et sa vitesse, fusion, copie de la scène, réfraction, éclairage et voile par pixel ; lecture des brevets de Dolby confiée au conseil | `TR/src/**` (sauf `TR/src/lib.rs`), `TR/shaders/**`, `TR/tests/**`, `bench/transparence/**` | les lignes `mod …;` dans `TR/src/lib.rs` | L1, L7 ; `R-OCI-6`, `R-OCI-12`, `R-OCI-17` | `no_transparent_no_pass`, `tile_exact_matches_sorted_reference`, `translucent_reads_fog_per_pixel`, `adaptive_voxels_is_blocked` ; `B-oci-9` publié |
+| `ombres-ciel-image-L17-exposition` | état de 16 octets, histogramme partagé, deux échelles de temps, estimation a priori, fait de pose, `image.exposure.*` | `FI/src/lib.rs`, `FI/src/exposure.rs`, `FI/src/settle.rs`, `FI/src/settings.rs`, `FI/src/commands/mod.rs`, `FI/src/commands/exposure.rs`, `FI/shaders/exposure.slang`, `FI/shaders/reduce.slang`, `FI/tests/exposure.rs`, `bench/exposition/**` | la lecture de `pre_current` dans `shade_plain` (`R-OCI-7` pour `015`) | L0 ; `R-OCI-3` | `exposure_never_reads_back`, `frozen_view_keeps_its_exposure` ; `B-oci-4` publié |
+| `ombres-ciel-image-L18-bloom-etalonnage-courbe` | pyramide du bloom, table d'étalonnage, courbe `peak_adaptive`, bruit de lissage, `image.capture`, vues de diagnostic | `FI/src/bloom.rs`, `FI/src/grading.rs`, `FI/src/curve.rs`, `FI/src/capture.rs`, `FI/src/commands/image.rs`, `FI/shaders/bloom.slang`, `FI/shaders/grading.slang`, `FI/shaders/peak_curve.slang`, `FI/assets/blue_noise/**`, `FI/tests/finish.rs`, `bench/fin-d-image/**` | `mod bloom; mod grading; mod curve; mod capture;` dans `FI/src/lib.rs` ; les choix de courbe dans `present` (`R-OCI-9`, `R-OCI-10`) | L17 | `bloom_conserves_energy`, `peak_change_keeps_the_grading_table` ; `B-oci-10` publié |
+| `ombres-ciel-image-L19-effets-de-camera` | `CameraLens`, flou de mouvement à obturateur, profondeur de champ et ordre de banc, grain, éclats, échantillons de l'accumulation | `CE/src/**` (sauf `CE/src/lib.rs`), `CE/shaders/**`, `CE/tests/**` | les lignes `mod …;` dans `CE/src/lib.rs` ; l'ordre « avant » sur l'ancre `before_upscale` de `032` ; `R-OCI-16` dans `014` | L17 ; `032` L2 | `motion_blur_follows_shutter_time`, `camera_effects_off_costs_nothing` ; B7 de `032` mesuré |
+| `ombres-ciel-image-L20-editeur` | lignes d'inspecteur d'une lumière, section « Ciel et météo » de la scène, sections du panneau « Qualité », outil de soleil dans la vue 3D | `crates/t3dd_editor/src/inspector_shadow.rs`, `crates/t3dd_editor/src/scene_sky.rs`, `crates/t3dd_editor/src/quality_image.rs`, `crates/t3dd_editor/src/sun_tool.rs`, `crates/t3dd_editor/tests/image_panels.rs` | les appels des sections dans `crates/t3dd_editor/src/panels.rs` ; les libellés neufs dans le fichier des libellés | L1, L7, L11, L17 | parité du panneau ; aucune action sans commande |
+| `ombres-ciel-image-L21-exemple-et-comparaison` | `examples/p3-image`, `bench/image-complete`, ajouts à `bench/scene-immobile-gpu`, scènes `cmp-*` en image complète, captures côte à côte | `examples/p3-image/**`, `bench/image-complete/**` | une scène par module dans `bench/scene-immobile-gpu` | tous les lots précédents | C-10 et C-11 publiés ; C-5 publié avec chaque module |
+
+**Ce que les lots ne touchent pas.** Aucun lot ne touche `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. La table de
+`docs/regles/16-decoupage-en-crates.md` est mise à jour par l'agent qui conduit, à la fusion de L0.

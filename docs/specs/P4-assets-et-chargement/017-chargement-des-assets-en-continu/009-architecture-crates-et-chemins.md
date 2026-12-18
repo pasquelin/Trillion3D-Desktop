@@ -74,7 +74,7 @@ change cette colonne pour ce fichier de tête).
 | `ExtentRead` | une demande d'étendue : `IoSourceId`, `offset: u64`, `disk_len: u32`, `decoded_len: u32`, `codec: BlockCodec`, `digest: Option<ContentHash>` (`ContentHash` de `t3dd_collections`, BLAKE3 de 32 octets, `core.md` §3.4), `seal: Option<SealRef>`, `dest: Destination`, `class: ReadClass`, `deadline: Nanos`, `requester: Requester`, `cancel: CancelToken` | l'appelant jusqu'au dépôt, puis le service |
 | `IoTicket` | poignée générationnelle d'une demande déposée | l'appelant ; copie libre |
 | `ReadClass` | `Blocking`, `Visible`, `Soon`, `Prefetch`, `Background` | — |
-| `IoSourceId`, `SourceKind` | une source montée : `LocalFile`, `Download`, `ColdStore` | le service (table des sources) |
+| `IoSourceId`, `SourceKind` | une source montée : `LocalFile` (un conteneur, ou une table de développement de 018 à plusieurs fichiers), `Download`, `ColdStore` | le service (table des sources) |
 | `ReadPathKind` | énumération des chemins natifs : `ThreadPool`, `MetalQueue`, `Uring`, `WindowsRing`, `DirectStorage`, `ConsoleKit`, `BrowserFetch` | choisi au démarrage, relu par commande |
 | `ReadPath` | trait que chaque chemin implémente (partie 014, §4.1) | le service |
 | `BlockCodec` | `None`, `Lz4`, `Zstd { dict: Option<u16> }`, `Gdeflate`, `ReservedNeural` | — |

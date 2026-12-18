@@ -35,7 +35,7 @@ pub enum Destination {
 }
 
 pub struct ExtentRead {
-    pub source: IoSourceId, pub offset: u64, pub disk_len: u32, pub decoded_len: u32,
+    pub source: IoSourceId, pub file: u16, pub offset: u64, pub disk_len: u32, pub decoded_len: u32,   // file: rank in the table's file list (F-3)
     pub codec: BlockCodec, pub conditioning: Conditioning,
     pub digest: Option<ContentHash>, pub seal: Option<SealRef>,
     pub dest: Destination, pub class: ReadClass, pub deadline: Nanos,
@@ -263,6 +263,7 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 | `io.decode.zstd_decoder` | choix | `auto` (banc, DEC-329, DEC-331 ; la version C livrée si elle gagne, aucune préversion, DEC-336) ; avant banc : `ruzstd` | décodeurs admis | — | moteur | `build` | — |
 | `io.decode.conditioning_on` | choix | `auto` : inversion sur le processeur en jeu, sur la carte en chargement si la calibration le permet | `auto`, `cpu`, `gpu` | — | plateforme | `next_boundary` | — |
 | `io.calibration.depth_target_fraction` | réel | 0,95 ; `reasoning:` au-delà, un fil de plus gagne moins qu'il ne coûte en mémoire de tampons ; `to_measure: bench/io-lecture` | 0,5 à 1 | — | plateforme | à la calibration suivante | — |
+| `io.dev_table.max_open_files` | entier | 256 ; `reasoning:` bien sous la limite de descripteurs des systèmes de bureau | 8 à 65 536 | fichiers | moteur | `next_boundary` | — |
 | `io.calibration.start_depth` | entier | 4 ; `reasoning:` [S76] : un SSD rapide sature dès 4 lectures en vol | 1 à 64 | lectures | plateforme | au démarrage suivant | — |
 | `io.calibration.start_order` | choix | `priority_only` ; `reasoning:` sur SSD la place compte peu dès 4 lectures en vol ([S76]) | `priority_only`, `by_offset` | — | plateforme | au démarrage suivant | — |
 | `io.calibration.min_samples` | entier | 256 | 16 à 100 000 | lectures | moteur | à la calibration suivante | — |

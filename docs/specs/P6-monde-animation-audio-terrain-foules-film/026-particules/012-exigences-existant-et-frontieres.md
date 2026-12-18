@@ -1,0 +1,297 @@
+# Particules — 2. Exigences reprises ; 3.1 à 3.6 existant, frontières, modules, machines, chemins, face à Unreal (partie 1/11)
+Index : [Sommaire et validation](011-particules-sommaire-et-validation.md)
+
+Les marques des sources suivent DEC-323 : **source** (lien daté, ou fichier du dépôt), **inférence**
+(raisonnement de ce design), **à mesurer** (avec son banc). Les renvois `001 §x` visent la spec
+d'entrée ; `008` à `010 §x` les études du 2026-12-18 ; `003 §x` l'étude du 2026-11-18.
+
+## 2. Exigences reprises des specs
+
+### 2.1 Les vingt-huit exigences de la spec (`001` §14)
+
+| Exigence | Ce que la spec demande, en bref | Prise en compte | Section |
+|----------|----------------------------------|-----------------|---------|
+| `EX-1` | un seul moteur, un seul langage, compilé une fois vers deux cibles, mêmes résultats | un jeu d'instructions en données, deux interprètes (Slang, Rust) vérifiés égaux à quelques ulps ; aucune option de compatibilité | §3.9, §3.10, §3.19 |
+| `EX-2` | lots parallèles, tranches, finalisation hors du fil de jeu, pas fixe et préchauffage hors du fil de jeu | tranches de 64 particules, vol de tâches ; aucun fil de jeu ; préchauffage en tâche de fond | §3.19 |
+| `EX-3` | bornes sûres par défaut | boîte calculée à la compilation par chaque module ; sinon boîte mesurée par la carte avec marge et retard | §3.18 |
+| `EX-4` | nombre vivant connu sans bloquer, retard borné et dit | compte exact par la carte, lu par l'anneau de lecture de `010` ; majorant analytique tout de suite | §3.18 |
+| `EX-5` | pas de copie si rien ne change, tampons partagés entre vues, tri sur la carte | le rendu lit l'état ; aucune copie, processeur compris (tampon partagé ou envoi des seules tranches changées) ; tri sur la carte seulement si demandé | §3.19, §3.28, §3.31 |
+| `EX-6` | ordre global de la transparence ou transparence sans ordre | grille d'extinction, active par défaut ; WBOIT en repli ; raccord à la couche transparente de `024` | §3.30 |
+| `EX-7` | contrat de collision unique | « distance et normale en ce point », quatre sources, retard nul partout, « inconnu » hors écran | §3.24 |
+| `EX-8` | budget ms processeur et carte, actif, dégradation graduelle | budget de famille `effects_sim` (processeur) et `effects.gpu_budget_permille` (carte) ; quatre niveaux puis sommeil | §3.46, §3.47 |
+| `EX-9` | hors champ ou immobile presque gratuit ; figé : rien | visibilité testée par la carte à chaque image ; aucun lancement sans travail ; fait de vue | §3.49 |
+| `EX-10` | visibilité à jour, vérification courte, ne pas démarrer ce qui sera coupé, profil par défaut | test sur la carte à chaque image ; naissance « déclarée » sans état si coupée ; profil `default` actif | §3.48, §3.49 |
+| `EX-11` | zéro allocation, tableaux dimensionnés par règle | capacité calculée ; réserve au chargement ; essais d'allocation | §3.14 |
+| `EX-12` | déterminisme complet | ordre stable par défaut, Philox, pas fixe, sons triés | §3.21 |
+| `EX-13` | retours GPU → jeu : capacité, retard, ordre, pertes | anneau par effet, ordre par indice de naissance, pertes comptées et dites | §3.23 |
+| `EX-14` | événements typés, ordonnés, bornés, aussi sur la carte | listes d'événements de 16 octets, compaction stable, capacité déclarée | §3.22 |
+| `EX-15` | cache compressé, interpolation, rebasage, tolérance à la qualité | format à nous : briques, plage par brique, delta temporel, zstd de `017` ; interpolation ; ancre | §3.44 |
+| `EX-16` | forme fermée sans état, même modèle d'auteur | mode sans état du même langage, choisi par le compilateur | §3.11 |
+| `EX-17` | lumières de particules reliées à l'éclairage commun, plafond par défaut | lumières passagères dans la grille de `015`, plafond, fusion | §3.35 |
+| `EX-18` | un seul moteur livré | aucun ancien moteur | §3.3 |
+| `EX-19` | chaque action est une commande | `effects.*` (§9) | partie 020 |
+| `EX-20` | chaque réglage a un défaut et se règle | table des réglages | partie 020 |
+| `EX-21` | mémoire par particule mesurée | 28 octets d'état et 8 de listes ; 0 sans état ; banc | §3.13 |
+| `EX-22` | gestionnaire jamais événements × particules | gestionnaire par événement, en lot indexé | §3.22 |
+| `EX-23` | plafonds par plateforme dits et signalés | plafond lu sur l'appareil (taille de liaison, adressage), dit par `effects.status` et `effects.capacity_reached` | §3.14, §3.50 |
+| `EX-24` | décalques, composants, lumières sans objet de scène | décalcomanies et lumières passagères dans la grille de `015` ; aucun composant par particule | §3.35, §3.36, §3.51 |
+| `EX-25` | pas long rattrapé par sous-pas bornés, perte dite, même comportement | `frame.effects.max_steps_per_image` ; perte dite par `frame.status` ; sans état sans perte | §3.16 |
+| `EX-26` | sons ordonnés par identifiant stable, plafond, pertes comptées | demandes triées par indice de naissance, plafond par image, pertes comptées | §3.23 |
+| `EX-27` | calcul GPU dans le graphe avec ses dépendances | passes déclarées par crochets ; dépendances par usage ; aucun point fixe | §3.29 |
+| `EX-28` | délai maximal, repli, signalement si PSO manque | aucun pipeline par effet ; les familles sont prêtes au chargement ; un module chaud absent retombe sur la famille générique | §3.10, §3.12 |
+
+### 2.2 Les seize questions de la spec
+
+| Question | Réponse | Section |
+|----------|---------|---------|
+| `Q-1` unité de parallélisme processeur | la **tranche de 64 particules** d'un émetteur ; vol de tâches entre workers (DEC-341) ; un émetteur de 10⁶ particules donne 15 625 tranches | §3.19 |
+| `Q-2` critère de bascule processeur et carte | le répartiteur de `010` déplace un **groupe d'effets** quand le gain mesuré, moins le coût du transfert, dépasse `offload.hysteresis_ms` pendant `effects.offload.confirm_images` images ; un effet à plus de `effects.offload.cpu_max_particles` reste sur la carte ; DEC-173, DEC-174 | §3.20 |
+| `Q-3` langage | tranchée (DEC-297 (1)) : un langage, deux cibles, même résultat | §3.7 à §3.10 |
+| `Q-4` bornes sûres sans relecture | boîte analytique par module à la compilation ; sinon boîte mesurée et dilatée par la vitesse maximale × retard | §3.18 |
+| `Q-5` nombre vivant | exact sur la carte ; lu une à trois images plus tard (retard mesuré) ; sert à la fin d'effet, aux comptes et au budget ; la culture se fait sur la carte, sans attendre | §3.18 |
+| `Q-6` tri entre rendeurs et effets | aucun tri : la grille d'extinction compose tous les effets ensemble | §3.30 |
+| `Q-7` collision et technique par plateforme | contrat « distance et normale » ; ordre : formes analytiques, champ de distance, carte du dessus, profondeur de la vue, rayons (DEC-341 en donne l'ordre pour la scène) | §3.24 |
+| `Q-8` valeurs de départ du budget | 150 ‰ de la période sur la carte, 80 ‰ sur le processeur, à mesurer par `prep-budget-effets` | §3.46 |
+| `Q-9` calcul dans le graphe ou points fixes ; latence du translucide | dans le graphe, placé par ses usages ; le translucide lit toujours l'image courante, sans retard | §3.29 |
+| `Q-10` déterminisme | tranchée (DEC-201) ; ce design donne mieux : identique au bit près par défaut sur une machine | §3.21 |
+| `Q-11` cache de simulation | format à nous, compressé, sans réseau, au moins 12 fois plus petit que le VDB brut (DEC-341) ; rôle : effets lourds cuits, film, séquenceur | §3.44 |
+| `Q-12` plafond des lumières de particules | 128 lumières individuelles par vue, 64 lumières de grappe, rayon de 10 m au plus, à mesurer | §3.35 |
+| `Q-13` export web | dégradation automatique et rapport (DEC-341) | tête §8 « Export web » |
+| `Q-14` ce que voit la personne en direct | aperçu, coût par émetteur et par famille, niveau, retard des comptes, vues de diagnostic | tête §9 « Dans l'éditeur » |
+| `Q-15` réserve de composants | non : un effet est une entité et une réserve de mémoire calculée | §3.51 |
+| `Q-16` mémoire par particule | 28 octets d'état, 8 de listes ; 0 sans état ; 44 en positions larges (DEC-341) | §3.13 |
+
+### 2.3 Les décisions qui s'appliquent à la lettre
+
+| Décision | Ce qu'elle impose ici | Où |
+|----------|----------------------|----|
+| DEC-142, DEC-148 | tous les chemins écrits ; aucune machine supposée ; plateformes à égalité | §3.4, §3.5 |
+| DEC-162 | transparence sans ordre en chemin principal, WBOIT en repli ; FLIP-image en Rust pour les bancs | §3.30 ; partie 021 |
+| DEC-173 | deux versions, répartiteur, jamais de relecture dans la même image | §3.20 |
+| DEC-174 | physique d'effets sur la carte, sans retour, repli visible | §3.20, §3.24 |
+| DEC-199 | brevets des effets lus par le conseil ; la conception les évite | partie 021 §10.3 |
+| DEC-200 | fumée et feu en grille creuse, version processeur réduite, bloqué et visible sans matériel | §3.37 à §3.42 |
+| DEC-201 | identique au bit près sur une machine ; tolérance bornée entre cartes ; chemin sans atomiques ordonnés | §3.21 |
+| DEC-202 | éclairage par la grille ; modules plus graphe de valeurs ; MLS-MPM éteint ; quatre niveaux ; « FLIP-image » et « FLIP-fluide » | §3.8, §3.34, §3.43, §3.47 |
+| DEC-297 | un langage compilé deux fois ; budget actif par défaut | §3.9, §3.46 |
+| DEC-313 | état de l'art vérifié à chaque design et à chaque lot qui écrit un algorithme | tête §8 ; chaque lot (partie 022) |
+| DEC-323 | Unreal à battre ; tout sourcé ; aucun doublon | §3.1, §3.2, §3.6 |
+| DEC-332 | jamais une technique brevetée ; une autre voie, dite par brevet | partie 021 §10.3 |
+| DEC-334 | météo dans le ciel de P3 ; les particules la lisent | §3.25, §3.27 |
+| DEC-341 | dix réponses sur les particules | §3.10, §3.13, §3.18, §3.19, §3.24, §3.30, §3.35, §3.38, §3.44 ; export |
+
+### 2.4 Les propositions de l'étude de Trillion3D (`007` §11)
+
+Elles sont des propositions (T3D-2) ; ce design les pèse.
+
+| Proposition | Réponse | Section |
+|-------------|---------|---------|
+| EX-1 rien sur le processeur par particule ; graine et horloge donnent l'effet | retenu | §3.15, §3.21 |
+| EX-2 avance, saut, pause, ralenti sans survivant d'avant | retenu ; saut gratuit sans état | §3.16 |
+| EX-3 traînée à sa vitesse terminale | retenu | §3.25 |
+| EX-4 naissances le long du chemin ; saut sans vitesse prêtée | retenu | §3.15 |
+| EX-5 précision loin de l'origine | retenu, 10⁷ m | §3.13 |
+| EX-6 lots par ensemble de modules | dépassé : lots par famille pour tous les effets | §3.10 |
+| EX-7 besoins de dessin ; un dessin deux fois lit ses mots | retenu ; nos rendeurs (§3.28) | §3.28 |
+| EX-8 tri entre pools, ruban par naissance | dépassé : aucun tri ; ruban dans l'ordre stable | §3.28, §3.30 |
+| EX-9 formes de naissance | retenu ; liste à nous | §3.8 |
+| EX-10 forces ; vortex avant collision | retenu | §3.25 |
+| EX-11 collision sur l'étendue dessinée, ciel jamais une surface | retenu | §3.24 |
+| EX-12 trois réactions hors vue | retenu sous nos noms : `drain`, `release`, `freeze` | §3.48 |
+| EX-13 part de débit par niveau, refus par nom | retenu ; dépassé par le budget | §3.47 |
+| EX-14 module éteint par monde, émetteurs déclarés | retenu | §3.3 |
+| EX-15 compte sans bloquer | retenu | §3.18 |
+| EX-16 aspect stable caméra en marche | retenu par les vecteurs de mouvement | §3.33 |
+| EX-17 champs à chaud ; refus par nom | retenu | §3.12 |
+| EX-18 format exportable, commande qui dit les pertes | retenu | tête §8 |
+| EX-19 tout pilotable | retenu | §9 |
+| EX-20 difficultés devenues essais | retenu : table « Notions » de la tête | tête §8 |
+| EX-21 tampon jamais détruit sous une image ouverte | porté par `010` | — |
+| EX-22 banc de temps GPU | `bench/particules` | partie 021 |
+| Q-1 émetteurs par pool ; enfants | une instance tient tous ses émetteurs ; enfants par événement | §3.14, §3.22 |
+| Q-2 budget global | oui, en ms | §3.46 |
+| Q-3 éclairage, ombres, lumière émise | oui | §3.34, §3.35 |
+| Q-4 sources de collision, hors champ | §3.24 | §3.24 |
+| Q-5 limite de pool, mémoire | §3.13, §3.14 | §3.13 |
+| Q-6 pas de temps | horloge d'effet de `frame`, 60 Hz par défaut (`frame.effects.rate_hz`) | §3.16 |
+| Q-7 vecteurs de mouvement | oui | §3.33 |
+| Q-8 tri total ou transparence sans ordre | transparence sans ordre | §3.30 |
+| Q-9 gravité 9,8 ou 9,81 | celle du monde physique (`027`) ; sans physique, 9,80665 m/s² (pesanteur normale, constante de la CGPM, 1901) | §3.25 |
+| Q-10 courbes à 128 échantillons ou à clés | à clés, lues exactement ; jusqu'à `effects.curve.max_keys` | §3.8 |
+| Q-12 sous-ensemble exportable | tête §8 | — |
+| Q-13 offrir ce que l'éditeur web n'offre pas | oui : toutes les formes et courbes | §3.8 |
+| Q-14 effets et physique | éclats lus, aucun retour (DEC-174) | §3.26 |
+| Q-15 pause, chargement, ralenti | `frame.effects.follow_game_pause` ; l'horloge suit l'échelle du monde | §3.16 |
+| Q-16 parts de débit différentes de 1 | remplacées par le budget et les niveaux | §3.47 |
+
+## 3. Architecture
+
+### 3.1 Ce qui existe déjà et que ce design réutilise
+
+Règle de DEC-323 : ce qui existe se référence, ne se réécrit pas. Chaque ligne est reprise telle
+quelle ; ce design n'en écrit aucune autre version.
+
+| Ce qui existe | Où (fichier et section) | Ce que ce design en prend |
+|---------------|-------------------------|---------------------------|
+| Noms des modules `effects`, `effects_render`, `effects_tools` ; domaine de commandes `effects` ; jamais sur l'hôte `server` | `P1-…/001-socle-…/010-core-le-temps-du-film-et-de-la-video-l.md` point 3 ; `007-commandes-et-pilotage/009-…` | les trois modules ; deux sous-modules neufs demandés (R-PTC-6) |
+| Le tirage à compteur Philox 4×32-10, `draw::block`, `draw::child_key` | `P1-…/001-socle-…/011-core-api-publique.md` (module `draw`) ; §3.16 point 2 de `core` | tout aléa d'une particule : clé = graine de l'effet, compteur = indice de naissance ; le même calcul en Slang, comparé valeur par valeur |
+| L'horloge des effets `EffectClock`, `frame.effects.rate_hz` (60), `frame.effects.max_steps_per_image` (4), `frame.effects.follow_game_pause` | `P1-…/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.17 point 3 ; `010-reglages.md` | le pas de simulation, l'âge déduit, le temps abandonné dit |
+| Le budget de la famille `effects_sim` (`frame.family.effects_sim.budget_permille`) et la déclaration d'une version carte (`gpu_variant`, `Determinism::Free`) | `frame` §3.17 point 3 ; `P1-…/005-ordonnanceur-de-taches/` §3.24 point 5 | le budget processeur ; le nœud à deux versions ; ce design en donne le défaut (`KeyDefault`) |
+| Le composant `effects.instance` (type, graine `u64`, pas de naissance) ; l'événement de présentation daté à clé stable | `P1-…/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md` §3.22.5 | l'entité d'un effet ; la naissance rejouée sans doublon après un retour en arrière ; le registre des clés jouées est ici |
+| Le registre des clés jouées sous l'option `rollback` (`frame.effects.max_per_step`, `frame.effects.ledger_capacity`) | `frame` `010-reglages.md` | dimensionne notre registre ; rien de neuf |
+| L'ancre en deux flottants, la réduction relative à la caméra (`WorldAffine`, `camera_relative`) | `core` §3.16 point 1 | l'ancre d'une instance |
+| Le registre des réglages, les familles réservées (`effects.*`, `effects.gpu_budget_permille`) | `P1-…/001-socle-…/169-reglages-le-multijoueur-par-defaut-reglage.md` ligne `effects.*` | tous nos réglages ; le budget de la carte garde ce nom |
+| Le registre des commandes, les événements par abonnement | `P1-…/007-commandes-et-pilotage/` | toutes nos commandes |
+| Les sections, `SectionHook`, `ViewResources`, `ViewFacts`, l'interrupteur de vue | `014-…/004-vues-et-niveaux-de-detail.md` §3.9 ; `007-api-publique.md` ; `005-…` §3.17 | toutes nos passes de vue ; notre fait `effects_version` |
+| Le magasin des maillages (`MeshId`, format de paquet) | `014` §3.7 ; API | les maillages des particules |
+| Les contributions, `PassSetBuilder`, historiques, `async_candidate`, `MeasuredPolicy`, importations à version | `012-graphe-de-rendu/005-api-publique.md` | nos passes, notre file asynchrone, nos tampons importés |
+| Les recettes à axes `Constant`, la porte de chargement, `VariantTable` | `013-shaders-et-pipelines/005-api-publique.md` | nos familles, préparées au chargement |
+| Le lot indirect `IndirectBatch`, le lancement indirect, les noyaux communs (somme préfixe, tri par base stable départagé par l'indice de naissance, compaction, remplissage) | `010-carte-graphique/009-gpu-lectures-…-ex.md` §3.15 ; `t3dd_gpu_kernels` (lot `noyaux-L1`) | compaction stable, tri sur demande, arguments ; aucun noyau commun réécrit |
+| L'anneau de lecture (`ReadbackRing`) | `010` §3.13 | comptes, boîtes, retours vers le jeu |
+| Les portées de temps de la carte et l'étalonnage | `010` §3.21 | le budget en millisecondes |
+| Le répartiteur `offload`, les travaux de fond `GpuJob`, `offload.variant.set` | `010` §3.22 | la bascule processeur et carte ; les effets de fond |
+| La mémoire de tuile et la capacité `tile_based` | `010` §3.16 | le chemin de mélange en tuile de la transparence |
+| La grille de lumières, `lighting.slang`, la table des lumières versionnée, les décalcomanies dans la grille | `015` §3.22 à §3.30 (partie 016) | l'éclairage des particules ; nos lumières et décalcomanies passagères (R-PTC-3) |
+| Le champ météo, `wind_at`, `wetness_at`, la carte du dessus, le volume de cases, la couche transparente, les méthodes `transparency`, la visibilité `shadow_visibility`, la lumière du ciel | `024` §3.4, §3.39 à §3.57 (parties 009, 010) | lus ; méthode `extinction_grid` ajoutée par notre lot (R-PTC-2) |
+| La réactivité tirée de la couche transparente ; le bit « mouvement inconnu » | `032` §3.5 (partie 008) | rien à écrire de plus que la couche et sa vitesse |
+| Le chargement par blocs, la décompression zstd choisie par banc | `017` §3.13 (partie 010) | lecture des caches et des volumes |
+| Le contrat par type d'asset, les poignées qui suivent le rechargement, l'import hors processus, la cuisson reproductible | `018` §3.29 (partie 013), tête de `018` | nos types d'asset (effet, planche, cache) ; l'import de volumes |
+| Les mesures d'image (FLIP-image en Rust) | `P2-…/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (`mires-L2`) | juges des bancs |
+| Les composants de l'interface (`t3dd_controls`), le panneau des propriétés | `009-editeur` ; `crates/t3dd_editor/src/panels.rs` | notre panneau ; aucun champ dessiné à la main |
+| Les libellés inertes « Système de particules » et « Effet de particules » de l'éditeur | `crates/t3dd_editor/src/labels.rs` (`KindParticleSystem`, `PlaceParticles`), `shell.rs` (entrées grisées) | le lot de l'éditeur les rend actifs ; aucun libellé neuf pour ces deux entrées |
+
+### 3.2 Qui possède quoi : les frontières avec les sujets voisins
+
+Une ligne par chose ; une seule colonne « possédée par ». Aucun recouvrement.
+
+| Chose | Possédée par | Ce que ce design en fait |
+|-------|--------------|--------------------------|
+| Langage d'effet, compilation, interprètes, format de l'asset d'effet | **ce design** (`t3dd_effects_lang`) | §3.7 à §3.12 |
+| Instances, réserve des particules, naissance, simulation, compaction, événements, retours, budget, niveaux | **ce design** (`t3dd_effects`) | §3.13 à §3.27, §3.46 à §3.51 |
+| Rendeurs de particules, distorsion des effets, éclairage par particule, lumières de particules (production) | **ce design** (`t3dd_effects_render`) | §3.28 à §3.36 |
+| Méthode de transparence `extinction_grid` (code, réglages `transparency.extinction.*`) | **ce design** (lot `particules-transparence-extinction`, fichiers neufs dans `t3dd_transparency`) | §3.30 ; la liste des méthodes reste à `024` |
+| Interface des méthodes de transparence, couche transparente, WBOIT, mémoire de tuile, verre trié | `024` (`t3dd_transparency`) | ce design y écrit ses fragments |
+| Fumée et feu en grilles, rendu des volumes d'effets | **ce design** (`t3dd_effects_grid`) | §3.37 à §3.42 |
+| Fluides d'effet | **ce design** (`t3dd_effects_fluid`) | §3.43 |
+| Formats de cache de simulation et de volume ; lecture | **ce design** (`t3dd_effects_cache`) | §3.44 |
+| Cuisson des planches, capture des caches, aperçu | **ce design** (`t3dd_effects_tools`) | §3.45 |
+| Champ météo, vent, humidité, carte du dessus, pluie lointaine en couches | `024` (DEC-334) | lit (§3.25, §3.27) |
+| Particules de pluie et de neige proches, éclaboussures, ruban de l'éclair | **ce design** (`024` §3.4 les lui laisse) | §3.27 |
+| Volume de cases (brouillard) et son injection | `024` (`fog_volume`) | y dépose la densité des particules (R-PTC-2 (b)) |
+| Grille et table des lumières, fonction d'éclairage, décalcomanies | `015` | y ajoute des lumières et des décalcomanies passagères (R-PTC-3) |
+| Visibilité des ombres, lumière du ciel, irradiance du brouillard | `024` | lit (§3.34) |
+| Tramage de la visibilité, sections, interrupteur | `014` | ajoute ses passes et ses faits ; demande une source d'instances extérieures pour les maillages opaques (R-PTC-1) |
+| Agrandisseur, historique | `032` | lit la couche transparente ; rien d'autre |
+| Noyaux communs, lot indirect, anneau de lecture, temps, répartiteur | `010` | utilise ; demande une variante sans attente active (R-PTC-5) |
+| Horloge des effets, budget de famille, composant d'instance, événement daté, Philox | P1 | utilise |
+| Corps rigides, liste d'éclats écrite, gravité du monde | `027` (P5) | lit (§3.26) |
+| Décalques sur personnages en espace UV, échantillonnage d'un maillage animé | `019-animation` | lit l'échantillonnage pour les naissances sur maillage animé (R-PTC-9) |
+| Sons joués, voix, plafond de voix | `020-audio` | envoie des demandes triées par événement nommé (R-PTC-10) |
+| Champ de distance de la scène | **sans propriétaire** (question 2) | source écrite, bloquée et dite |
+| Cuisson, index, contrat par type, import | `018` | enregistre trois types (R-PTC-8) |
+| Lecture par blocs, décompression | `017` | utilise |
+| Effets d'écran | image finale de `024` | hors de ce design (R-PTC-2 (f)) |
+| Valeurs par niveau de rendu | `niveaux-de-rendu.md` | une valeur par niveau pour chaque réglage concerné (partie 020) |
+| Export vers le web | `t3dd_export_web` (P8) | notre lot ajoute la correspondance des effets en fichiers neufs |
+
+### 3.3 Modules et crates (DEC-101)
+
+Le brief nomme une crate `t3dd_particles`. Le socle réserve déjà les noms de modules `effects`,
+`effects_render` et `effects_tools` (`core` §3.16 point 3) et le domaine `effects`. Ce design aligne
+les crates sur ces noms (question 3). Une crate porte un module, comme `t3dd_render_graph`.
+
+| Module (crate) | Couche | Rôle | Dans un projet neuf | Requiert | Pourquoi ce défaut |
+|----------------|:---:|------|---------------------|----------|---------------------|
+| — (`t3dd_effects_lang`) | 3 | modèle d'auteur, validation, compilation en tables, interprète de référence | bibliothèque, liée par `effects`, l'outil de cuisson et l'éditeur | `t3dd_math`, `t3dd_reflect` | sans module : une bibliothèque pure, aucun coût |
+| `effects` (`t3dd_effects`) | 4 | instances, simulation carte et processeur, événements, retours, collision, budget | pris, actif (hôtes `game`, `editor`) ; jamais `server` | `ecs`, `frame`, `gpu`, `shader`, `render_graph` | un jeu sans effet est rare ; coût nul sans instance |
+| `effects_render` (`t3dd_effects_render`) | 4 | rendeurs, éclairage par particule, lumières, distorsion, vues de diagnostic | pris, actif | `effects`, `render` (`014`) ; lit `lighting`, `transparency`, `shadows`, `sky` s'ils sont pris | sans lui, aucun effet ne se dessine ; la simulation reste (serveur d'images hors ligne) |
+| `effects_grid` (`t3dd_effects_grid`) | 4 | fumée et feu en grilles, rendu des volumes | pris ; actif aux niveaux moyen et au-dessus | `effects_render` | DEC-200 : dès P6 ; coût nul sans volume |
+| `effects_fluid` (`t3dd_effects_fluid`) | 4 | fluides MLS-MPM et leur rendu en espace écran | **non pris** | `effects_render` | DEC-202 : éteint par défaut |
+| — (`t3dd_effects_cache`) | 3 | formats de cache et de volume, lecteur | bibliothèque | `t3dd_asset`, `t3dd_streaming` | sans cache, aucun coût |
+| `effects_tools` (`t3dd_effects_tools`) | 5 | aperçu, cuisson des planches, capture des caches, importeur de volumes | pris dans l'hôte `editor` seulement | `effects_render`, `t3dd_cook` | jamais dans un jeu livré |
+
+**Ce que devient une scène qui nomme un module absent.** Elle se charge. Ses composants
+`effects.instance` sont gardés tels quels et dits « sans module » par `scene.status` (règle de
+`reglages.md`). Sans `effects_render`, les instances simulent si un consommateur le demande (cache,
+retours), sinon rien. Sans `effects_grid`, un module de grille dans un effet est remplacé par sa planche
+de repli si l'effet en déclare une ; sinon le module est sauté et dit (`effects.module_absent`).
+
+**Pris mais éteint pendant le jeu** : aucun système ordonnancé, aucune mémoire de carte, aucune passe
+(`absent_module_costs_nothing`, `effects_off_holds_no_gpu_memory`). Les émetteurs restent
+« déclarés » ; au rallumage, chacun repart de son début (proposition EX-14 de Trillion3D).
+
+**Pourquoi sept crates.** La couche 3 garde ce qui n'a pas besoin du monde (langage, formats) : l'outil
+de cuisson les lie sans tirer l'ECS. La grille et les fluides sont des sous-modules qu'un projet laisse
+hors du jeu livré. Deux lots ne touchent jamais le même fichier (§14).
+
+### 3.4 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
+
+Rien n'est supposé. Tout se lit au démarrage : capacités de la carte (`010` §3.6), largeur d'onde,
+mémoire de la carte et son genre (unifiée ou séparée), nombre de cœurs donnés à l'image, cadence de
+l'écran, temps de la carte mesuré. Les valeurs ci-dessous sont ce que la règle donne, pas des seuils.
+
+| Machine | Ce que la règle donne |
+|---------|-----------------------|
+| un ou deux cœurs, carte intégrée modeste, mémoire partagée | réserve des particules = 2 % de la mémoire déclarée à la carte, au plus 64 Mio : environ 1,8 million de particules à 36 octets ; simulation sur la carte ; tranches processeur pour les petits effets seulement ; grille processeur dense de 32³ ; niveau 1 (demi-débit) par défaut pour les effets de fond |
+| mobile à mémoire de tuile | même règle ; mélange de la transparence en tuile (WBOIT en tuile, capacité lue) ; demi-résolution des nappes choisie par l'aire ; fluides non pris |
+| carte de bureau moyenne | réserve 256 Mio : environ 7,4 millions de particules ; grilles emboîtées 3 × 64×64×32 ; briques creuses pour les grands panaches |
+| grosse carte, écran à 240 Hz | réserve 1 Gio : environ 29 millions de particules ; grilles 3 × 128×128×64 ; la simulation reste à 60 Hz et l'image extrapole par la vitesse, donc le coût de simulation ne monte pas avec la cadence de l'écran |
+| plusieurs cartes | une réserve et une simulation par carte qui rend une vue ; une instance vit sur la carte de sa sortie ; aucune copie entre cartes |
+| beaucoup de cœurs | les tranches se partagent sur tous les workers de l'image ; un seul gros émetteur processeur monte avec les cœurs (C-4 sur la famille) |
+
+**Largeur d'onde.** Les noyaux de famille lisent `subgroup_size` (`010`) et choisissent leur variante
+parmi 16, 32, 64 au chargement (axe `Constant`). Aucune largeur supposée.
+
+**Taille d'un tampon.** Le plafond de particules d'une réserve se lit : plus petite des tailles de
+liaison et d'adressage de l'appareil, divisée par 28 octets, arrondie à 64 (EX-23). Une réserve plus
+grande que la liaison se découpe en plusieurs tampons ; une instance ne chevauche jamais deux tampons.
+
+### 3.5 Table des chemins (DEC-142, DEC-148, T-EFX-28)
+
+| Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres | Chemin de repli | État |
+|-------------------|-------------------------|---------------------------|------------------------------|-------------|--------|-----------------|------|
+| calcul et lancement indirect | oui | oui | oui | non lu | WebGPU à l'export | simulation processeur à budget réduit, dite | à mesurer ici (macOS) ; autres conçus |
+| dessin indirect à compte | exécution indirecte à compte | dessin indirect à compte, ou chaîne de `010` | tampon indirect encodé par noyau | non lu | — | lot indirect de niveau 1 de `010` | à mesurer ici |
+| atomiques entiers 32 bits (ajout, min, max) sur tampon | oui | oui | oui | non lu | — | requis (aucun chemin sans) | requis |
+| demi-flottants en tampon et en calcul | oui | selon l'appareil | oui | non lu | — | état en 32 bits (disposition `Wide`), dit | à mesurer ici |
+| sous-groupes (somme, min, max dans la vague) | oui | selon l'appareil | oui | non lu | — | réductions en mémoire de groupe | conçu |
+| file de calcul asynchrone | oui | file de calcul si présente | file à part, mesurée | non lu | — | file principale | `MeasuredPolicy` de `012` |
+| file de fond à basse priorité | priorités de file | priorités si présentes | lue | non lu | — | tranches bornées dans la file de calcul (`010` §3.22) | conçu |
+| texture 3D en écriture (grilles) | oui | oui | oui | non lu | — | grille en tampon, lue à la main | conçu |
+| mémoire de tuile (mélange de la transparence) | non | selon l'appareil | oui | non lu | — | mélange ordinaire | à mesurer ici |
+| rayons en ligne dans un calcul (collision) | DXR 1.1 | requête de rayon | requête d'intersection de Metal (Apple6 et plus, à vérifier) | non lu | — | champ de distance, puis profondeur | conçu, bloqué sans structure de scène (P10) |
+| horodatage par passe | oui | oui | oui | non lu | — | budget en nombre de particules seulement, dit | à mesurer ici |
+| mémoire unifiée lue | fait `gpu.unified_memory` | idem | idem | non lu | — | copie par tranche pour le processeur | à mesurer ici |
+| grilles : briques en table logicielle | oui | oui | oui | non lu | — | grilles emboîtées seules | conçu |
+| fluides MLS-MPM : ajout atomique entier | oui | oui | oui | non lu | — | sous-module refusé, dit | conçu |
+
+« PlayStation : non lu » veut dire : le kit n'est pas accessible ; le chemin est écrit sur les mêmes
+capacités et reste bloqué et visible tant qu'aucune lecture ne le confirme (DEC-142). Chaque ligne a son
+état lisible par `effects.status` (essai `every_path_has_a_state`).
+
+### 3.6 Face à Unreal : chaque choix, son gain, son banc
+
+| Sujet | Unreal fait (spec `001`) | Nous faisons | Gain attendu | Banc |
+|-------|--------------------------|--------------|--------------|------|
+| Langage | un traducteur, deux exécuteurs qui divergent, un programme par émetteur (PTC-F9, PTC-F10) | un jeu d'instructions en données, des noyaux par famille, deux interprètes égaux | pipelines de simulation ≤ 48 pour tout le projet ; zéro compilation en jeu | `prep-effets-pipelines` |
+| Mémoire | 2 à 3 tampons, champs de 4 octets, mouvement stocké, copie de rendu (PTC-F16) | 28 + 8 octets, un tampon, mouvement déduit, aucune copie | 3,5 à 5,3 fois moins par particule (128 à 192 contre 36 : calcul) | `prep-particules-memoire` |
+| Capacité | estimation apprise, réallocations (PTC-F5) | borne calculée, réserve au chargement | aucun pic au démarrage d'un effet | `capacity_is_known_before_first_step` ; C-6 |
+| Ordre | survivantes au hasard (un ajout atomique par groupe) | compaction stable par somme préfixe | film identique au bit près ; rubans sans tri | `prep-compactage-stable` |
+| Comptes et bornes | majorant, une relecture en vol ; bornes GPU à deviner (PTC-F3, CL-1) | comptes et boîtes exacts par la carte, majorant analytique | culture juste ; fin d'effet exacte | `count_lag_is_bounded_and_shown` |
+| Parallélisme processeur | lots de 4 instances, un émetteur sur un cœur (PTC-F1) | tranches de 64 particules, vol de tâches | un gros émetteur monte avec les cœurs | `cpu_slices_scale` |
+| Place dans l'image | trois points fixes (PTC-F4) | passes placées par leurs usages ; file asynchrone mesurée | recouvrement avec la géométrie | `bench/particules` |
+| Transparence | tri par rendeur, éteint ; transparence voxélisée éteinte pour les particules, bureau seulement (`010` §22.2) | grille d'extinction à nous, active, toutes plateformes ; WBOIT en repli | image juste entre effets | `prep-oit-particules` ; **C-11** |
+| Collision | quatre techniques, retards 0 ou 1 image ; profondeur annulée au-delà de 500 unités (PTC-F8, CL-7) | un contrat, quatre sources, retard nul ; « inconnu » hors écran | même comportement partout | `prep-collision-effets` |
+| Événements | processeur seul ; gestionnaires événements × particules (PTC-F14) | listes sur la carte ; gestionnaire par événement | coût linéaire | `event_handler_cost_is_linear` |
+| Retours et sons | 64 éléments, pertes silencieuses ; 10 sons jetés dans un ordre de fils (PTC-F13, CL-10) | capacité réglable, ordre par indice, pertes comptées | ordre stable, rien de perdu sans le dire | `feedback_overflow_is_counted` |
+| Budget | éteint, processeur seul (PTC-F6) | actif, processeur et carte, quatre niveaux | temps d'image tenu (C-6) | `prep-budget-effets` |
+| Mise à l'échelle | aucun type d'effet par défaut ; vérification à la naissance (EX-10) | profil par défaut actif ; visibilité testée par la carte à chaque image | coût nul hors champ | `default_profile_culls_hidden_effect` |
+| Pas long | 0,125 s, temps perdu (PTC-F17) | sous-pas bornés, perte dite ; sans état sans perte | effet juste après une saccade | `long_image_catches_up_or_says` |
+| Éclairage | volume de translucidité 2 × 64³ jusqu'à 5 000 unités (CL-17) | grille de lumières de `015`, ambiance du volume du brouillard, auto-ombrage | aucune coupure ; fumée auto-ombrée | `prep-lumiere-particules-grille` ; **C-11** |
+| Lumières de particules | une lumière simple par particule, sans plafond (CL-16) | lumières passagères plafonnées, fusion en grappes | coût borné | `prep-lumieres-effets` |
+| Fumée | grilles denses, plafonds fixes ; fluides 3D classés « cinéma » (PTC-F18) | grilles emboîtées, briques creuses, combustion à 4 grandeurs | feu en jeu ; mémoire suivant la matière | `prep-fumee-clipmap-briques` |
+| Cache | blocs bruts sans compression ; 5 000 Mo de volumes ; interpolation éteinte (§7) | format à nous, compressé, interpolé, saut direct | au moins 12 fois plus petit que le VDB brut (DEC-341) | `prep-cache-volume` |
+| Décalques, composants | un objet de scène par particule (PTC-F15) | décalcomanies passagères dans la grille ; aucun composant | coût par tuile, pas par particule | `particle_decals_draw_nothing` |
+| Déterminisme | éteint ; ne couvre ni sons ni ordre GPU (CL-14) | complet par défaut | rejeu au bit près | `film_run_twice_same_bits` |
+| PSO manquants | attente sans délai (CL-15) | aucun pipeline par effet ; repli sur la famille générique | aucun effet absent à la première apparition | `effect_never_waits_a_pipeline` |
+| Sans état | troisième moteur, 8 groupes de naissance (PTC-F19, CL-19) | mode du même langage, groupes sans plafond fixe | un seul outil | `stateless_and_stateful_same_author_model` |

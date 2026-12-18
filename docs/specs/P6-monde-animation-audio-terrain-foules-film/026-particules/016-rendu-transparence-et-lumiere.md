@@ -1,0 +1,286 @@
+# Particules — 3.28 à 3.36 Rendu, transparence et lumière (partie 5/11)
+Index : [Sommaire et validation](011-particules-sommaire-et-validation.md)
+
+## 3.28 Les rendeurs
+
+Un émetteur porte un ou plusieurs rendeurs. Tous lisent l'état **en place** (aucune copie, EX-5) et la
+liste des vivantes ; leurs arguments de dessin sont écrits par la carte (§3.17). Un rendeur est un
+descripteur de 64 octets dans les tables de l'effet (§3.9).
+
+| Rendeur | Ce qu'il dessine | Détails |
+|---------|------------------|---------|
+| `sprite` | un quadrilatère par particule | orientations : face à la caméra, étiré par la vitesse (longueur = vitesse vue × durée d'étirement), axe fixe, plan de l'effet ; douceur devant la profondeur opaque (`soft_distance`, défaut : la plus grande taille de l'émetteur, indice de Trillion3D d'origine non établie, à mesurer) ; planches (§ci-dessous) |
+| `mesh` | un maillage de `014` par particule | opaque : instances données au tramage de la visibilité de `014` (R-PTC-1), donc éclairées par `015` et ombrées par `024` comme toute surface ; translucide : dessin instancié de ce design vers la transparence (§3.30) |
+| `ribbon` | une bande à travers les particules d'un même ruban | voir ci-dessous |
+| `light` | aucune géométrie ; une lumière passagère | §3.35 |
+| `decal` | aucune géométrie ; une décalcomanie passagère | §3.36 |
+| `volume_splat` | aucune géométrie ; de la densité dans une grille | §3.34, §3.41 |
+| `distortion` | un décalage d'écran | §3.36 |
+
+**Les planches** (images animées). Une planche est une texture en grille d'images, avec, au choix, une
+**texture de vecteurs de mouvement** et des **cartes de lumière à six directions** (`010` §24.4,
+**source** Unity, 2023-01-20). Modes : une fois sur la vie, cadence fixe en boucle, image tirée à la
+naissance. Le passage d'une image à la suivante **déplace** les coordonnées de chacune par la texture de
+mouvement, puis les mélange : la fumée reste lisse à faible cadence d'images (`003` §3.6, **source** :
+fils d'artistes et shader de Godot cités). Les planches se cuisent par l'outil du §3.45.
+
+**Le découpage du quadrilatère.** Un sprite dont la texture a de grandes zones transparentes est dessiné
+par un polygone de 4 ou 8 sommets ajusté à la zone opaque, cuit à l'import de la texture ; il réduit les
+pixels dessinés pour rien. **Source** : Persson, « Particle Trimming », humus.name, 2009 (technique
+publique et ancienne ; page **à vérifier** au lot `particules-rendu`). Gain **à mesurer** par
+`prep-rendu-adaptatif`.
+
+**Les rubans** (T-EFX-18). Un ruban relie les particules d'un même **groupe de naissance** dans l'ordre
+de leur indice de naissance. La compaction stable (§3.17) les laisse déjà dans cet ordre : **aucun tri**.
+Une passe `effects_ribbon_build` (calcul) :
+
+1. trouve, pour chaque vivante, sa voisine de ruban : la suivante dans la liste si elle a le même groupe ;
+2. calcule l'abscisse cumulée par une somme préfixe segmentée par ruban (noyau de `010`) ;
+3. oriente la bande par **transport parallèle** du repère le long de la courbe (aucune torsion
+   brusque), tournée vers la vue si le ruban est « face à la caméra » ;
+4. subdivise un segment en `1 .. effects.ribbon.max_subdiv` (8) morceaux par une courbe de
+   Catmull-Rom quand son angle dépasse `effects.ribbon.subdiv_angle_deg` (10°) ;
+5. écrit les sommets et les arguments de dessin.
+
+Coordonnée de texture : abscisse cumulée, ou âge, au choix de l'effet. Unreal refait un tri par fusion,
+une somme préfixe, une réduction de sommets et une tessellation lissée sur l'image d'avant, chaque image
+(CL-21). Ici, l'étape 1 coûte une lecture. Mire de ruban (torsion, coude aigu, étirement) : essai
+d'image de référence `ribbon_reference_image`.
+
+## 3.29 La place dans l'image
+
+EX-27 : planifié dans le graphe avec ses dépendances déclarées ; aucun point fixe. Q-9 : le translucide
+lit toujours l'image courante.
+
+**Ce que fait le processeur, au point de service** (avant `PlanImageTask`) : horloge (pas dus), fiches
+de naissance, fiches d'instance changées, budget et niveaux, lecture des retours. Rien par particule.
+
+**Ce que fait la carte, dans la contribution de la sortie** (sections de `014` §3.9) :
+
+| Section | Passes de ce design | Condition |
+|---------|---------------------|-----------|
+| `Scene` (une fois par sortie) | envoi des fiches ; pour les émetteurs qui ne lisent aucune ressource de vue : `effects_spawn`, `effects_update`, `effects_compact`, `effects_events` (× pas dus) ; grilles de fumée sans collision de vue ; fluides | une fiche, ou une instance vivante non figée ; `async_candidate` (file asynchrone si la politique mesurée de `012` le dit) |
+| `Atmosphere` (vue principale) | mêmes passes pour les émetteurs qui lisent la profondeur ou la carte du dessus ; dépôt de densité vers le volume de cases de `024` et vers la grille d'auto-ombrage (§3.34) | après la carte du dessus (`Shadows`) et la profondeur ; avant l'injection du volume de `024` (ordre par usage) |
+| `Translucent` (chaque vue) | `effects_render_prep` (culture par particule, chemin de rendu, arguments) ; éclairage par particule (§3.34) ; grille d'extinction (§3.30) ; distorsion (§3.36) ; dessins ; volumes (§3.41) | au moins un émetteur visible dans la vue (fait de vue) |
+| `Helpers` | vues de diagnostic | mode de diagnostic allumé |
+
+Les sections sont des ancres ; à l'intérieur, l'ordre vient des usages (`012` §3.8). **Aucun point
+fixe** : un émetteur sans lecture de vue tourne en `Scene`, sur la file asynchrone, en même temps que la
+géométrie ; seul l'émetteur qui lit la profondeur attend l'opaque. Unreal place tout son calcul en trois
+points fixes et range un émetteur qui lit la profondeur après l'opaque, avec, pour le translucide, le
+choix d'une image de retard (PTC-F4, CL-6). Ici, le translucide lit l'état du pas de cette image.
+
+**Plusieurs vues.** La simulation est par sortie, une fois. La culture, l'éclairage par particule et le
+dessin sont par vue. Une vue `Shadow` ne dessine que les maillages opaques (par `014`) ; la fumée porte
+ombre par le volume de `024` (§3.34). Une paire stéréo partage la culture (même tronc élargi).
+
+**Les faits de vue** (`014` §3.17). Ce design ajoute `effects_version` : il change quand une instance
+visible dans le tronc a simulé, est née ou est morte, ou qu'un paramètre de rendu a changé. Faute de
+changement, la vue ne refait aucune passe de ce design (D16). Le fait est connu du processeur : nombre
+d'instances non figées dans le tronc de la vue, par leurs boîtes analytiques ou mesurées (§3.18), donc
+prudent (règle de `014` §3.17).
+
+## 3.30 La transparence par grille d'extinction
+
+DEC-341 : « une voie à nous, inspirée d'AVBOIT, hors de toute revendication ; WBOIT reste le repli
+prêt ». EX-6 : un ordre global ou une transparence sans ordre, raccordée à l'image finale. PTC-F7 :
+Unreal trie par rendeur et par vue, éteint par défaut ; sa transparence voxélisée est éteinte pour les
+particules, réservée au bureau (`010` §22.2).
+
+**Où vit le code.** La méthode `extinction_grid` est une méthode de plus du module `transparency` de
+`024` (qui tient l'interface des méthodes, la couche transparente, WBOIT, le verre trié). Son code, ses
+shaders et ses réglages `transparency.extinction.*` sont écrits par le lot
+`particules-transparence-extinction`, en fichiers neufs de `t3dd_transparency` ; une ligne seulement
+s'ajoute à la liste des méthodes de `024` (R-PTC-2 (a)). Elle sert **tous** les translucides qui la
+choisissent, pas seulement les effets.
+
+**L'idée** (inspirée des diapositives d'AVBOIT, `010` §22, sans en reprendre le détail) : la lumière
+qu'un fragment transparent laisse passer dépend seulement de **l'extinction** devant lui. On range
+d'abord l'extinction de tous les translucides dans une grille basse, on l'intègre en profondeur, puis
+chaque fragment se dessine **dans n'importe quel ordre**, multiplié par la transmittance devant lui, et
+s'ajoute aux autres.
+
+**Les cinq passes** (section `Translucent`, par vue) :
+
+| Passe | Ce qu'elle fait | Données |
+|-------|-----------------|---------|
+| 1. bornes des tuiles | chaque translucide (particule, volume, maillage) dépose sa profondeur proche et lointaine dans les tuiles qu'il couvre, par minimum et maximum atomiques entiers | une paire `u32` par tuile de `transparency.extinction.tile_px` (8) pixels |
+| 2. dépôt de l'extinction | chaque translucide dépose son épaisseur optique (`σ × épaisseur × couverture`) dans les voxels de sa tuile, tranches réparties **exponentiellement entre les bornes de la tuile** (grille adaptée à chaque tuile) ; addition atomique **entière en virgule fixe** (ordre sans effet sur le résultat) | `transparency.extinction.slices` (32) mots de 32 bits par tuile ; en couleur, 3 × 10 bits (`transparency.extinction.color`) |
+| 3. intégration | par colonne de tuile, une somme préfixe le long des tranches donne la transmittance à l'entrée de chaque tranche, écrite en place ; la **profondeur de transmittance nulle** de la tuile est la première tranche sous `transparency.extinction.epsilon` (1/255) | même tampon ; une profondeur `f32` par tuile |
+| 4. dessin | chaque fragment, s'il est devant la profondeur opaque **et** la profondeur de transmittance nulle (test de profondeur : les fragments cachés sont écartés avant l'ombrage), écrit `couleur × α × T_devant`, `T_devant` lue dans la grille (trilinéaire), par **addition** dans la cible d'accumulation | cible RGBA16F de la vue |
+| 5. résolution | la couche transparente au format de `024` et `032` : couleur prémultipliée accumulée, transmittance totale en A, lue dans la grille à la profondeur opaque | couche de `024` |
+
+**Mémoire à 1440p** (calcul) : 320 × 180 tuiles × 32 tranches × 4 octets = 7,4 Mio en extinction
+scalaire ; 7,4 Mio de plus en couleur ; 0,2 Mio de bornes et de profondeurs. Les diapositives d'AVBOIT
+publient 66,5 Mo à 1440p pour leur forme en couleur (`010` §22.1) ; ici l'intégration se fait **en
+place**, sans second tampon.
+
+**Volumes de fumée** (§3.41) : ils déposent leur extinction dans la passe 2 en lisant leur densité au
+centre de chaque voxel de la grille d'extinction (un échantillon par voxel, à 1/64 des pixels) : fumée et
+particules se composent juste l'une avec l'autre.
+
+**Limites connues, dites.** Dans une même tranche d'une tuile, l'ordre est perdu (moyenne), comme pour
+toute méthode à voxels (`003` §3.4 relève la même limite chez Unreal) ; la tranche est petite là où la
+matière est, grâce aux bornes par tuile. Un fragment ne s'atténue pas lui-même : sa propre part est
+retirée de `T_devant` par la moitié de son épaisseur optique dans la tranche (approximation, **à
+mesurer** par l'erreur FLIP-image). La réfraction ne s'y mélange pas : elle passe par la distorsion
+(§3.36) et le verre trié de `024`.
+
+**Pourquoi c'est hors des brevets lus** (`008` §14.3) :
+
+| Brevet | Ce qu'il revendique | Ce que nous faisons |
+|--------|---------------------|---------------------|
+| US 10,580,198 | briques triées en seaux de profondeur, rendues seau par seau, pixel écarté au seuil de transmittance | un seul dépôt, une seule intégration, un seul dessin dans n'importe quel ordre ; l'écart des fragments vient d'une profondeur calculée **avant** le dessin, comme test de profondeur, pas d'un seuil testé après chaque seau |
+| US 9,646,412 | sous-ensemble non ordonné des k fragments les plus proches par pixel, trié puis mélangé | aucune liste de fragments par pixel, aucun tri |
+| US 2010/0188416 (demande) | motif de pointillé choisi selon l'opacité | aucun pointillé |
+| US 6,989,840 | pelage de la profondeur en plusieurs passes | aucun pelage |
+| AVBOIT | aucun brevet trouvé (`008` §14.2 : recherches sans résultat, **pas une preuve**) | voie à nous ; le conseil la relit (DEC-199) |
+
+**Repli.** Là où une capacité manque (atomiques entiers sur tampon : requis partout, §3.5 ; mémoire
+insuffisante au niveau `minimal`), la méthode `wboit` de `024` prend la main, prête dès le départ
+(DEC-162). Sur une carte à mémoire de tuile, le dessin (passe 4) se fait en tuile quand le graphe le
+permet (`010` §3.16).
+
+**Coût visé.** Repère publié : la sortie anticipée fait passer AVBOIT de 5,667 à 4,967 ms contre 4,4 ms
+sans transparence sans ordre (PS5, 4K, `010` §22.1). **À mesurer** : `prep-oit-particules` (avec et
+sans sortie anticipée, contre WBOIT et contre un tri exact ; ms, Mo, erreur FLIP-image sur une nappe de
+fumée dense ; reprise du banc B7 de `024`).
+
+## 3.31 Le tri seulement s'il est demandé
+
+Avec la grille d'extinction, aucun effet n'a besoin d'un tri pour être juste. Le tri reste pour :
+
+| Cas | Tri |
+|-----|-----|
+| effet marqué `ordered` (mélange non commutatif voulu par l'auteur : multiplication, soustraction) | paires (profondeur 16 ou 32 bits, place) par le tri par base stable de `t3dd_gpu_kernels` ; égalité départagée par l'indice de naissance |
+| repli `sorted` de `024` sur une carte qui n'a ni grille ni WBOIT | même tri |
+| rubans | aucun (§3.28) |
+
+Sous 131 072 éléments, le tri se fait en mémoire de groupe en un lancement (`009` §16.2, inférence) ;
+au-delà, en passes séparées, **sans attente active entre groupes** (portable sur Apple, `009` §16.2 ;
+**source** WebSplatter, arXiv 2602.03207). Les clés sont des paires, pas des clés seules (882 contre
+4 131 millions de clés par seconde sur M4 Pro pour la forme à paires, `009` §16.2, **ordre de grandeur
+seulement**). **À mesurer** : `prep-tri-gpu-apple`.
+
+## 3.32 Dessiner moins de pixels
+
+T-EFX-5 : trois chemins, choisis par effet d'après le recouvrement. Ce design les choisit **sur la
+carte**, sans retard :
+
+| Chemin | Quand | Comment |
+|--------|-------|---------|
+| A. sprites tramés | cas courant | dessin instancié indirect ; polygone ajusté ; douceur |
+| B. infime en calcul | particule de moins de `effects.render.tiny_px` (2 pixels) de côté, mélange additif | `effects_render_prep` la range dans la liste « infime » ; un noyau ajoute sa couleur au pixel par **addition atomique entière en virgule fixe** (3 × `u32`) ; résultat indépendant de l'ordre ; **source** : blog du 2020-02-11, `010` §23.2 (31 à 350 % sur NVIDIA et AMD ; **non vérifié sur Apple**) |
+| C. résolution réduite | un émetteur dont l'aire estimée dépasse `effects.render.half_res_screens` (1) écran, ou `effects.render.quarter_res_screens` (8) | l'aire est la somme des aires projetées des particules, calculée par `effects_render_prep` à cette image ; l'émetteur se dessine dans une couche à 1/2 ou 1/4 de la définition de la vue, avec la profondeur réduite, puis remonte à la pleine définition par un filtre qui compare les profondeurs (**source** GPU Gems 3, chapitre 23, 2007, `010` §23.1) |
+
+La règle des seuils en écrans vient d'un petit moteur ouvert (`010` §23.1, pratique d'un moteur, pas d'un
+jeu livré) ; les valeurs sont **à mesurer** par `prep-rendu-adaptatif` (ms, surdessin, erreur
+FLIP-image). Sur Apple, le mélange se fait en mémoire de tuile : la réduction sert surtout le calcul des
+fragments (`010` §23.1, inférence). Chaque chemin dépose son extinction dans la grille (§3.30) : la
+composition reste juste.
+
+## 3.33 Le mouvement pour l'agrandisseur
+
+T-EFX-7 ; D-11 de Trillion3D (la fumée change d'aspect quand la caméra démarre ou s'arrête, faute de
+vecteur de mouvement).
+
+**Ce que ce design écrit.** La couche transparente de `024` porte la vitesse de la couche dominante
+(`024` §3.54) ; ce design y écrit, pour chaque fragment de particule, la vitesse d'écran tirée de
+`p − v·Δt` (position de l'image d'avant **déduite**, §3.13) et de la vitesse de la caméra. La réactivité
+est **tirée** de la couche transparente par `032` (§3.24 de `032`) : rien de plus à écrire. Les couches
+réduites (chemin C) n'écrivent pas de vitesse : elles posent le bit « mouvement inconnu » de `032`
+(§3.5 de `032`), et l'historique suit la scène là où elles couvrent (la correction de Trillion3D, D-11).
+Volumes : la vitesse du champ de vitesse de la grille au point d'opacité moyenne (§3.41).
+
+**Mesure.** Mire `ghost-resolve` de `032` sur une fumée qui bouge, caméra fixe puis en marche :
+résidu de traînée et écart FLIP-image. Essai `smoke_same_look_camera_moving_or_still`.
+
+## 3.34 L'éclairage des particules
+
+DEC-202 et T-EFX-9 : éclairées par la grille de lumières partagée, même plafond par cellule ; ombre reçue
+par un échantillon de la carte d'ombres par particule ; ombre portée par la densité dans le volume de
+cases. Unreal : volume de translucidité de 2 cascades de 64³, coupé à 1 500 puis 5 000 unités (CL-17) ;
+Trillion3D : aucun éclairage (`006` §4.2).
+
+**Une passe d'éclairage par particule** (`effects_light_particles`, section `Translucent`, par vue), pour
+les émetteurs dont la matière est éclairée :
+
+| Terme | Lu chez | Comment |
+|-------|---------|---------|
+| lumière directe | `015` : `lighting.slang`, grille de la vue | une évaluation au centre de la particule (plus deux points le long de la vue pour une particule épaisse, `effects.lighting.thick_samples`) ; la grille sert aussi le translucide et le brouillard : aucune coupure à distance |
+| ombre reçue | `024` : `shadow_visibility` | un échantillon par particule, jamais par pixel d'un grand sprite (la fumée est lisse, `003` §3.5) |
+| ambiance | `024` : irradiance du volume de cases en harmoniques à 2 bandes s'il est pris ; sinon lumière du ciel (9 coefficients) | une lecture ; aucun calcul propre (**source** : DOOM: The Dark Ages, SIGGRAPH 2025, `010` §24.2) |
+| auto-ombrage | ce design : grille de densité des effets | ci-dessous |
+
+**Le résultat** : 8 octets par particule éclairée (irradiance en `RGB9E5`, direction dominante en
+octaèdre sur 16 bits, part directe sur 16 bits), dans un tampon de la vue rangé comme la liste des
+vivantes. Le fragment le combine aux cartes de lumière à six directions d'une planche (§3.28), ou à un
+modèle de diffusion simple.
+
+**À cadence propre** (`010` §24.3 ; **source** DOOM 2016, Courrèges, 2016-09-09 ; 80.lv, 2017-05-25 :
+« découpler l'éclairage du dessin ») : une instance petite à l'écran, lointaine ou lente se rééclaire une
+image sur `k` (1, 2 ou 4), choisi avec hystérésis par `effects.lighting.rate_*` ; son tampon d'éclairage
+est alors **gardé** d'une image à l'autre (8 octets de plus par particule, comptés). Une instance pleine
+se rééclaire à chaque image sans rien garder.
+
+**Auto-ombrage sans marche de rayon** (`010` §24.5 ; **source** Lewin, Vaporwave, GPC 2025) : les
+émetteurs à `volume_splat` déposent leur densité dans une **grille de densité des effets** emboîtée autour
+de la caméra (`effects.selfshadow.levels` = 3 niveaux de `effects.selfshadow.dim` = 64³, demi-flottants,
+512 Kio par niveau), par addition entière en virgule fixe. L'épaisseur optique autour d'un point est
+approchée par une fonction linéaire de la direction, tirée des niveaux réduits ; la visibilité vers la
+lumière et vers le ciel en découle **en forme fermée**. Une lecture par particule éclairée. **À mesurer**
+contre une marche de rayon : `prep-lumiere-particules-grille` (ms, bruit, erreur). Brevet : aucun relevé
+(**non vérifié**).
+
+**Ombre portée par la fumée** : la même densité, déposée dans le volume de cases de `024` (R-PTC-2 (b)),
+assombrit le brouillard et ce qui est derrière ; les ombres sur les surfaces opaques sont celles que
+`024` tire de son volume. Unreal : ombres des particules translucides cassées avec ses ombres virtuelles
+(`002` §5.1, rapports d'utilisateurs).
+
+## 3.35 Les lumières de particules
+
+DEC-341 Q-12 : plafond réglable ; au-delà, fusion en lumières de grappe. EX-17, EX-24 : reliées à
+l'éclairage commun, sans objet de scène. Unreal : une lumière simple par particule, sans ombre, sans
+plafond, translucide éteint par défaut (CL-16).
+
+**Les candidates.** Chaque particule d'un émetteur à rendeur `light` est une lumière candidate : couleur
+et intensité lues à l'âge, rayon lu à l'âge, borné par `effects.lights.max_radius_m` (10 m).
+
+**Le choix, sur la carte, sans tri** (`effects_lights_select`, section `Translucent`, une fois par
+sortie) :
+
+1. culture des candidates contre le tronc élargi des vues ;
+2. importance = intensité × angle solide vu de la caméra ; un **histogramme** des importances sur 256
+   classes ; le seuil est la classe au-dessus de laquelle tiennent au plus `effects.lights.max_individual`
+   (128) candidates : celles-là deviennent des lumières individuelles, dans l'ordre de leur indice de
+   naissance (aucun atomique d'ordre) ;
+3. les autres sont **fusionnées** : chacune ajoute son flux (addition entière en virgule fixe) à une
+   case d'une grille de hachage dont la taille de case croît avec la distance à la caméra
+   (`effects.lights.fuse_cell_px` = 64 pixels projetés) ; une case devient une lumière de grappe (centre =
+   barycentre du flux, rayon = rayon englobant borné) ; au plus `effects.lights.max_fused` (64) cases, par
+   le même seuil d'histogramme ; le reste est compté (`lights_dropped`).
+
+**L'écriture.** Les lumières choisies vont dans une **plage passagère** de la table des lumières de `015`,
+écrite par la carte (R-PTC-3 (a)) : elles éclairent opaques, translucides, brouillard et particules par
+la même grille, sans dessin. Sans ombre par défaut ; une lumière « héroïque » d'un effet (explosion) peut
+demander une ombre par son module, plafonnée par le budget d'ombres de `024`.
+
+**À mesurer** : `prep-lumieres-effets` (milliers de candidates, ms du choix et de la fusion, erreur
+d'image contre toutes les lumières individuelles).
+
+## 3.36 La distorsion et les décalques d'impact
+
+**Distorsion** (T-EFX-8 ; `003` §3.13, **inférence**, aucune recherche aboutie). Un rendeur `distortion`
+écrit un décalage d'écran (`RG16F`) dans un tampon de la vue, dans la section `Translucent`, **avant**
+le dessin des transparents. Une passe applique le décalage en lisant la **copie de la couleur de scène**
+que `024` fait déjà pour la réfraction du verre (R-PTC-2 (c)) : aucune seconde copie. La zone distordue
+pose le bit « mouvement inconnu » de `032`. Un effet de distorsion ne se distord pas lui-même. Essai
+d'image de référence `heat_haze_reference_image` ; coût de la passe publié par `bench/particules`.
+
+**Décalques d'impact.** Un rendeur `decal` transforme un événement d'impact en **décalcomanie
+passagère** de la table de `015` (R-PTC-3 (b)) : projection orientée par la normale du contact, taille et
+couleur lues à l'âge, durée de vie, fondu. Écrite par la carte dans une plage réservée ; appliquée dans la
+grille, pendant le calcul de la matière, sans dessin (DEC-325 Q-6). Capacité
+`effects.decals.max_transient` (2 048) ; au-delà, la plus vieille est remplacée, compté. Unreal crée un
+objet de scène par particule, ajouté et retiré chaque image (CL-22). Une grille à un seul niveau
+(T-NON-33, US 12,064,688) : c'est la grille de `015`.

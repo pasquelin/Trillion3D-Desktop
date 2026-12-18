@@ -857,3 +857,15 @@ Questionnaire sur `023-jeu-livre-au-joueur/001-etude-reference.md` (section 14) 
 | Q-17 plantages sur ARM | couverts maintenant : `minidump-writer` ; API du système en crate-frontière pour Windows ARM64 |
 | Q-18 signature et notarisation sur Mac | outils d'Apple, enveloppés par notre commande |
 | Q-19 données sur Mac | hors de l'application dans le profil direct |
+
+## DEC-344 — correctifs du jeu et cuisson : cinq réponses (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| 023 Q-13 correctifs | parties de correctif immuables, lues par recouvrement par-dessus l'ancien jeu ; index séparé ; racine signée ; une fusion rare remplace les parties de base ; `zstd --patch-from` pour l'exécutable seul ; Steam, Epic et Xbox reçoivent des fichiers ordinaires. Comparaison : `023-jeu-livre-au-joueur/024-etudes-etude-jeu-livre-correctifs.md`. Aucune voie couverte par Valve (US 11,709,810, US 12,003,580…) ni Sony (US 11,307,841, US 12,169,706), ni Microsoft US 10,360,017 |
+| 018 C et C++ des ponts | compilés par `cc` dans leur crate-frontière, comme mimalloc |
+| 018 RDO de l'ASTC | astc-encoder épinglé au commit qui porte le RDO |
+| 018 textures HDR | BC6H et ASTC HDR |
+| 018 vie du programme de cuisson | actif 30 minutes après la fermeture de l'éditeur, réglable |
+
+L'agent qui conduit accepte la demande de 018 à 017 : `compress_to` dans `t3dd_zstd_c_bridge` (option `encode`, jamais dans le jeu livré) et la table de développement à plusieurs fichiers.

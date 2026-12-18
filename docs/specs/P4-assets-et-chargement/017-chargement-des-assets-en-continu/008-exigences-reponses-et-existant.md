@@ -124,6 +124,8 @@ les reprend ou répond par une question au mainteneur.
 | Ordre des paquets sur le disque, regroupement | écrit (d'après les traces de ce design, partie 012 §3.34) | fournit les traces |
 | Classement des charges : en ligne, diffusées, optionnelles (018 EX-25) | décide par type | lit le classement ; une charge optionnelle absente n'empêche rien |
 | Premier morceau d'un son dans le paquet (DEC-329) | écrit | lit d'abord ce morceau |
+| Table de développement (`<magasin>/dev/<plateforme>.t3dt`, drapeau `dev_table`) | l'écrit, la réécrit d'un bloc à chaque lot ; sa génération part avec `cook.package_written` | la monte comme source à plusieurs fichiers, ouvre chaque fichier à la demande, remonte à la génération neuve (partie 010, §3.15) |
+| Codeur zstd de la cuisson | **appelle** `t3dd_zstd_c_bridge::compress_to` | **fournit** `compress_to` (lot `io-zstd-c`) |
 | Préparation des textures avant zstd (DEC-331) | définit le format (à nous), transforme à la cuisson, mesure la qualité | déclare le type unique `Conditioning { None, BcnV1, AstcV1, Gacl }` dans `t3dd_io` (couche 2 ; `t3dd_io` ne peut pas lire `t3dd_asset`), que 018 réutilise ; inverse au chargement (processeur ou carte), mesure le débit d'inversion et la taille finale contre GACL 1.2 |
 | Registre, index, requêtes, navigateur | possède | aucune requête de registre au runtime chaud : la table du conteneur suffit |
 | `AssetHandle` (type) | **réexporte** `t3dd_ecs::AssetHandle`, sans le redéfinir (DEC-342) | possède la **table des résidents** que la poignée désigne (DEC-338) |
@@ -138,7 +140,7 @@ les reprend ou répond par une question au mainteneur.
 |----|----------|----------|
 | **F-1** | La table d'un conteneur se lit en une seule lecture (ou en un petit nombre fixe), sans désérialisation : structures à disposition fixe, lues par `zerocopy`, alignées | elle sert de dictionnaire chaud ; aucun mappage (§7 de la tête) |
 | **F-2** | Recherche d'un paquet par identifiant en temps constant (table de hachage parfaite ou équivalente, écrite à la cuisson) | aucune comparaison de chaîne au runtime |
-| **F-3** | Par paquet : la liste de ses étendues (décalage, taille sur disque, taille décodée, codec, empreinte BLAKE3 de 32 octets, nombre de blocs logiques) | lecture et vérification par étendue |
+| **F-3** | Par paquet : la liste de ses étendues (décalage, taille sur disque, taille décodée, codec, empreinte BLAKE3 de 32 octets, nombre de blocs logiques) ; **précision acceptée de 018** (sa partie 009, §2.8) : un champ `file: u16`, rang dans la **liste des fichiers** de la table (0 = le fichier de la table ; toujours 0 dans un conteneur livré) ; il sert la **table de développement** (018 partie 013, §3.35), montée ici comme une source à plusieurs fichiers (partie 010, §3.15) | lecture et vérification par étendue |
 | **F-4** | Par paquet : sa clôture de dépendances dures (identifiants), déjà calculée, et ses composantes fortement connexes marquées | EX-5 : une seule vague de lectures, aucun parcours au runtime |
 | **F-5** | Par asset : ses charges diffusées (mips, niveaux, morceaux) en étendues séparées, chacune lisible seule, avec sa taille en mémoire par genre (processeur, GPU) | résidence par niveau ; budget calculable avant lecture |
 | **F-6** | Codec par étendue dans l'ensemble fermé { aucun, LZ4, zstd, zstd avec dictionnaire n°k, GDeflate, réservé neuronal } ; trame zstd de 1 à 4 blocs logiques ; une étendue zstd ne dépasse pas 256 Kio décodés | T-IO-6, DEC-329 Q2 ; tampons de taille fixe |

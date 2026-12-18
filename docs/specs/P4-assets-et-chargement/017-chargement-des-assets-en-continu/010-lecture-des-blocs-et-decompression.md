@@ -262,6 +262,15 @@ préparation des textures si l'étendue en porte une (§3.13, F-16) ; (5) livrai
   enregistre la source au chemin. Démontage : demandes annulées (`io.source_unmounted`), source
   fermée au point de service suivant. Le module `streaming` monte au démarrage les conteneurs que le
   manifeste du jeu nomme (018).
+- **Table de développement** (demande de 018, sa partie 009 §2.8 ; son format : 018 partie 013 §3.35) :
+  une table de drapeau `dev_table` porte une **liste de fichiers** (chemins relatifs au magasin de cuisson) ;
+  chaque étendue porte son rang `file` (F-3). Le montage lit la table seule ; chaque fichier de la liste
+  s'ouvre **à la demande**, à la première lecture d'une de ses étendues, sur le fil du répartiteur hors de
+  toute image (une ouverture ≈ un appel du système), et reste ouvert jusqu'au démontage ou jusqu'à
+  `io.dev_table.max_open_files` (défaut 256, éviction du moins récemment lu). Quand `cook.package_written`
+  annonce une génération neuve, le module `streaming` remonte la table : la neuve est lue à côté,
+  **permutée au point de service** ; les lectures en vol finissent sur l'ancienne, qui se ferme ensuite.
+  Un `file` hors de la liste : `io.read_past_end`. Dans un jeu livré, `file` vaut toujours 0.
 - **Erreurs d'une lecture** : passagère (interruption, `EAGAIN`) → nouvel essai, jusqu'à
   `io.read.retry_count` (défaut 3) ; disque (`EIO`) → échec `io.read_failed {errno}` ; fin de fichier →
   `io.read_past_end` (table fausse) ; chaque échec a son code, nommé dans l'événement de la demande.

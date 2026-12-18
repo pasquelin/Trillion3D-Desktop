@@ -31,12 +31,10 @@ et « Dans l'éditeur », §11, §16) et le lien vers chaque partie.
 | [017-exigences-existant-et-frontieres.md](017-exigences-existant-et-frontieres.md) | 2. Exigences reprises (EX-1 à EX-17, Q-1 à Q-12, DEC-325 à DEC-334) ; 3.1 ce qui existe déjà et que ce design réutilise ; 3.2 qui possède quoi ; 3.3 modules ; 3.4 machines ; 3.5 table des chemins ; 3.6 face à Unreal |
 | [018-structure-de-l-image-apres-la-geometrie.md](018-structure-de-l-image-apres-la-geometrie.md) | 3.7 l'ordre des passes ; 3.8 tuiles et classes ; 3.9 commandes de pixels ; 3.10 fusion texture et lumière, image intermédiaire en repli ; 3.11 le contrat de l'image intermédiaire ; 3.12 taux d'ombrage en calcul ; 3.13 ce qui ne coûte rien quand rien ne change |
 | [019-matieres-modele-table-et-parametres.md](019-matieres-modele-table-et-parametres.md) | 3.14 le modèle de surface ; 3.15 les formules et l'énergie ; 3.16 la table GPU des matières ; 3.17 jeux de matières ; 3.18 changer un paramètre ; 3.19 textures ; 3.20 programmes de matière et repli ; 3.21 contrat d'import OpenPBR |
-| [020-lumieres-grille-et-eclairage-direct.md](020-lumieres-grille-et-eclairage-direct.md) | 3.22 la lumière dans le monde ; 3.23 la table des lumières ; 3.24 la grille ; 3.25 l'éclairage d'un pixel ; 3.26 lumières à surface ; 3.27 au-delà du seuil : sous-tuiles ; 3.28 l'arbre de lumières ; 3.29 ombres, ciel et exposition lus chez `024` |
-| [021-decalcomanies-profils-et-fonctions-de-lumiere.md](021-decalcomanies-profils-et-fonctions-de-lumiere.md) | 3.30 décalcomanies dans la grille ; 3.31 profils de lumière ; 3.32 textures et fonctions de lumière ; 3.33 coûts lisibles et vues de débogage |
-| [022-api-publique-execution-et-memoire.md](022-api-publique-execution-et-memoire.md) | 4. API publique ; 5. Modèle d'exécution ; 6. Mémoire |
-| [023-reglages-et-constantes.md](023-reglages-et-constantes.md) | Réglages (§9) ; constantes gardées en dur |
-| [024-stack-brevets-tests-et-mesures.md](024-stack-brevets-tests-et-mesures.md) | 10. Stack et dépendances ; frontières non Rust ; brevets et autres voies ; 12. Plan de tests et de mesures |
-| [025-ecarts-demandes-questions-et-lots.md](025-ecarts-demandes-questions-et-lots.md) | 13. Écarts, risques, demandes aux autres designs, questions ; 14. Découpage en lots |
+| [020-lumieres-grille-et-eclairage-direct.md](020-lumieres-grille-et-eclairage-direct.md) | 3.22 la lumière dans le monde ; 3.23 la table des lumières ; 3.24 la grille ; 3.25 l'éclairage d'un pixel ; 3.26 lumières à surface ; 3.27 au-delà du seuil : sous-tuiles ; 3.28 l'arbre de lumières ; 3.29 ombres, ciel et exposition lus chez `024` ; 3.30 décalcomanies dans la grille ; 3.31 profils de lumière ; 3.32 textures et fonctions de lumière |
+| [021-couts-cas-limites-api-execution-et-memoire.md](021-couts-cas-limites-api-execution-et-memoire.md) | 3.33 coûts lisibles et vues de débogage ; 3.34 cas limites ; 4. API publique ; 5. Modèle d'exécution ; 6. Mémoire |
+| [022-reglages-stack-brevets-tests-et-mesures.md](022-reglages-stack-brevets-tests-et-mesures.md) | Réglages (§9) et constantes ; 10. Stack et dépendances ; frontières non Rust ; brevets et autres voies ; 12. Plan de tests et de mesures |
+| [023-ecarts-demandes-questions-et-lots.md](023-ecarts-demandes-questions-et-lots.md) | 13. Écarts, risques, demandes aux autres designs, questions ; 14. Découpage en lots |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -65,9 +63,9 @@ des matières ; coûts lisibles par commande et en vues de débogage ; fusion me
 intermédiaire en repli (DEC-332) ; textures en formats ouverts avec RDO (DEC-334) ; aucune technique
 brevetée, une autre voie (DEC-332).
 
-**Ce qui reste à vous** (§13.4) : trois questions. (1) La lecture de DEC-293 (4) face à la grille
+**Ce qui reste à vous** (§13.4) : quatre questions. (1) La lecture de DEC-293 (4) face à la grille
 unique de T-RND-4. (2) Deux brevets d'AMD trouvés par ce design sur les listes de lumières par tuile.
-(3) Le défaut de la fusion avant le banc.
+(3) Le défaut de l'image des surfaces avant le banc. (4) Les sous-tuiles avant l'avis du conseil.
 
 ## 1. Objectifs et non-objectifs
 
@@ -134,20 +132,20 @@ intégrateur de référence.
 [017-exigences-existant-et-frontieres.md](017-exigences-existant-et-frontieres.md) (3.1 à 3.6),
 [018-structure-de-l-image-apres-la-geometrie.md](018-structure-de-l-image-apres-la-geometrie.md) (3.7 à 3.13),
 [019-matieres-modele-table-et-parametres.md](019-matieres-modele-table-et-parametres.md) (3.14 à 3.21),
-[020-lumieres-grille-et-eclairage-direct.md](020-lumieres-grille-et-eclairage-direct.md) (3.22 à 3.29),
-[021-decalcomanies-profils-et-fonctions-de-lumiere.md](021-decalcomanies-profils-et-fonctions-de-lumiere.md) (3.30 à 3.33).
+[020-lumieres-grille-et-eclairage-direct.md](020-lumieres-grille-et-eclairage-direct.md) (3.22 à 3.32),
+[021-couts-cas-limites-api-execution-et-memoire.md](021-couts-cas-limites-api-execution-et-memoire.md) (3.33, 3.34).
 
 ## 4. API publique
 
-[022-api-publique-execution-et-memoire.md](022-api-publique-execution-et-memoire.md)
+[021-couts-cas-limites-api-execution-et-memoire.md](021-couts-cas-limites-api-execution-et-memoire.md)
 
 ## 5. Modèle d'exécution
 
-[022-api-publique-execution-et-memoire.md](022-api-publique-execution-et-memoire.md)
+[021-couts-cas-limites-api-execution-et-memoire.md](021-couts-cas-limites-api-execution-et-memoire.md)
 
 ## 6. Mémoire
 
-[022-api-publique-execution-et-memoire.md](022-api-publique-execution-et-memoire.md)
+[021-couts-cas-limites-api-execution-et-memoire.md](021-couts-cas-limites-api-execution-et-memoire.md)
 
 ## 7. Défauts évités
 
@@ -216,7 +214,7 @@ Le chemin de chaque plateforme et son état viennent de la table du §3.5
 | T-GPU-12 niveau 2 | SHOULD | oui, mesuré | commandes de calcul encodées par la carte sous Metal et sous Vulkan (`VK_EXT_device_generated_commands`), choisies par la table mesurée (§3.9) | Metal : à mesurer ici ; Vulkan : conçu sans être mesuré |
 | T-IO-7 textures natives avec RDO | MUST (P4) | contrat | BC7, BC5, BC4 ; ASTC ; aucune compression neuronale (DEC-334, §3.19) | — |
 | T-RND-14 compression neuronale | NICE | **non** | DEC-332, DEC-334 : aucune ; brevets US 12,802,279 et US 12,810,486 | — |
-| T-NON-1, T-NON-2, T-NON-33 | interdits | respectés | aucun réservoir, aucun lot tiré par case, décalcomanies sur un seul niveau (§3.27, §3.30 ; brevets : partie 024) | — |
+| T-NON-1, T-NON-2, T-NON-33 | interdits | respectés | aucun réservoir, aucun lot tiré par case, décalcomanies sur un seul niveau (§3.27, §3.30 ; brevets : partie 022) | — |
 
 ### État de l'art
 
@@ -315,7 +313,7 @@ des réglages. Rien n'est accessible seulement par l'interface graphique.
 
 ### Réglages
 
-[023-reglages-et-constantes.md](023-reglages-et-constantes.md)
+[022-reglages-stack-brevets-tests-et-mesures.md](022-reglages-stack-brevets-tests-et-mesures.md)
 
 ### Dans l'éditeur
 
@@ -331,7 +329,7 @@ Rien n'est accessible seulement par ces panneaux : ils n'appellent que des comma
 
 ## 10. Stack et dépendances
 
-[024-stack-brevets-tests-et-mesures.md](024-stack-brevets-tests-et-mesures.md)
+[022-reglages-stack-brevets-tests-et-mesures.md](022-reglages-stack-brevets-tests-et-mesures.md)
 
 ## 11. Alternatives rejetées
 
@@ -354,15 +352,15 @@ Rien n'est accessible seulement par ces panneaux : ils n'appellent que des comma
 
 ## 12. Plan de tests et de mesures
 
-[024-stack-brevets-tests-et-mesures.md](024-stack-brevets-tests-et-mesures.md)
+[022-reglages-stack-brevets-tests-et-mesures.md](022-reglages-stack-brevets-tests-et-mesures.md)
 
 ## 13. Écarts, risques, questions ouvertes
 
-[025-ecarts-demandes-questions-et-lots.md](025-ecarts-demandes-questions-et-lots.md)
+[023-ecarts-demandes-questions-et-lots.md](023-ecarts-demandes-questions-et-lots.md)
 
 ## 14. Découpage en lots
 
-[025-ecarts-demandes-questions-et-lots.md](025-ecarts-demandes-questions-et-lots.md)
+[023-ecarts-demandes-questions-et-lots.md](023-ecarts-demandes-questions-et-lots.md)
 
 ## 15. Précisions après validation
 

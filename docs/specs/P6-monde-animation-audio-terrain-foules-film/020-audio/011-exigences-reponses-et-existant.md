@@ -1,0 +1,181 @@
+# Audio — 2. Exigences reprises, réponses aux questions, ce qui existe déjà, qui possède quoi, demandes aux autres designs
+Index : [Sommaire et validation](010-audio-sommaire-et-validation.md)
+
+## 2. Exigences reprises des specs
+
+Source : `001-etude-reference.md` §14. Chaque exigence renvoie à la section qui y répond.
+
+| Exigence | Source | Prise en compte |
+|----------|--------|-----------------|
+| `EX-1` rappel sans verrou, sans allocation, sans journal, sans appel bloquant ; sous-alimentation comptée | spec §14 | partie 013, §3.11 : le rappel ne fait que lire deux anneaux, calculer et écrire ; la sous-alimentation se compte dans un compteur atomique relu par le planificateur ; essais `render_callback_allocates_nothing`, `render_callback_takes_no_lock`, `render_callback_never_logs` |
+| `EX-2` budget de latence chiffré par composant, banc, lecture à l'exécution | spec §14 | partie 012, §3.6 (table du budget) ; `audio.latency.get` ; B-AUD-1 |
+| `EX-3` taille de bloc et nombre de blocs réglables et honorés sur macOS | spec §14 | partie 012, §3.7 : période demandée au périphérique, relue, refus dit ; **aucune file de blocs** entre le rendu et le périphérique (le rendu est dans le rappel) ; le compromis latence contre marge est la période adaptée aux sous-alimentations |
+| `EX-4` commandes sans allocation ni verrou, appliquées au prochain bloc | spec §14 | partie 013, §3.12 : anneau `SpscRing` ; une commande datée « au plus tôt » part dans la période suivante, une commande datée part à son échantillon |
+| `EX-5` le rendu n'attend aucune tâche du jeu | spec §14 | partie 013, §3.11 ; essai `render_waits_on_nothing` |
+| `EX-6` le décodage ne bloque jamais le rendu ; retard = silence local signalé | spec §14 | partie 015, §3.39 ; événement `audio.voice_starved` ; essai `late_decode_silences_one_voice` |
+| `EX-7` zéro allocation sur le rendu et les commandes, prouvé | spec §14 | §6 de la tête ; essais d'allocation ; `rtsan` en option de test |
+| `EX-8` coût nul quand rien ne joue | spec §14 | partie 012, §3.8 (repos) ; B-AUD-12 |
+| `EX-9` décisions déterministes et stables, journal de décision | spec §14 | partie 013, §3.16 à §3.21 ; `audio.decision.journal` |
+| `EX-10` tout son virtualisable ou rejeté par règle, avec motif | spec §14 | partie 013, §3.18 et §3.19 |
+| `EX-11` occlusion hors des fils du rendu et du jeu, résultat versionné, échecs visibles | spec §14 | partie 014, §3.31 : service de propagation, résultats versionnés, `audio.propagation.status` |
+| `EX-12` changement de périphérique, de canaux, de taux sans perte du mix | spec §14 | partie 012, §3.7 ; B-AUD-11 |
+| `EX-13` pause du jeu et pause audio distinctes ; interface indépendante | spec §14 | partie 013, §3.13 (attribut « suit le temps du jeu » par bus) ; `audio.pause` |
+| `EX-14` diffusion asynchrone, avance bornée et mesurable, mémoire bornée | spec §14 | client « sons » de 017 (§3.31) ; avance `stream.sound.ahead_ms` ; partie 015, §3.40 |
+| `EX-15` aucune dépendance au cycle de vie des assets du jeu | spec §14 | partie 015, §3.37 : le mélangeur possède ses échantillons par une poignée de résidence ; le planificateur tait la voix avant la libération |
+| `EX-16` volumes et bus modifiables en direct sans clic, lisibles | spec §14 | partie 013, §3.13 : rampes de gain à l'échantillon ; `audio.bus.set`, `audio.bus.get` |
+| `EX-17` toute action est une commande ; l'état est interrogeable | spec §14 | partie 016, §9 |
+| `EX-18` plusieurs écouteurs ; réverbération par écouteur ; choix documenté | spec §14 | partie 014, §3.23 et §3.33 ; DEC-297 |
+| `EX-19` Doppler de toute source spatialisée, vitesse du son réglable, lissage, sauts ignorés, réglable par catégorie | spec §14 | partie 014, §3.27 et §3.28 ; DEC-333 Q-14 |
+| `EX-20` admission atomique ; délais sur l'horloge du jeu ; règles jugées avant la création | spec §14 | partie 013, §3.18 |
+| `EX-21` horloges quantifiées sans verrou, précises à l'échantillon, état lisible sans verrou | spec §14 | partie 015, §3.46 |
+| `EX-22` sources générées comptées au budget ; une source muette le signale | spec §14 | partie 015, §3.45 ; partie 013, §3.20 |
+| `EX-23` binaural de base sous licence permissive ; point d'extension de champ sonore ; ordre ambisonique en réglage | spec §14 | partie 014, §3.26 ; DEC-297 |
+| `EX-24` rendu hors temps réel, même chaîne, déterministe, à pas fixe | spec §14 | partie 015, §3.48 ; DEC-333 Q-12 |
+| `EX-25` décodeurs sous licences admises ; résident ou diffusé par asset avec budget ; échantillons bruts dans la même chaîne | spec §14 | partie 015, §3.37 à §3.42 ; Q-5 ci-dessous |
+| `EX-26` taux et canaux lus sur macOS ; multicanal possible | spec §14 | partie 012, §3.7 ; partie 014, §3.26 |
+| `EX-27` taux et canaux réels lus et suivis partout | spec §14 (2026-12-18) | partie 012, §3.7 ; DEC-333 Q-23 |
+| `EX-28` rééchantillonnage filtré contre le repliement ; qualité en réglage mesuré | spec §14 (2026-12-18) | partie 013, §3.14 (interpolateur des voix) ; partie 015, §3.41 (cuisson) ; B-AUD-17 |
+| `EX-29` limitation douce sur le total ; marge de plateforme sans baisser les sources | spec §14 (2026-12-18) | partie 013, §3.13 ; DEC-333 Q-22 ; B-AUD-18 |
+| `EX-30` défauts spatiaux plausibles sans profil ; loi physique | spec §14 (2026-12-18) | partie 014, §3.24 à §3.26 ; DEC-333 Q-20, Q-21 |
+| `EX-31` vitesse depuis la création, sauts ignorés, hauteur bornée par réglage | spec §14 (2026-12-18) | partie 014, §3.27 ; DEC-333 Q-24 |
+| `EX-32` fondus de zones sur l'horloge du jeu ; réverbération par écouteur en mélange par joueur | spec §14 (2026-12-18) | partie 014, §3.29 et §3.33 |
+| `EX-33` départ quantifié à l'échantillon ; préparation à l'avance en réglage par horloge | spec §14 (2026-12-18) | partie 015, §3.46 |
+
+### Réponses aux questions
+
+Les réponses du mainteneur s'appliquent à la lettre (DEC-185, DEC-186, DEC-187, DEC-297, DEC-329 Q-23,
+DEC-333, DEC-337). Les questions techniques ont leur défaut écrit ici et leur banc (DEC-223).
+
+| Question | Réponse | Où |
+|----------|---------|----|
+| `Q-1` rendu dans le rappel ou fil séparé | **dans le rappel** (DEC-185) ; tout le lourd en fond. B-AUD-2 vérifie qu'il tient ; il ne rouvre pas le choix | partie 012, §3.4 |
+| `Q-2` taille de bloc par défaut ; bloc variable | la période est une **règle lue au matériel** (DEC-105) : la plus petite période que le périphérique offre au-dessus de `audio.device.min_period_frames` ; elle grandit d'un pas à chaque sous-alimentation et redescend après une durée stable ; le rendu interne suit la période demandée par le rappel, quelle qu'elle soit ; mode repos qui l'agrandit (DEC-187) | partie 012, §3.7 et §3.8 |
+| `Q-3` lire l'état de lecture sans verrou ni retard d'une image | le planificateur publie un **tableau d'état par son** (`SoundStateView`) à chaque cycle (période du périphérique), dans deux copies échangées par un numéro atomique ; le jeu le lit à tout moment, avec l'âge de la lecture ; fin de son et départ raté sont aussi des événements | partie 013, §3.21 ; partie 016, §4 |
+| `Q-4` propriétaire de l'occlusion, cadence, interpolation | le **service de propagation** du module audio ; cadence par émetteur selon son audibilité (de chaque pas à 200 ms) ; filtres à 3 bandes interpolés linéairement sur l'intervalle de mise à jour, résultats retardés d'un intervalle pour être interpolés vers une valeur connue | partie 014, §3.31 |
+| `Q-5` sons courts décodés une fois ou à chaque lecture ; seuil | **tranchée par la preuve** ci-dessous : décodés une fois, sous un budget, trois formes de lecture | ci-dessous ; partie 015, §3.37 |
+| `Q-6` graphe de bus statique ou dynamique ; qui coupe les branches muettes | données de projet (DEC-186) compilées hors du rappel en un programme plat ; modifiable en jeu par **un programme neuf échangé** au début d'une période, avec fondu des branches qui changent ; une branche se coupe dans le rappel quand son silence est **mesuré** (entrées muettes et queue des effets finie) | partie 013, §3.10 et §3.13 |
+| `Q-7` spatialisation par défaut | binaural intégré (DEC-297) pour le casque, puissance constante et VBAP pour les haut-parleurs ; élévation comprise ; ambisonique en option (DEC-297) ; objets du système (DEC-187) | partie 014, §3.26 |
+| `Q-8` place des décisions de voix | **avant le rendu**, dans le planificateur, jamais dans le rappel ; le rappel exécute | partie 013, §3.16 |
+| `Q-9` dégradation en surcharge | DEC-333 : couper d'abord les voix les moins audibles, puis baisser la qualité des filtres ; ensuite seulement les effets facultatifs ; hystérésis | partie 013, §3.20 |
+| `Q-10` précision de départ ; API de quantification | l'échantillon (DEC-185) ; date `AudioSample` de `commandes.md` et « à la prochaine limite » d'une horloge musicale | partie 015, §3.46 ; partie 016, §4 |
+| `Q-11` mesurer la latence de bout en bout | deux mesures : (1) marqueurs du moteur (instant de l'événement, échantillon visé, instant de lecture donné par le périphérique) publiés en centiles ; (2) boucle physique de la sortie vers une entrée, détection d'un clic, pour le banc ; même protocole sur Unreal | partie 017, §12 (B-AUD-1) |
+| `Q-12` rendu hors temps réel | même chaîne, déterministe, à pas fixe (DEC-333) | partie 015, §3.48 |
+| `Q-13` écran partagé : un mix par écouteur ou commun ; réverbération | le jeu choisit (DEC-297) : `PerPlayer` (chaque son rendu pour chaque écouteur qui l'entend, réverbération par écouteur) ou `Shared` (chaque son pour l'écouteur le plus proche, une réverbération par groupe) | partie 014, §3.23 |
+| `Q-14` Doppler par défaut, vitesse du son, lissage, borne | DEC-333 : actif sur toute source qui bouge ; vitesse du son réglable (défaut : calculée de la température, 343,4 m/s à 20 °C) ; lissage par interpolation linéaire du retard ; hauteur bornée par réglage | partie 014, §3.27 |
+| `Q-15` propriétaire de l'horloge quantifiée ; précision | le rappel (DEC-185) ; l'échantillon | partie 015, §3.46 |
+| `Q-16` spatialisation par défaut ; part des greffons | voir Q-7 ; un point d'extension « champ sonore » reçoit un bus en ambisonique et rend vers la sortie ; aucun greffon tiers dans le jeu livré | partie 014, §3.26 |
+| `Q-17` format du graphe sonore procédural ; budget | données compilées vers notre programme de nœuds DSP ; chaque source générée déclare son coût mesuré et compte au budget des voix ; mémoire réservée à la compilation | partie 015, §3.45 |
+| `Q-18` passerelle vers un moteur externe | aucune (DEC-186) | — |
+| `Q-19` formats, décodeurs, licences, politique résident ou diffusé | Opus seul à l'exécution, PCM pour les très courts ; import WAV, FLAC, Vorbis, Opus recodés à la cuisson ; décodeur Rust sûr choisi par banc (DEC-187) ; politique : Q-5 | partie 015, §3.41 |
+| `Q-20` loi de distance par défaut | inverse de la distance (DEC-333) ; distance de référence par son (défaut 1 m) ; aucune coupure nette : un son trop faible devient virtuel | partie 014, §3.24 |
+| `Q-21` panoramique par défaut | puissance constante (DEC-333) | partie 014, §3.26 |
+| `Q-22` limiteur ; place de la marge | limiteur doux à anticipation (DEC-333) ; marge sur le total seulement | partie 013, §3.13 |
+| `Q-23` taux fixe ou taux du périphérique ; qualité | taux du périphérique, lu au démarrage et à chaque changement (DEC-333) ; voix : sinc polyphasé ; fichiers : FFT synchrone à la cuisson et au changement de taux | partie 012, §3.7 ; partie 013, §3.14 |
+| `Q-24` vitesse d'une source : sauts, première mise à jour, propriétaire | calculée par l'audio depuis les positions publiées, sauts ignorés (DEC-333) ; la première vitesse est nulle, à la position de création | partie 014, §3.27 |
+
+**Questions des études (`009-…` §27).** Elles sont tranchées par DEC-337 : FDN réglé par des paramètres,
+jamais une somme pondérée de filtres fixes ; curseur de réalisme par catégorie, défaut physique ; rayons sur
+la scène du rendu, repli sur le processeur ; IAMF en module éteint, WAV et BW64 toujours. Ce design les
+applique en parties 014 et 015.
+
+### Q-5 : sons courts décodés une fois, avec la preuve
+
+**Le choix.** Un son court est **décodé une fois**, au chargement, en échantillons gardés en mémoire
+(forme « décodé »). Un son moyen reste **compressé en mémoire** et se décode en fond à la lecture, avec une
+**tête décodée** gardée pour partir sans attente (forme « compressé »). Un son long est **diffusé** par
+morceaux (forme « diffusé », 017). La forme se décide à la cuisson par une règle sur la durée et se corrige
+à l'exécution par un budget : un son décodé redescend en compressé quand le budget manque, le moins
+récemment déclenché d'abord.
+
+**Les preuves.**
+
+| Preuve | Source, date | Ce qu'elle montre |
+|--------|--------------|-------------------|
+| 64 voix, 48 kHz stéréo, bloc de 1 024 : Vorbis 6,88 % du bloc, FADPCM 3,10 %, PCM 1,59 % | FMOD Engine 2.04.01, manuel du 2026-12-10, « Platform Details, Windows », Intel i7 860 | le décodage coûte **3,3 fois** le reste d'une voix (Vorbis) ; une voix en PCM coûte 4,3 fois moins |
+| Décodage Opus CELT stéréo 128 kb/s : 532 fois le temps réel en Rust (`opus-pure`), 615 pour libopus 1.6.1 | README de `opus-pure` 0.2.6 (2026-11-30), lu le 2026-12-18, Apple M1 Pro | une voix Opus stéréo coûte environ 5,0 µs par période de 128 trames (2,67 ms ÷ 532) ; 64 voix : 0,32 ms, **12 % de la période**, avant tout mixage (calcul de ce design, à mesurer : B-AUD-19) |
+| « Decompress On Load : utilisez-la pour les petits sons compressés, pour éviter le coût du décodage pendant le jeu » ; mémoire ×10 pour Vorbis, ×3,5 pour ADPCM | Unity 7000.0, « Audio Clip Import Settings reference », mise à jour d'octobre 2026, lue le 2026-12-18 | la pratique publiée du marché est la même ; la limite est la mémoire |
+| Une recherche dans un flux Opus doit décoder et jeter **au moins 80 ms** avant le point visé | RFC 7845 §4.6 (avril 2016), lue le 2026-12-18 | reprendre un son compressé virtualisé, ou partir au milieu, coûte 80 ms de décodage de plus ; un son décodé part à tout échantillon sans coût |
+| Unreal décode à chaque lecture tout son compressé, sans cache PCM, avec une copie et une conversion par bloc même pour les sons bruts | spec, `AUD-F7`, §7 | c'est la référence à battre |
+
+**Le seuil.** La règle de cuisson met en forme « décodé » un son dont la taille décodée tient sous
+`audio.resident.max_decoded_kib` (défaut **512 Kio** : 5,46 s en mono, 2,73 s en stéréo, à 48 kHz en
+entiers de 16 bits), en forme « diffusé » un son de plus de `audio.stream.min_seconds` (défaut **20 s**),
+en forme « compressé » le reste. Un asset peut forcer sa forme (EX-25). Les deux défauts sont **à mesurer**
+par `bench/audio-formes` (partie 017) : coût de la période, mémoire et temps de chargement sur un jeu de
+sons réel ; ils viennent d'ici, non d'une mesure.
+
+**Le format décodé.** Entiers signés de 16 bits par défaut (`audio.resident.sample_format = i16`) : moitié
+de la mémoire des flottants, 96 dB de dynamique ; la conversion en flottants se fait dans le noyau de
+lecture SIMD. `f32` se choisit par projet. Question au mainteneur en partie 017, §13.
+
+**Ce que cela gagne contre Unreal.** Aucune voix courte ne décode dans la boucle ; une voix virtuelle
+revient à l'échantillon près sans pré-roulement ; le départ ne dépend d'aucune préparation par image (contre
+`CL-3`). Coût : la mémoire du budget, dite et réglée.
+
+## Ce qui existe déjà et que ce design réutilise
+
+Recherche faite le 2026-12-18 dans `crates/` (`grep` sur `audio`, `spsc`, `RealtimeAudio`, `Peripheral`,
+`Rate`, `RationalTime`, `Timecode`, `TimeBase`) et dans les designs voisins. **Rien n'est réécrit.**
+
+| Ce qui existe | Où | Ce que ce design en fait |
+|---------------|----|--------------------------|
+| `SpscRing`, `SpscConsumer` : anneau un producteur, un consommateur, sans attente, sans allocation après création, sur `rtrb` | `crates/t3dd_collections/src/spsc.rs` (essais `spsc_sound.rs`, `no_allocation.rs`) | anneau des commandes et anneau des retours ; anneaux d'échantillons du décodage d'avance |
+| `BoundedQueue` : file bornée à plusieurs producteurs | `crates/t3dd_collections` (`core.md` §3.4) | prise des événements du jeu vers le planificateur |
+| `ThreadClass::RealtimeAudio`, refusée partout en P1 et dite | `crates/t3dd_topology/src/class.rs` ; `ordonnanceur.md` §3.23 point 7 | posée par ce module sur le fil du rappel (§3.5 de la partie 012) |
+| `DedicatedRole::Peripheral { clock }` et ses classes réglées | `crates/t3dd_tasks` ; `ordonnanceur.md` §3.23 point 6 | rôle du fil du rappel attaché, du fil de planification, du fil du périphérique |
+| cœur gardé du son (`CoreOccupancy::DuringFrame`), aucun worker de frame sur ce cœur | `ordonnanceur.md` §3.24 point 2, essai `audio_core_kept_free_of_frame_workers` | rien à ajouter : le fil du rappel le déclare |
+| `Rate`, `RationalTime`, `Rounding`, `Timecode`, `TimecodeFormat`, `Nanos` | `crates/t3dd_base/src/rate.rs`, `time.rs`, `timecode.rs` | horloge audio en `RationalTime` à la cadence du périphérique ; longueurs de bloc du film en cadence rationnelle |
+| date `AudioSample { clock, at }`, trait `TimeBase`, refus `command.sample_rate_mismatch` | `commandes.md` §3.16 (`008-commandes-…`) | le module inscrit son horloge comme `TimeBase` ; ses commandes de jeu se datent ainsi |
+| « jouer par événement nommé, jamais par chemin » ; domaine `audio` réservé | `commandes.md` §3.16 et §9.3 | toutes les commandes `audio.*` ; `audio.event.play` prend un nom d'événement |
+| `ExternalClockSource`, mode `external`, correction de dérive au départ des sons | `frame.md` §3.16 point 3 | l'horloge du son peut diriger la boucle (jeu de rythme) ; sinon le module corrige la dérive au départ |
+| étages de sortie `PublishTarget::Output(nom)` | `frame.md` (A7.4) | étage « audio » : publication par pas des émetteurs, écouteurs, zones et événements |
+| mode `lockstep`, extraction à un instant | `frame.md` §3.16 points 2 et 4 | rendu hors temps réel à pas fixe |
+| `frame.effects.late_max_ms` (100 ms), option `rollback` | `frame.md` §3.16 point 11 | seuil d'un son de rattrapage ; fondu d'un son annulé ; à mesurer ici (B-AUD-22) |
+| `RuntimeKind`, `ResidencyClient`, budget `Cpu`, client « sons », `stream.sound.*` | `017-…` parties 009, 012 (§3.31), 014 | le type d'asset « son » remplit `RuntimeKind` ; le client « sons » remplit `ResidencyClient` |
+| premier morceau d'un son dans le paquet (DEC-329), contrat par type, morceaux bornés (EX-35) | `018-…` sommaire (AST-F24) ; spec 018 EX-35 | la cuisson des sons écrit ces morceaux par le contrat |
+| `AssetHandle`, table des résidents | `t3dd_asset` (018), `t3dd_streaming` (017), DEC-338 | une voix tient une poignée, jamais un pointeur |
+| scène de rayons partagée (même format de paquet, mêmes instances) | `014-rendu-de-la-scene/` §3.21 | rayons du son sur la carte |
+| allocateur qui compte, `allocation-counter` | `Cargo.toml` (clé de test), `core.md` | essais d'allocation du rappel et du planificateur |
+| `wide` (SIMD portable) | `Cargo.toml` | noyaux de mixage, filtres, convolution |
+| page de réglages `audio` (`PageId::Audio`) et ses lignes d'exemple (volumes des groupes Master, Musique, Effets, Voix) | `crates/t3dd_editor/src/config.rs`, `sample_data.rs` | la page reçoit les vrais réglages `audio.*` ; les lignes d'exemple sont remplacées, jamais doublées |
+| objet placé « Volume audio » (« une boîte qui donne une réverbération à la caméra dedans et étouffe les sons de l'autre côté de ses murs ») et interrupteur de menu « Son en temps réel » | `crates/t3dd_editor/src/shell.rs`, `labels.rs` | l'objet placé crée une `AcousticZone` ; l'interrupteur appelle `audio.preview.set` |
+| crate `t3dd_audio` (manifeste, couche 4, une ligne de code) | `crates/t3dd_audio/` | elle reçoit le module ; son manifeste pointe vers ce design (lot `audio-squelette`) |
+
+## Qui possède quoi
+
+| Sujet | Possédé par | Ce design |
+|-------|-------------|-----------|
+| anneau sans attente, file bornée | `t3dd_collections` (P1) | l'emploie |
+| classes de fils, cœur gardé, fils dédiés | `t3dd_tasks`, `t3dd_topology` (P1) | pose `RealtimeAudio` sur le fil du rappel ; déclare ses fils |
+| temps rationnel, code temporel | `t3dd_base` (P1) | l'emploie |
+| dates des commandes, bases de temps | `t3dd_command` (P1) | inscrit sa base `audio.clock.<appareil>` |
+| publication par pas, étages de sortie, `lockstep` | `t3dd_frame` (P1) | déclare l'étage « audio » |
+| lecture des blocs, cache des morceaux, budget mémoire commun | `t3dd_io`, `t3dd_streaming` (017) | client « sons » |
+| format des paquets, premier morceau en ligne, table des types, cuisson par paquet | `t3dd_asset`, `t3dd_cook` (018) | cuiseur « son » branché par le contrat |
+| identifiants de matériaux physiques (16 bits), requêtes de rayons sur le processeur, événements de contact | `t3dd_physics` (027, DEC-334) | lit ; table acoustique **à lui** indexée par ces identifiants |
+| structures d'accélération des rayons sur la carte | design des rayons du rendu (P10) | lance ses requêtes sur elles, tampons à lui |
+| graphe de zones et de portails | design des PNJ (P6) | lit |
+| événements d'animation (pas) | `t3dd_animation` (019, DEC-339) | écoute |
+| pistes de son des séquences, code temporel du film | design du séquenceur (P6) | sert les commandes datées sur `SequenceTime` |
+| périphérique, mélangeur, voix, espace, propagation, réverbération, sondes, codecs, cuisson des sons, horloges musicales, rendu hors temps réel | **ce design** | possède |
+| panneaux de l'éditeur | `t3dd_editor` (P3) | ses panneaux, dans des fichiers neufs, par les composants partagés (DEC-265) |
+
+## Ce que ce design demande aux autres designs
+
+Chaque demande s'écrit dans le texte du design visé, sur la branche du lot qui en a besoin (DEC-322). Aucune
+promesse n'est retirée (DEC-264).
+
+| Design visé | Demande | Lot qui en a besoin | Si la demande manque |
+|-------------|---------|---------------------|----------------------|
+| `ordonnanceur.md` (validé) | un point d'inscription d'un **poseur de classe** pour `RealtimeAudio` (trait `RealtimeClassPoser`, une fonction `pose(thread) -> Result<PosedClass, Refusal>`), appelé par la pose existante au lieu de « non disponible » | `audio-priorite-temps-reel` | le module pose lui-même et rapporte l'état par `task.thread.class_refused` ; la classe reste dite refusée dans `task.thread.list` |
+| `frame.md` (validé) | rien de neuf : étage de sortie « audio », horloge `external`, `lockstep` existent | — | — |
+| `commandes.md` (validé) | rien de neuf : `AudioSample`, `TimeBase`, domaine `audio` existent | — | — |
+| `017-chargement-…` (brouillon) | rien de neuf : le client « sons » et `stream.sound.*` existent ; ce design en est l'utilisateur | `audio-sons-et-residence` | — |
+| `018-registre-…` (brouillon, parties à écrire) | (1) les morceaux d'un son se coupent aux limites de paquets Opus ; (2) la fiche cuite d'un son porte sa **forme de lecture**, sa tête décodée et ses descripteurs de sonie en charge en ligne ; (3) le cuiseur « son » se branche par le contrat par type | `audio-cuisson` | le cuiseur écrit ces champs dans sa propre charge, sous son type |
+| `027-physique` (à écrire) | (1) requêtes de rayons **groupées**, sans rappel, rendant distance, normale et identifiant de matériau de 16 bits ; (2) tableaux d'événements de contact par pas (DEC-334) portant impulsion, vitesse relative, point et paire de matériaux | `audio-propagation`, `audio-raccords-jeu` | sans (1) : le repli processeur est bloqué et visible (DEC-142) ; sans (2) : pas de son d'impact automatique |
+| design des rayons du rendu (P10) | une **interface de requêtes de rayons de fond** : le module audio fournit ses tampons de rayons et de résultats, la passe lit la scène de rayons et rend (instance, primitive, distance) ; jamais lu dans la même image | `audio-propagation` | chemin de la carte bloqué et visible ; repli processeur |
+| `019-animation` (à écrire) | un événement de pas porte le point de contact et l'identifiant de matériau du sol lu avant le calcul (DEC-339) | `audio-raccords-jeu` | le son de pas prend le matériau par défaut de l'émetteur |
+| design des PNJ (P6) | le graphe de zones et de portails se lit en version publiée, avec l'ouverture de chaque portail (0 à 1) | `audio-propagation` | propagation par rayons seule |
+| design du séquenceur (P6) | ses pistes de son passent par `audio.event.play` daté `SequenceTime` ; la tête de lecture est une `TimeBase` | — (le séquenceur l'écrit) | — |
+| `026-particules` (à écrire) | les événements de particules sonores passent par la même prise d'événements de présentation (DEC-297) | — | — |
+| `docs/regles/03-techniques-de-pointe/03-physique.md` | aucune : T-AUD-8 est déjà conforme à DEC-337 par le texte de ce design ; la carte se touche sur demande seulement (`009-…` §28) | — | — |
