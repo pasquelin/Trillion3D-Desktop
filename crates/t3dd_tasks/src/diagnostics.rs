@@ -231,6 +231,8 @@ pub(crate) struct TaskSignals {
     report_interval_ns: AtomicU64,
     /// A rereading of the topology is asked.
     reread_asked: AtomicBool,
+    /// The host closed the rereadings (`Scheduler::close_rereads`): none is asked any more.
+    rereads_closed: AtomicBool,
     /// What tells the host a rereading is asked, or a worker panicked, so that a host at rest
     /// serves it: set once by the host (`Scheduler::set_host_waker`).
     host_waker: OnceLock<Box<dyn Fn(HostWake) + Send + Sync>>,
@@ -284,6 +286,7 @@ impl TaskSignals {
             entries: core::array::from_fn(|_| CacheAligned(SignalEntry::new())),
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
+            rereads_closed: AtomicBool::new(false),
             host_waker: OnceLock::new(),
             stacks_kept: AtomicU64::new(0),
             worker_stacks: Mutex::new(Vec::with_capacity(places)),
@@ -549,6 +552,17 @@ impl Scheduler {
             .swap(false, Ordering::AcqRel)
     }
 
+    /// Closes the rereadings of the topology for the life of the scheduler: `task.topology.reread`
+    /// asks none from now on and says so (`asked: false`). The host calls it when the topology was
+    /// given rather than read (the levels of the cores given by the person): reading the machine
+    /// again would put the scheduler on another topology than the one the facts say.
+    pub fn close_rereads(&self) {
+        self.shared
+            .signals
+            .rereads_closed
+            .store(true, Ordering::Release);
+    }
+
     /// Gives what tells the host something waits for it, with why (`HostWake`): called by
     /// `task.topology.reread` after the request is posed, on the caller's thread, and by the
     /// frontier of a worker after it counted a panic that stops the engine
@@ -572,11 +586,16 @@ pub enum HostWake {
 }
 
 /// Asks a rereading of the topology, which the facade serves at its service point, then tells
-/// the facade.
-pub(crate) fn ask_reread(scheduler: &Scheduler) {
+/// the facade: whether it was asked, never once the host closed the rereadings
+/// (`Scheduler::close_rereads`).
+pub(crate) fn ask_reread(scheduler: &Scheduler) -> bool {
     let signals = &scheduler.shared.signals;
+    if signals.rereads_closed.load(Ordering::Acquire) {
+        return false;
+    }
     signals.reread_asked.store(true, Ordering::Release);
     signals.wake_host(HostWake::RereadAsked);
+    true
 }
 
 // ----- the stack of a panic -----------------------------------------------------------------

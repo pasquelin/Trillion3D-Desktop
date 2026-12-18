@@ -250,14 +250,16 @@ impl SchedulerControl {
             .collect()
     }
 
-    /// The unit the frame worker of rank `rank` is given by `plan` on `topology`, as the
-    /// placement `core` fixes it (`worker_placement`): in the domain its rank gives it
+    /// The unit the frame worker of rank `rank` is counted on, by `plan` on `topology`: where
+    /// the placement `core` fixes it (`worker_placement`) — in the domain its rank gives it
     /// (`WorkerPlan::frame_domains`), the next unit of the frame (`WorkerPlan::frame_units`)
     /// after those of the workers of the same domain before it; else the unit of its rank among
-    /// the units of the frame, taken again from the first past their count (more workers than
-    /// units of the frame: `task.frame_workers` written, or a share of the frame past the fast
-    /// units). `None` only when the plan has no unit of the frame. Reads the units of the frame
-    /// in place, without a copy.
+    /// the units of the frame. A rank past the units of the frame (more workers than units:
+    /// `task.frame_workers` written, or a share of the frame past the fast units) is left
+    /// unpinned by the placement; it is counted on the unit `rank % count` of the units of the
+    /// frame — a choice of the agent that drives the work, 2026-12-18, so that no worker vanishes
+    /// from the count. `None` only when the plan has no unit of the frame. Reads the units of the
+    /// frame in place, without a copy.
     pub fn frame_worker_unit(
         topology: &CpuTopology,
         plan: &WorkerPlan,

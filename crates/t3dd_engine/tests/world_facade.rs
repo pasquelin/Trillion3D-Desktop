@@ -356,6 +356,9 @@ fn frame_workers_written(registry: &Registry, count: u64) {
         (frame_workers_running(&answered(registry, "task.worker.list", "{}")) == count)
             .then_some(())
     });
+    // One more call answered by a lot of service: the facts the pump pushed with its pass, if
+    // any, are taken by then.
+    let _round_trip = answered(registry, "setting.fact.list", "{}");
 }
 
 /// Fixed (test): the most events a test reads at once.
@@ -398,27 +401,59 @@ fn levels_given_without_frame_workers_are_filled() {
     );
 }
 
-/// A rereading of the topology keeps the levels the person gives: they win over those read
-/// again, as at the start.
-#[test]
-fn a_reread_keeps_the_levels_given() {
+/// `task.topology.reread` in a host whose levels the person gives: what it answers, the source
+/// of the topology the scheduler runs on after it, and the facts then; the levels given with
+/// `frame_workers` when given.
+fn reread_with_levels_given(
+    frame_workers: Option<u64>,
+) -> (
+    serde_json::Value,
+    serde_json::Value,
+    serde_json::Value,
+    serde_json::Value,
+) {
     let _alone = alone();
     let project = Project::new(None);
-    let (engine, lent) = engine(&project, &[&given_levels(Some(GIVEN_FRAME_WORKERS))]);
-    let after = during_run(engine, lent, |registry| {
+    let (engine, lent) = engine(&project, &[&given_levels(frame_workers)]);
+    during_run(engine, lent, |registry| {
         let reread = answered(registry, "task.topology.reread", "{}");
-        assert_eq!(reread["status"], "done", "{reread}");
-        // The machine read differs from the level given: the scheduler takes it once its facts
-        // passed through the registry.
-        wait_for_value("the scheduler runs on the topology read", || {
-            (answered(registry, "task.topology.get", "{}")["result"]["source"] == "read")
-                .then_some(())
-        });
-        answered(registry, "setting.fact.list", "{}")
-    });
+        // A lot of service at least after the call: a rereading asked would be posted by then.
+        let facts = answered(registry, "setting.fact.list", "{}");
+        (
+            reread,
+            answered(registry, "task.topology.get", "{}"),
+            facts,
+            answered(registry, "task.worker.list", "{}"),
+        )
+    })
+}
+
+/// A topology given is never read again, as at the start: `task.topology.reread` asks nothing
+/// and says so (`asked: false`), the scheduler stays on the topology given, and `cpu.levels`
+/// stays the levels the person gives, their frame workers kept.
+#[test]
+fn a_reread_is_closed_when_the_levels_are_given() {
+    let (reread, topology, facts, _) = reread_with_levels_given(Some(GIVEN_FRAME_WORKERS));
+    assert_eq!(reread["status"], "done", "{reread}");
+    assert_eq!(reread["result"]["asked"], false, "{reread}");
+    assert_eq!(topology["result"]["source"], "given", "{topology}");
     assert_eq!(
-        levels_said(&after),
+        levels_said(&facts),
         vec![(GIVEN_LEVEL.to_owned(), GIVEN_FRAME_WORKERS)],
-        "{after}"
+        "{facts}"
+    );
+}
+
+/// Levels given without their frame workers: the rereading is closed too, and the engine keeps
+/// saying the frame workers it runs on the level given.
+#[test]
+fn a_reread_is_closed_when_the_levels_are_given_without_frame_workers() {
+    let (reread, topology, facts, workers) = reread_with_levels_given(None);
+    assert_eq!(reread["result"]["asked"], false, "{reread}");
+    assert_eq!(topology["result"]["source"], "given", "{topology}");
+    assert_eq!(
+        levels_said(&facts),
+        vec![(GIVEN_LEVEL.to_owned(), frame_workers_running(&workers))],
+        "{facts}"
     );
 }

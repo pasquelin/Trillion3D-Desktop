@@ -3345,6 +3345,24 @@ mod tests {
     }
 
     /// `count` frame workers written, as the job of `task.*` applies them.
+    /// A count of frame workers, 2 or 3, other than the one the scheduler of `harness` runs:
+    /// applied, it changes the frame workers on any machine.
+    fn other_count(harness: &Harness) -> u32 {
+        // Fixed (test): two frame workers, or three when two already run.
+        const TWO: u32 = 2;
+        let running = harness
+            .services
+            .scheduler
+            .control()
+            .frame_worker_units()
+            .len();
+        if usize::try_from(TWO).ok() == Some(running) {
+            TWO + 1
+        } else {
+            TWO
+        }
+    }
+
     fn frame_workers_applied(harness: &Harness, count: u32) {
         let written = t3dd_tasks::SchedulerConfig {
             frame_workers: t3dd_tasks::Count::Set(count),
@@ -3362,10 +3380,11 @@ mod tests {
     #[test]
     fn a_waiting_reread_is_not_told_over() {
         let harness = harness();
-        frame_workers_applied(&harness, 2);
+        let first = other_count(&harness);
+        frame_workers_applied(&harness, first);
         assert_eq!(
             crate::tasks::upkeep::trial_take_frame_workers_pending(),
-            Some(2),
+            Some(first),
             "the frame workers applied are said"
         );
         crate::tasks::upkeep::trial_waiting_read();
@@ -3377,13 +3396,33 @@ mod tests {
         );
     }
 
+    /// A rereading taken after one the scheduler refused, its facts not pushed yet (the passage
+    /// full): its state is in the pump alone, the shared one still says the refusal; an
+    /// application of `task.*` meanwhile says no frame worker over its facts (`core.md`
+    /// amendment 118 point 2 (c)).
+    #[test]
+    fn facts_read_again_after_a_refusal_are_not_told_over() {
+        let harness = harness();
+        let first = other_count(&harness);
+        frame_workers_applied(&harness, first);
+        let _said = crate::tasks::upkeep::trial_take_frame_workers_pending();
+        crate::tasks::upkeep::trial_read_facts_after_a_refusal();
+        frame_workers_applied(&harness, 1);
+        assert_eq!(
+            crate::tasks::upkeep::trial_take_frame_workers_pending(),
+            None,
+            "no frame worker said over facts read again not pushed yet"
+        );
+    }
+
     /// A topology read again that the scheduler refused may wait for ever: an application of
     /// `task.*` meanwhile says the frame workers on the topology the scheduler runs on
     /// (`core.md` amendment 118 point 2 (c)).
     #[test]
     fn a_refused_reread_lets_the_frame_workers_be_told() {
         let harness = harness();
-        frame_workers_applied(&harness, 2);
+        let first = other_count(&harness);
+        frame_workers_applied(&harness, first);
         let _said = crate::tasks::upkeep::trial_take_frame_workers_pending();
         crate::tasks::upkeep::trial_refused_read();
         frame_workers_applied(&harness, 1);

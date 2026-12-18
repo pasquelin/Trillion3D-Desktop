@@ -305,7 +305,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     })?;
     // The frame workers of each level, from the plan the scheduler applied, in `cpu.levels` before
     // any module reads the facts or the main world is made (docs/design/core.md amendment 49
-    // point 3); never over the levels the person gives, which win over every reading.
+    // point 3). Frame workers the person gives in `cpu.levels` (one level at least with
+    // `frame_workers` above 0) win: none is written; levels given without them are filled, on
+    // those levels (`LevelsGiven`, core.md amendment 118 point 2 (d)).
     let levels_given = LevelsGiven::of(&given);
     let frame_units = match levels_given {
         LevelsGiven::WithFrameWorkers => None,

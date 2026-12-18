@@ -1227,6 +1227,12 @@ fn common_start(
         config.initial_frame_period = Some(run::step_period(rate));
     }
     let scheduler = start_scheduler(&config, &machine.topology, clock)?;
+    // A topology given rather than read is never read again, as after the freeze
+    // (`topology_after_freeze`): `task.topology.reread` asks nothing and says so, so that the
+    // scheduler and the facts stay on the levels the person gives.
+    if machine.given_topology {
+        scheduler.close_rereads();
+    }
     steps.push(BootStep::SchedulerStarted);
     let base = foundation(&registry);
     // The seed the program gives, else `id.session_seed`, else the entropy.

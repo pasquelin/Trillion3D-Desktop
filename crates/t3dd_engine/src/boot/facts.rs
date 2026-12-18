@@ -284,6 +284,18 @@ pub fn given_topology(
     let FactValue::Levels(levels) = levels else {
         return Ok(None);
     };
+    // A name names one level: the frame workers the engine writes on the levels given go to the
+    // level of their name (`frame_worker_facts`).
+    if let Some((rank, level)) = levels.iter().enumerate().find(|(rank, level)| {
+        levels[..*rank]
+            .iter()
+            .any(|before| before.name == level.name)
+    }) {
+        return Err(format!(
+            "the fact {CPU_LEVELS} given names two levels `{}` (level {rank}): give each level a name of its own",
+            level.name.as_str()
+        ));
+    }
     let described: Vec<LevelDescription> = levels
         .iter()
         .map(|level| LevelDescription {
@@ -439,7 +451,9 @@ mod tests {
             "on one level"
         );
         // More workers than units of the frame (`task.frame_workers` written past them): the
-        // workers past them are given the units of the frame again, from the first.
+        // ranks past them, which the placement leaves unpinned, are counted on the unit
+        // `rank % count` of the units of the frame (a choice of the agent that drives the work,
+        // 2026-12-18), so that no worker vanishes from the count.
         assert_eq!(
             frame_workers(&split, &plan(&[0, 0], fast), 6),
             [6, 0],
@@ -464,6 +478,32 @@ mod tests {
             said(&facts),
             [1, 0],
             "a unit no level permits counts nowhere"
+        );
+    }
+
+    /// Two levels given under one name are refused when the facts given are read: the frame
+    /// workers the engine writes go to the level of their name.
+    #[test]
+    fn levels_given_under_one_name_are_refused() {
+        let level = |name: &str| t3dd_settings::CpuLevel {
+            name: t3dd_base::NameKey::new(name)
+                .unwrap_or_else(|refused| panic!("a name of a level: {refused:?}")),
+            available: u32::from(CORES),
+            max: u32::from(CORES),
+            l1d_bytes: 0,
+            l2_bytes: 0,
+            cores_per_l2: 0,
+            frame_workers: 0,
+        };
+        let twice = FactValue::Levels(Box::new([level("fast"), level("fast")]));
+        let Err(refused) = super::given_topology(&twice, LINE_AND_PAGE.0, LINE_AND_PAGE.1) else {
+            panic!("two levels of one name are refused");
+        };
+        assert!(refused.contains("fast"), "the name is said: {refused}");
+        let two = FactValue::Levels(Box::new([level("fast"), level("slow")]));
+        assert!(
+            super::given_topology(&two, LINE_AND_PAGE.0, LINE_AND_PAGE.1).is_ok(),
+            "two names, two levels"
         );
     }
 }

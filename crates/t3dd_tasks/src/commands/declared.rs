@@ -193,7 +193,9 @@ mod set {
     #[reflect(name = "task.topology_reread_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct RereadReport {
-        /// Whether the rereading is asked: the facade serves it at its next service point.
+        /// Whether the rereading is asked: the facade serves it at its next service point. False
+        /// when the host closed the rereadings: the levels of the cores were given (`--fact
+        /// cpu.levels=…`, a file of facts), and the topology stays the one given.
         pub asked: bool,
     }
 
@@ -217,8 +219,9 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RereadReport, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
-        ask_reread(&scheduler);
-        Ok(RereadReport { asked: true })
+        Ok(RereadReport {
+            asked: ask_reread(&scheduler),
+        })
     }
 
     /// What `task.topology.reread` would change: the machine read now against the topology
