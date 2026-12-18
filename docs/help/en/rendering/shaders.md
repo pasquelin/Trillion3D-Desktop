@@ -52,7 +52,10 @@ point, and from then on creates nothing but what `shader.after_load.policy` allo
 The render graph hands the module the pipelines of each compiled shape through the depot
 `render.shape_pipelines`: each shape becomes an owner of its pipelines (a pipeline still pending
 during the loading enters the gate), and a shape let go releases them. A shape that names a
-pipeline the module did not make admits nothing.
+pipeline the module did not make (`shader.unknown_pipeline`), or a device the module does not
+serve (`shader.no_device`), admits nothing and holds nothing of the window. `shader.status`
+counts these refusals (`shapes_refused`) and gives the code of the last one
+(`last_shape_refusal`, absent before the first).
 
 ## The words
 
@@ -70,7 +73,7 @@ pipeline the module did not make admits nothing.
 
 | Command | What it does |
 |---------|--------------|
-| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, whether creations wait for a place in the table of the pipelines of the layer (`awaits_room`) and the entries of the gate failed because nothing could free one (`failed_for_room`), the policies, the paths blocked |
+| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, whether creations wait for a place in the table of the pipelines of the layer (`awaits_room`) and the entries of the gate failed because nothing could free one (`failed_for_room`), the shapes of the render graph refused at their admission (`shapes_refused`) and the code of the last refusal (`last_shape_refusal`), the policies, the paths blocked |
 | `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners), in the order they were made, a page at a time (`cursor`, `limit`; `next_cursor` 0 at the end); the cursor is the number of a creation, so a package unloaded between two pages makes no entry skipped or repeated; its native state is at `gpu.pipeline.list` |
 | `shader.pipeline.get` | one pipeline: the description the module filled (sort, stages and entry points, constants, pushed bytes, fixed state, the stencil and the blending of each target written included, each part said by a word of its own), and its state, targets (formats by name, at their ranks), reflection (the fields of the indices it reads, the layouts it reads by index) and fallbacks, read from the layer at the answer |
 | `shader.recipe.list`, `shader.recipe.get` | the recipes, their axes; one recipe with its pipelines and each variant's statistics (its entry of the inventory and what was measured there, its pipeline, its state, how long its creation took here) |

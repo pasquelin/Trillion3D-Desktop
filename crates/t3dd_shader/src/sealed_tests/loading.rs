@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, until_within};
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, handle_at, until_within};
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
 use t3dd_command::JobPriority;
 use t3dd_command::JobStep;
@@ -278,6 +278,68 @@ fn shape_lists_reach_admit_shape() {
 
 /// Fixed (test): the owner of the shape of the test, under the prefix of no module.
 const SHAPE_OWNER: u64 = 0xff << 56;
+
+static REFUSED: Shapes = Shapes::new();
+static REFUSED_POSTER: ShapePoster = ShapePoster(&REFUSED);
+static P_REFUSED_POSTER: PresentModule = PresentModule::new(
+    ModuleName("test_refused_shapes"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &REFUSED_POSTER,
+);
+
+/// The count of the shapes refused and the code of the last refusal, as `shader.status` says them.
+fn refusals(loading: &Loading) -> (u64, Option<&'static str>) {
+    loading.state(|state| {
+        let counts = state.system.counts();
+        (
+            counts.shapes_refused,
+            counts.last_shape_refusal.map(t3dd_base::ErrorCode::as_str),
+        )
+    })
+}
+
+/// `refused_shape_is_counted` (spec 334, point 6): a shape posted in the depot that names a
+/// pipeline the module did not make, then one on a device the module does not serve, are each
+/// refused and counted with the code of the last refusal. No package: the test
+/// needs no sealed shader. Fault seen failing: the refusal not counted, the count
+/// never moved.
+#[test]
+fn refused_shape_is_counted() {
+    let mut loading = Loading::hosted(&[&GPU, &SHADER, &P_REFUSED_POSTER], Vec::new());
+    let device = loading.device_after_first_service();
+    let closed =
+        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }));
+    assert!(closed, "the first window closes");
+    assert_eq!(refusals(&loading), (0, None), "nothing refused yet");
+    REFUSED.post(Box::new(ShapePipelines {
+        device: device.id(),
+        owner: SHAPE_OWNER,
+        pipelines: Box::new([t3dd_gpu::PipelineId::from_raw(handle_at(FOREIGN_PIPELINE))]),
+    }));
+    let unknown = loading.serve_until(|loading| refusals(loading).0 == 1);
+    assert!(unknown, "the shape of a pipeline not made is counted");
+    assert_eq!(
+        refusals(&loading).1,
+        Some(crate::error::codes::UNKNOWN_PIPELINE.as_str())
+    );
+    REFUSED.post(Box::new(ShapePipelines {
+        device: t3dd_gpu::DeviceId(device.id().0.wrapping_add(1)),
+        owner: SHAPE_OWNER,
+        pipelines: Box::new([]),
+    }));
+    let no_device = loading.serve_until(|loading| refusals(loading).0 == 2);
+    assert!(no_device, "the shape of a device not served is counted");
+    assert_eq!(
+        refusals(&loading).1,
+        Some(crate::error::codes::NO_DEVICE.as_str())
+    );
+    drop(device);
+    loading.end();
+}
+
+/// Fixed (test): the place of a pipeline no module made.
+const FOREIGN_PIPELINE: u32 = 7;
 
 /// `shader_holds_until_the_gate_is_empty` (`core.md` amendment 90 point 5 (b) (iii)): while a
 /// creation of the gate has not ended, the window stays open; it closes once the gate is empty,

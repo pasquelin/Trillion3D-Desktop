@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{MonotonicClock, NS_PER_US};
+use t3dd_base::{ErrorCode, HasErrorCode, MonotonicClock, NS_PER_US};
 use t3dd_collections::{ContentHash, FastMap, FastSet, NameId};
 use t3dd_gpu::{
     ConstantValue, DeviceId, FixedState, GpuDevice, GpuError, PieceUse, PipelineDesc,
@@ -437,6 +437,11 @@ pub(crate) struct ShaderCounts {
     /// Entries of the gate failed because the table of the pipelines of the layer was full and
     /// nothing could free a place (`shader.pipelines_full`): the loading ended on their fallbacks.
     pub failed_for_room: u64,
+    /// Shapes `admit_shape` refused (`shader.unknown_pipeline`, `shader.no_device`): nothing of
+    /// them admitted, nothing of the window held.
+    pub shapes_refused: u64,
+    /// The code of the last refusal of a shape; none before the first.
+    pub last_shape_refusal: Option<ErrorCode>,
     /// Per need, in the order of `Need::ALL`: the pipelines asked, ready, failed.
     pub per_need: [NeedCounts; Need::ALL.len()],
 }
@@ -2534,10 +2539,28 @@ impl ShaderSystem {
     /// (`shader.unknown_pipeline`, naming the owner of the shape); the shape becomes an owner of
     /// each; a pipeline not ready during the loading enters the gate.
     ///
+    /// A refusal is counted (`shapes_refused`, `last_shape_refusal`), which `shader.status` says:
+    /// a plain addition and a copy of a static code, no allocation.
+    ///
     /// # Errors
     ///
-    /// `shader.unknown_pipeline`: nothing is admitted.
+    /// `shader.unknown_pipeline`, `shader.no_device`: nothing is admitted.
     pub fn admit_shape(
+        &mut self,
+        device: DeviceId,
+        pipelines: &[PipelineId],
+        owner: OwnerKey,
+    ) -> Result<(), ShaderError> {
+        let admitted = self.admit_shape_pipelines(device, pipelines, owner);
+        if let Err(error) = &admitted {
+            self.counts.shapes_refused += 1;
+            self.counts.last_shape_refusal = Some(error.code());
+        }
+        admitted
+    }
+
+    /// The admission of `admit_shape`, its refusal not counted yet.
+    fn admit_shape_pipelines(
         &mut self,
         device: DeviceId,
         pipelines: &[PipelineId],

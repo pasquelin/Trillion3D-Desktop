@@ -48,7 +48,7 @@ impl ShaderLoading {
     ///
     /// A shape refused (`shader.unknown_pipeline`: a pipeline the module did not make, a shape of
     /// pipelines made apart; `shader.no_device`) admits nothing, and holds nothing of the window:
-    /// no route says it yet (`render-graph.md` amendment 5, draft, point 6).
+    /// `admit_shape` counts it, which `shader.status` says (spec 334, point 6).
     pub(crate) fn take_shapes(&self, system: &mut ShaderSystem) {
         while let Some(value) = self.intake.take() {
             let value = match value.downcast::<ShapePipelines>() {

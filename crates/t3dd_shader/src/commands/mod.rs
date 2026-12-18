@@ -340,6 +340,11 @@ mod set {
         /// The entries of the gate failed because that table was full and nothing could free a
         /// place: the loading ended on their fallbacks.
         pub failed_for_room: u64,
+        /// The shapes of the render graph refused at their admission (`shader.unknown_pipeline`,
+        /// `shader.no_device`): they hold nothing of the window of loading.
+        pub shapes_refused: u64,
+        /// The code of the last refusal of a shape; none before the first.
+        pub last_shape_refusal: Option<String>,
         /// Whether the loading ended.
         pub loading_done: bool,
         /// The policy after the loading in force.
@@ -372,6 +377,7 @@ mod set {
             let [for_load, ahead, reconfigure, on_demand] = needs.map(t3dd_base::saturated_u32);
             let gate = system.gate();
             let config = system.config();
+            let counts = system.counts();
             StatusResult {
                 packages: t3dd_base::saturated_u32(system.package_count()),
                 recipes: t3dd_base::saturated_u32(system.recipe_count()),
@@ -386,7 +392,9 @@ mod set {
                 gate_failed: gate.failed(),
                 gate_open: gate.is_open(),
                 awaits_room: system.awaits_room(),
-                failed_for_room: system.counts().failed_for_room,
+                failed_for_room: counts.failed_for_room,
+                shapes_refused: counts.shapes_refused,
+                last_shape_refusal: counts.last_shape_refusal.map(|code| code.as_str().to_owned()),
                 loading_done: system.loading_done(),
                 policy: config.policy.as_str().to_owned(),
                 fallback: config.fallback.as_str().to_owned(),
