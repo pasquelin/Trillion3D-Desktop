@@ -349,8 +349,8 @@ fn run_then_refuse(
 }
 
 /// Pushes `kept`, a form of a fill of `filled` with the source word made for the main queue, in
-/// `list`, submits the list on the queue of the form, waits for the main queue to reach it and
-/// reads `filled`: the bytes read, which hold the source word, or the failure `runs` names.
+/// `list`, submits the list on the main queue, waits for it to reach it and reads `filled`: the
+/// bytes read, which hold the source word, or the failure `runs` names.
 fn run_kept(
     stage: &Stage<'_>,
     list: &mut BatchList,
@@ -362,7 +362,7 @@ fn run_kept(
     let value = stage
         .device
         .backend_ref()
-        .submit(kept.queue(), list, &[])
+        .submit(stage.native(QueueRole::Main), list, &[])
         .map_err(|error| CaseFailure::refused("a kept form is submitted", error))?;
     stage.reach(QueueRole::Main, value)?;
     let bytes = stage.read_buffer(whole(filled, BUFFER_BYTES))?;

@@ -44,25 +44,31 @@ t3dd_base::error_codes! {
     pub FILE_TOO_LARGE = "scene.file_too_large";
 }
 
-#[cfg(all(test, feature = "engine"))]
+#[cfg(test)]
 mod tests {
-    /// Every code list of the crate, side by side: a new list of codes joins it.
-    const LISTS: [&[&t3dd_base::ErrorCode]; 10] = [
+    use t3dd_base::ErrorCode;
+
+    /// The code lists of the modules the engine brings; without it, only the list of the format
+    /// exists.
+    #[cfg(feature = "engine")]
+    const ENGINE_LISTS: &[&[&ErrorCode]] = &[
         crate::compose::codes::ALL,
         crate::diff::codes::ALL,
         crate::document::codes::ALL,
         crate::edit::codes::ALL,
-        super::ALL,
         crate::identity::codes::ALL,
         crate::index::codes::ALL,
         crate::migrate::codes::ALL,
         crate::project::codes::ALL,
         crate::save::codes::ALL,
     ];
+    #[cfg(not(feature = "engine"))]
+    const ENGINE_LISTS: &[&[&ErrorCode]] = &[];
 
+    /// Every code list of the crate, side by side: a new list of codes joins it.
     #[test]
     fn scene_codes_are_distinct_and_in_their_domain() {
-        let every: Vec<&t3dd_base::ErrorCode> = LISTS.concat();
+        let every: Vec<&ErrorCode> = [&[super::ALL][..], ENGINE_LISTS].concat().concat();
         t3dd_base::test_support::codes_are_distinct_in(&every, "scene");
     }
 }

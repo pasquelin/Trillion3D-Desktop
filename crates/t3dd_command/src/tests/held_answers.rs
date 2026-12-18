@@ -9,7 +9,7 @@ use super::*;
 use crate::boundary::{HeldCall, HeldEnd, HeldOutcome};
 use crate::codes;
 use crate::envelope::Status;
-use crate::gate::{CallRequest, CallTicket};
+use crate::gate::CallRequest;
 use crate::ids::InvocationId;
 
 /// Fixed (test): the places of the cell of the test for the receipts of the calls held, past
@@ -328,10 +328,9 @@ fn holder_registry_of(values: &CommandSettingsValues) -> Outcome<Registry> {
 
 /// Queues a call of `name` for the boundary of the main track: its invocation.
 fn queued(registry: &Registry, source: &mut CallSource, name: &str) -> Outcome<InvocationId> {
-    match registry.call(source, CallRequest::json(name, "{}")) {
-        CallTicket::Queued(invocation) => Ok(invocation),
-        CallTicket::Ready(envelope) => Err(format!("answered at once: {envelope:?}").into()),
-    }
+    Ok(crate::test_support::queued(
+        registry.call(source, CallRequest::json(name, "{}")),
+    ))
 }
 
 /// The value of the result of `envelope`.
