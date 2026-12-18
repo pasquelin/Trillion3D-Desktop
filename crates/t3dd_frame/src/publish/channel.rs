@@ -517,21 +517,6 @@ mod tests {
         lanes.values().copied().collect()
     }
 
-    /// The channel `bones` of `u32`, the only one of its registry, under the account `account`.
-    fn bones(account: &'static str) -> PublishChannel<u32> {
-        let Ok(account) = declare_account(account) else {
-            panic!("an account");
-        };
-        let Ok(bones) = ChannelRegistry::new(1).declare::<u32>(
-            name_key("bones"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        ) else {
-            panic!("a channel");
-        };
-        bones
-    }
-
     #[test]
     fn a_channel_reads_what_it_wrote_and_nothing_of_another() {
         let Ok(account) = declare_account("test.frame.channels") else {
@@ -568,7 +553,7 @@ mod tests {
     /// closed wrote nothing, and their mark; the lanes taken keep the values and their ends.
     #[test]
     fn a_lane_taken_leaves_an_empty_lane_and_its_mark() {
-        let bones = bones("test.frame.channel_take");
+        let bones = crate::test_support::test_channel("test.frame.channel_take");
         let mut slot = SlotChannels::new(4);
         if let Some(lane) = slot.lane_mut(bones) {
             lane.push(7);
@@ -638,7 +623,7 @@ mod tests {
     /// so that no stage draws again for it; a value in it does.
     #[test]
     fn a_lane_opened_without_a_value_writes_nothing() {
-        let bones = bones("test.frame.channel_empty_lane");
+        let bones = crate::test_support::test_channel("test.frame.channel_empty_lane");
         let mut slot = SlotChannels::new(3);
         assert!(slot.lane_mut(bones).is_some(), "the lane opened");
         assert!(!slot.close_step(), "an empty lane writes nothing");
@@ -658,7 +643,7 @@ mod tests {
         ) -> impl Iterator<Item = &u32> {
             slot.of_step(channel, 0).values()
         }
-        let bones = bones("test.frame.channel_outlive");
+        let bones = crate::test_support::test_channel("test.frame.channel_outlive");
         let mut slot = SlotChannels::new(1);
         if let Some(lane) = slot.lane_mut(bones) {
             lane.push(9);

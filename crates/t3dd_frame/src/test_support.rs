@@ -1,7 +1,8 @@
 //! What the tests of the crate and its programs of tests share, and nothing the crate ships:
 //! declared by `lib.rs` under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
 //! (docs/regles/07-conventions-rust.md): the declaration of a family of the tests, a stage
-//! drawn only when the system asks it, and a stage never due (frame.md amendment 47).
+//! drawn only when the system asks it, and a stage never due (frame.md amendment 47); for the
+//! tests of the crate alone, the one channel of a fresh registry they publish into.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,6 +11,9 @@ use t3dd_base::{NameKey, Nanos, Rate};
 use t3dd_settings::PublishedCopies;
 
 use crate::conductor::{ImageReport, ImageRequest, OutputRedraw, OutputStage};
+
+#[cfg(test)]
+use crate::publish::{ChannelRegistry, PublishChannel};
 
 use crate::family::{
     FAMILY_BUDGET_DEFAULT_PERMILLE, Families, FamilyCadence, FamilyPasses, SystemFamily,
@@ -110,4 +114,26 @@ impl OutputStage for NeverDueStage {
     fn redraw(&self) -> OutputRedraw {
         self.0
     }
+}
+
+/// The only channel of `u32` of a fresh registry, under the account `account`: the channel the
+/// tests of the crate publish into, written once.
+///
+/// # Panics
+///
+/// When the account or the channel is refused: a test that cannot start.
+#[cfg(test)]
+#[must_use]
+pub fn test_channel(account: &'static str) -> PublishChannel<u32> {
+    // Not `t3dd_base::test_support::name_key`: an option of the tests turns on no other; a key
+    // refused fails the build.
+    const NAME: NameKey = match NameKey::new("test_channel") {
+        Ok(name) => name,
+        Err(_) => panic!("the key of the channel of the tests"),
+    };
+    let account = t3dd_alloc::declare_account(account)
+        .unwrap_or_else(|error| panic!("an account: {error:?}"));
+    ChannelRegistry::new(1)
+        .declare::<u32>(NAME, t3dd_base::ModuleName("frame_test"), account)
+        .unwrap_or_else(|error| panic!("a channel: {error:?}"))
 }
