@@ -1112,3 +1112,20 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-
 | Q-2 défaut sur machine inconnue | « moyen » |
 | Q-5 choix du niveau de départ | faits lus au démarrage (carte, mémoire, cœurs) et table de politique mesurée avant la livraison ; aucun banc chez le joueur (DEC-148) |
 | Q-9 résolution dynamique | la boucle reste à `032` ; `369` fixe les valeurs par niveau |
+
+## DEC-364 — vue au pas k, acte des poupées, lumière indirecte, débogage (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| Vue « au pas k » (`StepView`), lue par 027 et 028 | propriété de l'ECS (un seul historique, DEC-345) ; précision au design validé `004-monde-entites-et-composants`, portée par un lot de raccord inscrit avant les lots de la physique |
+| Acte d'une poupée (`RAGDOLL_ACT`) | colonne datée `act` dans `RagdollTargets` (027), écrite par l'animation ou le jeu ; aucune commande neuve |
+| 370 champ de distance | aucun en P3 ; celui de P10 (DEC-349) ; sondes et occlusion à l'écran en P3 |
+| 370 reflets d'écran | en P3, sur l'image résolue précédente de `032` |
+| 370 précalcul | le même code de sondes poussé à la convergence hors ligne (DEC-294) |
+| 370 réglages de qualité | un réglage par terme ; le volume ne fait que baisser ; qualité effective affichée |
+| 365 retour dans le temps | reprendre le jeu depuis le passé, avec un changement (rejeu exact et photo de P1) |
+| 365 axe de temps | le numéro de pas, l'heure murale en second champ |
+| 365 points d'arrêt | sur une valeur du monde, évalués à la frontière du pas |
+| 365 capture après coup | active par défaut en développement, mémoire bornée déclarée |
+| 365 plateformes | outils pilotables à la manette et au toucher, et pour un jeu exporté au web |
+| 365 appareils distants | appareils du créateur en P8, avec jeton et portées ; serveurs en ligne en P9 |
