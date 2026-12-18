@@ -119,7 +119,7 @@ Marques : **source** (page ouverte pendant cette étude, le 2026-12-15 sauf ment
 - **L'app de référence** : le vent dynamique n'a **pas de collision avec les joueurs ni les objets** (**source**, doc) ; la spec confirme qu'aucune interaction native n'existe pour l'herbe (TVG-F20) ; des greffons du marché ajoutent l'abattage d'arbres procéduraux (**rapporté** : fiche de forum Fab d'un tiers, hors moteur).
 - **CryEngine** : arbres cassables par booléen au point d'impact, morceaux de feuillage rattachés aux pièces cassées ; flexion au toucher par une corde simple dans un volume proxy (**source** : pages de doc CRYENGINE 5 « Vegetation 05 Trees (Breakable) » et « Touch Bending », anciennes).
 - **Recherche** : Li et coll., SIGGRAPH 2025, rupture de branches en temps réel par représentation à brins et tiges de Cosserat ; des simulations à courte échelle de temps rendent des ruptures par flexion, torsion et rupture (**source** : https://cs.purdue.edu/homes/bbenes/papers/Li25Sigg.pdf, résumé ; **coût temps réel non lu**).
-- **Retenu** (**inférence**) : le **champ de déformation partagé avec l'herbe** pour les buissons et les branches basses ; un arbre se coupe en **sous-squelette** (le tronc au sol devient un corps rigide, souche gardée) ; la rupture fine de branches est **hors de la première version**, à étudier après P6e.
+- **Retenu** (**inférence**) : le **champ de déformation partagé avec l'herbe** pour les buissons et les branches basses ; un arbre se coupe en **sous-squelette** (le tronc au sol devient un corps rigide, souche gardée) ; la rupture fine de branches est **hors de la première version**, à étudier après P6.
 
 ### 2.11 Saisons et couleur
 

@@ -1,6 +1,6 @@
 # Étude de recherche : les arbres et les buissons en temps réel et en cinéma, de la meilleure technique connue au budget par niveau
 
-Date de l'étude : 2026-12-15. Agent : recherche (DEC-140, DEC-313). Chantier : P6c (terrain et végétation), avec P3 (rendu), P3c (ombres, lumière indirecte), P3b (éditeur), P6b, P6e, P10.
+Date de l'étude : 2026-12-15. Agent : recherche (DEC-140, DEC-313). Chantier : P6 (terrain et végétation), avec P3 (rendu), P3 (ombres, lumière indirecte), P3 (éditeur), P6, P6, P10.
 Spec couverte : `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/001-etude-reference.md` (flux E, feuillage ; TVG-F4, TVG-F5, TVG-F6, TVG-F8) — brouillon, non modifiée ; les ajouts proposés sont dans la section 10 de la partie 3. Design visé : `vegetation.md`. Étude sœur : `etude-herbe.md` (vent du monde, graine par hachage, tri GPU, profils, régulateur, plafond : repris et dits en 3.0 de la partie 2).
 Lues avant : `AGENTS.md`, `.claude/agents/recherche.md`, `docs/regles/03-techniques-de-pointe/00-sommaire.md`, l'étude de l'herbe, la spec en brouillon, `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/013-trillion3d-terrain-et-vegetation.md`, et les notes de la session web sur les arbres (2026-12-15).
 

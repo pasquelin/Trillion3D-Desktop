@@ -18,7 +18,7 @@ Constat (**inférence**) : aucun de ces outils ne montre **le coût de l'herbe e
 
 ### 6.2 Ce que l'interface doit offrir (une « interface enrichie »)
 
-Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceux de l'interface commune, jamais dessinés à la main. Tout réglage vient du schéma (REG-9) ; toute action est une commande (règle 3). Ce qui suit est la demande à l'éditeur (`editeur.md`, P3b/P6c) :
+Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceux de l'interface commune, jamais dessinés à la main. Tout réglage vient du schéma (REG-9) ; toute action est une commande (règle 3). Ce qui suit est la demande à l'éditeur (`editeur.md`, P3/P6) :
 
 1. **Espèces mêlées** : une liste d'espèces (herbe haute, herbe courte, fleurs, trèfle, mousse, buissons bas) avec, par espèce : hauteur, largeur, courbure, raideur, couleurs racine/pointe, variation, force de touffe, **poids par couche de terrain** (une espèce peut vivre sur plusieurs couches avec des poids), pente et altitude permises, résistance au vent, sensibilité aux pas, **réponse à la coupe**. Plusieurs espèces sur un même sol ; l'ordre de préséance est un réglage visible. Une « palette » d'espèces préconfigurées par biome.
 2. **Peinture de densité** : pinceau (taille, dureté, force) avec **aperçu GPU immédiat** ; effacer, lisser, remplir par règle ; peinture **non destructive** par couches (comme les couches de terrain, `etude-editeur.md`, T-EDI-23) ; boîtes et volumes d'exclusion ; annulation par différences de tuiles (T-EDI-4). Une retouche ne recalcule que la tuile touchée (D10).
@@ -66,11 +66,11 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 
 ## 8. Ce que les designs déjà écrits ou à écrire doivent prévoir dès maintenant
 
-- `docs/design/vegetation.md` (à écrire, P6c) : toute la partie 3 ; section « herbe » ; le module `sward` (DEC-101) ; les replis (3.2) ; le plafond de brins et le régulateur ; les profils et le catalogue de réglages (partie 5) ; les 16 défauts D1 à D16 (D7 : aucun appel par brin ; D4 : listes dimensionnées par `max_blades_per_frame` ; D13 : aucune relecture ; D16 : étages sautés).
-- `docs/design/terrain.md` (P6c) : hauteurs et normales **lisibles par le GPU en 16 bits ou plus** ; poids de couche **par espèce** lisibles par le GPU ; mipmap du poids maximal par bloc (tri par tuile) ; couleur et normale du sol lisibles pour la racine (équivalent d'une texture virtuelle) ; **retouche sans relecture bloquante**.
+- `docs/design/vegetation.md` (à écrire, P6) : toute la partie 3 ; section « herbe » ; le module `sward` (DEC-101) ; les replis (3.2) ; le plafond de brins et le régulateur ; les profils et le catalogue de réglages (partie 5) ; les 16 défauts D1 à D16 (D7 : aucun appel par brin ; D4 : listes dimensionnées par `max_blades_per_frame` ; D13 : aucune relecture ; D16 : étages sautés).
+- `docs/design/terrain.md` (P6) : hauteurs et normales **lisibles par le GPU en 16 bits ou plus** ; poids de couche **par espèce** lisibles par le GPU ; mipmap du poids maximal par bloc (tri par tuile) ; couleur et normale du sol lisibles pour la racine (équivalent d'une texture virtuelle) ; **retouche sans relecture bloquante**.
 - Design du **vent de monde** (EX-14) et de la **liste de pousseurs** lisible par le GPU (personnage, corps physiques, véhicules).
-- `ombres-virtuelles` (P3c) : les deux couches d'ombre d'herbe, l'invalidation par page, la décision « vent dans l'ombre » quantifiée, l'ombre de transmission (T-RND-38, T-RND-39).
-- `renderer-shading-et-eclairage` (P3, P3c) : le drapeau « feuille mince », la couleur de transmission en racine carrée, la lumière indirecte prise au sol, les vecteurs de mouvement par brin ; Apple **vérifié** (tableau du 2026-10-23) : pas de dessin de maillage indirect en Apple8 ; atomiques 64 bits min/max en Apple8 sous macOS seulement, jeu complet dès Apple9 : le design doit déclarer les familles exigées pour le chemin A et le rastériseur logiciel.
+- `ombres-virtuelles` (P3) : les deux couches d'ombre d'herbe, l'invalidation par page, la décision « vent dans l'ombre » quantifiée, l'ombre de transmission (T-RND-38, T-RND-39).
+- `renderer-shading-et-eclairage` (P3, P3) : le drapeau « feuille mince », la couleur de transmission en racine carrée, la lumière indirecte prise au sol, les vecteurs de mouvement par brin ; Apple **vérifié** (tableau du 2026-10-23) : pas de dessin de maillage indirect en Apple8 ; atomiques 64 bits min/max en Apple8 sous macOS seulement, jeu complet dès Apple9 : le design doit déclarer les familles exigées pour le chemin A et le rastériseur logiciel.
 - `upscaling-temporel` : le masque de géométrie fine et ses entrées par API.
 - `editeur.md` : la partie 6.2.
 - `niveaux-de-rendu.md` (P3) : le groupe `foliage` reçoit les profils (partie 5) ; ce que l'export web réduit.
@@ -79,12 +79,12 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 
 | Chantier | Ce qu'il porte |
 |---|---|
-| **P6c** | le design `vegetation.md`, le code de `sward`, le banc `bench/herbe` et la mire, l'éditeur de la végétation |
-| P3 / P3c | le tampon de surfaces avec drapeau « feuille mince », les ombres d'herbe, l'indirect pris au sol |
-| P6b | le vent de monde partagé avec les particules et l'audio ; le champ de déformation lisible par elles |
-| P8b | l'export web : chemin B, profil plafonné |
+| **P6** | le design `vegetation.md`, le code de `sward`, le banc `bench/herbe` et la mire, l'éditeur de la végétation |
+| P3 / P3 | le tampon de surfaces avec drapeau « feuille mince », les ombres d'herbe, l'indirect pris au sol |
+| P6 | le vent de monde partagé avec les particules et l'audio ; le champ de déformation lisible par elles |
+| P8 | l'export web : chemin B, profil plafonné |
 | P10 | le chemin cinéma : lancer de rayons sur courbes, structures par clusters, accumulation ; le rastériseur logiciel sous-pixel si la géométrie virtualisée le partage |
-| P6e (usages hors jeu) | l'export USD du semis, le rendu image par image |
+| P6 (usages hors jeu) | l'export USD du semis, le rendu image par image |
 
 ## 10. Ce qui n'est pas vérifié
 

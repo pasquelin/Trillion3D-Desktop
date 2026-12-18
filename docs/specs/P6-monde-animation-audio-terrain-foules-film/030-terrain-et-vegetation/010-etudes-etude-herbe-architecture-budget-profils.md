@@ -9,7 +9,7 @@ Tout ce qui suit est une **recommandation** (inférence appuyée sur les sources
 
 | Étage | Rôle | Où | Coût quand rien ne change |
 |---|---|---|---|
-| 0. Champs d'entrée | hauteur du sol (16 bits ou plus), poids de couche **par espèce**, couleur et normale du sol, champ de vent, champ de déformation, masque de coupe | GPU, streamés avec le terrain (P6c, `terrain.md`) | 0 |
+| 0. Champs d'entrée | hauteur du sol (16 bits ou plus), poids de couche **par espèce**, couleur et normale du sol, champ de vent, champ de déformation, masque de coupe | GPU, streamés avec le terrain (P6, `terrain.md`) | 0 |
 | 1. Tri par tuile | une tuile (par exemple 16×16 cellules) est rejetée si hors champ, vide (poids maximal nul, lu dans une mipmap de densité), cachée (pyramide de profondeur de l'image précédente ; **piège** : faux rejets en mouvement rapide, parade publiée = occlusion en deux passes, voir partie 4) ; répartition indirecte du travail restant | compute | **sauté** si la vue, le vent, les pousseurs et le soleil n'ont pas changé : la liste est réutilisée |
 | 2. Semis et tri par brin | hachage **PCG 32 bits** de la cellule (+ espèce) (défaut GPU conseillé : JCGT 2020, blog 2021-05-21, voir partie 4) → brin accepté si `hash ≤ poids × amincissement` ; hauteur, largeur, courbure, touffe ; tests distance, champ, orientation, occlusion ; choix du niveau de détail et élargissement | compute | idem |
 | 3. Compaction | une liste par niveau de détail, par atomique **par groupe de threads** (pas par brin) ; arguments de dessin écrits par le GPU | compute | idem |

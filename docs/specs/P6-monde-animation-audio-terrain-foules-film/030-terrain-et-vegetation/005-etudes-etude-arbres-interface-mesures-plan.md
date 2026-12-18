@@ -93,13 +93,13 @@ Tout est un **composant** (DEC-265) : champs, curseurs, listes, onglets sont ceu
 | Chantier | Ce qui s'y range |
 |---|---|
 | P3 (rendu) | tampon de surfaces, tri GPU, voxels en compute, dessin indirect, vecteurs de mouvement |
-| P3b (éditeur) | palette d'espèces, peinture, mosaïque, contrôle de taille, panneaux |
-| P3c (ombres, lumière) | couches d'ombre, transmission, occlusion de canopée |
+| P3 (éditeur) | palette d'espèces, peinture, mosaïque, contrôle de taille, panneaux |
+| P3 (ombres, lumière) | couches d'ombre, transmission, occlusion de canopée |
 | P6 (monde) | vent du monde, graine par cellule, peuplement |
-| **P6c (terrain, végétation)** | le module `grove`, le semis, la table d'espèces, la génération paramétrique, la saison |
-| P6b (particules) | feuilles mortes, pollen, gouttes de pluie sur les feuilles |
-| P6d (PNJ, navigation) | collision des troncs, obstacles dans la grille de navigation, abattage |
-| P6e (usages hors jeu) | export USD non aplati |
+| **P6 (terrain, végétation)** | le module `grove`, le semis, la table d'espèces, la génération paramétrique, la saison |
+| P6 (particules) | feuilles mortes, pollen, gouttes de pluie sur les feuilles |
+| P6 (PNJ, navigation) | collision des troncs, obstacles dans la grille de navigation, abattage |
+| P6 (usages hors jeu) | export USD non aplati |
 | P10 (qualité haute) | le chemin cinéma : rayons sur grappes, TLAS partitionnée, micro-cartes d'opacité, accumulation |
 
 ## 10. Proposition pour la spec `terrain-et-vegetation.md`

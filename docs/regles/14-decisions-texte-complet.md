@@ -751,3 +751,20 @@ Brevets relevés par la recherche, à éviter par une autre voie (DEC-332) : Tak
 | 019 Q-14, Q-16, Q-17, Q-29 solveurs, rig, visage, sol | réponse du mainteneur : « voir sur internet ce qui est le mieux avec les dernières techniques modernes » ; la recherche tranche |
 | 019 Q-22, Q-24 séquence et clip | un seul outil ; le clip est une section de séquence, évaluée sur une copie de la scène |
 | 019 Q-25, Q-27, Q-28, Q-30, Q-31 montage | enregistrer à la cadence du moteur puis réduire les clés ; priorité par ordre des pistes ; prises = versions d'une sous-séquence ; repli CPU visible au-delà des limites GPU ; interactions à plusieurs rôles après la première version |
+
+## DEC-336 — image temporelle et chargement : dix réponses (2026-12-18)
+
+Questions des specs brouillon `032-image-temporelle-et-montee-en-resolution/007-…` et `017-chargement-des-assets-en-continu/007-…`.
+
+| Question | Réponse |
+|---|---|
+| 032 résolution dynamique | active par défaut aux niveaux de jeu ; fraction fixe pour les films |
+| 032 cible face à l'agrandisseur d'Unreal | au plus la moitié de son temps, à fraction de rendu égale ; publiée comme cible C-10 |
+| 032 lecture du poids accumulé par le réseau | deux variantes écrites et mesurées, avec et sans lecture ; on garde la meilleure qui évite les brevets |
+| 017 version C de zstd | livrée dans le jeu si elle gagne le banc (contre la recommandation), par crate-frontière (DEC-083, DEC-086) |
+| 017 décodeur en préversion | jamais livré ; on attend sa version stable |
+| 017 textures éparses | dans le module de chargement, livrées dès P4 (DEC-167) |
+| 017 validation avant la lecture des brevets | oui ; les lots téléchargement et étage froid attendent la lecture, le reste avance |
+| 017 HTTPS | `rustls`, sans C, après `cargo deny` |
+| 017 mappage mémoire | interdit par règle sur le chemin du chargement |
+| 017 géométrie dense | passe par le module de lecture et le budget unique ; une précision s'écrit dans le texte de sa spec validée (`014-rendu-de-la-scene`) |
