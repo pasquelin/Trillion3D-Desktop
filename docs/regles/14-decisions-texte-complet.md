@@ -768,3 +768,14 @@ Questions des specs brouillon `032-image-temporelle-et-montee-en-resolution/007-
 | 017 HTTPS | `rustls`, sans C, après `cargo deny` |
 | 017 mappage mémoire | interdit par règle sur le chemin du chargement |
 | 017 géométrie dense | passe par le module de lecture et le budget unique ; une précision s'écrit dans le texte de sa spec validée (`014-rendu-de-la-scene`) |
+
+## DEC-337 — audio, suite : quatre réponses (2026-12-18)
+
+Questionnaire sur la mise à jour de l'état de l'art de `020-audio/` (parties 007 à 009) ; les quatre recommandations sont prises.
+
+| Question | Réponse |
+|---|---|
+| Réverbération précalculée | les paramètres cuits règlent les coefficients d'un réverbérateur à réseau de retards (FDN) par groupe ou par auditeur ; jamais une somme pondérée de filtres fixes ; sondes calculées par rayons, pas par champ de pression simulé ; voie hors des revendications 1 et 18 de US 9,510,125 |
+| Réalisme | un curseur par catégorie de son sur chaque effet de propagation ; défaut physique |
+| Rayons du son | sur la scène de rayons du rendu, sur GPU ; repli groupé sur le processeur ; la concurrence avec le rendu se mesure |
+| Export hors temps réel | IAMF en module éteint, encodeur écrit d'après la norme ; WAV et BW64 multipiste toujours |
