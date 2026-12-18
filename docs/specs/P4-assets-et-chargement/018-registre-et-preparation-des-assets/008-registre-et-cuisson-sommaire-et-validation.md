@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P4 |
-| **Statut** | BROUILLON |
+| **Statut** | RELUE |
 | **Date** | 2026-12-18 |
 | **Specs d'entrée** | `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/001-etude-reference.md` (en entier, §14 à §16 compris) ; études `002-…` à `007-…` du même dossier (état de l'art du 2026-12-18) ; brief `docs/specs/P4-assets-et-chargement/000-presentation-du-chantier/001-chantier-assets.md` ; design brouillon voisin `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/007-chargement-sommaire-et-validation.md` et ses parties `008-…` à `015-…` (exigences F-1 à F-17, primitive `stream.replace`, frontière de la partie 008 §2.5) |
 | **Crates concernées** | `t3dd_asset` (couche 3, bibliothèque : identités, format des paquets et des conteneurs, contrat par type) ; `t3dd_cook` (couche 5, outil : programme de cuisson `t3dd-cook`, index, surveillance, actions, magasin, cache d'équipe, livraison ; module `cook_link` des hôtes de développement ; vue de l'index pour l'éditeur) ; `t3dd_import` (couche 5, outil : programme d'import `t3dd-import`) ; une crate-frontière neuve demandée : `t3dd_texture_encode_bridge` (§10) ; le FBX se lit en Rust pur (`fbx-rs`, aucune frontière) ; lots de raccord dans `t3dd_editor` |

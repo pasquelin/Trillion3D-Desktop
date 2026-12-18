@@ -338,7 +338,7 @@ Règle : `docs/regles/10-tout-reglable.md`. Défauts « à mesurer » : le banc 
 | `cook.team_cache.trusted_signers` | liste de clés | vide | — | — | projet | immédiat | — |
 | `cook.team_cache.slow_ms` | entier ou `auto` | `auto` : le cache d'équipe est coupé quand le 90e centile de son temps de réponse dépasse la médiane des durées des actions locales de la session (prendre au cache doit coûter moins que refaire) ; avant toute action locale mesurée : 250 ms, le délai médian « enregistré → prêt » que vise le banc du rechargement des shaders (`013-shaders-et-pipelines/004-…` §3.12) ; affiné par `bench/cuisson-cache` | 1 à 10 000 | ms | utilisateur | immédiat | — |
 | `cook.team_cache.share_fast` | booléen | faux | — | — | projet | immédiat | — |
-| `cook.verify.sample` | réel ou `auto` | `auto` : 1,0 sous 10⁴ actions, 0,05 au-delà | 0 à 1 | fraction | projet | immédiat | — |
+| `cook.verify.sample` | réel ou `auto` | `auto` : 1,0 sous 10⁴ actions, 0,05 au-delà (raison : au-delà de 10⁴ actions, 5 % en donne au moins 500, assez pour voir un écart de 1 % avec une confiance de 99 % ; loi binomiale) | 0 à 1 | fraction | projet | immédiat | — |
 | `cook.release.require_control` | booléen | vrai (DEC-332) | — | — | projet | immédiat | — |
 | `cook.release.key_seed`, `cook.release.key_file` | chemins | vides (livraison refusée sans eux, comme les shaders) | — | — | utilisateur (hors dépôt) | immédiat | — |
 | `cook.release.encrypt` | booléen | faux | — | — | projet | build | — |

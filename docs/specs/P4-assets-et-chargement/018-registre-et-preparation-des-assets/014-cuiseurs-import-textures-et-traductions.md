@@ -139,7 +139,7 @@ l'ordre des tuiles** :
   blocs, soit 256 × 256 texels en blocs 4×4 ; pour un format à blocs de 8 octets (BC4), 512 × 256
   texels (formes standard de Direct3D 12 et de Vulkan) ; ASTC 6×6 : la forme que le profil lit dans sa
   table `[à vérifier au lot : forme de la tuile éparse standard de l'ASTC 6×6 sous Vulkan et sous
-  Metal ; Metal donne aussi des tuiles de 16 Kio sur Apple, que 017 lie par quatre]`.
+  Metal ; Metal donne aussi des tuiles de 16 Kio sur Apple ; une étendue en couvre au plus quatre (F-6)]`.
 - **Disposition** : un mip plus grand qu'une tuile est rangé **tuile après tuile** (tuiles par lignes,
   blocs d'une tuile par lignes) et découpé en **plusieurs étendues de 1 à 4 tuiles** chacune : une tuile
   = un bloc logique de 64 Kio (T-IO-6), donc une étendue ≤ 256 Kio décodés (F-6 de 017) ; chaque étendue
