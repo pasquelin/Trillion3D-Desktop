@@ -18,6 +18,10 @@
 //! point 3). The game action of the example (`demo.move`) joins the script once the main track of
 //! the host holds its table of players (spec 343, point 7).
 //!
+//! A pause posed by hand during a replay, outside its script, changes the hour, never the
+//! world: the hand pauses the main track between two lines, holds it, resumes it, and the run
+//! gives the same answers and the same fingerprints as a run without it (spec 343, point 7).
+//!
 //! When two fingerprints differ, the test does not stop at "somewhere in these 100 steps": it
 //! plays both runs again with a fingerprint at every step between the last fingerprints equal and
 //! the first that differs, and names the first step that differs. The way of the deterministic
@@ -110,6 +114,13 @@ const PAUSE: &str = "frame.pause";
 /// `pending` at once, then once its steps are played and the track paused again.
 const STEP: &str = "frame.step";
 
+/// Fixed (test): the step from which the hand of the host pauses the main track by hand, once:
+/// between the lines of the script, where none awaits its answer.
+const HAND_PAUSE_FROM: u64 = 4_500;
+
+/// Fixed (test): how long the hand holds its own pause: many steps of real time, none played.
+const HAND_PAUSE_FOR: Duration = Duration::from_millis(200);
+
 /// The script of the example, as its file holds it.
 const SCRIPT: &str = include_str!("../scripts/frame-replay.jsonl");
 
@@ -138,6 +149,19 @@ impl Prints {
             Self::EachStepIn(after, last) => tick > after && tick <= last,
         }
     }
+}
+
+/// A pause the hand of the host poses by hand during a replay, outside its script.
+#[derive(Clone, Copy, Debug)]
+enum HandPause {
+    /// It pauses the track once its system saw this step.
+    From(u64),
+    /// `frame.pause` asked: it waits for the track to stand paused.
+    Asked,
+    /// The track stands paused since this instant.
+    Since(Instant),
+    /// `frame.resume` given: the pause by hand is over.
+    Done,
 }
 
 /// What a run keeps between its steps and its services; it stops once the last step its
@@ -173,10 +197,16 @@ struct Drive {
     pauses: Vec<usize>,
     /// The lines of the script that play steps of the paused track (`STEP`), read once.
     steps: Vec<usize>,
+    /// The pause the hand poses by hand, if it poses one.
+    by_hand: Option<HandPause>,
 }
 
 /// The run going on, if one is.
 static DRIVE: Mutex<Option<Drive>> = Mutex::new(None);
+
+/// Held by each test that runs an engine: the run of the replay, the stage the module of the
+/// game deposits and the registry of the host are one per process.
+static ENGINES: Mutex<()> = Mutex::new(());
 
 /// The host of the replay, at each step, after the systems of the game: the calls due given to
 /// the queue of the main track, then the fingerprint of the world when the step asks one.
@@ -284,6 +314,9 @@ fn hand_look(commands: &Registry, started: Instant) {
         let reason = format!("still running after {RUN_DEADLINE:?}");
         return give_up(drive, commands, reason);
     }
+    if holds_by_hand(drive, commands) {
+        return;
+    }
     if !pausing(drive) {
         return;
     }
@@ -303,6 +336,51 @@ fn hand_look(commands: &Registry, started: Instant) {
         );
         give_up(drive, commands, reason);
     }
+}
+
+/// The pause by hand of `drive`, if it poses one: asked once its step is seen, between two
+/// lines of the script; held `HAND_PAUSE_FOR` once the main track stands paused; then resumed.
+/// Whether the hand holds it now: it gives no line meanwhile, and none is due.
+fn holds_by_hand(drive: &mut Drive, commands: &Registry) -> bool {
+    let Some(pause) = drive.by_hand else {
+        return false;
+    };
+    let next = match pause {
+        HandPause::From(step) => {
+            if drive.seen < step || drive.run.answers_awaited() || leaves_paused(drive) {
+                return false;
+            }
+            let _queued = answer(commands, PAUSE, "{}");
+            HandPause::Asked
+        }
+        HandPause::Asked => {
+            if !main_stands_paused(commands) {
+                return true;
+            }
+            HandPause::Since(Instant::now())
+        }
+        HandPause::Since(since) => {
+            if since.elapsed() < HAND_PAUSE_FOR {
+                return true;
+            }
+            let _queued = answer(commands, RESUME, "{}");
+            HandPause::Done
+        }
+        HandPause::Done => return false,
+    };
+    drive.by_hand = Some(next);
+    true
+}
+
+/// Whether the main track stands paused, as `frame.status` says it.
+fn main_stands_paused(commands: &Registry) -> bool {
+    answer(commands, "frame.status", "{}").is_some_and(|status| {
+        status["result"]["tracks"].as_array().is_some_and(|tracks| {
+            tracks
+                .iter()
+                .any(|track| track["main"] == true && track["state"] == "paused")
+        })
+    })
 }
 
 /// Whether the hand acts: an answer of the replay of `drive` is awaited, which may be that of a
@@ -409,6 +487,8 @@ struct Replayed {
     prints: Vec<(u64, String)>,
     lines: Vec<LineAnswer>,
     held: Vec<(Status, Option<u64>)>,
+    /// Whether the hand held its pause by hand and resumed the track.
+    paused_by_hand: bool,
 }
 
 /// The script of the example, read.
@@ -416,8 +496,9 @@ fn script() -> Script {
     Script::parse(SCRIPT).unwrap_or_else(|error| panic!("the script of the example reads: {error}"))
 }
 
-/// The script played in the clock mode `mode`, `prints` its fingerprints.
-fn replayed(mode: &str, prints: Prints) -> Replayed {
+/// The script played in the clock mode `mode`, `prints` its fingerprints, paused by hand once
+/// its system saw the step `by_hand`, when given.
+fn replayed(mode: &str, prints: Prints, by_hand: Option<u64>) -> Replayed {
     let folder = Folder::new();
     let clock = format!("{CLOCK_MODE}{mode}");
     let (engine, registry) = started(
@@ -456,6 +537,7 @@ fn replayed(mode: &str, prints: Prints) -> Replayed {
         given_up: None,
         pauses,
         steps,
+        by_hand: by_hand.map(HandPause::From),
     });
     // The hand of the host: while the track stands paused, neither its steps nor its lots of
     // service run, and the lines that resume it are given from here.
@@ -503,6 +585,7 @@ fn replayed(mode: &str, prints: Prints) -> Replayed {
         prints: drive.taken,
         lines,
         held: drive.held,
+        paused_by_hand: matches!(drive.by_hand, Some(HandPause::Done)),
     }
 }
 
@@ -574,8 +657,9 @@ fn first_difference<'a>(
 
 #[test]
 fn replay_is_exact_across_rates() {
-    let realtime = replayed(REALTIME, Prints::Interval);
-    let fastest = replayed(FASTEST, Prints::Interval);
+    let _alone = ENGINES.locked();
+    let realtime = replayed(REALTIME, Prints::Interval, None);
+    let fastest = replayed(FASTEST, Prints::Interval, None);
     let expected = usize::try_from(STEPS / FINGERPRINT_EVERY + 1).unwrap_or(usize::MAX);
     let calls = script().lines.len();
     for (mode, run) in [(REALTIME, &realtime), (FASTEST, &fastest)] {
@@ -625,7 +709,10 @@ fn replay_is_exact_across_rates() {
     // fingerprint at every step between, to name the first step that differs.
     let after = at.saturating_sub(FINGERPRINT_EVERY);
     let narrow = Prints::EachStepIn(after, at);
-    let again = (replayed(REALTIME, narrow), replayed(FASTEST, narrow));
+    let again = (
+        replayed(REALTIME, narrow, None),
+        replayed(FASTEST, narrow, None),
+    );
     match first_difference(&again.0, &again.1) {
         Some((step, one_step, other_step)) => panic!(
             "the worlds differ from step {step} (real time {one_step}, as fast as possible \
@@ -656,4 +743,29 @@ fn the_script_of_the_example_is_dated() {
         assert!(tick < STEPS, "line {}: within the run", call.line);
         last = tick;
     }
+}
+
+#[test]
+fn a_pause_by_hand_during_a_replay_changes_nothing_of_the_world() {
+    let _alone = ENGINES.locked();
+    let reference = replayed(FASTEST, Prints::Interval, None);
+    let paused = replayed(FASTEST, Prints::Interval, Some(HAND_PAUSE_FROM));
+    assert!(
+        paused.paused_by_hand,
+        "the hand paused the main track and resumed it"
+    );
+    assert!(
+        paused.steps.2.is_empty(),
+        "no step skipped: {:?}",
+        paused.steps.2
+    );
+    assert_eq!(
+        (&paused.lines, &paused.held),
+        (&reference.lines, &reference.held),
+        "each call applied at the same step"
+    );
+    if let Some((at, one, other)) = first_difference(&reference, &paused) {
+        panic!("the worlds differ at step {at} ({one} against {other} after a pause by hand)");
+    }
+    assert_eq!(paused.prints.len(), reference.prints.len());
 }
