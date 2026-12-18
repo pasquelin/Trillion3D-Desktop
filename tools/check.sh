@@ -97,15 +97,19 @@ on_demand_steps="advisories build-time-tool bench web-target mobile-targets prof
 # shipped build never trusts the key of development.
 unsealed_steps="fmt conformity deny advisories release shipped-build"
 
-# The crates whose sealed tests the step `sealed-draw` runs, each in a module `sealed_tests`.
+# The crates whose sealed tests the step `sealed-draw` runs, each in a module `sealed_tests`. Each
+# must have sealed tests: on a host of Apple where the seal compiled, such a crate with none fails
+# the step, never passes it with nothing run. `metal-pont-dessin` wrote the first sealed tests and
+# added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
+# (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 16); `shader-L1` adds `t3dd_shader`
+# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3).
 sealed_crates="t3dd_metal_bridge t3dd_gpu_metal t3dd_shader"
 
-# Those of `sealed_crates` that must have sealed tests: on a host of Apple where the seal compiled,
-# such a crate with none fails the step, never passes it with nothing run. `metal-pont-dessin`
-# wrote the first sealed tests and added `t3dd_metal_bridge`; `metal-dessin` adds `t3dd_gpu_metal`
-# (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 50, point 16); `shader-L1` adds `t3dd_shader` to both
-# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md, amendment 3).
-sealed_required_crates="t3dd_metal_bridge t3dd_shader t3dd_gpu_metal"
+# What a test of the card says, after `skipped: `, on a machine where no adapter meets the floor:
+# read once from its one writing, `NO_ADAPTER_AT_THE_FLOOR`, so that the step `bridge-alloc` lets
+# that skip alone pass (a machine of the CI has no card) and fails on any other.
+no_card_skip="skipped: $(sed -n 's/^pub const NO_ADAPTER_AT_THE_FLOOR: &str = "\(.*\)";$/\1/p' \
+    "$root/crates/t3dd_gpu/src/conformance/no_adapter.rs")"
 
 # What the seal gave: empty until it ran, then `passed` or `failed`; the code of its failure; why
 # it compiled nothing (`not_apple`, `no_slangc`), empty when it compiled, read from its result.
@@ -326,11 +330,15 @@ command_parity() {
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
 # out every test under a module named `by_hand`: the measures, ignored too, run by their name
 # alone, never by a check; and every test under a module named `sealed_tests`, which the step
-# `sealed-draw` runs, so that no test runs twice. Like `sealed-draw`, the first fails on a line
-# `skipped:`: a test that read no package, or found no adapter, never passes the step without
-# having run (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 65 line 2).
+# `sealed-draw` runs, so that no test runs twice. It shows the output of every test
+# (`--show-output`), and, like `sealed-draw`, fails on a line `skipped:`: a test that read no
+# package never passes the step without having run (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 65 line 2). The
+# one skip it lets pass is `no_card_skip`, a machine without an adapter at the floor, as the
+# machines of the CI are. On a host of Apple where the seal found no `slangc`, the test of the
+# allocations of the drawing, which reads the package, is left out, and said.
 bridge_alloc() {
     local host expected_passed=0 output
+    local -a without_package=()
     host="$(rustc -vV | sed -n 's/^host: //p')"
     if [ -z "$host" ]; then
         printf 'bridge-alloc: the line `host:` of `rustc -vV` could not be read\n' >&2
@@ -339,13 +347,19 @@ bridge_alloc() {
     case "$host" in
         *apple*) expected_passed=3 ;;
     esac
+    if [ "$seal_skipped" = no_slangc ]; then
+        printf '%s %s\n' 'bridge-alloc: encoding_draws_allocates_nothing_once_warm not run,' \
+            'slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)'
+        without_package=(--skip tests::draw::encoding_draws_allocates_nothing_once_warm)
+    fi
     output="$(
         set -o pipefail
         cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored \
-            --test-threads=1 --skip ::by_hand:: --skip sealed_tests:: 2>&1 | tee /dev/stderr
+            --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests:: \
+            ${without_package[@]+"${without_package[@]}"} 2>&1 | tee /dev/stderr
     )" || return 1
-    if printf '%s\n' "$output" | grep -q 'skipped:'; then
-        printf 'bridge-alloc: a test was skipped\n' >&2
+    if printf '%s\n' "$output" | grep 'skipped:' | grep -vqxF "$no_card_skip"; then
+        printf 'bridge-alloc: a test was skipped for another reason than no card at the floor\n' >&2
         return 1
     fi
     (
@@ -442,14 +456,10 @@ sealed_draw() {
         listed="$(cargo test -p "$crate" --lib -- --ignored --list sealed_tests::)" || return 1
         count="$(printf '%s\n' "$listed" | grep -c ': test$')"
         if [ "$count" -eq 0 ]; then
-            case " $sealed_required_crates " in
-                *" $crate "*)
-                    if [ -z "$seal_skipped" ]; then
-                        printf 'sealed-draw: %s must have sealed tests, and has none\n' \
-                            "$crate" >&2
-                        return 1
-                    fi ;;
-            esac
+            if [ -z "$seal_skipped" ]; then
+                printf 'sealed-draw: %s must have sealed tests, and has none\n' "$crate" >&2
+                return 1
+            fi
             printf 'sealed-draw: %s has no sealed test yet\n' "$crate"
             continue
         fi
@@ -543,11 +553,11 @@ step() {
             set -- command_parity ;;
         bridge-alloc)
             # The boundary crates that exist and the realizations on them; each chooses its
-            # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor,
-            # which fails the step (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, amendment 2, line 23; amendment 22,
+            # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor, the
+            # one skip that does not fail the step (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, amendment 2, line 23; amendment 22,
             # line 2; amendment 65 line 2).
-            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty; a line skipped: fails the step"
-            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped:; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
+            description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty; a line skipped: fails the step, but the one of a machine without an adapter at the floor; on a host of Apple without slangc, the test of the allocations of the drawing is left out, and said"
+            shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --show-output --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped: but the one of no adapter at the floor; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"
             set -- bridge_alloc ;;
         sealed-draw)
             description="the sealed tests of drawing of the boundary of Metal and of its realization, which read the package of the test shaders: their count N listed for each crate, then their run one at a time, which must say N passed and no line skipped:; none off Apple's systems; not run, and said, on a host of Apple without slangc"

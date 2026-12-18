@@ -24,8 +24,8 @@ use t3dd_gpu::{
 };
 
 use super::{
-    AFTER_COLOUR, AFTER_COPY, Card, WARM_ROUNDS, account, all_texels, encode_alone, name, paths,
-    reach, run_tapes, served_until, settle_service_points,
+    AFTER_COLOUR, AFTER_COPY, Card, SECOND, WARM_ROUNDS, account, all_texels, encode_alone, name,
+    paths, reach, run_tapes, served_until, settle_service_points,
 };
 
 /// Fixed (test): the format of the targets of colour.
@@ -514,6 +514,8 @@ fn undeclared_direct_access_is_skipped() {
                     to: other,
                     to_offset: 0,
                 });
+                // The copies read `source` before the fill writes it.
+                pass.cuts(&[AFTER_COPY]);
                 pass.fill_buffer(range(source, 0, BYTES), FILL);
                 pass.finish()
                     .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
@@ -985,13 +987,16 @@ fn pushed_data_takes_its_slice_as_an_upload() {
 /// round that draws allocates nothing: a pass of compute (the pose of a kernel, its pushed data,
 /// a dispatch, then an indirect dispatch), then a render pass (the pose of the triangle, its pushed
 /// data, a draw, an indirect draw of one draw), each encoded with none skipped, submitted, the
-/// value read. Its pipelines are made before the count opens, from the package verified for real
+/// value read; the target cleared to another colour before the round counted, so that the triangle
+/// read after is its own. Its pipelines are made before the count opens, from the package verified for real
 /// (`151-gpu-decision-062-a-reprendre.md` line 7). On each path. As the other tests of the
 /// allocations of this crate, it runs without the debug assertions, in the step `bridge-alloc`,
 /// where `objc2` checks no message; run with them, it falls rather than count nothing.
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
 fn encoding_draws_allocates_nothing_once_warm() {
+    /// Fixed (test): the texel of [`SECOND`] in [`COLOUR`].
+    const SECOND_TEXEL: [u8; 4] = [0, 255, 0, 255];
     if cfg!(debug_assertions) {
         panic!(
             "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
@@ -1021,6 +1026,8 @@ fn encoding_draws_allocates_nothing_once_warm() {
                     Ok(())
                 );
                 pass.dispatch([1, 1, 1]);
+                // The arguments written above, read by the indirect dispatch below.
+                pass.cuts(&[COMPUTE_TO_INDIRECT]);
                 assert_eq!(pass.set_pipeline(mark_groups), Ok(()));
                 assert_eq!(
                     pass.push_data(&kernel_bytes([1, 0, 0, 0], marks_case)),
@@ -1057,6 +1064,14 @@ fn encoding_draws_allocates_nothing_once_warm() {
             draw.submit(&[&tapes[0], &tapes[1]], lease);
             settle_service_points(draw.device());
         }
+        // The target cleared to another colour first: the triangle read after is the one of the
+        // round counted, never one a round of warming drew.
+        draw.card
+            .run(&[&draw.card.render(&[cleared(target, SECOND)])]);
+        assert!(
+            all_texels(&draw.texels(target), SECOND_TEXEL, 0),
+            "{api:?}: the target cleared before the round counted"
+        );
         let mut lease = draw.lease();
         let tapes = record(&draw, lease.pass_region());
         let mut submitted = None;
