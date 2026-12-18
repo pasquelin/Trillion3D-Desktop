@@ -10,7 +10,7 @@ use t3dd_command::{Status, codes};
 
 use super::*;
 use crate::build_time::series::{SeriesOptions, replay_arguments as series_replay};
-use crate::build_time::{CargoColor, DEFAULT_PROFILE, Measure, Options, Seed, replay_arguments};
+use crate::build_time::{CargoColor, Measure, Options, replay_arguments};
 use crate::error::{Error, Result};
 use crate::settings::{MachineWaitArgs, MachineWatchArgs};
 use crate::words::action;
@@ -1073,25 +1073,14 @@ fn an_error_of_the_tool_is_answered_with_its_status_and_its_reason() {
 #[test]
 fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
     let options = Options {
-        measure: Measure::Incremental,
         trials: std::num::NonZeroUsize::MIN,
-        profile: DEFAULT_PROFILE.to_owned(),
         // The measure reads the leaf: the replay spells out the crate it planned.
         modified_crate: None,
         allow_dependents: true,
-        build_directory: None,
-        keep_build_directory: false,
         cargo_color: CargoColor::Always,
         trial_timeout: std::num::NonZeroU64::new(30),
-        seed: Seed::None,
         cargo_arguments: vec!["--package".to_owned(), "leaf".to_owned()],
-        failed_log_lines: crate::settings::BuildTimeSettings::default().shown_log_lines(),
-        log_read_chunk_bytes: crate::settings::BuildTimeSettings::default().log_chunk()?,
-        stop_reads: crate::settings::BuildTimeSettings::default().stop_tries()?,
-        stop_read_pause: crate::settings::BuildTimeSettings::default().stop_read_pause(),
-        stop_rounds: crate::settings::BuildTimeSettings::default().stop_round_count()?,
-        #[cfg(unix)]
-        frozen_poll: crate::settings::BuildTimeSettings::default().frozen_poll()?,
+        ..crate::settings::BuildTimeSettings::default().measure_options(Measure::Incremental)?
     };
     let arguments = replay_arguments(&options, Some("leaf"), "target/b", None);
     assert_eq!(arguments["mode"], "incremental");

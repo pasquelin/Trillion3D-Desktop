@@ -1,6 +1,6 @@
 //! `dev.build_time.measure` and `dev.build_time.run_series` (`crate::build_time`).
 
-use std::num::NonZeroU64;
+use std::io;
 use std::path::PathBuf;
 
 use t3dd_command::{InvocationId, Registry, command_args, command_result, command_set};
@@ -8,8 +8,8 @@ use t3dd_command::{InvocationId, Registry, command_args, command_result, command
 use crate::build_time::series::{NAME_ARGUMENT, SeriesOptions, series_machine_settings};
 use crate::build_time::{
     ALLOW_DEPENDENTS_ARGUMENT, CARGO_ARGS_ARGUMENT, CargoColor, DEFAULT_PROFILE, MODE_ARGUMENT,
-    MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT, ProgressEvent, SEED_ARGUMENT,
-    Seed, silences_cargo,
+    MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT, Progress, ProgressEvent,
+    SEED_ARGUMENT, Seed, silences_cargo,
 };
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
@@ -200,8 +200,7 @@ impl MeasureArgs {
             Measure::Incremental,
         )?;
         only_for(self.seed.is_some(), SEED_ARGUMENT, Measure::FreshTree)?;
-        let trials = settings.timed_builds()?;
-        let log_read_chunk_bytes = settings.log_chunk()?;
+        let from_settings = settings.measure_options(measure)?;
         refuse_empty_or_home(PROFILE_ARGUMENT, &self.profile)?;
         match &self.modified_crate {
             Some(name) => refuse_empty_or_home(MODIFIED_CRATE_ARGUMENT, name)?,
@@ -258,24 +257,14 @@ impl MeasureArgs {
             .map(|directory| path_of(crate::build_time::BUILD_DIR_ARGUMENT, directory))
             .transpose()?;
         Ok(Options {
-            measure,
-            trials,
             profile: self.profile.clone(),
             modified_crate: self.modified_crate.clone(),
             allow_dependents: self.allow_dependents,
             build_directory,
             keep_build_directory: self.keep_build_dir,
-            cargo_color: settings.cargo_color.color(),
-            trial_timeout: NonZeroU64::new(u64::from(settings.trial_timeout_seconds)),
             seed,
             cargo_arguments: self.cargo_args.clone(),
-            failed_log_lines: settings.shown_log_lines(),
-            log_read_chunk_bytes,
-            stop_reads: settings.stop_tries()?,
-            stop_read_pause: settings.stop_read_pause(),
-            stop_rounds: settings.stop_round_count()?,
-            #[cfg(unix)]
-            frozen_poll: settings.frozen_poll()?,
+            ..from_settings
         })
     }
 }
@@ -421,6 +410,21 @@ pub fn measure_summary(options: &Options) -> String {
     text
 }
 
+/// Runs `run` with the progress of a measure: its lines on the standard error, its events
+/// announced to the callers of `invocation`.
+fn with_progress<R>(
+    registry: &Registry,
+    invocation: InvocationId,
+    run: impl FnOnce(&mut Progress<'_>) -> R,
+) -> R {
+    let mut lines = io::stderr();
+    let mut events = |event| announce(registry, invocation, event);
+    run(&mut Progress {
+        lines: &mut lines,
+        events: &mut events,
+    })
+}
+
 /// Says an event of a measure: emitted to `registry` for the call `invocation`.
 fn announce(registry: &Registry, invocation: InvocationId, event: ProgressEvent) {
     match event {
@@ -450,13 +454,13 @@ fn announce(registry: &Registry, invocation: InvocationId, event: ProgressEvent)
 /// The commands of the build-time measure.
 #[command_set]
 pub mod commands {
-    use std::io;
-
     use t3dd_command::{CommandError, ControlCtx, ObserveCtx, PersistCtx, Plan};
 
-    use super::{MeasureArgs, MeasureResult, SeriesArgs, SeriesResult, announce, measure_summary};
+    use super::{
+        MeasureArgs, MeasureResult, SeriesArgs, SeriesResult, measure_summary, with_progress,
+    };
+    use crate::build_time;
     use crate::build_time::series::{self, SeriesOptions};
-    use crate::build_time::{self, Progress};
     use crate::commands::{
         command_error, repository_root, start_directory, start_root, surroundings,
     };
@@ -518,14 +522,10 @@ pub mod commands {
             .map_err(|error| command_error(&error, MEASURE_FAILED))?;
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
-        let mut lines = io::stderr();
-        let mut events = |event| announce(registry, invocation, event);
-        let mut progress = Progress {
-            lines: &mut lines,
-            events: &mut events,
-        };
-        let result = build_time::run(&options, &start, &mut progress)
-            .map_err(|error| command_error(&error, MEASURE_FAILED))?;
+        let result = with_progress(registry, invocation, |progress| {
+            build_time::run(&options, &start, progress)
+        })
+        .map_err(|error| command_error(&error, MEASURE_FAILED))?;
         Ok(MeasureResult {
             result: crate::document::pretty(&result),
         })
@@ -569,14 +569,10 @@ pub mod commands {
         let site = ctx.site();
         let invocation = site.invocation();
         let registry = site.registry();
-        let mut lines = io::stderr();
-        let mut events = |event| announce(registry, invocation, event);
-        let mut progress = Progress {
-            lines: &mut lines,
-            events: &mut events,
-        };
-        let written = series::run(&asked, &start, &root, &around, &mut progress)
-            .map_err(|error| command_error(&error, SERIES_FAILED))?;
+        let written = with_progress(registry, invocation, |progress| {
+            series::run(&asked, &start, &root, &around, progress)
+        })
+        .map_err(|error| command_error(&error, SERIES_FAILED))?;
         Ok(SeriesResult {
             result: series::shown_result(&written, &root),
         })
