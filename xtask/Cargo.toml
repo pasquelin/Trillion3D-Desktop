@@ -10,7 +10,7 @@ publish.workspace = true
 # gate (work package P0). A plain `cargo build`, the build it times, leaves it out (it is
 # not a default member).
 [package.metadata.t3dd]
-chantier = "P0"
+chantier = "P1"
 design = "docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md"
 
 [dependencies]

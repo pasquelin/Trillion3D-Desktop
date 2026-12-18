@@ -1,7 +1,7 @@
 # Liste des crates du workspace — source des commandes dev.crate_skeleton.create et dev.crate_map.generate.
 # Colonnes séparées par des tabulations : nom, chantier, couche, design, type (lib|macro), description (anglais).
 # Découpage provisoire (DEC-015) : chaque design peut l'amender.
-t3dd_profiling	P0	0	docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md	lib	Tracy CPU and GPU instrumentation wrappers.
+t3dd_profiling	P1	0	docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md	lib	Tracy CPU and GPU instrumentation wrappers.
 t3dd_base	P1	0	docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md	lib	Foundation types: handles, ids, time, errors, module names and hosts.
 t3dd_math	P1	0	docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md	lib	Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions, bounding volumes, rays, colour curves and seeded sequences.
 t3dd_alloc	P1	0	docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md	lib	Global allocator, per-task arenas, typed pools, allocation-counting test allocator.

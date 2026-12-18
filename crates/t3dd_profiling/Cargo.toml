@@ -9,7 +9,7 @@ publish.workspace = true
 # Work package P0: exempt from the "validated design before code" gate (DEC-013). The
 # choices made here are recorded in docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, delivered with the P0 report.
 [package.metadata.t3dd]
-chantier = "P0"
+chantier = "P1"
 couche = 0
 design = "docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md"
 

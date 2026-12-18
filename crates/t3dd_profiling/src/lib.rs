@@ -1,7 +1,7 @@
 //! Instrumentation of the engine for the Tracy profiler: CPU zones, plots, thread names,
 //! the frame mark, and the interface of timestamped GPU zones.
 //!
-//! Work package P0. Choices recorded in `docs/design/workspace.md`.
+//! Work package P1 (born in the finished P0). Choices recorded in the workspace spec.
 //!
 //! # A build-time setting
 //!
