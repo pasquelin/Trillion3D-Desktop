@@ -190,6 +190,8 @@ impl SchedulerUpkeep {
         let slot = Arc::new(OnceLock::new());
         let filled = Arc::clone(&slot);
         let (line, page) = (self.topology.line_bytes(), self.topology.page_bytes());
+        #[cfg(test)]
+        let trial = TRIAL_READ.locked().take();
         let posted = scheduler.spawn_boxed(
             Band::Service,
             TaskTraits {
@@ -197,7 +199,14 @@ impl SchedulerUpkeep {
                 ..TaskTraits::default()
             },
             Box::new(move |_context| {
-                let read = read_topology(line, page, ratio)
+                #[cfg(test)]
+                let read = match trial {
+                    Some(topology) => Ok(topology),
+                    None => read_topology(line, page, ratio),
+                };
+                #[cfg(not(test))]
+                let read = read_topology(line, page, ratio);
+                let read = read
                     .map(|topology| (topology, read_energy_state()))
                     .map_err(|refused| refused.to_string());
                 let _first = filled.set(read);
@@ -624,6 +633,16 @@ pub(crate) fn post_pump_by(post: impl FnOnce() -> bool) -> bool {
         PUMP_POSTED.store(false, Ordering::Release);
     }
     posted
+}
+
+/// For the tests: the topology the next rereading reads, in place of the machine.
+#[cfg(test)]
+static TRIAL_READ: Mutex<Option<CpuTopology>> = Mutex::new(None);
+
+/// For the tests: the next rereading reads `topology`, in place of the machine.
+#[cfg(test)]
+pub(crate) fn trial_next_read(topology: CpuTopology) {
+    *TRIAL_READ.locked() = Some(topology);
 }
 
 /// For the tests: the topology the pump runs on, read again and refused by the scheduler.
