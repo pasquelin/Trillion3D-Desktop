@@ -305,14 +305,23 @@ fn joined<T>(handle: std::thread::JoinHandle<T>, what: &str) -> Result<T, String
         .map_err(|_| format!("{what}: the thread panicked"))
 }
 
+/// The number of the agent of the tests, the source of their calls.
+const TEST_AGENT: u32 = 7;
+
 /// The source of the connection of the tests: of the origin `link`, made by an agent, with
 /// every class granted out of confirmation; `approve` kept when `terminal` says so, which only a
 /// terminal keeps.
 fn agent_source(number: u32, terminal: bool) -> CallSource {
+    agent_source_with(number, Grants::NONE.grant_all().grant_approve(), terminal)
+}
+
+/// The source of a connection of the tests, of the origin `link`, made by an agent, with
+/// `grants`; `approve` kept when `terminal` says so.
+fn agent_source_with(number: u32, grants: Grants, terminal: bool) -> CallSource {
     CallSource::new(
         number,
         CallOrigin::Link,
-        Grants::NONE.grant_all().grant_approve(),
+        grants,
         (AuthorKind::Agent, 2),
         terminal,
     )
@@ -330,10 +339,70 @@ fn value_args(value: u32) -> String {
 
 /// A gate over `registry`, on the threads of the tool.
 fn gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
+    agent_gate_on(registry, &StdThreads)
+}
+
+/// A gate over `registry` for the agent of the tests, its router started on `threads`.
+fn agent_gate_on(registry: &Arc<Registry>, threads: &dyn ServeThreads) -> io::Result<GateHost> {
+    gate_on(registry, agent_source(TEST_AGENT, false), threads)
+}
+
+/// `token` approved by `person` through `registry`, answered at once; a failure of the test,
+/// said, when the approval is refused.
+fn approved_by_a_person(registry: &Registry, person: &mut CallSource, token: &str) -> Outcome {
+    let approve = json!({"token": token}).to_string();
+    let approved = registry
+        .call(person, CallRequest::json("confirmation.approve", &approve))
+        .ready()
+        .ok_or("an answer now")?;
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    Ok(())
+}
+
+/// The settings of a gate whose source reads and changes, out of confirmation.
+fn changing_settings() -> McpSettings {
+    McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[])
+}
+
+/// The token of the answer `asked` of a call that waits for a person; a failure of the test,
+/// said, when the call was answered otherwise or without its token.
+#[track_caller]
+fn waiting_for_a_person(asked: &Value) -> Outcome<String> {
+    assert_eq!(
+        asked["error"]["code"], "command.needs_confirmation",
+        "{asked}"
+    );
+    let token = asked["error"]["details"]["token"]
+        .as_str()
+        .ok_or_else(|| format!("a token in {asked}"))?;
+    Ok(token.to_owned())
+}
+
+/// A gate over `registry` for `source`, with the settings by default, its router started on
+/// `threads`.
+fn gate_on(
+    registry: &Arc<Registry>,
+    source: CallSource,
+    threads: &dyn ServeThreads,
+) -> io::Result<GateHost> {
     GateHost::new(
         Arc::clone(registry),
-        agent_source(7, false),
+        source,
         &McpSettings::default(),
+        threads,
+    )
+}
+
+/// A gate over `registry`, on the threads of the tool, whose source is an agent that reads and
+/// whose changes wait for a person: each call of `Control` is answered
+/// `command.needs_confirmation`.
+fn confirming_gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
+    let grants = Grants::NONE
+        .grant(Effect::Observe)
+        .under_confirmation(Effect::Control);
+    gate_on(
+        registry,
+        agent_source_with(TEST_AGENT, grants, false),
         &StdThreads,
     )
 }
@@ -523,12 +592,7 @@ fn interrupted(answer: &[u8]) -> Result<bool, serde_json::Error> {
 fn gate_host_close_answers_waiting_calls() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let (go, threads) = HeldRouter::held();
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &threads,
-    )?;
+    let gate = agent_gate_on(&registry, &threads)?;
     let queued = 3;
     let callers: Vec<_> = (0..queued)
         .map(|value| set_on_a_thread(&gate, value))
@@ -1264,39 +1328,14 @@ fn a_burst_of_waits_wakes_the_router_for_the_nearest_deadline_only() -> Outcome 
 #[test]
 fn gate_host_router_takes_an_approved_call() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    // A change waits for a person: the agent reads, its changes are confirmed.
-    let grants = Grants::NONE
-        .grant(Effect::Observe)
-        .under_confirmation(Effect::Control);
-    let source = CallSource::new(7, CallOrigin::Link, grants, (AuthorKind::Agent, 2), false);
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        source,
-        &McpSettings::default(),
-        &StdThreads,
-    )?;
+    let gate = confirming_gate(&registry)?;
     asleep_at_rest(&gate)?;
     let asked = json_of(&gate.call(&HostCall::new(LaterCommand::NAME, &value_args(3))))?;
-    assert_eq!(
-        asked["error"]["code"], "command.needs_confirmation",
-        "{asked}"
-    );
-    let token = asked["error"]["details"]["token"]
-        .as_str()
-        .ok_or("a token")?
-        .to_owned();
+    let token = waiting_for_a_person(&asked)?;
     // A person approves it, the source holding no wait: the router takes the call again all the
     // same, at the wake of the approval, and its boundary applies it.
     let mut person = t3dd_command::test_support::ordinary_interface_person();
-    let approve = json!({"token": token}).to_string();
-    let approved = registry
-        .call(
-            &mut person,
-            CallRequest::json("confirmation.approve", &approve),
-        )
-        .ready()
-        .ok_or("an answer now")?;
-    assert_eq!(approved.error_code(), None, "{approved:?}");
+    approved_by_a_person(&registry, &mut person, &token)?;
     boundary.apply(&registry, 1)?;
     assert_eq!(registry.approved_calls_to_take(), 0);
     // Its envelope, which no call waits for (its caller heard the confirmation asked), counted.
@@ -1324,12 +1363,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
         Some("command.permission_denied")
     );
     // Given to the gate, `approve` is taken from it: only a person approves.
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, true),
-        &McpSettings::default(),
-        &StdThreads,
-    )?;
+    let gate = gate_on(&registry, agent_source(TEST_AGENT, true), &StdThreads)?;
     let refused = json_of(&gate.call(&HostCall::new("confirmation.approve", &approve)))?;
     assert_eq!(
         refused["error"]["code"], "command.permission_denied",
@@ -1345,7 +1379,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
     assert_eq!(applied.origin, CallOrigin::Link.byte());
     assert_eq!(
         applied.invocation().source,
-        agent_source(7, false).id(),
+        agent_source(TEST_AGENT, false).id(),
         "the call went by the source given"
     );
     Ok(())
@@ -1686,13 +1720,7 @@ fn served_gate_on(
     router: &dyn ServeThreads,
 ) -> Outcome<(Serving, GateHost, SettingsInbox)> {
     // The source of an agent with the scopes of the settings, as the host gives it.
-    let source = CallSource::new(
-        7,
-        CallOrigin::Link,
-        settings.grants(),
-        (AuthorKind::Agent, 2),
-        false,
-    );
+    let source = agent_source_with(TEST_AGENT, settings.grants(), false);
     let gate = GateHost::new(Arc::clone(registry), source, &settings, router)?;
     let server = McpServer::new(Box::new(gate.clone()), settings);
     let inbox = server.settings_inbox();
@@ -1766,26 +1794,33 @@ fn the_least_concurrent_calls_read_is_the_least_admitted() -> Outcome {
     Ok(())
 }
 
+/// A plan B over a gate of `registry` serving one call at once, whose router has not started:
+/// call 1 deposited and applied by `boundary` (its envelope waits for the router, and the call
+/// waits for its envelope), then cancelled, and a `ping` answered after the cancellation was
+/// read (the server knows the call is cancelled). The next call is served only from the place
+/// of the cancelled one. Gives the word that starts the router, the plan B, the gate, and the
+/// lines read up to the answer of the `ping`.
+fn cancelled_in_its_place(
+    registry: &Arc<Registry>,
+    boundary: &mut Boundary,
+) -> Outcome<(Sender<()>, Serving, GateHost, Vec<Value>)> {
+    let settings = changing_settings().with_concurrent_calls(u32::try_from(least_unsigned(
+        McpSettings::CONCURRENT_CALLS,
+    )?)?)?;
+    let (go, router) = HeldRouter::held();
+    let (serving, gate, _inbox) = served_gate_on(registry, settings, &router)?;
+    serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
+    boundary.apply(registry, 1)?;
+    serving.send(&cancel(1))?;
+    serving.send(&request(2, "ping", json!({})))?;
+    let before = serving.until_answer(2)?;
+    Ok((go, serving, gate, before))
+}
+
 #[test]
 fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    // One call served at once: the next call is served only from the place of the cancelled
-    // one.
-    let settings = McpSettings::default()
-        .with_grants(&[Effect::Observe, Effect::Control], false, &[])
-        .with_concurrent_calls(u32::try_from(least_unsigned(
-            McpSettings::CONCURRENT_CALLS,
-        )?)?)?;
-    let (go, router) = HeldRouter::held();
-    let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
-    serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
-    // The call deposited and applied: its envelope waits for the router, not started, and the
-    // call waits for its envelope.
-    boundary.apply(&registry, 1)?;
-    serving.send(&cancel(1))?;
-    // Answered after the cancellation was read: the server knows the call is cancelled.
-    serving.send(&request(2, "ping", json!({})))?;
-    let before = serving.until_answer(2)?;
+    let (go, mut serving, gate, before) = cancelled_in_its_place(&registry, &mut boundary)?;
     // The envelope comes after the cancellation: handed to the call that waits in its place,
     // which gives the place back then; the server drops it, nothing written (amendment 33
     // point 11 (c)).
@@ -1814,8 +1849,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
 #[test]
 fn the_end_of_the_input_during_a_call_returns_after_its_answer() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let settings =
-        McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
+    let settings = changing_settings();
     let (mut serving, gate) = served_gate(&registry, settings)?;
     serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
     serving.end();
@@ -2043,12 +2077,7 @@ fn a_cancellation_that_needs_a_thread_more_waits_for_the_thread_there_is() -> Ou
 fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let (go, threads) = HeldRouter::held();
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &threads,
-    )?;
+    let gate = agent_gate_on(&registry, &threads)?;
     // Every place of the table taken by a call that waits for its envelope (the router not
     // started), and at least two calls more waiting for a place than the close gives places
     // back: each place given back wakes one of them, which finds the gate closed and wakes no
@@ -2109,12 +2138,7 @@ fn gate_host_refused_by_a_registry_that_wakes_another_endpoint_takes_nothing() -
         "the call is queued for the boundary"
     );
     boundary.apply(&registry, 1)?;
-    let refused = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &StdThreads,
-    );
+    let refused = gate(&registry);
     assert_eq!(
         refused.err().map(|error| error.kind()),
         Some(io::ErrorKind::AlreadyExists)
@@ -2142,12 +2166,7 @@ impl ServeThreads for NoThread {
 #[test]
 fn gate_host_whose_router_does_not_start_is_an_error() -> Outcome {
     let (registry, _boundary) = registry()?;
-    let refused = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &NoThread,
-    );
+    let refused = agent_gate_on(&registry, &NoThread);
     assert!(refused.is_err());
     // Nothing left behind: no waker installed, a gate made after it serves the registry.
     let gate = gate(&registry)?;
@@ -2178,10 +2197,8 @@ impl ServeThreads for EndsTold {
 fn the_last_handle_dropped_closes_the_gate() -> Outcome {
     let (registry, _boundary) = registry()?;
     let ended = Arc::new(AtomicBool::new(false));
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
+    let gate = agent_gate_on(
+        &registry,
         &EndsTold {
             ended: Arc::clone(&ended),
         },
@@ -2199,20 +2216,9 @@ fn the_last_handle_dropped_closes_the_gate() -> Outcome {
 #[test]
 fn a_cancelled_call_whose_envelope_comes_only_at_the_close_gets_nothing() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let settings = McpSettings::default()
-        .with_grants(&[Effect::Observe, Effect::Control], false, &[])
-        .with_concurrent_calls(u32::try_from(least_unsigned(
-            McpSettings::CONCURRENT_CALLS,
-        )?)?)?;
-    let (go, router) = HeldRouter::held();
-    let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
-    serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
-    // Deposited and applied: its envelope waits for a router that never hands it.
-    boundary.apply(&registry, 1)?;
-    serving.send(&cancel(1))?;
-    serving.send(&request(2, "ping", json!({})))?;
-    let before = serving.until_answer(2)?;
-    // The close answers the call waiting in its place; the server drops it, its place back.
+    let (go, mut serving, gate, before) = cancelled_in_its_place(&registry, &mut boundary)?;
+    // Its envelope waits for a router that never hands it: the close answers the call waiting
+    // in its place; the server drops it, its place back.
     let closing = {
         let gate = gate.clone();
         std::thread::spawn(move || gate.close())
@@ -2262,8 +2268,7 @@ fn two_closes_at_once_both_return() -> Outcome {
 #[test]
 fn a_copy_posted_while_a_call_is_in_flight_leaves_that_call_as_it_started() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let settings =
-        McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
+    let settings = changing_settings();
     let (go, router) = HeldRouter::held();
     let (mut serving, _gate, inbox) = served_gate_on(&registry, settings.clone(), &router)?;
     serving.send(&call(1, LaterCommand::NAME, json!({"value": 1})))?;
@@ -2305,12 +2310,7 @@ fn called_by_name(gate: &GateHost, args: &str) -> Result<Value, serde_json::Erro
 fn gate_host_call_again_with_its_key_runs_once() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let (go, threads) = HeldRouter::held();
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &threads,
-    )?;
+    let gate = agent_gate_on(&registry, &threads)?;
     let args = keyed_args(LaterCommand::NAME, 5, "set-five");
     let first = {
         let (gate, args) = (gate.clone(), args.clone());
@@ -2485,26 +2485,10 @@ fn a_call_again_after_a_cancelled_job_wait_waits_its_own_bound_and_cancels_alone
 #[test]
 fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let grants = Grants::NONE
-        .grant(Effect::Observe)
-        .under_confirmation(Effect::Control);
-    let source = CallSource::new(7, CallOrigin::Link, grants, (AuthorKind::Agent, 2), false);
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        source,
-        &McpSettings::default(),
-        &StdThreads,
-    )?;
+    let gate = confirming_gate(&registry)?;
     let key = "set-eight";
     let asked = called_by_name(&gate, &keyed_args(LaterCommand::NAME, 8, key))?;
-    assert_eq!(
-        asked["error"]["code"], "command.needs_confirmation",
-        "{asked}"
-    );
-    let token = asked["error"]["details"]["token"]
-        .as_str()
-        .ok_or("a token")?
-        .to_owned();
+    let token = waiting_for_a_person(&asked)?;
     // Called again while it waits for a person: no second question, a wait of its own that
     // runs out.
     let again = called_by_name(
@@ -2519,15 +2503,7 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
         std::thread::spawn(move || called_by_name(&gate, &args))
     };
     let mut person = CallSource::interface(1);
-    let approve = json!({"token": token}).to_string();
-    let approved = registry
-        .call(
-            &mut person,
-            CallRequest::json("confirmation.approve", &approve),
-        )
-        .ready()
-        .ok_or("an answer now")?;
-    assert_eq!(approved.error_code(), None, "{approved:?}");
+    approved_by_a_person(&registry, &mut person, &token)?;
     boundary.apply(&registry, 1)?;
     let answer = joined(waiting, "the answer of the call again")??;
     assert_eq!(answer["status"], "done", "{answer}");
@@ -2542,22 +2518,10 @@ fn a_call_again_of_a_call_waiting_for_a_person_waits_its_own_bound() -> Outcome 
 #[test]
 fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
     let (registry, _boundary) = registry()?;
-    let grants = Grants::NONE
-        .grant(Effect::Observe)
-        .under_confirmation(Effect::Control);
-    let source = CallSource::new(7, CallOrigin::Link, grants, (AuthorKind::Agent, 2), false);
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        source,
-        &McpSettings::default(),
-        &StdThreads,
-    )?;
+    let gate = confirming_gate(&registry)?;
     let key = "set-nine";
     let asked = called_by_name(&gate, &keyed_args(LaterCommand::NAME, 9, key))?;
-    assert_eq!(
-        asked["error"]["code"], "command.needs_confirmation",
-        "{asked}"
-    );
+    waiting_for_a_person(&asked)?;
     // No key kept any more: the key of the call waiting for a person stays in flight, and a call
     // again joins it all the same, waiting the bound it asked.
     let before = command_settings();
@@ -2593,12 +2557,7 @@ fn gate_keeping_the_least_bytes() -> Outcome<KeepingTheLeast> {
         request_keys_bytes: LEAST_KEPT_BYTES,
         ..command_settings()
     })?;
-    let gate = GateHost::new(
-        Arc::clone(&registry),
-        agent_source(7, false),
-        &McpSettings::default(),
-        &StdThreads,
-    )?;
+    let gate = gate(&registry)?;
     Ok((registry, boundary, gate))
 }
 
@@ -2862,8 +2821,7 @@ fn a_call_cancelled_before_its_boundary_leaves_at_its_marked_answer() -> Outcome
 #[test]
 fn a_marked_answer_by_the_boundary_waits_for_its_end_through_the_plan_b() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let settings =
-        McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
+    let settings = changing_settings();
     let (mut serving, gate) = served_gate(&registry, settings)?;
     serving.send(&call(1, PLAYER_ADD, json!({})))?;
     serving.end();
