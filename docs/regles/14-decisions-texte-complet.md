@@ -736,3 +736,18 @@ Questionnaire sur la recherche « ciel et météo de GTA 6 » (moteur RAGE de Ro
 | 027 perception des foules | une grille à cases triées, module de perception de P6 |
 
 Brevets relevés par la recherche, à éviter par une autre voie (DEC-332) : Take-Two US 12,263,404 (lumière rebondie du sol par carte vue d'en haut), US 11,534,688 (traces hors de la vue), US 10,685,152 (fluides sur surface 2D projetés sur le modèle).
+
+## DEC-335 — données du ciel et animation : dix réponses (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| Licences des données du ciel | libres seulement : domaine public, CC0, CC BY, MIT ; ni « non commercial » ni « partage à l'identique » ; étoiles calculées en attendant un catalogue admis |
+| 019 Q-1, Q-2, Q-5, Q-10 calcul | par lots, même format de clip du héros à la foule |
+| 019 Q-4 retard avec la physique | aucun pour le joueur et les proches ; une image pour les lointains ; réglable |
+| 019 Q-6 visibilité | bornes cuites par clip, avec marge |
+| 019 Q-7, Q-8 courbes et événements | réponse du mainteneur : « on peut faire une comparaison pour savoir si on fait mieux qu'Unreal ? » ; la recherche compare et tranche |
+| 019 Q-9, Q-18, Q-21 reciblage | à la cuisson pour la foule et les PNJ, en jeu pour les héros ; l'éditeur montre l'appariement |
+| 019 Q-11, Q-12 peau sur GPU | un seul chemin, 8 influences, pose compacte (quaternion, translation, échelle) |
+| 019 Q-14, Q-16, Q-17, Q-29 solveurs, rig, visage, sol | réponse du mainteneur : « voir sur internet ce qui est le mieux avec les dernières techniques modernes » ; la recherche tranche |
+| 019 Q-22, Q-24 séquence et clip | un seul outil ; le clip est une section de séquence, évaluée sur une copie de la scène |
+| 019 Q-25, Q-27, Q-28, Q-30, Q-31 montage | enregistrer à la cadence du moteur puis réduire les clés ; priorité par ordre des pistes ; prises = versions d'une sous-séquence ; repli CPU visible au-delà des limites GPU ; interactions à plusieurs rôles après la première version |
