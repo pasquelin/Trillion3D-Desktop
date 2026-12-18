@@ -89,6 +89,16 @@ An external source that stops beating for `frame.clock.external_timeout_periods`
 **lost**: the tracks it drove go on in real time, and `frame.status` says so. When it beats
 again, they follow it again.
 
+**Changing the mode while the simulation plays.** Set `frame.clock_mode` at any time, for
+example `setting.set frame.clock_mode lockstep`, or a dated line of a script. Each simulation
+takes the new mode at the boundary before its next group of steps: the steps of the group under
+way, `frame.sim.max_ticks_per_job` at most, end in the old mode. Nothing restarts. A simulation that passes to `lockstep`
+takes its steps per image from the phase master at once, and its first whole image comes one
+image later. A switch to `lockstep` while no output stage was ever added fails the cycle with
+`frame.lockstep_needs_output`, as a start in `lockstep` does. Under a lost external source, a
+switch to `external` goes on in real time until the source beats again. `frame.status` says
+the mode each simulation runs (`clock_mode`).
+
 ## Sleep
 
 A simulation whose steps change nothing falls asleep and costs nothing. In real time it
