@@ -395,7 +395,6 @@ mod set {
                     "wait_offline: no output whose clock is not real time yet".to_owned(),
                     "device: one device served at a time until several GPUs (lot gpu-L9)".to_owned(),
                     "package.dir: empty reads nothing until a module is given the folder of its project".to_owned(),
-                    "end of the loading: until the host calls mark_loading_done (lot porte-chargement-modules)".to_owned(),
                 ],
             }
         })

@@ -13,6 +13,7 @@
 
 mod life;
 pub(crate) mod load;
+pub(crate) mod loading;
 mod system;
 
 use std::path::{Path, PathBuf};

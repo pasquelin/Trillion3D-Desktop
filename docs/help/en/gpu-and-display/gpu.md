@@ -178,9 +178,11 @@ preparation, as a panic on its own thread does; a stop asked before the opening 
 - **Pipelines given back wake the watchers once.** At the next service point of the objects, for
   every pipeline given back since, each watcher is woken once, and `PipelineEnds::take_given_back`
   says it: a module then tries again what waited for a fallback freed or for a place in the table.
-- **The end of the loading.** `mark_loading_done` (called by the host once the scene is ready)
-  is read by a module with `loading_done()`, one load; it wakes the watchers of the ends too, so
-  that a module reads it at once.
+- **The end of the loading.** `mark_loading_done` is called by the module `gpu` itself once the
+  first window of loading of the engine closes (see *Holding the window of loading* in
+  `engine-core/modules.md`): every module that holds the window, `shader` among them, said it
+  done first. It is read by a module with `loading_done()`, one load; it wakes the watchers of the
+  ends too, so that a module reads it at once.
 
 `gpu.pipeline.status` says, beside `asked`, `ready`, `pending`, `failed` and
 `created_after_load`: `released`, the pipelines given back since the opening, and `retiring`,

@@ -114,6 +114,19 @@ their graph, posted again), and the time of the last one (`last_compile_us`). Th
 `render_graph.compile` in `module.background.list`; to stop it, give its ticket to
 `module.background.cancel`: the graph in place stays until the shape changes again.
 
+## During a loading
+
+The module holds the window of loading of the engine (see *Holding the window of loading* in
+`engine-core/modules.md`). While a window is open, it says it done once none of its outputs
+compiles or waits to; a compilation refused counts as ended (the graph before stays), and a
+compilation interrupted during the window (`module.background.cancel`, a panic) is posted again
+of itself, once per output and window. `engine.loading.status` shows how many outputs are left.
+
+Each graph that comes into place is handed to the module `shader` through the depot
+`render.shape_pipelines`, with the pipelines its passes declare, so that they are prepared at the
+loading; a graph replaced or an output closed is handed as let go. Without the module `shader`,
+nothing is handed. A `shader` started late or again receives every graph in place.
+
 ## Events
 
 | Event | When |

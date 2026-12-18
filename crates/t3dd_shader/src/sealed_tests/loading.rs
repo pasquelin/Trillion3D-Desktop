@@ -1,0 +1,436 @@
+//! The tests of the module in the window of loading of the host (`core.md` amendment 90 point 5
+//! (b), lot `porte-chargement-modules`): the modules `gpu` and `shader` hosted as a game hosts
+//! them, the first window armed as the facade arms it; the packages read by the module from its
+//! folder, its gate filled and emptied by the creations of the layer; the shapes of the render
+//! graph played by a module of the tests that posts in the same depot.
+
+use core::any::Any;
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::time::Duration;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, until_within};
+use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
+use t3dd_command::JobPriority;
+use t3dd_command::JobStep;
+use t3dd_gpu::{
+    GpuDevice, PipelineCountsReading, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased,
+};
+use t3dd_module::test_support::SilentLoadingRelay;
+use t3dd_module::{
+    LoadingDepot, LoadingPhase, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput,
+    StopContext,
+};
+use t3dd_settings::SettingSetValue;
+use t3dd_shader_package::PACKAGE_EXTENSION;
+use t3dd_tasks::{JobTraits, Scheduler, SteppedJob, TaskContext};
+
+use super::TestShaders;
+use super::load::{GPU, host_of_modules, package_of, serve};
+use crate::module::ShaderState;
+use crate::module::tests::SHADER;
+use crate::settings::ShaderPackageSettings;
+
+/// What a test of the window holds: its scheduler, its host, its world.
+pub(crate) struct Loading {
+    pub(crate) scheduler: Scheduler,
+    pub(crate) host: ModuleHost,
+    pub(crate) world: t3dd_ecs::World,
+}
+
+impl Loading {
+    /// The modules `modules` (`gpu` and `shader` among them) hosted on a scheduler of their own,
+    /// reading `extra`, their first window of loading armed: nothing served yet.
+    pub(crate) fn hosted(
+        modules: &[&'static PresentModule],
+        extra: Vec<Box<dyn SettingSetValue>>,
+    ) -> Self {
+        let Ok(topology) =
+            t3dd_topology::CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)
+        else {
+            panic!("the machine of the test");
+        };
+        let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
+            panic!("the scheduler of the test");
+        };
+        let mut host = host_of_modules(&scheduler, modules, extra);
+        host.open_first_loading(Box::new(SilentLoadingRelay));
+        let Ok(world) =
+            t3dd_ecs::test_support::test_world(t3dd_module::test_support::types_of(&host))
+        else {
+            panic!("the world of the test");
+        };
+        Self {
+            scheduler,
+            host,
+            world,
+        }
+    }
+
+    /// One point of service of the host.
+    pub(crate) fn serve(&mut self) {
+        let mut ctx = ServiceContext::main(&mut self.world);
+        serve(&mut self.host, &mut ctx);
+    }
+
+    /// Where the window of loading is.
+    pub(crate) fn phase(&self) -> LoadingPhase {
+        self.host.board().loading_phase()
+    }
+
+    /// Serves the host until `done`, at most the wait of a test: whether it came.
+    pub(crate) fn serve_until(&mut self, mut done: impl FnMut(&mut Self) -> bool) -> bool {
+        until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            if done(self) {
+                return true;
+            }
+            self.serve();
+            false
+        })
+    }
+
+    /// The device of the module `gpu`.
+    pub(crate) fn device(&self) -> Arc<GpuDevice> {
+        let Some(device) = t3dd_gpu::module_device(&self.world).and_then(|weak| weak.upgrade())
+        else {
+            panic!("the module gpu opened its device");
+        };
+        device
+    }
+
+    /// What `read` reads of the state of the module `shader`.
+    pub(crate) fn state<R>(&self, read: impl FnOnce(&ShaderState) -> R) -> R {
+        let Ok(state) = self.world.resource::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        read(&state)
+    }
+
+    /// Ends the test: every module stopped, the host dropped, the scheduler stopped.
+    pub(crate) fn end(mut self) {
+        let mut ctx = ServiceContext::main(&mut self.world);
+        self.host
+            .stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+        drop(self.host);
+        self.scheduler.stop();
+    }
+}
+
+/// The counts of the pipelines of `device`: what C-3 reads.
+pub(crate) fn counts(device: &GpuDevice) -> PipelineCountsReading {
+    device.pipeline_counts()
+}
+
+/// A folder of the test that holds the package of the test shaders, and the settings that name it
+/// as the folder of the packages of the module.
+fn package_folder(shaders: &TestShaders, name: &str) -> (TestFolder, Box<dyn SettingSetValue>) {
+    let folder = TestFolder::new(name);
+    let path: PathBuf = folder.path().join(format!("test.{PACKAGE_EXTENSION}"));
+    let Ok(()) = std::fs::write(&path, package_of(shaders).as_slice()) else {
+        panic!("the package of the test is written");
+    };
+    let settings = ShaderPackageSettings {
+        dir: Some(folder.path().to_string_lossy().into_owned()),
+        ..ShaderPackageSettings::default()
+    };
+    (folder, Box::new(settings))
+}
+
+/// What a test plays as the render graph: the values to post in the depot of the shapes, and the
+/// service of the module of the tests, asked once they are pushed.
+struct Shapes {
+    to_post: Mutex<Vec<Box<dyn Any + Send>>>,
+    service: OnceLock<ServiceRequester>,
+}
+
+impl Shapes {
+    const fn new() -> Self {
+        Self {
+            to_post: Mutex::new(Vec::new()),
+            service: OnceLock::new(),
+        }
+    }
+
+    /// Posts `value` at the next service of the module of the tests.
+    fn post(&self, value: Box<dyn Any + Send>) {
+        self.to_post.locked().push(value);
+        if let Some(service) = self.service.get() {
+            service.request();
+        }
+    }
+}
+
+/// A module of the tests that posts in the depot of the shapes, as the render graph does.
+struct ShapePoster(&'static Shapes);
+
+impl ModuleDefinition for ShapePoster {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.loading_depot_posts(SHAPE_PIPELINES_DEPOT);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let opener = context.opener();
+        let _ = self.0.service.set(opener.service_requester());
+        Ok(Box::new(PosterRunning {
+            depot: opener.loading_depot(SHAPE_PIPELINES_DEPOT)?,
+            shapes: self.0,
+        }))
+    }
+}
+
+/// The poster of the tests, running.
+struct PosterRunning {
+    depot: LoadingDepot,
+    shapes: &'static Shapes,
+}
+
+impl PreparedModule for PosterRunning {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for PosterRunning {
+    t3dd_module::trims_nothing!();
+
+    fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+        for value in self.shapes.to_post.locked().drain(..) {
+            assert!(self.depot.post(value).is_ok(), "the depot takes the shape");
+        }
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+static SHAPES: Shapes = Shapes::new();
+static POSTER: ShapePoster = ShapePoster(&SHAPES);
+static P_POSTER: PresentModule = PresentModule::new(
+    ModuleName("test_shapes"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &POSTER,
+);
+
+/// The owners of the pipelines of `loading`'s module `shader`, by pipeline.
+fn owners(loading: &Loading) -> Vec<(t3dd_gpu::PipelineId, u32)> {
+    loading.state(|state| {
+        state
+            .system
+            .pipelines()
+            .map(|line| (line.pipeline, line.owners))
+            .collect()
+    })
+}
+
+/// `shape_lists_reach_admit_shape` and `released_shape_reaches_release` (`core.md` amendment 90
+/// point 6 (b)): the list of the pipelines of a shape, posted in the depot, makes the shape an
+/// owner of each in the module `shader`; the shape let go, its pipelines lose that owner. Fault
+/// seen failing: the depot never taken, the shape never an owner.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn shape_lists_reach_admit_shape() {
+    let Some(shaders) = TestShaders::read() else {
+        return;
+    };
+    let (_folder, package) = package_folder(&shaders, "shader_shape_lists");
+    let mut loading = Loading::hosted(&[&GPU, &SHADER, &P_POSTER], vec![package]);
+    let device = loading.device_after_first_service();
+    let closed =
+        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }));
+    assert!(closed, "the first window closes");
+    let made = owners(&loading);
+    assert!(!made.is_empty(), "the inventory is made");
+    let listed: Box<[t3dd_gpu::PipelineId]> = made.iter().map(|(pipeline, _)| *pipeline).collect();
+    SHAPES.post(Box::new(ShapePipelines {
+        device: device.id(),
+        owner: SHAPE_OWNER,
+        pipelines: listed,
+    }));
+    let admitted = loading.serve_until(|loading| {
+        owners(loading)
+            .iter()
+            .zip(&made)
+            .all(|((_, now), (_, before))| *now == before + 1)
+    });
+    assert!(admitted, "each pipeline of the shape gains its owner");
+    SHAPES.post(Box::new(ShapeReleased {
+        device: device.id(),
+        owner: SHAPE_OWNER,
+    }));
+    let released = loading.serve_until(|loading| owners(loading) == made);
+    assert!(released, "the shape let go, its pipelines lose its owner");
+    drop(device);
+    loading.end();
+}
+
+/// Fixed (test): the owner of the shape of the test, under the prefix of no module.
+const SHAPE_OWNER: u64 = 0xff << 56;
+
+impl Loading {
+    /// Serves the host until the module `gpu` opened its device: the device.
+    fn device_after_first_service(&mut self) -> Arc<GpuDevice> {
+        let opened = self.serve_until(|loading| t3dd_gpu::module_device(&loading.world).is_some());
+        assert!(opened, "the module gpu opens its device");
+        self.device()
+    }
+}
+
+/// `shader_holds_until_the_gate_is_empty` (`core.md` amendment 90 point 5 (b) (iii)): while a
+/// creation of the gate has not ended, the window stays open; it closes once the gate is empty,
+/// every creation asked made before the end of the loading, and none counted after it (C-3).
+/// Fault seen failing: the module saying the window done whatever its gate, the window closed
+/// with creations pending.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn shader_holds_until_the_gate_is_empty() {
+    let Some(shaders) = TestShaders::read() else {
+        return;
+    };
+    let (_folder, package) = package_folder(&shaders, "shader_holds_gate");
+    let mut loading = Loading::hosted(&[&GPU, &SHADER], vec![package]);
+    let installed = loading.serve_until(|loading| loading.world.resource::<ShaderState>().is_ok());
+    assert!(installed, "the module shader is installed");
+    let mut seen_pending = false;
+    let closed = loading.serve_until(|loading| {
+        let pending = loading.state(|state| state.system.gate().pending());
+        seen_pending |= pending > 0;
+        match loading.phase() {
+            LoadingPhase::Closed { epoch: 1 } => {
+                assert_eq!(pending, 0, "the window closed with creations pending");
+                true
+            }
+            _ => false,
+        }
+    });
+    assert!(closed, "the first window closes");
+    assert!(
+        seen_pending,
+        "the gate held creations while the window was open"
+    );
+    let device = loading.device();
+    let marked = loading.serve_until(|_| device.loading_done());
+    assert!(marked, "the end of the loading said to the device");
+    let reading = counts(&device);
+    assert!(reading.asked > 0);
+    assert_eq!(reading.ready, reading.asked);
+    assert_eq!(
+        reading.after_load, 0,
+        "no pipeline created after the loading"
+    );
+    drop(device);
+    loading.end();
+}
+
+/// `shader_wakes_on_the_last_creation_end` (`core.md` amendment 90 point 5 (b)): the last
+/// creation that ends asks the service of the module, which says the window done: nothing else
+/// asks it. Fault seen failing: without the wake of the ends of the creations, the module never
+/// served again, the window open until the wait of the test ran out.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn shader_wakes_on_the_last_creation_end() {
+    let Some(shaders) = TestShaders::read() else {
+        return;
+    };
+    let (_folder, package) = package_folder(&shaders, "shader_wakes_end");
+    let mut loading = Loading::hosted(&[&GPU, &SHADER], vec![package]);
+    // Served only as the host serves: each module only when its service is asked.
+    let closed =
+        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }));
+    assert!(
+        closed,
+        "the ends of the creations wake the module, which ends the window"
+    );
+    loading.end();
+}
+
+/// A blocking job of the tests that holds the one worker of service until the test lets it go.
+struct Holds {
+    started: Arc<AtomicBool>,
+    release: Receiver<()>,
+}
+
+impl SteppedJob for Holds {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        self.started.store(true, Ordering::Release);
+        // Blocks until the test lets it go, or drops its sender.
+        let _ = self.release.recv();
+        JobStep::Done
+    }
+}
+
+/// Holds every worker of service of `scheduler` that a blocking work may take, by a job of the
+/// test, until the sender given back is used or dropped.
+fn hold_the_service(scheduler: &Scheduler) -> Sender<()> {
+    let (release, released) = channel();
+    let started = Arc::new(AtomicBool::new(false));
+    let job = Holds {
+        started: Arc::clone(&started),
+        release: released,
+    };
+    let traits = JobTraits {
+        priority: JobPriority::Background,
+        blocking: true,
+        indivisible: false,
+        preparation: false,
+    };
+    let Ok(_job) = scheduler.job_spawner().spawn_job(Box::new(job), traits) else {
+        panic!("the job of the test is posted");
+    };
+    let taken = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+        started.load(Ordering::Acquire)
+    });
+    assert!(taken, "the job of the test holds the worker of service");
+    release
+}
+
+/// `shader_holds_while_a_package_is_read_slowly` (`core.md` amendment 90 point 5 (b) (i)): a
+/// package whose reading is held by the test — the one worker of service that may read taken by a
+/// blocking job of the test — keeps the window open, whatever the gate, which is empty; let go,
+/// the package is read, its inventory made, and the window closes. Fault seen failing: the point
+/// (i) removed, the window closed before the package was read.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn shader_holds_while_a_package_is_read_slowly() {
+    let Some(shaders) = TestShaders::read() else {
+        return;
+    };
+    let (_folder, package) = package_folder(&shaders, "shader_holds_reading");
+    let mut loading = Loading::hosted(&[&GPU, &SHADER], vec![package]);
+    let release = hold_the_service(&loading.scheduler);
+    let opened =
+        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Open { epoch: 1 }));
+    assert!(opened, "the first window opens once every module runs");
+    for _ in 0..HELD_POINTS {
+        loading.serve();
+        assert_eq!(
+            loading.phase(),
+            LoadingPhase::Open { epoch: 1 },
+            "a package still read holds the window"
+        );
+    }
+    assert_eq!(loading.state(|state| state.system.gate().pending()), 0);
+    let Ok(()) = release.send(()) else {
+        panic!("the job of the test lets the worker go");
+    };
+    let closed =
+        loading.serve_until(|loading| matches!(loading.phase(), LoadingPhase::Closed { epoch: 1 }));
+    assert!(closed, "the package read, the window closes");
+    assert!(loading.state(|state| state.system.package_count()) > 0);
+    loading.end();
+}
+
+/// Fixed (test): the service points a test plays while a reading is held.
+const HELD_POINTS: usize = 32;

@@ -36,6 +36,7 @@ use t3dd_shader_package::{HashPart, HashedPart, PACKAGE_EXTENSION, PackageBytes,
 
 use crate::error::ShaderError;
 use crate::known::Drained;
+use crate::loading::ShaderLoading;
 use crate::recipe::PackageId;
 use crate::settings::{HostRules, SETTING_SETS, ShaderSettings};
 use crate::system::{
@@ -210,6 +211,9 @@ impl ModuleDefinition for ShaderModule {
         declared.resources(&SHADER_RESOURCES);
         declared.commands(&crate::commands::SET);
         let _ = declared.memory_account(ACCOUNT)?;
+        // The lists of the pipelines of the compiled shapes, handed by the render graph through
+        // the window of loading (`core.md` amendment 90 point 5 (b)).
+        declared.loading_depot_takes(t3dd_gpu::SHAPE_PIPELINES_DEPOT);
         Ok(declared)
     }
 
@@ -247,7 +251,14 @@ impl ModuleDefinition for ShaderModule {
             asked.push_back(Asked::load(PathBuf::from(dir)));
         }
         let pacing = Pacing::new(&settings);
+        let opener = context.opener();
+        let loading = ShaderLoading::new(
+            opener.loading_hold()?,
+            opener.loading_watch(),
+            opener.loading_depot_intake(t3dd_gpu::SHAPE_PIPELINES_DEPOT)?,
+        );
         Ok(Box::new(Prepared {
+            loading,
             state: ShaderState {
                 system,
                 idle_table: table.clone(),
@@ -280,6 +291,7 @@ impl ModuleDefinition for ShaderModule {
 
 /// The module prepared: its state, placed in the world at its installation.
 struct Prepared {
+    loading: ShaderLoading,
     state: ShaderState,
     opener: ModuleOpener,
     clock: MonotonicClock,
@@ -308,6 +320,7 @@ impl PreparedModule for Prepared {
         // creations watched.
         self.opener.request_service();
         Ok(Box::new(Running {
+            loading: self.loading,
             opener: self.opener,
             emitters: self.emitters,
             clock: self.clock,
@@ -559,6 +572,8 @@ impl<T: Copy + PartialEq> Pacing<T> {
 
 /// The module running.
 struct Running {
+    /// Its part in the window of loading: its hold, the shapes the render graph hands it.
+    loading: ShaderLoading,
     /// Held for the life of the module: its works are posted through it.
     opener: ModuleOpener,
     emitters: Emitters,
@@ -960,6 +975,13 @@ impl Running {
         reread
     }
 
+    /// The packages asked and not read yet, the one being read or hashed included: what the
+    /// window of loading waits for besides the gate (`core.md` amendment 90 point 5 (b) (i)).
+    fn readings(&self, state: &ShaderState) -> u32 {
+        let in_flight = self.pacing.reading.is_some() || self.hashing.is_some();
+        t3dd_base::saturated_u32(state.asked.len()).saturating_add(u32::from(in_flight))
+    }
+
     /// Whether the layer gave pipelines back since the last point of service: what a fallback
     /// forgotten and held, or a creation that waits for a place, waits for.
     fn take_given_back(&self) -> bool {
@@ -1089,6 +1111,9 @@ impl RunningModule for Running {
             });
         }
         self.post_reading(&mut state);
+        // The shapes compiled or let go since: admitted before the ends are read, so that a
+        // pipeline of a shape still pending enters the gate.
+        self.loading.take_shapes(&mut state.system);
         let mut changed = false;
         // A giving back is tried again only for a device served: without one, nothing gives back.
         let served = device.is_some();
@@ -1120,6 +1145,7 @@ impl RunningModule for Running {
             .pacing
             .end_of_service(now, closed, served && state.system.give_back_due());
         self.say_preparation(&state);
+        self.loading.after(&gate, self.readings(&state));
         if let Some(late_ms) = late {
             // Its fourth word names a table of the pipelines of the layer full.
             let _ = self.emitters.late.emit([
@@ -1324,4 +1350,4 @@ impl BackgroundWork for TableWork {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

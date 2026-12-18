@@ -461,7 +461,7 @@ fn idle_shader_module_does_nothing_per_image() {
 }
 
 /// The module `shader` the test hosts beside `gpu`, which it requires.
-static SHADER: t3dd_module::PresentModule = t3dd_module::PresentModule::new(
+pub(crate) static SHADER: t3dd_module::PresentModule = t3dd_module::PresentModule::new(
     MODULE_NAME,
     &["gpu"],
     t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
