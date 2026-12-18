@@ -190,6 +190,10 @@ the host holds until its answer leaves at once: its place among the calls served
 (`mcp.concurrent_calls`) is given back, and nothing more answers it. A call cancelled before it
 reached the host never reaches it.
 
+Each track where commands are played has its local player 0 from its opening, the main track
+included, and every source is bound to that player by default: a game action you call plays as
+player 0 of the track it aims at, unless the source is bound to another player.
+
 A change of players that the engine dates for a group of tracks (`play.player.add`,
 `play.player.remove` in a session whose worlds play in step) first answers `pending`, and its
 real answer comes once the change applies, at its step. The host that serves MCP does not hand
