@@ -1,5 +1,5 @@
 //! The sections of the check, one file each, and the pass that serves them
-//! (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, amendment 15, point 9): one pass over the files of the
+//! (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, amendment 15, point 9): one pass over the files of the
 //! repository, on as many threads as the machine has cores, each file read once, given to every
 //! section that reads it, then let go. No section keeps the files: the sections that need a
 //! view of the whole (the gate, the clean code) keep only what they draw from them, and conclude
@@ -490,7 +490,7 @@ mod tests {
     /// `dev.conformity.files_per_batch` sets the batches, so that batches of the whole list
     /// leave one thread; the check says the same every way. The section of the provenance,
     /// which reads no text, and the fingerprints of the package keep the passes short
-    /// (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.7).
+    /// (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.7).
     #[test]
     fn the_threads_and_the_batches_give_the_same_report() -> Result<(), String> {
         let repository = Repository::open(bench_runner::test_support::repository_root())

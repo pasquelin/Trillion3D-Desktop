@@ -2736,7 +2736,7 @@ fn compare(cases: &[&Merged], pairings: &[&Pairing]) -> (Vec<Value>, Vec<Value>)
     (out, unanswered)
 }
 
-/// Q-A4 as the demand states it (`docs/specs/P1/000-chantier/P1-bancs-preparatoires/core.md`, Q-A4), its
+/// Q-A4 as the demand states it (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/007-bancs-preparatoires-core.md`, Q-A4), its
 /// thresholds taken as given there: « reusable » stays if the rise of the memory macOS holds
 /// reclaimable covers at least this share of G, what left the footprint while staying
 /// resident...
@@ -2868,7 +2868,7 @@ fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
         .map(|c| reusable_row(c, last, c.params[fields::MODE] == Q_A4_MODE).0)
         .collect();
     json!({
-        "source": "the demand, docs/specs/P1/000-chantier/P1-bancs-preparatoires/core.md, Q-A4; its thresholds as given there",
+        "source": "the demand, docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/007-bancs-preparatoires-core.md, Q-A4; its thresholds as given there",
         "rule": "G = F - R (footprint given back less resident size given back, at the instant below); « reusable » stays if the rise of Reclaimable (/usr/bin/footprint, before the allocation to that instant) covers at least cover_share of G; otherwise the question goes up to the maintainer; moot if G is under moot_share of the memory freed. Read on the medians over the processes, mode active; idle for information",
         "cover_share": Q_A4_COVER_SHARE,
         "moot_share": Q_A4_MOOT_SHARE,
@@ -3005,7 +3005,7 @@ fn q_a2_combination(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Val
         (Some(mean), verdict)
     };
     json!({
-        "source": "the demand, docs/specs/P1/000-chantier/P1-bancs-preparatoires/core.md, « Complément 1 »; docs/design/core.md §12 (DEC-129, read with DEC-130)",
+        "source": "the demand, docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/007-bancs-preparatoires-core.md, « Complément 1 »; docs/design/core.md §12 (DEC-129, read with DEC-130)",
         "rule": "at 8 threads, for each of the eight cases of A1 of the question (16, 64, 256 and 1 024 bytes, both orders of release, batches of 1 000) and the four of A2 at four pairs: the ratio of the medians, time of version 2 over time of version 3, if beyond the noise (DEC-103), 1 if in the noise. Version 2 replaces version 3 as soon as the geometric mean of the twelve is under 1, if it does not give the memory back more slowly (A5); at 1 exactly (all in the noise), version 3 stays and is measured again; above 1, version 3 stays. The sizes count alike (a supposition: what the engine asks for is not known)",
         "read_only_if": "machine_at_rest is true in this result (DEC-129: the rule is read on the measure at rest only)",
         fields::THREADS: Q_A2_RULE_THREADS,
@@ -3234,7 +3234,7 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
         }
     }
     json!({
-        "source": "the demand, docs/specs/P1/000-chantier/P1-bancs-preparatoires/core.md, « Complément 2 » (question 11 (a), DEC-129; DEC-130)",
+        "source": "the demand, docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/007-bancs-preparatoires-core.md, « Complément 2 » (question 11 (a), DEC-129; DEC-130)",
         "rule": "a way suits if it gives back at least share of the memory freed, in footprint, at at_ms after the release (median over the processes); and « reusable » is checked as Q-A4 (at the last instant: the rise of Reclaimable covers at least 90 % of G; moot, when G is under 10 % of the memory freed, does not hold the way back); for purge-zero, also: A3 and A4 not slower beyond the noise than at the default delay. Among the ways that suit, the first in the order of question 11 (purge-zero, then nudge); if none suits, question 11 goes back to the maintainer with these figures",
         "read_only_if": "machine_at_rest is true in this result (the complements ask for a machine at rest)",
         fields::SHARE: Q_A3_BIS_SHARE,

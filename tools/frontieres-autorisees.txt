@@ -16,29 +16,29 @@
 #   t3dd_exemple    bibliotheque-enveloppee    docs/design/exemple.md
 #
 # Inscrite le 2026-11-27 par l'agent qui conduit le chantier : design validé par le
-# mainteneur (DEC-241), dossier fait (docs/specs/P2/010-gpu/spec-technique/gpu.md, §10 et son annexe : la recherche
+# mainteneur (DEC-241), dossier fait (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, §10 et son annexe : la recherche
 # sur le web, la raison qui écarte chaque piste, chaque appel natif et ce qui le tient).
 # Complétée le 2026-11-28 par l'agent qui conduit le chantier (DEC-249) : l'amendement 5 du
 # design fait envelopper aussi la vue d'AppKit, les espaces de couleur de Core Graphics et la
-# file du fil principal ; le dossier est au même endroit (docs/specs/P2/010-gpu/spec-technique/gpu.md, §10, son annexe,
+# file du fil principal ; le dossier est au même endroit (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, §10, son annexe,
 # amendement 5 : la recherche, ce qui écarte chaque piste, chaque appel natif et ce qui le tient).
 # Complétée le 2026-12-02 par l'agent qui conduit le chantier : l'amendement 15 de
-# docs/specs/P2/010-gpu/spec-technique/gpu.md (ligne 7) et l'amendement 16 de docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md font envelopper
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md (ligne 7) et l'amendement 16 de docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md font envelopper
 # aussi, sous macOS, les boutons que fait AppKit pour son plein écran, leur mise en relief au
 # survol, la fenêtre où AppKit montre sa barre en plein écran et la barre de menus lue ; aucun
-# unsafe neuf ; le dossier est dans docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md, 16.5. Lot lancé sur le mot du
+# unsafe neuf ; le dossier est dans docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md, 16.5. Lot lancé sur le mot du
 # mainteneur (« lance le full screen et je test ») ; les deux amendements restent en brouillon
 # jusqu'à son accord après son essai en fenêtre.
-t3dd_metal_bridge    Metal, QuartzCore, AppKit et UIKit (la vue ; sous macOS, sa fenêtre, ses trois boutons standard, ceux que fait AppKit pour son plein écran et leur mise en relief au survol, la fenêtre où AppKit montre sa barre en plein écran, et la barre de menus lue), Core Graphics (les espaces de couleur, et l'écran d'une fenêtre, à qui l'on demande sa carte graphique) et la file du fil principal (objc2-metal, objc2-quartz-core, objc2-app-kit, objc2-ui-kit, objc2-core-graphics, dispatch2)    docs/specs/P2/010-gpu/spec-technique/gpu.md
+t3dd_metal_bridge    Metal, QuartzCore, AppKit et UIKit (la vue ; sous macOS, sa fenêtre, ses trois boutons standard, ceux que fait AppKit pour son plein écran et leur mise en relief au survol, la fenêtre où AppKit montre sa barre en plein écran, et la barre de menus lue), Core Graphics (les espaces de couleur, et l'écran d'une fenêtre, à qui l'on demande sa carte graphique) et la file du fil principal (objc2-metal, objc2-quartz-core, objc2-app-kit, objc2-ui-kit, objc2-core-graphics, dispatch2)    docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
 # Complétée le 2026-12-08 par l'agent qui conduit le chantier : la crate-frontière neuve
 # t3dd_apple_pressure_signal (couche 0) prend la pression mémoire des systèmes d'Apple de la source
 # de la file du système, sans allocation au niveau Normal (réveils inchangés jusqu'au lot de t3dd_engine, core.md amendement 47 point 5) ; un seul unsafe (DispatchSource::new) ; le dossier
-# (recherche, sources, raison, DEC-083 et DEC-086) est dans docs/specs/P1/001-core/spec-technique/core.md, amendement 47, sur
+# (recherche, sources, raison, DEC-083 et DEC-086) est dans docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendement 47, sur
 # la décision du mainteneur du 2026-12-08 (DEC-311).
-t3dd_apple_pressure_signal    la source de pression mémoire de la file du système, sous les systèmes d'Apple (dispatch2)    docs/specs/P1/001-core/spec-technique/core.md
+t3dd_apple_pressure_signal    la source de pression mémoire de la file du système, sous les systèmes d'Apple (dispatch2)    docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
 # t3dd_unix_signal_disposition (couche 0) lit, sous les systèmes de la famille Unix, si le programme
 # qui a lancé le moteur ignore un signal (nohup, une tâche de fond d'un script), pour que l'écoute de
 # l'arrêt sur un signal ne l'écrase pas ; un seul unsafe : sigaction avec une action neuve nulle, qui
 # n'installe rien. Le dossier (recherche, sources, raison, DEC-083 et DEC-086) est dans
-# docs/specs/P1/001-core/spec-technique/core.md, amendement 53, point 12 ; inscrite par l'agent qui conduit le 2026-12-10.
-t3dd_unix_signal_disposition    la disposition d'un signal sous les systèmes de la famille Unix, lue par sigaction sans action neuve (libc)    docs/specs/P1/001-core/spec-technique/core.md
+# docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendement 53, point 12 ; inscrite par l'agent qui conduit le 2026-12-10.
+t3dd_unix_signal_disposition    la disposition d'un signal sous les systèmes de la famille Unix, lue par sigaction sans action neuve (libc)    docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md

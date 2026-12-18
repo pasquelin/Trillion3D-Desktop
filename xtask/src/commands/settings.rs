@@ -1,6 +1,6 @@
 //! `dev.setting.*`: the settings of the tooling read and written by the commands of the tool
-//! itself (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 45), the same forms as the commands `setting.*` of
-//! a host, answered by the same functions of `t3dd_settings` (docs/specs/P1/001-core/spec-technique/reglages.md, amendments
+//! itself (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 45), the same forms as the commands `setting.*` of
+//! a host, answered by the same functions of `t3dd_settings` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, amendments
 //! 52 and 54), on the registry of the tooling resolved at each call (`crate::settings::resolve`).
 //!
 //! Three sources: the declared default, the repository (`settings/project.toml` at its root,
@@ -202,7 +202,7 @@ pub mod commands {
 
     /// The writes of the settings of the tooling: judged by the host's functions, one write of
     /// the file of the repository through the storage of the tool, read back
-    /// (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 45, point 3).
+    /// (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 45, point 3).
     fn write_file(
         write: &AuthorWrite<'_>,
         result: &mut FileWritten,
@@ -246,7 +246,7 @@ pub mod commands {
     /// line changed, every entry refused, the state of the settings `keys` written, the warnings
     /// of what does not act (`warn`); `setting.written_not_applied` when an entry written is
     /// refused once read back, the line kept in the file, as `setting.project.set` answers
-    /// (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 45, point 3 (4) and (5)).
+    /// (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 45, point 3 (4) and (5)).
     pub(crate) fn answer_read_back(
         before: &SettingsRegistry,
         (after, refused): (&SettingsRegistry, &Refused),

@@ -28,7 +28,6 @@ of the workspace in one go.
 | `dev.crate_skeleton.create` | make the crates of `tools/crates.tsv` that do not exist yet, empty |
 | `dev.conformity.check` | check the rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code |
 | `dev.crate_map.generate` | write the map of the crates, `docs/regles/crates.md`, from `tools/crates.tsv` |
-| `dev.spec_index.generate` | write the index of the specs and the head of the specs of P1 from the specs |
 | `dev.setting.describe` | give the schema of the settings of the tooling, or its fingerprint |
 | `dev.setting.list` | list the settings of the tooling, a page at a time, each with its value and where it comes from |
 | `dev.setting.source.list` | give each source of a value of a setting of the tooling, and the one that wins |
@@ -1127,7 +1126,7 @@ section of a design that justifies it:
 
 ```toml
 [package.metadata.t3dd.platform-features]
-metal-capture = { platforms = ["macos"], design = "docs/specs/P2/010-gpu/spec-technique/gpu.md#4.2" }
+metal-capture = { platforms = ["macos"], design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md#4.2" }
 ```
 
 `platforms` takes `macos`, `linux` and `windows`. Every feature without a mark is built and
@@ -2146,27 +2145,11 @@ text is the template `tools/conformity/templates/crate-map.md`: change the templ
 map. The file is written only when it differs, through a file beside it renamed over it, so it
 is never left half written; the version it replaces stays in the history of git. The command
 answers `unchanged` when the map was already up to date. The work packages are those of the
-briefs of the plan that git follows, `docs/specs/000-etudes/suivi/P<number><letters>-….md`, in the order of their
+briefs of the plan that git follows, `docs/specs/000-suivi/P<number><letters>-….md`, in the order of their
 numbers, then of their letters: a work package added to the plan needs no change of the
 generator. A work package without a brief, or a layer outside the six, is refused. The heading
 of each layer is one constant, which the check of the crate graph reads too. When the map cannot
 be made or written, the command fails with `dev.crate_map.generate_failed`.
-
-## Write the index of the specs: `dev.spec_index.generate`
-
-```
-cargo xtask call dev.spec_index.generate
-```
-
-It writes `docs/specs/000-etudes/index-des-etudes.md`, the index of the specs, and `docs/specs/P1/001-core/etude-reference.md`, the head
-of the specs of P1, from the specs themselves: for each spec, its work package, the prefix of
-its defects, how many defects, how many serious, its requirements, its questions, its
-assertions to check and its words; the defects that cite each default D1 to D16; and the
-serious defects of the specs of P1. The specs it lists, in their order, are those of
-`tools/conformity/templates/spec-order.txt`; its fixed texts are the templates `spec-index.md`
-and `spec-head.md` beside it. A spec of the list that is absent is refused. Each file is written
-only when it differs, as the map is. When the index or the head cannot be made or written, the
-command fails with `dev.spec_index.generate_failed`.
 
 ## Run every check: `tools/check.sh`
 

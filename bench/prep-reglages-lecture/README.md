@@ -1,10 +1,10 @@
 # Banc — prep-reglages-lecture
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé pour `docs/specs/P1/001-core/spec-technique/reglages.md` (T-REG-5, §3.9, §3.19, §8, §12) par la seconde
-passe du 2026-11-18 (`docs/specs/P1/000-chantier/P1-bancs-preparatoires/reglages.md`, « Seconde passe
+porte »), demandé pour `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (T-REG-5, §3.9, §3.19, §8, §12) par la seconde
+passe du 2026-11-18 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/020-bancs-preparatoires-reglages.md`, « Seconde passe
 (2026-11-18) : `bench/prep-reglages-lecture/` (T-REG-5) » : la demande fait foi ; ligne du banc
-dans `docs/specs/P1/000-chantier/P1-lots.md` §1.8). Il ne mesure que la bibliothèque standard et une bibliothèque
+dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8). Il ne mesure que la bibliothèque standard et une bibliothèque
 tierce, `arc-swap` ; il ne contient aucune logique du moteur et n'entre dans aucune crate. La
 copie publiée y est **modélisée** : un champ ordinaire d'une structure, comme le design la décrit
 (§12) ; ce n'est pas le code du moteur, qui n'existe pas encore.

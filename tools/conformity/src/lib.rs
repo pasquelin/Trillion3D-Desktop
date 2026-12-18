@@ -1,4 +1,4 @@
-//! The conformity check of the repository (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, §15.7), in seven
+//! The conformity check of the repository (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, §15.7), in seven
 //! sections:
 //!
 //! 1. provenance: no C, C++ or file of the studied engine, and no symbolic link git follows;
@@ -25,7 +25,6 @@ pub mod maintainer_rules;
 mod repository;
 mod rust_source;
 mod sections;
-pub mod spec_index;
 mod text;
 pub mod toml_document;
 pub mod vocabulary_patterns;
@@ -169,7 +168,7 @@ pub struct Report {
 
 /// Setting default (dev.conformity.threads): how many threads read the files, 0, one per core
 /// the machine has, read where it runs. Set it to 1 while a bench holds the machine
-/// (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` §15.7). The program, which depends on nothing
+/// (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` §15.7). The program, which depends on nothing
 /// of the engine, writes it here; the declaration of the setting in the tool reads it.
 pub const DEFAULT_THREADS: usize = 0;
 

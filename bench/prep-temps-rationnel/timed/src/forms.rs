@@ -1,5 +1,5 @@
 //! The formulas the bench times and checks, written from the sentences of the design
-//! (`core.md` §3.13) and of the demand (`docs/specs/P1/000-chantier/P1-bancs-preparatoires/core.md`, « Banc neuf
+//! (`core.md` §3.13) and of the demand (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/007-bancs-preparatoires-core.md`, « Banc neuf
 //! — `bench/prep-temps-rationnel/` »): the instant of the image or step `k`, and the image that
 //! holds an instant, for a rate of `num / den` images per second. The shortest reference loops
 //! (`reference_*`), the same for every part; never the code of an engine crate.

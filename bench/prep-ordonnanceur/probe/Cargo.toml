@@ -16,7 +16,7 @@ publish = false
 
 [workspace]
 
-# The versions of the demand (docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md), pinned.
+# The versions of the demand (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md), pinned.
 [dependencies]
 gdt-cpus = { version = "=0.2606.1", default-features = false }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }

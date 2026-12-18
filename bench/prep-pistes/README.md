@@ -1,9 +1,9 @@
 # Banc — prep-pistes
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par `docs/specs/P1/006-monde/spec-technique/scene.md` (§3.20, §12) et par l'étude
-`docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` (§9.4, §12, banc B4), décidé par DEC-181. La fiche
-fait foi : `docs/specs/P1/000-chantier/P1-bancs-preparatoires/scene.md`, « Banc neuf — `bench/prep-pistes/` ». Il
+porte »), demandé par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.20, §12) et par l'étude
+`docs/specs/000-etudes/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (§9.4, §12, banc B4), décidé par DEC-181. La fiche
+fait foi : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/021-bancs-preparatoires-scene.md`, « Banc neuf — `bench/prep-pistes/` ». Il
 ne mesure que la bibliothèque standard et trois bibliothèques tierces (`toml_parser`, `ryu`,
 `zmij`) ; l'évaluateur de courbes est écrit dans le banc, sans code du moteur, comme prototype
 de mesure. Aucun design de P1 n'est validé.

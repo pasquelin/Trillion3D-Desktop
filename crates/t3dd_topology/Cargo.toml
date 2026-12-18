@@ -11,8 +11,8 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 0
-design = "docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md"
-# Part of the foundation (docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md §3.2): every thread the engine makes
+design = "docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md"
+# Part of the foundation (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md §3.2): every thread the engine makes
 # is placed by what this crate reads.
 kind = "socle"
 # t3dd_base is public: the probe reads a `MonotonicClock` and gives `NanoDuration`s, a
@@ -29,7 +29,7 @@ public-deps = ["t3dd_base"]
 # the two barriers of the rule, `cfg(any(test, all(feature = "test-support", debug_assertions)))`.
 test-support = []
 
-# Each lot of docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md adds the lines of the dependencies its code
+# Each lot of docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md adds the lines of the dependencies its code
 # starts to use, with their targets from §10 (DEC-234, amendment 2), and names in
 # `public-deps` those its interface shows. Lot L1: the foundation types, and the readings
 # of each system below, none of them seen through the interface. The foundation's types
@@ -38,7 +38,7 @@ test-support = []
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_math = { path = "../t3dd_math" }
-# The readings of the system the foundation shares (docs/specs/P1/001-core/spec-technique/core.md amendment 36 point 3):
+# The readings of the system the foundation shares (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 36 point 3):
 # the kernel keys of the levels of cores and their caches on the systems of Apple, and the
 # control groups of the process under Linux and Android, found as the memory finds them.
 t3dd_alloc = { path = "../t3dd_alloc" }

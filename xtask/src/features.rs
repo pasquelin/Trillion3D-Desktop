@@ -55,7 +55,7 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 /// (DEC-142: a path that does not run on the machine is compiled at each check). The selection
 /// `socle` compiles the libraries of the foundation only, so a crate of the foundation with such
 /// code is here too. Among them, the Metal layer, whose surface takes a view of UIKit there
-/// (docs/specs/P2/010-gpu/spec-technique/gpu.md §12, the criterion that the UIKit path compiles), the model of the GPU
+/// (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §12, the criterion that the UIKit path compiles), the model of the GPU
 /// layer, whose column of realizations is Metal on every system of Apple, and the external
 /// entry point of a host, which reads its system's limits through `sysctl` there. A test of the
 /// tool holds the list to exactly the crates of the engine that name one of those systems, and
@@ -163,7 +163,7 @@ const CONDITION_OPTION: &str = "--cfg";
 const DENY_OPTION: &str = "--deny";
 
 /// The condition of compilation the analysis for the web sets, and nothing else sets
-/// (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 17). In this analysis a crate of the web
+/// (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 17). In this analysis a crate of the web
 /// target is compiled for the host too, when a crate of macros depends on it; code the web
 /// target never compiles states under it that it expects what the lists refuse. Declared once,
 /// in the lints of the workspace's manifest.
@@ -744,7 +744,7 @@ mod tests {
                 "gpu",
                 "[features]\nmetal = []\nplain = []\n\
                  [package.metadata.t3dd.platform-features]\n\
-                 metal = { platforms = [\"macos\"], design = \"docs/specs/P2/010-gpu/spec-technique/gpu.md#4\" }\n",
+                 metal = { platforms = [\"macos\"], design = \"docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md#4\" }\n",
             ),
         );
         directory.write("gpu/src/lib.rs", "");

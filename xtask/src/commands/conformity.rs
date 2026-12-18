@@ -1,6 +1,6 @@
-//! `dev.conformity.check`, `dev.crate_map.generate` and `dev.spec_index.generate`: the check of
-//! the rules of the project and the two generators of development documents, whose logic lives
-//! in the conformity package (`conformity_check`, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.7), which depends
+//! `dev.conformity.check` and `dev.crate_map.generate`: the check of
+//! the rules of the project and the generator of the map of the crates, whose logic lives
+//! in the conformity package (`conformity_check`, docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.7), which depends
 //! on nothing of the engine; the step `conformity` of `tools/check.sh` runs its binary.
 
 use std::fs;
@@ -237,10 +237,6 @@ pub mod commands {
         /// The map of the crates could not be made or written.
         pub CRATE_MAP_FAILED = "dev.crate_map.generate_failed"
     );
-    t3dd_base::error_code!(
-        /// The index or the head of the specs could not be made or written.
-        pub SPEC_INDEX_FAILED = "dev.spec_index.generate_failed"
-    );
 
     /// Check the repository against the rules of the project.
     ///
@@ -342,41 +338,6 @@ pub mod commands {
             ..Plan::default()
         })
     }
-
-    /// Write the index of the specs and the head of the specs of P1 from the specs.
-    ///
-    /// The files are `docs/specs/README.md` and `docs/specs/core.md`. The index counts, per
-    /// spec, its defects, the serious ones, its requirements, its questions, its assertions to
-    /// check and its words, and the defects that cite each default D1 to D16; the head gathers
-    /// the serious defects of the specs of P1. Each file is written only when it differs: the
-    /// command answers `unchanged` when neither does.
-    #[command(name = "dev.spec_index.generate", effect = persist, phase = immediate,
-              scope = global, idempotent, errors(SPEC_INDEX_FAILED), example(args = "{}"))]
-    pub fn spec_index(
-        _args: &NoArgs,
-        result: &mut GeneratedFiles,
-        _ctx: &mut PersistCtx<'_>,
-    ) -> HandlerResult {
-        let root = start_root()?;
-        let files = conformity_check::spec_index::generate(&root)
-            .map_err(|error| command_error(&failed(&error), SPEC_INDEX_FAILED))?;
-        *result = write_generated(&root, &files)
-            .map_err(|error| command_error(&error, SPEC_INDEX_FAILED))?;
-        Ok(applied(result))
-    }
-
-    /// What `dev.spec_index.generate` would do.
-    #[plan]
-    pub fn spec_index_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(Plan {
-            summary: format!(
-                "writes {} and {} from the specs when they differ",
-                conformity_check::spec_index::SPEC_INDEX,
-                conformity_check::spec_index::SPEC_HEAD
-            ),
-            ..Plan::default()
-        })
-    }
 }
 
 #[cfg(test)]
@@ -398,7 +359,7 @@ mod tests {
         }))
     }
 
-    /// The two generators, written by the writer of the commands: written when the content
+    /// The generator, written by the writer of the commands: written when the content
     /// changes, `unchanged` when it does not, and no temporary file left, even when the write
     /// or the rename fails (review of LT4, zone D).
     #[test]
@@ -406,23 +367,21 @@ mod tests {
         // The root of the repository this tool lies in: the generators read its files.
         let root = bench_runner::test_support::repository_root();
         let map = conformity_check::crate_map::generate(root).map_err(|error| failed(&error))?;
-        let [index, head] =
-            conformity_check::spec_index::generate(root).map_err(|error| failed(&error))?;
-        let files = [(conformity_check::crate_map::CRATE_MAP, map), index, head];
+        let files = vec![(conformity_check::crate_map::CRATE_MAP, map)];
         let directory = TemporaryDirectory::create("generated");
         for (path, _) in &files {
             directory.write(path, "former\n");
         }
         let first = write_generated(directory.path(), &files)?;
-        assert_eq!(first.written.len(), 3);
+        assert_eq!(first.written.len(), files.len());
         assert!(first.unchanged.is_empty());
         let second = write_generated(directory.path(), &files)?;
         assert!(second.written.is_empty());
-        assert_eq!(second.unchanged.len(), 3);
+        assert_eq!(second.unchanged.len(), files.len());
         for (path, text) in &files {
             assert_eq!(&directory.read(path)?, text);
         }
-        assert!(!temporary_left(&directory, "docs/specs")?);
+        assert!(!temporary_left(&directory, "docs/regles")?);
         // A write that cannot be made (no folder), or a rename over a folder, leaves nothing.
         assert!(write_generated(directory.path(), &[("absent/a.md", "x".to_owned())]).is_err());
         std::fs::create_dir_all(directory.path().join("docs/folder.md/inner")).map_err(

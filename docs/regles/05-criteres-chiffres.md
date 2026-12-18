@@ -129,7 +129,7 @@ détail lointains changent l'image, et en P10.
 | C-S2 chargement < 2 s |  |  |  |  |  |  | — | ● |  | ● |  | — | — | — |  |  |  | — |  | — | — |  | — |
 | CMP-1 à CMP-3 |  |  |  | ● |  | ● | ● | ● | ● | ● |  | ● | — | — |  |  |  | — |  | — | — | ● | — |
 
-Les chantiers P3d, P6c, P6d, P6e, P8c, P9b, P9c et P11 reprennent les critères que leur brief dans `docs/specs/000-etudes/suivi/` liste sous « Critères mesurés » ; « — » : le brief n'en donne pas.
+Les chantiers P3d, P6c, P6d, P6e, P8c, P9b, P9c et P11 reprennent les critères que leur brief dans `docs/specs/000-suivi/` liste sous « Critères mesurés » ; « — » : le brief n'en donne pas.
 
 P3b mesure C-5 sur l'interface immobile et sur l'éditeur au repos, et C-6 sur la vue 3D
 placée dans l'éditeur (DEC-039). P3c remesure C-S1, CMP-1 et CMP-2 avec l'image complète.

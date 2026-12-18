@@ -1,8 +1,8 @@
 # Banc — prep-commandes-reveil
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), banc 1 de la demande de l'architecte de `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`
-(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md`, qui fait foi). Il ne mesure que des
+porte »), banc 1 de la demande de l'architecte de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`, qui fait foi). Il ne mesure que des
 bibliothèques tierces et des appels de la plateforme ; aucune logique du moteur, aucune
 crate.
 
@@ -16,7 +16,7 @@ crate.
 
 **Résultats publiés** : `bench/resultats/P1/prep-commandes-reveil.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`, machine pas au repos), dépouillé dans
-`docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md`, « Dépouillement des bancs 1 et 2 ». Ses
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`, « Dépouillement des bancs 1 et 2 ». Ses
 chiffres valent pour la machine de mesure de ce jour-là seulement : elle n'est pas une machine
 de référence (DEC-148), et aucun chiffre d'une plateforme ne vaut pour une autre.
 
@@ -273,8 +273,8 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 
 ## Remesures (troisième passe)
 
-Demandées avant la porte de `commandes.md` (`docs/specs/P1/000-chantier/P1-lots.md` §1.8 ; fiche
-`docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md`, « Ce qui reste à mesurer » ; questions 1 et 5
+Demandées avant la porte de `commandes.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8 ; fiche
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`, « Ce qui reste à mesurer » ; questions 1 et 5
 du §13 du design) : les p99 à 60 Hz, la série de contrôle en `standard`, au calme, et une série
 « cœurs saturés » avec le réveillé en `standard`. Chaque commande se lance seule sur la machine,
 depuis un terminal au premier plan, à la racine du dépôt, sur un commit, l'arbre propre, sans

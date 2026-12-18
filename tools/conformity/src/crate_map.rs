@@ -6,7 +6,6 @@
 use std::fs;
 use std::path::Path;
 
-use crate::layout::{MARKDOWN_EXTENSION, has_extension};
 use crate::repository::followed_under;
 use crate::text::numbered_lines;
 
@@ -28,10 +27,12 @@ pub const MAP_LAYER_HEADING: &str = "### Couche ";
 const TEMPLATE: &str = include_str!("../templates/crate-map.md");
 
 /// The folder of the specs, which holds a folder per work package, and in it its brief:
-/// `P<number><letters>/000-chantier/P<number><letters>-….md`.
+/// `P<number>-<name>/000-presentation-du-chantier/<NNN>-chantier-<name>.md`.
 const PLAN: &str = "docs/specs";
 /// The folder of a work package that holds its brief.
-const BRIEF_FOLDER: &str = "000-chantier/";
+const BRIEF_FOLDER: &str = "000-presentation-du-chantier/";
+/// What the name of the brief of a work package holds, in that folder: `001-chantier-<name>.md`.
+const BRIEF_NAME: &str = "-chantier-";
 /// What starts the name of a brief, before the number of its work package; a brief is a file of
 /// Markdown.
 const BRIEF_PREFIX: &str = "P";
@@ -54,9 +55,8 @@ const LAYERS: &[&str] = &[
 const TABLE_COMMENT: &str = "#";
 
 /// The work packages of the repository at `root`, in the order of the plan: those its briefs
-/// name, each in the folder of its work package under `docs/specs/` (`P3d/000-chantier/P3d-personnages.md`
-/// names `P3d`), by their number, then their
-/// letters. The briefs are the files git follows that lie on the disk: a draft not added names
+/// name, each in the folder of its work package under `docs/specs/` (`P3-…/000-presentation-du-chantier/001-chantier-editeur.md`
+/// names `P3`), by their number. The briefs are the files git follows that lie on the disk: a draft not added names
 /// no work package, nor does a brief removed from the disk whose removal git has not yet been
 /// given. Unlike the check, which also reads the files git would follow, a file git does not
 /// follow counts not. A work package the table names outside them is an error.
@@ -74,9 +74,12 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
             .strip_prefix(PLAN)
             .and_then(|rest| rest.strip_prefix('/'))
             .and_then(|rest| rest.split_once('/'))
-            .and_then(|(_, file)| file.strip_prefix(BRIEF_FOLDER))
-            .filter(|file| !file.contains('/'));
-        if let Some((number, work_package)) = name.and_then(brief_work_package) {
+            .and_then(|(family, file)| {
+                file.strip_prefix(BRIEF_FOLDER)
+                    .filter(|file| !file.contains('/') && file.contains(BRIEF_NAME))
+                    .map(|_| family)
+            });
+        if let Some((number, work_package)) = name.and_then(family_work_package) {
             found.push((number, work_package.to_owned()));
         }
     }
@@ -88,17 +91,13 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
         .collect())
 }
 
-/// The work package a brief of the plan named `name` is for, with its number: `P`, digits,
-/// small letters, then `-` and the rest of a name ending in `.md`.
-fn brief_work_package(name: &str) -> Option<(u32, &str)> {
-    let (work_package, rest) = name.split_once('-')?;
-    let after = work_package.strip_prefix(BRIEF_PREFIX)?;
-    let count = after.bytes().take_while(u8::is_ascii_digit).count();
-    let number = after.get(..count)?.parse().ok()?;
-    let letters = after.get(count..)?;
-    (letters.bytes().all(|byte| byte.is_ascii_lowercase())
-        && has_extension(rest, MARKDOWN_EXTENSION))
-    .then_some((number, work_package))
+/// The work package of the family folder `family` (`P<number>-<what it holds>`), with its number:
+/// `P` then digits only, before the first `-`.
+fn family_work_package(family: &str) -> Option<(u32, &str)> {
+    let family = family.split_once('-').map_or(family, |(head, _)| head);
+    let number = family.strip_prefix(BRIEF_PREFIX)?;
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| number.parse().ok().map(|number| (number, family)))?
 }
 
 /// Why a file cannot be generated.

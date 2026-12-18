@@ -189534,7 +189534,7 @@
         }
       ],
       "rule": "G = F - R (footprint given back less resident size given back, at the instant below); « reusable » stays if the rise of Reclaimable (/usr/bin/footprint, before the allocation to that instant) covers at least cover_share of G; otherwise the question goes up to the maintainer; moot if G is under moot_share of the memory freed. Read on the medians over the processes, mode active; idle for information",
-      "source": "the demand, docs/specs/P1/000-chantier/P1-bancs-preparatoires/core.md, Q-A4; its thresholds as given there",
+      "source": "the demand, docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/007-bancs-preparatoires-core.md, Q-A4; its thresholds as given there",
       "variant": "mimalloc3",
       "why_no_ruling": null
     },

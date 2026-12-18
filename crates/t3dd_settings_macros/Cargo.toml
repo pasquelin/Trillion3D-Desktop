@@ -14,10 +14,10 @@ proc-macro = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/specs/P1/001-core/spec-technique/reglages.md"
+design = "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md"
 
 # The analysis of the syntax, with the helpers the crates of macros share (`t3dd_macro_support`,
-# docs/specs/P1/008-modules-et-build/spec-technique/workspace.md amendment 33), and nothing of the engine (docs/specs/P1/001-core/spec-technique/reglages.md
+# docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md amendment 33), and nothing of the engine (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md
 # §10, §14 lot L2): the expansion names `t3dd_settings` and `t3dd_reflect`, which a crate that declares
 # settings depends on, and `t3dd_base` for a default `by_host` (amendment 11, point 4). No
 # dependency for the tests either: `t3dd_settings` depends on this crate, and the graph of

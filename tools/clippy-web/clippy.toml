@@ -1,5 +1,5 @@
 # Configuration of the analysis of the crates the web target compiles
-# (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, §15.18). `dev.target.check` (selection `web`) points the analysis
+# (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.18). `dev.target.check` (selection `web`) points the analysis
 # at this directory, which takes precedence over any other configuration of it, and refuses
 # the two lints below.
 #

@@ -49,18 +49,18 @@ Identifiants stables `PIL-1` à `PIL-13`, à citer dans les designs et les rappo
 ## Où cela vit dans le plan
 
 - Le socle (registre de commandes, schémas, terminal, serveurs MCP et UTCP) est conçu en
-  **P1**, dans `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`, avec sa propre porte STOP. Il doit exister
+  **P1**, dans `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, avec sa propre porte STOP. Il doit exister
   avant tout autre système, puisque chacun y enregistre ses actions.
 - Chaque chantier suivant ajoute ses commandes et vérifie la parité.
 - **P3b** (premier éditeur) et **P8** (éditeur complet, mode Play) s'appuient dessus :
   le système d'annulation, puis le protocole éditeur ↔ process de jeu, transportent des
   commandes.
-- La spec de référence côté de l'app de référence est `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md` : elle
+- La spec de référence côté de l'app de référence est `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` : elle
   décrit ce qu'UE expose à la console, aux scripts et aux API distantes, et ses trous.
 
 ## Ce que fait l'app de référence, et pourquoi cela ne suffit pas
 
-Constats de `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md` et `docs/specs/P3b/009-editeur/etude-reference.md` :
+Constats de `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` et `docs/specs/000-etudes/009-editeur/etude-reference.md` :
 
 - l'app de référence embarque un serveur MCP, mais c'est un greffon expérimental, réservé à
   l'éditeur, adossé à un registre d'outils qui ne couvre qu'une partie des actions.

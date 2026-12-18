@@ -4,7 +4,7 @@
 # fichiers compilés dans son build livré, celui du programme seul). Règle : jamais un essai ni une
 # aide d'essai dans le livré, sauf les mires (décision du mainteneur du 2026-12-12 ;
 # docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre crates » ;
-# docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendement 46).
+# docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendement 46).
 #
 # Colonnes séparées par des tabulations : sorte, nom, raison (anglais). Une ligne qui ne nomme plus
 # rien du workspace est refusée par `dev.crate_graph.check` (une option qu'aucun membre ne déclare,

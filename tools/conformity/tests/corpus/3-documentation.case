@@ -122,7 +122,7 @@ see {home}/ann/x
 const P: &str = "{home}/ann/x";
 
 ### case a-local-path-in-a-study | tool: 3,4 | change: a study of Trillion3D carries its note | report: studies
-=== docs/specs/P1/001-x/etudes/trillion3d-x.md
+=== docs/specs/000-etudes/001-x/002-etudes-trillion3d-x.md
 # Study
 
 see {home}/ann/x
@@ -132,13 +132,13 @@ see {home}/ann/x
 the folder {home}/ holds the homes
 
 ### case a-code-block-in-a-spec | tool: 3
-=== docs/specs/P1/001-more/etude-reference/a.md
+=== docs/specs/000-etudes/001-more/002-etude-reference-a.md
 ```
 x
 ```
 
 ### case an-identifier-of-the-studied-form-is-a-warning | tool: -
-=== docs/specs/P1/001-more/etude-reference/a.md
+=== docs/specs/000-etudes/001-more/002-etude-reference-a.md
 the type FAbcd, and {identifier-allowed:0}
 
 ### case a-local-path-that-ends-a-text | tool: 3 | change: a home followed by a quote or by the end of the line is a local path (review of LT4, F8) | report: local-paths

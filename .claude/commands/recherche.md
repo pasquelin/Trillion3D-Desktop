@@ -8,7 +8,7 @@ Sujet et questions : $ARGUMENTS
 Confie le travail au sous-agent `recherche` (modèle `sonnet`), avec cette consigne :
 
 > Tu es l'agent de recherche et développement de Trillion3D Desktop. Lis `AGENTS.md` et
-> `docs/regles/agents/recherche.md`. Écris `docs/references/etude-<sujet>.md` : l'état de l'art du
+> `.claude/agents/recherche.md`. Écris `docs/references/etude-<sujet>.md` : l'état de l'art du
 > sujet sur internet (publications, moteurs, code ouvert et licences, bancs publiés), ce qui
 > fera de nous les meilleurs, ce que les designs écrits doivent prévoir, où le reste se range
 > dans le plan, les bancs de préparation à écrire, et ce qui n'est pas vérifié. N'écris rien
@@ -22,4 +22,4 @@ avance en parallèle.
 
 Quand l'étude est écrite : lance `tools/check.sh conformity`, relis les dix recommandations,
 pose au mainteneur, par un questionnaire, les choix qui lui reviennent, inscris les décisions
-dans `docs/specs/000-etudes/suivi/decisions.md`, et confie aux architectes ce que les designs doivent prévoir.
+dans `docs/specs/000-suivi/052-decisions.md`, et confie aux architectes ce que les designs doivent prévoir.

@@ -3,11 +3,11 @@
 > **Document d'autorité.** Texte du mainteneur, repris tel quel (seule la mise en forme
 > des tableaux a été restaurée). Tous les autres documents du dépôt le précisent sans
 > le contredire. En cas de conflit entre ce texte et une décision du mainteneur,
-> la décision l'emporte (`docs/specs/000-etudes/suivi/decisions.md`) ; celles qui contredisent un MUST de ce
+> la décision l'emporte (`docs/specs/000-suivi/052-decisions.md`) ; celles qui contredisent un MUST de ce
 > texte sont inscrites ci-dessous.
 >
 > `<MACHINE_REF>` est résolu dans `docs/regles/08-machine-de-reference.md`.
-> Les décisions prises depuis sont consignées dans `docs/specs/000-etudes/suivi/decisions.md`.
+> Les décisions prises depuis sont consignées dans `docs/specs/000-suivi/052-decisions.md`.
 >
 > **Amendements du mainteneur, postérieurs à ce texte et qui l'emportent sur lui :**
 >
@@ -373,5 +373,5 @@ commande et le commit.
    mesure du temps de build).
 2. Lire Core (containers, mémoire, TaskGraph, threading) et la boucle de frame du
    moteur.
-3. Rédiger `docs/specs/P1/001-core/etude-reference.md` et `docs/specs/P1/001-core/spec-technique/core.md`.
+3. Rédiger `docs/specs/000-etudes/001-core/etude-reference.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.
 4. **STOP** : me soumettre le design de P1 avant toute implémentation.

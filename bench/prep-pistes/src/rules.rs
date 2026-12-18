@@ -1,5 +1,5 @@
 //! The reading of the figures, by the rules of the demand written before the measure
-//! (`docs/specs/P1/000-chantier/P1-bancs-preparatoires/scene.md`, « Banc neuf — `bench/prep-pistes/` »; README.md,
+//! (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/021-bancs-preparatoires-scene.md`, « Banc neuf — `bench/prep-pistes/` »; README.md,
 //! « Règles de décision »): the statistics of each case, the forms of the time read against each
 //! other by the shared noise rule, the share of an image's period, and the round trip.
 

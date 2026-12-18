@@ -1,7 +1,7 @@
 //! The files of the repository the check reads: those git follows and those it would follow
 //! (`git ls-files`, the ignored files left out). The list keeps their paths only: the pass of the
 //! check reads each file once, gives it to every section that reads it, then lets it go
-//! (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, amendment 15, point 9).
+//! (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, amendment 15, point 9).
 //!
 //! A symbolic link git follows is a file of its own: the check refuses it and never reads
 //! through it, nor through a link that has taken the place of a file git follows, which a

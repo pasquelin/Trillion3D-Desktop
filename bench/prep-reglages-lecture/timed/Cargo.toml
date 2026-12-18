@@ -18,7 +18,7 @@ publish = false
 
 [dependencies]
 # R4: the rival the demand names (MIT OR Apache-2.0), in this bench only, never in the
-# workspace (docs/specs/P1/000-chantier/P1-bancs-preparatoires/reglages.md, « Seconde passe »).
+# workspace (docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/020-bancs-preparatoires-reglages.md, « Seconde passe »).
 arc-swap = "=1.9.5"
 # The allocations of each pass, counted on the thread that makes them (the version `core.md`
 # retains for the counting per thread, Q-E2). It installs its own global allocator.

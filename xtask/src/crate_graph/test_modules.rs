@@ -1,4 +1,4 @@
-//! The modules behind a barrier of the tests (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 46): every
+//! The modules behind a barrier of the tests (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 46): every
 //! module the sources of a shipped crate place under a barrier of the tests is a module of aids
 //! of `tools/hors-livre.tsv`, in a file of its own that bears its name, so that
 //! `dev.shipped_build.check` tells its files; and every module of aids of the list still has a

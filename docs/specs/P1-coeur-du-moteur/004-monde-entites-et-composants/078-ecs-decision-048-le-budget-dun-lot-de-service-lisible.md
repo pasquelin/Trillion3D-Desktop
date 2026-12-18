@@ -1,0 +1,5 @@
+# ecs — amendement 48
+Index : [ecs.md](001-ecs-sommaire-et-validation.md) · [amendements](../../P1/004-core-modele-objet/README.md)
+
+**Amendement 48, « Le budget d'un lot de service, lisible » (2026-12-08 ; écrit par l'implémenteur de `lot/scene-L4` ; **validé par l'agent qui conduit le 2026-12-08 (DEC-233), avec l'amendement 27 de `scene.md`** ; amendement de précision, aucune promesse retirée (DEC-264), aucun réglage neuf, une fonction de lecture publique, aucune logique changée, aucun `unsafe`)** : **`World::batch_budget(&self) -> NanoDuration`** (`crates/t3dd_ecs/src/entity/world.rs`, exception de fichier pour `scene-L4`) rend publique, en lecture, la durée qu'un lot d'origine `Service` reçoit par application, `ecs.apply.batch_budget_fraction` du pas (§3.8) : le nœud S4 de la scène, qui applique ses lots sous ce budget, le lit pour borner ses propres tranches (`scene.md` amendement 27 point 2). La valeur est celle que le monde tenait déjà ; rien de l'application ne change. Le statut et le bloc « Validation » ne changent pas.
+

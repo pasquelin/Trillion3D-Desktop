@@ -13,5 +13,5 @@ Confie le travail au sous-agent `lecteur-spec`, avec cette consigne :
 > Amende la spec partout où l'affirmation apparaît, mets à jour sa section 15 et la
 > trace. N'écris rien d'autre.
 
-Quand il a fini : lance `cargo xtask call dev.spec_index.generate` puis `tools/check.sh conformity`, et
+Quand il a fini : lance `tools/check.sh conformity`, et
 rapporte ce qui a été levé et ce qui reste ouvert.

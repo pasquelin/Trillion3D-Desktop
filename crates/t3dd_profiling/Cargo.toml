@@ -7,24 +7,24 @@ rust-version.workspace = true
 publish.workspace = true
 
 # Work package P0: exempt from the "validated design before code" gate (DEC-013). The
-# choices made here are recorded in docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, delivered with the P0 report.
+# choices made here are recorded in docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, delivered with the P0 report.
 [package.metadata.t3dd]
 chantier = "P0"
 couche = 0
-design = "docs/specs/P1/008-modules-et-build/spec-technique/workspace.md"
+design = "docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md"
 
 [features]
 # Build-time setting, off by default. Off: every call of this crate compiles to nothing
 # and no third-party code is built. On: the Tracy client is compiled in and records.
 instrumentation = ["dep:tracy-client", "dep:t3dd_base"]
-# Build-time setting, off by default (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, §15.9): the client records
+# Build-time setting, off by default (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.9): the client records
 # only while a profiler is connected, so that a long session without one does not grow in
 # memory; a capture then lacks what came before the connection. Features add up in Cargo:
 # if any crate of a build turns it on, the whole process records on demand.
 instrumentation-on-demand = ["instrumentation", "tracy-client/ondemand"]
 # Reserved for the tracer of each platform (Instruments under Apple, Perfetto under Linux
 # and Android, PIX under Windows), beside the Tracy client: off by default, and compiled
-# to nothing until it is wired to each tracer (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, §15.17).
+# to nothing until it is wired to each tracer (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.17).
 sink-platform = []
 
 [dependencies]
