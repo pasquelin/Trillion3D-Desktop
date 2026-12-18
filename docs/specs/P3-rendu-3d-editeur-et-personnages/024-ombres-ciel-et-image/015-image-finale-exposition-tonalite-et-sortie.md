@@ -174,7 +174,7 @@ paramétrée (inférence de l'étude). Le lot L16 les fait lire avant d'écrire 
 
 Une texture de bruit bleu de 64 × 64 (CC0, Christoph Peters, [S35]) donne un bruit triangulaire de ±1 pas
 de quantification, posé par la passe finale **après** la courbe, juste avant la quantification de la
-sortie (8 ou 10 bits), jamais dans un historique (`032` §4.11, T-RND-48). À vue figée, le motif ne bouge
+sortie (8 ou 10 bits), jamais dans un historique (`032` partie `008`, §3.3, T-RND-48). À vue figée, le motif ne bouge
 pas : aucun scintillement d'un pas. Demande `R-OCI-10` à `present` (la passe finale est la sienne). Unreal
 ajoute toujours un grain triangulaire de quantification (`001` §4.9).
 
