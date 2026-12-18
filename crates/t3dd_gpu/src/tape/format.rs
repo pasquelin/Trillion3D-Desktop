@@ -87,6 +87,9 @@ pub enum Opcode {
     Draw,
     /// Draws whose arguments and count the GPU reads.
     DrawIndirect,
+    /// One draw whose four arguments the GPU reads, without a count (`docs/design/gpu.md`
+    /// amendment 62 line 8 (b)).
+    DrawOneIndirect,
     /// A draw of mesh groups.
     DrawMesh,
     /// Mesh draws whose arguments and count the GPU reads.
@@ -124,6 +127,7 @@ t3dd_base::define_choice_table!(pub(crate) Opcode {
     PushData,
     Draw,
     DrawIndirect,
+    DrawOneIndirect,
     DrawMesh,
     DrawMeshIndirect,
     Dispatch,
@@ -150,6 +154,7 @@ impl Opcode {
             Self::PushData => "push_data",
             Self::Draw => "draw",
             Self::DrawIndirect => "draw_indirect",
+            Self::DrawOneIndirect => "draw_one_indirect",
             Self::DrawMesh => "draw_mesh",
             Self::DrawMeshIndirect => "draw_mesh_indirect",
             Self::Dispatch => "dispatch",

@@ -510,6 +510,76 @@ fn indirect_batch_count_from_gpu() {
     assert_eq!(reference(&device).indirect_draws(), 3);
 }
 
+/// `one_indirect_draw_reads_its_arguments` on the reference (`docs/design/gpu.md` amendment 62
+/// line 8 (b)): one draw whose four words the card wrote in the same batch, read at its execution;
+/// a draw of no vertex draws nothing; a range off its word, a range shorter than four words and a
+/// buffer without the use `INDIRECT` are skipped and counted at the encoding, nothing drawn. Fault
+/// seen failing: the vertices read from the second word, the draw of no vertex is counted.
+#[test]
+fn one_indirect_draw_reads_its_arguments() {
+    let device = device(&DeviceOptions::default());
+    let args = buffer_with(
+        &device,
+        32,
+        BufferUsage::INDIRECT.with(BufferUsage::COPY_DESTINATION),
+    );
+    let plain = buffer(&device, 32);
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                usage: TextureUsage::RENDER_TARGET,
+                ..texture_desc(4)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a target: {error}"));
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(texture),
+        load: LoadAction::DontCare,
+        store: StoreAction::DontCare,
+    }];
+    let pass = RenderPassDesc {
+        colors: &colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    let draws = |ranges: &[BufferRange]| {
+        device
+            .begin_render(&pass, &HEADER)
+            .and_then(|mut recorder| {
+                for range in ranges {
+                    recorder.draw_one_indirect(*range);
+                }
+                recorder.finish()
+            })
+            .unwrap_or_else(|error| panic!("a pass of one indirect draw: {error}"))
+    };
+    let at = |buffer, offset, bytes| BufferRange {
+        buffer: BufferRef::Buffer(buffer),
+        offset,
+        bytes,
+    };
+    // Three vertices of one instance at the start, nothing at 16.
+    let written = tape(&device, |pass| {
+        pass.fill_buffer(at(args, 0, 32), 0);
+        pass.fill_buffer(at(args, 0, 4), 3);
+        pass.fill_buffer(at(args, 4, 4), 1);
+    });
+    let one = draws(&[at(args, 0, 16), at(args, 16, 16)]);
+    let report = run(&device, &[&written, &one]);
+    assert_eq!(report.skipped, [0; SkipReason::COUNT]);
+    assert_eq!(
+        reference(&device).indirect_draws(),
+        1,
+        "the draw of no vertex draws nothing"
+    );
+    let refused = draws(&[at(args, 2, 16), at(args, 16, 12), at(plain, 0, 16)]);
+    let report = run(&device, &[&refused]);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 3);
+    assert_eq!(reference(&device).indirect_draws(), 1);
+}
+
 #[test]
 fn a_clear_of_half_floats_writes_each_channel_on_sixteen_bits() {
     let colour = [1.0, -2.0, 0.5, 0.0];

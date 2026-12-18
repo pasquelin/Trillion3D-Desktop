@@ -104,6 +104,8 @@ pub(crate) struct MetalDevice {
     /// Whether its boundary judges the declared accesses of each submission
     /// (`gpu.validate.declared_accesses`), its records reserved at the opening.
     pub(crate) access_check: bool,
+    /// The states of depth its pipelines share (`docs/design/gpu.md` amendment 81).
+    pub(crate) pipeline_states: crate::pipeline::DepthStates,
 }
 
 /// Fixed (platform): the variable of the environment that turns on the layer of validation of
@@ -179,6 +181,21 @@ impl DeviceBackend for MetalDevice {
     fn drives_display(&self, display: t3dd_base::DisplayKey) -> Option<bool> {
         // Under macOS, the boundary asks the system display by display; elsewhere it cannot say.
         bridge::drives_display(self.registry, display.0)
+    }
+
+    fn verify_package(
+        &self,
+        table: &[u8],
+        signature: &[u8; t3dd_gpu::SIGNATURE_BYTES],
+    ) -> Result<t3dd_gpu::VerifiedPackage, GpuError> {
+        self.verify_sealed(table, signature)
+    }
+
+    fn create_pipeline(
+        &self,
+        desc: &t3dd_gpu::PipelineDesc<'_>,
+    ) -> Result<t3dd_gpu::NativeSlot, GpuError> {
+        self.make_pipeline(desc)
     }
 }
 
@@ -291,12 +308,14 @@ pub(crate) fn open(
     })?;
     let regions = images.saturating_add(sizes.upload_background_regions);
     // One cell per object the boundary counts, and one per case of the table of resources for
-    // the views, which the boundary counts with their resource.
+    // the views, which the boundary counts with their resource; one per pipeline (`docs/design/
+    // gpu.md` amendment 81).
     let capacity = [
         sizes.max_buffers,
         sizes.max_textures,
         sizes.max_heaps,
         sizes.resource_slots,
+        sizes.max_pipelines,
     ]
     .into_iter()
     .fold(0_u32, u32::saturating_add);
@@ -331,6 +350,14 @@ pub(crate) fn open(
                 } else {
                     t3dd_gpu::EntryPlaces::default()
                 },
+                // The boundary tests the declaration of a pass when it checks the declared
+                // accesses alone; the value is in its range, checked by `declared_entry_places`
+                // just above (`docs/design/gpu.md` amendment 81).
+                if options.validate.declared_accesses {
+                    widen(options.validate.declared_per_pass)
+                } else {
+                    0
+                },
             ),
             objects: ObjectTable::new(tag, capacity, chunk_slots),
             bridge: device,
@@ -349,6 +376,7 @@ pub(crate) fn open(
         registry,
         api_validation: metal_validation_in_force(),
         access_check: options.validate.declared_accesses,
+        pipeline_states: crate::pipeline::DepthStates::default(),
     })
 }
 
@@ -474,24 +502,16 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::CutMissing { pass, access, last } => GpuError::CutMissing { pass, access, last },
         B::AccessRecordsFull { capacity } => GpuError::AccessRecordsFull { capacity },
         // The seal of the artifacts and the stencil and the samples not made yet, of the boundary
-        // (`docs/design/gpu.md` amendment 62): no call of this realization meets them before
-        // `metal-dessin`, which gives them their own forms (amendment 65 line 18).
-        B::ArtifactUnsealed => GpuError::InvalidDescription {
-            reason: "bytes of a shader outside their seal",
+        // (`docs/design/gpu.md` amendment 62, amendment 69 line 9): their own forms. The index of
+        // an artifact is known by the making of a pipeline, which says it
+        // (`crate::pipeline::pipeline_refusal`); under Metal nothing is turned off at the opening,
+        // so what an artifact needs is absent from the device.
+        B::ArtifactUnsealed => GpuError::ArtifactUnsealed { artifact: None },
+        B::ArtifactNeedsUnsupported { artifact, missing } => GpuError::ArtifactNeedsUnsupported {
+            artifact,
+            absent: missing,
+            not_turned_on: t3dd_gpu::PathSet::EMPTY,
         },
-        // The capability named is the first the device lacks, by the name of its path (the
-        // boundary names each by its `PathId`); the set is never empty when the boundary refuses.
-        B::ArtifactNeedsUnsupported { missing, .. } => match missing.paths().next() {
-            Some(path) => GpuError::PathBlocked {
-                capability: path.name(),
-                reason: "an artifact needs what the device does not carry",
-            },
-            None => GpuError::InvalidDescription {
-                reason: "an artifact refused for needs it does not name",
-            },
-        },
-        B::StencilOrSamplesUnsupported => GpuError::InvalidDescription {
-            reason: "a stencil, or several samples, before the boundary makes them",
-        },
+        B::StencilOrSamplesUnsupported => GpuError::StencilOrSamplesUnsupported,
     }
 }

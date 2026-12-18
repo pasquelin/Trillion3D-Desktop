@@ -73,6 +73,14 @@ pub(crate) enum Native {
         /// read without its placer.
         bytes: u64,
     },
+    /// A pipeline of render or of compute (`docs/design/gpu.md` amendment 81): its object in the
+    /// boundary, and how a pass poses it.
+    Pipeline {
+        /// Its slot in the boundary.
+        slot: bridge::NativeSlot,
+        /// What its pose sets besides its object.
+        pose: crate::pipeline::PipelinePose,
+    },
     /// A buffer of the upload ring, with the regions the boundary cuts it in.
     Ring {
         /// The ring, and whether it was switched out.
@@ -118,9 +126,10 @@ impl Native {
     /// the service point gives back through its placer.
     pub(crate) fn bridge_slot(&self) -> Option<bridge::NativeSlot> {
         match self {
-            Self::Buffer { slot, .. } | Self::Texture { slot, .. } | Self::View { slot } => {
-                Some(*slot)
-            }
+            Self::Buffer { slot, .. }
+            | Self::Texture { slot, .. }
+            | Self::View { slot }
+            | Self::Pipeline { slot, .. } => Some(*slot),
             Self::Ring { ring, .. } => Some(ring.ring.slot()),
             Self::Heap { .. } => None,
         }

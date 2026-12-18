@@ -1,0 +1,642 @@
+//! The encoding of the passes of drawing and of compute from the tapes (`docs/design/gpu.md`
+//! §3.9 "Ce que l'encodage vérifie en plus", §3.15; amendment 62 line 8 (a) and (b); amendment
+//! 81): the render pass with its targets and its depth, the pose of a pipeline and of its state of
+//! depth, the pushed data, the draw, the indirect draw of one draw, the dispatch, direct and
+//! indirect; and the test of the bit of the encoding, the resources a command names against what
+//! its pass declares.
+//!
+//! A tape is one pass. Its declaration is read once, at its start, into the room of its batch
+//! (`gpu.validate.declared_per_pass` accesses, reserved with the cases of the batches): the
+//! boundary is given it for the targets and the arguments of its pass, and the copies are tested
+//! against it here. A render pass opens at its first command; a pass of compute at its first
+//! command that needs one; either ends with its tape. The pushed data of a command is a slice of
+//! the upload ring, in the region of the tape, whose address the boundary poses in the table of
+//! its pass: its bytes written once, never copied again on the processor. Nothing here waits,
+//! locks or allocates.
+
+use core::num::NonZeroU32;
+
+use t3dd_base::RawHandle;
+use t3dd_gpu::{
+    ATTACHMENT_WITHOUT_TARGET_USE, BufferId, BufferUsage, CHANNELS, CommandTape, CommandWords,
+    DeviceObject, EXTENT_AXES, GROUP_AXES, GpuError, HandleKind, HandleTable, HandleWord,
+    LoadAction, Opcode, PLACE_FIELDS, PassKind, RenderCounts, Resolved,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, TextureId, TextureUsage,
+    check_inside, faulty_command, misused_command,
+};
+use t3dd_metal_bridge as bridge;
+
+use crate::device::{MetalDevice, blocked};
+use crate::encode_base::{later, skip};
+use crate::pipeline::PipelinePose;
+use crate::table::{Found, Native, widen};
+
+/// Fixed (structure): the bit of the second word of a render pass that says it goes on from the
+/// tape before, as the recorder writes it.
+const RESUMES: u32 = 1;
+/// Fixed (structure): the bit that says it goes on in the next tape.
+const SUSPENDS: u32 = 1 << 1;
+
+/// Fixed (format): the words of the arguments of one draw the card reads, as [`t3dd_gpu::DrawArgs`]
+/// lays them: the vertices of an instance, the instances, the first vertex, the first instance.
+const ONE_DRAW_WORDS: u64 = 4;
+/// Fixed (format): the bytes of one word of the arguments.
+const WORD_BYTES: u64 = 4;
+/// Fixed (format): the bytes of the arguments of one draw.
+const ONE_DRAW_BYTES: u64 = ONE_DRAW_WORDS * WORD_BYTES;
+/// Fixed (format): the bytes of the arguments of a dispatch, a count of groups per axis.
+const DISPATCH_BYTES: u64 = GROUP_AXES as u64 * WORD_BYTES;
+
+/// Fixed (structure): the capability named by a render pass suspended or resumed under Metal 3,
+/// which only Metal 4 carries (`docs/design/gpu.md` amendment 65 line 6).
+const SUSPENSION: &str = "render_pass_suspension";
+
+/// The refusal of indirect arguments off their word, the same as the reference's.
+const ARGUMENTS_OFF_THEIR_WORD: GpuError = GpuError::OutOfBounds {
+    what: "indirect arguments not aligned on their word",
+};
+
+/// Fixed (format): the nearest and the farthest depths of the viewport a pipeline is posed with.
+const DEPTH_RANGE: [f32; 2] = [0.0, 1.0];
+
+/// A target of a render pass, resolved: its slot and its extent, its load and whether it is
+/// stored.
+#[derive(Debug, Clone, Copy)]
+struct Target {
+    slot: bridge::NativeSlot,
+    extent: [u32; EXTENT_AXES],
+    load: LoadAction,
+    stored: bool,
+}
+
+/// The pass a tape opened, as its encoding goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum OpenPass {
+    /// None yet.
+    #[default]
+    None,
+    /// A render pass on targets of `extent` texels.
+    Render {
+        /// The width and the height of its targets.
+        extent: [u32; EXTENT_AXES],
+    },
+    /// A pass of compute.
+    Compute,
+}
+
+/// What a command may make of a resource its pass declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// Read it.
+    Read,
+    /// Write it.
+    Write,
+}
+
+/// What the encoding of one tape keeps from one command to the next: its pass, its region of the
+/// upload ring, and its declaration, its resources named as the boundary names them.
+#[derive(Debug)]
+pub(crate) struct TapeEncoding<'r> {
+    /// The pass it opened.
+    pub(crate) pass: OpenPass,
+    /// The sort of its pass, as its recorder wrote it.
+    kind: PassKind,
+    /// The region of the upload ring its pushed data is taken from.
+    region: u32,
+    /// The accesses it declares, in the room of its batch; read when `tested`.
+    declared: &'r mut Vec<bridge::AccessEntry>,
+    /// Whether it declares anything: a pass that declares nothing is not tested.
+    tested: bool,
+    /// What the boundary refused of its declaration: its first command is skipped by it.
+    refused: Option<bridge::BridgeError>,
+}
+
+impl TapeEncoding<'_> {
+    /// `Ok` when a command may make `wanted` of the resource its tape names `word`, which the
+    /// boundary names `slot`: always in a pass that declared nothing; written, the resource
+    /// declared written; read, declared read, or written by a pass that also reads it. The command
+    /// skipped otherwise, by `gpu.access_undeclared` naming the resource. One pass over the
+    /// declaration, of at most `gpu.validate.declared_per_pass` accesses.
+    pub(crate) fn check(
+        &self,
+        word: HandleWord,
+        slot: bridge::NativeSlot,
+        wanted: Wanted,
+    ) -> Result<(), SkippedCommand> {
+        if !self.tested {
+            return Ok(());
+        }
+        let allowed = self
+            .declared
+            .iter()
+            .filter(|access| access.resource == slot)
+            .any(|access| match wanted {
+                Wanted::Write => access.write,
+                Wanted::Read => !access.write || access.access.intersects(t3dd_gpu::DECLARED_READS),
+            });
+        if allowed {
+            Ok(())
+        } else {
+            Err(undeclared(word))
+        }
+    }
+}
+
+/// The skip of a command that names `word` its pass does not declare as it uses it.
+fn undeclared(word: HandleWord) -> SkippedCommand {
+    let resource = NonZeroU32::new(word.generation)
+        .map(|generation| RawHandle::new(word.index, generation))
+        .and_then(|raw| match word.kind {
+            HandleKind::Buffer => Some(DeviceObject::Buffer(BufferId::from_raw(raw))),
+            HandleKind::Texture => Some(DeviceObject::Texture(TextureId::from_raw(raw))),
+            HandleKind::Pipeline | HandleKind::Accel | HandleKind::Upload => None,
+        });
+    (SkipReason::Faulty, GpuError::AccessUndeclared { resource })
+}
+
+/// The skip of a command the boundary refused, its resource named when the boundary says the
+/// pass does not declare it.
+fn skip_naming(word: HandleWord, error: bridge::BridgeError) -> SkippedCommand {
+    match error {
+        bridge::BridgeError::AccessUndeclared { .. } => undeclared(word),
+        other => skip(other),
+    }
+}
+
+/// The handle word of a resource a pass declares; none for what no command names directly.
+fn word_of(resource: DeviceObject) -> Option<HandleWord> {
+    let (kind, raw) = match resource {
+        DeviceObject::Buffer(buffer) => (HandleKind::Buffer, buffer.raw()),
+        DeviceObject::Texture(texture) => (HandleKind::Texture, texture.raw()),
+        _ => return None,
+    };
+    Some(HandleWord {
+        kind,
+        index: raw.index(),
+        generation: raw.generation().get(),
+    })
+}
+
+/// A side of a target in texels as Metal takes it in a viewport: a float, exact for every side up
+/// to 2^24 texels, past the largest side of a texture of any device.
+fn side_as_float(side: u32) -> f32 {
+    side as f32
+}
+
+/// The action of the boundary at the start of a pass for `load`.
+const fn load_op(load: LoadAction) -> bridge::LoadOp {
+    match load {
+        LoadAction::Load => bridge::LoadOp::Load,
+        LoadAction::Clear(_) => bridge::LoadOp::Clear,
+        LoadAction::DontCare => bridge::LoadOp::DontCare,
+    }
+}
+
+/// The action of the boundary at the end of a pass: stored or not.
+const fn store_op(stored: bool) -> bridge::StoreOp {
+    if stored {
+        bridge::StoreOp::Store
+    } else {
+        bridge::StoreOp::DontCare
+    }
+}
+
+/// The colour a clear writes, as the boundary takes it: none for another load.
+fn clear_of(load: LoadAction) -> [f32; CHANNELS] {
+    match load {
+        LoadAction::Clear(colour) => colour,
+        LoadAction::Load | LoadAction::DontCare => [0.0; CHANNELS],
+    }
+}
+
+impl MetalDevice {
+    /// Begins the encoding of `tape` into `batch`: its declaration read into `room`, each resource
+    /// gone left out (a command that names it is skipped by its handle first), and armed in the
+    /// boundary for its pass of drawing or of compute. The room is empty when the boundary does not
+    /// check the declared accesses: nothing is tested then.
+    pub(crate) fn begin_tape<'r>(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        batch: &mut bridge::NativeBatch,
+        room: &'r mut Vec<bridge::AccessEntry>,
+    ) -> TapeEncoding<'r> {
+        room.clear();
+        let mut tested = false;
+        if room.capacity() > 0 {
+            for access in tape.accesses() {
+                tested = true;
+                // Within the room: more accesses than a pass declares refuse its submission.
+                if room.len() == room.capacity() {
+                    continue;
+                }
+                let Some(word) = word_of(access.resource) else {
+                    continue;
+                };
+                if let Ok(Some(resource)) = self.bridge_slot_of(handles, word) {
+                    room.push(bridge::AccessEntry {
+                        resource,
+                        stages: access.stages,
+                        access: access.accesses,
+                        write: access.writes,
+                    });
+                }
+            }
+        }
+        let refused = (tested && tape.kind() != PassKind::Copy)
+            .then(|| batch.declare_pass(self.bridge(), room).err())
+            .flatten();
+        TapeEncoding {
+            pass: OpenPass::None,
+            kind: tape.kind(),
+            region: tape.header().region.index(),
+            declared: room,
+            tested,
+            refused,
+        }
+    }
+
+    /// Ends the pass the tape opened, if any.
+    pub(crate) fn end_tape(batch: &mut bridge::NativeBatch, state: &TapeEncoding<'_>) {
+        match state.pass {
+            OpenPass::Render { .. } => batch.end_render(),
+            OpenPass::Compute => batch.end_compute(),
+            OpenPass::None => {}
+        }
+    }
+
+    /// The slot of the boundary of the buffer or the texture `word` names, live; `None` for an
+    /// object of another sort.
+    fn bridge_slot_of(
+        &self,
+        handles: &HandleTable<'_>,
+        word: HandleWord,
+    ) -> Result<Option<bridge::NativeSlot>, SkippedCommand> {
+        Ok(match self.named(handles, word)?.as_deref() {
+            Some(Native::Buffer { slot, .. } | Native::Texture { slot, .. }) => Some(*slot),
+            Some(Native::Ring { ring, .. }) => Some(ring.ring.slot()),
+            _ => None,
+        })
+    }
+
+    /// Encodes one command of drawing or of compute into `batch`.
+    pub(crate) fn encode_drawing(
+        &self,
+        handles: &HandleTable<'_>,
+        opcode: Opcode,
+        mut words: CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
+        if let Some(refused) = state.refused.take() {
+            return Err(skip(refused));
+        }
+        match opcode {
+            Opcode::BeginRender => self.begin_render(handles, words, batch, state),
+            Opcode::SetPipeline => {
+                let word = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+                self.set_pipeline(handles, word, batch, state)
+            }
+            Opcode::PushData => self.push_data(words, batch, state),
+            Opcode::Draw => {
+                let call = bridge::DrawCall {
+                    vertex_count: words.word(),
+                    instance_count: words.word(),
+                    first_vertex: words.word(),
+                    first_instance: words.word(),
+                };
+                batch.draw(&call).map_err(skip)
+            }
+            Opcode::DrawOneIndirect => {
+                let (word, buffer, offset) = self.indirect(handles, words, ONE_DRAW_BYTES)?;
+                batch
+                    .draw_indirect_one(self.bridge(), buffer, offset)
+                    .map_err(|error| skip_naming(word, error))
+            }
+            Opcode::Dispatch => {
+                let groups: [u32; GROUP_AXES] = core::array::from_fn(|_| words.word());
+                self.open_compute(batch, state)?;
+                batch.dispatch(groups).map_err(skip)
+            }
+            Opcode::DispatchIndirect => {
+                let (word, buffer, offset) = self.indirect(handles, words, DISPATCH_BYTES)?;
+                self.open_compute(batch, state)?;
+                batch
+                    .dispatch_indirect(self.bridge(), buffer, offset)
+                    .map_err(|error| skip_naming(word, error))
+            }
+            // The ranges of timing are carried by the tape since `gpu-L7`; their native encoding
+            // is `metal-L2`'s: until then they are passed, counted, and the image has no time of
+            // the card (`docs/design/gpu.md` amendment 62 line 8 (e)).
+            Opcode::BeginTiming | Opcode::EndTiming => Ok(()),
+            _ => Err(later(opcode.as_str())),
+        }
+    }
+
+    /// The buffer and the offset of the indirect arguments of `bytes` bytes `words` names, in the
+    /// order of the reference: the range inside its buffer, the use `INDIRECT`, its offset on a
+    /// word, the arguments inside the range. Their declaration is the boundary's.
+    fn indirect(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: CommandWords<'_>,
+        bytes: u64,
+    ) -> Result<(HandleWord, bridge::NativeSlot, u64), SkippedCommand> {
+        let (word, offset, range) = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+        let (buffer, shape) = self.buffer(handles, word)?;
+        check_inside(offset, range, shape.bytes)?;
+        if !shape.usage.contains(BufferUsage::INDIRECT) {
+            return Err(misused_command(
+                "indirect arguments in a buffer without indirect",
+            ));
+        }
+        if !offset.is_multiple_of(WORD_BYTES) {
+            return Err(faulty_command(ARGUMENTS_OFF_THEIR_WORD));
+        }
+        if range < bytes {
+            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
+        }
+        Ok((word, buffer, offset))
+    }
+
+    /// Opens the render pass the words of a `BeginRender` describe: each target resolved and
+    /// checked, in the order of the reference, before the boundary opens the pass.
+    fn begin_render(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
+        let counts = RenderCounts::from_word(words.word());
+        let flags = words.word();
+        let count = widen(counts.colors());
+        if count > bridge::APPLE_COLOR_TARGETS_PER_PASS || counts.depth() > 1 {
+            return Err(faulty_command(GpuError::OutOfBounds {
+                what: "colour attachments past the targets of a pass",
+            }));
+        }
+        // On the stack: the first target fills every place, each next one its own.
+        let mut colors: Option<
+            [bridge::ColorAttachmentDesc; bridge::APPLE_COLOR_TARGETS_PER_PASS],
+        > = None;
+        let mut extent = None;
+        for index in 0..count {
+            let target = self.target(handles, &mut words, false)?;
+            let color = bridge::ColorAttachmentDesc {
+                texture: target.slot,
+                load: load_op(target.load),
+                store: store_op(target.stored),
+                clear: clear_of(target.load).map(f64::from),
+            };
+            if let Some(place) = colors
+                .get_or_insert([color; bridge::APPLE_COLOR_TARGETS_PER_PASS])
+                .get_mut(index)
+            {
+                *place = color;
+            }
+            extent.get_or_insert(target.extent);
+        }
+        let depth = if counts.depth() == 1 {
+            let target = self.target(handles, &mut words, true)?;
+            extent.get_or_insert(target.extent);
+            let [clear_depth, ..] = clear_of(target.load);
+            Some(bridge::DepthAttachmentDesc {
+                texture: target.slot,
+                load: load_op(target.load),
+                store: store_op(target.stored),
+                clear_depth,
+                clear_stencil: 0,
+            })
+        } else {
+            None
+        };
+        let targets = bridge::RenderTargets {
+            colors: colors
+                .as_ref()
+                .and_then(|colors| colors.get(..count))
+                .unwrap_or(&[]),
+            depth,
+            resumes: flags & RESUMES != 0,
+            suspends: flags & SUSPENDS != 0,
+        };
+        batch
+            .begin_render(self.bridge(), &targets)
+            .map_err(|error| match error {
+                bridge::BridgeError::PathBlocked => (SkipReason::PathBlocked, blocked(SUSPENSION)),
+                other => skip(other),
+            })?;
+        state.pass = OpenPass::Render {
+            extent: extent.unwrap_or_default(),
+        };
+        Ok(())
+    }
+
+    /// The next target of a render pass in `words`: its slot and its extent, its load and whether
+    /// it is stored; a target of colour (`depth` false) or of depth, a render target of its one
+    /// level and its one layer, resident.
+    fn target(
+        &self,
+        handles: &HandleTable<'_>,
+        words: &mut CommandWords<'_>,
+        depth: bool,
+    ) -> Result<Target, SkippedCommand> {
+        let ((target, place), load, stored) =
+            words.attachment().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+        let texture = self.texture(handles, target)?;
+        if !texture.usage.contains(TextureUsage::RENDER_TARGET) {
+            return Err(faulty_command(ATTACHMENT_WITHOUT_TARGET_USE));
+        }
+        if texture.format.is_depth() != depth {
+            return Err(misused_command(if depth {
+                "a depth attachment of a colour format"
+            } else {
+                "a colour attachment of a depth format"
+            }));
+        }
+        if place != [0; PLACE_FIELDS] {
+            return Err(later("attachment_place"));
+        }
+        // An allocation of its own named before the service point that makes it resident.
+        if !self.bridge().is_ready(texture.slot).map_err(skip)? {
+            return Err((SkipReason::NotResidentYet, GpuError::NotResidentYet));
+        }
+        Ok(Target {
+            slot: texture.slot,
+            extent: texture.extent,
+            load,
+            stored,
+        })
+    }
+
+    /// Opens a pass of compute for the commands of a tape of compute that needs one, once.
+    fn open_compute(
+        &self,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
+        if state.pass == OpenPass::None && state.kind == PassKind::Compute {
+            batch.begin_compute(self.bridge()).map_err(skip)?;
+            state.pass = OpenPass::Compute;
+        }
+        Ok(())
+    }
+
+    /// Poses the pipeline `word` names: a render pipeline with its state of depth and its
+    /// rasterizer over its whole targets, or a pipeline of compute, each in its pass.
+    fn set_pipeline(
+        &self,
+        handles: &HandleTable<'_>,
+        word: HandleWord,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
+        let slot = match handles.resolve(word) {
+            Resolved::Live(slot) => slot,
+            Resolved::Stale => {
+                return Err((
+                    SkipReason::StaleHandle,
+                    GpuError::StaleHandle { object: "pipeline" },
+                ));
+            }
+            Resolved::Retiring => {
+                return Err((
+                    SkipReason::UseAfterDestroy,
+                    GpuError::UseAfterDestroy { object: "pipeline" },
+                ));
+            }
+        };
+        let (native, pose) = match self.objects().find(slot) {
+            Found::Live(held) => match held.as_deref() {
+                Some(Native::Pipeline { slot, pose }) => (*slot, *pose),
+                _ => return Err(misused_command("a pipeline handle on another object")),
+            },
+            Found::OtherDevice => {
+                return Err(faulty_command(GpuError::WrongDevice { object: "pipeline" }));
+            }
+            Found::Stale => {
+                return Err((
+                    SkipReason::StaleHandle,
+                    GpuError::StaleHandle { object: "pipeline" },
+                ));
+            }
+        };
+        match pose {
+            PipelinePose::Render {
+                depth,
+                cull,
+                front,
+                bias,
+            } => {
+                let OpenPass::Render { extent } = state.pass else {
+                    return Err(misused_command("a render pipeline outside a render pass"));
+                };
+                batch
+                    .set_render_pipeline(self.bridge(), native, depth)
+                    .map_err(skip)?;
+                let [width, height] = extent;
+                let [near, far] = DEPTH_RANGE;
+                batch
+                    .set_raster(&bridge::RasterState {
+                        cull,
+                        front,
+                        viewport: [
+                            0.0,
+                            0.0,
+                            side_as_float(width),
+                            side_as_float(height),
+                            near,
+                            far,
+                        ],
+                        scissor: [0, 0, width, height],
+                        depth_bias: bias,
+                    })
+                    .map_err(skip)
+            }
+            PipelinePose::Compute => {
+                self.open_compute(batch, state)?;
+                batch
+                    .set_compute_pipeline(self.bridge(), native)
+                    .map_err(skip)
+            }
+        }
+    }
+
+    /// Binds the block of pushed data the words of a `PushData` carry: a slice of the upload ring
+    /// taken in the region of the tape, the words written into it once, its address posed by the
+    /// boundary for the next draws or dispatches.
+    fn push_data(
+        &self,
+        mut words: CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+        state: &mut TapeEncoding<'_>,
+    ) -> Result<(), SkippedCommand> {
+        let length = words.word();
+        self.open_compute(batch, state)?;
+        let ring = self.upload.load();
+        let Some(ring) = ring.as_deref() else {
+            return Err(faulty_command(GpuError::UsageMismatch {
+                what: "pushed data without an upload ring",
+            }));
+        };
+        let region = widen(state.region);
+        if region >= self.upload_regions.get() {
+            return Err(misused_command(
+                "pushed data in a pass without a region of the upload ring",
+            ));
+        }
+        let bytes = widen(length);
+        let mut slice = ring
+            .ring
+            .upload_slice(region, bytes)
+            .map_err(|refused| match refused {
+                bridge::SliceRefused::Full(full) => faulty_command(GpuError::UploadFull {
+                    asked: u64::from(length),
+                    left: u64::try_from(full.remaining).unwrap_or(u64::MAX),
+                }),
+                bridge::SliceRefused::NotOpen => faulty_command(GpuError::UsageMismatch {
+                    what: "a slice of a region not open",
+                }),
+                bridge::SliceRefused::OutOfBounds => faulty_command(GpuError::OutOfBounds {
+                    what: "the live slices of a region",
+                }),
+            })?;
+        let offset = slice.offset();
+        let target = slice.bytes();
+        let mut word = [0_u8; 4];
+        for (at, byte) in target.iter_mut().enumerate() {
+            if at.is_multiple_of(word.len()) {
+                word = words.word().to_le_bytes();
+            }
+            byte.write(word[at % word.len()]);
+        }
+        let push = bridge::PushData {
+            ring: ring.ring.slot(),
+            offset,
+            bytes: length,
+        };
+        batch
+            .bind(self.bridge(), &bridge::BindAddresses { push: Some(push) })
+            .map_err(skip)
+    }
+}
+
+/// Whether `opcode` is a command of drawing or of compute, encoded here.
+pub(crate) const fn is_drawing(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::BeginRender
+            | Opcode::SetPipeline
+            | Opcode::PushData
+            | Opcode::Draw
+            | Opcode::DrawIndirect
+            | Opcode::DrawOneIndirect
+            | Opcode::DrawMesh
+            | Opcode::DrawMeshIndirect
+            | Opcode::Dispatch
+            | Opcode::DispatchIndirect
+            | Opcode::BuildAccel
+            | Opcode::BeginTiming
+            | Opcode::EndTiming
+    )
+}

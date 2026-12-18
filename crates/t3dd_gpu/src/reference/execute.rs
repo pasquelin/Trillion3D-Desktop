@@ -101,6 +101,16 @@ const UNORM8_MAX: f32 = 255.0;
 /// Fixed (format): an indirect batch reads words: its count is one word of 32 bits, its
 /// records are made of words.
 const INDIRECT_ALIGN: u64 = size_of::<u32>() as u64;
+/// Fixed (format): the arguments of one draw the card reads, four words: the vertices of an
+/// instance, the instances, the first vertex, the first instance (`docs/design/gpu.md` amendment 62
+/// line 8 (b)).
+const ONE_DRAW_WORDS: usize = 4;
+/// Fixed (format): the bytes of [`ONE_DRAW_WORDS`].
+const ONE_DRAW_BYTES: u64 = (ONE_DRAW_WORDS * size_of::<u32>()) as u64;
+/// The refusal of indirect arguments off their word, the same as a realization's.
+const ARGUMENTS_OFF_THEIR_WORD: GpuError = GpuError::OutOfBounds {
+    what: "indirect arguments not aligned on their word",
+};
 /// Fixed (format): the bytes of the widest texel, four channels of 32 bits.
 const MAX_TEXEL_BYTES: usize = CHANNELS * size_of::<f32>();
 
@@ -1917,6 +1927,29 @@ impl ReferenceDevice {
                 sink.word(stride);
                 Ok(())
             }
+            // One draw whose arguments the card reads (`docs/design/gpu.md` amendment 62 line 8
+            // (b)): its range inside its buffer, the use `INDIRECT`, its offset on a word, its four
+            // words inside the range; then its buffer declared read by the pass.
+            Opcode::DrawOneIndirect => {
+                let args = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+                let (native, shape) = self.native_range(handles, args)?;
+                if !shape.read_indirect() {
+                    return Err(misused_command(
+                        "indirect arguments in a buffer without indirect",
+                    ));
+                }
+                if !args.1.is_multiple_of(INDIRECT_ALIGN) {
+                    return Err(faulty_command(ARGUMENTS_OFF_THEIR_WORD));
+                }
+                if args.2 < ONE_DRAW_BYTES {
+                    return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
+                }
+                declared.check(args.0, native.index, Wanted::Read)?;
+                let mut sink = Recorded(out);
+                sink.word(header(opcode, length));
+                sink.span(native, args.1, args.2);
+                Ok(())
+            }
             Opcode::ReadBack => {
                 self.encode_read_back(handles, words, length, (out, declared), head)
             }
@@ -1930,9 +1963,24 @@ impl ReferenceDevice {
                 Ok(())
             }
             // The reader yields neither the end of a chunk nor the head of declared accesses.
+            // A pipeline posed, live once ready: the reference runs no shader, it records
+            // nothing; a pipeline let go since the recording is skipped, as a resource is.
+            Opcode::SetPipeline => {
+                let word = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+                match handles.resolve(word) {
+                    Resolved::Live(_) => Ok(()),
+                    Resolved::Stale => Err((
+                        SkipReason::StaleHandle,
+                        GpuError::StaleHandle { object: "pipeline" },
+                    )),
+                    Resolved::Retiring => Err((
+                        SkipReason::UseAfterDestroy,
+                        GpuError::UseAfterDestroy { object: "pipeline" },
+                    )),
+                }
+            }
             Opcode::ChunkEnd
             | Opcode::Accesses
-            | Opcode::SetPipeline
             | Opcode::Draw
             | Opcode::DrawMesh
             | Opcode::Dispatch
@@ -2416,6 +2464,29 @@ impl ReferenceDevice {
                 self.execution
                     .indirect_draws
                     .fetch_add(u64::from(draws), Ordering::Relaxed);
+                Some(())
+            }
+            Opcode::DrawOneIndirect => {
+                let (args, offset, _) = words.range()?;
+                let (mut content, shape) = self.locked(args)?;
+                let start = usize::try_from(offset).ok()?;
+                let mut written = [0_u8; size_of::<u32>() * ONE_DRAW_WORDS];
+                let end = start + written.len();
+                written.copy_from_slice(content.of(args.generation, shape.bytes).get(start..end)?);
+                let (read, _) = written.as_chunks::<{ size_of::<u32>() }>();
+                // The vertices and the instances the card wrote: a draw of none draws nothing.
+                let [vertices, instances, ..] = read else {
+                    return None;
+                };
+                let (vertices, instances) = (
+                    u32::from_le_bytes(*vertices),
+                    u32::from_le_bytes(*instances),
+                );
+                if vertices != 0 && instances != 0 {
+                    self.execution
+                        .indirect_draws
+                        .fetch_add(1, Ordering::Relaxed);
+                }
                 Some(())
             }
             Opcode::ReadBack => self.execute_read_back(words),

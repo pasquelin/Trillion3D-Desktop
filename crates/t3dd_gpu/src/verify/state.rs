@@ -5,7 +5,7 @@ use crate::backend::submit::{SkipReason, SkippedCommand};
 use crate::memory::kinds::DeviceObject;
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
-use crate::tape::cut::{AccessMask, raw_of};
+use crate::tape::cut::{DECLARED_READS, raw_of};
 use crate::tape::format::{HandleKind, HandleWord};
 use crate::tape::recorder::DeclaredAccess;
 
@@ -32,12 +32,6 @@ impl Wanted {
 const READ_BIT: u8 = 1;
 /// Fixed (format): the bit of a resource declared written.
 const WRITE_BIT: u8 = 2;
-
-/// The accesses that read.
-const READ_ACCESSES: AccessMask = AccessMask::INDIRECT_READ
-    .with(AccessMask::SHADER_READ)
-    .with(AccessMask::DEPTH_READ)
-    .with(AccessMask::COPY_READ);
 
 /// The resources the pass being encoded declares, by the native rank of each (§3.9, "Ce que
 /// l'encodage vérifie en plus"; amendment 10 line 222 (9) (b)): what the encoding of the
@@ -66,7 +60,7 @@ impl PassDeclaration {
     /// write it or when one of its accesses reads, written when it writes it.
     pub(crate) fn declare(&mut self, rank: u32, access: &DeclaredAccess) {
         let mut bits = 0;
-        if !access.writes || access.accesses.intersects(READ_ACCESSES) {
+        if !access.writes || access.accesses.intersects(DECLARED_READS) {
             bits |= READ_BIT;
         }
         if access.writes {

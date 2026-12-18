@@ -154,6 +154,8 @@ pub use model::path::{
 };
 pub use module::{GPU_CHANNEL, GpuModule, MODULE_NAME, RefusedWhy, say_refused_adapter};
 pub use pipeline::cache::{CacheLoad, CacheRefusal};
+// The hash a package of shaders is known by, which a realization gives `VerifiedPackage::from_proof`
+// (`docs/design/gpu.md` amendment 81).
 pub use pipeline::desc::{
     CompareOp, ConstantValue, CullMode, DepthBias, DepthState, FieldSource, FillMode, FixedState,
     FrontFace, PieceUse, PipelineDesc, PipelineFallbacks, PipelineKind, PipelineReads,
@@ -196,12 +198,13 @@ pub use settings::watch::{
 pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use surface::{DisplayLinkControl, GpuSurface, MainThreadToken, PresentTicket, SurfaceImage};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
+pub use t3dd_collections::ContentHash;
 pub use t3dd_gpu_words::{
     BlendFactor, BlendOp, BlendState, BlendTerm, PathSet, PrimitiveKind, WRITE_ALL, WRITE_ALPHA,
     WRITE_BLUE, WRITE_GREEN, WRITE_RED,
 };
 pub use tape::cut::{
-    AccessMask, Layout, PassKinds, StageMask, SubresourceRange, SyncCut, read_cuts,
+    AccessMask, DECLARED_READS, Layout, PassKinds, StageMask, SubresourceRange, SyncCut, read_cuts,
 };
 pub use tape::format::{
     AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,

@@ -174,6 +174,12 @@ impl PassRegion {
         }
     }
 
+    /// The index of its region: the one the encoding of pushed data takes its slice from
+    /// (`docs/design/gpu.md` amendment 81); outside every ring for a pass without one.
+    pub const fn index(self) -> u32 {
+        self.index
+    }
+
     /// For the tests: the index of its region and the word an upload expects it in.
     #[cfg(test)]
     pub(crate) const fn parts(self) -> (u32, u64) {
@@ -732,6 +738,17 @@ impl<'d> PassRecorder<'d> {
     pub fn draw_indirect(&mut self, batch: &IndirectBatch) {
         self.command(Opcode::DrawIndirect, INDIRECT_WORDS, |sink| {
             sink.indirect(batch);
+        });
+    }
+
+    /// One draw whose four arguments the GPU reads in `args`: the vertices of an instance, the
+    /// instances, the first vertex and the first instance, as [`DrawArgs`] lays them, without a
+    /// count (`docs/design/gpu.md` amendment 62 line 8 (b)). The same on every API; the range is
+    /// checked at the encoding: a buffer of the use `INDIRECT`, its sixteen bytes inside it, its
+    /// offset on four bytes.
+    pub fn draw_one_indirect(&mut self, args: BufferRange) {
+        self.command(Opcode::DrawOneIndirect, RANGE_WORDS, |sink| {
+            sink.range(&args);
         });
     }
 
