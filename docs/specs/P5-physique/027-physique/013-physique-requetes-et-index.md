@@ -84,8 +84,8 @@ aucune branche ne part d'une feuille fixe vers un autre index.
 `ObjectVsBroadPhase` et la table de paires gardent la règle « deux corps fixes ne se rencontrent
 jamais » (`layersCollide`, le module des filtres), qui ne dépend pas des couches. Cette demande vaut aussi
 pour le module web, qui emploie la même forme. Elle change l'ordre des paires de la phase large, donc
-peut-être les résultats du web : règle 1 de l'`AGENTS.md` de la bibliothèque, question Q-2 au
-mainteneur. Jusqu'à D-3 servie, le lot du pont ne fusionne pas.
+peut-être les résultats du web : règle 1 de l'`AGENTS.md` de la bibliothèque. DEC-362 l'accepte : une
+seule couche partout, changement de résultats mesuré. Jusqu'à D-3 servie, le lot du pont ne fusionne pas.
 
 **Le coût d'une couche.** Les fixes entrent dans l'arbre que Jolt reconstruit en fond ; la
 réutilisation des parties inchangées borne ce coût. `prep-physique-statique` mesure une et deux couches

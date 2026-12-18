@@ -21,7 +21,7 @@ Index : [réseau](010-reseau-sommaire-et-validation.md)
 | Ce que ce design ne fait pas | Où |
 |------------------------------|-----|
 | Le pas fixe, les rôles de piste, la paire locale, la photo du monde, les rafales, le registre des effets, la porte des commandes | P1 (validés) ; ce design s'en sert |
-| Le rejeu par îlot de la physique, la lecture « au pas k », la porte des requêtes sur un instantané passé | P5, `027-physique/015-…`, `013-…` (relus) |
+| Le rejeu par îlot de la physique, la lecture « au pas k », la porte des requêtes au pas passé (`QueryGate::run_at_step(k)`) | P5, `027-physique/015-…`, `013-…` §3.8.12 (relus) |
 | Les services en ligne : annuaire, passerelle, émission des jetons, appariement, présence, comptes, relais et signalisation, orchestration, déploiement | Trillion3D Server (DEC-137) ; ce design en fixe les messages (§3.35) |
 | La voix : capture, Opus, suppression de bruit | design de l'audio (T-AUD-17) ; ce design donne un flux opaque à part (§3.15.4) |
 | La production du programme serveur (paquet livré) | `023-jeu-livre-au-joueur/` : cible `server` de `project.bundle.run`, déjà accordée (lot `jeu-livre-linux`) |
@@ -255,7 +255,7 @@ Aucune ligne ci-dessous n'est refaite ici : ce design s'en sert, tel que le desi
 | `SpscRing`, `BoundedQueue`, `SequencedRing`, `FrameBuffer` | `core.md` | files entre le fil réseau et la boucle ; tampons gardés |
 | `t3dd_math` (positions `f64`, `CellKey` en `f64`), `ContentHash` | socle | quantification ; empreintes des modèles |
 | `choose_replayed_islands`, corps suivis, `physics.resim.*`, seuils en mètres | `027-…/015-…` §3.12.4, §3.12.5 | corrections des corps |
-| `QueryGate::run_on_leaves`, instantanés de l'index | `027-…/013-…` §3.8.15 | compensation de latence en lecture seule |
+| `QueryGate::run_at_step(k)` : candidats, poses du pas k par la vue « au pas k », test fin, tri canonique | `027-…/013-…` §3.8.12 | compensation de latence en lecture seule |
 | sauvegarde des seuls champs `saved`, photo de l'autorité | DEC-352, `029-…/011-…` | reprise d'un joueur ; photo périodique |
 | intentions datées, aucune clé de prédiction | `029-…/012-…` (T-JEU-11, T-NON-50) | l'intention précédente reste quand une entrée manque |
 | `project.bundle.run` et sa cible `server` (accordée), droits `network.server` | `023-…/027-…`, `023-…/031-…` (lot `jeu-livre-linux`), `029-…` (droits Apple) | le programme serveur est la cible `server` |

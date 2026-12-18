@@ -14,8 +14,8 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 « un contrôleur à nous ». La bibliothèque est à nous et sert déjà le web : le contact avec le monde
 (glisser, marches, pentes, tenue au sol, être porté, pousser avec une force bornée, s'accroupir) est
 **le sien**, complété par la demande D-14 (N personnages, en tâches, état sauvé). Le moteur Rust garde
-ce qu'elle n'a pas : l'état ECS, la **vitesse libre** et les **contraintes du jeu** (§3.13.2). Question
-Q-1 au mainteneur (partie 018).
+ce qu'elle n'a pas : l'état ECS, la **vitesse libre** et les **contraintes du jeu** (§3.13.2). DEC-362 le
+décide.
 
 Les deux ont **le même état par pas, les mêmes contraintes, les mêmes réglages** : un jeu qui passe de
 l'un à l'autre ne change pas de sensation sans changer un réglage (PHY-F32). Unreal a trois systèmes,
@@ -192,8 +192,8 @@ refait rien de cela.
 - **Moteurs à ressort mou** (fréquence, amortissement : `TUNE_MUSCLE_FREQUENCY`,
   `TUNE_MUSCLE_DAMPING`), pas de vitesse et de position par muscle, priorités de liaison de la racine
   vers les feuilles (Jolt : `CalculateConstraintPriorities`, notes de 5.5.0).
-- **Les réflexes de l'animation (019).** Le design de l'animation écrit des réflexes en Rust au-dessus
-  de Jolt (DEC-133). La bibliothèque les a déjà : question Q-3 au mainteneur (partie 018).
+- **Les réflexes** sont ceux de la bibliothèque (DEC-362, qui précise DEC-133) : l'animation (019)
+  choisit les actes et les profils, sans réflexe à elle.
 
 #### 3.14.3 Aucune correction des liaisons après le calcul (Q-16)
 

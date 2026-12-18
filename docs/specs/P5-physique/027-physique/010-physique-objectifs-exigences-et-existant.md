@@ -143,7 +143,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | DEC-346 : moteur sur toutes les plateformes ; module Jolt partagé ; Box3D hors du choix | §10 de la tête, §3.1 | — |
 | DEC-355 (Q-23 du réseau) : quatre modes de corps, un seul par îlot | §3.12.9 | — |
 | DEC-360 : `CombatBones` défini dans `t3dd_physics`, écrit par l'animation | §3.14.7, §4 | — |
-| DEC-176 : 120 Hz, déterminisme même binaire, contrôleur à nous, véhicules en module éteint | §3.7, §3.12, §3.13 (contrôleur de la bibliothèque, à nous ; Q-1), §3.15 | Q-1 |
+| DEC-176 : 120 Hz, déterminisme même binaire, contrôleur à nous, véhicules en module éteint | §3.7, §3.12, §3.13 (contrôleur de la bibliothèque, complété ; DEC-362), §3.15 | DEC-362 révise le contrôleur |
 | DEC-296 : dépôt partagé de Jolt, rupture, déformation, mélange ; trois réponses ; deux mouvements ; prédiction active | §3.3, §3.10, §3.13, §3.14, §3.12 | — |
 | DEC-298 : déterminisme Jolt dans les modules qui prédisent ; un système en double précision (révisé par DEC-330) | §3.12 ; §3.5 | — |
 | DEC-313 : état de l'art vérifié | §8 de la tête, pages lues le 2026-12-18 | §8 |
@@ -249,7 +249,7 @@ de son propriétaire. Aucune n'est un changement de promesse.
 | `ordonnanceur.md` (P1) | rien : l'adaptateur de tâches donné à la bibliothèque (D-2) est écrit ici, sur les tâches à charge fixe et l'imbrication (§3.7, §3.23 point 9) | — |
 | terrain (P6) | donner les tuiles de hauteur cuites et la valeur de trou unique ; appeler `physics.heightfield.set` pour une retouche | collision en place (EX-11) |
 | eau (P6) | les paramètres du modèle de vagues, que la bibliothèque évalue (`jolt_wave_buffer`) | flottaison (§3.18) |
-| animation (P6) | écrire les poses cibles et les profils de poupée dans le composant déclaré ici, et `CombatBones` (défini dans `t3dd_physics`, DEC-360) ; lire `RagdollBlendedPose` au même pas près du joueur ; Q-3 sur les réflexes | DEC-335, DEC-360 |
+| animation (P6) | écrire les poses cibles et les profils de poupée dans le composant déclaré ici, et `CombatBones` (défini dans `t3dd_physics`, DEC-360) ; lire `RagdollBlendedPose` au même pas près du joueur ; actes et profils seulement, réflexes dans la bibliothèque (DEC-362) | DEC-335, DEC-360 |
 | foules (P6) | la grille de perception est l'index de cases unique du monde ; elle lit notre porte pour les rayons | DEC-334 |
 | effets (P6) | lire la liste des collisionneurs d'effets ; jamais écrire la physique de jeu ; écarter les brevets du §8 | DEC-174 |
 | réseau (P9) | appeler `choose_replayed_islands` avant une rafale ; porter le lissage visuel des corrections ; quatre modes de corps (DEC-355) ; `run_at_step` remplace `snapshots_kept` et `run_on_leaves` (§3.8.12) | §3.12 |

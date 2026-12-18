@@ -73,7 +73,7 @@ allouée au pas.
 Règle : `docs/regles/10-tout-reglable.md`. Les réglages marqués `simulation` sont imposés par le
 serveur à la connexion (P1 `reglages.md` §3.17). Ce que P1 et P5 déclarent n'est pas redéclaré :
 `frame.time_scale`, `frame.resim.*`, `frame.late.blend_ticks`, `frame.effects.late_max_ms`,
-`ecs.rollback.*`, `command.play.*`, `physics.resim.*`, `physics.query.snapshots_kept`.
+`ecs.rollback.*`, `command.play.*`, `physics.resim.*` ; la lecture au pas passé est `QueryGate::run_at_step(k)` de 027 (§3.8.12), sans réglage à nous.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|

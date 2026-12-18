@@ -256,14 +256,15 @@ et qu'une dilatation, celles de §3.22 et §3.23 (NET-F22).
 **Comment, sans rembobiner.** Une commande de tir porte son pas visé, son `sub_step` et le temps
 d'affichage des copies chez le tireur (pas serveur estimé moins `net.remote.delay`, porté par
 l'estampille). Le serveur lance **une requête en lecture seule** sur l'état de cet instant :
-- dans la fenêtre des instantanés de l'index de P5 (`physics.query.snapshots_kept`), la porte des
-  requêtes lit l'instantané du pas ;
-- au-delà, `QueryGate::run_on_leaves` (027 §3.8.15) construit un arbre temporaire des feuilles à
-  l'instant T, lues par la vue « au pas k » du monde (DEC-345).
+`QueryGate::run_at_step(k)` de la physique (`027-physique/013-…` §3.8.12) : candidats par une requête de
+bornes autour du tir, poses du pas k lues par la vue « au pas k » du monde (DEC-345) pour ces seuls
+candidats, test fin de la bibliothèque à ces poses, tri canonique. Aucun second historique, aucun
+arbre temporaire, aucune pose remise dans le monde.
 
-Aucun état n'est rembobiné, aucun volume de rembobinage n'est défini : la requête suit le tir, en
-lecture (voie hors de US 12,373,615, revendication 1 : volume calculé, entités de ce volume rembobinées,
-entrée appliquée).
+Aucun état n'est rembobiné : les candidats servent seulement à lire des poses passées, et l'entrée
+s'applique au monde présent (voie hors de US 12,373,615, revendication 1 : volume calculé, entités de
+ce volume **rembobinées**, entrée appliquée). L'élargissement des candidats autour du tir est relu par
+le conseil en brevets avant le lot `reseau-compensation-de-latence`.
 
 **Fenêtre bornée.** `net.lagcomp.window_ms` (200 ms par défaut ; ordre de grandeur de Valve cité de
 mémoire par l'étude `002-…` §3.4, à mesurer ; Riot écrit une limite, étude `009-…` §16.6) : un tir plus
