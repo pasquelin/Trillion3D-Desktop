@@ -150,15 +150,15 @@ impl SealedShaders {
             return SealedRead::OtherKey;
         };
         let ranks = ranks_of(&table, [&triangle, &depth_pair, &kernels, &read_texels]);
-        let Some([triangle_rank, depth_pair_rank, kernels_rank, read_texels_rank]) = ranks else {
+        let Some([triangle_at, pair_at, kernels_at, texels_at]) = ranks else {
             return SealedRead::OtherKey;
         };
         SealedRead::Read(Self {
             package,
-            triangle: (triangle, triangle_rank),
-            depth_pair: (depth_pair, depth_pair_rank),
-            kernels: (kernels, kernels_rank),
-            read_texels: (read_texels, read_texels_rank),
+            triangle: (triangle, triangle_at),
+            depth_pair: (depth_pair, pair_at),
+            kernels: (kernels, kernels_at),
+            read_texels: (read_texels, texels_at),
             names,
         })
     }

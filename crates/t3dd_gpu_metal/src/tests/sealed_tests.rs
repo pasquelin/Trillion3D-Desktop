@@ -502,17 +502,14 @@ impl FoldedCompute {
 /// groups; the copy reads the last mark back. (e) A write by a copy read by a compute: the queue
 /// waited for copies a large texture, then the arguments of a dispatch into a buffer; the tape that
 /// waits dispatches the kernel that marks by those arguments, then reads its marks back. (f) The
-/// tape that waits begins with a copy followed by a compute, after a render pass of the queue
-/// waited for: the render pass draws the triangle by the arguments of one draw it reads from a
-/// buffer; the compute of the tape that waits writes zeros over them; the triangle is drawn. Every
-/// value read back is right, round after round. Case (f) orders a write after a read: the kernels
-/// of the package read no texture, so the read by a compute of what a render pass wrote, which
-/// amendment 28 line 4 names, is not played here (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 17). Faults seen failing: the mark of the
-/// wait ignored by the realization, case (d) reads a mark not written; the cut at the head reduced
-/// to the stage of the copy, case (e) dispatches by arguments not written. Case (f) showed neither
-/// on the card it was written on (the compute ran after the render pass all the same); it stays,
-/// for a card that runs them otherwise.
+/// tape that waits begins with a copy followed by a compute that reads what a render pass of the
+/// queue waited for drew: the render pass draws the triangle over a large texture many times; the
+/// kernel `read_texels` reads the corner of that texture (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 17). Every value read back is right, round
+/// after round. Faults seen failing: the mark of the wait ignored by the realization, case (d)
+/// reads a mark not written and case (f) a texel not drawn; the cut at the head reduced to the
+/// stage of the copy, case (e) dispatches by arguments not written and case (f) reads a texel not
+/// drawn.
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn folded_queue_wait_orders_the_tape_that_waits() {
