@@ -6,7 +6,7 @@ use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, World};
 use t3dd_reflect::Reflect;
 
-use crate::apply::deferred_world;
+use crate::apply::{deferred_world, one_round};
 use crate::script::Census;
 use crate::support::{Bundle, Position, Velocity, reflected, type_key};
 use t3dd_ecs::FingerprintForm;
@@ -85,11 +85,13 @@ fn a_store_busy_at_its_replay_is_replayed_by_the_next_call() -> Outcome {
         reflected::<Velocity>(&world, known[1])?,
         Velocity { x: 1.0 }
     );
-    world.begin_writes(writers[0], 1)?;
-    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
-        deferred.create(&mut Bundle::at(6.0));
-    })?;
-    assert_eq!(world.write_queued_now()?.created, 1);
+    assert_eq!(
+        one_round(&mut world, writers[0], &mut |deferred| {
+            deferred.create(&mut Bundle::at(6.0));
+        })?
+        .created,
+        1
+    );
     whole(&world, &census)?;
     Ok(())
 }
@@ -118,22 +120,22 @@ fn create_many_of_a_value_that_does_not_copy_is_refused() -> Outcome {
         1,
     )?;
     let writer = writers[0];
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, &mut |deferred| {
+    let report = one_round(&mut world, writer, &mut |deferred| {
         deferred.create_n(&mut Two(Some(Position::default()), Some(Unique(1))), 5);
         deferred.create(&mut Two(Some(Position::default()), Some(Unique(2))));
     })?;
-    let report = world.write_queued_now()?;
     // The five copies refused, counted; the single creation made; the world whole.
     assert_eq!(report.created, 1);
     assert_eq!(report.refused, 5);
     whole(&world, &census)?;
     // And the world applies again.
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, &mut |deferred| {
-        deferred.create(&mut Two(Some(Position::default()), Some(Unique(3))));
-    })?;
-    assert_eq!(world.write_queued_now()?.created, 1);
+    assert_eq!(
+        one_round(&mut world, writer, &mut |deferred| {
+            deferred.create(&mut Two(Some(Position::default()), Some(Unique(3))));
+        })?
+        .created,
+        1
+    );
     whole(&world, &census)?;
     Ok(())
 }
@@ -146,14 +148,12 @@ fn an_identity_held_already_is_refused_and_counted() -> Outcome {
         identity: Some(held),
         ..Bundle::default()
     })?;
-    world.begin_writes(writers[0], 1)?;
-    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+    let report = one_round(&mut world, writers[0], &mut |deferred| {
         deferred.create(&mut Bundle {
             identity: Some(held),
             ..Bundle::at(1.0)
         });
     })?;
-    let report = world.write_queued_now()?;
     // Born without the identity; the identity refused, counted in the report too.
     assert_eq!((report.created, report.refused), (1, 1));
     assert_eq!(world.status()?.identities_refused, 1);
@@ -220,11 +220,13 @@ fn a_plan_stopped_inside_a_writer_never_plans_it_again() -> Outcome {
     assert_eq!(world.status()?.entities, 1);
     whole(&world, &census)?;
     // And the writer writes again.
-    world.begin_writes(writers[0], 1)?;
-    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
-        deferred.create(&mut Bundle::at(2.0));
-    })?;
-    assert_eq!(world.write_queued_now()?.created, 1);
+    assert_eq!(
+        one_round(&mut world, writers[0], &mut |deferred| {
+            deferred.create(&mut Bundle::at(2.0));
+        })?
+        .created,
+        1
+    );
     assert_eq!(world.status()?.entities, 2);
     Ok(())
 }
@@ -250,15 +252,13 @@ fn set_refs_then_apply(
         world.open_step(range, crate::track::next(world))?;
         world.enter_node(t3dd_ecs::change::WorldVersion(range.start.0 + 1))?;
     }
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, &mut |deferred| {
+    let report = one_round(world, writer, &mut |deferred| {
         let made = deferred.create(&mut Bundle::at(5.0));
         deferred.set_ref(aimer, position, first, made);
         deferred.set_ref(aimer, keys.mood, first, made);
         deferred.set_ref(aimer, keys.aims, absent, made);
         deferred.set_ref(aimer, keys.aims, keys.target, made);
     })?;
-    let report = world.write_queued_now()?;
     if let Some(range) = range {
         world.written_in(range, &t3dd_ecs::change::NodeSet::with_capacity(4));
     }
@@ -346,12 +346,10 @@ fn a_set_ref_into_a_variant_the_value_has_not_is_refused_and_raises_nothing() ->
         let step = t3dd_ecs::test_support::step_versions(base, 4);
         world.open_step(step, crate::track::next(world))?;
         world.enter_node(t3dd_ecs::change::WorldVersion(base + 1))?;
-        world.begin_writes(writers[0], 1)?;
-        world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        let report = one_round(world, writers[0], &mut |deferred| {
             let made = deferred.create(&mut Bundle::at(5.0));
             deferred.set_ref(entity, aiming, path, made);
         })?;
-        let report = world.write_queued_now()?;
         world.written_in(step, &t3dd_ecs::change::NodeSet::with_capacity(4));
         Ok(report)
     };

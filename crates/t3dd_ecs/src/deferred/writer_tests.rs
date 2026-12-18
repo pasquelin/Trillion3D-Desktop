@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 use crate::test_support::reflected;
 
 use crate::deferred::SystemId;
-use crate::deferred::lanes::{BlockSpan, Writer, WriterId};
+use crate::deferred::lanes::{BlockSpan, Lane, LaneLog, Writer, WriterId};
 use crate::deferred::writer::{CACHED_TYPES, KeyCache, ValueCache};
 use crate::entity::{BundleVisitor, ComponentBundle};
 use crate::registry::decl::BundleValue;
@@ -88,6 +88,20 @@ fn with_writer<R>(
         .try_borrow()
         .map_err(|_| EcsError::Busy)?;
     f(table.live(writer)?)
+}
+
+/// Calls `f` with the lane 0 of the writer `writer` of `world` and its log, borrowed for the
+/// call.
+fn with_first_lane<R>(
+    world: &World,
+    writer: WriterId,
+    f: impl FnOnce(&Lane, &mut LaneLog) -> Result<R, EcsError>,
+) -> Result<R, EcsError> {
+    with_writer(world, writer, |writer| {
+        let lane = writer.lanes.first().ok_or(EcsError::Full)?;
+        let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        f(lane, &mut log)
+    })
 }
 
 /// Whether `writer` has sent a command this round.
@@ -477,9 +491,7 @@ fn a_mixed_bundle_searches_each_type_once() -> Result<(), EcsError> {
         .iter()
         .map(|kind| Ok(((kind.kind)(), (kind.key)(&world)?)))
         .collect::<Result<Vec<_>, EcsError>>()?;
-    with_writer(&world, writer, |writer| {
-        let lane = writer.lanes.first().ok_or(EcsError::Full)?;
-        let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+    with_first_lane(&world, writer, |lane, log| {
         let held = |key: ComponentKey| {
             lane.values
                 .get(key.index())
@@ -499,7 +511,7 @@ fn a_mixed_bundle_searches_each_type_once() -> Result<(), EcsError> {
                     assert_eq!(found, Some(key));
                     // A queue not held before this record is borrowed by it.
                     borrows += usize::from(!held(key));
-                    cache.queue(lane, &mut log, types, key)?;
+                    cache.queue(lane, log, types, key)?;
                 }
             }
             assert_eq!(
@@ -536,9 +548,7 @@ fn a_refused_borrow_takes_no_entry() -> Result<(), EcsError> {
         .map(|kind| (kind.key)(&world))
         .collect::<Result<Vec<_>, _>>()?;
     let (refused, kept) = keys.split_last().ok_or(EcsError::Full)?;
-    with_writer(&world, writer, |writer| {
-        let lane = writer.lanes.first().ok_or(EcsError::Full)?;
-        let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+    with_first_lane(&world, writer, |lane, log| {
         let cell_of = |key: ComponentKey| lane.values.get(key.index()).ok_or(EcsError::UnknownType);
         let mut cache = ValueCache::new(KeyCache::EMPTY);
         {
@@ -546,12 +556,12 @@ fn a_refused_borrow_takes_no_entry() -> Result<(), EcsError> {
                 .try_borrow()
                 .map_err(|_| EcsError::Busy)?;
             assert!(matches!(
-                cache.queue(lane, &mut log, types, *refused),
+                cache.queue(lane, log, types, *refused),
                 Err(EcsError::Busy)
             ));
         }
         for key in kept {
-            cache.queue(lane, &mut log, types, *key)?;
+            cache.queue(lane, log, types, *key)?;
         }
         for key in kept {
             assert!(

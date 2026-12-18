@@ -16,8 +16,8 @@ use t3dd_tasks::WorkPlan;
 
 use crate::support::{
     Bundle, Cell, Frozen, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Gauge8,
-    Heading, Mood, Moving, Position, STRIDE, Velocity, executed, in_node, nodes, share_of, types,
-    world,
+    Heading, Mood, Moving, Position, STRIDE, Velocity, executed, in_node, move_by_velocity, nodes,
+    share_of, types, world,
 };
 
 /// Eight reads of a position: a tuple of the most a tuple holds.
@@ -796,15 +796,7 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
     let mut base = 10_u64;
     let mut frame = |world: &mut World, base: u64| -> Result<u64, EcsError> {
         in_node(world, base, 1)?;
-        world
-            .query(&mut integrate, WorldVersion(base - STRIDE))?
-            .for_each_chunk(|view| {
-                let (mut positions, velocities) = view.split();
-                positions.write_tracked_with(velocities, |position, velocity| Position {
-                    x: position.x + velocity.x,
-                    ..*position
-                });
-            })?;
+        move_by_velocity(world, &mut integrate, WorldVersion(base - STRIDE))?;
         world.enter_node(WorldVersion(base + 2))?;
         let mut seen = 0_u64;
         world

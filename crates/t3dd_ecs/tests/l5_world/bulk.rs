@@ -8,7 +8,7 @@ use t3dd_ecs::{
     Component, ComponentKey, EcsError, EntityHandle, FingerprintForm, QueryFilter, World, WriterId,
 };
 
-use crate::apply::{Shape, deferred_world, write_step};
+use crate::apply::{Shape, deferred_world, one_round, write_step};
 use crate::script::{Census, Keys, Mix};
 use crate::support::{
     Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Position, Velocity,
@@ -211,13 +211,11 @@ fn bulk_destroy_whole_archetype_moves_no_row() -> Outcome {
     // fills each hole.
     let (mut each, each_census, each_writer) = heavy_and_light(1_000, 10)?;
     let entities = each_census.live();
-    each.begin_writes(each_writer, 1)?;
-    each.write_deferred(each_writer, 0, 0, &mut |deferred| {
+    let one_by_one = one_round(&mut each, each_writer, &mut |deferred| {
         for &entity in entities.iter().take(1_000) {
             deferred.destroy(entity);
         }
     })?;
-    let one_by_one = each.write_queued_now()?;
     assert_eq!(one_by_one.destroyed, 1_000);
     assert!(one_by_one.row_moves > 0);
     assert_eq!(
@@ -243,12 +241,10 @@ fn heavy_four() -> Result<(World, [EntityHandle; 5], WriterId), EcsError> {
     let holding = heavy(&mut world, false)?;
     let both = heavy(&mut world, true)?;
     let light = world.create_now(&mut Bundle::at(1.0))?;
-    world.begin_writes(writers[0], 1)?;
-    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.relate(holding, light, Holds);
         deferred.relate(both, light, Holds);
     })?;
-    world.write_queued_now()?;
     Ok((world, [plain, moody, holding, both, light], writers[0]))
 }
 
@@ -339,8 +335,7 @@ fn bulk_allocates_nothing() -> Outcome {
     let frozen = type_key::<Frozen>(&world)?;
     // A round: heavy entities created in one record, frozen, thawed, destroyed in bulk.
     let mut round = |world: &mut World| -> Result<(), EcsError> {
-        world.begin_writes(writer, 1)?;
-        world.write_deferred(writer, 0, 0, &mut |deferred| {
+        one_round(world, writer, &mut |deferred| {
             deferred.create_n(
                 &mut Bundle {
                     heavy: Some(Heavy::default()),
@@ -349,7 +344,6 @@ fn bulk_allocates_nothing() -> Outcome {
                 200,
             );
         })?;
-        world.write_queued_now()?;
         for bulk in [
             Bulk::Freeze(&HEAVY),
             Bulk::Health(&STILL, 1),
@@ -375,8 +369,7 @@ fn bulk_by_types_outside_the_archetypes_allocates_nothing() -> Outcome {
     // without a keyed type, then the others by a filter without a link.
     let mut destroyed = [0_u32; 2];
     let mut round = |world: &mut World| -> Result<(), EcsError> {
-        world.begin_writes(writer, 1)?;
-        world.write_deferred(writer, 0, 0, &mut |deferred| {
+        one_round(world, writer, &mut |deferred| {
             for mood in [None, Some(Mood { level: 1.0 })] {
                 deferred.create_n(
                     &mut Bundle {
@@ -388,7 +381,6 @@ fn bulk_by_types_outside_the_archetypes_allocates_nothing() -> Outcome {
                 );
             }
         })?;
-        world.write_queued_now()?;
         for (count, filter) in destroyed.iter_mut().zip([&CALM_HEAVY, &EMPTY_HANDED]) {
             record_bulk(world, writer, Bulk::Destroy(filter))?;
             *count += world.write_queued_now()?.destroyed;

@@ -254,15 +254,23 @@ fn bound_all(
     world.prepare_systems(GraphSlot(0), &systems)?;
     let mut nodes = Vec::new();
     for made in built {
-        let StageNode::Parallel(mut task) = made.node else {
-            return Err(EcsError::WrongType);
-        };
-        let mut binding = world.storage_binding()?;
-        task.bind_to(&mut binding)?;
-        drop(binding);
-        nodes.push(task);
+        nodes.push(bound_task(world, made.node)?);
     }
     Ok(nodes)
+}
+
+/// The task of the parallel node `node`, bound to the storage of `world`.
+pub(super) fn bound_task(
+    world: &mut World,
+    node: StageNode,
+) -> Result<Box<dyn StageTask>, EcsError> {
+    let StageNode::Parallel(mut task) = node else {
+        return Err(EcsError::WrongType);
+    };
+    let mut binding = world.storage_binding()?;
+    task.bind_to(&mut binding)?;
+    drop(binding);
+    Ok(task)
 }
 
 /// The writes of the versions of the types so far.
@@ -283,6 +291,16 @@ pub(super) fn track_tick(world: &World) -> u64 {
 /// world was last given: the tests of the deadlines count the steps one by one; its version.
 pub(super) fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
     open_in_mode(world, false)
+}
+
+/// Plays a step of `task` alone in `world`: opens the step, runs every block the task plans
+/// and closes the step; the blocks planned.
+pub(super) fn play_step(world: &mut World, task: &dyn StageTask) -> Result<u32, EcsError> {
+    let (step, version) = open(world)?;
+    let blocks = task.plan_at(version).blocks;
+    task.run_blocks(0, 0..blocks)?;
+    close_step(world, step);
+    Ok(blocks)
 }
 
 /// `open`, the step of variable length when `variable_step` says so.
@@ -361,9 +379,7 @@ fn node_borrow_released_at_finish() -> Result<(), EcsError> {
 fn a_borrow_refused_is_an_access_conflict_with_the_type() -> Result<(), EcsError> {
     let mut world = world(16)?;
     let task = bound(&mut world, &ADVANCE, 0)?;
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
-    drop(binding);
+    let share = world.storage_binding()?.share();
     let (step, version) = open(&mut world)?;
     let plan = task.plan_at(version);
     let mut holder = QueryState::<&mut Position>::new(world.types())?;
@@ -393,9 +409,7 @@ fn a_borrow_refused_is_an_access_conflict_with_the_type() -> Result<(), EcsError
 #[test]
 fn a_change_of_structure_during_a_walk_is_refused() -> Result<(), EcsError> {
     let mut world = world(4)?;
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
-    drop(binding);
+    let share = world.storage_binding()?.share();
     let mut reader = QueryState::<&Position>::new(world.types())?;
     reader.plan(&share)?;
     let version = world.version();
@@ -423,36 +437,29 @@ fn each_activation_plans_as_it_says() -> Result<(), EcsError> {
     let tick = bound(&mut world, &TICK, 2)?;
     let pulse = bound(&mut world, &PULSE, 3)?;
     let sleeper = bound(&mut world, &SLEEPER, 4)?;
-    let plan = |world: &mut World, task: &dyn StageTask| -> Result<u32, EcsError> {
-        let (step, version) = open(world)?;
-        let blocks = task.plan_at(version).blocks;
-        task.run_blocks(0, 0..blocks)?;
-        close_step(world, step);
-        Ok(blocks)
-    };
     // On change: the first run, then nothing while nothing moves, then a run after a row.
-    assert!(plan(&mut world, &*watch)? > 0);
-    assert_eq!(plan(&mut world, &*watch)?, 0);
+    assert!(play_step(&mut world, &*watch)? > 0);
+    assert_eq!(play_step(&mut world, &*watch)?, 0);
     world.create_now(&mut ReflectedValues(&[(
         Position::DECL,
         &Position { x: 9.0 },
     )]))?;
-    assert!(plan(&mut world, &*watch)? > 0);
-    assert_eq!(plan(&mut world, &*watch)?, 0);
+    assert!(play_step(&mut world, &*watch)? > 0);
+    assert_eq!(play_step(&mut world, &*watch)?, 0);
     // At each step: a resource that changes at each step.
     for _ in 0..3 {
-        assert_eq!(plan(&mut world, &*tick)?, 1);
+        assert_eq!(play_step(&mut world, &*tick)?, 1);
     }
     // Always.
     for _ in 0..3 {
-        assert_eq!(plan(&mut world, &*pulse)?, 1);
+        assert_eq!(play_step(&mut world, &*pulse)?, 1);
     }
     // At a deadline: called back two steps after each run, not before.
-    assert_eq!(plan(&mut world, &*sleeper)?, 1);
+    assert_eq!(play_step(&mut world, &*sleeper)?, 1);
     let asked = sleeper.deadline().ok_or(EcsError::NoSuchRow)?;
     assert_eq!(asked, track_tick(&world) + 2);
-    assert_eq!(plan(&mut world, &*sleeper)?, 0);
-    assert_eq!(plan(&mut world, &*sleeper)?, 1);
+    assert_eq!(play_step(&mut world, &*sleeper)?, 0);
+    assert_eq!(play_step(&mut world, &*sleeper)?, 1);
     Ok(())
 }
 
@@ -520,10 +527,7 @@ fn steps_alone_never_move_a_deadline() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let sleeper = bound(&mut world, &SLEEPER, 0)?;
     // Its first run asks to be called back two steps of the track later.
-    let (step, version) = open(&mut world)?;
-    assert_eq!(sleeper.plan_at(version).blocks, 1);
-    sleeper.run_blocks(0, 0..1)?;
-    close_step(&mut world, step);
+    assert_eq!(play_step(&mut world, &*sleeper)?, 1);
     let asked = sleeper.deadline();
     assert_eq!(asked, Some(track_tick(&world) + 2));
     // Systems run alone open steps of their own, which never move the step of the track.
@@ -566,11 +570,7 @@ fn two_steps_abandoned_in_a_row_give_back_the_state_before_the_first() -> Result
     let mut world = world(4)?;
     let watch = bound(&mut world, &WATCH, 0)?;
     // Its first run, in a step played.
-    let (step, version) = open(&mut world)?;
-    let blocks = watch.plan_at(version).blocks;
-    assert!(blocks > 0);
-    watch.run_blocks(0, 0..blocks)?;
-    close_step(&mut world, step);
+    assert!(play_step(&mut world, &*watch)? > 0);
     // A place made: it runs in the next step, which is abandoned.
     world.create_now(&mut ReflectedValues(&[(
         Position::DECL,
@@ -597,10 +597,7 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let nap = bound(&mut world, &NAP, 0)?;
     // Its first run asks for the next step.
-    let (step, version) = open(&mut world)?;
-    assert_eq!(nap.plan_at(version).blocks, 1);
-    nap.run_blocks(0, 0..1)?;
-    close_step(&mut world, step);
+    assert_eq!(play_step(&mut world, &*nap)?, 1);
     let asked = world.next_deadline(GraphSlot(0));
     assert_eq!(asked, Some(TickIndex(track_tick(&world) + 1)));
     // At that step it runs and fails, and the step is abandoned: the deadline it had is back
@@ -612,10 +609,7 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     world.abandon_step();
     assert_eq!(world.next_deadline(GraphSlot(0)), asked);
     // The next step calls it again.
-    let (step, version) = open(&mut world)?;
-    assert_eq!(nap.plan_at(version).blocks, 1);
-    nap.run_blocks(0, 0..1)?;
-    close_step(&mut world, step);
+    assert_eq!(play_step(&mut world, &*nap)?, 1);
     Ok(())
 }
 
@@ -640,10 +634,7 @@ fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
             world.close_dropped_step();
         });
         outcome?;
-        let (step, version) = open(world)?;
-        let blocks = stumble.plan_at(version).blocks;
-        stumble.run_blocks(0, 0..blocks)?;
-        close_step(world, step);
+        play_step(world, &*stumble)?;
         world.write_queued_now()?;
         Ok(allocations)
     };
@@ -987,12 +978,7 @@ fn a_rekey_to_the_same_freeze_keeps_what_each_graph_writes() -> Result<(), EcsEr
         world.rekey(&types)?,
         crate::registry::RekeyReport::default()
     );
-    let StageNode::Parallel(mut task) = made.node else {
-        return Err(EcsError::WrongType);
-    };
-    let mut binding = world.storage_binding()?;
-    task.bind_to(&mut binding)?;
-    drop(binding);
+    let task = bound_task(&mut world, made.node)?;
     // A step of the graph prepared before, not prepared again: what its node writes is seen
     // by the write summary of the step.
     let (step, version) = open(&mut world)?;

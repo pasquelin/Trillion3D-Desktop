@@ -331,6 +331,25 @@ pub(crate) type ValueCell = AtomicRefCell<Option<Box<dyn ValueQueue>>>;
 /// The queue of the events of one type in a lane, made at its first use.
 pub(crate) type EventCell = AtomicRefCell<Option<Box<dyn EventValues>>>;
 
+/// Empties the queue of `cell` by `clear`, for `clear_filled`; returns whether the queue
+/// stays named: a cell that does not exist is forgotten, one borrowed elsewhere is kept for
+/// the next call, an emptied one is forgotten.
+fn clear_queue<Q: ?Sized>(
+    cell: Option<&AtomicRefCell<Option<Box<Q>>>>,
+    clear: impl FnOnce(&mut Q),
+) -> bool {
+    let Some(cell) = cell else {
+        return false;
+    };
+    let Ok(mut queue) = cell.try_borrow_mut() else {
+        return true;
+    };
+    if let Some(queue) = queue.as_mut() {
+        clear(queue);
+    }
+    false
+}
+
 /// One lane: the records of one participant for one system, and a cell per type of value and
 /// per type of event, made at their first use.
 pub(crate) struct Lane {
@@ -362,30 +381,10 @@ impl Lane {
     /// test of two empty lists. A queue borrowed elsewhere, which an exclusive node never
     /// meets, stays named, for the next call.
     pub(crate) fn clear_filled(&self, log: &mut LaneLog) {
-        log.filled_values.retain(|key| {
-            let Some(cell) = self.values.get(key.index()) else {
-                return false;
-            };
-            let Ok(mut queue) = cell.try_borrow_mut() else {
-                return true;
-            };
-            if let Some(queue) = queue.as_mut() {
-                queue.clear();
-            }
-            false
-        });
-        log.filled_events.retain(|event| {
-            let Some(cell) = self.events.get(event.index()) else {
-                return false;
-            };
-            let Ok(mut queue) = cell.try_borrow_mut() else {
-                return true;
-            };
-            if let Some(queue) = queue.as_mut() {
-                queue.clear();
-            }
-            false
-        });
+        log.filled_values
+            .retain(|key| clear_queue(self.values.get(key.index()), |queue| queue.clear()));
+        log.filled_events
+            .retain(|event| clear_queue(self.events.get(event.index()), |queue| queue.clear()));
     }
 
     /// The bytes the lane holds.
