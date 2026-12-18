@@ -92,6 +92,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Besoin | Fichier |
 |--------|---------|
 | Le brief d'origine | `docs/00-brief.md` |
+| **Quoi faire ensuite, dans l'ordre (une case par lot, la première non cochée d'abord)** | `docs/plan/A-FAIRE-DANS-L-ORDRE.md` |
 | Où en est le projet | `docs/plan/ETAT.md` (court : résumé, ouvertes en une ligne, parties dans `docs/plan/ETAT/`) |
 | L'histoire close du projet | `docs/plan/ETAT-archive.md` et ses parties (ne se lit qu'au besoin) |
 | Le plan et la ligne de conduite | `docs/plan/plan-action.md` |

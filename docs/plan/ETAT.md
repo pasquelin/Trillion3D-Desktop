@@ -13,6 +13,8 @@
 > de seuil entre deux options mesurées, DEC-130 ; rien ne traîne sur la machine, DEC-131 ;
 > la machine du mainteneur n'est pas une référence, DEC-148).
 
+> **L'ordre de travail est `docs/plan/A-FAIRE-DANS-L-ORDRE.md`** (règle du mainteneur du 2026-12-18) : la première case non cochée d'abord, rien d'autre.
+
 ## Où en est le projet, en bref (mis en tête le 2026-12-15)
 
 Résumé de lecture rapide, écrit le 2026-12-15 à partir des entrées intactes citées (elles sont dans les parties de la table plus bas) ; en cas de doute, c'est l'entrée qui fait foi. **Quand ce résumé ne dit plus le vrai, le refaire en tête, ne pas empiler.**
