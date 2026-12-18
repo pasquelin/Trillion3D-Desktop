@@ -779,3 +779,13 @@ Questionnaire sur la mise à jour de l'état de l'art de `020-audio/` (parties 0
 | Réalisme | un curseur par catégorie de son sur chaque effet de propagation ; défaut physique |
 | Rayons du son | sur la scène de rayons du rendu, sur GPU ; repli groupé sur le processeur ; la concurrence avec le rendu se mesure |
 | Export hors temps réel | IAMF en module éteint, encodeur écrit d'après la norme ; WAV et BW64 multipiste toujours |
+
+## DEC-338 — chargement : trois réponses (2026-12-18)
+
+Questions du §13.4 de `017-chargement-des-assets-en-continu/015-…`.
+
+| Question | Réponse |
+|---|---|
+| Place de la poignée d'asset | `AssetHandle` dans `t3dd_asset` (018) ; la table des résidents et la moitié d'exécution du contrat par type dans `t3dd_streaming` (017) |
+| petunia-zstd au banc | non : MPL-2.0, hors de la liste blanche (DEC-061), même pour un banc |
+| Format de GACL | si GACL bat nettement notre format au banc, on prend le format de GACL (MIT) (contre la recommandation) |
