@@ -36,16 +36,16 @@ use t3dd_base::{AtomicRate, ErrorCode, HasErrorCode, MS_PER_SECOND, Nanos, Rate,
 use t3dd_collections::{BoundedQueue, ContentHash, ContentHasher};
 use t3dd_ecs::World;
 use t3dd_frame::cadence::{CadenceInputs, OutputCadence, StageRules, choose_cadence};
-use t3dd_frame::clock::{RealAnchor, SimClock, ticks_per_job_for_span};
+use t3dd_frame::clock::{RealAnchor, SimClock};
 use t3dd_frame::conductor::{
-    ImageInput, ImageReport, ImageRequest, MAIN_OUTPUT, OutputBoard, OutputStage, StageLease,
-    StageRequest, StageState,
+    FrameSettings, ImageInput, ImageReport, ImageRequest, MAIN_OUTPUT, OutputBoard, OutputStage,
+    StageLease, StageRequest, StageState, TrackClockSettings,
 };
 use t3dd_frame::interp::{CpuInterpolation, InterpolatedTransform};
 use t3dd_frame::pacing::DisplayCadence;
 use t3dd_frame::settings::{
     FrameCadenceSettings, FrameHistorySettings, FrameInterpolationBlendSettings,
-    FrameInterpolationSettings, FrameOutputRateSettings, FrameSimSettings,
+    FrameInterpolationSettings, FrameOutputRateSettings, FramePipelineSettings, FrameSimSettings,
 };
 use t3dd_module::ServiceRequester;
 use t3dd_settings::{PublishedCopies, SettingSetDecl, SettingSetValue};
@@ -207,9 +207,10 @@ pub struct TrialSizes {
     pub steps: Rate,
     /// The movers the swarm holds at its rules: the interpolation is reserved for them.
     pub movers: usize,
-    /// The steps one lot plays at most (`frame.sim.max_ticks_per_job`, or its rule `auto`): the
-    /// queue of the interpolation is reserved for them.
-    pub lot_steps: usize,
+    /// The steps published and not yet taken at most (`frame.pipeline.max_pending_ticks`, or its
+    /// rule `auto`): what the queue of the interpolation holds after a catch-up, reserved for
+    /// them.
+    pub pending_steps: usize,
     /// The fingerprints the ring keeps: the images of `frame.history.span_ms` at
     /// `frame.history.image_rate_ceiling_hz`.
     pub prints: NonZeroUsize,
@@ -224,13 +225,20 @@ impl TrialSizes {
         let images =
             u64::from(history.span_ms) * u64::from(history.image_rate_ceiling_hz) / MS_PER_SECOND;
         let movers = u64::from(demo.spawn_per_step) * u64::from(demo.lifespan_steps);
-        let lot_steps = sim
-            .max_ticks_per_job
-            .unwrap_or_else(|| ticks_per_job_for_span(sim.rate_hz, sim.catchup_span_ms));
+        let pipeline = world_copy::<FramePipelineSettings>(world, FramePipelineSettings::DECL);
+        let clock = TrackClockSettings {
+            catchup_span_ms: sim.catchup_span_ms,
+            max_ticks_per_job: sim.max_ticks_per_job,
+            max_backlog_ticks: sim.max_backlog_ticks,
+            backlog_lots: sim.backlog_lots,
+            max_pending_ticks: pipeline.max_pending_ticks,
+            ..FrameSettings::default().track_clock
+        };
+        let pending = clock.catchup_limits(sim.rate_hz).max_pending_ticks;
         Self {
             steps: sim.rate_hz,
             movers: usize::try_from(movers).unwrap_or(usize::MAX),
-            lot_steps: usize::try_from(lot_steps).unwrap_or(usize::MAX),
+            pending_steps: usize::try_from(pending).unwrap_or(usize::MAX),
             prints: NonZeroUsize::new(usize::try_from(images).unwrap_or(usize::MAX))
                 .unwrap_or(NonZeroUsize::MIN),
         }
@@ -669,7 +677,12 @@ fn image_state(account: MemoryAccount, sizes: &TrialSizes) -> Result<ImageState,
         rules,
         copies_read: false,
         chosen_for: None,
-        interpolation: CpuInterpolation::new(TrackId::MAIN, account, sizes.movers, sizes.lot_steps),
+        interpolation: CpuInterpolation::new(
+            TrackId::MAIN,
+            account,
+            sizes.movers,
+            sizes.pending_steps,
+        ),
         shown: FrameBuffer::new(account, sizes.movers),
         newest: None,
         starved_before: 0,
