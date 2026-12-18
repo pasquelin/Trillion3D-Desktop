@@ -11,7 +11,7 @@ A pipeline of render or of compute is made from the sealed artifacts of a verifi
 shaders. Under Metal 4 the compiler of Metal makes it; under Metal 3 the device does. The
 permission of the indirect command buffers is asked at its making.
 
-- **Never on a worker of the image.** The module `gpu` makes a pipeline on a work of service.
+- **Never on a worker of the image.** The module `gpu` makes a pipeline on a worker of service.
   A making takes from about a millisecond to more than a hundred.
 - **States of depth are shared.** A device makes at most 16 states of depth: one per comparison
   (eight) and per write (on or off). The first pipeline that asks one makes it; the next ones
@@ -47,7 +47,8 @@ outside a render pass ("a render pipeline outside a render pass"), or a pipeline
 outside a pass of compute ("a pipeline of compute outside a pass of compute"), is skipped and
 counted with `gpu.usage_mismatch`, on every graphics API and on the reference. A draw with no
 render pipeline posed in its render pass, or a draw outside a render pass, is skipped and counted
-with `gpu.invalid_description`, on every graphics API.
+with `gpu.invalid_description` ("a draw without a render pipeline posed in its render pass"), on
+every graphics API and on the reference, before the graphics API sees it.
 
 A render pass holds draws alone. A copy, a fill or a read back recorded in a render pass is
 skipped and counted with `gpu.usage_mismatch` ("a copy inside a render pass"), on every graphics
@@ -57,7 +58,8 @@ in a pass of copies or of compute.
 Metal writes no cut inside a render pass. A cut recorded inside one is kept, and written when
 the pass ends: what it orders for the passes that follow holds. What it orders for the draws left
 in the same pass does not: such a cut (it holds back the render passes) is skipped and counted
-with `gpu.path_blocked` (`cut_inside_render_pass`), and kept all the same. When a render pass
+with `gpu.path_blocked` (`cut_inside_render_pass`), and kept all the same. The reference skips it
+the same way. When a render pass
 reads what an earlier pass wrote (its indirect arguments, for example), record the cut at the end
 of the earlier pass: the encoding writes it at the start of the render pass.
 
@@ -90,6 +92,8 @@ command:
 - in a region that is full, with `gpu.upload_full`. The refusal is counted to the region, as for
   any upload: the upload ring grows at the next service point.
 
+The reference takes the slice in its own upload ring the same way, with the same refusals.
+
 ## The indirect draw of one draw
 
 `PassRecorder::draw_one_indirect(args)` draws once with four words that the graphics card reads
@@ -106,6 +110,8 @@ in this order, and counts the draw as skipped:
 | the buffer does not have the use `INDIRECT` | `gpu.usage_mismatch` |
 | the offset is not a multiple of 4 bytes | `gpu.out_of_bounds` |
 | the range holds fewer than 16 bytes | `gpu.out_of_bounds` |
+| no render pipeline is posed in its render pass | `gpu.invalid_description` |
+| the pass does not declare the buffer read | `gpu.access_undeclared` |
 
 A dispatch whose group counts the card reads (`dispatch_indirect`) is checked the same way, with
 12 bytes.
@@ -114,18 +120,28 @@ A dispatch whose group counts the card reads (`dispatch_indirect`) is checked th
 
 When `gpu.validate.declared_accesses` is on, every command is tested against what its pass
 declares. The encoding reads the declaration of a tape once, at its start, into a room reserved
-when the device opens (`gpu.validate.declared_per_pass` accesses). A pass that declares more
-live buffers and textures than that is recorded whole, then skipped at its encoding: each of its
-commands is skipped and counted `gpu.table_full`, which names that setting, and nothing of it
-runs. A buffer or texture already released does not count. The bound and the skip are the same
-for every graphics API and on the reference. The
-boundary checks the targets and the arguments of a pass of drawing or of compute: it receives the
-declaration just before the pass opens, so nothing of one tape applies to the next. If it refuses
-the declaration, the command that opens the pass and every command after it in the tape are
-skipped. A read back skipped in any way reads as never written, when its case was free. If an
-earlier read of the same case was given up while its copy still ran, the case is not free: its
-ticket is then refused with `gpu.readback_not_requested`, on Metal as on the reference. The realization checks the copies, the fills and the readings back itself, after their
-checks of use. A resource used and not declared for that use skips the command with
+when the device opens. The room holds the accesses of the declared entry of a list:
+`gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`. The passes of a list share
+this place, so one pass may declare more than `gpu.validate.declared_per_pass`.
+
+Only a pass that declares more live buffers and textures than the whole place is skipped. It is
+recorded whole, then skipped at its encoding: each of its commands is counted `gpu.table_full`,
+which names `gpu.validate.declared_per_pass`, and nothing of it runs. A buffer or texture
+already released does not count. When the passes of a list fill the place together, the
+submission refuses the image with `gpu.table_full`. The place and the skip are the same for
+every graphics API and on the reference.
+
+The boundary checks the targets and the arguments of a pass of drawing or of compute. It
+receives the declaration just before the pass opens, so nothing of one tape applies to the next.
+If it refuses the declaration, the command that opens the pass and every command after it in
+the tape are skipped.
+
+A read back skipped in any way reads as never written, when its case was free. If an earlier
+read of the same case was given up while its copy still ran, the case is not free. Its ticket is
+then refused with `gpu.readback_not_requested`, on Metal as on the reference.
+
+The realization checks the copies, the fills and the readings back itself, after their checks
+of use. A resource used and not declared for that use skips the command with
 `gpu.access_undeclared`, which names the resource.
 See [Checking the order of the work of the graphics card](gpu-validation.md).
 
@@ -133,8 +149,10 @@ See [Checking the order of the work of the graphics card](gpu-validation.md).
 
 - **Ranges of timing.** The tapes carry them; under Metal they are passed and counted, and the
   image has no time of the card yet. See [The time of the graphics card](gpu-timing.md).
-- **Indirect batches with a count** (`draw_indirect` of an `IndirectBatch`): under Metal they
-  need an indirect command buffer, which a later lot encodes.
+- **Indirect batches with a count** (`draw_indirect` of an `IndirectBatch`) and **draws of
+  meshes**: under Metal they need an indirect command buffer or a pipeline of meshes, which a
+  later lot encodes. They are skipped with `gpu.path_blocked`; without a render pipeline, they
+  are refused first, as any draw.
 - **Pipelines of meshes and of tiles, stencils, several samples**: refused as above.
 
 ## Testing with the sealed test shaders
@@ -159,7 +177,7 @@ realization says `skipped:`.
 |---------|--------------|
 | `gpu.objects.max_pipelines` | the pipelines a device holds at once; read when the device opens |
 | `gpu.validate.declared_accesses` | the check of the declared accesses; takes effect at the reload of the module |
-| `gpu.validate.declared_per_pass` | the most buffers and textures a pass declares while `gpu.validate.declared_accesses` is on: past it, the encoding skips the pass and counts each command `gpu.table_full`; it sizes the room of each batch |
+| `gpu.validate.declared_per_pass` | the accesses per pass that size the declared entry of a list: `gpu.tape.tapes_per_image` times this is the place its passes share, and the room of each batch; only a pass past the whole place is skipped, each command counted `gpu.table_full` |
 
 The reference of every setting, with its default, its range and when it takes effect, is
 generated from the registry: see [Settings](../settings/settings.md).

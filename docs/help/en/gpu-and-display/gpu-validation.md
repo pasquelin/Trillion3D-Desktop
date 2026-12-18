@@ -100,7 +100,7 @@ the validation of the API.
 | `gpu.validate.declared_accesses` | `true` | the check of the declared accesses at each submission; takes effect at the reload of the module |
 | `gpu.validate.tracking` | on while you develop, off in the game you ship | the strict verifier; turned on, at the next service point; turned off, at once, its memory given back at the next service point and its faults kept |
 | `gpu.validate.max_subresources` | 262 144 | the cases of subresources the verifier reserves; past them, a texture is followed whole and counted in `coarse` |
-| `gpu.validate.declared_per_pass` | 8 | the accesses a pass declares, which sizes the declared entry of each list; full, the image is refused (`gpu.table_full`). While `gpu.validate.declared_accesses` is on, a pass that declares more live buffers and textures is skipped at its encoding, each command counted `gpu.table_full` |
+| `gpu.validate.declared_per_pass` | 8 | the accesses per pass that size the declared entry of each list: `gpu.tape.tapes_per_image` times this, a place the passes of the list share, not a bound on one pass; full, the image is refused (`gpu.table_full`). While `gpu.validate.declared_accesses` is on, only a pass that declares more live buffers and textures than the whole place is skipped at its encoding, each command counted `gpu.table_full` |
 | `gpu.validate.background_passes` | 64 | the passes a background submission declares at most; past them, it is refused (`gpu.table_full`) |
 | `gpu.validate.error_ring` | 256 | the faults the verifier keeps; past them, the oldest is replaced |
 | `gpu.validate.api` | `false` | the validation layer of the graphics API |
