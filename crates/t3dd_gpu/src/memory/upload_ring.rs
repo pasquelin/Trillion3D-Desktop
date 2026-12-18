@@ -35,8 +35,7 @@ use t3dd_journal::journal;
 
 use crate::backend::DeviceBackend;
 use crate::backend::objects::{
-    CreateRequest, NativeQueue, NativeSlot, NativeWait, ObjectBackend, RegionOutcome, Released,
-    ResourceDesc,
+    CreateRequest, NativeQueue, NativeSlot, NativeWait, RegionOutcome, Released, ResourceDesc,
 };
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
@@ -331,35 +330,31 @@ impl UploadRing {
         held.refused_slices.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Takes a slice of `bytes` from `region`, found in the state `expected`, by the
-    /// `upload_write` of `backend`, and returns its offset: the one path of every slice, an
-    /// upload of the recording or the pushed data of a tape at the encoding. A refusal for want
-    /// of room counts `counted` bytes refused to the region, so that the ring grows at the next
-    /// service point.
+    /// Takes a slice of `bytes` from `region`, found in the state `expected`, by `take`, which
+    /// writes it as `ObjectBackend::upload_write` does (the region and the bytes given), and
+    /// returns its offset: the one path of every slice, an upload of the recording or the pushed
+    /// data of a tape at the encoding, whose realization keeps what else its writing found. A
+    /// refusal for want of room counts `counted` bytes refused to the region, so that the ring
+    /// grows at the next service point.
     ///
     /// # Errors
     ///
-    /// Those of `ObjectBackend::upload_write`, `gpu.upload_full` with the bytes asked;
-    /// `gpu.usage_mismatch` for a pass without a region, a region not open, or a lease spent.
+    /// Those of `take`, `gpu.upload_full` with the bytes asked; `gpu.usage_mismatch` for a pass
+    /// without a region, a region not open, or a lease spent.
     pub(crate) fn take_slice(
         &self,
-        backend: &dyn ObjectBackend,
-        region: u32,
-        expected: u64,
-        bytes: u64,
-        counted: u64,
-        write: &mut dyn FnMut(&mut UploadBytes<'_>),
+        (region, expected): (u32, u64),
+        (bytes, counted): (u64, u64),
+        take: &mut dyn FnMut(u32, u64) -> Result<u64, GpuError>,
     ) -> Result<u64, GpuError> {
         let held = self.region_expected(region, expected)?;
-        backend
-            .upload_write(region, bytes, write)
-            .map_err(|error| match error {
-                GpuError::UploadFull { left, .. } => {
-                    self.count_refusal(held, counted);
-                    GpuError::UploadFull { asked: bytes, left }
-                }
-                error => error,
-            })
+        take(region, bytes).map_err(|error| match error {
+            GpuError::UploadFull { left, .. } => {
+                self.count_refusal(held, counted);
+                GpuError::UploadFull { asked: bytes, left }
+            }
+            error => error,
+        })
     }
 
     /// The ring of a device sized by `sizes`, its buffer made on `backend` with the mark of
@@ -803,9 +798,14 @@ impl GpuDevice {
         counted: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<UploadChunk, GpuError> {
+        let backend = self.backend_ref();
         self.objects
             .upload
-            .take_slice(self.backend_ref(), region, expected, bytes, counted, write)
+            .take_slice(
+                (region, expected),
+                (bytes, counted),
+                &mut |region, bytes| backend.upload_write(region, bytes, write),
+            )
             .map(|offset| UploadChunk { offset, bytes })
     }
 

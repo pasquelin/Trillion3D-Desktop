@@ -15,12 +15,12 @@ use t3dd_gpu::conformance::{
 };
 use t3dd_gpu::{
     AccessMask, BackgroundRegion, BackgroundSubmit, BufferCopy, BufferId, BufferRange, BufferRef,
-    BufferUsage, ColorAttachment, CommandTape, DRAW_ARGS_BYTES, DeclaredAccess, DepthAttachment,
-    DeviceObject, DeviceOptions, DrawArgs, GpuDevice, GpuError, GpuUploadSettings,
-    GpuValidateSettings, LoadAction, MetalApi, PassHeader, PassRecorder, PassRegion, PipelineDesc,
-    PipelineId, PipelineState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
-    RenderPassDesc, SkipReason, StageMask, StoreAction, SyncCut, TextureFormat, TextureId,
-    TextureRegion, TextureUsage, ViewDesc, ViewResource,
+    BufferUsage, COPY_INSIDE_RENDER_PASS, ColorAttachment, CommandTape, DRAW_ARGS_BYTES,
+    DeclaredAccess, DepthAttachment, DeviceObject, DeviceOptions, DrawArgs, GpuDevice, GpuError,
+    GpuUploadSettings, GpuValidateSettings, LoadAction, MetalApi, PassHeader, PassRecorder,
+    PassRegion, PipelineDesc, PipelineId, PipelineState, QueueRole, ReadOutcome, ReadSource,
+    ReadTicket, ReadbackRing, RenderPassDesc, SkipReason, StageMask, StoreAction, SyncCut,
+    TextureFormat, TextureId, TextureRegion, TextureUsage, ViewDesc, ViewResource,
 };
 
 use super::{
@@ -676,19 +676,19 @@ fn a_declaration_lives_only_for_its_tape() {
     }
 }
 
-/// `a_declaration_past_its_room_refuses_its_tape` (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 10): a tape that declares more accesses
-/// than `gpu.validate.declared_per_pass` is refused whole, each command skipped by
-/// `gpu.table_full` naming the setting: no access is left out of its test. With one access a pass,
-/// a pass of copies that declares its source and its target. On each path. Fault seen failing: the
-/// second access left out, the copy skipped as undeclared.
+/// `a_declaration_at_its_bound_is_tested_whole` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 10): the room of a case holds the most buffers and textures the recording lets a pass
+/// declare, `gpu.validate.declared_per_pass`, so each one is tested. With two accesses a pass, a
+/// pass of copies that declares its source and its target copies and fills, nothing skipped; one
+/// access more is refused at the recording (`gpu.table_full`). On each path. Fault seen failing:
+/// the room reserved one access short, the tape refused whole by `gpu.table_full`.
 #[test]
-fn a_declaration_past_its_room_refuses_its_tape() {
+fn a_declaration_at_its_bound_is_tested_whole() {
     for api in paths() {
         let Some(mut card) = Card::with(&DeviceOptions {
             metal_api: api,
             validate: GpuValidateSettings {
-                declared_per_pass: 1,
+                declared_per_pass: 2,
                 ..GpuValidateSettings::default()
             },
             ..DeviceOptions::default()
@@ -696,7 +696,7 @@ fn a_declaration_past_its_room_refuses_its_tape() {
             continue;
         };
         let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
-        let (source, target) = (card.buffer(both), card.buffer(both));
+        let [source, target, other] = [(); 3].map(|()| card.buffer(both));
         card.settle();
         let accesses = copy_declared(source, target);
         let header = PassHeader {
@@ -712,23 +712,145 @@ fn a_declaration_past_its_room_refuses_its_tape() {
             to: target,
             to_offset: 0,
         });
+        recorder.cuts(&[AFTER_COPY]);
         recorder.fill_buffer(range(target, 0, DRAW_ARGS_BYTES), 0);
         let tape = recorder
             .finish()
             .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
         let report = encode_alone(&card.device, &[&tape]);
         assert_eq!(
+            (report.commands, report.skipped),
+            (3, [0; SkipReason::COUNT]),
+            "{api:?}: {report:?}"
+        );
+        let [first, second] = accesses;
+        let past = [
+            first,
+            second,
+            DeclaredAccess {
+                resource: DeviceObject::Buffer(other),
+                ..first
+            },
+        ];
+        let refused = card.device.begin_copy(&PassHeader {
+            accesses: &past,
+            ..header
+        });
+        assert!(
+            matches!(refused.err(), Some(GpuError::TableFull { capacity: 2, .. })),
+            "{api:?}"
+        );
+    }
+}
+
+/// `a_copy_inside_a_render_pass_is_skipped` on Metal (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 8), as on the reference: a render pass holds
+/// draws alone. A fill, a copy and a read back recorded in a render pass are skipped and counted
+/// `Faulty` (`gpu.usage_mismatch`), nothing written; the read back reads never written, its case
+/// free again. On each path. Fault seen failing: the fill and the copy run, the render pass ended
+/// by the boundary before them.
+#[test]
+fn a_copy_inside_a_render_pass_is_skipped() {
+    /// Fixed (test): the words of the seeds and of the fill, four bytes alike, as Metal fills.
+    const SOURCE: u32 = 0x0505_0505;
+    const SEED: u32 = 0x0303_0303;
+    const FILL: u32 = 0x0909_0909;
+    for api in paths() {
+        let Some(mut card) = Card::on(api) else {
+            continue;
+        };
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let (source, target) = (card.buffer(both), card.buffer(both));
+        let colour = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        let seed = copies_tape(
+            &card.device,
+            QueueRole::Main,
+            PassRegion::without(),
+            |pass| {
+                pass.fill_buffer(range(source, 0, DRAW_ARGS_BYTES), SOURCE);
+                pass.fill_buffer(range(target, 0, DRAW_ARGS_BYTES), SEED);
+            },
+        );
+        card.run(&[&seed]);
+        let colors = [cleared(colour, BLACK.0)];
+        let record = || {
+            let mut ticket = None;
+            let tape = render_tape(
+                &card.device,
+                QueueRole::Main,
+                PassRegion::without(),
+                (&colors, None),
+                |pass| {
+                    pass.fill_buffer(range(target, 0, DRAW_ARGS_BYTES), FILL);
+                    pass.copy_buffer(&BufferCopy {
+                        from: range(source, 0, DRAW_ARGS_BYTES),
+                        to: target,
+                        to_offset: 0,
+                    });
+                    let read = ReadSource::Buffer(range(source, 0, DRAW_ARGS_BYTES));
+                    ticket = pass.read_back(&card.ring, read).ok();
+                },
+            );
+            (tape, ticket.unwrap_or_else(|| panic!("a ticket")))
+        };
+        let (alone, _) = record();
+        let report = encode_alone(&card.device, &[&alone]);
+        assert_eq!(
             (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
             (
-                2,
-                Some(GpuError::TableFull {
-                    table: "declared accesses of a pass",
-                    capacity: 1,
-                    setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
+                3,
+                Some(GpuError::UsageMismatch {
+                    what: COPY_INSIDE_RENDER_PASS
                 })
             ),
             "{api:?}: {report:?}"
         );
+        let (render, ticket) = record();
+        card.run(&[&render]);
+        let (outcome, _) = card.read(ticket);
+        assert_eq!(outcome, ReadOutcome::Unwritten, "{api:?}");
+        let words = card.buffer_words(AFTER_COPY, target, DRAW_ARGS_BYTES / 4);
+        assert!(
+            words.iter().all(|word| *word == SEED),
+            "{api:?}: nothing written: {words:?}"
+        );
+    }
+}
+
+/// `a_read_back_after_a_refused_pass_reads_unwritten` on Metal (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 10), as on the reference: a read back skipped
+/// with the rest of its tape, after a render pass refused at its opening, marks its case never
+/// written, so that its ticket says so and its case is free again. On each path. Fault seen
+/// failing: the case of a command skipped with its tape left without its mark, the ticket never
+/// answered.
+#[test]
+fn a_read_back_after_a_refused_pass_reads_unwritten() {
+    for api in paths() {
+        let Some(mut card) = Card::on(api) else {
+            continue;
+        };
+        let source = card.buffer(BufferUsage::COPY_SOURCE);
+        let unattachable = card.texture(COLOUR, TextureUsage::SHADER_READ);
+        card.settle();
+        let mut ticket = None;
+        let refused = render_tape(
+            &card.device,
+            QueueRole::Main,
+            PassRegion::without(),
+            (&[cleared(unattachable, BLACK.0)], None),
+            |pass| {
+                ticket = pass
+                    .read_back(
+                        &card.ring,
+                        ReadSource::Buffer(range(source, 0, DRAW_ARGS_BYTES)),
+                    )
+                    .ok();
+            },
+        );
+        card.run(&[&refused]);
+        let (outcome, _) = card.read(ticket.unwrap_or_else(|| panic!("a ticket")));
+        assert_eq!(outcome, ReadOutcome::Unwritten, "{api:?}");
     }
 }
 

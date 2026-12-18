@@ -47,6 +47,10 @@ pub(crate) struct Tapes {
     pub(crate) retreat: Arc<KeptRetreat>,
     /// `gpu.kept.service_budget_us`: the time a service point takes to make kept forms.
     pub(crate) kept_service_budget: Duration,
+    /// `gpu.validate.declared_per_pass` while `gpu.validate.declared_accesses` is on: the most
+    /// buffers and textures a pass declares, its recording refused past them. `None`: unbounded
+    /// but by the words of a command.
+    pub(crate) declared_per_pass: Option<u32>,
 }
 
 impl Tapes {
@@ -68,6 +72,7 @@ impl Tapes {
             push_words: sizes.push_words,
             retreat: Arc::new(KeptRetreat::new(kept_tapes, images_in_flight)),
             kept_service_budget,
+            declared_per_pass: None,
         })
     }
 }

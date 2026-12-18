@@ -15,11 +15,11 @@ use t3dd_gpu::conformance::{
     service_point,
 };
 use t3dd_gpu::{
-    AccessMask, BufferCopy, BufferId, BufferUsage, CommandTape, CompareOp, DRAW_ARGS_BYTES,
-    DepthState, DeviceOptions, DrawArgs, GpuDevice, GpuError, GpuHandleSettings, MemoryKind,
-    MetalApi, PassRegion, PipelineId, PipelineState, QueueRole, ReadTicket, RegionOutcome,
-    ResourceState, SkipReason, StageMask, SyncCut, TextureDesc, TextureId, TextureUsage, ViewDesc,
-    ViewResource,
+    AccessMask, BufferCopy, BufferId, BufferUsage, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape,
+    CompareOp, DRAW_ARGS_BYTES, DepthState, DeviceOptions, DrawArgs, GpuDevice, GpuError,
+    GpuHandleSettings, MemoryKind, MetalApi, PassRegion, PipelineId, PipelineState, QueueRole,
+    RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadTicket, RegionOutcome, ResourceState, SkipReason,
+    StageMask, SyncCut, TextureDesc, TextureId, TextureUsage, ViewDesc, ViewResource,
 };
 
 use super::draw::{
@@ -311,6 +311,66 @@ fn pipelines_hold_their_own_bound() {
                     device.create_pipeline_now(&draw.shaders.triangle(COLOUR, name(), account()));
                 device.pipeline_state(again) == PipelineState::Ready
             },
+        );
+    }
+}
+
+/// `a_pipeline_outside_its_pass_is_skipped` on Metal (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 12), as on the reference: a pipeline of
+/// compute posed in a render pass, a render pipeline in a pass of compute, and either in a pass of
+/// copies are skipped and counted `Faulty` (`gpu.usage_mismatch`, one message each, the
+/// reference's); the pipeline of its own sort is posed. On each path. Fault seen failing: the
+/// pipeline of compute in a render pass given to the boundary, refused by it
+/// (`gpu.invalid_description`).
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_pipeline_outside_its_pass_is_skipped() {
+    for api in paths() {
+        let Some(mut draw) = DrawCard::open(api) else {
+            continue;
+        };
+        let target = draw.target();
+        draw.card.settle();
+        let (triangle, kernel) = (draw.triangle(), draw.kernel(SealedKernel::WriteArgs));
+        let misused = |what| Some(GpuError::UsageMismatch { what });
+        let render = draw.render(
+            PassRegion::without(),
+            (&[cleared(target, BLACK.0)], None),
+            |pass| {
+                assert_eq!(pass.set_pipeline(triangle), Ok(()));
+                assert_eq!(pass.set_pipeline(kernel), Ok(()));
+            },
+        );
+        let report = encode_alone(draw.device(), &[&render]);
+        assert_eq!(
+            (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+            (1, misused(COMPUTE_PIPELINE_OUTSIDE_ITS_PASS)),
+            "{api:?}: {report:?}"
+        );
+        let compute = draw.compute(PassRegion::without(), |pass| {
+            assert_eq!(pass.set_pipeline(kernel), Ok(()));
+            assert_eq!(pass.set_pipeline(triangle), Ok(()));
+        });
+        let report = encode_alone(draw.device(), &[&compute]);
+        assert_eq!(
+            (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+            (1, misused(RENDER_PIPELINE_OUTSIDE_ITS_PASS)),
+            "{api:?}: {report:?}"
+        );
+        let copies = copies_tape(
+            draw.device(),
+            QueueRole::Main,
+            PassRegion::without(),
+            |pass| {
+                assert_eq!(pass.set_pipeline(triangle), Ok(()));
+                assert_eq!(pass.set_pipeline(kernel), Ok(()));
+            },
+        );
+        let report = encode_alone(draw.device(), &[&copies]);
+        assert_eq!(
+            report.skipped[SkipReason::Faulty.rank()],
+            2,
+            "{api:?}: {report:?}"
         );
     }
 }

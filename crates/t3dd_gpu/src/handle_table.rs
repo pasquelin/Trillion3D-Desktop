@@ -10,9 +10,8 @@
 use core::num::NonZeroU32;
 use t3dd_base::RawHandle;
 
-use crate::backend::objects::{NativeSlot, ObjectBackend};
+use crate::backend::objects::NativeSlot;
 use crate::device::GpuDevice;
-use crate::memory::upload_bytes::UploadBytes;
 use crate::model::error::GpuError;
 use crate::pipeline::state::PipelineTable;
 use crate::retire::DeviceObjects;
@@ -58,29 +57,25 @@ impl core::fmt::Debug for HandleTable<'_> {
 
 impl HandleTable<'_> {
     /// Takes the slice of `bytes` of pushed data from the region of the upload ring `region`
-    /// names, by the `upload_write` of `backend`, and returns its offset: the path of an upload
-    /// of the recording, its region checked in the state its pass expects and a refusal for
-    /// want of room counted (spec `331-carte-graphique-metal-dessin-et-calcul` point 9).
+    /// names, by `take`, and returns its offset: the path of an upload of the recording, its
+    /// region checked in the state its pass expects and a refusal for want of room counted (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 9). `take` writes the slice as
+    /// `ObjectBackend::upload_write` does, given the region and the bytes: the realization keeps
+    /// the ring it found there, read once with the slice.
     ///
     /// # Errors
     ///
-    /// Those of `ObjectBackend::upload_write`; `gpu.usage_mismatch` for a pass without a region,
-    /// a region not open, or a lease spent.
+    /// Those of `take`; `gpu.usage_mismatch` for a pass without a region, a region not open, or a
+    /// lease spent.
     pub fn take_pushed_slice(
         &self,
-        backend: &dyn ObjectBackend,
         region: PassRegion,
         bytes: u64,
-        write: &mut dyn FnMut(&mut UploadBytes<'_>),
+        take: &mut dyn FnMut(u32, u64) -> Result<u64, GpuError>,
     ) -> Result<u64, GpuError> {
-        self.objects.upload.take_slice(
-            backend,
-            region.index(),
-            region.expected(),
-            bytes,
-            bytes,
-            write,
-        )
+        self.objects
+            .upload
+            .take_slice((region.index(), region.expected()), (bytes, bytes), take)
     }
 
     /// What `word` names now.

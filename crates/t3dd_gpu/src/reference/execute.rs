@@ -62,8 +62,9 @@ use crate::backend::objects::{
     CreateRequest, NativeQueue, NativeSlot, NativeWait, NotYet, Released,
 };
 use crate::backend::submit::{
-    ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COPY_ACROSS_FORMATS, EncodeReport,
-    HeadCuts, KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, READ_OF_ANOTHER_FORMAT,
+    ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS,
+    COPY_ACROSS_FORMATS, COPY_INSIDE_RENDER_PASS, EncodeReport, HeadCuts, KeptBatch, KeptStale,
+    NativeBatch, PASS_COMMAND_REFUSED, READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS,
     ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
     WaitOutcome, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
     check_rows_hold, check_rows_steps, faulty_command, misused_command,
@@ -117,13 +118,17 @@ const MAX_TEXEL_BYTES: usize = CHANNELS * size_of::<f32>();
 /// The sort of a native object, as its shape says it, by its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Sort {
-    /// Nothing noted: not a buffer nor a texture, or released.
+    /// Nothing noted: not a buffer, a texture nor a pipeline, or released.
     None,
     Buffer,
     Texture,
+    /// A pipeline of drawing: posed in a render pass alone.
+    DrawPipeline,
+    /// A pipeline of compute: posed in a pass of compute alone.
+    ComputePipeline,
 }
 
-t3dd_base::define_choice_table!(pub(crate) Sort { None, Buffer, Texture } read word);
+t3dd_base::define_choice_table!(pub(crate) Sort { None, Buffer, Texture, DrawPipeline, ComputePipeline } read word);
 
 /// The shape of the native object of one rank, in atomic words.
 #[derive(Debug, Default)]
@@ -198,7 +203,7 @@ impl Shape {
         match self.sort {
             Sort::Buffer => self.usage & BufferUsage::COPY_SOURCE.bits() != 0,
             Sort::Texture => self.usage & TextureUsage::COPY_SOURCE.bits() != 0,
-            Sort::None => false,
+            Sort::None | Sort::DrawPipeline | Sort::ComputePipeline => false,
         }
     }
 
@@ -207,7 +212,7 @@ impl Shape {
         match self.sort {
             Sort::Buffer => self.usage & BufferUsage::COPY_DESTINATION.bits() != 0,
             Sort::Texture => self.usage & TextureUsage::COPY_DESTINATION.bits() != 0,
-            Sort::None => false,
+            Sort::None | Sort::DrawPipeline | Sort::ComputePipeline => false,
         }
     }
 
@@ -1021,12 +1026,25 @@ impl ReferenceExecution {
                 (Sort::None, 0, 0)
             }
         };
-        cell.sort.store(sort.word(), Ordering::Relaxed);
-        cell.bytes.store(bytes, Ordering::Relaxed);
-        cell.usage.store(usage, Ordering::Relaxed);
-        cell.retiring.store(0, Ordering::Relaxed);
-        // Release: the words above are seen by whoever reads this generation (acquire).
-        cell.generation.store(slot.generation(), Ordering::Release);
+        publish(cell, slot, (sort, bytes, usage));
+    }
+
+    /// Notes the sort of the pipeline `slot`: of drawing, or of compute when `compute`; what the
+    /// encoding reads to pose it only in a pass of its sort, as a realization does.
+    pub(super) fn note_pipeline(&self, slot: NativeSlot, compute: bool) {
+        self.objects_device.store(slot.device(), Ordering::Relaxed);
+        let Some(cell) = self.shapes.get(widen(slot.rank())) else {
+            return;
+        };
+        // As `note_shape`: the generation cleared before the words are written again.
+        cell.generation.store(0, Ordering::Relaxed);
+        fence(Ordering::Release);
+        let sort = if compute {
+            Sort::ComputePipeline
+        } else {
+            Sort::DrawPipeline
+        };
+        publish(cell, slot, (sort, 0, 0));
     }
 
     /// Forgets the shape of `slot` once released, and gives its bytes back: a command that
@@ -1379,6 +1397,17 @@ impl ReferenceExecution {
         // a later sleep, which every wait admits.
         drop(self.waiter.pop());
     }
+}
+
+/// Writes the sort, the bytes and the usage of the occupant `slot` into `cell`, its generation
+/// cleared before, then publishes its generation.
+fn publish(cell: &ShapeCell, slot: NativeSlot, (sort, bytes, usage): (Sort, u64, u32)) {
+    cell.sort.store(sort.word(), Ordering::Relaxed);
+    cell.bytes.store(bytes, Ordering::Relaxed);
+    cell.usage.store(usage, Ordering::Relaxed);
+    cell.retiring.store(0, Ordering::Relaxed);
+    // Release: the words above are seen by whoever reads this generation (acquire).
+    cell.generation.store(slot.generation(), Ordering::Release);
 }
 
 /// The shape of the rank `rank` of `shapes` while its occupant is of `generation` (see
@@ -1768,7 +1797,7 @@ impl ReferenceDevice {
         opcode: Opcode,
         mut words: CommandWords<'_>,
         (out, declared): (&mut CaseWords, &PassDeclaration),
-        (head, drawable): (&mut u64, bool),
+        (head, kind, drawable): (&mut u64, PassKind, bool),
     ) -> Result<(), SkippedCommand> {
         let posed = || {
             if drawable {
@@ -1778,6 +1807,10 @@ impl ReferenceDevice {
             }
         };
         let length = t3dd_base::saturated_u32(words.len());
+        // A render pass holds draws alone, on every realization.
+        if kind == PassKind::Render && opcode.copies() {
+            return Err(misused_command(COPY_INSIDE_RENDER_PASS));
+        }
         match opcode {
             // The reference executes in order, alone: a cut, pushed data or a phase change
             // nothing.
@@ -1980,7 +2013,7 @@ impl ReferenceDevice {
             Opcode::SetPipeline => {
                 let word = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 match handles.resolve(word) {
-                    Resolved::Live(_) => Ok(()),
+                    Resolved::Live(slot) => self.pipeline_in_its_pass(slot, kind),
                     Resolved::Stale => Err((
                         SkipReason::StaleHandle,
                         GpuError::StaleHandle { object: "pipeline" },
@@ -2039,7 +2072,8 @@ impl ReferenceDevice {
                 Err(faulty_command(PASS_COMMAND_REFUSED))
             } else {
                 let drawable = render && posed;
-                self.encode_command(handles, opcode, words, (out, declared), (head, drawable))
+                let place = (&mut *head, tape.kind(), drawable);
+                self.encode_command(handles, opcode, words, (out, declared), place)
             };
             match encoded {
                 Ok(()) => {
@@ -2059,6 +2093,25 @@ impl ReferenceDevice {
                     report.count_skip((reason, error));
                 }
             }
+        }
+    }
+
+    /// `Ok` when the pipeline `slot` may be posed in a pass of `kind`: a pipeline of drawing in a
+    /// render pass, a pipeline of compute in a pass of compute, as a realization poses it; any
+    /// other skipped and counted `Faulty` (`gpu.usage_mismatch`).
+    fn pipeline_in_its_pass(&self, slot: NativeSlot, kind: PassKind) -> Result<(), SkippedCommand> {
+        let sort = self
+            .execution
+            .shape(slot.rank(), slot.generation())
+            .map(|shape| shape.sort);
+        match (sort, kind) {
+            (Some(Sort::DrawPipeline), PassKind::Render)
+            | (Some(Sort::ComputePipeline), PassKind::Compute) => Ok(()),
+            (Some(Sort::DrawPipeline), _) => Err(misused_command(RENDER_PIPELINE_OUTSIDE_ITS_PASS)),
+            (Some(Sort::ComputePipeline), _) => {
+                Err(misused_command(COMPUTE_PIPELINE_OUTSIDE_ITS_PASS))
+            }
+            _ => Err(misused_command("a pipeline handle on another object")),
         }
     }
 

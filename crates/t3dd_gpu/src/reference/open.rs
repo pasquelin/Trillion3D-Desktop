@@ -312,8 +312,12 @@ impl DeviceBackend for ReferenceDevice {
     }
 
     fn create_pipeline(&self, desc: &PipelineDesc<'_>) -> Result<NativeSlot, GpuError> {
-        self.pipelines
-            .create(desc, &self.capabilities, &self.objects)
+        let slot = self
+            .pipelines
+            .create(desc, &self.capabilities, &self.objects)?;
+        let compute = matches!(desc.kind, crate::PipelineKind::Compute { .. });
+        self.execution.note_pipeline(slot, compute);
+        Ok(slot)
     }
 
     fn pipeline_bytes(&self, native: NativeSlot) -> Option<u64> {

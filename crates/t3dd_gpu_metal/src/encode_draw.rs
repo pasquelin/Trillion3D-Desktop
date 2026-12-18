@@ -7,12 +7,13 @@
 //! of the bit of the encoding, the resources a command names against what its pass declares.
 //!
 //! A tape is one pass. Its declaration is read once, at its start, into the room of its batch
-//! (`gpu.validate.declared_per_pass` accesses, reserved with the cases of the batches; a tape that
-//! declares more is refused whole): the boundary is given it just before its pass opens, for the
+//! (`gpu.validate.declared_per_pass` accesses, reserved with the cases of the batches; the
+//! recording refuses a pass that declares more): the boundary is given it just before its pass opens, for the
 //! targets and the arguments of that pass, and the copies are tested against it here. A render
 //! pass opens at its first command; a pass of compute at its first command that needs one, and
 //! again after a copy, which ends it at the boundary, with the pipeline and the pushed data the
-//! tape posed; either ends with its tape. A cut inside a render pass is kept for its end. The
+//! tape posed; either ends with its tape. A copy inside a render pass, and a pipeline in a pass not
+//! of its sort, are skipped, as on the reference. A cut inside a render pass is kept for its end. The
 //! pushed data of a command is a slice of the upload ring, taken as every upload is, in the region
 //! of the tape: its bytes written once, never copied again on the processor, its address posed by
 //! the boundary in the table of its pass. Nothing here waits, locks or allocates.
@@ -21,9 +22,10 @@ use core::num::NonZeroU32;
 
 use t3dd_base::RawHandle;
 use t3dd_gpu::{
-    ATTACHMENT_WITHOUT_TARGET_USE, BufferId, BufferUsage, CHANNELS, CommandTape, CommandWords,
-    DeviceObject, EXTENT_AXES, GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable,
-    HandleWord, LoadAction, Opcode, PLACE_FIELDS, PassKind, PassRegion, RenderCounts,
+    ATTACHMENT_WITHOUT_TARGET_USE, BufferId, BufferUsage, CHANNELS,
+    COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape, CommandWords, DeviceObject, EXTENT_AXES,
+    GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable, HandleWord, LoadAction,
+    Opcode, PLACE_FIELDS, PassKind, PassRegion, RENDER_PIPELINE_OUTSIDE_ITS_PASS, RenderCounts,
     SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, TextureId, TextureUsage, UploadBytes,
     check_inside, faulty_command, misused_command,
 };
@@ -31,6 +33,7 @@ use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, blocked};
 use crate::encode_base::{later, skip};
+use crate::memory::NO_RING;
 use crate::pipeline::PipelinePose;
 use crate::table::{Native, widen};
 
@@ -262,10 +265,12 @@ fn clear_of(load: LoadAction) -> [f32; CHANNELS] {
 impl MetalDevice {
     /// Begins the encoding of `tape`: its declaration read into `room`, each resource gone left out
     /// (a command that names it is skipped by its handle first); given to the boundary just before
-    /// its pass of drawing or of compute opens. A declaration past the room refuses the whole tape
-    /// (`gpu.table_full`, naming `gpu.validate.declared_per_pass`): no access is left out of the
-    /// test. The room is empty when the boundary does not check the declared accesses: nothing is
-    /// tested then.
+    /// its pass of drawing or of compute opens. The room holds `gpu.validate.declared_per_pass`
+    /// accesses, the most buffers and textures the recording of a pass of this device lets it
+    /// declare. It never grows: a live resource found past it refuses the whole tape
+    /// (`gpu.table_full`, naming the setting), no access left out of the test, so that the room
+    /// and the bound of the recording never part unseen. The room is empty when the boundary does
+    /// not check the declared accesses: nothing is tested then.
     pub(crate) fn begin_tape<'r>(
         &self,
         tape: &CommandTape,
@@ -281,19 +286,20 @@ impl MetalDevice {
                 let Some(word) = word_of(access.resource) else {
                     continue;
                 };
-                if room.len() == room.capacity() {
-                    refused = Some(faulty_command(GpuError::TableFull {
-                        table: "declared accesses of a pass",
-                        capacity: t3dd_base::saturated_u32(room.capacity()),
-                        setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
-                    }));
-                    break;
-                }
                 let resource = self
                     .named(handles, word)
                     .ok()
                     .and_then(|held| held.as_deref().and_then(Native::bridge_slot));
                 if let Some(resource) = resource {
+                    // Past the room only when the room and the bound of the recording part.
+                    if room.len() == room.capacity() {
+                        refused = Some(faulty_command(GpuError::TableFull {
+                            table: "declared accesses of a pass",
+                            capacity: t3dd_base::saturated_u32(room.capacity()),
+                            setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
+                        }));
+                        break;
+                    }
                     room.push(bridge::AccessEntry {
                         resource,
                         stages: access.stages,
@@ -569,7 +575,8 @@ impl MetalDevice {
     }
 
     /// Poses the pipeline `word` names: a render pipeline with its state of depth and its
-    /// rasterizer over its whole targets, or a pipeline of compute, each in its pass.
+    /// rasterizer over its whole targets, or a pipeline of compute, each in a pass of its sort
+    /// alone; in another, skipped (`gpu.usage_mismatch`), as the reference does.
     fn set_pipeline(
         &self,
         handles: &HandleTable<'_>,
@@ -589,7 +596,7 @@ impl MetalDevice {
                 bias,
             } => {
                 let OpenPass::Render { extent } = state.pass else {
-                    return Err(misused_command("a render pipeline outside a render pass"));
+                    return Err(misused_command(RENDER_PIPELINE_OUTSIDE_ITS_PASS));
                 };
                 batch
                     .set_render_pipeline(self.bridge(), native, depth)
@@ -614,6 +621,9 @@ impl MetalDevice {
                     .map_err(skip)
             }
             PipelinePose::Compute => {
+                if state.kind != PassKind::Compute {
+                    return Err(misused_command(COMPUTE_PIPELINE_OUTSIDE_ITS_PASS));
+                }
                 self.open_compute(batch, state)?;
                 batch
                     .set_compute_pipeline(self.bridge(), native)
@@ -639,12 +649,6 @@ impl MetalDevice {
     ) -> Result<(), SkippedCommand> {
         let length = words.word();
         self.open_compute(batch, state)?;
-        let ring = self.upload.load();
-        let Some(ring) = ring.as_deref() else {
-            return Err(faulty_command(GpuError::UsageMismatch {
-                what: "pushed data without an upload ring",
-            }));
-        };
         // One word of the tape per word of the slice, its last one cut to the bytes asked.
         let mut write = |slice: &mut UploadBytes<'_>| {
             for at in (0..widen(length)).step_by(size_of::<u32>()) {
@@ -654,11 +658,20 @@ impl MetalDevice {
                 let _ = slice.write(at, word.get(..left).unwrap_or(&word));
             }
         };
+        // The ring the slice is in, read once with it: a switch of the ring between two readings
+        // would name a slice of one ring in another.
+        let mut ring = None;
         let offset = handles
-            .take_pushed_slice(self, state.region, u64::from(length), &mut write)
+            .take_pushed_slice(state.region, u64::from(length), &mut |region, bytes| {
+                let (slot, offset) = self.write_upload(region, bytes, &mut write)?;
+                ring = Some(slot);
+                Ok(offset)
+            })
             .map_err(faulty_command)?;
+        // Given with every slice taken: absent only with the ring, refused before.
+        let ring = ring.ok_or(faulty_command(NO_RING))?;
         let push = Some(bridge::PushData {
-            ring: ring.ring.slot(),
+            ring,
             offset,
             bytes: length,
         });

@@ -172,6 +172,15 @@ pub(crate) fn render_pipeline(device: &GpuDevice) -> PipelineId {
     id
 }
 
+/// A pipeline of compute of the tests made at once on `device`, ready: the reference runs no
+/// shader, a pass of compute only needs one posed.
+pub(crate) fn compute_pipeline(device: &GpuDevice) -> PipelineId {
+    let sealed = package();
+    let id = device.create_pipeline_now(&kernel_desc(&sealed));
+    assert_eq!(device.pipeline_state(id), PipelineState::Ready);
+    id
+}
+
 /// A pipeline of the tests asked on `device` and made at once, whose creation fails: its kernel is
 /// not the artifact its package seals at its index.
 pub(crate) fn failed_pipeline(device: &GpuDevice) -> PipelineId {

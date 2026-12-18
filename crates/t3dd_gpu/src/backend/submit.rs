@@ -560,6 +560,19 @@ pub const fn misused_command(what: &'static str) -> SkippedCommand {
     faulty_command(GpuError::UsageMismatch { what })
 }
 
+/// What a pipeline of drawing posed outside a render pass misuses (`gpu.usage_mismatch`), the
+/// same on every realization.
+pub const RENDER_PIPELINE_OUTSIDE_ITS_PASS: &str = "a render pipeline outside a render pass";
+
+/// What a pipeline of compute posed outside a pass of compute misuses (`gpu.usage_mismatch`), the
+/// same on every realization.
+pub const COMPUTE_PIPELINE_OUTSIDE_ITS_PASS: &str =
+    "a pipeline of compute outside a pass of compute";
+
+/// What a copy, a fill or a read back recorded in a render pass misuses (`gpu.usage_mismatch`),
+/// the same on every realization: a render pass holds draws alone.
+pub const COPY_INSIDE_RENDER_PASS: &str = "a copy inside a render pass";
+
 /// The refusal of a command whose words do not hold its format, of a range or a place outside
 /// its resource, or of a handle of another sort than the command names: the same on every
 /// realization.

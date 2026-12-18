@@ -14,15 +14,15 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
-    BatchKind, BatchList, BufferUsage, COPY_ACROSS_FORMATS, CommandTape, CopyKind, EXTENT_AXES,
-    EncodeReport, EntryPlaces, GpuError, GpuPoolSettings, GpuReadbackSettings, HandleTable,
-    HandleWord, HeadCuts, KeptBatch, KeptStale, MemoryKind, NativeBatch, NativeQueue, NativeWait,
-    Opcode, PASS_COMMAND_REFUSED, PLACE_FIELDS, PassKinds, QueueRole, READ_OF_ANOTHER_FORMAT,
-    ReadKind, ReadRingId, ReserveCount, Resolved, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
-    SkippedCommand, SlotRead, StageMask, SubmitBackend, SyncCut, Technique, TextureFormat,
-    TextureUsage, WaitOutcome, check_apart, check_copy_destination, check_copy_source, check_fill,
-    check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
-    places_overlap, ranges_overlap, read_cuts,
+    BatchKind, BatchList, BufferUsage, COPY_ACROSS_FORMATS, COPY_INSIDE_RENDER_PASS, CommandTape,
+    CopyKind, EXTENT_AXES, EncodeReport, EntryPlaces, GpuError, GpuPoolSettings,
+    GpuReadbackSettings, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale, MemoryKind,
+    NativeBatch, NativeQueue, NativeWait, Opcode, PASS_COMMAND_REFUSED, PLACE_FIELDS, PassKinds,
+    QueueRole, READ_OF_ANOTHER_FORMAT, ReadKind, ReadRingId, ReserveCount, Resolved,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, StageMask, SubmitBackend,
+    SyncCut, Technique, TextureFormat, TextureUsage, WaitOutcome, check_apart,
+    check_copy_destination, check_copy_source, check_fill, check_inside, check_rows_hold,
+    check_rows_steps, faulty_command, misused_command, places_overlap, ranges_overlap, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -595,8 +595,8 @@ impl MetalDevice {
         Ok(())
     }
 
-    /// Encodes a read back into `batch`: its ring and its slot found, its source checked; the
-    /// slot marked asked, encoded or skipped, but for a slot a writer before still holds.
+    /// Encodes a read back into `batch`: its ring and its slot found, its source checked. Its
+    /// slot is marked by `mark_read_back`, encoded or skipped.
     fn read_back(
         &self,
         handles: &HandleTable<'_>,
@@ -609,11 +609,28 @@ impl MetalDevice {
         let stale = |error| (SkipReason::StaleHandle, error);
         let read = self.rings.find(ring).map_err(stale)?;
         let ring = held(&read).map_err(stale)?;
-        let encoded = self.read_back_into(handles, ring, index, words, (batch, state));
-        if !matches!(encoded, Err((_, GpuError::ReadbackInUse))) {
+        self.read_back_into(handles, ring, index, words, (batch, state))
+    }
+
+    /// Marks the slot of the read back `words` names asked, after its command was `encoded` or
+    /// skipped, however it was skipped (by its own checks, with a pass refused, or with its tape),
+    /// as the reference marks it: a slot the boundary then holds free was never written. Not for
+    /// a slot a writer before still holds (`gpu.readback_in_use`), nor for a ring gone.
+    fn mark_read_back(
+        &self,
+        mut words: t3dd_gpu::CommandWords<'_>,
+        encoded: &Result<(), SkippedCommand>,
+    ) {
+        if matches!(encoded, Err((_, GpuError::ReadbackInUse))) {
+            return;
+        }
+        let ring = ReadRingId::new(words.word(), words.word());
+        let index = words.word();
+        if let Ok(read) = self.rings.find(ring)
+            && let Ok(ring) = held(&read)
+        {
             ring.ask(index);
         }
-        encoded
     }
 
     /// The body of `read_back`, its ring found.
@@ -887,6 +904,10 @@ impl MetalDevice {
         if is_drawing(opcode) {
             return self.encode_drawing(handles, opcode, words, batch, state);
         }
+        // A render pass holds draws alone, on every realization: the boundary would end it.
+        if opcode.copies() && state.in_render_pass() {
+            return Err(misused_command(COPY_INSIDE_RENDER_PASS));
+        }
         // Each copy ends the compute pass open, in its own arm: one list of the copies.
         match opcode {
             Opcode::ChunkEnd | Opcode::Accesses | Opcode::NextPhase => Ok(()),
@@ -998,6 +1019,9 @@ impl MetalDevice {
             } else {
                 self.encode_command(handles, opcode, words, open, &mut state)
             };
+            if opcode == Opcode::ReadBack {
+                self.mark_read_back(words, &encoded);
+            }
             match encoded {
                 Ok(()) => report.commands += 1,
                 Err(skipped) => {

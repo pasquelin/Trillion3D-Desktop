@@ -663,8 +663,195 @@ fn a_draw_without_a_pipeline_is_skipped() {
         })
         .unwrap_or_else(|error| panic!("a pass of compute: {error}"));
     let report = run(&device, &[&copies, &compute]);
-    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 6);
+    // The three draws of each pass, and the render pipeline posed in the pass of compute.
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 7);
     assert_eq!(reference(&device).indirect_draws(), 0);
+}
+
+/// `a_pipeline_outside_its_pass_is_skipped` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 12): the reference knows the sort of each pipeline, as a realization does. A pipeline of
+/// compute posed in a render pass, a render pipeline in a pass of compute, and either in a pass of
+/// copies are skipped and counted `Faulty` (`gpu.usage_mismatch`); the pipeline of its own sort is
+/// posed. A draw after a pipeline of compute in a render pass is not skipped: the render pipeline
+/// posed before it stays. Fault seen failing: the sort not read, every pipeline posed in every pass.
+#[test]
+fn a_pipeline_outside_its_pass_is_skipped() {
+    use crate::backend::submit::{
+        COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, RENDER_PIPELINE_OUTSIDE_ITS_PASS,
+    };
+    use crate::pipeline::tests::compute_pipeline;
+    let device = device(&DeviceOptions::default());
+    let (render, compute) = (render_pipeline(&device), compute_pipeline(&device));
+    let args = buffer_with(&device, 16, BufferUsage::INDIRECT);
+    let target = device
+        .create_texture(
+            &TextureDesc {
+                usage: TextureUsage::RENDER_TARGET,
+                ..texture_desc(4)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a target: {error}"));
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(target),
+        load: LoadAction::DontCare,
+        store: StoreAction::DontCare,
+    }];
+    let pass = RenderPassDesc {
+        colors: &colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    let filled = tape(&device, |pass| {
+        pass.fill_buffer(whole(args, 16), 0);
+        pass.cuts(&[crate::tape::cut::SyncCut::Stages {
+            before: StageMask::COPY,
+            after: StageMask::ALL,
+            before_access: AccessMask::COPY_WRITE,
+            after_access: AccessMask::ALL,
+        }]);
+    });
+    let drawn = device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            recorder.set_pipeline(render)?;
+            recorder.set_pipeline(compute)?;
+            recorder.draw_one_indirect(whole(args, 16));
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let report = run(&device, &[&filled, &drawn]);
+    assert_eq!(
+        (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+        (
+            1,
+            Some(GpuError::UsageMismatch {
+                what: COMPUTE_PIPELINE_OUTSIDE_ITS_PASS
+            })
+        ),
+        "{report:?}"
+    );
+    let computed = device
+        .begin_compute(&HEADER)
+        .and_then(|mut recorder| {
+            recorder.set_pipeline(compute)?;
+            recorder.set_pipeline(render)?;
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a pass of compute: {error}"));
+    let report = run(&device, &[&computed]);
+    assert_eq!(
+        (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+        (
+            1,
+            Some(GpuError::UsageMismatch {
+                what: RENDER_PIPELINE_OUTSIDE_ITS_PASS
+            })
+        ),
+        "{report:?}"
+    );
+    let copies = tape(&device, |pass| {
+        // Recorded: the recording does not read the sort of a pipeline.
+        let _ = pass.set_pipeline(render);
+        let _ = pass.set_pipeline(compute);
+    });
+    let report = run(&device, &[&copies]);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 2, "{report:?}");
+}
+
+/// `a_copy_inside_a_render_pass_is_skipped` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 8): a render pass holds draws alone, on every realization. A fill, a copy and a read back
+/// recorded in a render pass are skipped and counted `Faulty` (`gpu.usage_mismatch`), nothing
+/// written; the read back reads never written. Fault seen failing: the three run, the buffer
+/// filled and read.
+#[test]
+fn a_copy_inside_a_render_pass_is_skipped() {
+    use crate::backend::submit::COPY_INSIDE_RENDER_PASS;
+    let device = device(&DeviceOptions::default());
+    let (source, target) = (buffer(&device, 16), buffer(&device, 16));
+    let ring = device
+        .create_readback_ring(1, 16)
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                usage: TextureUsage::RENDER_TARGET,
+                ..texture_desc(4)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a target: {error}"));
+    let seed = tape(&device, |pass| {
+        pass.fill_buffer(whole(source, 16), 5);
+        pass.fill_buffer(whole(target, 16), 3);
+    });
+    run(&device, &[&seed]);
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(texture),
+        load: LoadAction::DontCare,
+        store: StoreAction::DontCare,
+    }];
+    let pass = RenderPassDesc {
+        colors: &colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    let mut ticket = None;
+    let render = device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            recorder.fill_buffer(whole(target, 16), 9);
+            recorder.copy_buffer(&BufferCopy {
+                from: whole(source, 16),
+                to: target,
+                to_offset: 0,
+            });
+            ticket = Some(recorder.read_back(&ring, ReadSource::Buffer(whole(source, 16)))?);
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let report = run(&device, &[&render]);
+    assert_eq!(
+        (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+        (
+            3,
+            Some(GpuError::UsageMismatch {
+                what: COPY_INSIDE_RENDER_PASS
+            })
+        ),
+        "{report:?}"
+    );
+    let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        ring.try_take(&device, ticket, &mut |_| ()),
+        Ok(ReadOutcome::Unwritten)
+    );
+    let mut words = None;
+    let read = tape(&device, |pass| {
+        words = pass
+            .read_back(&ring, ReadSource::Buffer(whole(target, 16)))
+            .ok();
+    });
+    run(&device, &[&read]);
+    let mut bytes = Vec::new();
+    assert_eq!(
+        ring.try_take(
+            &device,
+            words.unwrap_or_else(|| panic!("a ticket")),
+            &mut |read| bytes = read.to_vec()
+        ),
+        Ok(ReadOutcome::Ready)
+    );
+    assert!(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| u32::from_le_bytes(*word) == 3),
+        "nothing written: {bytes:?}"
+    );
 }
 
 #[test]

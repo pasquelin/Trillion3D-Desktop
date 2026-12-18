@@ -170,6 +170,15 @@ impl Opcode {
             Self::Accesses => "accesses",
         }
     }
+
+    /// Whether the command copies: a copy, a fill or a read back, which a render pass never
+    /// holds (`COPY_INSIDE_RENDER_PASS`), on every realization.
+    pub const fn copies(self) -> bool {
+        matches!(
+            self,
+            Self::CopyBuffer | Self::CopyTexture | Self::FillBuffer | Self::ReadBack
+        )
+    }
 }
 
 /// The header word of a command of `opcode` followed by `words` words.

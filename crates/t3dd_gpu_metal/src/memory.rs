@@ -20,7 +20,7 @@ use crate::device::{MetalDevice, blocked, refusal};
 use crate::table::{BufferShape, Found, HeldUpload, Native, widen};
 
 /// Fixed (structure): the refusal of a region asked before the device made its upload ring.
-const NO_RING: GpuError = GpuError::UsageMismatch {
+pub(crate) const NO_RING: GpuError = GpuError::UsageMismatch {
     what: "a region of an upload ring not made",
 };
 
@@ -380,6 +380,49 @@ impl MetalDevice {
             })
         }
     }
+
+    /// `ObjectBackend::upload_write`, and the slot of the boundary of the ring the slice was taken
+    /// from, read once with it: what the pushed data of a tape names
+    /// (`MetalDevice::push_data`).
+    ///
+    /// # Errors
+    ///
+    /// Those of `ObjectBackend::upload_write`.
+    pub(crate) fn write_upload(
+        &self,
+        region: u32,
+        bytes: u64,
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
+    ) -> Result<(bridge::NativeSlot, u64), GpuError> {
+        let region = self.region(region)?;
+        let ring = self.upload.load();
+        let Some(ring) = ring.as_deref() else {
+            return Err(NO_RING);
+        };
+        let asked = usize::try_from(bytes).map_err(|_| GpuError::UploadFull {
+            asked: bytes,
+            left: 0,
+        })?;
+        // The one count of a slice is the boundary's: its word counts it live, and its position
+        // the bytes taken (`docs/design/gpu.md` amendment 21 line 3).
+        let mut slice = ring
+            .ring
+            .upload_slice(region, asked)
+            .map_err(|refused| match refused {
+                bridge::SliceRefused::Full(full) => GpuError::UploadFull {
+                    asked: bytes,
+                    left: u64::try_from(full.remaining).unwrap_or(u64::MAX),
+                },
+                bridge::SliceRefused::NotOpen => GpuError::UsageMismatch {
+                    what: "a slice of a region not open",
+                },
+                bridge::SliceRefused::OutOfBounds => GpuError::OutOfBounds {
+                    what: "the live slices of a region",
+                },
+            })?;
+        write(&mut UploadBytes::mapped(slice.bytes()));
+        Ok((ring.ring.slot(), slice.offset()))
+    }
 }
 
 impl ObjectBackend for MetalDevice {
@@ -591,34 +634,8 @@ impl ObjectBackend for MetalDevice {
         bytes: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
-        let region = self.region(region)?;
-        let ring = self.upload.load();
-        let Some(ring) = ring.as_deref() else {
-            return Err(NO_RING);
-        };
-        let asked = usize::try_from(bytes).map_err(|_| GpuError::UploadFull {
-            asked: bytes,
-            left: 0,
-        })?;
-        // The one count of a slice is the boundary's: its word counts it live, and its position
-        // the bytes taken (`docs/design/gpu.md` amendment 21 line 3).
-        let mut slice = ring
-            .ring
-            .upload_slice(region, asked)
-            .map_err(|refused| match refused {
-                bridge::SliceRefused::Full(full) => GpuError::UploadFull {
-                    asked: bytes,
-                    left: u64::try_from(full.remaining).unwrap_or(u64::MAX),
-                },
-                bridge::SliceRefused::NotOpen => GpuError::UsageMismatch {
-                    what: "a slice of a region not open",
-                },
-                bridge::SliceRefused::OutOfBounds => GpuError::OutOfBounds {
-                    what: "the live slices of a region",
-                },
-            })?;
-        write(&mut UploadBytes::mapped(slice.bytes()));
-        Ok(slice.offset())
+        self.write_upload(region, bytes, write)
+            .map(|(_, offset)| offset)
     }
 
     fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
