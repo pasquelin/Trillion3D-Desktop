@@ -334,8 +334,10 @@ command_parity() {
 # (`--show-output`), and, like `sealed-draw`, fails on a line `skipped:`: a test that read no
 # package never passes the step without having run (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 65 line 2). The
 # one skip it lets pass is `no_card_skip`, a machine without an adapter at the floor, as the
-# machines of the CI are. On a host of Apple where the seal found no `slangc`, the test of the
-# allocations of the drawing, which reads the package, is left out, and said.
+# machines of the CI are. On a host of Apple where the seal found no `slangc`, the two tests of
+# the allocations of the drawing, which read the package (`encoding_draws_allocates_nothing_once_warm`
+# of the realization, `drawing_allocates_nothing_once_warm` of the boundary), are left out, and
+# said.
 bridge_alloc() {
     local host expected_passed=0 output
     local -a without_package=()
@@ -350,7 +352,12 @@ bridge_alloc() {
     if [ "$seal_skipped" = no_slangc ]; then
         printf '%s %s\n' 'bridge-alloc: encoding_draws_allocates_nothing_once_warm not run,' \
             'slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)'
-        without_package=(--skip tests::draw::encoding_draws_allocates_nothing_once_warm)
+        printf '%s %s\n' 'bridge-alloc: drawing_allocates_nothing_once_warm not run,' \
+            'slangc is missing on this Apple host (install it, or set dev.test_shaders.slangc)'
+        without_package=(
+            --skip tests::draw::encoding_draws_allocates_nothing_once_warm
+            --skip draw::tests::drawing_allocates_nothing_once_warm
+        )
     fi
     output="$(
         set -o pipefail
