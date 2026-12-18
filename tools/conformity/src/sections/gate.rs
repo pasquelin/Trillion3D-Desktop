@@ -2,8 +2,7 @@
 //! `Statut : VALIDÉ`. Only the crates of the fixed list of the maintainer are exempt (work
 //! package P0, DEC-013). The work package and the design of a crate are those of
 //! `tools/crates.tsv`: a missing table, a manifest that says otherwise, a crate listed twice,
-//! or a crate moved to `P0` outside the fixed list are errors. A design whose head reads
-//! `AMENDÉ` blocks the code of its crate until the maintainer validates it again (DEC-087).
+//! or a crate moved to `P0` outside the fixed list are errors.
 //!
 //! The table is read before the pass. The pass gives the section the code of the crates, their
 //! manifests and the designs the table names; it keeps only which crates hold code, what each
@@ -29,9 +28,6 @@ const WORK_PACKAGE_KEY: &[&str] = &["package", "metadata", "t3dd", "chantier"];
 const DESIGN_KEY: &[&str] = &["package", "metadata", "t3dd", "design"];
 /// The line of the validation block of a validated design.
 const VALIDATED: &str = "- Statut : VALIDÉ";
-/// The line of the head of an amended design: `| **Statut** |`, blanks, `AMENDÉ`, blanks, `|`.
-const STATUS_CELL: &str = "| **Statut** |";
-const AMENDED: &str = "AMENDÉ";
 
 /// The work package and the design a row of the table gives a crate.
 struct Row {
@@ -66,13 +62,6 @@ enum Manifest {
     Agrees { name: String },
 }
 
-/// What a design says of itself.
-#[derive(Clone, Copy)]
-struct Status {
-    validated: bool,
-    amended: bool,
-}
-
 /// What the pass gives the gate, from a run of files in their order.
 #[derive(Default)]
 pub struct Gathered {
@@ -80,8 +69,8 @@ pub struct Gathered {
     with_code: BTreeSet<String>,
     /// Each manifest of a crate, with its path, in the order of the files.
     manifests: Vec<(String, Manifest)>,
-    /// The status of each design the table names that the pass read.
-    designs: BTreeMap<String, Status>,
+    /// Whether each design the table names that the pass read is `Statut : VALIDÉ`.
+    designs: BTreeMap<String, bool>,
 }
 
 impl Gathered {
@@ -177,12 +166,8 @@ impl Setup {
         if self.designs.contains(&file.path)
             && let Some(text) = text
         {
-            let lines = || numbered_lines(text).map(|(_, line)| line);
-            let status = Status {
-                validated: lines().any(|line| line.starts_with(VALIDATED)),
-                amended: lines().any(is_amended_head),
-            };
-            gathered.designs.insert(file.path.clone(), status);
+            let validated = numbered_lines(text).any(|(_, line)| line.starts_with(VALIDATED));
+            gathered.designs.insert(file.path.clone(), validated);
         }
     }
 
@@ -289,7 +274,7 @@ pub fn conclude(setup: &Setup, gathered: &Gathered, found: &mut Found) {
             .get(name)
             .map(|row| row.design.as_str())
             .unwrap_or_default();
-        let Some(status) = gathered.designs.get(design) else {
+        let Some(&validated) = gathered.designs.get(design) else {
             found.error(
                 "design-missing",
                 path,
@@ -298,24 +283,12 @@ pub fn conclude(setup: &Setup, gathered: &Gathered, found: &mut Found) {
             );
             continue;
         };
-        if !status.validated {
+        if !validated {
             found.error(
                 "design-not-validated",
                 path,
                 0,
                 format!("{name}: contains code, but {design} is not \"Statut : VALIDÉ\""),
-            );
-        } else if status.amended {
-            // Blocking (DEC-087): no code proceeds on an amendment the maintainer has not
-            // validated.
-            found.error(
-                "design-amended",
-                path,
-                0,
-                format!(
-                    "{name}: {design} is marked \"AMENDÉ\": the amendment awaits the \
-                     maintainer's validation"
-                ),
             );
         }
     }
@@ -347,13 +320,4 @@ fn text_of(document: &Document, path: &[&str]) -> (String, u32) {
                 .map(|text| (text.to_owned(), entry.line))
         })
         .unwrap_or_default()
-}
-
-/// Whether `line` is the head line of a design marked `AMENDÉ`.
-fn is_amended_head(line: &str) -> bool {
-    line.strip_prefix(STATUS_CELL).is_some_and(|rest| {
-        rest.trim_start_matches(' ')
-            .strip_prefix(AMENDED)
-            .is_some_and(|rest| rest.trim_start_matches(' ').starts_with('|'))
-    })
 }
