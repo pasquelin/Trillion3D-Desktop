@@ -139,7 +139,7 @@ Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout
 le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
 paie rien pour eux ; la marche à deux pistes appariées sert l'hébergement par un joueur, le
 test local à plusieurs et les tests qui prouvent que solo et multijoueur s'accordent, pas le
-jeu solo livré. Sources : `docs/specs/P9/000-chantier/001-chantier-reseau.md`, `docs/specs/P9b/000-chantier/001-chantier-serveurs.md` (« Un seul
+jeu solo livré. Sources : `docs/specs/P9/000-chantier/001-chantier-reseau.md`, `docs/specs/P9/000-chantier/002-chantier-serveurs.md` (« Un seul
 serveur, trois tailles »), l'étude `docs/specs/000-etudes/028-reseau/002-etudes-etude-multijoueur.md` (techniques, et
 bibliothèques Rust). Le design reste `SOUMIS`.
 

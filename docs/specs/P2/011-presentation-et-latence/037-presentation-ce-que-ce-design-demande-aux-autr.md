@@ -144,7 +144,7 @@ le texte proposé est dans le compte rendu de l'architecte, à verser par l'agen
 **Les designs qui ne sont pas encore écrits.** Une demande à un design qui n'existe pas encore
 n'est gardée nulle part d'elle-même : chacune ci-dessous est **à porter par l'agent qui conduit**
 dans `docs/specs/P2/000-chantier/002-lots.md` (rubrique « Reste à écrire par l'agent qui conduit »), pour P2, ou dans
-le brief du chantier du design (`docs/specs/P3b/000-chantier/001-chantier-premier-editeur.md`, `docs/specs/P3c/000-chantier/001-chantier-image-complete.md`), avant que ce design
+le brief du chantier du design (`docs/specs/P3/000-chantier/002-chantier-premier-editeur.md`, `docs/specs/P3/000-chantier/003-chantier-image-complete.md`), avant que ce design
 s'écrive ; le compte rendu de l'architecte les lui remet, ligne par ligne.
 
 | Design | Chantier | Ce qui lui est demandé | Qui le porte jusque-là |

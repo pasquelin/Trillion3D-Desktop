@@ -180,7 +180,7 @@ P1 les études des PNJ, de la physique, de l'animation et des assets. Le design 
 
 Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
 le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
-paie rien pour eux. Sources : `docs/specs/P9/000-chantier/001-chantier-reseau.md`, `docs/specs/P9b/000-chantier/001-chantier-serveurs.md` (« Un seul
+paie rien pour eux. Sources : `docs/specs/P9/000-chantier/001-chantier-reseau.md`, `docs/specs/P9/000-chantier/002-chantier-serveurs.md` (« Un seul
 serveur, trois tailles »), l'étude `docs/specs/000-etudes/028-reseau/002-etudes-etude-multijoueur.md`. Le design reste
 `SOUMIS`.
 

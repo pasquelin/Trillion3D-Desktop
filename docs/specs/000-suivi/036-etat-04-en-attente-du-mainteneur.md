@@ -27,7 +27,7 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   protège un appel futur) ; autre option : la retirer avec son essai. Aucun agent ne la retire
   seul (DEC-264).
 
-- **À relire et valider, 2026-12-05 : la section 16 de `docs/specs/P3b/009-editeur/014-editeur-sommaire-et-validation.md`.** Cette section
+- **À relire et valider, 2026-12-05 : la section 16 de `docs/specs/P3/009-editeur/014-editeur-sommaire-et-validation.md`.** Cette section
   n'est pas un contenu à rédiger : c'est le bloc « Validation » du design (« Statut : », « Date : »,
   « Décision et remarques : »), que seul le mainteneur remplit (`AGENTS.md`, « Les portes »). Le
   design entier (§1 à §15, amendement 1 compris) est écrit ; sa réponse « Je valide (Recommandé) »
