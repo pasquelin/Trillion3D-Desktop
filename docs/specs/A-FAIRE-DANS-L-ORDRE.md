@@ -24,7 +24,13 @@
 - [x] [`shader-L1`](P3-rendu-3d-editeur-et-personnages/330-shaders-pipelines-au-chargement) — les pipelines demandés au chargement, jamais pendant le jeu
 - [x] [`gpu-pipelines-vie`](P3-rendu-3d-editeur-et-personnages/344-carte-graphique-vie-des-pipelines) — vie des pipelines natifs
 - [x] [`porte-chargement-modules`](P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement) — la liste de chaque forme remise à shader, la porte attendue avant mark_loading_done — fusionné le 2026-12-18
-- [ ] [`metal-dessin`](P3-rendu-3d-editeur-et-personnages/331-carte-graphique-metal-dessin-et-calcul) — les dessins et lancements encodés sous Metal — **en cours**
+- [x] [`metal-dessin`](P3-rendu-3d-editeur-et-personnages/331-carte-graphique-metal-dessin-et-calcul) — les dessins et lancements encodés sous Metal — fusionné le 2026-12-19
+- [ ] Écart mineur vu par `metal-dessin` : `depth_rank` (`t3dd_gpu_metal/src/pipeline.rs:68`) dépend de l'ordre de déclaration de `CompareOp` (`t3dd_gpu_words`) ; revenir à une correspondance écrite cas par cas (ajouté le 2026-12-19)
+- [ ] Écart mineur vu par `metal-dessin` : tailles écrites en chiffres dans des essais (`t3dd_gpu_metal/src/tests/draw.rs:578`, `t3dd_gpu/src/reference/execute/tests.rs:468`, `:495`) ; employer `DRAW_ARGS_BYTES` (ajouté le 2026-12-19)
+- [ ] Écart mineur vu par `metal-dessin` : `gpu.table_full` donne la place entière mais nomme `gpu.validate.declared_per_pass` ; le dire dans la page d'aide (ajouté le 2026-12-19)
+- [ ] Vu par `metal-dessin` : traduire une coupure dans une passe de rendu sous Metal (règle de frontière et dossier de l'`unsafe`) ; aujourd'hui elle est sautée (ajouté le 2026-12-19)
+- [ ] Vu par `metal-dessin` : `record_pass` (`t3dd_render_graph/src/nodes.rs:852`) avale les erreurs de `recorder.ok()?` ; l'assemblage du graphe doit aussi contrôler `declared_per_pass` (ajouté le 2026-12-19)
+- [ ] Vu par `metal-dessin` : `sealed_required_crates` est encore nommé dans `013-shaders-et-pipelines/007-plan-de-tests-et-de-mesures.md` point 3 et dans les textes de shader-L1 ; liens morts vers `docs/design/gpu.md` dans `write_args.slang`, `depth_pair.slang`, `triangle.slang` et d'autres fichiers de `t3dd_gpu_metal` (ajouté le 2026-12-19)
 - [ ] [`bench-prep-shaders-metal`](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) — le choix mesuré de la chaîne vers Metal, parmi les chaînes admises
 - [ ] [`shader-build-L1`](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) — les shaders écrits en Slang, compilés pour Metal, signés par la clé de la machine
 - [ ] [`graphe-sortie`](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) — la sortie du graphe de rendu (attendue par present-passe-finale)
