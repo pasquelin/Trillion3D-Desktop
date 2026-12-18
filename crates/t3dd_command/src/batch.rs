@@ -603,24 +603,14 @@ fn run_step(
         .default_value
         .ok_or_else(crate::gate::internal)?)();
     let mut warnings = Warnings::default();
-    let site = CallSite {
+    let site = CallSite::plain(
         registry,
-        track: ctx.site.track,
-        tick: ctx.site.tick,
-        warnings: &mut warnings,
-        source: None,
-        gestures: None,
-        steps: None,
-        files: None,
-        invocation: ctx.site.invocation,
-        spawned: None,
-        dry_run: false,
-        prepared: None,
-        grants: ctx.site.grants,
-        ending: crate::context::EndingSlot::Closed,
-        owner_state: None,
-        hold: None,
-    };
+        ctx.site.track,
+        ctx.site.tick,
+        &mut warnings,
+        ctx.site.invocation,
+        ctx.site.grants,
+    );
     let applied = match decl.entry {
         Entry::Observe(handler) => handler(
             args.as_ref(),
