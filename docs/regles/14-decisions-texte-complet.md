@@ -1077,3 +1077,16 @@ Le mainteneur demande aussi un agent « super validateur global » : une passe c
 | 028 chiffrement | `ring` admis dans le seul module réseau |
 | 028 plan de contrôle | gRPC ; paquets de jeu à notre format |
 | 028 orchestration | interface de cycle de vie ; réalisation locale et réalisation Kubernetes |
+
+## DEC-361 — interpréteur des mods : Wasmi 2 (2026-12-18)
+
+Le mainteneur a demandé (DEC-359) que l'interpréteur des mods, si Wasmi gagne sans composants, soit choisi par une étude prouvée, pour toutes les cibles, le plus performant, sans rien inventer. La relecture de la spec `029-script-et-code-de-jeu/006-…` a fait cette recherche.
+
+| Point | Preuve |
+|---|---|
+| Vitesse | Wasmi 2 environ 2 à 2,5 fois Pulley : CoreMark 4 286 contre 1 786 sur M2 Pro (`wasmi-labs/wasm-coremark-rs`) ; 1 839 contre 1 140 sur EPYC, 3 103 contre 1 337 sur Xeon (bancs de Wasmi, repris par un tiers) ; fib(30) 8,5 ms contre 20,8 ms |
+| Démarrage | 40 à 1 000 fois plus rapide, Pulley passant par Cranelift (blog Wasmi 2.0, 2026-09-01) |
+| Cibles | Rust pur, toutes cibles |
+| Composants | non pris en charge par Wasmi 2, et non prévus ; `wcmp` (MPL-2.0) refusé (DEC-061) |
+
+Décision de l'agent qui conduit, sous la règle de DEC-359 : sur les cibles sans compilation à la volée (Apple, iOS, consoles, Mac par défaut), l'interpréteur est Wasmi 2. Le mod reste un composant WIT (DEC-353) ; sur Wasmi, l'hôte extrait le module de base et l'appelle par l'ABI canonique de la spécification, réduite à `step`, `on-stop`, `log` et `draw`. Pulley reste en repli. Le carburant seul sert de plafond (Wasmi n'a pas d'époques). Le banc `prep-mods-moteurs` confirme sur le mod type.
