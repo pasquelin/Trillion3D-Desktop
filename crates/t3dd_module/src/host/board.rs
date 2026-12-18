@@ -2703,12 +2703,7 @@ mod tests {
             Vec::new(),
             super::ReloadFlags::of(&super::ModuleDeclarations::default()),
         );
-        let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
-        let switch = super::SwitchBoard {
-            switches: None,
-            outcomes: ring.reader(),
-            reasons: super::ReasonTable::new(1),
-        };
+        let switch = idle_switch_board();
         let board = ModuleBoard::new(&[], vec![entry], history.reader(), (switch, background()));
         let registry = empty_commands()?;
         let capabilities = [
@@ -2782,13 +2777,18 @@ mod tests {
     /// (`wake_conductor`), never by a thread that could return from a park without a wake.
     fn counted_board() -> ModuleBoard {
         let history = SequencedRing::new(NonZeroUsize::MIN);
+        let switch = idle_switch_board();
+        ModuleBoard::new(&[], Vec::new(), history.reader(), (switch, background()))
+    }
+
+    /// The switches of a board of the tests: none asked, a ring of one outcome, one reason.
+    fn idle_switch_board() -> super::SwitchBoard {
         let ring = super::super::switch_outcomes::OutcomeRing::new(NonZeroUsize::MIN);
-        let switch = super::SwitchBoard {
+        super::SwitchBoard {
             switches: None,
             outcomes: ring.reader(),
             reasons: super::ReasonTable::new(1),
-        };
-        ModuleBoard::new(&[], Vec::new(), history.reader(), (switch, background()))
+        }
     }
 
     /// What the shelves of a board of the tests are made with.
