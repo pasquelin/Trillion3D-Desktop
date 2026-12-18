@@ -58,12 +58,6 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-p2-reponses-aux-attendu-de-commandes-md.md](019-commandes-reponses-aux-attendu-de-commandes-md.md) | 159 | Réponses aux « Attendu de commandes.md » des autres designs … À trancher par la mesure (DEC-223, 2026-11-19) |
 | [13-01-p3-questions-pour-le-mainteneur.md](020-commandes-questions-pour-le-mainteneur.md) | 241 | Questions pour le mainteneur … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](021-commandes-decoupage-en-lots.md) | 115 | 14. Découpage en lots |
-| [commandes-precisions-1-a-41.md](022-commandes-precisions-1-a-41.md) | 695 | §15.1 à §15.41 : ce que les lots ont précisé |
-| [commandes-precisions-42-a-42.md](023-commandes-precisions-42-a-42.md) | 141 | §15.42 à §15.42 : ce que les lots ont précisé |
-| [commandes-precisions-43-a-64.md](024-commandes-precisions-43-a-64.md) | 239 | §15.43 à §15.64 : ce que les lots ont précisé |
-| [commandes-precisions-65-a-82.md](025-commandes-precisions-65-a-82.md) | 546 | §15.65 à §15.82 : ce que les lots ont précisé |
-| [commandes-precisions-83-a-91.md](026-commandes-precisions-83-a-91.md) | 341 | §15.83 à §15.91 : ce que les lots ont précisé |
-| [commandes-precisions-92-a-114.md](027-commandes-precisions-92-a-114.md) | 368 | §15.92 à §15.114 : ce que les lots ont précisé |
 
 ## 1. Objectifs et non-objectifs
 
@@ -435,9 +429,9 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `mio` | 1.2.5 | sans défaut ; `os-poll`, `net`, `os-ext` | MIT | `libc` : MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` : la forme B est retenue (§3.1.1, mesure des bancs préparatoires) |
 | `nix` | 0.32.0 (2026-11-17) | sans défaut ; `socket`, `user` | MIT | `bitflags`, `cfg-if`, `cfg_aliases` 0.2.2, `libc`, `memoffset` : MIT ou MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` (forme B retenue) : identité du pair sous macOS et Linux |
 | `rmcp` | **`=3.11.0`** (2026-11-17, épinglée exactement, seconde passe, T-PIL-4) | sans défaut (le défaut prend `macros`, donc `rmcp-macros`, inutile ici) ; `server`, `transport-io`, `transport-streamable-http-server` | Apache-2.0 | chaîne relue sur crates.io le 2026-11-18 avec ces options : toujours `serde`, `serde_json`, `tokio`, `tokio-util`, `futures`, `indexmap`, `chrono`, `sha2`, `thiserror`, `tracing`, `percent-encoding`, `pin-project-lite`, `unicode-normalization` ((MIT OR Apache-2.0) AND Unicode-3.0), `unicode-general-category` (Apache-2.0), `libc` (Unix) ; par `server` : `schemars`, `pastey`, `uuid` ; par l'option HTTP : `rand`, `http`, `http-body`, `http-body-util`, `bytes`, `sse-stream`, `tokio-stream`, `tower-service`, `base64`, `async-trait` ; licences MIT, Apache-2.0, MIT OR Apache-2.0, Unicode-3.0 : liste blanche ; `reqwest`, `oauth2`, `jsonwebtoken` et `windows-sys` ne viennent que par des options non prises | admise ; `cargo deny` au lot le confirme | `t3dd_mcp` |
-| `uds_windows` | 1.2.1 (2026-03-14) ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`, seconde passe, T-PIL-9) | aucune (la crate n'a pas d'option) | MIT | `memoffset` 0.9 (MIT) ; sous Windows, `tempfile` 3 (MIT OR Apache-2.0 ; sous Windows, `fastrand` Apache-2.0 OR MIT, `windows-sys`) et `windows-sys` 0.60 à 0.61 (MIT OR Apache-2.0 ; `windows-link`, MIT OR Apache-2.0) avec `Win32_Networking_WinSock`, `Win32_Foundation`, `Win32_System_Threading`, `Win32_System_IO` ; relue sur crates.io le 2026-11-18 ; son `unsafe` est interne à la dépendance, aucun chez nous (§3.9.1) | admise ; `cargo deny` au lot le confirme | `t3dd_link` sous Windows (prise AF_UNIX, TCP en repli ; d'ici la réponse du mainteneur, le repli TCP sert seul, §15.42 point 12) |
-| `socket2` | 0.6.5 ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`, §15.42 point 18) | aucune (sa seule option, `all`, n'est pas prise) | MIT OR Apache-2.0 | sous Windows, `windows-sys` 0.61.2 (MIT OR Apache-2.0), déjà dans l'arbre ; aucun paquet neuf ; `cargo deny` : ok | admise | `t3dd_link` sous Windows : la taille des tampons d'une connexion (`SockRef::from(&mio::net::TcpStream)`, `set_send_buffer_size`, `set_recv_buffer_size`) |
-| `sysctl` | 0.7.1 (clé existante, retenue par `core.md` §10) ; **systèmes d'Apple que la crate porte seulement** (macOS, iOS, tvOS, visionOS ; §15.42 point 7 ; la lecture de la clé hors de macOS est `[à vérifier : iOS]`) | défaut | MIT | contrôlée par `core.md` ; déjà dans l'arbre par `t3dd_alloc` et `t3dd_topology` ; aucun paquet neuf | admise | `t3dd_link` sous les systèmes d'Apple : le plafond des tampons d'une prise (`kern.ipc.maxsockbuf`), lu une fois à l'ouverture |
+| `uds_windows` | 1.2.1 (2026-03-14) ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`, seconde passe, T-PIL-9) | aucune (la crate n'a pas d'option) | MIT | `memoffset` 0.9 (MIT) ; sous Windows, `tempfile` 3 (MIT OR Apache-2.0 ; sous Windows, `fastrand` Apache-2.0 OR MIT, `windows-sys`) et `windows-sys` 0.60 à 0.61 (MIT OR Apache-2.0 ; `windows-link`, MIT OR Apache-2.0) avec `Win32_Networking_WinSock`, `Win32_Foundation`, `Win32_System_Threading`, `Win32_System_IO` ; relue sur crates.io le 2026-11-18 ; son `unsafe` est interne à la dépendance, aucun chez nous (§3.9.1) | admise ; `cargo deny` au lot le confirme | `t3dd_link` sous Windows (prise AF_UNIX, TCP en repli ; d'ici la réponse du mainteneur, le repli TCP sert seul, amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) point 12) |
+| `socket2` | 0.6.5 ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`, amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) point 18) | aucune (sa seule option, `all`, n'est pas prise) | MIT OR Apache-2.0 | sous Windows, `windows-sys` 0.61.2 (MIT OR Apache-2.0), déjà dans l'arbre ; aucun paquet neuf ; `cargo deny` : ok | admise | `t3dd_link` sous Windows : la taille des tampons d'une connexion (`SockRef::from(&mio::net::TcpStream)`, `set_send_buffer_size`, `set_recv_buffer_size`) |
+| `sysctl` | 0.7.1 (clé existante, retenue par `core.md` §10) ; **systèmes d'Apple que la crate porte seulement** (macOS, iOS, tvOS, visionOS ; amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) point 7 ; la lecture de la clé hors de macOS est `[à vérifier : iOS]`) | défaut | MIT | contrôlée par `core.md` ; déjà dans l'arbre par `t3dd_alloc` et `t3dd_topology` ; aucun paquet neuf | admise | `t3dd_link` sous les systèmes d'Apple : le plafond des tampons d'une prise (`kern.ipc.maxsockbuf`), lu une fois à l'ouverture |
 | `clap_complete` | **`=4.6.12`** (2026-11-16, épinglée exactement : l'option est instable, seconde passe, T-PIL-7) | sans défaut ; **`unstable-dynamic`** (la complétion qui lit le catalogue à la frappe) | MIT OR Apache-2.0 | `clap` (déjà là, plus son option `unstable-ext`) ; par `unstable-dynamic` : `clap_lex` 1 (MIT OR Apache-2.0), `shlex` 2 (MIT OR Apache-2.0), `is_executable` 1 (MIT OR Apache-2.0) ; `completest` et `completest-pty` ne viennent que par `unstable-shell-tests`, non prise ; relue sur crates.io le 2026-11-18 | admise ; `cargo deny` au lot le confirme ; une montée de version se fait par amendement (option instable) | `t3dd_cli` (`cli.get_completions`, §3.12.1) |
 | `hyper` | 1.12.0 | sans défaut ; `server`, `http1` | MIT | idem | admise | `t3dd_cli` (serveur HTTP de l'outil) |
 | `hyper-util` | 0.1.21 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
@@ -446,7 +440,7 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `jsonschema` | 0.61.2 | **sans défaut** (les options par défaut tirent la résolution HTTP et `rustls`) | MIT | idem | admise, **dépendance de test seulement** | tests de `t3dd_command`, `t3dd_mcp`, `t3dd_utcp` |
 | `schemars` | 1.2.3 | — | MIT | — | **non utilisée par nos crates** (écart, ci-dessous) ; présente par `rmcp` | — |
 
-*[Note d'un amendement brouillon, le tableau validé ci-dessus inchangé : `commandes.md` §15.82 (brouillon, à valider), points 1 et 16 : **`arc-swap`** (version et options du workspace, MIT OR Apache-2.0, déjà dans l'arbre par `t3dd_editor`, `t3dd_frame` et `t3dd_gpu_metal`) entre aussi dans les dépendances de **`t3dd_command`**, pour les files et le réveil d'une place de source locale, lus sur le chemin de chaque réponse locale, refaits seulement à une ouverture.]*
+*[Note d'un amendement brouillon, le tableau validé ci-dessus inchangé : `commandes.md` amendement [`082-la-source-locale-telle-que-son-lot-l-ecrit`](amendements/082-la-source-locale-telle-que-son-lot-l-ecrit.md) (brouillon, à valider), points 1 et 16 : **`arc-swap`** (version et options du workspace, MIT OR Apache-2.0, déjà dans l'arbre par `t3dd_editor`, `t3dd_frame` et `t3dd_gpu_metal`) entre aussi dans les dépendances de **`t3dd_command`**, pour les files et le réveil d'une place de source locale, lus sur le chemin de chaque réponse locale, refaits seulement à une ouverture.]*
 
 **Écart à la stack : `schemars` non retenue pour nos crates.** La stack la propose « à
 confirmer » (`04-stack-imposee.md`). Raisons : une seule réflexion du moteur décrit les
@@ -473,7 +467,7 @@ bibliothèque standard seule en premier ; `rmcp`, `hyper` et `clap` n'y sont jam
 bibliothèque de référence Python est elle aussi sous MPL-2.0 ; la documentation de l'API
 de la spécification aussi (le reste de la spécification est sous Apache-2.0). Rien de
 cela n'entre dans le dépôt : le manuel est généré par notre code, et notre schéma du
-manuel est écrit de notre main à partir des pages de la spécification. **Deux dépendances de `t3dd_link` par système** (§15.42 points 7 et 18) : `sysctl` 0.7.1 (clé existante, MIT, sans option, déjà dans l'arbre par `t3dd_alloc` et `t3dd_topology`), sous macOS, iOS, tvOS et visionOS, pour lire `kern.ipc.maxsockbuf` ; `socket2` 0.6.5 (MIT OR Apache-2.0, sans option, déjà dans `Cargo.lock`, chaîne `windows-sys` 0.61), sous Windows seulement, pour poser la taille des tampons. Aucune n'ajoute de paquet ; `cargo deny` au lot le confirme.
+manuel est écrit de notre main à partir des pages de la spécification. **Deux dépendances de `t3dd_link` par système** (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) points 7 et 18) : `sysctl` 0.7.1 (clé existante, MIT, sans option, déjà dans l'arbre par `t3dd_alloc` et `t3dd_topology`), sous macOS, iOS, tvOS et visionOS, pour lire `kern.ipc.maxsockbuf` ; `socket2` 0.6.5 (MIT OR Apache-2.0, sans option, déjà dans `Cargo.lock`, chaîne `windows-sys` 0.61), sous Windows seulement, pour poser la taille des tampons. Aucune n'ajoute de paquet ; `cargo deny` au lot le confirme.
 
 ### Frontières non Rust
 
@@ -568,16 +562,10 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 [14-01-14-decoupage-en-lots.md](021-commandes-decoupage-en-lots.md)
 ## 15. Précisions apportées par les lots
 
-Les précisions sont rangées en sections §15.1 à §15.114, une par ancien amendement, dans l'ordre où elles ont été écrites. Là où une section dit autre chose qu'une section plus ancienne ou que les §1 à §14, la plus récente fait foi. L'index dit en une ligne ce que porte chaque fichier :
+Les précisions sont rangées en sections amendement [`001-l-accord-avec-core-md-sur-engineerror`](amendements/001-l-accord-avec-core-md-sur-engineerror.md) à amendement [`114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente`](amendements/114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente.md), une par ancien amendement, dans l'ordre où elles ont été écrites. Là où une section dit autre chose qu'une section plus ancienne ou que les §1 à §14, la plus récente fait foi. L'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Sections | Lignes |
 |---|---|---|
-| [022-commandes-precisions-1-a-41.md](022-commandes-precisions-1-a-41.md) | §15.1 à §15.41 | 695 |
-| [023-commandes-precisions-42-a-42.md](023-commandes-precisions-42-a-42.md) | §15.42 à §15.42 | 141 |
-| [024-commandes-precisions-43-a-64.md](024-commandes-precisions-43-a-64.md) | §15.43 à §15.64 | 239 |
-| [025-commandes-precisions-65-a-82.md](025-commandes-precisions-65-a-82.md) | §15.65 à §15.82 | 546 |
-| [026-commandes-precisions-83-a-91.md](026-commandes-precisions-83-a-91.md) | §15.83 à §15.91 | 341 |
-| [027-commandes-precisions-92-a-114.md](027-commandes-precisions-92-a-114.md) | §15.92 à §15.114 | 368 |
 
 ## 16. Validation
 
@@ -587,119 +575,238 @@ Les précisions sont rangées en sections §15.1 à §15.114, une par ancien ame
 - Date : 2026-11-19
 - Décision et remarques : validé par le mainteneur, questionnaire du 2026-11-19 (DEC-225) ; lignes écrites à sa demande par l'agent qui conduit. Les points « à trancher par la mesure » gardent leur défaut jusqu'à leur mesure (DEC-223).
 
-Précisions écrites par les lots (§15.1 à §15.114). Une ligne par validation, recopiée de l'en-tête de l'ancien texte ; « ancien amendement » donne la correspondance avec les anciens renvois.
+Précisions écrites par les lots (amendement [`001-l-accord-avec-core-md-sur-engineerror`](amendements/001-l-accord-avec-core-md-sur-engineerror.md) à amendement [`114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente`](amendements/114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente.md)). Une ligne par validation, recopiée de l'en-tête de l'ancien texte ; « ancien amendement » donne la correspondance avec les anciens renvois.
 
-- 2026-11-19 : §15.1 (ancien amendement 2) : validé par DEC-227.
-- 2026-11-20 : §15.2 (ancien amendement 3) : validé par DEC-233.
-- 2026-11-23 : §15.3 (ancien amendement 4) : validé par DEC-233.
-- 2026-11-23 : §15.4 (ancien amendement 5) : validé par DEC-233.
-- 2026-11-23 : §15.5 (ancien amendement 6) : validé par DEC-233.
-- 2026-11-23 : §15.6 (ancien amendement 7) : validé par DEC-233.
-- 2026-11-23 : §15.7 (ancien amendement 8) : validé par DEC-233.
-- 2026-11-23 : §15.8 (ancien amendement 9) : validé par DEC-233.
-- 2026-11-23 : §15.9 (ancien amendement 10) : validé par DEC-233.
-- 2026-11-23 : §15.10 (ancien amendement 11) : validé par DEC-233.
-- 2026-11-23 : §15.11 (ancien amendement 12) : validé par DEC-233.
-- 2026-11-23 : §15.12 (ancien amendement 13) : validé par DEC-233.
-- 2026-11-23 : §15.13 (ancien amendement 14) : validé par DEC-233.
-- 2026-11-23 : §15.14 (ancien amendement 15) : validé par DEC-233.
-- 2026-11-23 : §15.15 (ancien amendement 16) : validé par DEC-233.
-- 2026-11-23 : §15.16 (ancien amendement 17) : validé par DEC-233.
-- 2026-11-23 : §15.17 (ancien amendement 18) : validé par DEC-233.
-- 2026-11-23 : §15.18 (ancien amendement 19) : validé par DEC-233.
-- 2026-11-24 : §15.19 (ancien amendement 20) : validé par DEC-233.
-- 2026-11-24 : §15.20 (ancien amendement 21) : validé par DEC-233.
-- 2026-11-24 : §15.21 (ancien amendement 22) : validé par DEC-233.
-- 2026-11-24 : §15.22 (ancien amendement 23) : validé par DEC-233.
-- 2026-11-24 : §15.23 (ancien amendement 24) : validé par DEC-233.
-- 2026-11-24 : §15.24 (ancien amendement 25) : validé par DEC-233.
-- 2026-11-24 : §15.25 (ancien amendement 26) : validé par DEC-233.
-- 2026-11-24 : §15.26 (ancien amendement 27) : validé par DEC-233.
-- 2026-11-24 : §15.27 (ancien amendement 28) : validé par DEC-233.
-- 2026-11-25 : §15.28 (ancien amendement 29) : validé par DEC-233.
-- 2026-11-25 : §15.29 (ancien amendement 30) : validé par DEC-233.
-- 2026-11-25 : §15.30 (ancien amendement 31) : validé par DEC-233.
-- 2026-11-26 : §15.31 (ancien amendement 32) : validé par DEC-233 et DEC-236.
-- 2026-11-26 : §15.32 (ancien amendement 33) : validé par DEC-233 et DEC-237.
-- 2026-11-27 : §15.33 (ancien amendement 34) : validé par DEC-233.
-- 2026-11-27 : §15.34 (ancien amendement 35) : validé par DEC-233.
-- 2026-11-27 : §15.35 (ancien amendement 36) : validé par DEC-244.
-- 2026-11-27 : §15.36 (ancien amendement 37) : validé par DEC-233.
-- 2026-11-29 : §15.37 (ancien amendement 38) : validé par DEC-233.
-- 2026-11-29 : §15.38 (ancien amendement 39) : validé par DEC-233.
-- 2026-11-29 : §15.39 (ancien amendement 40) : validé par DEC-233.
-- 2026-11-29 : §15.40 (ancien amendement 41) : validé par DEC-233.
-- 2026-11-29 : §15.41 (ancien amendement 42) : validé par DEC-233.
-- 2026-11-30 : §15.42 (ancien amendement 43) : validé par DEC-233.
-- 2026-11-30 : §15.43 (ancien amendement 44) : validé par DEC-233 après sa conformité.
-- 2026-12-05 : §15.44 (ancien amendement 45) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, avec les cinq autres amendements du défaut du service à vide, après trois lectures de leur conformité, les corrections de la troisième versées mot pour mot et relues par l'agent qui conduit.
-- 2026-12-05 : §15.45 (ancien amendement 46) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, avec les trois autres amendements de la transcription du lot `service-sans-boucle-a-vide`, après deux lectures de leur conformité, les mineurs de la seconde versés mot pour mot et relus par l'agent qui conduit.
-- 2026-12-05 : §15.46 (ancien amendement 47) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, après quatre lectures de sa conformité, les corrections de la quatrième versées et relues par l'agent qui conduit.
-- 2026-12-06 : §15.47 (ancien amendement 48) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-06, à la fusion de `lot/P1-audit-commandes`, après sa conformité finale, `.claude/worktrees/comptes-rendus/conformite/audit-commandes-conformite-finale-2026-12-06.md`, M1.
-- 2026-12-06 : §15.48 (ancien amendement 49) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-06, avec `core.md` §15.34, `frame.md` amendement 32 et `commandes.md` §15.48, après trois lectures de leur conformité, les écarts de la troisième versés et relus par l'agent qui conduit (le renommage de `engine.service_only.drain_retry_us` en `engine.post_retry_us` garde l'ancien nom lisible par `renamed_from`, essayé par la ligne de commande) ; se valide avec `core.md` §15.34 et `frame.md` amendement 32.
-- 2026-12-06 : §15.49 (ancien amendement 50) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-06, après trois lectures de conformité (`.claude/worktrees/comptes-rendus/conformite/audit-amendements-groupe-1-conformite-2026-12-06.md`, `…-groupe-1-conformite-2-…`, `…-groupe-2-conformite-…`, `audit-amendements-conformite-3-2026-12-06.md`), tout versé, la dernière reprise relue par lui (DEC-243).
-- 2026-12-07 : §15.50 (ancien amendement 51) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-07, après la relecture complète des corrections, la conformité courte de la reprise (aucun écart grave ; ses quatre écarts corrigés à `25a1d3cb3`) et `tools/check.sh` complet passé.
-- 2026-12-07 : §15.51 (ancien amendement 52) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-07, après trois tours de relecture complète et la conformité du lot (`.claude/worktrees/comptes-rendus/conformite/p1-audit-commandes-suite-conformite-2026-12-07.md` ; M1, F1, F3 versés, F2 suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`).
-- 2026-12-08 : §15.52 (ancien amendement 55) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-08, après trois tours de relecture complète (les dernières retouches lues par lui, DEC-243) et la conformité du lot (`.claude/worktrees/comptes-rendus/conformite/e2-reglages-suivis-conformite-2026-12-08.md`, tout versé à `5855f1c0a`).
-- 2026-12-08 : §15.53 (ancien amendement 56) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture complète des tours 13 et suivants, la conformité de la branche et `tools/check.sh`.
-- 2026-12-08 : §15.54 (ancien amendement 57) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-08, après deux tours de relecture complète (les dernières retouches lues par lui, DEC-243), la conformité du lot et `tools/check.sh`.
-- 2026-12-08 : §15.55 (ancien amendement 58) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture complète de la branche, sa conformité et `tools/check.sh`.
-- 2026-12-08 : §15.56 (ancien amendement 59) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture de conformité et ses quatre retouches.
-- 2026-12-08 : §15.57 (ancien amendement 60) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture complète et la conformité finale.
-- 2026-12-08 : §15.58 (ancien amendement 61) : validé par le mainteneur le 2026-12-08, par questionnaire, la session des doublons menant désormais ses lots seule.
-- 2026-12-09 : §15.59 (ancien amendement 62) : validé par l'agent qui conduit le 2026-12-09 (DEC-233), après la relecture complète en trois tours, la relecture de conformité et ses retouches (`3b11ce21e`).
-- 2026-12-08 : §15.60 (ancien amendement 63) : validé par le mainteneur le 2026-12-08, par questionnaire ; retire une promesse du §15.58 : l'aide d'essai publique `ranked_events`, remplacée par `Heard`, à valider comme telle par le mainteneur (DEC-264).
-- 2026-12-08 : §15.61 (ancien amendement 64) : validé par le mainteneur le 2026-12-08, par questionnaire.
-- 2026-12-09 : §15.62 (ancien amendement 65) : validé par l'agent qui conduit le 2026-12-09 (DEC-233), après deux tours de conformité et leurs corrections (`999ca249e`).
-- 2026-12-10 : §15.63 (ancien amendement 66) : décision du mainteneur du 2026-12-11, par questionnaire : « Tout valider ».
-- 2026-12-10 : §15.64 (ancien amendement 67) : décision du mainteneur du 2026-12-11, par questionnaire : « Tout valider ».
-- 2026-12-11 : §15.65 (ancien amendement 69) : aucune validation écrite dans l'en-tête de l'ancien texte.
-- 2026-12-11 : §15.66 (ancien amendement 71) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après la conformité de l'amendement 1 d'`editeur-reglages.md` et sa reprise.
-- 2026-12-11 : §15.67 (ancien amendement 72) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après sept tours de la relecture complète et la conformité finale.
-- 2026-12-11 : §15.68 (ancien amendement 73) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après quatre tours de la relecture complète et la conformité finale.
-- 2026-12-11 : §15.69 (ancien amendement 74) : DEC-233.
-- 2026-12-11 : §15.70 (ancien amendement 75) : validé par le mainteneur, questionnaire du 2026-12-12 (DEC-315).
-- 2026-12-11 : §15.71 (ancien amendement 76) : à valider par le mainteneur (questionnaire).
-- 2026-12-12 : §15.72 (ancien amendement 78) : restreint le §15.69 (g) en jeu, restriction acceptée par le mainteneur (DEC-264, DEC-315).
-- 2026-12-12 : §15.73 (ancien amendement 79) : validé par l'agent qui conduit le 2026-12-12 (DEC-233), après cinq tours de la relecture complète, la conformité finale et le contrôle complet du lot ; applique le §15.35 point 1 (DEC-244), précise le §3.7.3.
-- 2026-12-11 : §15.74 (ancien amendement 80) : aucune validation écrite dans l'en-tête de l'ancien texte.
-- 2026-12-12 : §15.75 (ancien amendement 81) : validé par l'agent qui conduit le 2026-12-12 (DEC-233), après deux tours de la relecture complète, la conformité finale (retouches relues) et le contrôle complet du lot ; applique le §15.35 point 2 (DEC-244).
-- 2026-12-12 : §15.76 (ancien amendement 82) : validé par l'agent qui conduit le 2026-12-12 (DEC-233), après quatre lectures de sa conformité, la dernière reprise relue par lui (DEC-243) ; 80 est pris sur `lot/doublons-22-drapeaux`, 75, 76 et 78 sur d'autres branches de lot, et 77 reste un trou. Il précise les §3.5, §3.7.3, §3.8.3, §3.10, §3.15, §5, §6, §9.1 et §9.4. Aucune promesse retirée (DEC-264), aucun `unsafe`, aucune dépendance neuve, trois réglages neufs, aucun code d'erreur neuf.
-- 2026-12-12 : §15.77 (ancien amendement 83) : aucune validation écrite dans l'en-tête de l'ancien texte.
-- 2026-12-12 : §15.78 (ancien amendement 84) : Validé par la session des doublons le 2026-12-12, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en trois tours et conformité faites ; à confirmer par le mainteneur à son retour.
-- 2026-12-13 : §15.79 (ancien amendement 85) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après cinq tours de la relecture complète, deux lectures de conformité et le contrôle complet du lot.
-- 2026-12-13 : §15.80 (ancien amendement 86) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en cinq tours, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-13 : §15.81 (ancien amendement 87) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des trois derniers points (ratio tiré des paires de l'outillage, bornes chiffrées).
-- 2026-12-13 : §15.82 (ancien amendement 88) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après cinq tours de la relecture complète, deux lectures de conformité et la relecture par le conducteur des dernières retouches.
-- 2026-12-13 : §15.83 (ancien amendement 89) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des dernières retouches ; DEC-264.
-- 2026-12-13 : §15.84 (ancien amendement 90) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux tours de la relecture complète et deux lectures de conformité.
-- 2026-12-13 : §15.85 (ancien amendement 91) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en quatre tours, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-13 : §15.86 (ancien amendement 92) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après trois tours de la relecture complète, deux lectures de conformité et la relecture par le conducteur des dernières corrections ; DEC-264.
-- 2026-12-13 : §15.87 (ancien amendement 93) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en six tours et relecture de conformité, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-13 : §15.88 (ancien amendement 94) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des dernières reprises.
-- 2026-12-14 : §15.89 (ancien amendement 95) : validé par l'agent qui conduit le 2026-12-14 (DEC-233), après la relecture complète du lot (trois tours), sa conformité et la relecture par le conducteur de ses corrections et de la déclaration de `session.starts_capacity` ; DEC-264.
-- 2026-12-13 : §15.90 (ancien amendement 96) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en cinq tours et deux relectures de conformité, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-15 : §15.91 (ancien amendement 97) : validé par l'agent qui conduit le 2026-12-15 (DEC-233), après trois lectures de conformité (la dernière sans grave), leurs reprises et sa relecture de la dernière (`327cdf9e9`).
-- 2026-12-14 : §15.92 (ancien amendement 98) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en deux tours et deux relectures de conformité, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-14 : §15.93 (ancien amendement 99) : validé par l'agent qui conduit le 2026-12-14 (DEC-233), après deux lectures de conformité et sa relecture des reprises (`73126e049`) ; DEC-264.
-- 2026-12-14 : §15.94 (ancien amendement 100) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-14 : §15.95 (ancien amendement 101) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-14 : §15.96 (ancien amendement 102) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-15 : §15.97 (ancien amendement 103) : Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-15 : §15.98 (ancien amendement 104) : Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en un tour, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-15 : §15.99 (ancien amendement 105) : validé par l'agent qui conduit le 2026-12-15 (DEC-233), après trois tours de relecture complète, ses corrections relues par le conducteur, et une lecture de conformité sans autre écart.
-- 2026-12-15 : §15.100 (ancien amendement 106) : à valider par le mainteneur (questionnaire).
-- 2026-12-16 : §15.101 (ancien amendement 107) : validé par le mainteneur le 2026-12-16 (questionnaire).
-- 2026-12-16 : §15.102 (ancien amendement 108) : validé par l'agent qui conduit le 2026-12-16 (DEC-233), après la relecture complète (cinq tours), sa conformité et `tools/check.sh`.
-- 2026-12-16 : §15.103 (ancien amendement 109) : validé par le mainteneur le 2026-12-16.
-- 2026-12-16 : §15.104 (ancien amendement 110) : validé par le mainteneur le 2026-12-16.
-- 2026-12-17 : §15.105 (ancien amendement 111) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233.
-- 2026-12-17 : §15.106 (ancien amendement 112) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233.
-- 2026-12-16 : §15.107 (ancien amendement 113) : à valider par l'agent qui conduit ; DEC-233.
-- 2026-12-17 : §15.108 (ancien amendement 114) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
-- 2026-12-17 : §15.109 (ancien amendement 115) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
-- 2026-12-17 : §15.110 (ancien amendement 116) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
-- 2026-12-17 : §15.111 (ancien amendement 117) : à valider par l'agent qui conduit ; DEC-233.
-- 2026-12-17 : §15.112 (ancien amendement 118) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
-- 2026-12-17 : §15.113 (ancien amendement 119) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
-- 2026-12-17 : §15.114 (ancien amendement 120) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-11-19 : amendement [`001-l-accord-avec-core-md-sur-engineerror`](amendements/001-l-accord-avec-core-md-sur-engineerror.md) (ancien amendement 2) : validé par DEC-227.
+- 2026-11-20 : amendement [`002-les-macros-de-t3dd-command-macros-reexportees-par-t3dd`](amendements/002-les-macros-de-t3dd-command-macros-reexportees-par-t3dd.md) (ancien amendement 3) : validé par DEC-233.
+- 2026-11-23 : amendement [`003-ce-que-commandes-l1-a-precise`](amendements/003-ce-que-commandes-l1-a-precise.md) (ancien amendement 4) : validé par DEC-233.
+- 2026-11-23 : amendement [`004-ce-que-la-fin-de-commandes-l1-a-trouve`](amendements/004-ce-que-la-fin-de-commandes-l1-a-trouve.md) (ancien amendement 5) : validé par DEC-233.
+- 2026-11-23 : amendement [`005-la-relecture-de-commandes-l1-premier-tour`](amendements/005-la-relecture-de-commandes-l1-premier-tour.md) (ancien amendement 6) : validé par DEC-233.
+- 2026-11-23 : amendement [`006-les-corrections-du-premier-tour-de-commandes-l1`](amendements/006-les-corrections-du-premier-tour-de-commandes-l1.md) (ancien amendement 7) : validé par DEC-233.
+- 2026-11-23 : amendement [`007-la-relecture-de-commandes-l1-deuxieme-tour`](amendements/007-la-relecture-de-commandes-l1-deuxieme-tour.md) (ancien amendement 8) : validé par DEC-233.
+- 2026-11-23 : amendement [`008-les-corrections-du-deuxieme-tour-de-commandes-l1`](amendements/008-les-corrections-du-deuxieme-tour-de-commandes-l1.md) (ancien amendement 9) : validé par DEC-233.
+- 2026-11-23 : amendement [`009-la-relecture-de-commandes-l1-troisieme-tour`](amendements/009-la-relecture-de-commandes-l1-troisieme-tour.md) (ancien amendement 10) : validé par DEC-233.
+- 2026-11-23 : amendement [`010-les-corrections-du-troisieme-tour-de-commandes-l1`](amendements/010-les-corrections-du-troisieme-tour-de-commandes-l1.md) (ancien amendement 11) : validé par DEC-233.
+- 2026-11-23 : amendement [`011-la-conformite-de-commandes-l1`](amendements/011-la-conformite-de-commandes-l1.md) (ancien amendement 12) : validé par DEC-233.
+- 2026-11-23 : amendement [`012-la-vie-d-un-point-de-reprise-ecrite-une-fois`](amendements/012-la-vie-d-un-point-de-reprise-ecrite-une-fois.md) (ancien amendement 13) : validé par DEC-233.
+- 2026-11-23 : amendement [`013-les-points-de-reprise-appartiennent-a-un-processus`](amendements/013-les-points-de-reprise-appartiennent-a-un-processus.md) (ancien amendement 14) : validé par DEC-233.
+- 2026-11-23 : amendement [`014-le-cinquieme-passage-de-conformite-de-commandes-l1-le-verrou`](amendements/014-le-cinquieme-passage-de-conformite-de-commandes-l1-le-verrou.md) (ancien amendement 15) : validé par DEC-233.
+- 2026-11-23 : amendement [`015-le-sixieme-passage-de-conformite-de-commandes-l1`](amendements/015-le-sixieme-passage-de-conformite-de-commandes-l1.md) (ancien amendement 16) : validé par DEC-233.
+- 2026-11-23 : amendement [`016-le-septieme-passage-de-conformite-de-commandes-l1`](amendements/016-le-septieme-passage-de-conformite-de-commandes-l1.md) (ancien amendement 17) : validé par DEC-233.
+- 2026-11-23 : amendement [`017-les-corrections-du-septieme-passage-de-conformite`](amendements/017-les-corrections-du-septieme-passage-de-conformite.md) (ancien amendement 18) : validé par DEC-233.
+- 2026-11-23 : amendement [`018-le-huitieme-passage-de-conformite-de-commandes-l1`](amendements/018-le-huitieme-passage-de-conformite-de-commandes-l1.md) (ancien amendement 19) : validé par DEC-233.
+- 2026-11-24 : amendement [`019-l-ecriture-de-commandes-l2-les-macros`](amendements/019-l-ecriture-de-commandes-l2-les-macros.md) (ancien amendement 20) : validé par DEC-233.
+- 2026-11-24 : amendement [`020-la-relecture-de-commandes-l2-premier-tour`](amendements/020-la-relecture-de-commandes-l2-premier-tour.md) (ancien amendement 21) : validé par DEC-233.
+- 2026-11-24 : amendement [`021-la-relecture-de-commandes-l2-second-tour`](amendements/021-la-relecture-de-commandes-l2-second-tour.md) (ancien amendement 22) : validé par DEC-233.
+- 2026-11-24 : amendement [`022-la-conformite-de-commandes-l2`](amendements/022-la-conformite-de-commandes-l2.md) (ancien amendement 23) : validé par DEC-233.
+- 2026-11-24 : amendement [`023-l-ecriture-de-commandes-l5-utcp`](amendements/023-l-ecriture-de-commandes-l5-utcp.md) (ancien amendement 24) : validé par DEC-233.
+- 2026-11-24 : amendement [`024-les-commandes-globales-d-un-module-servies-avec-son-etat`](amendements/024-les-commandes-globales-d-un-module-servies-avec-son-etat.md) (ancien amendement 25) : validé par DEC-233.
+- 2026-11-24 : amendement [`025-l-ecriture-de-commandes-l4-la-surface-mcp`](amendements/025-l-ecriture-de-commandes-l4-la-surface-mcp.md) (ancien amendement 26) : validé par DEC-233.
+- 2026-11-24 : amendement [`026-ce-que-la-fin-de-commandes-l4-a-laisse-ouvert`](amendements/026-ce-que-la-fin-de-commandes-l4-a-laisse-ouvert.md) (ancien amendement 27) : validé par DEC-233.
+- 2026-11-24 : amendement [`027-la-relecture-complete-de-commandes-l4`](amendements/027-la-relecture-complete-de-commandes-l4.md) (ancien amendement 28) : validé par DEC-233.
+- 2026-11-25 : amendement [`028-l-ecriture-de-commandes-l10`](amendements/028-l-ecriture-de-commandes-l10.md) (ancien amendement 29) : validé par DEC-233.
+- 2026-11-25 : amendement [`029-le-second-tour-de-relecture-de-commandes-l4`](amendements/029-le-second-tour-de-relecture-de-commandes-l4.md) (ancien amendement 30) : validé par DEC-233.
+- 2026-11-25 : amendement [`030-la-relecture-complete-de-commandes-l10`](amendements/030-la-relecture-complete-de-commandes-l10.md) (ancien amendement 31) : validé par DEC-233.
+- 2026-11-26 : amendement [`031-l-audit-tout-est-reglable-du-groupe-des-commandes`](amendements/031-l-audit-tout-est-reglable-du-groupe-des-commandes.md) (ancien amendement 32) : validé par DEC-233 et DEC-236.
+- 2026-11-26 : amendement [`032-un-hote-qui-sert-mcp-sur-son-entree-et-sa-sortie-standard`](amendements/032-un-hote-qui-sert-mcp-sur-son-entree-et-sa-sortie-standard.md) (ancien amendement 33) : validé par DEC-233 et DEC-237.
+- 2026-11-27 : amendement [`033-la-frontiere-vue-par-la-boucle-frame-l3-commandes-l12`](amendements/033-la-frontiere-vue-par-la-boucle-frame-l3-commandes-l12.md) (ancien amendement 34) : validé par DEC-233.
+- 2026-11-27 : amendement [`034-la-conformite-courte-de-core-l7a-trois-trous-du-premier-hote`](amendements/034-la-conformite-courte-de-core-l7a-trois-trous-du-premier-hote.md) (ancien amendement 35) : validé par DEC-233.
+- 2026-11-27 : amendement [`035-un-agent-qui-observe-s-abonne-aux-evenements`](amendements/035-un-agent-qui-observe-s-abonne-aux-evenements.md) (ancien amendement 36) : validé par DEC-244.
+- 2026-11-27 : amendement [`036-la-conformite-courte-de-commandes-l4c-ce-que-voit-un-agent`](amendements/036-la-conformite-courte-de-commandes-l4c-ce-que-voit-un-agent.md) (ancien amendement 37) : validé par DEC-233.
+- 2026-11-29 : amendement [`037-ce-que-la-boucle-du-jeu-demande-au-registre-etat`](amendements/037-ce-que-la-boucle-du-jeu-demande-au-registre-etat.md) (ancien amendement 38) : validé par DEC-233.
+- 2026-11-29 : amendement [`038-les-arrets-de-l-auteur-de-core-l6-la-portee-admin`](amendements/038-les-arrets-de-l-auteur-de-core-l6-la-portee-admin.md) (ancien amendement 39) : validé par DEC-233.
+- 2026-11-29 : amendement [`039-la-conformite-de-la-demande-de-la-boucle-du-jeu-deux-places`](amendements/039-la-conformite-de-la-demande-de-la-boucle-du-jeu-deux-places.md) (ancien amendement 40) : validé par DEC-233.
+- 2026-11-29 : amendement [`040-les-retouches-de-la-conformite-l-inscription-d-une-attente`](amendements/040-les-retouches-de-la-conformite-l-inscription-d-une-attente.md) (ancien amendement 41) : validé par DEC-233.
+- 2026-11-29 : amendement [`041-la-reprise-de-l-hote-des-modules-les-modules-qui-exigent`](amendements/041-la-reprise-de-l-hote-des-modules-les-modules-qui-exigent.md) (ancien amendement 42) : validé par DEC-233.
+- 2026-11-30 : amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) (ancien amendement 43) : validé par DEC-233.
+- 2026-11-30 : amendement [`043-ce-que-l-hote-des-modules-demande-au-registre`](amendements/043-ce-que-l-hote-des-modules-demande-au-registre.md) (ancien amendement 44) : validé par DEC-233 après sa conformité.
+- 2026-12-05 : amendement [`044-le-conducteur-qui-tourne-a-vide-ou-ne-repond-plus-tant`](amendements/044-le-conducteur-qui-tourne-a-vide-ou-ne-repond-plus-tant.md) (ancien amendement 45) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, avec les cinq autres amendements du défaut du service à vide, après trois lectures de leur conformité, les corrections de la troisième versées mot pour mot et relues par l'agent qui conduit.
+- 2026-12-05 : amendement [`045-le-lot-service-sans-boucle-a-vide-et-ce-qu-il-ecrit`](amendements/045-le-lot-service-sans-boucle-a-vide-et-ce-qu-il-ecrit.md) (ancien amendement 46) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, avec les trois autres amendements de la transcription du lot `service-sans-boucle-a-vide`, après deux lectures de leur conformité, les mineurs de la seconde versés mot pour mot et relus par l'agent qui conduit.
+- 2026-12-05 : amendement [`046-la-reprise-du-constat-g-62-du-gardien`](amendements/046-la-reprise-du-constat-g-62-du-gardien.md) (ancien amendement 47) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, après quatre lectures de sa conformité, les corrections de la quatrième versées et relues par l'agent qui conduit.
+- 2026-12-06 : amendement [`047-ce-que-les-surfaces-mcp-utcp-et-openapi-relisaient-ecrit`](amendements/047-ce-que-les-surfaces-mcp-utcp-et-openapi-relisaient-ecrit.md) (ancien amendement 48) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-06, à la fusion de `lot/P1-audit-commandes`, après sa conformité finale, `.claude/worktrees/comptes-rendus/conformite/audit-commandes-conformite-finale-2026-12-06.md`, M1.
+- 2026-12-06 : amendement [`048-le-registre-lit-ses-echeances-sur-une-horloge-que-la-facade`](amendements/048-le-registre-lit-ses-echeances-sur-une-horloge-que-la-facade.md) (ancien amendement 49) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-06, avec `core.md` amendement [`034-les-cinq-arrets-de-core-l7b-defaut-et-precision`](../001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md), `frame.md` amendement 32 et `commandes.md` amendement [`048-le-registre-lit-ses-echeances-sur-une-horloge-que-la-facade`](amendements/048-le-registre-lit-ses-echeances-sur-une-horloge-que-la-facade.md), après trois lectures de leur conformité, les écarts de la troisième versés et relus par l'agent qui conduit (le renommage de `engine.service_only.drain_retry_us` en `engine.post_retry_us` garde l'ancien nom lisible par `renamed_from`, essayé par la ligne de commande) ; se valide avec `core.md` amendement [`034-les-cinq-arrets-de-core-l7b-defaut-et-precision`](../001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md) et `frame.md` amendement 32.
+- 2026-12-06 : amendement [`049-l-audit-du-code-de-t3dd-command-t3dd-mcp-et-des-aides`](amendements/049-l-audit-du-code-de-t3dd-command-t3dd-mcp-et-des-aides.md) (ancien amendement 50) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-06, après trois lectures de conformité (`.claude/worktrees/comptes-rendus/conformite/audit-amendements-groupe-1-conformite-2026-12-06.md`, `…-groupe-1-conformite-2-…`, `…-groupe-2-conformite-…`, `audit-amendements-conformite-3-2026-12-06.md`), tout versé, la dernière reprise relue par lui (DEC-243).
+- 2026-12-07 : amendement [`050-le-lot-de-service-le-portail-des-commandes-et-l-hote`](amendements/050-le-lot-de-service-le-portail-des-commandes-et-l-hote.md) (ancien amendement 51) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-07, après la relecture complète des corrections, la conformité courte de la reprise (aucun écart grave ; ses quatre écarts corrigés à `25a1d3cb3`) et `tools/check.sh` complet passé.
+- 2026-12-07 : amendement [`051-ce-que-le-code-du-lot-de-correction-de-l-audit-precise`](amendements/051-ce-que-le-code-du-lot-de-correction-de-l-audit-precise.md) (ancien amendement 52) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-07, après trois tours de relecture complète et la conformité du lot (`.claude/worktrees/comptes-rendus/conformite/p1-audit-commandes-suite-conformite-2026-12-07.md` ; M1, F1, F3 versés, F2 suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`).
+- 2026-12-08 : amendement [`052-le-nom-du-module-link`](amendements/052-le-nom-du-module-link.md) (ancien amendement 55) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-08, après trois tours de relecture complète (les dernières retouches lues par lui, DEC-243) et la conformité du lot (`.claude/worktrees/comptes-rendus/conformite/e2-reglages-suivis-conformite-2026-12-08.md`, tout versé à `5855f1c0a`).
+- 2026-12-08 : amendement [`053-les-aides-d-essai-des-commandes-ecrites-une-fois`](amendements/053-les-aides-d-essai-des-commandes-ecrites-une-fois.md) (ancien amendement 56) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture complète des tours 13 et suivants, la conformité de la branche et `tools/check.sh`.
+- 2026-12-08 : amendement [`054-le-coureur-des-travaux-des-essais-et-les-leviers`](amendements/054-le-coureur-des-travaux-des-essais-et-les-leviers.md) (ancien amendement 57) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-08, après deux tours de relecture complète (les dernières retouches lues par lui, DEC-243), la conformité du lot et `tools/check.sh`.
+- 2026-12-08 : amendement [`055-un-appel-qui-attend-lu-une-fois-par-les-essais`](amendements/055-un-appel-qui-attend-lu-une-fois-par-les-essais.md) (ancien amendement 58) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture complète de la branche, sa conformité et `tools/check.sh`.
+- 2026-12-08 : amendement [`056-l-hote-qui-sert-mcp-lui-meme-garde-ses-cles-de-requete`](amendements/056-l-hote-qui-sert-mcp-lui-meme-garde-ses-cles-de-requete.md) (ancien amendement 59) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture de conformité et ses quatre retouches.
+- 2026-12-08 : amendement [`057-la-fin-d-un-appel-par-un-evenement-telle-que-commandes-l15`](amendements/057-la-fin-d-un-appel-par-un-evenement-telle-que-commandes-l15.md) (ancien amendement 60) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après la relecture complète et la conformité finale.
+- 2026-12-08 : amendement [`058-les-evenements-entendus-par-rang-de-sujet-lus-une-fois`](amendements/058-les-evenements-entendus-par-rang-de-sujet-lus-une-fois.md) (ancien amendement 61) : validé par le mainteneur le 2026-12-08, par questionnaire, la session des doublons menant désormais ses lots seule.
+- 2026-12-09 : amendement [`059-les-refus-des-cles-de-requete-ecrits-une-fois-et-le-lien`](amendements/059-les-refus-des-cles-de-requete-ecrits-une-fois-et-le-lien.md) (ancien amendement 62) : validé par l'agent qui conduit le 2026-12-09 (DEC-233), après la relecture complète en trois tours, la relecture de conformité et ses retouches (`3b11ce21e`).
+- 2026-12-08 : amendement [`060-les-aides-d-essai-des-commandes-ecrites-une-fois`](amendements/060-les-aides-d-essai-des-commandes-ecrites-une-fois.md) (ancien amendement 63) : validé par le mainteneur le 2026-12-08, par questionnaire ; retire une promesse du amendement [`058-les-evenements-entendus-par-rang-de-sujet-lus-une-fois`](amendements/058-les-evenements-entendus-par-rang-de-sujet-lus-une-fois.md) : l'aide d'essai publique `ranked_events`, remplacée par `Heard`, à valider comme telle par le mainteneur (DEC-264).
+- 2026-12-08 : amendement [`061-les-modules-des-essais-des-surfaces-ecrits-une-fois`](amendements/061-les-modules-des-essais-des-surfaces-ecrits-une-fois.md) (ancien amendement 64) : validé par le mainteneur le 2026-12-08, par questionnaire.
+- 2026-12-09 : amendement [`062-les-valeurs-d-un-type-nomme-a-l-execution-les-mondes-pretes`](amendements/062-les-valeurs-d-un-type-nomme-a-l-execution-les-mondes-pretes.md) (ancien amendement 65) : validé par l'agent qui conduit le 2026-12-09 (DEC-233), après deux tours de conformité et leurs corrections (`999ca249e`).
+- 2026-12-10 : amendement [`063-une-place-liberee-dans-la-file-de-sortie-reveille-la-piste`](amendements/063-une-place-liberee-dans-la-file-de-sortie-reveille-la-piste.md) (ancien amendement 66) : décision du mainteneur du 2026-12-11, par questionnaire : « Tout valider ».
+- 2026-12-10 : amendement [`064-une-place-reservee-a-l-arret`](amendements/064-une-place-reservee-a-l-arret.md) (ancien amendement 67) : décision du mainteneur du 2026-12-11, par questionnaire : « Tout valider ».
+- 2026-12-11 : amendement [`065-les-classes-d-effet-une-seule-liste-lue-par-rang`](amendements/065-les-classes-d-effet-une-seule-liste-lue-par-rang.md) (ancien amendement 69) : aucune validation écrite dans l'en-tête de l'ancien texte.
+- 2026-12-11 : amendement [`066-le-rangeur-de-chaque-hote-et-le-reveil-d-un-abonne`](amendements/066-le-rangeur-de-chaque-hote-et-le-reveil-d-un-abonne.md) (ancien amendement 71) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après la conformité de l'amendement 1 d'`editeur-reglages.md` et sa reprise.
+- 2026-12-11 : amendement [`067-la-table-d-une-piste-a-une-generation-une-piste-fermee`](amendements/067-la-table-d-une-piste-a-une-generation-une-piste-fermee.md) (ancien amendement 72) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après sept tours de la relecture complète et la conformité finale.
+- 2026-12-11 : amendement [`068-la-porte-pour-un-module-qui-demarre-ou-qui-est-bloque`](amendements/068-la-porte-pour-un-module-qui-demarre-ou-qui-est-bloque.md) (ancien amendement 73) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après quatre tours de la relecture complète et la conformité finale.
+- 2026-12-11 : amendement [`069-le-drapeau-commun-des-evenements-le-reveil-d-un-emetteur`](amendements/069-le-drapeau-commun-des-evenements-le-reveil-d-un-emetteur.md) (ancien amendement 74) : DEC-233.
+- 2026-12-11 : amendement [`070-le-nouveau-point-ecrit-puis-l-ancien-efface`](amendements/070-le-nouveau-point-ecrit-puis-l-ancien-efface.md) (ancien amendement 75) : validé par le mainteneur, questionnaire du 2026-12-12 (DEC-315).
+- 2026-12-11 : amendement [`071-le-puits-compteur-des-commandes-envoyees-ecrit-une-fois`](amendements/071-le-puits-compteur-des-commandes-envoyees-ecrit-une-fois.md) (ancien amendement 76) : à valider par le mainteneur (questionnaire).
+- 2026-12-12 : amendement [`072-le-reglage-de-l-intervalle-du-rangeur-et-la-lecture`](amendements/072-le-reglage-de-l-intervalle-du-rangeur-et-la-lecture.md) (ancien amendement 78) : restreint le amendement [`069-le-drapeau-commun-des-evenements-le-reveil-d-un-emetteur`](amendements/069-le-drapeau-commun-des-evenements-le-reveil-d-un-emetteur.md) (g) en jeu, restriction acceptée par le mainteneur (DEC-264, DEC-315).
+- 2026-12-12 : amendement [`073-s-abonner-par-un-outil-mcp-de-la-classe-observe`](amendements/073-s-abonner-par-un-outil-mcp-de-la-classe-observe.md) (ancien amendement 79) : validé par l'agent qui conduit le 2026-12-12 (DEC-233), après cinq tours de la relecture complète, la conformité finale et le contrôle complet du lot ; applique le amendement [`035-un-agent-qui-observe-s-abonne-aux-evenements`](amendements/035-un-agent-qui-observe-s-abonne-aux-evenements.md) point 1 (DEC-244), précise le §3.7.3.
+- 2026-12-11 : amendement [`074-les-capacites-et-les-gabarits-ecrits-par-la-macro-du-socle`](amendements/074-les-capacites-et-les-gabarits-ecrits-par-la-macro-du-socle.md) (ancien amendement 80) : aucune validation écrite dans l'en-tête de l'ancien texte.
+- 2026-12-12 : amendement [`075-le-serveur-mcp-tient-un-abonnement-du-moteur-par-sujet-suivi`](amendements/075-le-serveur-mcp-tient-un-abonnement-du-moteur-par-sujet-suivi.md) (ancien amendement 81) : validé par l'agent qui conduit le 2026-12-12 (DEC-233), après deux tours de la relecture complète, la conformité finale (retouches relues) et le contrôle complet du lot ; applique le amendement [`035-un-agent-qui-observe-s-abonne-aux-evenements`](amendements/035-un-agent-qui-observe-s-abonne-aux-evenements.md) point 2 (DEC-244).
+- 2026-12-12 : amendement [`076-un-appel-local-qui-ne-coute-rien-en-regime-etabli`](amendements/076-un-appel-local-qui-ne-coute-rien-en-regime-etabli.md) (ancien amendement 82) : validé par l'agent qui conduit le 2026-12-12 (DEC-233), après quatre lectures de sa conformité, la dernière reprise relue par lui (DEC-243) ; 80 est pris sur `lot/doublons-22-drapeaux`, 75, 76 et 78 sur d'autres branches de lot, et 77 reste un trou. Il précise les §3.5, §3.7.3, §3.8.3, §3.10, §3.15, §5, §6, §9.1 et §9.4. Aucune promesse retirée (DEC-264), aucun `unsafe`, aucune dépendance neuve, trois réglages neufs, aucun code d'erreur neuf.
+- 2026-12-12 : amendement [`077-le-verbe-copy`](amendements/077-le-verbe-copy.md) (ancien amendement 83) : aucune validation écrite dans l'en-tête de l'ancien texte.
+- 2026-12-12 : amendement [`078-une-seule-aide-prend-la-reponse-d-un-appel-dans-la-file`](amendements/078-une-seule-aide-prend-la-reponse-d-un-appel-dans-la-file.md) (ancien amendement 84) : Validé par la session des doublons le 2026-12-12, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en trois tours et conformité faites ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : amendement [`079-l-appel-local-tel-que-son-lot-l-ecrit-flottant-non-fini`](amendements/079-l-appel-local-tel-que-son-lot-l-ecrit-flottant-non-fini.md) (ancien amendement 85) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après cinq tours de la relecture complète, deux lectures de conformité et le contrôle complet du lot.
+- 2026-12-13 : amendement [`080-la-piste-principale-n-a-qu-un-nom-trackid-main`](amendements/080-la-piste-principale-n-a-qu-un-nom-trackid-main.md) (ancien amendement 86) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en cinq tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : amendement [`081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc`](amendements/081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc.md) (ancien amendement 87) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des trois derniers points (ratio tiré des paires de l'outillage, bornes chiffrées).
+- 2026-12-13 : amendement [`082-la-source-locale-telle-que-son-lot-l-ecrit`](amendements/082-la-source-locale-telle-que-son-lot-l-ecrit.md) (ancien amendement 88) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après cinq tours de la relecture complète, deux lectures de conformité et la relecture par le conducteur des dernières retouches.
+- 2026-12-13 : amendement [`083-les-copies-gardees-et-les-fiches-de-reprise-rangees-sous`](amendements/083-les-copies-gardees-et-les-fiches-de-reprise-rangees-sous.md) (ancien amendement 89) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des dernières retouches ; DEC-264.
+- 2026-12-13 : amendement [`084-l-appel-de-l-outillage-tel-que-son-lot-l-ecrit-description`](amendements/084-l-appel-de-l-outillage-tel-que-son-lot-l-ecrit-description.md) (ancien amendement 90) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux tours de la relecture complète et deux lectures de conformité.
+- 2026-12-13 : amendement [`085-les-trois-choix-des-commandes-qu-un-reglage-tient-reflechis`](amendements/085-les-trois-choix-des-commandes-qu-un-reglage-tient-reflechis.md) (ancien amendement 91) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en quatre tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : amendement [`086-la-federation-telle-que-son-lot-l-ecrit`](amendements/086-la-federation-telle-que-son-lot-l-ecrit.md) (ancien amendement 92) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après trois tours de la relecture complète, deux lectures de conformité et la relecture par le conducteur des dernières corrections ; DEC-264.
+- 2026-12-13 : amendement [`087-la-forme-d-une-reponse-comparee-a-sa-forme-d-avant-une-aide`](amendements/087-la-forme-d-une-reponse-comparee-a-sa-forme-d-avant-une-aide.md) (ancien amendement 93) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en six tours et relecture de conformité, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : amendement [`088-le-releve-garde-les-travaux-partis-de-la-porte-et-les-rejoue`](amendements/088-le-releve-garde-les-travaux-partis-de-la-porte-et-les-rejoue.md) (ancien amendement 94) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des dernières reprises.
+- 2026-12-14 : amendement [`089-le-releve-des-travaux-tel-que-son-lot-l-ecrit`](amendements/089-le-releve-des-travaux-tel-que-son-lot-l-ecrit.md) (ancien amendement 95) : validé par l'agent qui conduit le 2026-12-14 (DEC-233), après la relecture complète du lot (trois tours), sa conformité et la relecture par le conducteur de ses corrections et de la déclaration de `session.starts_capacity` ; DEC-264.
+- 2026-12-13 : amendement [`090-les-noms-des-reglages-des-commandes-pour-les-crates-sous`](amendements/090-les-noms-des-reglages-des-commandes-pour-les-crates-sous.md) (ancien amendement 96) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en cinq tours et deux relectures de conformité, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : amendement [`091-la-copie-sur-disque-du-releve-des-appels-un-journal-en-ajout`](amendements/091-la-copie-sur-disque-du-releve-des-appels-un-journal-en-ajout.md) (ancien amendement 97) : validé par l'agent qui conduit le 2026-12-15 (DEC-233), après trois lectures de conformité (la dernière sans grave), leurs reprises et sa relecture de la dernière (`327cdf9e9`).
+- 2026-12-14 : amendement [`092-les-noms-des-limites-du-jeu-et-le-proprietaire-des-codes`](amendements/092-les-noms-des-limites-du-jeu-et-le-proprietaire-des-codes.md) (ancien amendement 98) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en deux tours et deux relectures de conformité, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : amendement [`093-l-outil-t3dd-tel-que-la-premiere-passe-de-commandes-l6`](amendements/093-l-outil-t3dd-tel-que-la-premiere-passe-de-commandes-l6.md) (ancien amendement 99) : validé par l'agent qui conduit le 2026-12-14 (DEC-233), après deux lectures de conformité et sa relecture des reprises (`73126e049`) ; DEC-264.
+- 2026-12-14 : amendement [`094-la-charge-d-un-evenement-ecrite-une-fois-eventwords`](amendements/094-la-charge-d-un-evenement-ecrite-une-fois-eventwords.md) (ancien amendement 100) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : amendement [`095-un-sujet-nomme-par-le-chemin-de-sa-constante-note-jumelle`](amendements/095-un-sujet-nomme-par-le-chemin-de-sa-constante-note-jumelle.md) (ancien amendement 101) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : amendement [`096-le-dossier-du-moteur-chez-l-utilisateur-et-les-statuts`](amendements/096-le-dossier-du-moteur-chez-l-utilisateur-et-les-statuts.md) (ancien amendement 102) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : amendement [`097-le-nom-de-l-outil-ecrit-une-fois`](amendements/097-le-nom-de-l-outil-ecrit-une-fois.md) (ancien amendement 103) : Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : amendement [`098-le-canal-du-journal-des-commandes-nomme-une-fois`](amendements/098-le-canal-du-journal-des-commandes-nomme-une-fois.md) (ancien amendement 104) : Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en un tour, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : amendement [`099-la-fermeture-des-fournisseurs-par-le-programme-qui-s-arrete`](amendements/099-la-fermeture-des-fournisseurs-par-le-programme-qui-s-arrete.md) (ancien amendement 105) : validé par l'agent qui conduit le 2026-12-15 (DEC-233), après trois tours de relecture complète, ses corrections relues par le conducteur, et une lecture de conformité sans autre écart.
+- 2026-12-15 : amendement [`100-la-borne-d-un-reglage-de-chemin-le-refus-d-un-jeton`](amendements/100-la-borne-d-un-reglage-de-chemin-le-refus-d-un-jeton.md) (ancien amendement 106) : à valider par le mainteneur (questionnaire).
+- 2026-12-16 : amendement [`101-le-nom-d-une-commande-ecrit-une-fois-dans-sa-declaration`](amendements/101-le-nom-d-une-commande-ecrit-une-fois-dans-sa-declaration.md) (ancien amendement 107) : validé par le mainteneur le 2026-12-16 (questionnaire).
+- 2026-12-16 : amendement [`102-les-signatures-de-commandes-l13-changement-de-joueurs-date`](amendements/102-les-signatures-de-commandes-l13-changement-de-joueurs-date.md) (ancien amendement 108) : validé par l'agent qui conduit le 2026-12-16 (DEC-233), après la relecture complète (cinq tours), sa conformité et `tools/check.sh`.
+- 2026-12-16 : amendement [`103-le-resultat-d-un-appel-d-essai-son-json-et-la-verification`](amendements/103-le-resultat-d-un-appel-d-essai-son-json-et-la-verification.md) (ancien amendement 109) : validé par le mainteneur le 2026-12-16.
+- 2026-12-16 : amendement [`104-l-essai-des-noms-d-un-ensemble-et-le-reveil-par-le-registre`](amendements/104-l-essai-des-noms-d-un-ensemble-et-le-reveil-par-le-registre.md) (ancien amendement 110) : validé par le mainteneur le 2026-12-16.
+- 2026-12-17 : amendement [`105-les-signatures-de-commandes-l14-etat-du-proprietaire`](amendements/105-les-signatures-de-commandes-l14-etat-du-proprietaire.md) (ancien amendement 111) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233.
+- 2026-12-17 : amendement [`106-la-piste-d-un-appel-lue-par-un-gestionnaire-en-lecture`](amendements/106-la-piste-d-un-appel-lue-par-un-gestionnaire-en-lecture.md) (ancien amendement 112) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233.
+- 2026-12-16 : amendement [`107-ce-que-la-reprise-fera-d-une-ecriture-coupee-lu-sans-rien`](amendements/107-ce-que-la-reprise-fera-d-une-ecriture-coupee-lu-sans-rien.md) (ancien amendement 113) : à valider par l'agent qui conduit ; DEC-233.
+- 2026-12-17 : amendement [`108-un-geste-ouvert-lu-par-une-edition-d-un-autre-appel`](amendements/108-un-geste-ouvert-lu-par-une-edition-d-un-autre-appel.md) (ancien amendement 114) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : amendement [`109-l-echeance-de-la-frontiere-lue-par-une-edition`](amendements/109-l-echeance-de-la-frontiere-lue-par-une-edition.md) (ancien amendement 115) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : amendement [`110-la-taille-d-un-pas-relue-apres-son-annulation`](amendements/110-la-taille-d-un-pas-relue-apres-son-annulation.md) (ancien amendement 116) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : amendement [`111-l-empreinte-d-un-fichier-calculee-en-le-lisant`](amendements/111-l-empreinte-d-un-fichier-calculee-en-le-lisant.md) (ancien amendement 117) : à valider par l'agent qui conduit ; DEC-233.
+- 2026-12-17 : amendement [`112-le-pas-de-l-action-datee-la-plus-proche-lu-sans-parcours`](amendements/112-le-pas-de-l-action-datee-la-plus-proche-lu-sans-parcours.md) (ancien amendement 118) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : amendement [`113-un-message-construit-admis-pour-la-fin-d-un-appel-garde`](amendements/113-un-message-construit-admis-pour-la-fin-d-un-appel-garde.md) (ancien amendement 119) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+- 2026-12-17 : amendement [`114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente`](amendements/114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente.md) (ancien amendement 120) : validé par l'agent qui conduit le 2026-12-17 , après la relecture complète, la conformité et `tools/check ; DEC-233 ; DEC-264.
+
+## Amendements
+
+Les anciens amendements de cette spec, un fichier par sujet, dans `amendements/` (DEC-365).
+
+- [`001-l-accord-avec-core-md-sur-engineerror`](amendements/001-l-accord-avec-core-md-sur-engineerror.md)
+- [`002-les-macros-de-t3dd-command-macros-reexportees-par-t3dd`](amendements/002-les-macros-de-t3dd-command-macros-reexportees-par-t3dd.md)
+- [`003-ce-que-commandes-l1-a-precise`](amendements/003-ce-que-commandes-l1-a-precise.md)
+- [`004-ce-que-la-fin-de-commandes-l1-a-trouve`](amendements/004-ce-que-la-fin-de-commandes-l1-a-trouve.md)
+- [`005-la-relecture-de-commandes-l1-premier-tour`](amendements/005-la-relecture-de-commandes-l1-premier-tour.md)
+- [`006-les-corrections-du-premier-tour-de-commandes-l1`](amendements/006-les-corrections-du-premier-tour-de-commandes-l1.md)
+- [`007-la-relecture-de-commandes-l1-deuxieme-tour`](amendements/007-la-relecture-de-commandes-l1-deuxieme-tour.md)
+- [`008-les-corrections-du-deuxieme-tour-de-commandes-l1`](amendements/008-les-corrections-du-deuxieme-tour-de-commandes-l1.md)
+- [`009-la-relecture-de-commandes-l1-troisieme-tour`](amendements/009-la-relecture-de-commandes-l1-troisieme-tour.md)
+- [`010-les-corrections-du-troisieme-tour-de-commandes-l1`](amendements/010-les-corrections-du-troisieme-tour-de-commandes-l1.md)
+- [`011-la-conformite-de-commandes-l1`](amendements/011-la-conformite-de-commandes-l1.md)
+- [`012-la-vie-d-un-point-de-reprise-ecrite-une-fois`](amendements/012-la-vie-d-un-point-de-reprise-ecrite-une-fois.md)
+- [`013-les-points-de-reprise-appartiennent-a-un-processus`](amendements/013-les-points-de-reprise-appartiennent-a-un-processus.md)
+- [`014-le-cinquieme-passage-de-conformite-de-commandes-l1-le-verrou`](amendements/014-le-cinquieme-passage-de-conformite-de-commandes-l1-le-verrou.md)
+- [`015-le-sixieme-passage-de-conformite-de-commandes-l1`](amendements/015-le-sixieme-passage-de-conformite-de-commandes-l1.md)
+- [`016-le-septieme-passage-de-conformite-de-commandes-l1`](amendements/016-le-septieme-passage-de-conformite-de-commandes-l1.md)
+- [`017-les-corrections-du-septieme-passage-de-conformite`](amendements/017-les-corrections-du-septieme-passage-de-conformite.md)
+- [`018-le-huitieme-passage-de-conformite-de-commandes-l1`](amendements/018-le-huitieme-passage-de-conformite-de-commandes-l1.md)
+- [`019-l-ecriture-de-commandes-l2-les-macros`](amendements/019-l-ecriture-de-commandes-l2-les-macros.md)
+- [`020-la-relecture-de-commandes-l2-premier-tour`](amendements/020-la-relecture-de-commandes-l2-premier-tour.md)
+- [`021-la-relecture-de-commandes-l2-second-tour`](amendements/021-la-relecture-de-commandes-l2-second-tour.md)
+- [`022-la-conformite-de-commandes-l2`](amendements/022-la-conformite-de-commandes-l2.md)
+- [`023-l-ecriture-de-commandes-l5-utcp`](amendements/023-l-ecriture-de-commandes-l5-utcp.md)
+- [`024-les-commandes-globales-d-un-module-servies-avec-son-etat`](amendements/024-les-commandes-globales-d-un-module-servies-avec-son-etat.md)
+- [`025-l-ecriture-de-commandes-l4-la-surface-mcp`](amendements/025-l-ecriture-de-commandes-l4-la-surface-mcp.md)
+- [`026-ce-que-la-fin-de-commandes-l4-a-laisse-ouvert`](amendements/026-ce-que-la-fin-de-commandes-l4-a-laisse-ouvert.md)
+- [`027-la-relecture-complete-de-commandes-l4`](amendements/027-la-relecture-complete-de-commandes-l4.md)
+- [`028-l-ecriture-de-commandes-l10`](amendements/028-l-ecriture-de-commandes-l10.md)
+- [`029-le-second-tour-de-relecture-de-commandes-l4`](amendements/029-le-second-tour-de-relecture-de-commandes-l4.md)
+- [`030-la-relecture-complete-de-commandes-l10`](amendements/030-la-relecture-complete-de-commandes-l10.md)
+- [`031-l-audit-tout-est-reglable-du-groupe-des-commandes`](amendements/031-l-audit-tout-est-reglable-du-groupe-des-commandes.md)
+- [`032-un-hote-qui-sert-mcp-sur-son-entree-et-sa-sortie-standard`](amendements/032-un-hote-qui-sert-mcp-sur-son-entree-et-sa-sortie-standard.md)
+- [`033-la-frontiere-vue-par-la-boucle-frame-l3-commandes-l12`](amendements/033-la-frontiere-vue-par-la-boucle-frame-l3-commandes-l12.md)
+- [`034-la-conformite-courte-de-core-l7a-trois-trous-du-premier-hote`](amendements/034-la-conformite-courte-de-core-l7a-trois-trous-du-premier-hote.md)
+- [`035-un-agent-qui-observe-s-abonne-aux-evenements`](amendements/035-un-agent-qui-observe-s-abonne-aux-evenements.md)
+- [`036-la-conformite-courte-de-commandes-l4c-ce-que-voit-un-agent`](amendements/036-la-conformite-courte-de-commandes-l4c-ce-que-voit-un-agent.md)
+- [`037-ce-que-la-boucle-du-jeu-demande-au-registre-etat`](amendements/037-ce-que-la-boucle-du-jeu-demande-au-registre-etat.md)
+- [`038-les-arrets-de-l-auteur-de-core-l6-la-portee-admin`](amendements/038-les-arrets-de-l-auteur-de-core-l6-la-portee-admin.md)
+- [`039-la-conformite-de-la-demande-de-la-boucle-du-jeu-deux-places`](amendements/039-la-conformite-de-la-demande-de-la-boucle-du-jeu-deux-places.md)
+- [`040-les-retouches-de-la-conformite-l-inscription-d-une-attente`](amendements/040-les-retouches-de-la-conformite-l-inscription-d-une-attente.md)
+- [`041-la-reprise-de-l-hote-des-modules-les-modules-qui-exigent`](amendements/041-la-reprise-de-l-hote-des-modules-les-modules-qui-exigent.md)
+- [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md)
+- [`043-ce-que-l-hote-des-modules-demande-au-registre`](amendements/043-ce-que-l-hote-des-modules-demande-au-registre.md)
+- [`044-le-conducteur-qui-tourne-a-vide-ou-ne-repond-plus-tant`](amendements/044-le-conducteur-qui-tourne-a-vide-ou-ne-repond-plus-tant.md)
+- [`045-le-lot-service-sans-boucle-a-vide-et-ce-qu-il-ecrit`](amendements/045-le-lot-service-sans-boucle-a-vide-et-ce-qu-il-ecrit.md)
+- [`046-la-reprise-du-constat-g-62-du-gardien`](amendements/046-la-reprise-du-constat-g-62-du-gardien.md)
+- [`047-ce-que-les-surfaces-mcp-utcp-et-openapi-relisaient-ecrit`](amendements/047-ce-que-les-surfaces-mcp-utcp-et-openapi-relisaient-ecrit.md)
+- [`048-le-registre-lit-ses-echeances-sur-une-horloge-que-la-facade`](amendements/048-le-registre-lit-ses-echeances-sur-une-horloge-que-la-facade.md)
+- [`049-l-audit-du-code-de-t3dd-command-t3dd-mcp-et-des-aides`](amendements/049-l-audit-du-code-de-t3dd-command-t3dd-mcp-et-des-aides.md)
+- [`050-le-lot-de-service-le-portail-des-commandes-et-l-hote`](amendements/050-le-lot-de-service-le-portail-des-commandes-et-l-hote.md)
+- [`051-ce-que-le-code-du-lot-de-correction-de-l-audit-precise`](amendements/051-ce-que-le-code-du-lot-de-correction-de-l-audit-precise.md)
+- [`052-le-nom-du-module-link`](amendements/052-le-nom-du-module-link.md)
+- [`053-les-aides-d-essai-des-commandes-ecrites-une-fois`](amendements/053-les-aides-d-essai-des-commandes-ecrites-une-fois.md)
+- [`054-le-coureur-des-travaux-des-essais-et-les-leviers`](amendements/054-le-coureur-des-travaux-des-essais-et-les-leviers.md)
+- [`055-un-appel-qui-attend-lu-une-fois-par-les-essais`](amendements/055-un-appel-qui-attend-lu-une-fois-par-les-essais.md)
+- [`056-l-hote-qui-sert-mcp-lui-meme-garde-ses-cles-de-requete`](amendements/056-l-hote-qui-sert-mcp-lui-meme-garde-ses-cles-de-requete.md)
+- [`057-la-fin-d-un-appel-par-un-evenement-telle-que-commandes-l15`](amendements/057-la-fin-d-un-appel-par-un-evenement-telle-que-commandes-l15.md)
+- [`058-les-evenements-entendus-par-rang-de-sujet-lus-une-fois`](amendements/058-les-evenements-entendus-par-rang-de-sujet-lus-une-fois.md)
+- [`059-les-refus-des-cles-de-requete-ecrits-une-fois-et-le-lien`](amendements/059-les-refus-des-cles-de-requete-ecrits-une-fois-et-le-lien.md)
+- [`060-les-aides-d-essai-des-commandes-ecrites-une-fois`](amendements/060-les-aides-d-essai-des-commandes-ecrites-une-fois.md)
+- [`061-les-modules-des-essais-des-surfaces-ecrits-une-fois`](amendements/061-les-modules-des-essais-des-surfaces-ecrits-une-fois.md)
+- [`062-les-valeurs-d-un-type-nomme-a-l-execution-les-mondes-pretes`](amendements/062-les-valeurs-d-un-type-nomme-a-l-execution-les-mondes-pretes.md)
+- [`063-une-place-liberee-dans-la-file-de-sortie-reveille-la-piste`](amendements/063-une-place-liberee-dans-la-file-de-sortie-reveille-la-piste.md)
+- [`064-une-place-reservee-a-l-arret`](amendements/064-une-place-reservee-a-l-arret.md)
+- [`065-les-classes-d-effet-une-seule-liste-lue-par-rang`](amendements/065-les-classes-d-effet-une-seule-liste-lue-par-rang.md)
+- [`066-le-rangeur-de-chaque-hote-et-le-reveil-d-un-abonne`](amendements/066-le-rangeur-de-chaque-hote-et-le-reveil-d-un-abonne.md)
+- [`067-la-table-d-une-piste-a-une-generation-une-piste-fermee`](amendements/067-la-table-d-une-piste-a-une-generation-une-piste-fermee.md)
+- [`068-la-porte-pour-un-module-qui-demarre-ou-qui-est-bloque`](amendements/068-la-porte-pour-un-module-qui-demarre-ou-qui-est-bloque.md)
+- [`069-le-drapeau-commun-des-evenements-le-reveil-d-un-emetteur`](amendements/069-le-drapeau-commun-des-evenements-le-reveil-d-un-emetteur.md)
+- [`070-le-nouveau-point-ecrit-puis-l-ancien-efface`](amendements/070-le-nouveau-point-ecrit-puis-l-ancien-efface.md)
+- [`071-le-puits-compteur-des-commandes-envoyees-ecrit-une-fois`](amendements/071-le-puits-compteur-des-commandes-envoyees-ecrit-une-fois.md)
+- [`072-le-reglage-de-l-intervalle-du-rangeur-et-la-lecture`](amendements/072-le-reglage-de-l-intervalle-du-rangeur-et-la-lecture.md)
+- [`073-s-abonner-par-un-outil-mcp-de-la-classe-observe`](amendements/073-s-abonner-par-un-outil-mcp-de-la-classe-observe.md)
+- [`074-les-capacites-et-les-gabarits-ecrits-par-la-macro-du-socle`](amendements/074-les-capacites-et-les-gabarits-ecrits-par-la-macro-du-socle.md)
+- [`075-le-serveur-mcp-tient-un-abonnement-du-moteur-par-sujet-suivi`](amendements/075-le-serveur-mcp-tient-un-abonnement-du-moteur-par-sujet-suivi.md)
+- [`076-un-appel-local-qui-ne-coute-rien-en-regime-etabli`](amendements/076-un-appel-local-qui-ne-coute-rien-en-regime-etabli.md)
+- [`077-le-verbe-copy`](amendements/077-le-verbe-copy.md)
+- [`078-une-seule-aide-prend-la-reponse-d-un-appel-dans-la-file`](amendements/078-une-seule-aide-prend-la-reponse-d-un-appel-dans-la-file.md)
+- [`079-l-appel-local-tel-que-son-lot-l-ecrit-flottant-non-fini`](amendements/079-l-appel-local-tel-que-son-lot-l-ecrit-flottant-non-fini.md)
+- [`080-la-piste-principale-n-a-qu-un-nom-trackid-main`](amendements/080-la-piste-principale-n-a-qu-un-nom-trackid-main.md)
+- [`081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc`](amendements/081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc.md)
+- [`082-la-source-locale-telle-que-son-lot-l-ecrit`](amendements/082-la-source-locale-telle-que-son-lot-l-ecrit.md)
+- [`083-les-copies-gardees-et-les-fiches-de-reprise-rangees-sous`](amendements/083-les-copies-gardees-et-les-fiches-de-reprise-rangees-sous.md)
+- [`084-l-appel-de-l-outillage-tel-que-son-lot-l-ecrit-description`](amendements/084-l-appel-de-l-outillage-tel-que-son-lot-l-ecrit-description.md)
+- [`085-les-trois-choix-des-commandes-qu-un-reglage-tient-reflechis`](amendements/085-les-trois-choix-des-commandes-qu-un-reglage-tient-reflechis.md)
+- [`086-la-federation-telle-que-son-lot-l-ecrit`](amendements/086-la-federation-telle-que-son-lot-l-ecrit.md)
+- [`087-la-forme-d-une-reponse-comparee-a-sa-forme-d-avant-une-aide`](amendements/087-la-forme-d-une-reponse-comparee-a-sa-forme-d-avant-une-aide.md)
+- [`088-le-releve-garde-les-travaux-partis-de-la-porte-et-les-rejoue`](amendements/088-le-releve-garde-les-travaux-partis-de-la-porte-et-les-rejoue.md)
+- [`089-le-releve-des-travaux-tel-que-son-lot-l-ecrit`](amendements/089-le-releve-des-travaux-tel-que-son-lot-l-ecrit.md)
+- [`090-les-noms-des-reglages-des-commandes-pour-les-crates-sous`](amendements/090-les-noms-des-reglages-des-commandes-pour-les-crates-sous.md)
+- [`091-la-copie-sur-disque-du-releve-des-appels-un-journal-en-ajout`](amendements/091-la-copie-sur-disque-du-releve-des-appels-un-journal-en-ajout.md)
+- [`092-les-noms-des-limites-du-jeu-et-le-proprietaire-des-codes`](amendements/092-les-noms-des-limites-du-jeu-et-le-proprietaire-des-codes.md)
+- [`093-l-outil-t3dd-tel-que-la-premiere-passe-de-commandes-l6`](amendements/093-l-outil-t3dd-tel-que-la-premiere-passe-de-commandes-l6.md)
+- [`094-la-charge-d-un-evenement-ecrite-une-fois-eventwords`](amendements/094-la-charge-d-un-evenement-ecrite-une-fois-eventwords.md)
+- [`095-un-sujet-nomme-par-le-chemin-de-sa-constante-note-jumelle`](amendements/095-un-sujet-nomme-par-le-chemin-de-sa-constante-note-jumelle.md)
+- [`096-le-dossier-du-moteur-chez-l-utilisateur-et-les-statuts`](amendements/096-le-dossier-du-moteur-chez-l-utilisateur-et-les-statuts.md)
+- [`097-le-nom-de-l-outil-ecrit-une-fois`](amendements/097-le-nom-de-l-outil-ecrit-une-fois.md)
+- [`098-le-canal-du-journal-des-commandes-nomme-une-fois`](amendements/098-le-canal-du-journal-des-commandes-nomme-une-fois.md)
+- [`099-la-fermeture-des-fournisseurs-par-le-programme-qui-s-arrete`](amendements/099-la-fermeture-des-fournisseurs-par-le-programme-qui-s-arrete.md)
+- [`100-la-borne-d-un-reglage-de-chemin-le-refus-d-un-jeton`](amendements/100-la-borne-d-un-reglage-de-chemin-le-refus-d-un-jeton.md)
+- [`101-le-nom-d-une-commande-ecrit-une-fois-dans-sa-declaration`](amendements/101-le-nom-d-une-commande-ecrit-une-fois-dans-sa-declaration.md)
+- [`102-les-signatures-de-commandes-l13-changement-de-joueurs-date`](amendements/102-les-signatures-de-commandes-l13-changement-de-joueurs-date.md)
+- [`103-le-resultat-d-un-appel-d-essai-son-json-et-la-verification`](amendements/103-le-resultat-d-un-appel-d-essai-son-json-et-la-verification.md)
+- [`104-l-essai-des-noms-d-un-ensemble-et-le-reveil-par-le-registre`](amendements/104-l-essai-des-noms-d-un-ensemble-et-le-reveil-par-le-registre.md)
+- [`105-les-signatures-de-commandes-l14-etat-du-proprietaire`](amendements/105-les-signatures-de-commandes-l14-etat-du-proprietaire.md)
+- [`106-la-piste-d-un-appel-lue-par-un-gestionnaire-en-lecture`](amendements/106-la-piste-d-un-appel-lue-par-un-gestionnaire-en-lecture.md)
+- [`107-ce-que-la-reprise-fera-d-une-ecriture-coupee-lu-sans-rien`](amendements/107-ce-que-la-reprise-fera-d-une-ecriture-coupee-lu-sans-rien.md)
+- [`108-un-geste-ouvert-lu-par-une-edition-d-un-autre-appel`](amendements/108-un-geste-ouvert-lu-par-une-edition-d-un-autre-appel.md)
+- [`109-l-echeance-de-la-frontiere-lue-par-une-edition`](amendements/109-l-echeance-de-la-frontiere-lue-par-une-edition.md)
+- [`110-la-taille-d-un-pas-relue-apres-son-annulation`](amendements/110-la-taille-d-un-pas-relue-apres-son-annulation.md)
+- [`111-l-empreinte-d-un-fichier-calculee-en-le-lisant`](amendements/111-l-empreinte-d-un-fichier-calculee-en-le-lisant.md)
+- [`112-le-pas-de-l-action-datee-la-plus-proche-lu-sans-parcours`](amendements/112-le-pas-de-l-action-datee-la-plus-proche-lu-sans-parcours.md)
+- [`113-un-message-construit-admis-pour-la-fin-d-un-appel-garde`](amendements/113-un-message-construit-admis-pour-la-fin-d-un-appel-garde.md)
+- [`114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente`](amendements/114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente.md)

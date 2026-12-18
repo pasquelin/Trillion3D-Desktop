@@ -20,7 +20,7 @@ qui ne fait que croître.
   attente. Une file repliée garde son compteur à elle : la
   couche tient la correspondance entre ses valeurs et celles de la file qui la porte ; une
   attente entre deux files repliées sur la même file native disparaît, mais **l'ordre de la file
-  ne suffit pas seul** à ordonner deux passes (§15.5, ligne 1) : **la couche** change
+  ne suffit pas seul** à ordonner deux passes (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 1) : **la couche** change
   elle-même l'attente disparue en une coupure au début du lot qui attendait, posée par la frontière
   à l'encodage de sa première passe (Metal 3 : l'attente de la fence de la file ; Metal 4 : une
   barrière de file ; Vulkan : une barrière dont la première portée couvre les commandes plus tôt
@@ -53,7 +53,7 @@ frontière de passe, une seule écriture par lot de coupures :
 
 | Coupure | Sens | Direct3D 12 | Vulkan | Metal 4 | Metal 3 |
 |---------|------|-------------|--------|---------|---------|
-| `Stages { before, after, before_access, after_access }` | les écritures des étages `before` sont visibles des étages `after` | barrière globale renforcée | barrière mémoire de `synchronization2` | barrière de file consommatrice entre passes ; **dans une passe : barrière de file, puis barrière d'encodeur** (§15.5, ligne 1) | fence de la file, mise à jour par chaque passe en se fermant, attendue par la passe qui suit la coupure (une coupure au milieu d'une passe de rendu ou de copie la ferme) ; **dans un encodeur de calcul : l'attente de cette fence posée à la coupure, puis la barrière mémoire** (§15.5, ligne 1) |
+| `Stages { before, after, before_access, after_access }` | les écritures des étages `before` sont visibles des étages `after` | barrière globale renforcée | barrière mémoire de `synchronization2` | barrière de file consommatrice entre passes ; **dans une passe : barrière de file, puis barrière d'encodeur** (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 1) | fence de la file, mise à jour par chaque passe en se fermant, attendue par la passe qui suit la coupure (une coupure au milieu d'une passe de rendu ou de copie la ferme) ; **dans un encodeur de calcul : l'attente de cette fence posée à la coupure, puis la barrière mémoire** (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 1) |
 | `Layout { texture, range, from, to }` | changement de disposition d'une image | barrière de texture renforcée | barrière d'image | ignorée (Metal n'a pas de disposition) | ignorée |
 | `Alias { before, after }` | une plage passe d'une ressource placée à une autre | barrière d'alias | barrière d'image ou de mémoire à disposition indéfinie | barrière de file (ressources non suivies) | fence |
 | `Handoff { resource, from, to }` | une ressource change de file | disposition commune, attente du compteur | transfert de propriété de famille (mode exclusif) ou rien (mode concurrent) | rien de plus que l'attente du compteur | idem |
@@ -67,7 +67,7 @@ passes de rendu. Une fence attendue est toujours une fence mise à jour plus tô
 soumission, et la paire d'un transfert de propriété de Vulkan (libération, acquisition) est
 émise des deux côtés à partir d'une même coupure : la frontière écrit les deux (P139, P140).
 
-**Les coupures sous Metal, règles lues** (§15.2, ligne 7 ; pages d'Apple lues le
+**Les coupures sous Metal, règles lues** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 7 ; pages d'Apple lues le
 2026-11-27 : *Resource synchronization*, *Synchronizing passes with a fence*, *Synchronizing
 passes with consumer barriers*, fiches `MTLFence` et
 `MTL4CommandEncoder.barrier(afterQueueStages:beforeStages:visibilityOptions:)`) :
@@ -101,7 +101,7 @@ passes with consumer barriers*, fiches `MTLFence` et
   début de la suivante (la voie que le code suit aujourd'hui). Coût : deux messages par coupure dans
   une passe, contre une fin, une création d'encodeur et une barrière pour la voie prudente ; non
   mesuré, `bench/gpu-enregistrement` ;
-- **Metal 3** (§15.5, ligne 1, qui remplace la règle d'une fence par lot) : **une fence par
+- **Metal 3** (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 1, qui remplace la règle d'une fence par lot) : **une fence par
   file native**, possédée par l'appareil, que **chaque passe met à jour en se fermant**, à l'étage
   le plus large de la passe (P139) ; une coupure fait attendre cette fence à la passe qui la suit,
   qu'elle soit dans le même lot ou au début du lot suivant de la file. Apple, mot à mot : « The
@@ -138,7 +138,7 @@ passes with consumer barriers*, fiches `MTLFence` et
   lot. Essais `cut_orders_every_pass_before_it` et `cut_at_batch_start_orders_the_previous_batch`,
   sur les deux chemins ; un essai qui réussit ne prouve pas l'absence d'une course : le
   vérificateur de Metal (validation de l'API) les rejoue au lot ;
-- **quelle commande prend une coupure en attente** (§15.8, ligne 10 ; une coupure posée
+- **quelle commande prend une coupure en attente** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 10 ; une coupure posée
   entre deux passes attend la passe qui consomme). « La passe qui consomme » est **la première
   commande dont la sorte (copie, calcul, rendu) a ses étages dans `after`** ; une commande d'une
   autre sorte passe sans la prendre, et la coupure reste en attente. Sous Metal 4, cette passe
@@ -153,8 +153,8 @@ passes with consumer barriers*, fiches `MTLFence` et
   d'attente par sorte de `after` servie, au plus trois par coupure, contre un aujourd'hui, et
   seulement quand des passes de plusieurs sortes suivent la coupure. Une coupure dont aucune
   commande ne vient avant la fin du lot n'est pas écrite : la voie écrite est la coupure de tête du
-  lot suivant, que la couche du dessus pose (§15.5, ligne 18 (a)). **Le contrat, le même sur
-  les deux chemins, est le plus étroit** (retouches du §15.8, ligne 27) : une coupure
+  lot suivant, que la couche du dessus pose (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 18 (a)). **Le contrat, le même sur
+  les deux chemins, est le plus étroit** (retouches du amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 27) : une coupure
   ordonne, après tout ce qui la précède, **la première commande de chaque sorte de `after`** qui la
   suit dans le lot ; que la barrière de Metal 4 retienne aussi les passes suivantes est un effet de
   ce chemin, sur lequel la couche du dessus ne compte pas, et le contrôle des accès déclarés
@@ -162,8 +162,8 @@ passes with consumer barriers*, fiches `MTLFence` et
   sorte que celle de son encodeur n'est pas relu contre sa validation (§13.3). Vulkan et Direct3D 12
   n'ont pas ce cas : leur barrière s'écrit à sa place dans la liste et vaut pour tout ce qui suit.
   Essais `pending_cut_waits_for_a_command_of_its_stages` (Metal 4 et Metal 3) ;
-- **la coupure de tête qui remplace l'attente de sa propre file** (§15.5, ligne 18 (a),
-  précisé par le §15.8, ligne 10) : le lot « a commencé par une coupure » seulement si la
+- **la coupure de tête qui remplace l'attente de sa propre file** (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 18 (a),
+  précisé par le amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 10) : le lot « a commencé par une coupure » seulement si la
   coupure de tête a été **prise par sa première commande**, donc écrite avant elle ; un lot vide,
   ou dont la première commande n'est pas d'une sorte de `after`, ou dont le seul encodeur a été
   refusé, ne l'a pas : son attente vers sa propre file est gardée et comptée. Coût : aucun (un
@@ -178,13 +178,13 @@ l'écriture des attaches d'une passe de rendu pour une barrière ou une fence qu
 dans aucune page lue (P139, §13.3) ; la frontière prend d'ici là l'étage le plus large de la
 passe. L'essai `clear_then_copy_is_ordered_by_its_cut` le rejoue sur les deux chemins, mais un
 essai qui réussit ne prouve pas l'absence d'une course : il ne remplace pas la règle.
-**La coupure due (§15.29 ligne 1, reporté ici par le §15.32).** Une coupure qu'aucune
+**La coupure due (amendement [`029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse`](amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md) ligne 1, reporté ici par le amendement [`032-transcription-ce-que-les-sections-15-25-a-15-31-ont-arrete`](amendements/032-transcription-ce-que-les-sections-15-25-a-15-31-ont-arrete.md)).** Une coupure qu'aucune
 commande d'une sorte de son `after` ne suit dans son lot est **due** à sa file native : la couche plie
 la dette de chaque file native, bande par bande, d'un bloc à l'autre, d'une image à l'autre et vers le
 chemin de fond, la publie quand une liste prend sa place dans sa file (soumise ou déposée), et marque
 la tête du lot suivant de la file qui la doit, vers les seules sortes dues ; une coupure de trop n'est
 jamais fausse, une coupure perdue l'est (`HeadCuts` et `PassKinds` au §4). Une commande qui ne touche
-rien ne sert aucune sorte (§15.29 ligne 1 (a)).
+rien ne sert aucune sorte (amendement [`029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse`](amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md) ligne 1 (a)).
 
 **Pas d'état déduit par ressource en production** (T-GPU-9, EX-12 du graphe) : la couche ne
 déduit aucune coupure ; elle exécute celles qu'elle reçoit. Elle ne garde que deux choses, pour
@@ -205,7 +205,7 @@ coupure `Layout` nomme. La chaîne elle-même ne suit pas les accès : ni étage
 ci-dessous, qui vérifie sans rien déduire. **Où et quand** : la frontière note les coupures `Layout` de chaque lot dans sa case à l'encodage ; à `submit`,
 appelé sous le jeton de soumission de la file, dans son ordre, elle vérifie que chaque `from` est
 la disposition courante, puis la remplace par `to`, et refuse sinon la liste entière, ce qu'elle
-a écrit pour elle rétabli (§15.10 ligne 222 (3)) (`gpu.layout_mismatch`, avec la
+a écrit pour elle rétabli (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 222 (3)) (`gpu.layout_mismatch`, avec la
 passe et l'image). Une image employée sur une autre file **sans** coupure `Handoff` n'est pas un
 appel invalide : la spécification de Vulkan dit qu'une ressource en partage exclusif « peut être
 prise par une autre famille de files sans transfert de propriété », et que son contenu devient
@@ -245,13 +245,13 @@ logique du moteur** (`07-conventions-rust.md`) : comme la chaîne des dispositio
 aucune barrière et ne connaît pas le graphe ; il vérifie, sur ce qu'on lui donne, qu'un appel
 natif respecte une règle de l'API.
 
-- **Ce qu'il reçoit** *(§15.61, G-R2)* : sous Metal, l'entrée passe par `submit_declared` (F18), dont `submit` est la forme sans rien de déclaré, une seule écriture de la soumission ; la table est réservée par `reserve_access_check` après l'ouverture, avant toute création (F2). `submit` (F18) prend, pour chaque passe de chaque lot, la liste de ses
+- **Ce qu'il reçoit** *(amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md), G-R2)* : sous Metal, l'entrée passe par `submit_declared` (F18), dont `submit` est la forme sans rien de déclaré, une seule écriture de la soumission ; la table est réservée par `reserve_access_check` après l'ouverture, avant toute création (F2). `submit` (F18) prend, pour chaque passe de chaque lot, la liste de ses
   **accès déclarés** (rang de la ressource, étages, accès, lecture ou écriture), les coupures
   posées à la frontière de cette passe et les attentes de l'envoi. `t3dd_gpu` remplit cette
   liste à partir de l'en-tête des bandes (`gpu-L5`, amendement 10 ligne 222 (9)).
 - **Ce qu'il garde, par ressource : un enregistrement d'accès.**
   - **Le dernier écrivain** : sa file logique, la valeur soumise de son lot, ses étages et ses
-    accès. *(§15.64, ligne 3)* : sous Metal, les étages et accès de ses écritures, et, à
+    accès. *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md), ligne 3)* : sous Metal, les étages et accès de ses écritures, et, à
     part, les étages que sa propre passe lit, gardés dans la moitié haute du mot des étages de la
     ligne de sa file ; les 96 octets ne changent pas.
   - **Les lectrices depuis lui, file par file** : pour chaque file logique, les étages lus et la
@@ -262,7 +262,7 @@ natif respecte une règle de l'API.
   - **Où il vit** : dans une table de la crate-frontière réservée à l'ouverture, jamais
     agrandie. Sa capacité suit le réglage `gpu.validate.access_memory_permille` : le budget
     mémoire lu × ce millième ÷ la taille d'un enregistrement, sans dépasser le nombre de
-    ressources que l'appareil peut tenir (`gpu.objects.*`). *(§15.64, lignes 5 et 13)* :
+    ressources que l'appareil peut tenir (`gpu.objects.*`). *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md), lignes 5 et 13)* :
     sous Metal, « la taille d'un enregistrement » est tout ce qu'il tient (lui, sa copie sauvée,
     les quatre mots de l'usage d'une passe, l'index de sa copie et son lien dans le stock :
     232 octets) ; la correspondance des files logiques et natives est donnée à la réservation.
@@ -272,7 +272,7 @@ natif respecte une règle de l'API.
     après le compteur (§3.12).
   - **Remise à zéro** : il repart à « aucun accès » à chaque acquisition d'une image de la
     chaîne d'échange, puisque l'attente du sémaphore d'acquisition fait alors l'ordre.
-    *(§15.64, ligne 3)* : sans objet sous Metal, les textures de couche n'ayant pas
+    *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md), ligne 3)* : sans objet sous Metal, les textures de couche n'ayant pas
     d'enregistrement.
   - **Granularité** : il est tenu par ressource entière, pas par sous-ressource. C'est
     conservateur : il peut demander une coupure qu'un suivi par mip jugerait inutile, jamais
@@ -290,7 +290,7 @@ natif respecte une règle de l'API.
     - sinon, l'envoi doit attendre r à une valeur au moins égale à sa dernière lecture.
   - **Écriture après écriture, sans lectrice depuis.** C'est la règle de la lecture après
     écriture, masques d'accès compris.
-  - *(§15.64, ligne 5)* **Les lectures de la passe de l'écrivain** : une écriture est
+  - *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md), ligne 5)* **Les lectures de la passe de l'écrivain** : une écriture est
     aussi ordonnée après elles (rien ne les ordonne avant ses écritures) ; une lecture, après
     l'écrivain seul. Dans une passe, chaque accès est jugé une fois, dans son ordre, contre
     l'enregistrement d'avant la passe ; chaque enregistrement est écrit une fois, la passe jugée ;
@@ -315,7 +315,7 @@ natif respecte une règle de l'API.
   n'est pas vue (P168). Une coupure `Alias` donnée, elle, est vérifiée (P60), et le vérificateur
   strict voit l'oubli en développement. La fermer demanderait de chercher, à chaque accès d'une
   ressource placée, les autres ressources de sa plage. **Le coût de cette recherche se mesure,
-  puis se décide** (le mainteneur, DEC-253 ; retouches du §15.7) : le lot qui écrit le
+  puis se décide** (le mainteneur, DEC-253 ; retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) : le lot qui écrit le
   contrôle (`metal-pont-L2`, et ses pendants `vulkan-pont-L2`, `d3d12-pont-L2`) écrit aussi la
   recherche, derrière le réglage `gpu.validate.aliases` (§9, défaut `false` d'ici la décision),
   et la mesure par `bench/gpu-alias-controle` (§12), dans le jeu livré, avec contre sans. Si
@@ -327,7 +327,7 @@ natif respecte une règle de l'API.
   (cible, tampon de sommets, d'indices ou d'arguments, source ou destination d'une copie) doit
   être déclarée par sa passe, avec un accès compatible. C'est un test de bit dans l'ensemble des
   ressources déclarées de la passe, posé à son ouverture. Sinon la commande est sautée et dite
-  (`gpu.access_undeclared`). *(§15.64, ligne 13 (e))* : sous Metal,
+  (`gpu.access_undeclared`). *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md), ligne 13 (e))* : sous Metal,
   `NativeBatch::declare_pass` arme la déclaration de la passe suivante ; deux bits par rang de la
   table des objets natifs, dans deux ensembles faits avec les pièces de chaque lot et effacés par
   la liste des mots posés ; l'usage de la ressource est vérifié avant ; la frontière refuse la
@@ -352,7 +352,7 @@ natif respecte une règle de l'API.
   - C'est un compte d'opérations, **non mesuré** : de l'ordre de quelques milliers d'opérations
     pour cinquante passes de dix ressources. `bench/gpu-soumission` le chiffre, contrôle allumé
     et éteint.
-  - Mémoire : 96 octets par ressource, dans la borne du réglage. *(§15.64, lignes 5 et
+  - Mémoire : 96 octets par ressource, dans la borne du réglage. *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md), lignes 5 et
     13)* : sous Metal, 232 octets en tout par enregistrement, dans la borne du réglage ; et, pour le
     test de bit, 2 × ⌈rangs ÷ 32⌉ × 12 octets par jeu de pièces de lot, faits hors de l'image.
 - **Est-ce un réglage ?** Oui, `gpu.validate.declared_accesses` (§9), parce que rien n'est en dur
@@ -366,7 +366,7 @@ natif respecte une règle de l'API.
 - **Les lots.**
   - **`metal-pont-L1` n'en écrit rien** : ni table, ni entrée de `submit`, ni essai. Son `submit`
     ne prend que les lots et les attentes.
-  - *(§15.61, G-R2)* sous Metal, c'est **`metal-pont-dessin`** qui écrit le contrôle entier ; la recherche des alias reste à `metal-pont-L2`.
+  - *(amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md), G-R2)* sous Metal, c'est **`metal-pont-dessin`** qui écrit le contrôle entier ; la recherche des alias reste à `metal-pont-L2`.
   - **`metal-pont-L2`** (et `vulkan-pont-L2`, `d3d12-pont-L2`) écrit le contrôle entier dans la
     frontière : la table des enregistrements, l'entrée des accès déclarés ajoutée à `submit`, la
     règle, les refus, et les essais `missing_cut_is_refused_in_production`,
@@ -376,7 +376,7 @@ natif respecte une règle de l'API.
   - **`gpu-L3`** pose la forme : les ressources déclarées et leurs accès dans `PassHeader` et dans
     l'en-tête des bandes, vides dans ce lot ; **`gpu-L5`** remplit l'entrée depuis cet en-tête, et
     porte le test de bit de l'encodage (`undeclared_direct_access_is_skipped`), sur la référence
-    d'abord (§15.10 ligne 222 (9)).
+    d'abord (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 222 (9)).
   - **`gpu-L5`** : le vérificateur ne juge plus que ce que ce contrôle ne voit pas.
 
 **Ce qui vient du moteur étudié, et ce qui est ajouté.** La forme du vérificateur (rejeu des

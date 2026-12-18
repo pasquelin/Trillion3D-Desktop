@@ -94,7 +94,7 @@ se lit par `test_scenes.result.get`.
 ses images fautives (la vérité, l'image jugée, la carte d'écart) sous `bench/resultats/brut/mires/`
 (ignoré par git), le temps d'écrire le rapport ; `test_scenes.result.clear` les retire ensuite, et
 l'agent qui conduit le fait à la fin de l'étape, sans attendre personne (la commande est `persist`,
-accordée sans confirmation au lien local, §9). **Rien ne part sans copie** (`commandes.md` §15.42
+accordée sans confirmation au lien local, §9). **Rien ne part sans copie** (`commandes.md` amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](../../P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md)
 point 71). Le JSON et les images vont dans la réserve commune, qui garde `persist.backups_kept` versions
 **par chemin**. Pour que cette réserve reste bornée (DEC-131), le JSON et les images d'une partie
 s'écrivent à un chemin stable par mire et par chemin de rendu (`<test_scenes.output_dir>/<mire>/<chemin>/`,

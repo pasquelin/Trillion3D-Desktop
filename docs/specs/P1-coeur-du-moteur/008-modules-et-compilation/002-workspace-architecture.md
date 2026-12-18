@@ -80,7 +80,7 @@ Tracy lui-même a cette étiquette.
   elle est refusée quand une déclaration de `[dependencies]` ou une option d'une crate
   l'allume, et quand elle-même allume une dépendance ou une option (elle s'écrit
   `test-support = []`). Une dépendance d'essai d'une crate sur elle-même qui n'allume que
-  `test-support` n'est pas un cycle. (§15.52, points 9 à 13.)
+  `test-support` n'est pas un cycle. (amendement [`032-audit-des-macros-et-des-aides-d-outillage`](amendements/032-audit-des-macros-et-des-aides-d-outillage.md), points 9 à 13.)
 - **Le moteur ne dépend jamais de ce qui vit hors de `crates/`** (outillage, exemples,
   bancs). Ce qui vit hors de `crates/` n'a pas de couche et peut dépendre du moteur.
 - **Recherche des cycles itérative** : la profondeur du graphe ne borne pas la pile du
@@ -148,7 +148,7 @@ plus vite que la précision des dates de fichiers, en fichiers de même taille, 
 **La mesure incrémentale.**
 
 - La crate modifiée par défaut est la feuille du haut du graphe, lue par la mesure dans
-  l'espace de travail qu'elle mesure (§15.53) : parmi les membres par défaut dont aucun
+  l'espace de travail qu'elle mesure (amendement [`033-mesure-incrementale-d-une-crate-feuille`](amendements/033-mesure-incrementale-d-une-crate-feuille.md)) : parmi les membres par défaut dont aucun
   membre ne dépend et qui peuvent porter la sonde, celui qui dépend du plus de membres. La
   mesure refuse une crate nommée qui a des dépendants, sauf `--allow-dependents`.
 - La sonde est une fonction `xtask_build_time_probe`, ajoutée à la bibliothèque de la
@@ -157,7 +157,7 @@ plus vite que la précision des dates de fichiers, en fichiers de même taille, 
   des bibliothèques. Le lot 3 a donc mesuré deux charges (§3.5) : « moteur », celle que C-1
   chronomètre, et « exemple », qui relie un vrai exécutable. Depuis que le membre par défaut
   `t3dd_editor` porte un exécutable, la charge « moteur » en relie un elle aussi, au froid
-  comme en incrémental (§15.53, point 3).
+  comme en incrémental (amendement [`033-mesure-incrementale-d-une-crate-feuille`](amendements/033-mesure-incrementale-d-une-crate-feuille.md), point 3).
 - **La mesure « socle » d'EX-10** : `--modified-crate t3dd_base --allow-dependents`. Non
   faite en P0 (§12).
 

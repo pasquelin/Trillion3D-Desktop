@@ -194,9 +194,9 @@ Codes d'erreur (domaine `task`, liste fermée, `commandes.md` §3.5.3) : `task.p
 codes que les passes suivantes ont introduits sans les y inscrire : `task.blocking_without_worker`
 (§3.24 point 6), `task.unsupported_on_platform` (§4, `set_timer_slack`),
 `task.gpu_variant_on_deterministic_node` (§3.23) et `task.system_not_suspended` (§9,
-`task.system.resume`) ; et, par le §15.34, `task.task_panicked` (la tâche de la réserve
+`task.system.resume`) ; et, par le amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md), `task.task_panicked` (la tâche de la réserve
 attendue a paniqué) et `task.outcome_lost` (elle a fini, mais son issue n'est plus gardée : une
 tâche plus récente de la même place a paniqué avant la lecture) ; et `task.job_panicked` (le pas
-d'un travail par étapes a paniqué : l'état du travail le porte ; accordé par le §15.34
-point 27) ; et `task.node_not_a_system` (l'interrupteur visé sur un nœud qui n'est pas un système, ou sur un jalon ; §15.50 point 2 et 60 point 6) ; et `task.milestone_with_presence` (un jalon qui déclare la présence d'un module, refusé à la compilation ; §15.60 point 7).
+d'un travail par étapes a paniqué : l'état du travail le porte ; accordé par le amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md)
+point 27) ; et `task.node_not_a_system` (l'interrupteur visé sur un nœud qui n'est pas un système, ou sur un jalon ; amendement [`050-un-systeme-s-eteint-et-se-rallume-ses-executions-ses-sauts`](amendements/050-un-systeme-s-eteint-et-se-rallume-ses-executions-ses-sauts.md) point 2 et 60 point 6) ; et `task.milestone_with_presence` (un jalon qui déclare la présence d'un module, refusé à la compilation ; amendement [`060-l-interrupteur-des-systemes-tel-que-le-lot-l-ecrit`](amendements/060-l-interrupteur-des-systemes-tel-que-le-lot-l-ecrit.md) point 7).
 

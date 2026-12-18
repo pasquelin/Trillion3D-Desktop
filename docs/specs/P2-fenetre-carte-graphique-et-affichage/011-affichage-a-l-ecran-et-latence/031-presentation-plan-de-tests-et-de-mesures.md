@@ -7,7 +7,7 @@ Index : [presentation.md](011-presentation-sommaire-et-validation.md)
 |---------|-----------------------|--------------|-------|
 | **C-7** latence de l'entrée à l'affichage | protocole ci-dessous | `bench/latence` | **médiane au plus 1,5 T et p99 au plus 2,5 T**, T la période de l'écran, sur la machine de mesure, à la caméra, une image en vol, à la cadence de l'écran ; la borne calculée du moteur étudié publiée à côté, dite calculée (question 3 (a) du §13.4, DEC-251 ; ligne de C-7 de `05-criteres-chiffres.md`, demandée au §13.6) |
 | **C-6** régularité | intervalles entre heures d'affichage successives (côté écran) et entre départs d'image (côté moteur), hors échauffement ; erreur d'animation par image (§3.14) ; à la cadence de l'écran, à 60 Hz, au plafond à la moitié de la cadence, avec et sans fréquence variable, à une et deux images en vol | `bench/pacing` | écart-type du temps d'image < 0,5 ms ; 1 % les plus lents ≥ 90 % de la moyenne ; erreur d'animation publiée (p99) |
-| **C-5** scène immobile, part de la présentation | présentations par seconde sans image neuve ; réveils du design par seconde | `bench/scene-immobile-gpu` (partie présentation) | 0 présentation ; **0 réveil** de nos fils sans redessin (le seuil de DEC-241), sauf les exceptions de la table « Les réveils au repos » du §6, chacune comptée à part, avec sa plateforme et la condition qui la fait (dans le repli de Windows : une manette XInput branchée, gilrs lancé ; Linux : gilrs) ; sans manette, et sous macOS : 0 réveil attendu ; **sous Windows par GameInput, 0 réveil de notre fait** : les réveils dus à des lectures d'une manette immobile, s'il y en a, comptés à part par modèle de manette (§15.12) ; **et, manette posée, ce qui part à l'image** (§15.12, point 14) : par modèle, lectures par seconde, enregistrements écrits, changements retenus sous le plancher, réveils du conducteur et images dessinées, au plancher par défaut et à 0 ; attendu : 0 image sous le plancher ; les fils propres du moteur d'exécution de GameInput, comptés à part (§13.1) |
+| **C-5** scène immobile, part de la présentation | présentations par seconde sans image neuve ; réveils du design par seconde | `bench/scene-immobile-gpu` (partie présentation) | 0 présentation ; **0 réveil** de nos fils sans redessin (le seuil de DEC-241), sauf les exceptions de la table « Les réveils au repos » du §6, chacune comptée à part, avec sa plateforme et la condition qui la fait (dans le repli de Windows : une manette XInput branchée, gilrs lancé ; Linux : gilrs) ; sans manette, et sous macOS : 0 réveil attendu ; **sous Windows par GameInput, 0 réveil de notre fait** : les réveils dus à des lectures d'une manette immobile, s'il y en a, comptés à part par modèle de manette (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md)) ; **et, manette posée, ce qui part à l'image** (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md), point 14) : par modèle, lectures par seconde, enregistrements écrits, changements retenus sous le plancher, réveils du conducteur et images dessinées, au plancher par défaut et à 0 ; attendu : 0 image sous le plancher ; les fils propres du moteur d'exécution de GameInput, comptés à part (§13.1) |
 | **C-2** zéro allocation | allocateur qui compte, fenêtre ouverte sur une image et sur un pas de `p2-fenetre`, entrées injectées, sans saisie de texte | `input_path_allocates_nothing`, `gameinput_path_allocates_nothing` (amendement 12 : la source GameInput d'essai, partout ; et sur la CI de Windows, le vrai moteur d'exécution), `present_loop_allocates_nothing`, `image_glance_allocates_nothing` | 0 allocation de notre code ; ce qu'alloue winit dans la fenêtre est relevé à part et publié (§13.2) ; GameInput a son propre tas, que l'allocateur qui compte ne voit pas : la CI de Windows publie à part la croissance de la mémoire privée du processus d'essai sur dix mille lectures, relevée hors du processus, et la dit comme telle (§3.9) |
 | **C-3** zéro compilation après le chargement | changement de profil HDR en marche | `hdr_profile_change_compiles_nothing` | 0 |
 | **C-8**, **C-9** | parité des surfaces ; couverture des réglages | tests de P1 | 100 % |
@@ -66,14 +66,14 @@ Index : [presentation.md](011-presentation-sommaire-et-validation.md)
 | B3 `bench/reprojection-tardive` | coût et latence de la rotation tardive, largeur de la marge, artefacts de bord ; coût du verrou par la carte graphique | Metal, après le premier shader |
 | B4 `bench/regularite` (fondu dans `bench/pacing`) | C-6 avec erreur d'animation, avec et sans fréquence variable ; marge du plafond variable | partout |
 | B5 `bench/precision-limiteur` | précision de l'attente du fil de présentation à 60, 120, 240 et 480 Hz ; processeur brûlé par l'attente active | macOS ici ; Windows, Linux ensuite |
-| B6 `bench/entree-haute-frequence` | coût d'une souris à 1 000 et 8 000 Hz sur son producteur ; âge de l'entrée par genre et par chemin (winit, natif, GameInput, gilrs, XInput) ; coût de l'interrogation de XInput sur une case vide ; écart de l'heure de réception à l'heure du système là où elle existe ; **sous Windows (§15.12)** : par modèle de manette (Xbox filaire et sans fil, DualSense, Switch Pro, une manette HID générique), l'âge par GameInput contre le repli, les lectures produites au repos et ce qu'elles font dessiner (au plancher par défaut et à 0), le coût par lecture, le comportement de la poignée du répartiteur (PW46), les fils propres du moteur d'exécution, l'erreur de la paire d'horloges, ce qu'alloue GameInput, le moteur d'exécution de Windows d'origine contre celui du jeu | macOS ici ; Windows dès qu'une machine existe |
+| B6 `bench/entree-haute-frequence` | coût d'une souris à 1 000 et 8 000 Hz sur son producteur ; âge de l'entrée par genre et par chemin (winit, natif, GameInput, gilrs, XInput) ; coût de l'interrogation de XInput sur une case vide ; écart de l'heure de réception à l'heure du système là où elle existe ; **sous Windows (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md))** : par modèle de manette (Xbox filaire et sans fil, DualSense, Switch Pro, une manette HID générique), l'âge par GameInput contre le repli, les lectures produites au repos et ce qu'elles font dessiner (au plancher par défaut et à 0), le coût par lecture, le comportement de la poignée du répartiteur (PW46), les fils propres du moteur d'exécution, l'erreur de la paire d'horloges, ce qu'alloue GameInput, le moteur d'exécution de Windows d'origine contre celui du jeu | macOS ici ; Windows dès qu'une machine existe |
 | B7 `bench/hdr-sortie` | coût de la passe de sortie en flottants de 16 bits et en PQ | Metal (EDR) ici |
 | B8 `bench/latence-materielle` | conçu, non lancé (DEC-157) | — |
 | B9 `bench/generation-images` | P3 | — |
 | B10 `bench/carte-entrees` | coût d'un pas sans événement avec 10, 100 et 1 000 lignes ; coût d'un front ; précision d'un `held` et d'un `double` contre l'heure injectée ; coût de l'échange de la carte d'un joueur | partout (aucun appareil réel) |
 
 **Le cas « garde des images présentées contre sans garde », sous Metal** (demandé par `gpu.md`
-§13.6, §15.5, ligne 13 ; porté par `bench/pacing`, le banc que `gpu.md` nomme et que son
+§13.6, amendement [`005-le-contrat-des-modules-repris`](amendements/005-le-contrat-des-modules-repris.md), ligne 13 ; porté par `bench/pacing`, le banc que `gpu.md` nomme et que son
 réglage `gpu.metal.presented_times` cite en `to_measure` ; dans ce design, B2 est
 `bench/modes-de-presentation`, et `bench/pacing` celui de C-6). Sous Metal, pour avoir les heures
 vraies d'affichage, la surface garde chaque image présentée jusqu'à ce qu'elle ait son heure (P149).
@@ -109,7 +109,7 @@ seulement, la question ne se posant pas ailleurs (`gpu.md`, ligne du réglage).
   `ambiguous_rows_refused_at_load`, `held_gesture_timed_on_event_clock`,
   `player_row_written_through_settings`, `single_player_uses_the_only_profile`,
   `players_without_profile_are_refused_by_name`, `idle_step_costs_one_compare_per_ring`,
-  `mouse_smoothing_off_by_default`, `image_glance_allocates_nothing`, et, par le §15.12 points
+  `mouse_smoothing_off_by_default`, `image_glance_allocates_nothing`, et, par le amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md) points
   26 et 27 : `resting_pad_noise_under_floor_writes_nothing` (une manette posée qui rapporte un bruit
   sous le plancher : aucun enregistrement, la case prend la valeur exacte, rien de neuf pour le
   conducteur ; au-dessus, un enregistrement à sa valeur exacte), `slow_drift_crosses_the_floor`,
@@ -123,7 +123,7 @@ seulement, la question ne se posant pas ailleurs (`gpu.md`, ligne du réglage).
   `gameinput_history_lost_is_counted_and_resynced`, `gameinput_departure_releases_held_buttons`,
   `gameinput_buttons_map_by_position`, `gameinput_rest_wakes_nothing`,
   `gameinput_path_allocates_nothing`, `gameinput_missing_runtime_falls_back`,
-  `gamepad_status_tells_the_path_and_its_reason`, et, après la troisième conformité (§15.12,
+  `gamepad_status_tells_the_path_and_its_reason`, et, après la troisième conformité (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md),
   points 11 et 25) : `gameinput_work_left_is_resumed_without_wait` (une source d'essai dont la
   tranche laisse du travail : rappelée sans attendre, le relâché d'une manette immobile écrit à la
   tranche suivante), `gameinput_stuck_handle_falls_back_to_aims` (une poignée d'essai qui reste
@@ -132,7 +132,7 @@ seulement, la question ne se posant pas ailleurs (`gpu.md`, ligne du réglage).
   visées, rien perdu, l'état dit) — lot `entrees-gameinput` (amendement 12) ;
   `one_press_one_front_per_platform`, `pad_kind_has_one_producer_on_windows`,
   `xinput_unseen_change_is_counted`, `xinput_read_aimed_before_each_use` — lot `entrees-L4`.
-- `t3dd_win32_bridge`, pour GameInput (§15.12 ; lot `entrees-gameinput`) :
+- `t3dd_win32_bridge`, pour GameInput (amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md) ; lot `entrees-gameinput`) :
   `gameinput_session_is_not_send` (compilation), `gameinput_callbacks_removed_before_their_state`,
   `gameinput_departure_during_walk_releases_once`, `gameinput_runtime_stays_loaded_after_the_session`,
   `gameinput_reopens_the_same_runtime`, `gameinput_device_callback_state_pinned_before_registration`,
@@ -159,7 +159,7 @@ seulement, la question ne se posant pas ailleurs (`gpu.md`, ligne du réglage).
   de `gpu.md` sous ses sous-vues, et les clics, le curseur et le redimensionnement passent ; l'essai
   de `gpu.md` du même objet tourne sur une vue nue dans `metal-pont-L1`. **Sur une machine sans
   écran ni carte au plancher**, CI comprise, il se dit « skipped » sans paniquer, comme les essais
-  à carte de `gpu.md` (§15.2, ligne 23) : `tools/check.sh` ne casse pas, et la preuve est
+  à carte de `gpu.md` (amendement [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md), ligne 23) : `tools/check.sh` ne casse pas, et la preuve est
   tenue par le contrôle complet d'avant fusion sur la machine de mesure), `present_stop_keeps_windows`,
   `restart_never_makes_two_surfaces_on_one_window`, `failed_output_restarts_a_bounded_number_of_times`,
   `stale_layer_image_is_replaced_once`,
@@ -179,7 +179,7 @@ seulement, la question ne se posant pas ailleurs (`gpu.md`, ligne du réglage).
 - `t3dd_vendor_latency` : `vendor_sleep_called_on_present_thread`, `markers_posed_with_module_off` —
   lot `basse-latence-L1`.
 - `t3dd_xr` : `gaze_and_hands_never_logged` ; `xr_busy_retry_is_bounded_by_the_runtime_deadline`
-  (§15.2 : la règle de la reprise, une fonction sûre essayée sans runtime ni casque, avec un
+  (amendement [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md) : la règle de la reprise, une fonction sûre essayée sans runtime ni casque, avec un
   appel d'essai qui rend `gpu.queue_busy` un nombre choisi de fois et une échéance inventée : la
   reprise cède son tour et refait l'appel tant que l'échéance moins la marge n'est pas passée,
   s'arrête à la borne, compte `busy_retries` et `busy_lost`, rend `LostReason::RuntimeQueueBusy`,
@@ -192,11 +192,11 @@ seulement, la question ne se posant pas ailleurs (`gpu.md`, ligne du réglage).
   tout appel à `gpu.md` ; la décision est une fonction sûre, essayée sur toute machine) — lot `xr-L2`.
 - `t3dd_openxr_bridge` : les essais des entrelacements et des classes du §10 — lot `openxr-pont-L1`.
   L'essai `xr_session_refused_until_audited` est à `gpu.md`, avec la création de la session
-  (question 8 (a), DEC-251) : réécrit par les retouches de son §15.7, il couvre les trois
+  (question 8 (a), DEC-251) : réécrit par les retouches de son amendement [`007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees`](amendements/007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees.md), il couvre les trois
   frontières, Metal compris (F34), sans instance ni runtime ; ses essais qui ont besoin d'une
   instance prennent `openxr` avec `loaded` en dépendance d'essai, sur le runtime de simulation là où
   il tourne, sinon sautés et dits : **`xr-L1` ne les porte pas**, et ne dépend pas d'`openxr-pont-L1`
-  pour eux (§15.2).
+  pour eux (amendement [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md)).
 - frontières : les essais des entrelacements et des classes du §10, sous les sanitiseurs de leur
   plateforme quand l'outil le permet — chacun dans le lot de sa frontière.
 
@@ -296,7 +296,7 @@ sur le backend de référence ; sur la machine de mesure, ils tournent aussi sur
 3. `exemple-L3` : un rendu bindless minimal (une passe qui lit le bloc de la caméra par son adresse
    dans l'anneau d'envoi), et la caméra relue juste avant la soumission ; il attend les premiers lots
    de `render-graph.md` et de `shaders-et-pipelines.md`. **L'exemple entier est un critère de la
-   porte de P2** (§15.9) : la porte attend `exemple-L3` ; aucun arrêt à `exemple-L2`.
+   porte de P2** (amendement [`009-la-reponse-du-mainteneur-au-controle-des-specs`](amendements/009-la-reponse-du-mainteneur-au-controle-des-specs.md)) : la porte attend `exemple-L3` ; aucun arrêt à `exemple-L2`.
 
 **Modules au choix** (DEC-101) : les trois essais « éteint ne coûte rien » ci-dessus ; le poids de
 chaque module dans un jeu livré, avec et sans lui, se publie au rapport, mesuré par la taille du

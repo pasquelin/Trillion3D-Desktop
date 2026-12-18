@@ -101,7 +101,7 @@ autre machine, un code temporel de diffusion ou une horloge de réseau de préci
 depuis l'époque Unix, l'échelle (`utc` ou `tai`), la source (`system` en P1 ; `ptp`, `timecode`,
 `given` quand une source extérieure la fournit, `frame.md` §3.16), une incertitude, et le
 `Nanos` de la lecture. `WallClock::sample()` lit l'horloge du système entre deux lectures de
-l'horloge monotone (`MonotonicClock`, donc `std::time::Instant` depuis le §15.2 : son `at`
+l'horloge monotone (`MonotonicClock`, donc `std::time::Instant` depuis le amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md) : son `at`
 se compare à tout `Nanos`, de n'importe quel fil) et donne l'écart des deux comme incertitude. Elle n'est **jamais lue dans
 une frame** : par un service, par un fil de périphérique ou par une commande. `UtcTime` reste le
 type de l'audit (`commandes.md` l'emploie) ; `WallTime::utc()` en rend un.
@@ -112,7 +112,7 @@ une lumière sans son unité aussi. `ColorSpace` nomme l'espace : `srgb`, `linea
 `aces2065_1`, `cie_xyz_d65`, et `named` pour un espace qu'un projet déclare (une configuration de
 gestion des couleurs, P3c) ; chaque valeur connue porte en données ses primaires, son blanc et sa
 courbe de transfert, sans aucun calcul ici (les conversions vivront dans `t3dd_math`, P3c).
-**Qui possède le nom des courbes** (§15.1 : `core-L1` avait écrit `TransferCurve` ici et
+**Qui possède le nom des courbes** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) : `core-L1` avait écrit `TransferCurve` ici et
 `core-L2` `color::ColorCurve` dans les maths, deux énumérations aux mêmes valeurs, `Linear`,
 `Srgb`, `Pq`, `Hlg`). Le nom est une **étiquette**, comme `ColorSpace` qui la porte : il vit ici,
 **`TransferCurve`**, et seulement ici. `t3dd_math` n'a plus d'énumération à lui : `color` réexporte
@@ -288,7 +288,7 @@ indice de naissance) et celui de la génération des mondes (graine, clé de cel
 - **les usages**, dont chacun bâtit son compteur sans rien ajouter à la fonction : l'ECS (clé tirée de
   `WorldSeed` par `key_from_seed`, compteur = clé de l'entité, pas, rang) ; les effets (clé = graine de l'effet, compteur =
   indice de naissance ; graine d'un enfant = `child_key(parent, indice stable)`, un mélange par un bloc de Philox depuis
-  le §15.5, au lieu de la somme que disait T-EFX-25) ; la génération (clé = `key_from_seed(WorldSeed)`, compteur = empreinte de la clé de cellule, règle,
+  le amendement [`005-le-premier-tour-de-la-relecture-complete-de-core-l2`](amendements/005-le-premier-tour-de-la-relecture-complete-de-core-l2.md), au lieu de la somme que disait T-EFX-25) ; la génération (clé = `key_from_seed(WorldSeed)`, compteur = empreinte de la clé de cellule, règle,
   indice). L'identité d'un objet généré, une empreinte de ces mêmes valeurs, est `generated_id` d'`ecs.md`
   §3.22.4 (T-MON-7) ;
 - **la carte graphique** : P6b écrit la même fonction dans ses shaders, et son test la compare à
@@ -390,7 +390,7 @@ deux sans rien en faire payer à un jeu natif :
   platform », lu le 2026-11-18). L'étape `web-target` (`workspace.md` §15.18) compile les crates
   centrales pour cette cible et les passe à une analyse statique qui refuse ces appels. L'horloge
   monotone y passe par `quanta` sur l'horloge de la page (§3.3) : c'est **la seule cible où
-  `MonotonicClock` ne lit pas `std::time::Instant`** (§15.2), par un `cfg` sur
+  `MonotonicClock` ne lit pas `std::time::Instant`** (amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md)), par un `cfg` sur
   `all(target_arch = "wasm32", target_os = "unknown")`, le reste du code inchangé. Cette lecture
   n'a pas le défaut du compteur du processeur (pas de lecture de registre), mais
   `performance.now()` compte depuis **l'origine de chaque contexte** : celle d'un fil du navigateur

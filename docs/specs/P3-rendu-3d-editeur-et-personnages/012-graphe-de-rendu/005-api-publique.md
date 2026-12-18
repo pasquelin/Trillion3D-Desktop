@@ -150,7 +150,7 @@ pub enum RenderGraphError { /* each with its code, render_graph.* */ }
 `FrameTask`, `ExclusiveTask`, `BlockOutput` d'`ordonnanceur.md` ; `ImageAccess`, `ImageTapesSlot`,
 `PassRecorder`, `UploadBytes`, `SyncCut`, `TextureId`, `BufferId`, `PipelineId`, `BindIndex`,
 `BufferRange`, `Extent2d` de `gpu.md` ; `OutputBoard` de `frame.md`. **`present` ne donne jamais
-l'appareil** : il donne sa porte de l'image (`gpu.md` §15.46 ligne 2) ; le module monte la
+l'appareil** : il donne sa porte de l'image (`gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) ligne 2) ; le module monte la
 référence de l'appareil seulement le temps de créer ses objets, au point de service, et la lâche avant
 d'en sortir.
 

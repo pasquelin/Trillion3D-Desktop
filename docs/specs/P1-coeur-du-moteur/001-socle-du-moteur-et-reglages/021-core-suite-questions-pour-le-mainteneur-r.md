@@ -99,7 +99,7 @@ tranchées aussi (DEC-224, au début du §13) : **il ne reste aucune question au
    **Réponse du mainteneur (2026-11-17, DEC-108)** : (a). Le moteur regarde lui-même la
    pression mémoire, sans aucun `unsafe` (§6.4).
 
-   **Remplacée sous les systèmes d'Apple (2026-12-08, DEC-311, §15.45)** : (b). Le
+   **Remplacée sous les systèmes d'Apple (2026-12-08, DEC-311, amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md))** : (b). Le
    mainteneur : « unsafe peut etre utiliser a condition de le justifier […] je veux de la
    performance ». Le moteur y est prévenu par le système, par la crate-frontière
    `t3dd_apple_pressure_signal` ; ailleurs, (a) reste.
@@ -250,5 +250,5 @@ notre pool à plat gardé et corrigé là où `slotmap` est plus rapide (questio
     `server` ; le moteur conseille de retirer `net` à un jeu qui ne s'en sert pas. Reporté au
     §3.2 (table des modules par défaut) et au §3.12.
 
-**Écart dit, jusqu'à `core-L6b`** (§15.24 points 202 et 216) : le nœud S3 n'écrit pas les capacités. `engine.info`, `host.describe` et la porte voient l'ensemble de départ ; une capacité retenue en marche y est encore dite présente, et le module répond lui-même par son code. Fin : `core-L6b`, qui écrit l'appel de `Registry::set_capabilities` une fois `commandes-L15` fusionné.
+**Écart dit, jusqu'à `core-L6b`** (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) points 202 et 216) : le nœud S3 n'écrit pas les capacités. `engine.info`, `host.describe` et la porte voient l'ensemble de départ ; une capacité retenue en marche y est encore dite présente, et le module répond lui-même par son code. Fin : `core-L6b`, qui écrit l'appel de `Registry::set_capabilities` une fois `commandes-L15` fusionné.
 

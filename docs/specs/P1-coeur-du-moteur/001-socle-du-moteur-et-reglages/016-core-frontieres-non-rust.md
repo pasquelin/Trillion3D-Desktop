@@ -8,14 +8,14 @@ inscrite dans `tools/frontieres-autorisees.txt` avant son dossier, qui ne se fai
 `prep-recharge-code` (P7) ; si le correctif binaire (`subsecond`) gagne, son `unsafe` reste dans la
 dépendance publiée et aucune crate-frontière à nous n'est créée (T-JEU-2). Rien de cela n'entre en P1.
 
-**Remplacé en partie par le §15.45 (DEC-311)** : ce design demande désormais une
+**Remplacé en partie par le amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md) (DEC-311)** : ce design demande désormais une
 crate-frontière, `t3dd_apple_pressure_signal`, pour la source d'événements de pression mémoire
-des systèmes d'Apple ; son dossier (DEC-083, DEC-086) est au §15.45. La phrase qui suit
+des systèmes d'Apple ; son dossier (DEC-083, DEC-086) est au amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md). La phrase qui suit
 vaut pour tout le reste.
 
-**Remplacé en partie par le §15.51** : ce design demande aussi une crate-frontière,
+**Remplacé en partie par le amendement [`051-l-arret-sur-un-signal-du-systeme`](amendements/051-l-arret-sur-un-signal-du-systeme.md)** : ce design demande aussi une crate-frontière,
 `t3dd_unix_signal_disposition`, qui lit la disposition d'un signal sous les systèmes de la famille
-Unix (`sigaction` sans action neuve) ; son dossier (DEC-083, DEC-086) est au §15.51,
+Unix (`sigaction` sans action neuve) ; son dossier (DEC-083, DEC-086) est au amendement [`051-l-arret-sur-un-signal-du-systeme`](amendements/051-l-arret-sur-un-signal-du-systeme.md),
 point 12. La phrase qui suit vaut pour tout le reste.
 
 **Aucune crate-frontière demandée par ce design.** La mesure en a fait naître une

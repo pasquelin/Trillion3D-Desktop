@@ -9,7 +9,7 @@
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Passe** : `core-LT5`
-- **Contenu** : `dev.hardcoded.check`, étapes `hardcoded` (bloquante) et `settings-coverage` ; **reprise sur sa branche (DEC-236, §1.9)** : l'admission des points 1, 5, 7, 9 et 10 de `reglages.md` amendement 19, la liste des constantes `Setting default` et `Setting bound` et la jointure du point 16, l'étape `settings-no-default` (le graphe lu sans options, E9 des réglages), `workspace.md` §15.35 points 2 et 3 ; **fusionné seulement après les treize lots `levee-*`**, l'étape `hardcoded` bloquante (DEC-224, DEC-236)
+- **Contenu** : `dev.hardcoded.check`, étapes `hardcoded` (bloquante) et `settings-coverage` ; **reprise sur sa branche (DEC-236, §1.9)** : l'admission des points 1, 5, 7, 9 et 10 de `reglages.md` amendement 19, la liste des constantes `Setting default` et `Setting bound` et la jointure du point 16, l'étape `settings-no-default` (le graphe lu sans options, E9 des réglages), `workspace.md` amendement [`015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages`](../008-modules-et-compilation/amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md) points 2 et 3 ; **fusionné seulement après les treize lots `levee-*`**, l'étape `hardcoded` bloquante (DEC-224, DEC-236)
 - **Dépend de** : `core-LT4` ; `reglages-L1` à `L3`, `L4a` (le test `settings_coverage`, `reglages.md` amendement 16) ; pour sa fusion : les treize lots `levee-*` fusionnés
 
 ## Rapport

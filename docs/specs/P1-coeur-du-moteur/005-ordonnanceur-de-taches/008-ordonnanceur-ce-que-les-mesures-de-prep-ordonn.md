@@ -176,7 +176,7 @@ DEC-130 (§12).
      hors de toute frame : **d'abord** l'étalonnage de la rotation (§3.9, deux workers qui se
      réveillent l'un l'autre), **puis** cette mesure ; l'un après l'autre, **jamais ensemble** (la
      mesure saturée occupe tous les cœurs et fausserait l'aller et retour). Un démarrage demandé depuis une
-     tâche ou sur un worker n'attend pas (§15.34 point 17) : il demande la mesure, qu'un worker de
+     tâche ou sur un worker n'attend pas (amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 17) : il demande la mesure, qu'un worker de
      frame lance au repos, rien n'étant en vol et l'étalonnage fini, comme une remesure. Après une relecture de la
      topologie qui change un fait, il se remesure **seulement quand rien n'est en vol** (la porte de
      la sonde, « en vol » défini ci-dessus), et la mesure **s'arrête dès qu'un lot est posé** :

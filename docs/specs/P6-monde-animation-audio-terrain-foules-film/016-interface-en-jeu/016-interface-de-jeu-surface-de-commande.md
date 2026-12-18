@@ -10,7 +10,7 @@ commandes marchent **sans fenêtre** (dessinateur de référence). Classes d'eff
 l'utilisateur). Aucune commande de ce domaine ne change un document elle-même : celles qui le font
 passent par la commande que l'élément déclare (§3.5), qui porte sa propre classe et sa propre marque.
 
-**Les commandes destructrices** (`commandes.md` §15.42, points 60, 62, 67 et 69 ; DEC-270,
+**Les commandes destructrices** (`commandes.md` amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](../../P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), points 60, 62, 67 et 69 ; DEC-270,
 DEC-274). Chaque commande `ui.*` qui retire ou remplace quelque chose qui existe (un état de
 l'interface compris : une racine, un écran et ses brouillons, une valeur posée, le focus, un
 raccourci, le presse-papiers, un fichier) se déclare `destructive` et dit son **retour** (`way_back`,

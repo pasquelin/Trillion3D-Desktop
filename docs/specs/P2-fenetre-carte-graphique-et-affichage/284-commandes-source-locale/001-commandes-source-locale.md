@@ -9,7 +9,7 @@
 Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `commandes-source-locale`
-- **Design** : `commandes.md` §15.76, partie B
+- **Design** : `commandes.md` amendement [`076-un-appel-local-qui-ne-coute-rien-en-regime-etabli`](../../P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/076-un-appel-local-qui-ne-coute-rien-en-regime-etabli.md), partie B
 - **Débloque** : `core-piste-du-programme`
 - **Fusionnés d'abord** : `commandes-appel-local`, et les mêmes branches
 - **Jamais en même temps que** : `commandes-appel-local`

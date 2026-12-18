@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `alloc-sous-charge` (créé par le conducteur le 2026-12-09, après deux allocations sans trace d'`alloc_frame` sous charge ; `ordonnanceur.md` §15.53)
+- **Id** : `alloc-sous-charge` (créé par le conducteur le 2026-12-09, après deux allocations sans trace d'`alloc_frame` sous charge ; `ordonnanceur.md` amendement [`053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe`](../005-ordonnanceur-de-taches/amendements/053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe.md))
 - **Contenu** : **un ouvrier fait ce qu'il garde avant de poser sa classe, et le démarrage l'attend** : épinglage, arène et cache à la classe de naissance, puis la classe ; le démarrage attend les ouvriers de service au plus `task.service.start_wait_ms` (défaut mesuré : 100 ms) et le dit une fois au journal au-delà ; un ouvrier né sous sa classe la relève d'abord ; `task.worker.list` dit `provisioned` (deux décisions du mainteneur par questionnaire du 2026-12-09 : le nouvel ordre, l'attente bornée)
 - **Fichiers possédés** : `crates/t3dd_tasks/src/participant/{worker,scheduler,mod,config,check}.rs`, `commands/settings.rs`, `diagnostics.rs`, `tests/l2_probe.rs`, `tests/l5_commands.rs`, `docs/help/en/scheduler/scheduler.md`
 - **Dépend de** : —

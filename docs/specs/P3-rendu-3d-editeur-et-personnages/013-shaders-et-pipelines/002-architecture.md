@@ -135,7 +135,7 @@ ordre, puis écrit chaque nom une fois, triés, dans la table signée :
 | Metal | **rien** : une bibliothèque Metal ne liste pas ce qu'elle emploie ; seule compte la version du langage **demandée** à `slangc` par la chaîne (la capacité `metallib_3_1` ou `metallib_4_0`, §3.3), qui donne son nom de chemin : elle n'est pas lue dans les octets, elle est connue parce que la chaîne l'a demandée | idem, plus la tuile (`PipelineKind::Tile`) | idem : **la seule source** d'une fonction optionnelle que les octets ne disent pas (par exemple les atomiques de 64 bits) |
 | WebGPU (export, P8b) | les directives `enable` du WGSL produit | idem | idem |
 
-**Ce que devient `// t3dd-needs:`** (`workspace.md` §15.69 point 6 : « `t3dd_shader_package`
+**Ce que devient `// t3dd-needs:`** (`workspace.md` amendement [`049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md) point 6 : « `t3dd_shader_package`
 la reprend ou la remplace »). **Elle est reprise**, telle qu'elle est lue aujourd'hui (parmi les
 premières lignes de commentaire, la marque d'ordre des octets et les lignes vides sautées ; chaque nom
 une fois ; un nom qui n'est pas un segment de nom du moteur, ou une ligne `t3dd-needs` mal formée ou
@@ -150,7 +150,7 @@ travail de préparation, et que le format ne voit que des noms déjà écrits.
 chemins de `t3dd_gpu` (`crates/t3dd_gpu/src/model/path.rs`) et **refuse dès la préparation** un nom
 inconnu, une capacité SPIR-V ou un bit de `SFI0` sans traduction (`shader_build.unknown_capability`,
 qui nomme l'artefact et la capacité) : rien n'est ignoré en silence. L'outillage, qui ne prend que
-`signing` et pas la couche GPU, ne juge que la forme d'un nom (`workspace.md` §15.69 point 14).
+`signing` et pas la couche GPU, ne juge que la forme d'un nom (`workspace.md` amendement [`049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md) point 14).
 La frontière juge toujours le nom au chargement (`verify_package`) : le refus de la préparation vient
 plus tôt, il ne remplace pas celui de la frontière.
 
@@ -235,7 +235,7 @@ script de build** (DEC-094). **Deux gardes, rangés selon ce qu'ils exigent** :
   à `GENERATED_HASH` ; une source ou un module importé changés sans régénération, comme un fichier
   généré retouché à la main, le font tomber, sur toutes les machines et dans la CI, sans compilateur
   (le parcours des imports lit les lignes `import` du texte, sans compiler) ;
-- **avec `slangc`, sous le garde existant** (`workspace.md` §15.68 point 6, amendement 50
+- **avec `slangc`, sous le garde existant** (`workspace.md` amendement [`048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md) point 6, amendement 50
   point 16) : `shared_structs_match_their_slang_source` (le nom que `renderer.md` amendement 1 point 12
   réserve) régénère chaque fichier depuis la réflexion de `slangc` et le compare octet pour octet, et
   `bindings_out_of_date_fail_the_check` vérifie que `shader_build.check` échoue sur un fichier en
@@ -267,7 +267,7 @@ lit les trois réflexions et compare ; repli écrit au §13.2.
 
 **Le bloc des données poussées, et la convention de liaison (M10).** La frontière lie trois choses,
 et seulement elles : **les ressources à la liaison 0, les échantillonneurs à la liaison 1, les données
-poussées à la liaison 2** (`gpu.md` §15.64 ligne 4 (c)). Une source n'écrit jamais une liaison
+poussées à la liaison 2** (`gpu.md` amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md) ligne 4 (c)). Une source n'écrit jamais une liaison
 elle-même : elle importe le module Slang du moteur **`t3dd_binding.slang`** (une seule écriture, rangée
 dans `crates/t3dd_shader_build/shaders/`, mise sur le chemin d'import de chaque compilation par la
 chaîne), qui déclare les trois. **Exception nommée** : les shaders d'essai de la frontière
@@ -309,7 +309,7 @@ sous Metal, un `float3` occupe 16 octets : vérifié le 2026-12-14 avec `slangc`
 sa taille ne franchit jamais une frontière de 16 octets, d'où les mêmes décalages partout. La chaîne
 **refuse** tout autre bloc à la préparation, en nommant le champ (`shader_build.push_block_shape`) ;
 la structure Rust générée est identique, son `LAYOUT_HASH` comparé au chargement ; sa taille est le
-`push_bytes` de la description (≤ `gpu.push_data_bytes`, `gpu.md` §15.64 ligne 4 (d)). Les
+`push_bytes` de la description (≤ `gpu.push_data_bytes`, `gpu.md` amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61.md) ligne 4 (d)). Les
 structures plus riches (paramètres de matière, objets de la scène, arguments de noyaux) ne passent pas
 par ce bloc : elles sont **lues par indice** dans des tampons structurés, où la règle scalaire du §3.3
 s'applique (`-fvk-use-scalar-layout` sous Vulkan). La chaîne lit aussi, dans la réflexion de chaque

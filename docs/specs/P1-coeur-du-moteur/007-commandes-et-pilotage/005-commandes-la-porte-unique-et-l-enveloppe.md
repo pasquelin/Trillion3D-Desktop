@@ -27,7 +27,7 @@ toujours une enveloppe. Ordre des contrôles :
    pas, et seulement là (§3.16) ;
 5. la classe est-elle sous confirmation pour cette session ? (`needs_confirmation`,
    §3.9.2) ;
-6. clé de requête (rangée ici, lue plus tôt : juste après la validation des arguments de l'étape 4, avant l'estampille de l'étape 4 et la confirmation de l'étape 5) (un essai à blanc ne la lit pas) : une clé gardée rend son résultat ; une clé en vol rattache l'appel au premier, qui n'est pas rejoué, et le rappel reçoit sa réponse, sauf si un appel l'attend déjà sur sa connexion : il reçoit alors `busy` (amendement 43 point 42) ; une clé inconnue quand toutes les places de la source sont en vol rend `busy` (§3.9.3, §15.42 point 28) ;
+6. clé de requête (rangée ici, lue plus tôt : juste après la validation des arguments de l'étape 4, avant l'estampille de l'étape 4 et la confirmation de l'étape 5) (un essai à blanc ne la lit pas) : une clé gardée rend son résultat ; une clé en vol rattache l'appel au premier, qui n'est pas rejoué, et le rappel reçoit sa réponse, sauf si un appel l'attend déjà sur sa connexion : il reçoit alors `busy` (amendement 43 point 42) ; une clé inconnue quand toutes les places de la source sont en vol rend `busy` (§3.9.3, amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) point 28) ;
 7. mise en file selon la phase, exécution, résultat.
 
 La copie appariée d'une action (`pair_copy`, option `paired-tracks`) n'entre pas par cette
@@ -45,14 +45,14 @@ Format `t3dd.result.v1`, identique sur toutes les surfaces :
 
 | Champ | Sens |
 |-------|------|
-| `status` | `done` (effet appliqué), `unchanged` (rien à faire : l'état valait déjà la cible ; aucun pas, aucun événement, sauf, pour une commande dont la fin est un événement (`WaitOn::Ending`, §15.43 point 2), l'événement qui finit son attente, qui porte la marque « inchangé » : l'appelant qui attend sur l'événement n'attend pas en vain), `failed`, `pending` (travail de fond lancé, ou application différée au-delà de l'attente demandée ; pour une fin par événement, l'invocation, et l'aide nomme la commande qui relit l'issue, §15.43 point 3) |
+| `status` | `done` (effet appliqué), `unchanged` (rien à faire : l'état valait déjà la cible ; aucun pas, aucun événement, sauf, pour une commande dont la fin est un événement (`WaitOn::Ending`, amendement [`043-ce-que-l-hote-des-modules-demande-au-registre`](amendements/043-ce-que-l-hote-des-modules-demande-au-registre.md) point 2), l'événement qui finit son attente, qui porte la marque « inchangé » : l'appelant qui attend sur l'événement n'attend pas en vain), `failed`, `pending` (travail de fond lancé, ou application différée au-delà de l'attente demandée ; pour une fin par événement, l'invocation, et l'aide nomme la commande qui relit l'issue, amendement [`043-ce-que-l-hote-des-modules-demande-au-registre`](amendements/043-ce-que-l-hote-des-modules-demande-au-registre.md) point 3) |
 | `result` | valeur typée selon le schéma de résultat ; pour une écriture : **l'état effectif après application**, relu, jamais la valeur demandée |
 | `error` | `{code, message, hint?, field?, hint_command?, retryable, details}` |
 | `invocation` | numéro d'appel de la session ; `request_key` rendue si fournie |
 | `track`, `applied_at_tick` | la piste et le **numéro de pas** (`TickIndex`) avant lequel la commande a été appliquée (`frame.md` §3.7) ; jamais un indice d'image, qui dépend de l'écran |
 | `stamp` | pour une commande `play = input` seulement (§3.16) : `{player, source, seq, target_tick, origin, late_by, state}` (`seq` : celui de l'émetteur, ou celui que le nœud 1 a posé) ; `late_by` dit de combien de pas l'application a suivi le pas visé (0 en solo) ; `state` vaut `authoritative` (appliquée par le monde qui fait foi : toujours le cas en P1) ou, en P9, `predicted` puis `confirmed` ; `null` pour toute autre commande |
 | `undo` | `{document, step}` si un pas a été poussé ; `null` sinon, et `undoable: false` |
-| `way_back` | pour une commande destructrice (§15.42, point 69) : `{kind: "step"}` ; `{kind: "command", command, args}` (l'appel qui remet ce qui a été retiré, ses arguments relus après application : la copie gardée, la valeur d'avant) ; ou `{kind: "none", reason, loses_work}`, la marque « ne peut pas être annulée » ; le même champ dans le plan d'un essai à blanc ; `null` pour une commande qui n'est pas destructrice |
+| `way_back` | pour une commande destructrice (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), point 69) : `{kind: "step"}` ; `{kind: "command", command, args}` (l'appel qui remet ce qui a été retiré, ses arguments relus après application : la copie gardée, la valeur d'avant) ; ou `{kind: "none", reason, loses_work}`, la marque « ne peut pas être annulée » ; le même champ dans le plan d'un essai à blanc ; `null` pour une commande qui n'est pas destructrice |
 | `job` | identifiant du travail de fond si `pending` |
 | `dry_run` | vrai pour un essai à blanc ; `result` est alors un `Plan` |
 | `warnings` | avertissements typés (par exemple : valeur masquée par une source plus forte, pour `reglages.md`) |
@@ -79,7 +79,7 @@ préfixe. Seul `link.interrupted` appartient au module `link`. Codes généraux 
 | `needs_confirmation` | confirmation humaine requise ; porte un jeton de confirmation |
 | `not_found`, `stale_reference`, `id_conflict` | référence d'objet introuvable, poignée périmée, identifiant demandé déjà pris |
 | `conflict`, `invalid_state` | état incompatible (document modifié par ailleurs, travail déjà fini) |
-| `busy` | file d'entrée pleine, table des demandes en attente pleine, ou trop de confirmations en attente, ou toutes les places de clés de la source en vol (§15.42 point 28), ou un rappel d'une clé dont un appel attend déjà la réponse sur la même connexion (point 42) ; `retryable: true`, délai conseillé dans `details.retry_after_ms` (`command.busy_retry_permille` du pas de la piste) |
+| `busy` | file d'entrée pleine, table des demandes en attente pleine, ou trop de confirmations en attente, ou toutes les places de clés de la source en vol (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) point 28), ou un rappel d'une clé dont un appel attend déjà la réponse sur la même connexion (point 42) ; `retryable: true`, délai conseillé dans `details.retry_after_ms` (`command.busy_retry_permille` du pas de la piste) |
 | `timeout`, `cancelled` | attente bornée dépassée (le travail continue : `pending`) ; annulation prise en compte |
 | `limit_exceeded` | taille de message, nombre d'éléments, budget |
 | `link.interrupted` | le lien avec l'hôte est tombé pendant un appel qui écrit : rappeler avec la même clé de requête |
@@ -88,7 +88,7 @@ préfixe. Seul `link.interrupted` appartient au module `link`. Codes généraux 
 | `internal` | défaut du moteur ; un rapport est écrit au journal |
 
 **Correspondance avec `EngineError` de `core.md`, sans allocation sur la frame**
-(§15.1, qui remplace la première forme : elle nommait un `MessageText` et un
+(amendement [`001-l-accord-avec-core-md-sur-engineerror`](amendements/001-l-accord-avec-core-md-sur-engineerror.md), qui remplace la première forme : elle nommait un `MessageText` et un
 `DetailsRef` que rien ne définissait, et une erreur de près de 200 octets). Une erreur de
 commande **est** l'erreur du moteur : `CommandError(pub EngineError)`, rien de plus, donc la
 même taille (120 octets au plus, sous le seuil du lint `clippy::result_large_err`, `core.md`
@@ -138,7 +138,7 @@ générationnelle), ou attend au plus `wait_ms` (borné par le réglage
 travail tourne sur l'ordonnanceur du moteur (§5), jamais sur un thread à lui. *[Note de l'amendement 87, brouillon, le texte validé ci-dessus inchangé : une précision ;
 le travail de la fédération est un travail du registre et tourne sur l'ordonnanceur ; ce qui attend un
 processus enfant est le transport d'un fournisseur externe, hors du registre et du socle, sur un fil à
-lui, comme le point d'entrée de `t3dd_link` (§15, §15.81, point B13).]*
+lui, comme le point d'entrée de `t3dd_link` (§15, amendement [`081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc`](amendements/081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc.md), point B13).]*
 
 - `job.status`, `job.wait {id, wait_ms}` (attente bornée qui n'est pas un échec : elle
   rend `running` avec sa progression, à rappeler ; elle ne bloque aucun thread, §5),
@@ -151,10 +151,10 @@ lui, comme le point d'entrée de `t3dd_link` (§15, §15.81, point B13).]*
   fin au lieu de « travail inconnu ».
 - Un gestionnaire de travail qui panique ferme son travail en échec (`internal`) : le
   registre répond à l'appelant et rend sa place, comme pour une erreur rendue ; le pas
-  n'est jamais rejoué (accordé par le §15.43 point 8). Ce qu'une reprise de point
+  n'est jamais rejoué (accordé par le amendement [`043-ce-que-l-hote-des-modules-demande-au-registre`](amendements/043-ce-que-l-hote-des-modules-demande-au-registre.md) point 8). Ce qu'une reprise de point
   avait pris (la marque du point, la place réservée, un dossier adopté) est rendu aussi,
   et le lanceur est prévenu sur le fil de la panique, pour lâcher ce qu'il en garde
-  (accordé par le §15.43 point 9, lot `tasks-travaux-panique`, pour l'avis au
+  (accordé par le amendement [`043-ce-que-l-hote-des-modules-demande-au-registre`](amendements/043-ce-que-l-hote-des-modules-demande-au-registre.md) point 9, lot `tasks-travaux-panique`, pour l'avis au
   lanceur, et point 10, lot `commandes-reprise-panique`, pour ce que la reprise rend).
 - **Un travail dont la fin touche le monde ou un module** (`scene.md` §13, point 5 :
   `scene.open` décode en fond, puis applique au document et au monde). La tâche de fond ne
@@ -229,7 +229,7 @@ séquence global, la piste, le numéro de pas et l'invocation qui l'a causé.
   (`resourceSubscriptions`), et un agent suit aussi un sujet par les outils, comme toute
   commande (`tools/call` de `event.subscribe`, puis `event.read` et `event.unsubscribe`,
   classe `observe` : les portées par défaut suffisent), l'abonnement étant celui de la
-  connexion du serveur au moteur et tombant avec elle (§15.73 point 2) ; en HTTP, un
+  connexion du serveur au moteur et tombant avec elle (amendement [`073-s-abonner-par-un-outil-mcp-de-la-classe-observe`](amendements/073-s-abonner-par-un-outil-mcp-de-la-classe-observe.md) point 2) ; en HTTP, un
   flux SSE `GET /v1/events`, décrit dans le manuel UTCP.
 
 ### 3.8 Annulation, journal, rejeu, identité

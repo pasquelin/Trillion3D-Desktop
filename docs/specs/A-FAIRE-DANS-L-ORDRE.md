@@ -51,14 +51,14 @@
 
 ## Écrits hors de l'ordre (passent seulement leur contrôle complet, aucune nouvelle place)
 - [x] [`ecs-L10a`](P1-coeur-du-moteur/340-monde-retour-en-arriere-exact-du-monde) — retour en arrière exact du monde — fusionné le 2026-12-18
-- [x] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-socle-facade-pour-le-monde) — points 1, 3 et 5 de core.md §15.47 : t3dd_ecs::commands::SET s'inscrit dans un hôte — fusionné le 2026-12-18
+- [x] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-socle-facade-pour-le-monde) — points 1, 3 et 5 de core.md amendement [`047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md) : t3dd_ecs::commands::SET s'inscrit dans un hôte — fusionné le 2026-12-18
 - [x] [`frame-joueur-zero`](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero) — joueur 0 de la piste principale — fusionné le 2026-12-18
 - [x] [`editeur-grille-propre`](P3-rendu-3d-editeur-et-personnages/364-editeur-grille-propre) — grille de la vue provisoire — **abandonné** le 2026-12-18 : branche supprimée, la vraie grille passe par la carte graphique
 
 ## Après l'étape 5 — le reste de P1, P2, P3, dans l'ordre du plan (pas encore trié en vagues)
 ### P1 cœur
 - [ ] [`ecs-L8b-valeurs`](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) — le point 1 de ecs.md amendement 52 (les valeurs des commandes du monde en ValueText : enti
-- [ ] [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — points 1 à 7 de commandes.md §15.62 : ValueText (les valeurs d'un type nommé à l'ex
+- [ ] [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — points 1 à 7 de commandes.md amendement [`062-les-valeurs-d-un-type-nomme-a-l-execution-les-mondes-pretes`](P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/062-les-valeurs-d-un-type-nomme-a-l-execution-les-mondes-pretes.md) : ValueText (les valeurs d'un type nommé à l'ex
 - [ ] [`ecs-L12`](P1-coeur-du-moteur/077-monde-fenetre-de-rangs) — la fenêtre de rangs : un paramètre restreint, à son plan, la première requête de son nœud
 - [ ] [`frame-L9`](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) — frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (frame.md amendement 62 point
 - [ ] [`frame-L11`](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) — un nœud de famille redevient parallèle : la part d'un nœud est une fenêtre de rangs de sa
@@ -81,7 +81,7 @@
 - [ ] [`build-liaison-dynamique`](P1-coeur-du-moteur/193-outillage-build-liaison-dynamique) — la liaison dynamique en développement : t3dd_dev_dylib, l'option dev-dynamic d'un jeu, le
 - [ ] [`outils-dependances-publiques`](P1-coeur-du-moteur/195-outillage-controle-dependances-publiques) — le contrôle des dépendances publiques dans les deux sens (public-dep-undeclared, public-de
 - [ ] [`copies-modules`](P1-coeur-du-moteur/211-modules-copies-des-modules) — core-L6, core-L6b
-- [ ] [`horloge-comptee`](P1-coeur-du-moteur/212-socle-horloge-comptee) — neuf le 2026-11-30 (core.md §15.24 point 223 (4)) : un compteur des lectures de Mon
+- [ ] [`horloge-comptee`](P1-coeur-du-moteur/212-socle-horloge-comptee) — neuf le 2026-11-30 (core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 223 (4)) : un compteur des lectures de Mon
 - [ ] [`reglages-borne-fait`](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) — une borne de réglage qui lit un fait est une limite de l'appareil : #[setting(fact_limit(m
 - [ ] [`core-LT`](P1-coeur-du-moteur/218-outillage-sept-passes) — outillage, sept passes (table ci-dessous)
 - [ ] [`core-LT6`](P1-coeur-du-moteur/223-outillage-etape-presence-des-modules) — étape module-presence sur p1-simulation (dont, DEC-136, la marque de l'exemple sans option
@@ -109,12 +109,12 @@
 - [ ] [`vulkan-L1`](P2-fenetre-carte-graphique-et-affichage/295-carte-graphique-vulkan-premier-jeu) — vulkan realisation du premier jeu — pas lancé (conçu sans être mesuré : aucune machine de mesure Vulkan)
 - [ ] [`d3d12-L1`](P2-fenetre-carte-graphique-et-affichage/296-carte-graphique-d3d12-premier-jeu) — d3d12 realisation du premier jeu — pas lancé (conçu sans être mesuré : aucune machine de mesure Windows)
 - [ ] [`metal-L2`](P2-fenetre-carte-graphique-et-affichage/299-carte-graphique-metal-chemin-de-composition) — metal chemin de composition — pas lancé : attend en plus `gpu-L4b` et `metal-pont-image-cible`
-- [ ] [`presentation-L4`](P2-fenetre-carte-graphique-et-affichage/300-affichage-camera-reprojection-hdr) — remis par fenetre-L1 (presentation.md §15.22 point 4) : le profil de sortie d'un éc
+- [ ] [`presentation-L4`](P2-fenetre-carte-graphique-et-affichage/300-affichage-camera-reprojection-hdr) — remis par fenetre-L1 (presentation.md amendement [`022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md) point 4) : le profil de sortie d'un éc
 - [ ] [`presentation-L5`](P2-fenetre-carte-graphique-et-affichage/301-affichage-manuel-de-l-utilisateur) — presentation manuel de l utilisateur — pas lancé : attend `presentation-L3`, `entrees-L2`
-- [ ] [`entrees-L2`](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) — entrees carte et echantillonnage — pas lancé : attend `entrees-L1`, `frame-accroche-entrees`, `commandes-puits-actions` ; contrat des modules : l'heure au point de service : ctx.clock() (core.md §15.24
+- [ ] [`entrees-L2`](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) — entrees carte et echantillonnage — pas lancé : attend `entrees-L1`, `frame-accroche-entrees`, `commandes-puits-actions` ; contrat des modules : l'heure au point de service : ctx.clock() (core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md)
 - [ ] [`entrees-L3`](P2-fenetre-carte-graphique-et-affichage/303-affichage-entrees-manettes-par-gilrs) — gilrs 0.11.2 au Cargo.toml racine ; libudev admise (réponse 5), dite au rapport
 - [ ] [`entrees-L4`](P2-fenetre-carte-graphique-et-affichage/304-affichage-entrees-manettes-natives-windows) — rusty-xinput 1.3.0, admis par cargo deny
-- [ ] [`fenetre-L2`](P2-fenetre-carte-graphique-et-affichage/305-affichage-fenetre-plateformes-prises-en-charge) — remis par fenetre-L1 (presentation.md §15.22 points 3, 4, 8, 16 et 21 (i)) : window
+- [ ] [`fenetre-L2`](P2-fenetre-carte-graphique-et-affichage/305-affichage-fenetre-plateformes-prises-en-charge) — remis par fenetre-L1 (presentation.md amendement [`022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md) points 3, 4, 8, 16 et 21 (i)) : window
 - [ ] [`exemple-L2`](P2-fenetre-carte-graphique-et-affichage/306-affichage-exemple-camera-lue-au-debut-de-l-image) — exemple camera lue au debut de l image — pas lancé : attend `exemple-L1`, `entrees-L2`, `presentation-L2`, `frame-presentation-tardive`
 - [ ] [`exemple-L3`](P2-fenetre-carte-graphique-et-affichage/307-affichage-exemple-rendu-minimal-sans-liaison) — exemple rendu minimal sans liaison fixe — pas lancé : attend `exemple-L2`, `presentation-L4`, `gpu-L7`, `metal-pont-L2`, les premiers lots de `render-graph.md` et `shaders-et-pipelines.md`
 - [ ] [`basse-latence-L1`](P2-fenetre-carte-graphique-et-affichage/308-affichage-basse-latence-outils-des-fabricants) — basse latence outils des fabricants — pas lancé : attend `presentation-L3`, `frame-accroche-entrees`, F31 étendue dans les lots de `gpu.md`, la ligne de la table des modules de `core.md` (
@@ -278,7 +278,7 @@
 - [x] [`ecs-L8`](P1-coeur-du-moteur/065-monde-commandes-et-reglages) — commandes, WorldRead/WorldAccess implémentés, réglages (dont ecs.authority.check ; DEC-236 (P1 cœur)
 - [x] [`ecs-L8b`](P1-coeur-du-moteur/066-monde-commandes-du-monde-deuxieme-partie) — points 2, 3, 4, 5, 6 (a), 8 et 10 de ecs.md amendement 52 (la part du monde ; celle de la (P1 cœur)
 - [x] [`ecs-L8c`](P1-coeur-du-moteur/068-monde-demonstration-de-l-exemple) — la démonstration de l'exemple (demo.move, types et systèmes prédits, écrivains structurels (P1 cœur)
-- [x] [`projet-module-du-jeu`](P1-coeur-du-moteur/071-modules-module-propre-au-jeu) — point 4 de core.md §15.47 : une crate de jeu déclare son propre module dans son man (P1 cœur)
+- [x] [`projet-module-du-jeu`](P1-coeur-du-moteur/071-modules-module-propre-au-jeu) — point 4 de core.md amendement [`047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md) : une crate de jeu déclare son propre module dans son man (P1 cœur)
 - [x] [`tasks-interrupteur-systemes`](P1-coeur-du-moteur/072-ordonnanceur-interrupteur-des-systemes) — vérifiées par git diff --name-only develop...<branche> le 2026-12-09 : doublons-9-en-jeu e (P1 cœur)
 - [x] [`ecs-L8a`](P1-coeur-du-moteur/073-monde-lecture-du-stockage-par-commandes) — la part du stockage lue par les commandes : impl t3dd_command::WorldRead for StorageShare, (P1 cœur)
 - [x] [`ecs-L10`](P1-coeur-du-moteur/075-monde-retour-en-arriere-du-monde) — DEC-136 : tout le code de l'option rollback de la crate (ombre, nœuds de photo, contrôle d (P1 cœur)
@@ -359,11 +359,11 @@
 - [x] [`levee-scene`](P1-coeur-du-moteur/177-scenes-valeurs-en-dur) — t3dd_scene : la déclaration SceneDocumentSettings (9 réglages lus) ; les bornes du format (P1 cœur)
 - [x] [`levee-project`](P1-coeur-du-moteur/178-socle-valeurs-en-dur-du-projet) — t3dd_project : project. dérivé (dépendance t3dd_settings) ; les trois lignes du §9 ; read_ (P1 cœur)
 - [x] [`levee-tooling`](P1-coeur-du-moteur/179-outillage-valeurs-en-dur-des-outils) — xtask, tools/conformity, bench/shared : les refus des outils et des bancs (non comptés : à (P1 cœur)
-- [x] [`build-aux-bornes`](P1-coeur-du-moteur/180-outillage-build-bornes-des-reglages) — tout réglage de build tient à ses deux bornes (workspace.md §15.41, corrigé par l'a (P1 cœur)
+- [x] [`build-aux-bornes`](P1-coeur-du-moteur/180-outillage-build-bornes-des-reglages) — tout réglage de build tient à ses deux bornes (workspace.md amendement [`021-l-etape-build-settings-bornes-des-reglages-de-build`](P1-coeur-du-moteur/008-modules-et-compilation/amendements/021-l-etape-build-settings-bornes-des-reglages-de-build.md), corrigé par l'a (P1 cœur)
 - [x] [`reflect-motifs-a-la-compilation`](P1-coeur-du-moteur/181-monde-motifs-prepares-a-la-compilation) — les motifs de texte préparés à la compilation : chaque motif devient, dans la dérivation o (P1 cœur)
-- [x] [`levee-exemples`](P1-coeur-du-moteur/182-outillage-valeurs-en-dur-des-exemples) — les exemples tiennent la règle n°4 (workspace.md §15.43 point 2) : les dix refus de (P1 cœur)
+- [x] [`levee-exemples`](P1-coeur-du-moteur/182-outillage-valeurs-en-dur-des-exemples) — les exemples tiennent la règle n°4 (workspace.md amendement [`023-retouches-de-levee-tooling-nombres-en-dur`](P1-coeur-du-moteur/008-modules-et-compilation/amendements/023-retouches-de-levee-tooling-nombres-en-dur.md) point 2) : les dix refus de (P1 cœur)
 - [x] [`alloc-option-par-cible`](P1-coeur-du-moteur/183-socle-allocateur-option-par-cible) — le socle compile pour iOS : t3dd_alloc ne prend l'option extended de mimalloc en version 3 (P1 cœur)
-- [x] [`outils-lancer-un-banc`](P1-coeur-du-moteur/184-outillage-lancer-un-banc) — un banc se lance par l'outil, avec ses réglages (workspace.md §15.42 point 2) : la (P1 cœur)
+- [x] [`outils-lancer-un-banc`](P1-coeur-du-moteur/184-outillage-lancer-un-banc) — un banc se lance par l'outil, avec ses réglages (workspace.md amendement [`022-conformite-courte-de-levee-tooling`](P1-coeur-du-moteur/008-modules-et-compilation/amendements/022-conformite-courte-de-levee-tooling.md) point 2) : la (P1 cœur)
 - [x] [`service-sans-boucle-a-vide`](P1-coeur-du-moteur/190-boucle-d-image-service-sans-boucle-a-vide) — les sources du conducteur qui tourne à vide ou ne répond plus, hors de la façade, trouvées (P1 cœur)
 - [x] [`xtask-essais-charge`](P1-coeur-du-moteur/197-outillage-verrous-de-fichier-rendus) — les verrous de fichier de l'outillage sont rendus explicitement à leur destruction, et non (P1 cœur)
 - [x] [`reflect-variantes-par-nom`](P1-coeur-du-moteur/198-monde-variantes-par-nom) — une liste de choix non vide s'écrit dans un réglage par toutes les voies : le lecteur de l (P1 cœur)
@@ -375,10 +375,10 @@
 - [x] [`core-L4`](P1-coeur-du-moteur/204-socle-collections) — crate t3dd_collections entière ; troisième passe : spsc_round_trip_returns_ownership (T-AU (P1 cœur)
 - [x] [`core-L5`](P1-coeur-du-moteur/205-socle-journal) — crate t3dd_journal entière, réveil armé ; seconde passe : sujet facultatif d'un enregistre (P1 cœur)
 - [x] [`core-L6`](P1-coeur-du-moteur/206-socle-modules) — crate t3dd_module entière (dont PresentModule::hosts, DEC-136 ; KnownModule et HostSet son (P1 cœur)
-- [x] [`core-L6b`](P1-coeur-du-moteur/207-socle-porte-des-commandes-des-modules) — le drapeau de la porte des commandes suit l'état du module (core.md §15.24 point 28 (P1 cœur)
-- [x] [`modules-garde`](P1-coeur-du-moteur/208-modules-garde) — neuf (2026-11-30, core.md §15.24 points 189 et 192 ; sur le chemin de la première f (P1 cœur)
-- [x] [`essai-repos-service`](P1-coeur-du-moteur/209-boucle-d-image-essai-service-au-repos) — neuf (2026-11-30, correctif ; core.md §15.24 point 206) : l'essai service_only_loop (P1 cœur)
-- [x] [`journal-reveil-hote`](P1-coeur-du-moteur/210-boucle-d-image-journal-du-reveil-de-l-hote) — neuf (2026-11-30, core.md §15.24 point 205 ; hors du chemin de la première fenêtre) (P1 cœur)
+- [x] [`core-L6b`](P1-coeur-du-moteur/207-socle-porte-des-commandes-des-modules) — le drapeau de la porte des commandes suit l'état du module (core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 28 (P1 cœur)
+- [x] [`modules-garde`](P1-coeur-du-moteur/208-modules-garde) — neuf (2026-11-30, core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) points 189 et 192 ; sur le chemin de la première f (P1 cœur)
+- [x] [`essai-repos-service`](P1-coeur-du-moteur/209-boucle-d-image-essai-service-au-repos) — neuf (2026-11-30, correctif ; core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 206) : l'essai service_only_loop (P1 cœur)
+- [x] [`journal-reveil-hote`](P1-coeur-du-moteur/210-boucle-d-image-journal-du-reveil-de-l-hote) — neuf (2026-11-30, core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 205 ; hors du chemin de la première fenêtre) (P1 cœur)
 - [x] [`core-L7a`](P1-coeur-du-moteur/213-socle-facade-reglages-et-mcp) — le registre de réglages, son application et MCP depuis un hôte sans fenêtre : au démarrage (P1 cœur)
 - [x] [`core-L7b`](P1-coeur-du-moteur/214-socle-reste-de-la-facade) — le reste de la façade (ce que la ligne L7 de core.md §14 tenait hors de core-L7a) : la cré (P1 cœur)
 - [x] [`core-L8`](P1-coeur-du-moteur/216-socle-crate-projet) — crate t3dd_project (logique des project.) ; marque de construction avec l'état des options (P1 cœur)
@@ -390,7 +390,7 @@
 - [x] [`commandes-L2`](P1-coeur-du-moteur/226-commandes-macros-de-declaration) — t3dd_command_macros ; attribut play = input et ses contraintes (DEC-136) ; seconde passe : (P1 cœur)
 - [x] [`commandes-L3`](P1-coeur-du-moteur/227-commandes-liaison-locale) — t3dd_link, ses réglages link. ; Windows : la prise de domaine Unix, la boucle locale TCP e (P1 cœur)
 - [x] [`reglages-ecriture-admin`](P1-coeur-du-moteur/228-socle-reglages-ecriture-reservee-aux-admins) — pour qui n'a pas admin, l'écriture d'un réglage qui accorde des portées, lève une confirma (P1 cœur)
-- [x] [`commandes-sources`](P1-coeur-du-moteur/230-commandes-sources-des-appels) — neuf (2026-11-30, commandes.md §15.42 point 11 ; sur le chemin de la première fenêt (P1 cœur)
+- [x] [`commandes-sources`](P1-coeur-du-moteur/230-commandes-sources-des-appels) — neuf (2026-11-30, commandes.md amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) point 11 ; sur le chemin de la première fenêt (P1 cœur)
 - [x] [`commandes-L4`](P1-coeur-du-moteur/231-commandes-serveur-mcp) — t3dd_mcp ; seconde passe : rmcp = "=3.11.0", McpHost, serveur minimal en plan B, tracepare (P1 cœur)
 - [x] [`commandes-L4d`](P1-coeur-du-moteur/232-commandes-hote-mcp-integre) — un hôte qui sert MCP lui-même : l'option rmcp de t3dd_mcp, allumée par défaut (rmcp, tokio (P1 cœur)
 - [x] [`commandes-L4e`](P1-coeur-du-moteur/233-commandes-vraie-attente-mcp) — une vraie attente par l'hôte qui sert MCP lui-même : une réponse pending qui en annonce un (P1 cœur)
@@ -405,7 +405,7 @@
 - [x] [`commandes-L12`](P1-coeur-du-moteur/245-commandes-frontiere-vue-par-la-boucle) — la frontière vue par la boucle, ce que l'arrêt de frame-L3 demande à t3dd_command : Bounda (P1 cœur)
 - [x] [`commandes-L13`](P1-coeur-du-moteur/246-commandes-changements-de-joueurs) — les changements de joueurs datés d'un groupe : trois entrées publiques de t3dd_command : d (P1 cœur)
 - [x] [`commandes-L14`](P1-coeur-du-moteur/247-commandes-demandes-de-la-boucle) — ce que la boucle demande au registre pour ses commandes : l'état du propriétaire de la fro (P1 cœur)
-- [x] [`commandes-L15`](P1-coeur-du-moteur/248-commandes-fichiers-de-commandes) — les fichiers de commandes.md §15.41 point 1 (P1 cœur)
+- [x] [`commandes-L15`](P1-coeur-du-moteur/248-commandes-fichiers-de-commandes) — les fichiers de commandes.md amendement [`041-la-reprise-de-l-hote-des-modules-les-modules-qui-exigent`](P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/041-la-reprise-de-l-hote-des-modules-les-modules-qui-exigent.md) point 1 (P1 cœur)
 - [x] [`p1-simulation`](P1-coeur-du-moteur/250-outillage-exemple-simulation-p1) — C-9 sur p1-simulation à reglages-L4 (P1 cœur)
 - [x] [`paired-tracks`](P1-coeur-du-moteur/252-boucle-d-image-pistes-appariees-options-de-crates) — options de crates : rollback (t3dd_command, t3dd_ecs, t3dd_frame), replication (t3dd_ecs), (P1 cœur)
 - [x] [`frame-L6`](P1-coeur-du-moteur/253-boucle-d-image-pause-d-un-groupe) — troisième relecture : la pause d'un groupe arrête ses pistes à un pas commun, frame.step a (P1 cœur)

@@ -1,7 +1,7 @@
-# gpu — Frontières non Rust … Les `unsafe` de structure (§15.1, lignes 25 à 27) (partie 3/3)
+# gpu — Frontières non Rust … Les `unsafe` de structure (amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), lignes 25 à 27) (partie 3/3)
 Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
-### Les `unsafe` de structure (§15.1, lignes 25 à 27)
+### Les `unsafe` de structure (amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), lignes 25 à 27)
 
 L'audit des appels natifs ne couvre pas tout l'`unsafe` d'une crate-frontière. Il en reste deux
 sortes, que l'auteur de `metal-pont-L1` a relevées : **ranger les objets natifs dans une table lue
@@ -33,7 +33,7 @@ Pour Vulkan, rien n'est à chercher : une poignée est une valeur, rangée dans 
 - **Les ressources, les tas, les allocateurs de commandes de Metal 4, la couche d'affichage** :
   aucune page lue ne dit leur règle. C'est **non vérifié**, et chaque ligne ci-dessous dit son
   lot.
-- **Relu le 2026-11-27 (§15.2, ligne 17)**, fiches d'Apple : `MTLResource`, `MTLBuffer`,
+- **Relu le 2026-11-27 (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 17)**, fiches d'Apple : `MTLResource`, `MTLBuffer`,
   `MTLHeap`, `MTL4CommandAllocator` et `MTL4ArgumentTable` ne disent rien des fils, et aucun
   n'est déclaré `Sendable` dans l'interface Swift d'Apple ; `MTLCommandQueue`,
   `MTL4CommandQueue` et `MTLFence` le sont, et `CAMetalLayer` aussi ; `NSView` et `UIView` sont
@@ -57,14 +57,14 @@ choisit) des époques et des cases.
 
 | Type enveloppé | Marque | Ce qui tient la règle dans notre code |
 |----------------|--------|---------------------------------------|
-| ressources et objets de création rangés dans la table (tampons, textures, échantillonneurs, pipelines, états de profondeur et de gabarit, fences de Metal 3, structures d'accélération, tampons de commandes indirectes, bibliothèques ; pour `metal-pont-L2` : tas de compteurs, compilateur de Metal 4, archives), **et les tampons et textures que la frontière tient hors de la table** sous la même enveloppe (le tampon de la table de liaison, l'anneau des cases de lecture, la texture neutre, les vues de texture, depuis le §15.7, le tampon que tient un anneau d'envoi, et, depuis les retouches du §15.8 (ligne 19), le tampon neutre) : par lot, la liste de P171 | `Send` et `Sync` (P171) | depuis les workers, rien que des messages qui ne changent pas l'objet (le passer en argument, lire son adresse ou sa longueur). **Un message qui le change part seulement quand l'objet n'est pas partagé**, et le type le prouve : avant sa publication, par `Arc::get_mut` sur l'`Arc` neuf (l'étiquette se pose dans la description de création) ; après son retrait, par `Arc::try_unwrap`. Après la publication, un tel message est refusé par son nom (`gpu.object_shared`) tant que la règle d'Apple n'est pas lue |
+| ressources et objets de création rangés dans la table (tampons, textures, échantillonneurs, pipelines, états de profondeur et de gabarit, fences de Metal 3, structures d'accélération, tampons de commandes indirectes, bibliothèques ; pour `metal-pont-L2` : tas de compteurs, compilateur de Metal 4, archives), **et les tampons et textures que la frontière tient hors de la table** sous la même enveloppe (le tampon de la table de liaison, l'anneau des cases de lecture, la texture neutre, les vues de texture, depuis le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), le tampon que tient un anneau d'envoi, et, depuis les retouches du amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md) (ligne 19), le tampon neutre) : par lot, la liste de P171 | `Send` et `Sync` (P171) | depuis les workers, rien que des messages qui ne changent pas l'objet (le passer en argument, lire son adresse ou sa longueur). **Un message qui le change part seulement quand l'objet n'est pas partagé**, et le type le prouve : avant sa publication, par `Arc::get_mut` sur l'`Arc` neuf (l'étiquette se pose dans la description de création) ; après son retrait, par `Arc::try_unwrap`. Après la publication, un tel message est refusé par son nom (`gpu.object_shared`) tant que la règle d'Apple n'est pas lue |
 | tas (`HeapCreator`) | `Send` seul (P172) | **un seul fil à la fois, par passage de main**. Le tas n'est pas dans la table : aucun worker ne le nomme en encodant, puisque la résidence se pose par ensemble (plancher d'Apple, DEC-241). Créé sur un worker de service, il passe au point de service, qui l'ajoute à l'ensemble de résidence ; il passe ensuite à son seul `HeapCreator`, qui y crée les ressources placées (`&mut`) ; il revient au point de service pour son retrait. Chaque passage est un déplacement (`Send`) : deux fils ne le tiennent jamais en même temps |
-| lot natif (command buffer de Metal 4 et de Metal 3, ses encodeurs, ses descripteurs de passe et d'attache, et le command buffer d'attente de Metal 3) | `Send` seul (P173) | possession : un lot appartient à un worker, puis passe à `SubmitTask`, puis, lâché sans être rendu, à la boîte de retour de sa réserve (§15.8, ligne 32) (règle du guide : un fil à la fois) |
+| lot natif (command buffer de Metal 4 et de Metal 3, ses encodeurs, ses descripteurs de passe et d'attache, et le command buffer d'attente de Metal 3) | `Send` seul (P173) | possession : un lot appartient à un worker, puis passe à `SubmitTask`, puis, lâché sans être rendu, à la boîte de retour de sa réserve (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 32) (règle du guide : un fil à la fois) |
 | allocateur de commandes de Metal 4 | `Send` seul (P174) | `WorkerLocal` et réservoirs : un fil à la fois, par possession |
 | ensemble de résidence | `Send` seul (P175) | changé seulement par `service`, à appelant unique (A13 : non sûr entre fils) |
 | bloc de notification (`RcBlock`) | `Send` seul (P176) | **le fil de veille le possède seul** : il le reçoit à l'ouverture, arme lui-même les notifications (`SubmitTask` lui passe les valeurs par `arm_wake`, §3.11), et le détruit après l'arrêt de l'écouteur et la dernière notification. Rien ne le partage par référence entre fils, donc `Sync` n'est pas demandé ; la fermeture est bornée `Send + Sync + 'static` à sa construction, parce que Metal l'appelle sur la file de distribution de l'écouteur |
 | couche d'affichage et images de la couche | `Send` seul (P177) | la surface n'est pas `Sync` ; les appels de la couche sur le fil principal par le marqueur (P154), le reste sur le fil de présentation ; la couche est déclarée `Sendable` par Apple (lu), l'image à présenter n'a pas de règle écrite |
-| tables d'arguments de Metal 4 | `Send` seul (P179) | une table par genre d'encodeur et par worker, dans `WorkerLocal` : un fil à la fois, par possession ; règle d'Apple non écrite dans la fiche (lue) ; lot `metal-pont-L2`, qui crée les tables *(précisé le 2026-12-02, §15.10 ligne 218 ; écrit par l'architecte, validé par DEC-233 après sa conformité : une réalisation n'a pas d'accès à l'ordonnanceur ; ces tables suivent la règle des réserves d'image, par part, et se reprennent à l'amendement qui tranche la question laissée à `metal-L1`)* |
+| tables d'arguments de Metal 4 | `Send` seul (P179) | une table par genre d'encodeur et par worker, dans `WorkerLocal` : un fil à la fois, par possession ; règle d'Apple non écrite dans la fiche (lue) ; lot `metal-pont-L2`, qui crée les tables *(précisé le 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 218 ; écrit par l'architecte, validé par DEC-233 après sa conformité : une réalisation n'a pas d'accès à l'ordonnanceur ; ces tables suivent la règle des réserves d'image, par part, et se reprennent à l'amendement qui tranche la question laissée à `metal-L1`)* |
 | Direct3D 12 : interfaces de `windows` que la crate ne marquerait pas | selon la même règle : ressources et pipelines `Send` et `Sync` ; listes et allocateurs `Send` seul (P178) | même discipline ; les marques de `windows` : non vérifiées, lot `d3d12-pont-L1` |
 
 **La voie sans aucune marque, écartée par écrit** : garder tout objet Metal sur un seul fil, et
@@ -72,7 +72,7 @@ lui envoyer l'encodage par messages. L'encodage sur tous les cœurs (§3.10) dis
 image se traduirait en série, sur un fil, ce qui est le défaut que ce design corrige (RHI-F3). Et
 il resterait de toute façon une marque `Send` pour passer les lots à la soumission.
 
-**Le contrôle du lien d'affichage, sans marque** (§15.3, ligne 1 ; §3.20 demande 2).
+**Le contrôle du lien d'affichage, sans marque** (amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 1 ; §3.20 demande 2).
 `presentation.md` demande un contrôle `Send + Sync` qui tient le lien pendant que la surface est
 sur un autre fil. Une marque posée par nous n'est pas prise : **la recherche, le 2026-11-28**
 (fiches d'Apple et de docs.rs ; requêtes sans nom de projet) :
@@ -89,7 +89,7 @@ marque `Send` ou `Sync`, puisqu'il ne quitte jamais ce fil. La vue fille d'AppKi
 même table, sans marque (§3.20 demande 1, « qui tient la vue fille »).
 
 **Le délégué du lien d'affichage : la recherche d'une voie sans `unsafe`, le 2026-11-28**
-(§15.3, ligne 6 ; fiches d'Apple et de docs.rs, `Cargo.lock` de la branche du lot ;
+(amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 6 ; fiches d'Apple et de docs.rs, `Cargo.lock` de la branche du lot ;
 requêtes sans nom de projet). Déclarer une classe Objective-C en Rust par `define_class!`
 d'`objc2` 0.6.5 demande des marqueurs `unsafe` (« utiliser cette macro demande d'écrire beaucoup
 de marqueurs `unsafe` », https://docs.rs/objc2/0.6.5/objc2/macro.define_class.html, lue). Les
@@ -119,14 +119,14 @@ La classe est `MainThreadOnly`, sans `Drop` (aucune des règles de `Drop` de la 
 sans méthode de la classe mère redéfinie, sous le nom par défaut de la macro (module, type et
 version de la crate : unique dans le processus, comme la fiche le demande). Ses ivars ne sont que
 des valeurs `Sync` : le drapeau « fini » (atomique partagé), le puits (une `ArrayQueue` d'une
-place dans un `Arc`, depuis le §15.8, ligne 1 ; avant, l'envoi d'un canal borné), le compte
-des images remplacées (`link_replaced`, atomique) et, depuis le §15.4, la poignée du fil de présentation
+place dans un `Arc`, depuis le amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 1 ; avant, l'envoi d'un canal borné), le compte
+des images remplacées (`link_replaced`, atomique) et, depuis le amendement [`004-deux-defauts-que-le-troisieme-controle-de-presentation`](amendements/004-deux-defauts-que-le-troisieme-controle-de-presentation.md), la poignée du fil de présentation
 à réveiller (`std::thread::Thread`, reçue par `DisplayLinkSink`). Le corps de la méthode (§3.20, « le délégué ») n'écrit que
 dans le puits, puis réveille le fil de présentation : aucune allocation, aucun verrou, aucun
 accès à la table (P189).
 
 **Le rendu en deux temps, sans relevé par case** (choix de l'auteur de `metal-pont-L1`, jugé
-exact ; §15.1, ligne 27). Au §3.12 point 6, au lieu de garder dans chaque case les valeurs
+exact ; amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), ligne 27). Au §3.12 point 6, au lieu de garder dans chaque case les valeurs
 soumises de chaque file au moment du nul (objets × files × huit octets), la frontière note
 l'époque `n` lue juste après l'écriture du nul. Elle accepte le rendu quand `K ≥ n`. C'est exact :
 - un lot soumis avant l'écriture du nul a ouvert son jeton avant elle, donc dans une époque

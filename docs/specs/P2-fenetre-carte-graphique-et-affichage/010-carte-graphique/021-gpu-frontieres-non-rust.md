@@ -1,4 +1,4 @@
-# gpu — Frontières non Rust … Les `unsafe` de structure (§15.1, lignes 25 à 27) (partie 1/3)
+# gpu — Frontières non Rust … Les `unsafe` de structure (amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), lignes 25 à 27) (partie 1/3)
 Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
 ### Frontières non Rust
@@ -32,12 +32,12 @@ surface et l'audit de chaque appel natif sont en annexe de ce paragraphe (dossie
 
 | Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
-| `t3dd_metal_bridge` | Metal et QuartzCore, par `objc2-metal` et `objc2-quartz-core` ; sous son option `xr` (visionOS, et macOS 26), les services de composition par `objc2-compositor-services` 0.3.2 (retouches du §15.7 ; dossier sous ce tableau) | 2026-11-27 : `wgpu`, `wgpu-hal`, `objc2-metal` seule, `apple-metal`, `mtl-rs`, `metal` (adresses ci-dessus) | aucune liaison sûre de Metal 4 ; les appels du chemin chaud restent non sûrs dans toutes ; `metal` est déprécié | dessins, lancements, exécution de tampons indirects, engagement de groupes, liaison des tables, copies, lecture et écriture de la mémoire d'un tampon (tranches bornées), création d'une couche à partir d'une poignée de fenêtre, notifications d'événements partagés |
-| `t3dd_vulkan_bridge` | Vulkan, par `tracel-ash` 0.39.5 (DEC-241) ; sous son option `xr`, la session d'un casque par `openxr` 0.22.0 (§15.7, DEC-251 ; le dossier d'`openxr`, ses pistes et ses sources, est sous ce tableau) | 2026-11-27 : `wgpu`, `wgpu-hal`, `vulkano`, `vulkane`, `vulkan-rust`, `ash`, `tracel-ash`, `jay-ash`, `vulkanalia` (adresses ci-dessus) | les couches sûres n'ont pas la tête de chaîne (tas de descripteurs) et suivent les ressources ; toutes les liaisons complètes sont non sûres | toutes les fonctions employées, regroupées par objet |
-| `t3dd_d3d12_bridge` | Direct3D 12 et DXGI, par `windows` ; sous son option `xr`, la session d'un casque par `openxr` 0.22.0 (§15.7 ; même dossier, sous ce tableau) | 2026-11-27 : `wgpu`, `wgpu-hal`, `windows`, `rusty-d3d12`, `oxidx` (adresses ci-dessus) | toutes les méthodes COM sont non sûres ; les enveloppes « sûres » ne le sont que par leur étiquette | idem |
+| `t3dd_metal_bridge` | Metal et QuartzCore, par `objc2-metal` et `objc2-quartz-core` ; sous son option `xr` (visionOS, et macOS 26), les services de composition par `objc2-compositor-services` 0.3.2 (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md) ; dossier sous ce tableau) | 2026-11-27 : `wgpu`, `wgpu-hal`, `objc2-metal` seule, `apple-metal`, `mtl-rs`, `metal` (adresses ci-dessus) | aucune liaison sûre de Metal 4 ; les appels du chemin chaud restent non sûrs dans toutes ; `metal` est déprécié | dessins, lancements, exécution de tampons indirects, engagement de groupes, liaison des tables, copies, lecture et écriture de la mémoire d'un tampon (tranches bornées), création d'une couche à partir d'une poignée de fenêtre, notifications d'événements partagés |
+| `t3dd_vulkan_bridge` | Vulkan, par `tracel-ash` 0.39.5 (DEC-241) ; sous son option `xr`, la session d'un casque par `openxr` 0.22.0 (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), DEC-251 ; le dossier d'`openxr`, ses pistes et ses sources, est sous ce tableau) | 2026-11-27 : `wgpu`, `wgpu-hal`, `vulkano`, `vulkane`, `vulkan-rust`, `ash`, `tracel-ash`, `jay-ash`, `vulkanalia` (adresses ci-dessus) | les couches sûres n'ont pas la tête de chaîne (tas de descripteurs) et suivent les ressources ; toutes les liaisons complètes sont non sûres | toutes les fonctions employées, regroupées par objet |
+| `t3dd_d3d12_bridge` | Direct3D 12 et DXGI, par `windows` ; sous son option `xr`, la session d'un casque par `openxr` 0.22.0 (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md) ; même dossier, sous ce tableau) | 2026-11-27 : `wgpu`, `wgpu-hal`, `windows`, `rusty-d3d12`, `oxidx` (adresses ci-dessus) | toutes les méthodes COM sont non sûres ; les enveloppes « sûres » ne le sont que par leur étiquette | idem |
 
 **Le dossier d'`openxr`, et celui des services de composition** (DEC-083, DEC-086 ; retouches de
-le §15.7). Les trois écrits, recherches faites le 2026-11-29 :
+le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)). Les trois écrits, recherches faites le 2026-11-29 :
 
 - **Ce qui a été cherché.** (1) Une autre liaison d'OpenXR en Rust : crates.io et docs.rs
   (« openxr », « openxr-sys », « openxrs »), et le web (« Rust OpenXR bindings safe wrapper ») ;
@@ -122,9 +122,9 @@ frame, ni au point de service.
 2. **Mémoire visible du processeur.** *Aucune écriture du GPU par un shader* : la frontière
    refuse toute vue modifiable d'une allocation `Upload` ou `Readback` **ou d'un tampon marqué
    « anneau d'envoi », quel que soit son genre** (la règle tient à la région que le processeur
-   écrit, pas au genre de mémoire ; §15.2, ligne 8), ne met jamais leur
+   écrit, pas au genre de mémoire ; amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 8), ne met jamais leur
    adresse dans la table, et refuse un pipeline dont la réflexion écrit par une liaison
-   d'envoi (§3.13). *Écritures du processeur* : par une tranche `&mut [MaybeUninit<u8>]` (§15.5, ligne 4) bornée par la
+   d'envoi (§3.13). *Écritures du processeur* : par une tranche `&mut [MaybeUninit<u8>]` (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 4) bornée par la
    longueur du tampon et par la région que l'anneau a donnée ; deux tranches données ne se
    recouvrent jamais ; la frontière refuse un dépassement ; une région d'envoi n'est jamais
    destination d'une commande : un tampon marqué « anneau d'envoi » est refusé **à sa création**
@@ -160,7 +160,7 @@ frame, ni au point de service.
    l'invariant 1. Le jeu d'appels de chaque objet natif depuis plusieurs fils est celui que
    l'API permet (Metal : un command buffer et ses encodeurs par worker ; les ensembles de
    résidence, que Metal ne protège pas, ne sont changés qu'au point de service, en série).
-   **Ce que contient une case, sans aucun `unsafe` de table** (§15.1, ligne 25) :
+   **Ce que contient une case, sans aucun `unsafe` de table** (amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), ligne 25) :
    - **Metal et Direct3D 12**, dont les objets sont comptés par le système : chaque case est un
      `ArcSwapOption<NativeObject>` de la crate `arc-swap`, à API sûre. La création y range
      l'objet (`store`) avant de publier le rang. L'encodage le lit par `load()`, qui « le plus
@@ -182,12 +182,12 @@ frame, ni au point de service.
      parce qu'aucun worker ne les nomme et qu'un seul fil les tient : les tas (`HeapCreator`),
      l'ensemble de résidence (`service`), les allocateurs de commandes (`WorkerLocal`), les tables
      d'arguments de Metal 4 (`WorkerLocal`) et les blocs de notification (le fil de veille).
-   - **Les règles d'emploi d'`arc-swap` sur le chemin de l'encodage** (§15.1, ligne 28 ;
+   - **Les règles d'emploi d'`arc-swap` sur le chemin de l'encodage** (amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), ligne 28 ;
      source d'`arc-swap` 1.9.5 lu) :
      - **(a) l'amorçage de chaque fil.** Le premier `load()` d'un fil lui crée un nœud, par une
        allocation (`LocalNode::with`, `Box::leak(Box::<Node>::default())`, `src/debt/list.rs`).
        La frontière fait donc ce premier `load()` sur **chaque worker de frame et de service**
-       à la préparation du module (§15.8, ligne 40), hors image, par une tâche d'amorçage lancée une fois sur
+       à la préparation du module (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 40), hors image, par une tâche d'amorçage lancée une fois sur
        chacun (demandée à `ordonnanceur.md`, §13.6). Un worker ajouté en marche est amorcé de
        même avant de recevoir un bloc. Les essais « zéro allocation » de C-2 tournent après cet
        amorçage, et le disent. Le nœud n'est jamais rendu : quand un fil finit, son nœud est
@@ -239,12 +239,12 @@ frame, ni au point de service.
      voie sûre tient l'invariant. Si le banc montre un coût au-delà du bruit, elle ne pourra
      revenir que par un amendement, mesure à l'appui (DEC-086).
 6. **Soumission.** Une file native n'est soumise que par le détenteur du jeton (§3.11). Depuis
-   le §15.8 (ligne 5), le jeton est une boîte d'une place qui tient le tableau de l'appel
+   le amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md) (ligne 5), le jeton est une boîte d'une place qui tient le tableau de l'appel
    natif de la file : le tenir, c'est l'avoir sorti ; rien d'autre ne le partage. Seule une
    soumission le sort : le tableau est réservé à l'ouverture et la création d'une réserve n'y
-   touche plus (§15.8, ligne 36).
+   touche plus (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 36).
    **Tenu par** : la boîte d'une place (une `ArrayQueue` de `crossbeam-queue`), sortie par `pop`
-   et remise par `push` à chaque soumission (avant le §15.8, un drapeau atomique échangé) ;
+   et remise par `push` à chaque soumission (avant le amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), un drapeau atomique échangé) ;
    un appel sans le jeton est refusé (`gpu.queue_busy`).
 7. **Appareil d'origine.** Chaque ouverture d'un appareil, réouverture comprise, reçoit un
    `DeviceId` neuf d'un compteur de 64 bits du processus, jamais réutilisé. Tout ce que la
@@ -254,7 +254,7 @@ frame, ni au point de service.
    `MappedRead`, image de surface. **Chaque appel qui en reçoit un compare d'abord**
    l'identifiant à celui de l'appareil et refuse (`gpu.wrong_device`) : un lot de l'appareil A
    envoyé à la file de B, un rang de A lu dans la table de B, ou un lot gardé d'avant une perte
-   présenté à l'appareil rouvert sont refusés, jamais exécutés. Seul `release` ne refuse pas : il ne touche à rien et rend `Released::Gone` (§15.10 ligne 222 (2)). **Coût** : une comparaison
+   présenté à l'appareil rouvert sont refusés, jamais exécutés. Seul `release` ne refuse pas : il ne touche à rien et rend `Released::Gone` (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 222 (2)). **Coût** : une comparaison
    d'entiers par lot soumis, par jeton, par vérification et par poignée résolue à l'encodage
    (sur le mot que la vérification de génération lit déjà). **Tenu par** : la frontière ;
    essais `wrong_device_is_refused` (deux appareils de référence), `kept_batch_after_reopen_is_refused`.
@@ -279,8 +279,8 @@ séquentiellement cohérentes.
 | abandon d'une case contre écriture par une autre file | la case abandonnée reste `Dropped` jusqu'à ce que la file et la valeur de son ancien écrivain soient atteintes ; aucun nouvel écrivain avant | mot d'état ; compteurs natifs | `dropped_slot_waits_for_its_writer_on_another_queue` |
 | emprunt contre abandon | une case `Borrowed` ne s'abandonne pas ; seule la mort de l'emprunt la libère | type `MappedRead` | `readback_borrow_blocks_writer` |
 | deux soumissions sur une même file native | une seule tient le jeton de soumission ; l'autre passe par la file sans verrou | jeton (invariant 6) | `folded_queue_keeps_semantics` |
-| dépôt de fond contre remise du drapeau (§15.10 ligne 212, écrit le 2026-12-01, validé par DEC-233) | le déposant monte le compte, passe une barrière `SeqCst`, puis tente le drapeau ; le videur rend le drapeau, passe une barrière `SeqCst`, puis relit le compte : l'un des deux voit l'autre, et le déposant qui trouve le drapeau pris demande en plus le service | compte, drapeau, barrières | `a_background_deposit_is_never_left_behind` |
-| nœud de l'image contre videur de fond, présentation contre dépôt d'image, retour du jeton contre videur refusé (§15.10 ligne 212, écrit le 2026-12-01, validé par DEC-233) | le nœud qui trouve le jeton tenu dépose ses lots dans la case de sa région, toujours libre par le rythme des images en vol ; la présentation vide d'abord la file jusqu'au dernier dépôt d'image ; qui rend le jeton passe une barrière, relit le compte, pose la marque de reprise puis tente le drapeau ; le videur refusé rend le drapeau, passe une barrière, puis lit la marque : l'un des deux soumet, sans boucle sur un jeton tenu | jeton, comptes, marque de reprise, barrières | `an_image_finding_the_token_held_waits_for_nothing`, `a_present_never_passes_a_deposited_image`, `a_deposited_image_leaves_when_the_token_is_given_back`, `an_image_deposit_always_finds_its_case` |
+| dépôt de fond contre remise du drapeau (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 212, écrit le 2026-12-01, validé par DEC-233) | le déposant monte le compte, passe une barrière `SeqCst`, puis tente le drapeau ; le videur rend le drapeau, passe une barrière `SeqCst`, puis relit le compte : l'un des deux voit l'autre, et le déposant qui trouve le drapeau pris demande en plus le service | compte, drapeau, barrières | `a_background_deposit_is_never_left_behind` |
+| nœud de l'image contre videur de fond, présentation contre dépôt d'image, retour du jeton contre videur refusé (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 212, écrit le 2026-12-01, validé par DEC-233) | le nœud qui trouve le jeton tenu dépose ses lots dans la case de sa région, toujours libre par le rythme des images en vol ; la présentation vide d'abord la file jusqu'au dernier dépôt d'image ; qui rend le jeton passe une barrière, relit le compte, pose la marque de reprise puis tente le drapeau ; le videur refusé rend le drapeau, passe une barrière, puis lit la marque : l'un des deux soumet, sans boucle sur un jeton tenu | jeton, comptes, marque de reprise, barrières | `an_image_finding_the_token_held_waits_for_nothing`, `a_present_never_passes_a_deposited_image`, `a_deposited_image_leaves_when_the_token_is_given_back`, `an_image_deposit_always_finds_its_case` |
 | écriture du processeur dans l'anneau d'envoi contre lecture par le GPU | le GPU ne fait que lire (vues modifiables refusées) : au pire une valeur fausse, que l'anneau empêche en ne rendant une région qu'après son compteur | invariant 2 | `upload_memory_refuses_writable_view` |
 | fenêtre retirée par le système (Android) contre appel sur la surface | la surface est détruite avant que la main revienne au système ; un appel sur une poignée indisponible est refusé | possession ; `presentation.md` | `surface_owns_its_window` et l'essai de `presentation.md` |
 | perte de l'appareil contre rendu | les valeurs soumises ne sont plus atteintes : `K` n'avance plus, aucun objet n'est libéré, ce qui est sûr ; la mémoire revient à la destruction de l'appareil **si l'API permet de détruire sans attendre le GPU** (non vérifié, voir plus bas), sinon à la fin du processus | `K` | `device_lost_reopens_modules` |

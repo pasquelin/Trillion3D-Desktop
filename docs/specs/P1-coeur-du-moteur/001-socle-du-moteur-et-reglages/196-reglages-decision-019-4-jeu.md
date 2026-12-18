@@ -1,7 +1,7 @@
 # reglages — amendement 19, suite 4
 Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
 
-*[Note d'un amendement brouillon, le texte validé ci-dessus inchangé : `commandes.md`, §15.93 (de `commandes-L6`, brouillon, à valider, DEC-233), points 22 (f) et 28 (exception de fichiers nommée) — le point « jeu » est écrit et lit les déclarations du jeu, mais un jeu n'inscrit que les ensembles de ses hôtes : la jointure du point 59 (c) reste non bloquante, ses constantes non jointes dans `unverified_setting_constants`, jusqu'à ce que `core-LT6` donne les déclarations de tous les ensembles (`every_set`, que `constants_point` prend ; le contrôle lui passe `None` d'ici là). Elle échouera alors pour une constante qu'aucune déclaration ne joint.]*
+*[Note d'un amendement brouillon, le texte validé ci-dessus inchangé : `commandes.md`, amendement [`093-l-outil-t3dd-tel-que-la-premiere-passe-de-commandes-l6`](../007-commandes-et-pilotage/amendements/093-l-outil-t3dd-tel-que-la-premiere-passe-de-commandes-l6.md) (de `commandes-L6`, brouillon, à valider, DEC-233), points 22 (f) et 28 (exception de fichiers nommée) — le point « jeu » est écrit et lit les déclarations du jeu, mais un jeu n'inscrit que les ensembles de ses hôtes : la jointure du point 59 (c) reste non bloquante, ses constantes non jointes dans `unverified_setting_constants`, jusqu'à ce que `core-LT6` donne les déclarations de tous les ensembles (`every_set`, que `constants_point` prend ; le contrôle lui passe `None` d'ici là). Elle échouera alors pour une constante qu'aucune déclaration ne joint.]*
 
 Réglages ajoutés au §9 par les points 19 et 22 :
 

@@ -34,19 +34,19 @@ render graph.
 
 **Anneau d'envoi** (EX-16, RHI-F15). Par image en vol, une région linéaire de
 `gpu.upload.bytes_per_image` octets en `Upload` (ou `DeviceVisible`). Un enregistreur y prend
-ses octets exacts par la réalisation (`upload_write`, ligne 110 du §15.10), le décalage aligné sur `GpuLimits::upload_align_bytes`, sans verrou ; aucun morceau n'est gardé d'un envoi à l'autre ; il écrit dans sa
+ses octets exacts par la réalisation (`upload_write`, ligne 110 du amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md)), le décalage aligné sur `GpuLimits::upload_align_bytes`, sans verrou ; aucun morceau n'est gardé d'un envoi à l'autre ; il écrit dans sa
 tranche, le temps du rappel, sans plus rien partager. La région revient quand le compteur de l'image est atteint.
-**Dans la frontière** (§15.5, ligne 4) : l'anneau est un `UploadRing`, un tampon marqué
+**Dans la frontière** (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 4) : l'anneau est un `UploadRing`, un tampon marqué
 « anneau d'envoi » (F6) coupé en régions, une par image en vol ; le pointeur de la mémoire est lu
 une fois à la création par `contents()` et gardé dans un `AtomicPtr<u8>` de l'anneau (aucune marque
 **neuve**, aucun message par tranche : l'anneau tient son tampon en vie, pour que le pointeur reste
 valide même si l'appelant rend la case de la table, sous l'enveloppe des tampons de la frontière et
-donc sous la marque P171, dont la liste le nomme depuis le §15.7 ; aucun message n'est envoyé à
+donc sous la marque P171, dont la liste le nomme depuis le amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md) ; aucun message n'est envoyé à
 ce tampon depuis les workers) ; `begin_region(&self, device: &BridgeDevice,
 region, after: Option<NativeWait>)` ouvre une région seulement quand la valeur `after` est
 atteinte, lue sur le compteur de sa file dans l'appareil, sinon rend `RegionOutcome::NotYet` sans
-attendre et sans rien changer (P32 ; ouverte : `RegionOutcome::Opened` ; §15.6) ;
-`upload_slice(&self, region, bytes) -> Result<UploadSlice<'_>, UploadFull>` compte d'abord la tranche vivante dans le mot de sa région (une comparaison-échange qui ne réussit que sur une région ouverte ; §15.10, lignes 110, 116 et 162), puis la prend par
+attendre et sans rien changer (P32 ; ouverte : `RegionOutcome::Opened` ; amendement [`006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1`](amendements/006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1.md)) ;
+`upload_slice(&self, region, bytes) -> Result<UploadSlice<'_>, UploadFull>` compte d'abord la tranche vivante dans le mot de sa région (une comparaison-échange qui ne réussit que sur une région ouverte ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md), lignes 110, 116 et 162), puis la prend par
 **une comparaison-échange** sur la position de la région, qui n'avance que si la tranche tient
 (`gpu.upload_full` sinon, la position inchangée et le compte redescendu) ; la fin de la tranche redescend le compte : trois écritures atomiques par tranche, sans message, allocation ni verrou ; chaque région tient sa ligne de cache (`CachePadded`, amendement 10, ligne 162) ; elle rend un `UploadSlice` (`bytes(&mut self) ->
 &mut [MaybeUninit<u8>]`, `offset(&self) -> u64`, son décalage dans le tampon) d'octets **non
@@ -58,21 +58,21 @@ vers une texture, un décalage multiple de la taille d'un pixel, ou d'un bloc po
 compressé, fiche `copy(from:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:to:…)`,
 déjà tenue par la frontière ; leur **plus petit commun multiple** est **calculé** sur la table des
 formats que la frontière admet, jamais écrit : 16 octets aujourd'hui, où toutes ces tailles sont des
-puissances de deux, sans que la fonction constante le suppose ; retouches du §15.8, ligne 26) ; un seul `unsafe`, P190. Coût : au
+puissances de deux, sans que la fonction constante le suppose ; retouches du amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 26) ; un seul `unsafe`, P190. Coût : au
 plus `UPLOAD_SLICE_ALIGNMENT` − 4 octets de bourrage de plus par tranche (12 aujourd'hui), aucune opération de plus. Vulkan suit la même règle
 (décalage multiple de la taille d'un bloc de texels ; règles non relues ici, lot `vulkan-pont-L1`) ;
 Direct3D 12 demande un décalage multiple de 512 octets pour la source d'une copie vers une texture,
 sauf quand l'appareil dit porter les copies sans cette contrainte (*Uploading texture data through
 buffers*, Microsoft, lue le 2026-11-29) : une seule valeur pour toutes les tranches y perdrait
 jusqu'à 511 octets par petite tranche, et sa frontière prendra l'alignement par sorte de tranche, à
-son lot (`d3d12-pont-L1`). Pourquoi pas un ajout atomique (§15.6) : un ajout refusé
+son lot (`d3d12-pont-L1`). Pourquoi pas un ajout atomique (amendement [`006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1`](amendements/006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1.md)) : un ajout refusé
 avance la position quand même, et des refus répétés, de tailles données par l'appelant, la
 feraient boucler jusqu'à recouvrir une tranche vivante ; la preuve de P190 serait alors bornée par
 le nombre de fils, pas exacte. Coût par tranche : une lecture atomique du pointeur, une
-comparaison-échange sur la position (plus, seulement sous concurrence), une comparaison, et le compte de la tranche dans le mot de sa région, puis sa descente (§15.10, ligne 162) : trois écritures atomiques et trois lectures en tout ; aucun message, aucune
+comparaison-échange sur la position (plus, seulement sous concurrence), une comparaison, et le compte de la tranche dans le mot de sa région, puis sa descente (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md), ligne 162) : trois écritures atomiques et trois lectures en tout ; aucun message, aucune
 copie ; la forme « lecture, puis ajout » ne revient que si `bench/gpu-enregistrement` (tranches
 prises par tous les workers) la montre plus rapide au-delà du bruit, avec sa preuve écrite.
-**Règle de sûreté, posée sur la région et non sur le genre de mémoire** (§15.2, ligne 8 ;
+**Règle de sûreté, posée sur la région et non sur le genre de mémoire** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 8 ;
 §10 invariant 2, P30) : aucune région qu'une tranche du processeur peut écrire n'est jamais
 destination d'une écriture de la carte, où que vive l'anneau (`Upload` ou `DeviceVisible`). La
 frontière la tient ainsi :
@@ -90,11 +90,11 @@ Un tampon `DeviceVisible` non marqué ne donne jamais de tranche : la carte peut
 `device_visible_upload_ring_refuses_gpu_writes` (un anneau en `DeviceVisible` : création avec
 un usage d'écriture refusée ; copie vers lui et vue modifiable refusées).
 Région pleine : `gpu.upload_full`, avec la taille demandée et la place restante ; jamais de
-croissance pendant une image ; la région s'agrandit au point de service suivant, comptée, hors de la fenêtre de C-2, sous le budget (§15.10 ligne 232) ; un changement de l'anneau que la réalisation refuse est compté (`upload.switch_refused`) et réessayé au point suivant *(§15.10 ligne 235, écrit par l'architecte, validé par DEC-233 après deux lectures de sa conformité, ses écarts versés)*.
+croissance pendant une image ; la région s'agrandit au point de service suivant, comptée, hors de la fenêtre de C-2, sous le budget (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 232) ; un changement de l'anneau que la réalisation refuse est compté (`upload.switch_refused`) et réessayé au point suivant *(amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 235, écrit par l'architecte, validé par DEC-233 après deux lectures de sa conformité, ses écarts versés)*.
 
 **Tampons à plages** (T-ANI-11). `RangeBuffer` : un tampon `Device` durable, découpé en plages
 par le même allocateur ; on y écrit des différences par l'anneau d'envoi. Une plage
-inchangée n'envoie rien. Une zone que l'image ne tient pas part en morceaux, sur plusieurs images, après les autres zones marquées ; aucune taille de plage n'est refusée (§15.10 ligne 165). Une plage coûte 72 octets de mémoire du processeur pour son envoi, en deux zones, celle qui part et la zone neuve, si bien que sa fin part toujours (ligne 178), plus ses deux nœuds et la copie de ses octets (ligne 166). C'est la forme des tampons persistants du skinning et des foules.
+inchangée n'envoie rien. Une zone que l'image ne tient pas part en morceaux, sur plusieurs images, après les autres zones marquées ; aucune taille de plage n'est refusée (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 165). Une plage coûte 72 octets de mémoire du processeur pour son envoi, en deux zones, celle qui part et la zone neuve, si bien que sa fin part toujours (ligne 178), plus ses deux nœuds et la copie de ses octets (ligne 166). C'est la forme des tampons persistants du skinning et des foules.
 
 **Budget et pression.** Le budget se lit (Metal : taille de travail recommandée et taille
 allouée ; Direct3D 12 : `QueryVideoMemoryInfo` et sa notification ; Vulkan :
@@ -102,14 +102,14 @@ allouée ; Direct3D 12 : `QueryVideoMemoryInfo` et sa notification ; Vulkan :
 (et sur l'avis de Direct3D 12, qui réveille le point de service ; Vulkan et Metal n'ont pas
 d'avis : une lecture par point de service, une requête au pilote), et se publie (`gpu.memory.budget_bytes`, republié par le point de service du module à chaque budget neuf lu, second temps de `gpu-L2`, amendement 10 ligne 191). La pression
 (`normal`, `warning`, `critical`) se classe par deux seuils réglables ; elle émet
-`gpu.memory.pressure_changed` (déclaré et émis quand `modules-garde` est fusionné ; d'ici là, la pression se lit dans `gpu.memory.status` ; §15.10 ligne 192) ; à `critical`, le point de service rend les blocs de tas vides.
+`gpu.memory.pressure_changed` (déclaré et émis quand `modules-garde` est fusionné ; d'ici là, la pression se lit dans `gpu.memory.status` ; amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 192) ; à `critical`, le point de service rend les blocs de tas vides.
 Direct3D 12 : l'éviction ne vise que des tas que leur propriétaire a marqués « évinçables »
 (le chargement progressif, P4) ; un `MakeResident` qui échoue refuse l'envoi et le dit (§3.2
 P-15). Éviction, retour en résidence et priorité de mémoire (Vulkan, quand l'extension est
 lue) passent par la fonction F20, au point de service : un tas n'est évincé qu'une fois atteinte
 la dernière valeur qui l'emploie, et rendu résident avant toute soumission qui le nomme (P151).
 
-**Sous Metal, une ressource n'est nommée qu'une fois résidente** (§15.2, ligne 11 ;
+**Sous Metal, une ressource n'est nommée qu'une fois résidente** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11 ;
 P180). Un command buffer de Metal 4 ne rend rien résident de lui-même (ses encodeurs n'ont plus
 les méthodes de résidence : un ensemble posé sur la file ou le command buffer les remplace,
 *Understanding the Metal 4 core API*, lu) ; sous Metal 3, la règle de l'accès par
@@ -129,7 +129,7 @@ command buffer « quand vous le validez » (fiche `MTLResidencySet`, lue le 2026
   « prête », lu à part, coûterait une lecture `Acquire` par objet lu : écarté. `bench/prep-gpu-liaison`
   (B-GPU-1) chiffre la lecture de la table avec ce bit. Essai
   `own_allocation_is_named_from_the_next_image`. **Ce qui entre, et quand le bit se lève**
-  (§15.8, ligne 8) : entre dans l'ensemble **tout objet publié depuis le point de service
+  (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 8) : entre dans l'ensemble **tout objet publié depuis le point de service
   d'avant dont la case tient encore l'objet**, vivant **ou déjà en retrait** : une vue peut tenir
   une ressource retirée avant son premier point de service (P13, §3.12 point 5), et un rendu ne
   peut pas précéder ce point, puisqu'il attend `K ≥ r` ; le bit « prête » n'est levé que sur ce
@@ -141,15 +141,15 @@ command buffer « quand vous le validez » (fiche `MTLResidencySet`, lue le 2026
 - **une vue** (F7) n'écrit sa case que si sa ressource est prête. Sinon, la case est réservée :
   elle garde **la vue neutre** qu'elle tient depuis son dernier rendu (§3.12 point 6), ou depuis
   l'ouverture pour une case jamais servie (F2 remplit toute la table de la vue neutre, une fois,
-  hors image ; §15.2), si bien
+  hors image ; amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md)), si bien
   qu'un shader qui lit cet indice pendant l'image lit la texture neutre, jamais une ressource non
-  résidente (une vue de tampon n'attend jamais : point suivant, §15.8) ; elle est posée sur une pile sans verrou chaînée dans les métadonnées
+  résidente (une vue de tampon n'attend jamais : point suivant, amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md)) ; elle est posée sur une pile sans verrou chaînée dans les métadonnées
   des cases elles-mêmes (rien ne s'alloue), que le point de service **prend entière en un seul
   échange** (aucune case ne peut revenir sous un ancien sommet : pas de problème ABA) ; il écrit
   chaque case juste après la validation qui rend sa ressource résidente (la vue retient sa
   ressource, P13 et §3.12 point 5). L'appelant n'a rien à refaire. Essai
   `view_case_waits_for_residency`.
-- **la valeur neutre a la sorte de la vue** (§15.8, ligne 9). Une case de texture vide
+- **la valeur neutre a la sorte de la vue** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 9). Une case de texture vide
   tient l'identifiant de la **texture neutre** ; une case de tampon vide tient l'adresse du
   **tampon neutre** : un tampon de l'appareil, de son allocation propre, créé à l'ouverture avec la
   table, de `gpu.bind.neutral_buffer_bytes` octets (§9), **mis à zéro par sa création** (fiche
@@ -171,7 +171,7 @@ command buffer « quand vous le validez » (fiche `MTLResidencySet`, lue le 2026
   créé à part, le même que pour le nommer (ci-dessous) ; `t3dd_gpu` rend `GpuError::NotResidentYet`
   (rien de pris : ni case, ni compte), le point de service suivant valide l'ensemble et demande
   l'image suivante, et l'appelant refait la vue quand `buffer_state` dit `Ready`, une image plus
-  tard (retouches du §15.8, ligne 18). **La règle est commune** : une vue de tampon ne se
+  tard (retouches du amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 18). **La règle est commune** : une vue de tampon ne se
   crée que sur un tampon `Ready`. Vulkan : tout tampon est toujours `Ready`, le refus n'y vient
   jamais. **Direct3D 12** : un tampon d'un tas évincé est `AwaitingResidency` (§4, P151) ; sa vue est
   refusée de même, par le même code, avant tout appel natif, et l'appelant la refait quand
@@ -197,13 +197,13 @@ command buffer « quand vous le validez » (fiche `MTLResidencySet`, lue le 2026
   l'ouverture, une allocation de `gpu.bind.neutral_buffer_bytes` là où le tampon neutre est créé. Essais
   `buffer_view_case_holds_the_neutral_buffer` et `buffer_view_on_a_buffer_not_ready_is_refused`.
 
-**Ce que voit l'appelant, et pourquoi le délai reste** (§15.2, ligne 11). Sous Metal, une
+**Ce que voit l'appelant, et pourquoi le délai reste** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11). Sous Metal, une
 ressource **de son allocation propre** (au-delà de `gpu.heap.dedicated_min_bytes`) n'est
 nommable qu'après le point de service qui l'a rendue résidente ; avant, la commande qui la
 nomme est sautée et comptée (`gpu.not_resident_yet`, publié par `gpu.status`), jamais un accès
 invalide ; une vue de texture sur elle réserve sa case, qui tient la texture neutre jusqu'à ce
 point ; une vue de tampon sur elle est refusée (`gpu.not_resident_yet`, rien de pris), et
-l'appelant la refait quand `buffer_state` dit `Ready` (ci-dessus ; retouches du §15.8,
+l'appelant la refait quand `buffer_state` dit `Ready` (ci-dessus ; retouches du amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md),
 ligne 18). Les ressources placées dans un tas, dont toutes les ressources transitoires du graphe
 de rendu, n'ont aucun délai. Vulkan n'en a pas ; Direct3D 12 n'en a que pour une ressource d'un tas
 évincé, jusqu'au point de service qui le rend résident (P151).
@@ -236,7 +236,7 @@ vidé sous le jeton de soumission, qui lève tout). D'ici sa réponse :
   lecture du mot d'état, par F11 `is_ready`) ; sous Vulkan et le backend de référence, toujours
   `Ready` ; sous Direct3D 12, `AwaitingResidency` pour une ressource évincée, jusqu'au point de
   service qui la rend résidente (P151) ; méthode `DeviceBackend::is_ready` de chaque réalisation ;
-- **le point de service est demandé, puis l'image suivante** (§15.2, ligne 11) :
+- **le point de service est demandé, puis l'image suivante** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11) :
   - une création de son allocation propre sous Metal **demande le point de service** qui la
     rendra prête, comme une destruction le fait (§3.12 point 4) : `t3dd_gpu` réveille le
     conducteur par son `WakeHandle` (une écriture, sans verrou ni allocation), qui fait un point
@@ -245,7 +245,7 @@ vidé sous le jeton de soumission, qui lève tout). D'ici sa réponse :
   - **le point de service qui rend prête au moins une ressource créée depuis le précédent demande
     l'image suivante**, que la ressource ait été nommée ou non, par la demande d'image du système
     que `frame.md` écrit à son amendement 13, point 91 : **`ImageRequestHandle::request_all()`**,
-    appelée **au plus une fois par point de service** qui a rendu une ressource prête (§15.3, ligne 5). Le module `gpu` reçoit la poignée à son installation, hors image
+    appelée **au plus une fois par point de service** qui a rendu une ressource prête (amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 5). Le module `gpu` reçoit la poignée à son installation, hors image
     (`FrameConductor::image_requests`), et la garde dans son `GpuDevice` ; c'est `gpu-L3` qui
     l'appelle, au point de service, et le lot `frame-demande-image` qui l'écrit se fusionne avant
     lui. Une image qui a sauté une commande, montré la vue neutre, ou attendu l'état `Ready`, est

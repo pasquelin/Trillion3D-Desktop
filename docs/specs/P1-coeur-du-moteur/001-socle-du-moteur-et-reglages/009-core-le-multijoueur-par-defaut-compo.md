@@ -86,7 +86,7 @@ le monde qui fait foi corrige les clients, qui n'ont donc pas à calculer au bit
 Ce que l'option **garantit**, pour tout ce qui passe par `t3dd_math` : les fonctions
 transcendantes (sinus, cosinus, tangente, arc sinus, arc cosinus, arc tangente et `atan2`,
 exponentielle, logarithme, puissance…) par une implémentation portable, **la crate `libm`**
-(§15.1 ; la voie `libm` de §3.11.1, ligne « mêmes résultats d'une machine à l'autre »),
+(amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) ; la voie `libm` de §3.11.1, ligne « mêmes résultats d'une machine à l'autre »),
 jamais celle du système : glam la prend par son option `libm` (qui tire `libm` sans ses options,
 donc sans le chemin propre à une architecture), et `t3dd_math` l'appelle en direct pour ses
 fonctions à lui. Ses seules routines propres à une architecture (`sqrt`, `fma`, `rint`) rendent

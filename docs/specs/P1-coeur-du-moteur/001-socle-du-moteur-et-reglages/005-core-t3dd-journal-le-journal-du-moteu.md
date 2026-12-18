@@ -14,7 +14,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
 
 - Un **site** de journal est statique : niveau, canal, texte de format, fichier, ligne ; la
   macro `journal!` le crée une fois par endroit du code. Il porte aussi **son rang dans la
-  table des sites**, une valeur atomique à zéro tant qu'il n'en a pas (§15.1). Le rang
+  table des sites**, une valeur atomique à zéro tant qu'il n'en a pas (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md)). Le rang
   est donné **par le service, au premier rangement d'un de ses enregistrements dans
   l'historique** : le service est le seul écrivain de l'historique, il lit le rang, et s'il vaut
   zéro, il ajoute le site à la table (un tableau en ajout seul, `boxcar`, lu sans verrou) et
@@ -32,7 +32,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
 - **Un enregistrement retenu** fait 128 octets, **une taille fixée par son format** : un
   en-tête de 24 octets (instant `Nanos`, site, thread, marques) et 104 octets
   d'arguments encodés par `EncodedArgs` (§3.3) — **12 places** de 8 octets et leurs étiquettes
-  (§15.1 : la première forme annonçait 13 valeurs, sans place pour leurs étiquettes) :
+  (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) : la première forme annonçait 13 valeurs, sans place pour leurs étiquettes) :
   12 valeurs (entiers, flottants, booléens, handles, `NameId`, durées, instants), ou un texte
   de 95 octets au plus, copié jusqu'à la place restante et marqué tronqué ; un texte statique
   se copie comme les autres. **Deux formes du même enregistrement** : dans l'anneau de
@@ -49,7 +49,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   Aucune ligne de cache n'est partagée entre deux écrivains, aucune boucle de
   compare-et-échange. Plein, l'anneau **perd l'enregistrement nouveau** et compte la perte,
   par niveau, sans jamais bloquer.
-- **L'instant d'un enregistrement vient de `MonotonicClock`** (§15.2, DEC-228). Le
+- **L'instant d'un enregistrement vient de `MonotonicClock`** (amendement [`002-ce-que-la-compilation-de-core-l1-a-trouve`](amendements/002-ce-que-la-compilation-de-core-l1-a-trouve.md), DEC-228). Le
   service **fusionne les anneaux de tous les fils par instant** (ci-dessous), et un lecteur trie
   et filtre l'historique par instant : c'est une comparaison entre fils, la seule que l'horloge
   rapide ne tient pas. La première forme du design faisait lire `quanta` à l'écrivain, à chaque
@@ -138,7 +138,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   nombre d'écrivains ; un journal vide ne réveille rien : **zéro réveil par seconde au
   repos**. **Ce qui porte le réveil à la couche 0** : le journal (couche 0) ne dépend pas de
   `t3dd_frame`. Il garde lui-même la valeur « réveil armé » (une valeur atomique alignée, à
-  lui) et un `std::task::Waker`, type de la bibliothèque standard, posé par chaque hôte qui se lance et retiré à son arrêt (§15.24 point 205) ; la première fois au démarrage
+  lui) et un `std::task::Waker`, type de la bibliothèque standard, posé par chaque hôte qui se lance et retiré à son arrêt (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 205) ; la première fois au démarrage
   par la façade (`hold_idle_waker` à la première étape, puis `IdleWakerHold::set_waker`), qui le construit depuis le `WakeHandle` de `frame.md`. Le
   conducteur arme et désarme par les crochets de service que la façade implémente
   (`ServiceHooks`, §3.7, étape 8), qui appellent `arm_idle_wake` et `disarm_idle_wake` du
@@ -289,19 +289,19 @@ appartenir à un seul module de l'annuaire ou au socle, sinon le démarrage éch
 
 **L'état des modules d'un hôte** (même entrée 7). Les modules présents forment une table
 fixée au démarrage ; l'état de chacun (éteint, allumé, en transition) est un octet atomique,
-écrit par l'hôte seul et lisible sans verrou à chaque appel de commande (§15.24
+écrit par l'hôte seul et lisible sans verrou à chaque appel de commande (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md)
 point 265). Chaque changement d'état et sa cause
 (défaut du projet, profil de l'hôte, commande et son numéro d'invocation, besoin d'une
 scène) entre dans l'historique des modules, un `SequencedRing` de
 `module.history_records` enregistrements (§9) lu par `module.list_changes`, où un
 enregistrement porte le **rang** du module dans la table des modules présents, jamais son nom
-(§15.1, §3.4), et émet
+(amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md), §3.4), et émet
 `module.started` ou `module.stopped`. Ce que l'hôte décide de chaque demande d'allumage ou
 d'extinction (les modules basculés, les requérants d'un refus, la capacité et la raison d'un
 blocage, « rien à faire ») et sa réponse sont tenus par la place de la demande jusqu'à ce que la
 réponse finale de la commande les lise, et copiés à la réponse dans un second anneau, celui des
 issues (`module.switch_outcomes_kept` enregistrements), écrit par l'hôte seul, que relit
-`module.get_switch_outcome` (§15.24 points 265, 267 et 269).
+`module.get_switch_outcome` (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) points 265, 267 et 269).
 
 Contrôles ajoutés à `crate-graph` (amendement de `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, lot
 d'outillage de P1, §14) :

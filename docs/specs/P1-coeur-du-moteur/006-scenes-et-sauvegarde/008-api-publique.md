@@ -158,7 +158,7 @@ pub fn write_save(photo: &SavePhoto, ctx: &mut PersistCtx<'_>, target: &SaveTarg
 // SceneError gains: CellDeltaBaseChanged, LiteralTextRefused(SourceSpot), SaveNewerThanGame { file: u32, game: u32 }
 ```
 
-**Précision A2.1.** `DocumentId`, `Revision` et `StepNumber` sont définis dans `t3dd_command` (`commandes.md` §15.3, point 9) ; `t3dd_scene` les reprend de là (DEC-233).
+**Précision A2.1.** `DocumentId`, `Revision` et `StepNumber` sont définis dans `t3dd_command` (`commandes.md` amendement [`003-ce-que-commandes-l1-a-precise`](../007-commandes-et-pilotage/amendements/003-ce-que-commandes-l1-a-precise.md), point 9) ; `t3dd_scene` les reprend de là (DEC-233).
 
 **Précision A4.1.** le descripteur du module est `t3dd_scene::MODULE: ModuleDefinition` à la racine de la crate (le nom que la liste générée de `core.md` §3.6 attend), hôtes `editor`, `tool`, `game`, `server` ; il remplace `SCENE_MODULE: PresentModule`
 
