@@ -91,7 +91,7 @@ choisira `niveaux-de-rendu`) :
 | `upscale.history.format` | R11G11B10 | R11G11B10 | R11G11B10 | R11G11B10 | RGBA16F |
 | `upscale.history.weight_cap` | 8 | 12 | 16 | 16 | 24 |
 | `upscale.history.read` | bilinéaire | bilinéaire | bicubique | bicubique | bicubique |
-| `upscale.translucency.mode` | `merged` | `merged` | `separate` | `separate` | `separate` |
+| `upscale.translucency.mode` (décision DEC-360) | `merged` | `merged` | `separate` | `separate` | `separate` |
 | `upscale.thin.enabled` | non | non | oui | oui | oui |
 | `upscale.vendor.memory_budget_mib` | 0 | 0 | 0 | 0 | 0 |
 
@@ -218,7 +218,7 @@ matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mes
 | `upscale.kernel.sigma_fill` | flottant | 1,0 ; à mesurer B1, B4 | 0,5 à 4 | pixels de sortie | moteur, projet | immédiat | — |
 | `upscale.reject.strength` | flottant | 1,0 ; à mesurer B4 | 0 à 2 | — | moteur, projet | immédiat | — |
 | `upscale.depth.tolerance` | flottant | 1,0 ; à mesurer B4 | 0,1 à 16 | empreintes de pixel | moteur | immédiat | — |
-| `upscale.translucency.mode` | choix : `separate`, `merged` | `merged` · `merged` · `separate` · `separate` · `separate` ; DEC-324 Q-2 ; B4 | — | — | niveau, projet | rechargement | par niveau |
+| `upscale.translucency.mode` | choix : `separate`, `merged` | `merged` · `merged` · `separate` · `separate` · `separate` ; décision DEC-360 (précise DEC-324 Q-2) ; B4 publie les coûts | — | — | niveau, projet | rechargement | par niveau |
 | `upscale.translucency.reactive_cap` | flottant | 0,9 ; source (AMD, FSR 2, « around 0.9 ») | 0 à 1 | — | moteur, projet | immédiat | — |
 | `upscale.translucency.motion_cutoff` | flottant | 0,5 ; à mesurer (`ghost-resolve`, R-OCI-12) | 0 à 1 | transmittance | moteur, projet | immédiat | — |
 | `upscale.thin.enabled` | booléen | non · non · oui · oui · oui ; DEC-324 Q-1 | — | — | niveau | rechargement | par niveau |

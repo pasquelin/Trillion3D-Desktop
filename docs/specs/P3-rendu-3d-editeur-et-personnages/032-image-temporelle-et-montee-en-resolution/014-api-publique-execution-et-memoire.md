@@ -78,6 +78,7 @@ pub struct JitterPlan { /* sequence, samples per pixel, index, length, optional 
 impl JitterPlan {
     pub fn length_for(&self, fraction: Fraction) -> u32;          // odd, ≥ s × max(1, 1/f²)
     pub fn offset(&self, index: u32) -> [f32; 2];                 // render pixels, in [-0.5, 0.5)
+    pub fn offset_for_key(sequence: JitterSequence, image: u64, sample: u32, seed: u64) -> [f32; 2];   // pure, no state, no counter; the two fields of 367 SampleKey passed as plain numbers (no dependency on the film crate)
     pub fn sequence(&self) -> JitterSequence;                     // also read by 014's reference mode
     pub fn override_sequence(&mut self, offsets: &'static [[f32; 2]]); // a vendor's own sequence (§3.50 ter)
 }

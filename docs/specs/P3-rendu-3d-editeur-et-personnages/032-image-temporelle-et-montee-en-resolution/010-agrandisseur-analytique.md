@@ -158,8 +158,10 @@ protège seule de la traînée.
 
 **Mode `merged` (réglage).** La couche est composée dans la couleur **avant** l'accumulation, dans
 `upscale_prepare` ; sa réactivité tirée de la transmittance (§3.22) protège de la traînée. C'est la
-forme que reçoivent les agrandisseurs des fabricants (« un masque simple », DEC-324 Q-2). Le banc B4
-compare les deux modes ; le défaut reste `separate` tant que B4 ne montre pas mieux.
+forme que reçoivent les agrandisseurs des fabricants (« un masque simple », DEC-324 Q-2). **Décision du mainteneur (DEC-360, qui précise DEC-324)** : la transparence est **fusionnée** (`merged`)
+aux deux niveaux de rendu les plus bas (0 et 1) et en **image séparée** (`separate`) aux autres (2 à 4).
+Le banc B4 publie le coût et la qualité des deux modes à chaque niveau ; il ne change pas ce défaut
+sans le mainteneur.
 
 ### 3.25 Le masque des objets fins (Q-1, DEC-324)
 
@@ -196,7 +198,7 @@ noms. Ce design donne les valeurs de départ ; le coût et la qualité de chacun
 | voisinage | 3 × 3 | 3 × 3 | 3 × 3 | 3 × 3 | 3 × 3 |
 | `upscale.history.format` | R11G11B10 | R11G11B10 | R11G11B10 | R11G11B10 | RGBA16F (alpha permis) |
 | `upscale.history.weight_cap` | 8 | 12 | 16 | 16 | 24 |
-| `upscale.translucency.mode` | `merged` | `merged` | `separate` | `separate` | `separate` |
+| `upscale.translucency.mode` (DEC-360) | `merged` | `merged` | `separate` | `separate` | `separate` |
 
 Toutes les valeurs sont **à mesurer** ; elles partent des notions de l'étude (§6.2, paliers A à D, étendus
 à cinq niveaux par DEC-348).

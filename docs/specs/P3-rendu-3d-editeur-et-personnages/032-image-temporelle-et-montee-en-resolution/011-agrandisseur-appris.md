@@ -157,7 +157,10 @@ décisions des trois chemins sur un même lot d'entrées : écart au plus d'un p
 trois chemins sont **compilés et validés à chaque contrôle**, même sans le matériel (DEC-142 (3)) : la
 validation se fait sur le backend de référence.
 
-**Écrits par nous, en Slang.** Aucun moteur d'inférence tiers dans le jeu. wgpu 30.0.0 a ajouté le
+**Écrits par nous, en Slang, une seule fois pour tout le moteur.** Les noyaux des trois chemins vivent
+dans le module Slang commun `t3dd_matmul.slang` (`crates/t3dd_shader_build/shaders/`, lot L13), que
+l'inférence par lots de l'animation (`019`) importe aussi (demande de `019`, accordée, §13.3 bis).
+Aucun moteur d'inférence tiers dans le jeu. wgpu 30.0.0 a ajouté le
 produit de matrices coopératives de Metal en f16 vers f32 (étude, partie 4, §2.8, [S66]) : c'est un
 signe que la voie Metal existe ; ce moteur passe par sa propre couche `gpu`, donc par la ligne
 `cooperative_matrix` de `gpu.md`. **Non vérifié** : ce que Slang 2026.24 expose des matrices

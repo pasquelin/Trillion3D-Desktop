@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P3 |
 | **Statut** | RELUE |
-| **Date** | 2026-12-18 (décisions DEC-155, DEC-163, DEC-165, DEC-167, DEC-313, DEC-323 à DEC-327 ; appliquées le même jour : DEC-331 (profondeur de champ après l'agrandissement, mémoire des fabricants mesurée et non imposée), DEC-332 (jamais une technique brevetée, une autre voie pour chaque brevet ; pas de poste de mesure M5), DEC-336 (résolution dynamique active en jeu, fixe pour les films ; cible publiée : au plus la moitié du temps de TSR ; réseau en deux variantes mesurées), DEC-340 (jamais de SDK de fabricant dans l'éditeur), DEC-348 (cinq niveaux de rendu) et DEC-349 (deux tailles de rendu par vue dans `014`, demande R-U2 accordée)) |
+| **Date** | 2026-12-18 (décisions DEC-155, DEC-163, DEC-165, DEC-167, DEC-313, DEC-323 à DEC-327 ; appliquées le même jour : DEC-331 (profondeur de champ après l'agrandissement, mémoire des fabricants mesurée et non imposée), DEC-332 (jamais une technique brevetée, une autre voie pour chaque brevet ; pas de poste de mesure M5), DEC-336 (résolution dynamique active en jeu, fixe pour les films ; cible publiée : au plus la moitié du temps de TSR ; réseau en deux variantes mesurées), DEC-340 (jamais de SDK de fabricant dans l'éditeur), DEC-348 (cinq niveaux de rendu), DEC-360 (transparence fusionnée aux deux niveaux les plus bas, séparée aux autres) et DEC-349 (deux tailles de rendu par vue dans `014`, demande R-U2 accordée)) |
 | **Specs d'entrée** | `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/001-etude-reference.md` (lecture de l'app de référence, version 5.8) ; études `002` à `006` du même dossier (état de l'art, mise à jour du 2026-12-18) ; brief `../000-presentation-du-chantier/001-chantier-renderer.md` |
 | **Crates concernées** | `t3dd_upscale` (existante, vide) ; neuves : `t3dd_upscale_learned`, `t3dd_upscale_train` (outil), `t3dd_upscale_metalfx`, `t3dd_upscale_dlss`, `t3dd_upscale_fsr`, `t3dd_upscale_xess`, `t3dd_dlss_bridge`, `t3dd_fsr_bridge`, `t3dd_xess_bridge`, `t3dd_test_scenes_upscale` (crate de mires de la famille « agrandissement ») ; touchée : `t3dd_metal_bridge` (MetalFX), `t3dd_editor` (panneau) |
 | **Designs dont celui-ci dépend** | `012-graphe-de-rendu` (validé), `013-shaders-et-pipelines` (validé), `014-rendu-de-la-scene` (validé) ; P2 : `gpu`, `presentation`, `mires` ; voisins sans recouvrement : `015` éclairage et matières, `024` ombres, ciel et image, `niveaux-de-rendu` (§3.3) |
@@ -103,7 +103,7 @@ gain : B1 et `bench/cmp-agrandissement` se lisent ensemble.
 | Question | Réponse |
 |----------|---------|
 | Q-1 masques par défaut | réactivité, transparence, animation de pixel pour tous ; objets fins aux niveaux moyens et hauts (DEC-324) : §3.5, §3.25 |
-| Q-2 translucidité séparée | image séparée pour le nôtre, masque pour les fabricants (DEC-324) : §3.24 |
+| Q-2 translucidité séparée | DEC-360 : fusionnée aux deux niveaux les plus bas, image séparée aux autres ; image séparée pour le nôtre, masque pour les fabricants (DEC-324) : §3.24 |
 | Q-3 architecture de vitesse | universelle (DEC-163), écrite par `014` |
 | Q-4 frontière avant et après l'agrandissement | profondeur de champ **après** par défaut, B7 compare (DEC-331) ; flou de mouvement après (DEC-326) ; bruit et grain après : §3.7 |
 | Q-5 temps de carte fiable, retard | horodatages par sortie, numérotés, retard connu : §3.39 ; retard acceptable chiffré par B11 |
