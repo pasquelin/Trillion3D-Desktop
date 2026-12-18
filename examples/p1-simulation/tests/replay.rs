@@ -199,6 +199,13 @@ struct Drive {
     steps: Vec<usize>,
     /// The pause the hand poses by hand, if it poses one.
     by_hand: Option<HandPause>,
+    /// How long the hand holds the main track at rest after a pause of the script, before it
+    /// gives the next line: zero, not at all.
+    rest: Duration,
+    /// Since when the track stands paused by the script, while the hand holds it at rest.
+    rested_since: Option<Instant>,
+    /// The rests the hand held whole.
+    rests_held: u32,
 }
 
 /// The run going on, if one is.
@@ -324,6 +331,9 @@ fn hand_look(commands: &Registry, started: Instant) {
     if drive.stop_asked || drive.run.answers_awaited() || !leaves_paused(drive) {
         return;
     }
+    if holds_at_rest(drive) {
+        return;
+    }
     let next = TickIndex(drive.seen.saturating_add(1));
     drive.run.at_step(next);
     while drive.run.submit_due(commands, next).is_some() {}
@@ -370,6 +380,26 @@ fn holds_by_hand(drive: &mut Drive, commands: &Registry) -> bool {
     };
     drive.by_hand = Some(next);
     true
+}
+
+/// Whether the hand of `drive` holds the main track at rest after a pause of the script: for
+/// `rest` from the look that found it paused, then once more no more.
+fn holds_at_rest(drive: &mut Drive) -> bool {
+    let after_pause = drive
+        .run
+        .results()
+        .last()
+        .is_some_and(|last| drive.pauses.contains(&last.line));
+    if drive.rest.is_zero() || !after_pause {
+        return false;
+    }
+    let since = *drive.rested_since.get_or_insert_with(Instant::now);
+    if since.elapsed() < drive.rest {
+        return true;
+    }
+    drive.rested_since = None;
+    drive.rests_held += 1;
+    false
 }
 
 /// Whether the main track stands paused, as `frame.status` says it.
@@ -489,6 +519,8 @@ struct Replayed {
     held: Vec<(Status, Option<u64>)>,
     /// Whether the hand held its pause by hand and resumed the track.
     paused_by_hand: bool,
+    /// The rests the hand held whole after a pause of the script.
+    rests_held: u32,
 }
 
 /// The script of the example, read.
@@ -496,9 +528,21 @@ fn script() -> Script {
     Script::parse(SCRIPT).unwrap_or_else(|error| panic!("the script of the example reads: {error}"))
 }
 
-/// The script played in the clock mode `mode`, `prints` its fingerprints, paused by hand once
-/// its system saw the step `by_hand`, when given.
+/// The script of the example played in the clock mode `mode`, `prints` its fingerprints, paused
+/// by hand once its system saw the step `by_hand`, when given.
 fn replayed(mode: &str, prints: Prints, by_hand: Option<u64>) -> Replayed {
+    replayed_script(SCRIPT, (mode, prints), by_hand, Duration::ZERO)
+}
+
+/// The script `text` played in the clock mode and with the fingerprints of `run`, paused by hand
+/// once its system saw the step `by_hand`, when given, and held at rest `rest` after each of its
+/// pauses.
+fn replayed_script(
+    text: &str,
+    (mode, prints): (&str, Prints),
+    by_hand: Option<u64>,
+    rest: Duration,
+) -> Replayed {
     let folder = Folder::new();
     let clock = format!("{CLOCK_MODE}{mode}");
     let (engine, registry) = started(
@@ -514,7 +558,8 @@ fn replayed(mode: &str, prints: Prints, by_hand: Option<u64>) -> Replayed {
         ],
     );
     // Set before the run, whose first step is the first of the replay.
-    let script = script();
+    let script =
+        Script::parse(text).unwrap_or_else(|error| panic!("the script of the run reads: {error}"));
     let pauses = lines_calling(&script, PAUSE);
     let steps = lines_calling(&script, STEP);
     *DRIVE.locked() = Some(Drive {
@@ -538,6 +583,9 @@ fn replayed(mode: &str, prints: Prints, by_hand: Option<u64>) -> Replayed {
         pauses,
         steps,
         by_hand: by_hand.map(HandPause::From),
+        rest,
+        rested_since: None,
+        rests_held: 0,
     });
     // The hand of the host: while the track stands paused, neither its steps nor its lots of
     // service run, and the lines that resume it are given from here.
@@ -586,6 +634,7 @@ fn replayed(mode: &str, prints: Prints, by_hand: Option<u64>) -> Replayed {
         lines,
         held: drive.held,
         paused_by_hand: matches!(drive.by_hand, Some(HandPause::Done)),
+        rests_held: drive.rests_held,
     }
 }
 
@@ -768,4 +817,49 @@ fn a_pause_by_hand_during_a_replay_changes_nothing_of_the_world() {
         panic!("the worlds differ at step {at} ({one} against {other} after a pause by hand)");
     }
     assert_eq!(paused.prints.len(), reference.prints.len());
+}
+
+/// The script of the mode « rest then resume » of the example, as its file holds it: the main
+/// track paused at step 120, then 120 steps played at once (`frame.step`), then resumed. The
+/// swarm of the example is born and moves at every step, so it never rests by itself: its rest
+/// is this pause, which the host holds as long as the rest it measures.
+const REST_SCRIPT: &str = include_str!("../scripts/frame-rest-then-resume.jsonl");
+
+/// Fixed (test): the rest the host holds, the middle of those of the bench of the first step
+/// after a rest (0.2, 1 and 5 s).
+const REST: Duration = Duration::from_secs(1);
+
+/// Fixed (test): the last step of the run: those of the script, then a second of steps.
+const REST_RUN_LAST: u64 = 360;
+
+#[test]
+fn rest_then_resume_plays_its_steps() {
+    let _alone = ENGINES.locked();
+    let started_at = Instant::now();
+    let run = replayed_script(
+        REST_SCRIPT,
+        (
+            REALTIME,
+            Prints::EachStepIn(REST_RUN_LAST - 1, REST_RUN_LAST),
+        ),
+        None,
+        REST,
+    );
+    assert_eq!(run.rests_held, 1, "the host held the rest once");
+    assert!(started_at.elapsed() >= REST, "the run rested");
+    let (first, last, gaps) = &run.steps;
+    assert!(gaps.is_empty(), "no step skipped: {gaps:?}");
+    assert!(
+        first.is_some_and(|first| first <= 1) && last.is_some_and(|last| last >= REST_RUN_LAST),
+        "steps seen from {first:?} to {last:?}"
+    );
+    let lines = Script::parse(REST_SCRIPT).map_or(0, |script| script.lines.len());
+    assert_eq!(run.lines.len(), lines, "every line answered");
+    for (status, applied) in &run.held {
+        assert_eq!(
+            *status,
+            Status::Done,
+            "the steps after the rest played ({applied:?})"
+        );
+    }
 }

@@ -38,6 +38,11 @@ cargo test -p p1-simulation
   its process number, stops in order and ends in success; a signal during a stop that hangs
   ends it with the code 143, `engine.stop.second_signal_exit_ms` after it, its standard error
   gone or not; under `nohup`, `SIGHUP` stays ignored and asks no stop.
+- `tests/replay.rs`: the script `scripts/frame-replay.jsonl` replayed in real time and as fast
+  as possible gives the same world; a pause posed by hand during a replay changes nothing of it;
+  the mode « rest then resume » (`scripts/frame-rest-then-resume.jsonl`: the main track paused at
+  step 120, held at rest by its host, then 120 steps played at once and resumed) plays every
+  step, the mode the bench of the first step after a rest drives.
 - `tests/commands_end_to_end.rs` and `tests/shipped_outputs.rs`: empty until the lot
   `commandes-L8` writes them (the commands from end to end by the terminal, MCP and UTCP; what
   each output ships of the commands).
