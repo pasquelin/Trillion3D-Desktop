@@ -23,3 +23,4 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 |---|---|---|
 | [01-1-la-question.md](003-etudes-etude-brevets-rendu-la-question.md) | 487 | 1. La question … 7.3 Verdict |
 | [02-8-sujet-6-gpu-reordonnancement-graph.md](004-etudes-etude-brevets-rendu-sujet-6-gpu-reordonnancement-graph.md) | 219 | 8. Sujet 6 — GPU : réordonnancement, graphes de travail, micro-cartes d'opacité, livraison de shaders, visibility buffer … 15. Sources |
+| [03-mise-a-jour-du-2026-12-18.md](015-etudes-etude-brevets-rendu-mise-a-jour-du-2026-12-18.md) | 114 | Mise à jour du 18 décembre 2026 : brevets de textures neuronales (NVIDIA, AMD, Arm), continuation sur les sous-ensembles de lumières, décalques (revendication lue), verdicts mis à jour |

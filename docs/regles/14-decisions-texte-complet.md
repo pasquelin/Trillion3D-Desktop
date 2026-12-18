@@ -656,3 +656,20 @@ Questionnaire sur `018-registre-et-preparation-des-assets/001-etude-reference.md
 | 017 Q2 taille des blocs | le bloc de 64 Kio reste l'unité d'adresse ; une trame zstd groupe 1 à 4 blocs ; le banc fixe la valeur |
 | 017 Q3 étage « froid » sur SSD | écrit dès P4 (le mainteneur choisit cette option contre la recommandation) ; le conseil en brevets lit d'abord les brevets du chargement en flux (DEC-214) |
 | 017 Q4 décodeur zstd | banc de `libzstd-rs-sys`, `ruzstd`, `rusty_zstd` et de la version C en crate-frontière ; le plus rapide à licence admise gagne |
+
+## DEC-330 — physique : dix réponses (2026-12-18)
+
+Questionnaire sur `docs/specs/P5-physique/027-physique/001-etude-reference.md`, section 14.
+
+| Question | Réponse |
+|---|---|
+| Précision des très grands mondes | nombres 32 bits dans chaque cellule, 64 bits pour placer les cellules ; DEC-176 prime sur DEC-298 (2) ; un banc mesure la portée |
+| Q-2, Q-14 retard d'affichage | un pas (8 ms à 120 Hz), avec prédiction pour le joueur |
+| Q-3 copies des corps | deux copies légères, échangées par lots, lues sans verrou |
+| Q-5 sol et murs des personnages | requêtes en lots parallèles, avec un budget par image |
+| Q-6 index des requêtes | réponse du mainteneur : « rechercher la solution sur internet pour trouver le meilleur compromis ; je veux le meilleur » ; la recherche tranche, preuves à l'appui |
+| Q-7 objets rapides | capteurs, plus un test de balayage pour les corps rapides |
+| Q-8, Q-12 événements | réponse du mainteneur : « trouver la meilleure solution sur internet » ; la recherche tranche, preuves à l'appui |
+| Q-10, Q-20 rejeu après correction | rejeu par groupe d'objets (îlot) dès P5 (contre la recommandation) |
+| Q-11 déplacement d'un corps simulé | seulement téléportation, correction réseau et outils de l'éditeur, par commande datée |
+| Q-13 matériaux | réponse du mainteneur : « trouver la meilleure solution, même avec plus de réglages ; des réglages par défaut ; tout sera piloté par IA ; une solution propre, même si un utilisateur gère les réglages dans l'éditeur » ; la recherche tranche |
