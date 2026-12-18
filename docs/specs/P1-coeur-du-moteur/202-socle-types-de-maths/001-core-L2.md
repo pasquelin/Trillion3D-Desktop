@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/024-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `core-L2`
 - **Contenu** : nos types de maths sur glam, séries `wide` (DEC-123), quatre méthodes réécrites (DEC-122) ; DEC-136 : fonction aléatoire à compteur, garanties de l'option `deterministic` ; seconde passe : largeur des lots figée et `mul_add` des séries interdit sous `deterministic` (T-CPU-13) ; **troisième passe** : `WorldAffine` et `camera_relative`, la seule réduction vers `f32` (T-MON-2) ; le module `draw`, Philox 4×32-10, le seul générateur (T-MON-7, T-EFX-25) ; `camera_relative_error_bounded`, `counter_random_matches_fixture` sur les valeurs publiées, `counter_draw_order_independent` ; **amendement 2** : `color::ColorCurve` retirée, `TransferCurve` reçue de `t3dd_base` et ses calculs par `TransferMath` ; sous `deterministic`, `libm` (option `libm` de glam et appels directs), les fonctions transcendantes écrites à la main retirées ; repère et projection de `core.md` §3.11.2 ; `projection_convention_holds`, `deterministic_transcendentals_error_published`

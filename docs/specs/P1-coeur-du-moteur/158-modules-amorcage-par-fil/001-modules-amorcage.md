@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/044-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `modules-amorcage` (`core.md` amendement 25 point 54 ; **sur le chemin de la première fenêtre, DEC-258**)
 - **Contenu** : un module inscrit sa tâche d'amorçage par `PrepareContext::enlist_priming` ou `DedicatedContext::enlist_priming` (`core.md` amendement 25 point 142, `ordonnanceur.md` amendement 30 point 15) ; tenu par le compilateur, sans refus à l'exécution ; rien au registre de l'arrêt (point 85) ; environ 60 lignes

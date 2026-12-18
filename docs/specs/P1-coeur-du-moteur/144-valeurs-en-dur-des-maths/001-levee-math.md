@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/044-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `levee-math`
 - **Contenu** : `t3dd_math` : 36 constantes `Fixed` ; les constantes de dimension pour les longueurs de tableaux (66 refus), `HALF` ; 183 refus de structure (`core.md` amendement 24 point 10). Taille estimée : 450 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main

@@ -194,5 +194,5 @@ serveur, trois tailles »), l'étude `docs/specs/P9-reseau-serveurs-et-productio
 | module réseau par défaut | `net` pris par défaut, `server` non (DEC-147, question 13 close) ; `project.module.suggest` conseille de retirer un `net` qui ne sert pas | §3.2 (table), §3.12, §13 |
 | serveur pilotable | le module `link` nomme l'hôte `server` (PIL-5) | §3.2 (`commandes.md` §3.16) |
 | état de l'art, techniques, export | une ligne d'état de l'art (compositions d'un même code, rôles d'un même programme) ; `T-NET-1` ; les rôles à l'export | §8 |
-| lots | L1, L2, L6, L7, L8, LT1, LT6 complétés ; **une passe nouvelle, LT7** : l'étape de `tools/check.sh` et de la CI qui construit et teste `t3dd_command`, `t3dd_ecs` et `t3dd_frame` avec et sans leurs options, après les lots qui écrivent ces options (elle était à LT1, trop tôt) | §14 ; `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` |
+| lots | L1, L2, L6, L7, L8, LT1, LT6 complétés ; **une passe nouvelle, LT7** : l'étape de `tools/check.sh` et de la CI qui construit et teste `t3dd_command`, `t3dd_ecs` et `t3dd_frame` avec et sans leurs options, après les lots qui écrivent ces options (elle était à LT1, trop tôt) | §14 ; `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` |
 

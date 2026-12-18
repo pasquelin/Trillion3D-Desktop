@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/051-lots-ordre-de-lancement.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Vague** : V20
 - **Lots (≤ 5)** : `ecs-L8b` (premier temps) seul, tout de suite, puis `ecs-L10a` ; `commandes-pour-le-monde` dès que `commandes-L13` est fusionné ; `commandes-L8`, `core-LT6`, `reglages-L6`, `commandes-L7`

@@ -157,7 +157,7 @@ ne peuvent pas dépendre du registre : leurs réglages sont déclarés par la fa
 démarrage et à chaque changement (accordé : `core.md`, `EngineCoreSettings`, §13). Le nom reste celui du
 domaine de la crate (`journal.thread_ring_records`).
 
-**Le même chemin sert à `t3dd_command`** (`P1-lots.md` §4 point 20 ; accordé avec `core.md`
+**Le même chemin sert à `t3dd_command`** (`005-table-des-lots.md` §4 point 20 ; accordé avec `core.md`
 §3.7 et §9). `t3dd_settings` dépend de `t3dd_command` : la crate des commandes ne peut donc
 pas dépendre du registre, bien qu'elle soit en couche 1. Ses réglages (`command.*`, `job.*`,
 `event.*`, `persist.*` et les autres domaines que `commandes.md` §9.4 range dans

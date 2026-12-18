@@ -70,7 +70,7 @@ Index : [ecs.md](001-ecs-sommaire-et-validation.md)
 
 **Banc préparatoire demandé** : `bench/prep-ecs/` (aucune logique du moteur, aucun
 `unsafe`) ; la demande détaillée — candidates, versions, options, charges, questions
-Q-ECS1 à Q-ECS11 et règles de décision — est dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/010-bancs-preparatoires-ecs.md`.
+Q-ECS1 à Q-ECS11 et règles de décision — est dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`.
 
 **Choix décidés par un banc préparatoire** (chaque `[à mesurer : banc préparatoire prep-ecs,
 Q-ECS…]` du design renvoyait ici ; la règle complète, avec ses charges, est dans la demande ; ce

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/033-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `mondes-graphe-de-pas` (créé par le conducteur le 2026-12-10, conformité de `reglages-graphe-de-pas` ; `ecs.md` amendement 55 point 3, amendement 27 point 2)
 - **Contenu** : **le graphe de pas d'un monde non principal suit ses attentes `step_graph`** : aujourd'hui seul le monde principal est rebâti ; une attente `step_graph` d'un monde non principal (`ecs.authority.*` par piste) reste sans effet, et une valeur commune (`ecs.spatial.depth_passes`) dite « en vigueur » par le `Reloaded` du monde principal laisse l'ancien nombre de passes dans un monde non principal déjà compilé (REG-14, jamais sans effet en silence) ; l'hôte rebâtit le graphe de pas de chaque monde qui en tient un, et `Reloaded` n'est dit qu'une fois tous les graphes en vigueur ; amendements de `core.md` et d'`ecs.md` à son départ

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/051-lots-ordre-de-lancement.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Vague** : V12
 - **Lots (≤ 5)** : `ecs-L6a` (en cours), la reprise de `core-LT5`, `levee-base`, `levee-math`, `levee-ecs-a`

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/047-lots-lignes-de-tableau-ordonnanceur-banc.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `levee-ecs-a`
 - **Contenu** : `t3dd_ecs`, pendant `ecs-L6a` : la déclaration `EcsSettings` (ce qu'`EcsRules` tient, 51 refus) ; `EcsRules::from_settings`, `RulesApplied` ; le lecteur de `warn_tail_fraction` dans l'archétype ; 6 réglages neufs ; `bounded` retiré ; les constantes `Fixed` de ces fichiers (`ecs.md` amendement 25). Il crée le module `src/settings/` et y crée vides les fichiers d'`ecs-L7` et d'`ecs-L8`. Taille estimée : 700 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main ; **`ecs.md` amendement 25 points 20, 22 et 23** : `from_settings` prend les valeurs résolues, `ecs.log.retained_ticks` en forme facultative, `with_rules(facts)` gardé pour un monde sans registre, les bornes du plancher et du plafond du journal, la profondeur des références au plus 32

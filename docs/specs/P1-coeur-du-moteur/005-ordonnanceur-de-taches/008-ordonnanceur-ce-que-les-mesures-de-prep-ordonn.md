@@ -3,7 +3,7 @@ Index : [ordonnanceur.md](001-ordonnanceur-sommaire-et-validation.md)
 
 ### 3.25 Ce que les mesures de `prep-ordonnanceur` imposent (commit mesuré `51bdf39`, résultats versés en `6312072`)
 
-Sources : la fiche `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/014-bancs-preparatoires-ordonnanceur.md`, « Dépouillement de la mesure
+Sources : la fiche `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Dépouillement de la mesure
 (2026-11-18) », son tableau de quinze amendements, et les deux fichiers de résultats
 `bench/resultats/P1/prep-ordonnanceur.json` et `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` (E2). **Les
 chiffres valent pour la machine de mesure seulement** (MacBook Pro M2 Max, macOS ; DEC-148 : elle n'est
@@ -297,7 +297,7 @@ DEC-130 (§12).
      voit `-b` ; aucun N ne le fait : 0 reste et la limite aussi. Sur une **très grosse machine** (beaucoup de cœurs, plusieurs domaines de
      cache), la règle ne change pas : la boucle n'a pas de mémoire, elle ne mesure que la vitesse du cœur
      qui la fait. **La remesure de A5 fait jouer la sonde elle-même** et publie son taux de fausses alertes
-     (`P1-lots.md` §1.8).
+     (`005-table-des-lots.md` §1.8).
    - **Bridé dès le lancement : une limite écrite.** La référence étant prise bridée, la vitesse seule ne
      voit rien. Le **second indice** est la classe relue du **thread principal** au démarrage (« utility »
      sous `-c utility`) : elle fait passer `cpu.throttled` à vrai d'emblée.

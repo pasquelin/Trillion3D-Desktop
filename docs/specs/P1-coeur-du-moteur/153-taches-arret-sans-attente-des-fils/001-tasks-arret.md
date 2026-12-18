@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/044-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `tasks-arret`
 - **Contenu** : `t3dd_tasks` : l'arrêt n'attend plus les workers de service endormis (`ordonnanceur.md` amendement 26 point 17) : `Scheduler::stop` attend la fin des pas en cours et la sortie des workers de frame, `StopReport::workers_left` compte les autres ; les tests de la sonde reprennent la classe par défaut du service. Taille estimée : 150 lignes. Aucun nombre en dur ; **précisé à l'arrêt de l'auteur** (2026-11-27) : un worker de service au repos (endormi, pas entré, ou réveillé et pas encore au travail) n'est pas attendu, par une seule marque « au repos » ; **premier tour de relecture complète** (2026-11-27, `ordonnanceur.md` amendement 26 point 17 (d) à (f)) : servir la sonde ou prendre part à une mesure est un travail ; le réveil du fil qui arrête seulement pendant un arrêt ; le lot lève aussi les cinq constantes sans phrase de `participant/mod.rs` et `participant/throttle.rs` (la règle resserrée du contrôle)

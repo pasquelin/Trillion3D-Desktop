@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/047-lots-lignes-de-tableau-ordonnanceur-banc.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `commandes-abonnement-lecture` (`commandes.md` amendement 36, DEC-244, 2026-11-27)
 - **Contenu** : **un agent qui observe s'abonne aux événements pour sa propre lecture** : `event.subscribe` et `event.unsubscribe` en classe `observe` (un abonnement ne lie que sa connexion ; celui d'une autre connexion refusé comme inconnu) ; le serveur MCP tient un abonnement du moteur par sujet suivi, rendu à la dernière souscription et à sa fin ; la borne `event.max_subscriptions` refusée par son nom ; le manuel dit ce qui devient vrai

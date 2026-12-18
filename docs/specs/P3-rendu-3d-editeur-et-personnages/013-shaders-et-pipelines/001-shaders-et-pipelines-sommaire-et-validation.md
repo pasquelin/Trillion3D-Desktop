@@ -210,7 +210,7 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 | reprendre la forme de la table signée, et en déplacer l'écrivain dans la crate du format des paquets | `gpu.md` amendement 62 ligne 13 (b), `workspace.md` amendement 50 point 5 | §3.10 (la forme, telle quelle), §3.11, lot `shader-build-L1` |
 | reprendre ou remplacer la ligne `// t3dd-needs:` | `workspace.md` amendement 50 point 6 | §3.4 (reprise : la seule déclaration à la main, lue par une seule écriture) |
 | la convention de liaison : ressources 0, échantillonneurs 1, données poussées 2 | `gpu.md` amendement 65 ligne 4 (c) | §3.7 (le bloc des données poussées) |
-| variantes de la passe finale et noyau du verrou, au chargement | `presentation.md` §13.6, `P2-lots.md` | §3.14 |
+| variantes de la passe finale et noyau du verrou, au chargement | `presentation.md` §13.6, `002-table-des-lots.md` | §3.14 |
 | pipelines de l'interface | `interface-de-jeu.md` §13.6 point 15 | §3.14 |
 | noyau de durée réglée, marque `development` | `mires.md` | §3.14 |
 

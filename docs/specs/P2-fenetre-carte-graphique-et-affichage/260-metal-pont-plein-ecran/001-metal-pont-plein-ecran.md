@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/004-lots-lignes-de-tableau-ordre.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - 2
 - `metal-pont-plein-ecran` (neuf, 2026-12-02 : `presentation.md` amendement 16 et `gpu.md` amendement 15, en brouillon repris après deux lectures de conformité, puis **validés par le mainteneur le 2026-12-03** (questionnaire de 1 h 10 : « Je valide » ; capacité neuve, comme DEC-281) ; la demande du mainteneur du 2026-12-02 : dans le plein écran du système, la bande de la barre de menus réservée, l'en-tête entier avec les trois boutons en haut à gauche et leurs signes au survol, rien qui redescend ; F36, quatre fonctions, sans `unsafe` neuf ; les accords de 16.16 du 2026-12-03 : l'ordre du code, les boutons d'origine gardés par la tête, la barre remplacée en partie prouvée sur le double et sans fenêtre, DEC-233)

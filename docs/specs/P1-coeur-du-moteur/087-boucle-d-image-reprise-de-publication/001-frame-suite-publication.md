@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/039-lots-lignes-de-tableau-frame-l4.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `frame-suite-publication` (`frame.md` amendement 21 point 4, 2026-11-29)
 - **Contenu** : la reprise d'une suite rompue par le conducteur (étage ajouté, emplacement sauté ou repris, graphe de pas neuf du même monde), portée par le lot, posée par le nœud 1 ; `after` et `through` dans l'emplacement ; une piste endormie réveillée pour un étage neuf ; aucun nombre en dur

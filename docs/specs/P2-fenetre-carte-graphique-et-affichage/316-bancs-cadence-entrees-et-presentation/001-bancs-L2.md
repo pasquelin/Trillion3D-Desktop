@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/012-lots-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `bancs-L2`
 - **Design** : `presentation.md` §12 et §14 (B1, B2, B5, B6, B10)

@@ -7,7 +7,7 @@ Index : [mires.md](001-mires-sommaire-et-validation.md) · [amendements](../../P
 travaux ne prend la place d'un lot du chemin de la première fenêtre (DEC-258). Côté éditeur, **un seul lot,
 `calibreur-apercu` (le nom que lui donne le plan), en temps successifs**, par l'agent de l'éditeur, sur sa branche,
 après ses suites en cours (DEC-266) et dans l'ordre du plan (la base du moteur d'abord, puis les mires dans
-l'éditeur : `P2-lots.md`, « L'éditeur ») : il est le seul à posséder ses fichiers. Ses chemins sont ceux de
+l'éditeur : `002-table-des-lots.md`, « L'éditeur ») : il est le seul à posséder ses fichiers. Ses chemins sont ceux de
 l'éditeur aujourd'hui (`examples/p2-apercu`) ; si `editeur.md` lui donne une autre place, ils la suivent. Côté
 moteur, des lignes de plus dans `mires-L1a` et `mires-L3`, dans leurs fichiers. Le reste est demandé à
 `editeur.md`. *(Accord du 2026-12-03.)*

@@ -27,7 +27,7 @@ Ce design ne modifie aucun autre design. Ce qu'il leur demande, à trancher par 
 | designs de P10 | nommer leurs mires (`texture-detail`, et les mires de P3c qu'ils étendent) |
 | `core.md` | une clé du manifeste qui borne la marque d'un module (`development` ou `test` au plus) : `test_scenes`, et les crates de mires des familles, ne doivent jamais pouvoir être `all` |
 | `workspace.md` | (1) l'étape nommée `mires` de `tools/check.sh`, jouée par la CI aux portes sur ses backends logiciels, et la commande `dev.*` derrière elle (proposée : `dev.test_scenes.check`) ; dire quel lot écrit la commande dans `xtask` et les lignes de `tools/check.sh` et de `.github/workflows/ci.yml` (proposé : `mires-L3`) ; (2) admettre dans `dev.crate_graph.check` qu'une crate de couche 5 de marque `development` dépende de `bench-runner` ; (3) à peser : les essais par mutation automatique (`cargo-mutants`, §8) comme contrôle de la force des essais du moteur, programme lancé à part |
-| le plan (`P1-lots.md`, `P2-lots.md`, `ETAT.md`) | inscrire `mires-L1a`, `mires-L1b`, `mires-L2`, `mires-L3`, `mires-L4` dans `P1-lots.md` (la place de l'optimisation du moteur déjà écrit, DEC-285 (1)), et `mires-L5`, `mires-L6`, `mires-L7` dans `P2-lots.md`, dans l'ordre de DEC-266 et de DEC-285 (1) ; l'ordre de `presentation-L2` après `mires-L5` (ligne de `presentation.md` ci-dessus) |
+| le plan (`005-table-des-lots.md`, `002-table-des-lots.md`, `ETAT.md`) | inscrire `mires-L1a`, `mires-L1b`, `mires-L2`, `mires-L3`, `mires-L4` dans `005-table-des-lots.md` (la place de l'optimisation du moteur déjà écrit, DEC-285 (1)), et `mires-L5`, `mires-L6`, `mires-L7` dans `002-table-des-lots.md`, dans l'ordre de DEC-266 et de DEC-285 (1) ; l'ordre de `presentation-L2` après `mires-L5` (ligne de `presentation.md` ci-dessus) |
 
 **L'amendement de vocabulaire** (§13.1), demandé à `gpu.md`, à `presentation.md` et au plan. Lignes lues au
 commit `7f9f744f` (d'autres agents modifient en ce moment `gpu.md` et `presentation.md` : les numéros sont à
@@ -42,7 +42,7 @@ d'essai ») :
   le blanc de papier, lignes 80 et 2057 : « mire » devient « image de réglage » ; dans l'amendement déjà
   validé (ligne 5615), rien n'est réécrit : l'amendement ajoute une ligne qui dit que « mire » s'y lit
   « image d'essai » ;
-- `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md` : lignes 37, 41, 43 (« `exemple-L1` (la fenêtre qui montre l'image d'essai) »)
+- `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md` : lignes 37, 41, 43 (« `exemple-L1` (la fenêtre qui montre l'image d'essai) »)
   et 45 ; la ligne 49 d'alors, compte rendu de l'aperçu, a été retirée du plan le 2026-12-03 (décision du
   mainteneur, accord du 2026-12-03 ci-dessous) : rien n'y reste à remplacer ;
 - `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : les entrées neuves suivent le même mot ; les entrées passées et `decisions.md`
@@ -55,7 +55,7 @@ d'essai ») :
 > en review logiquement on a remplacé l'etat apercu par l'editeur directement et sont design, fini le moteur et
 > place les mires apres (au plus vite) du moins la base du moteur, on fera les modules ensuite step by step »,
 > puis « et vire les spec de l'apercu vu qu'on a remplacé l'apercu directement par l'interface editor ». Elle
-> est écrite au plan (`P2-lots.md`, « L'éditeur » ; `P3b-premier-editeur.md`, « L'éditeur existe déjà » ;
+> est écrite au plan (`002-table-des-lots.md`, « L'éditeur » ; `P3b-premier-editeur.md`, « L'éditeur existe déjà » ;
 > `plan-action.md` ; `ETAT.md`, entrée du 2026-12-03).
 
 **Ce qui change.** `examples/p2-apercu` n'est plus un aperçu jetable, jamais fusionné et retiré à `exemple-L1` :

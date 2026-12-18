@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/011-lots-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `gpu-L4b`
 - **Design** : `gpu.md` amendement 16 ligne 15 et ligne 14 (h) (l'image acquise comme cible : chemins `compose` et `direct`)

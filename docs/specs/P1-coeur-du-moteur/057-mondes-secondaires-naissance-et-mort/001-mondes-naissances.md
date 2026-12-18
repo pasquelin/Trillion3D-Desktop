@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/034-lots-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `mondes-naissances` (créé par le conducteur le 2026-12-10, relecture de `mondes-graphe-de-pas` ; `ecs.md` amendement 57, `core.md` amendement 54)
 - **Contenu** : **un monde non principal naît et meurt par la façade** : aujourd'hui aucun chemin du moteur ne fait naître de monde autre que le principal (la façade ne remplit aucune naissance, `scene.open {into: new_track}` n'existe pas) ; la façade fait naître le monde d'une piste, appelle `hold_world_graph` (et `holds_world_graph`), et `release_world_graph` à la fin de la piste ; amendements à son départ

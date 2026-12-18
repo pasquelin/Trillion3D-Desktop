@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/009-lots-l-editeur-l-apercu-de-dec-259-devenu.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Travail** : `calibreur-apercu`, temps 0
 - **Ce que le mainteneur voit** : le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, toutes les mires grisées, un volet vide qui décrit la mire choisie ; **rien ne joue**

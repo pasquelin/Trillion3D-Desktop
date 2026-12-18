@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/041-lots-reglages-md-14.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `scene-L0`
 - **Contenu** : squelette : manifeste (sans `t3dd_module` ; hôtes du module, `server` compris, DEC-136), `lib.rs`, `state.rs`, `mod.rs` et `module.rs` vides ; seconde passe : option `engine` au manifeste, `lib.rs` déclare `merge`

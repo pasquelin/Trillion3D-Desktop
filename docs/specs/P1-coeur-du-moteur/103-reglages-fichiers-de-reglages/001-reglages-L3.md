@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/041-lots-reglages-md-14.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `reglages-L3`
 - **Contenu** : fichiers de réglages ; seconde passe : partagé ou local, `file::merge3`, ligne `#:schema`, TOML 1.0 ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : fichiers par `StorageBackend` ; `user_profile_file_round_trips`, `settings_round_trip_on_memory_storage`

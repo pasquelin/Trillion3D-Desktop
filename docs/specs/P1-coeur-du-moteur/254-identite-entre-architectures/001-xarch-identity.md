@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/052-lots-incoherences-entre-les-14.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **68** : 74
 - **toujours vingt vagues et un chemin critique de vingt lots ; 73 lancements (74 depuis DEC-223, point 86)** : étape de CI `xarch-identity` (demande d'`ecs.md`, B5) à `core-LT7` : arm64, x86-64, `wasm32-wasip1` sous `wasmtime`

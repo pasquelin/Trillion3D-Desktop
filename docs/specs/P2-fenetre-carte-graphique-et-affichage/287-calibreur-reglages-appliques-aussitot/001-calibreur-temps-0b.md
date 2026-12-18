@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/009-lots-l-editeur-l-apercu-de-dec-259-devenu.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Travail** : `calibreur-temps-0b` (report suivi du temps 0, décidé le 2026-12-14, DEC-090 ; rien n'est retiré)
 - **Ce que le mainteneur voit** : la fenêtre Réglages qui applique chaque valeur aussitôt (A1.2 F de `mires.md`) : plus d'Appliquer, Annuler rejoue la valeur d'avant

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/041-lots-reglages-md-14.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `scene-L1`
 - **Contenu** : format et migration ; **seconde passe** : écrivain TOML 1.0, ligne `#:schema`, clés réservées, pistes, `meta`, `source_key`, chargement différé, fichiers d'or ; **DEC-223** : la courbe d'une piste écrite en sous-table `[object.track.curve]` (TOML 1.0), pentes d'hermite et poignées de bézier définies (§3.20) ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : `cell_delta_round_trips`, `cell_delta_base_mismatch_kept`, `sound_track_event_curve_round_trips`, `effect_instance_round_trips_seed`, `thumbnail_key_round_trips`, `save_golden_files_open_current`, `save_newer_than_game_refused`

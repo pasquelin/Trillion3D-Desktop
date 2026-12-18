@@ -109,7 +109,7 @@ bornée ; le JSON d'une série (`test_scenes.batch.run`) a de même un chemin st
 *(Réécrit par l'accord du 2026-12-03, §15 : décision du mainteneur, questionnaire du 2026-12-03.)*
 Le programme `examples/p2-apercu` n'est plus un aperçu jetable : il devient l'éditeur du moteur, reçoit
 son design `editeur.md`, écrit d'après ce qui existe, et se fusionne dans `develop` par lots relus
-(`docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md`, « L'éditeur »). Ce design ne lui écrit pas de mire à part : sa mire est
+(`docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`, « L'éditeur »). Ce design ne lui écrit pas de mire à part : sa mire est
 `editor-cadence` (§3.5), qui juge l'éditeur en plein écran, la vue 3D qui tourne (P3b), et dont le lot est
 demandé à `editeur.md` (§15). Sa chute de cadence en plein écran (ETAT du 2026-12-02, 13 h 40) **reste un
 défaut ouvert de l'éditeur**, mesuré par l'option de mesure en plein écran prévue par sa suite 34, à la

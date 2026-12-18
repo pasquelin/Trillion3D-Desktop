@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/050-lots-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `commandes-destruction-annulable`
 - **Contenu** : une commande destructrice dit son retour (`way_back`) ou porte la marque « ne peut pas être annulée » ; `check_decl` refuse celle qui n'a ni l'un ni l'autre ; les copies gardées par groupe, avec leur ordre ; `backup.list`, `backup.restore {group}` ; `StorageReads::facts` et `set_aside` ; l'accord d'une personne pour ce qui perd son travail, jamais donné à l'avance (DEC-270, DEC-274)

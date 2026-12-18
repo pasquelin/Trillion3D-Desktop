@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/030-lots-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `commandes-L9`
 - **Contenu** : banc `bench/commandes-latence` ; seconde passe : avec `prep-commandes-recherche` mesuré

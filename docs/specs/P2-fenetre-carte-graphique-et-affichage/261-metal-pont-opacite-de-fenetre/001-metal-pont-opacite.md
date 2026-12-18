@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/004-lots-lignes-de-tableau-ordre.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Ordre** : 2
 - **Lot** : `metal-pont-opacite` (neuf, 2026-12-01 : `gpu.md` amendement 10 ligne 210, validée par le mainteneur, DEC-280 ; `LayerDesc::opaque` : une couche d'affichage qui peut être non opaque, pour une fenêtre flottante au fond transparent ; court, avant `metal-L1`, comme `metal-pont-empreinte`)

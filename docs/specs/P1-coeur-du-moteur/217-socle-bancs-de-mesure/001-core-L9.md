@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/051-lots-ordre-de-lancement.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Vague** : après la porte (DEC-235)
 - **Lots (≤ 5)** : `core-L9`, `commandes-L9` (après `commandes-L10b`), `ordonnanceur-L6`, `ecs-L11`, `frame-L10`, `reglages-L7`, `scene-L9`

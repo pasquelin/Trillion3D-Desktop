@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/026-lots-lignes-de-tableau-core-l7b-core-md-a.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `reglages-borne-fait` (`reglages.md` amendement 20 point 13, 2026-11-29 ; `core.md` amendement 25 points 20 (e) et 22 (c))
 - **Contenu** : **une borne de réglage qui lit un fait est une limite de l'appareil** : `#[setting(fact_limit(max = "…"))]` (ou `min`), refus à la compilation et au gel ; la borne lue sur le fait, mise dans le genre du réglage, ramenée dans la plage déclarée, fondue avec les limites des plateformes au seul endroit où elles se font ; chaque côté d'une limite garde son origine (`DeviceLimit`, `LimitOrigin`) ; une écriture au-delà refusée par `setting.beyond_device_limit` (la valeur, le fait, sa valeur ici, la plage), une valeur lue au-delà gardée et ramenée avec `setting.clamped`, `setting.strict_files` inchangé ; le fait qui baisse ramène tout de suite, celui qui remonte rend la valeur après `setting.fact_settle_ms` ; une note `setting.clamped` quand une valeur passe à « ramenée » en marche, pour toute limite ; `setting.get`, `setting.source.list`, `setting.describe`, le schéma (`x-t3dd-fact-limit`) et le manuel disent la limite et son origine ; les quatre réglages de la mémoire la déclarent, leur description redevient « bornée à la mémoire permise », et la règle de `memory.budget.class_cap_bytes` s'y tient ; rien de plus à la lecture d'un réglage, ni sur une passe où rien ne change ; aucun nombre en dur

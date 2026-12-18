@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/034-lots-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `modules-ressources-rechargees` (créé par le conducteur le 2026-12-10, conformité de `presentation-L1` ; `core.md`, `reglages.md`)
 - **Contenu** : **un module dit au registre des réglages qu'une de ses ressources est rechargée** : aujourd'hui seul le conducteur pousse `Reloaded` ; un réglage déclaré `reload(resource("…"))` ou `reload(module)` (ex. `present.layer_images`, `present.thread_class`) attend un rechargement que personne ne dit ; une voie dans le contrat des modules (`ModuleOpener` ou `ServiceContext`) pour dire `Reloaded { target }` une fois la ressource refaite ; amendements de `core.md` et de `reglages.md` à son départ

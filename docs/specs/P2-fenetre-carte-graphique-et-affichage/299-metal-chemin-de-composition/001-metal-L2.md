@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/011-lots-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `metal-L2`
 - **Design** : `gpu.md` §14 et amendement 16 (le chemin `compose` sous Metal, venu de `metal-L1` par la décision du mainteneur du 2026-12-03)

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/004-lots-lignes-de-tableau-ordre.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Ordre** : 2
 - **Lot** : `metal-pont-transaction` (neuf, 2026-12-02 : `gpu.md` amendement 10 ligne 213, validée par DEC-233 ; `configure` et `set_hdr_metadata` dans une transaction explicite de Core Animation, fermée par une garde, la même fonction que `Host::fit` ; court, avant `metal-L1`)

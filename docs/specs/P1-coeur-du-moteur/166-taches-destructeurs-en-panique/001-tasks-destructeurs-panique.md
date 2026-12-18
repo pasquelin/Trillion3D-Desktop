@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/046-lots-lignes-de-tableau-tasks-fin-sans-blo.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `tasks-destructeurs-panique` (neuf, 2026-12-01 ; `ordonnanceur.md` amendement 34 point 22 (3), le site (4) confondu avec le (3) par l'accord du 2026-12-01 ; **le site (5) passé à `tasks-fin-sans-blocage` par le point 32, en brouillon, 2026-12-02** ; un amendement de ce design, validé, avant le code)
 - **Contenu** : **un destructeur de l'application qui panique ne laisse rien tenu** : (3) la libération des corps de graphe retirés (`graph::run_retirement`, la tâche de retrait, où tombe la dernière référence de tout corps remplacé, vidé ou rendu ; `graphs.at_rest` n'en joue aucun, point 5, accord du 2026-12-01) : ce que deviennent la liste des retirés, son drapeau et la place réservée quand un destructeur panique ; le site rendu par un garde, le worker repris (la marque de l'application sur la seule branche du déroulement, point 21 (a)) ; rien de plus sans panique

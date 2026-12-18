@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/044-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `levee-journal-collections-profiling`
 - **Contenu** : `t3dd_journal`, `t3dd_collections`, `t3dd_profiling` : 22 réglages en `Setting default` et `Setting bound`, les facteurs de la règle des anneaux (3 neufs) ; les `clamp` retirés (É5, É11) ; `profiling.zone_text_max_bytes` en réglage de build (É8) et les options de `t3dd_profiling` lisibles comme réglages de build (`core.md` amendement 24 point 7) ; 21 constantes. Taille estimée : 300 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main

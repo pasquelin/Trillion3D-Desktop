@@ -8,7 +8,7 @@ le code des crates-frontière **de `gpu.md`**. **Aucun lot de ce design ne part 
 P1** : ni ses modules, ni ses exemples, ni ses bancs, ni ses quatre crates-frontière. **Décidé**
 (question 7 (a) du §13.4, DEC-251) : DEC-242 n'est pas étendue, les quatre crates-frontière de ce
 design attendent la porte de P1, et les deux places de DEC-242 restent aux crates de `gpu.md`. Après la porte de P1, un lot part quand ce qu'il emploie est
-fusionné dans `develop` et que la conduite du chantier le permet (`P2-lots.md`).
+fusionné dans `develop` et que la conduite du chantier le permet (`002-table-des-lots.md`).
 
 **Ce que les lots emploient de P1** (le détail, crate par crate, se relit au lancement de chaque lot
 contre `develop`, comme `gpu.md` §14 le fait) :

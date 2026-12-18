@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/050-lots-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `outils-dependances-publiques`
 - **Contenu** : le contrôle des dépendances publiques dans les deux sens (`public-dep-undeclared`, `public-dep-unused`), les listes corrigées

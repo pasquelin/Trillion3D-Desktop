@@ -2,7 +2,7 @@
 
 > **Règle (mainteneur, 2026-12-18)** : l'agent qui conduit prend **toujours la première case non cochée**, dans l'ordre de cette page, et rien d'autre. Un lot pris hors de cet ordre est d'abord justifié ici, en une ligne, et dit au mainteneur. Un lot créé en cours de route est d'abord placé dans cette liste, jamais lancé directement. La vérification ne change pas (relecture complète, conformité, `tools/check.sh`). Une case se coche à la fusion dans `develop`.
 
-> Ordre des étapes : celui du mainteneur du 2026-12-16 (le socle d'abord : boucle d'image → rendu de base → scènes → éditeur sur le moteur → pas 11 ; aucun module en plus avant l'étape 5). Dans une étape, l'ordre écrit du plan (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/051-lots-ordre-de-lancement.md` pour P1, `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/019-renderer-decision-004-3-mettre-a-jour-son-14-1.md` pour le rendu).
+> Ordre des étapes : celui du mainteneur du 2026-12-16 (le socle d'abord : boucle d'image → rendu de base → scènes → éditeur sur le moteur → pas 11 ; aucun module en plus avant l'étape 5). Dans une étape, l'ordre est celui des cases ci-dessous : cette page est la seule liste d'ordre. Ce que chaque lot est (contenu, fichiers, dépendances, critère de fin), sans ordre : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` pour P1, `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md` pour P2. Une case par dossier de spec ; un dossier `NNN-…` coché a sa spec écrite (design `VALIDÉ`) ou son lot fusionné.
 
 ## Étape 1 — finir la boucle d'image
 - [ ] [`frame-L7`](P1-coeur-du-moteur/092-boucle-d-image-piste-principale-et-rejeu) — piste principale, rejeu exact, C-2 des transitions — **en cours**
@@ -34,21 +34,22 @@
 - [ ] [`scene-L7`](P1-coeur-du-moteur/119-scene-commandes-et-module) — commandes (dont scene.get_fingerprint, DEC-136), réglages, module (dont la liste ModulesNo
 
 ## Étape 4 — l'éditeur sur le vrai moteur (vue provisoire retirée)
-- [x] [`editeur-lien`](P3b/350-editeur-lien/) — pas 3 : le moteur dans la fenêtre de l'éditeur
-- [ ] [`editeur-fenetre`](P3b/356-editeur-fenetre/) — pas 8 : la fenêtre système
-- [ ] [`editeur-boutons-systeme`](P3b/357-editeur-boutons-systeme/) — pas 8a
-- [ ] [`editeur-services-systeme`](P3b/358-editeur-services-systeme/) — pas 8b
-- [ ] [`editeur-affichage`](P3b/359-editeur-affichage/) — pas 9
-- [ ] [`editeur-vue-rendu`](P3b/360-editeur-vue-rendu/) — pas 10 : la vue par le vrai rendu
+- [x] [`editeur-lien`](P3-rendu-3d-editeur-et-personnages/350-editeur-lien-avec-le-moteur) — pas 3 : le moteur dans la fenêtre de l'éditeur
+- [ ] [`editeur-fenetre`](P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale) — pas 8 : la fenêtre système
+- [ ] [`editeur-boutons-systeme`](P3-rendu-3d-editeur-et-personnages/357-editeur-boutons-du-systeme) — pas 8a
+- [ ] [`editeur-services-systeme`](P3-rendu-3d-editeur-et-personnages/358-editeur-services-du-systeme) — pas 8b
+- [ ] [`editeur-affichage`](P3-rendu-3d-editeur-et-personnages/359-editeur-affichage) — pas 9
+- [ ] [`editeur-vue-rendu`](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) — pas 10 : la vue par le vrai rendu
 
 ## Étape 5 — sélection, manipulateurs, inspecteur
-- [ ] [`editeur`](P3b/009-editeur/) pas 11 — sélection, manipulateurs, inspecteur
+- [ ] [`editeur`](P3-rendu-3d-editeur-et-personnages/009-editeur) pas 11 — sélection, manipulateurs, inspecteur
+- [ ] [`editeur-selection-et-inspecteur`](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) — le lot du pas 11 (lien avec le moteur déjà fait ; sélection, manipulateurs, inspecteur ; rien d'écrit)
 
 ## Écrits hors de l'ordre (passent seulement leur contrôle complet, aucune nouvelle place)
 - [ ] [`ecs-L10a`](P1-coeur-du-moteur/340-ecs-retour-en-arriere-exact-du-monde) — retour en arrière exact du monde — **en cours**
 - [ ] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-facade-pour-le-monde) — points 1, 3 et 5 de core.md amendement 49 : t3dd_ecs::commands::SET s'inscrit dans un hôte — **en cours**
 - [ ] [`frame-joueur-zero`](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero) — joueur 0 de la piste principale — **en cours**
-- [ ] [`editeur-grille-propre`](P3b/364-editeur-grille-propre/) — grille de la vue provisoire — **arrêté** (vue provisoire, jetée à l'étape 4)
+- [ ] [`editeur-grille-propre`](P3-rendu-3d-editeur-et-personnages/364-editeur-grille-propre) — grille de la vue provisoire — **arrêté** (vue provisoire, jetée à l'étape 4)
 
 ## Après l'étape 5 — le reste de P1, P2, P3, dans l'ordre du plan (pas encore trié en vagues)
 ### P1 cœur
@@ -90,32 +91,33 @@
 - [ ] [`cell-key-128`](P1-coeur-du-moteur/255-cle-de-cellule-sur-128-bits) — table de l'autre moitié reprise (tests de ecs, scene, commandes, reglages) ; options cell-
 - [ ] [`ecs-L6`](P1-coeur-du-moteur/256-ecs-systemes-et-acces) — §1.4, §1.5, §2.2, §2.3, §3.1, §5.4
 ### P2 fenêtre (GPU, présentation)
+- [ ] [`affichage-a-l-ecran-et-latence`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence) — design (mires, affichage, latence) en brouillon, à finir puis à valider ; ses lots (mires-L1a…) en dépendent
 - [ ] [`metal-pont-memoire`](P2-fenetre-carte-graphique-et-affichage/262-metal-pont-memoire-gpu) — P2
 - [ ] [`calibreur-temps-0b`](P2-fenetre-carte-graphique-et-affichage/287-calibreur-reglages-appliques-aussitot) — la fenêtre Réglages qui applique chaque valeur aussitôt (A1.2 F de mires.md) : plus d'Appl
 - [ ] [`mires-L1a`](P2-fenetre-carte-graphique-et-affichage/288-mires-scenes-d-essai) — le champ concerns, show avec un défaut volontaire, test_scenes.readings, t3dd-test-scenes
 - [ ] [`frame-calage-images`](P2-fenetre-carte-graphique-et-affichage/289-boucle-d-image-calage-des-images) — pas lancé : après frame-L4, frame-demande-image (mêmes fichiers) et frame-L6b ; avant pres
 - [ ] [`frame-accroche-entrees`](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) — dans crates/t3dd_frame : le point d'accroche au début du nœud 1 (BoundarySampler::sample,
 - [ ] [`frame-presentation-tardive`](P2-fenetre-carte-graphique-et-affichage/291-boucle-d-image-presentation-tardive) — pas lancé : attend frame-accroche-entrees, qui crée InputSinceBoundary dans t3dd_frame ; s
-- [ ] [`presentation-L2`](P2-fenetre-carte-graphique-et-affichage/292-presentation-rythme-et-redessin-a-la-demande) — —
-- [ ] [`presentation-L3`](P2-fenetre-carte-graphique-et-affichage/293-presentation-marqueurs-et-latence) — —
-- [ ] [`gpu-L8`](P2-fenetre-carte-graphique-et-affichage/294-gpu-diagnostic-et-reouverture-de-l-appareil) — —
-- [ ] [`vulkan-L1`](P2-fenetre-carte-graphique-et-affichage/295-vulkan-realisation-du-premier-jeu) — —
-- [ ] [`d3d12-L1`](P2-fenetre-carte-graphique-et-affichage/296-d3d12-realisation-du-premier-jeu) — —
-- [ ] [`metal-L2`](P2-fenetre-carte-graphique-et-affichage/299-metal-chemin-de-composition) — —
+- [ ] [`presentation-L2`](P2-fenetre-carte-graphique-et-affichage/292-presentation-rythme-et-redessin-a-la-demande) — presentation rythme et redessin a la demande — pas lancé : attend `presentation-L1`
+- [ ] [`presentation-L3`](P2-fenetre-carte-graphique-et-affichage/293-presentation-marqueurs-et-latence) — presentation marqueurs et latence — pas lancé : attend `presentation-L2`, `gpu-L7`
+- [ ] [`gpu-L8`](P2-fenetre-carte-graphique-et-affichage/294-gpu-diagnostic-et-reouverture-de-l-appareil) — gpu diagnostic et reouverture de l appareil — pas lancé
+- [ ] [`vulkan-L1`](P2-fenetre-carte-graphique-et-affichage/295-vulkan-realisation-du-premier-jeu) — vulkan realisation du premier jeu — pas lancé (conçu sans être mesuré : aucune machine de mesure Vulkan)
+- [ ] [`d3d12-L1`](P2-fenetre-carte-graphique-et-affichage/296-d3d12-realisation-du-premier-jeu) — d3d12 realisation du premier jeu — pas lancé (conçu sans être mesuré : aucune machine de mesure Windows)
+- [ ] [`metal-L2`](P2-fenetre-carte-graphique-et-affichage/299-metal-chemin-de-composition) — metal chemin de composition — pas lancé : attend en plus `gpu-L4b` et `metal-pont-image-cible`
 - [ ] [`presentation-L4`](P2-fenetre-carte-graphique-et-affichage/300-presentation-camera-reprojection-hdr) — remis par fenetre-L1 (presentation.md amendement 22 point 4) : le profil de sortie d'un éc
-- [ ] [`presentation-L5`](P2-fenetre-carte-graphique-et-affichage/301-presentation-manuel-de-l-utilisateur) — —
-- [ ] [`entrees-L2`](P2-fenetre-carte-graphique-et-affichage/302-entrees-carte-et-echantillonnage) — — ; contrat des modules : l'heure au point de service : ctx.clock() (core.md amendement 25
+- [ ] [`presentation-L5`](P2-fenetre-carte-graphique-et-affichage/301-presentation-manuel-de-l-utilisateur) — presentation manuel de l utilisateur — pas lancé : attend `presentation-L3`, `entrees-L2`
+- [ ] [`entrees-L2`](P2-fenetre-carte-graphique-et-affichage/302-entrees-carte-et-echantillonnage) — entrees carte et echantillonnage — pas lancé : attend `entrees-L1`, `frame-accroche-entrees`, `commandes-puits-actions` ; contrat des modules : l'heure au point de service : ctx.clock() (core.md amendement 25
 - [ ] [`entrees-L3`](P2-fenetre-carte-graphique-et-affichage/303-entrees-manettes-par-gilrs) — gilrs 0.11.2 au Cargo.toml racine ; libudev admise (réponse 5), dite au rapport
 - [ ] [`entrees-L4`](P2-fenetre-carte-graphique-et-affichage/304-entrees-manettes-natives-windows) — rusty-xinput 1.3.0, admis par cargo deny
 - [ ] [`fenetre-L2`](P2-fenetre-carte-graphique-et-affichage/305-fenetre-prise-en-charge-des-plateformes) — remis par fenetre-L1 (presentation.md amendement 22 points 3, 4, 8, 16 et 21 (i)) : window
-- [ ] [`exemple-L2`](P2-fenetre-carte-graphique-et-affichage/306-exemple-camera-lue-au-debut-de-l-image) — —
-- [ ] [`exemple-L3`](P2-fenetre-carte-graphique-et-affichage/307-exemple-rendu-minimal-sans-liaison-fixe) — —
-- [ ] [`basse-latence-L1`](P2-fenetre-carte-graphique-et-affichage/308-basse-latence-outils-des-fabricants) — —
+- [ ] [`exemple-L2`](P2-fenetre-carte-graphique-et-affichage/306-exemple-camera-lue-au-debut-de-l-image) — exemple camera lue au debut de l image — pas lancé : attend `exemple-L1`, `entrees-L2`, `presentation-L2`, `frame-presentation-tardive`
+- [ ] [`exemple-L3`](P2-fenetre-carte-graphique-et-affichage/307-exemple-rendu-minimal-sans-liaison-fixe) — exemple rendu minimal sans liaison fixe — pas lancé : attend `exemple-L2`, `presentation-L4`, `gpu-L7`, `metal-pont-L2`, les premiers lots de `render-graph.md` et `shaders-et-pipelines.md`
+- [ ] [`basse-latence-L1`](P2-fenetre-carte-graphique-et-affichage/308-basse-latence-outils-des-fabricants) — basse latence outils des fabricants — pas lancé : attend `presentation-L3`, `frame-accroche-entrees`, F31 étendue dans les lots de `gpu.md`, la ligne de la table des modules de `core.md` (
 - [ ] [`win32-pont-L1`](P2-fenetre-carte-graphique-et-affichage/309-windows-pont-vers-le-systeme) — windows 0.62 à ses options ; inscription dans tools/frontieres-autorisees.txt par l'agent
 - [ ] [`apple-pont-L1`](P2-fenetre-carte-graphique-et-affichage/310-apple-pont-vers-le-systeme) — objc2-game-controller, objc2-foundation à leurs options ; inscription (DEC-086)
 - [ ] [`android-pont-L1`](P2-fenetre-carte-graphique-et-affichage/311-android-pont-vers-le-systeme) — ndk à ses options ; inscription (DEC-086)
 - [ ] [`openxr-pont-L1`](P2-fenetre-carte-graphique-et-affichage/312-openxr-pont-chargeur-et-instance) — openxr 0.22.0, option loaded seule ; inscription (DEC-086)
-- [ ] [`xr-L1`](P2-fenetre-carte-graphique-et-affichage/313-casque-module-openxr) — —
+- [ ] [`xr-L1`](P2-fenetre-carte-graphique-et-affichage/313-casque-module-openxr) — casque module openxr — pas lancé : attend `openxr-pont-L1`, `presentation-L2`, `vulkan-pont-xr`, `d3d12-pont-xr`, `gpu-L4`
 - [ ] [`commandes-puits-actions`](P2-fenetre-carte-graphique-et-affichage/318-commandes-puits-d-actions) — dans crates/t3dd_command : le trait, sa réalisation tendue par le nœud 1, son test ; fichi
 - [ ] [`vulkan-pont-xr`](P2-fenetre-carte-graphique-et-affichage/320-vulkan-pont-realite-etendue) — openxr 0.22.0 au Cargo.toml racine, sans option par défaut (téléchargement à demander au m
 - [ ] [`d3d12-pont-xr`](P2-fenetre-carte-graphique-et-affichage/321-d3d12-pont-realite-etendue) — comme vulkan-pont-xr ; conçu sans être mesuré sur la machine de mesure
@@ -125,10 +127,10 @@
 - [ ] [`outils-lancer-avec-la-cle`](P3-rendu-3d-editeur-et-personnages/338-outils-lancer-avec-la-cle-machine) — l'éditeur et les exemples lancés en développement avec la clé de la machine, par dev.progr
 - [ ] [`metal-concurrence-porte`](P3-rendu-3d-editeur-et-personnages/339-metal-compilation-concurrente-a-la-porte) — la compilation concurrente maximale de Metal pendant une porte ; toute la machine pour pré
 ### Éditeur, autres pas
-- [ ] [`editeur-cadence`](P3b/351-editeur-cadence/) — pas 3b
-- [ ] [`editeur-sans-fenetre`](P3b/352-editeur-sans-fenetre/) — pas 4
-- [ ] [`editeur-disposition`](P3b/354-editeur-disposition/) — pas 5
-- [ ] [`editeur-transactions`](P3b/355-editeur-transactions/) — pas 6
+- [ ] [`editeur-cadence`](P3-rendu-3d-editeur-et-personnages/351-editeur-cadence-d-affichage) — pas 3b
+- [ ] [`editeur-sans-fenetre`](P3-rendu-3d-editeur-et-personnages/352-editeur-sans-fenetre) — pas 4
+- [ ] [`editeur-disposition`](P3-rendu-3d-editeur-et-personnages/354-editeur-disposition-des-panneaux) — pas 5
+- [ ] [`editeur-transactions`](P3-rendu-3d-editeur-et-personnages/355-editeur-transactions) — pas 6
 
 ## Bancs de mesure — en une série de nuit, avant le rapport de fin de P1 (DEC-223, DEC-224, DEC-235)
 - [ ] [`ordonnanceur-L6`](P1-coeur-du-moteur/039-ordonnanceur-banc-de-mesure) — banc bench/ordonnanceur, partie « canaux » comprise (DEC-136) ; seconde passe : parties «
@@ -149,9 +151,9 @@
 - [ ] [`mesure-cache-build`](P1-coeur-du-moteur/196-mesure-cache-de-build-partage) — la mesure qui tranche le cache de build partagé (agent de mesures, séries existantes)
 - [ ] [`core-L9`](P1-coeur-du-moteur/217-socle-bancs-de-mesure) — cinq bancs de ce design, dont bench/pool (DEC-129) ; seconde passe : B2 et les tampons dir
 - [ ] [`commandes-L9`](P1-coeur-du-moteur/241-commandes-banc-de-latence) — banc bench/commandes-latence ; seconde passe : avec prep-commandes-recherche mesuré
-- [ ] [`bancs-L1`](P2-fenetre-carte-graphique-et-affichage/315-bancs-latence-et-garde-contre-sans-garde) — —
-- [ ] [`bancs-L2`](P2-fenetre-carte-graphique-et-affichage/316-bancs-cadence-entrees-et-presentation) — —
-- [ ] [`bancs-L3`](P2-fenetre-carte-graphique-et-affichage/317-bancs-camera-relue-avant-soumission) — —
+- [ ] [`bancs-L1`](P2-fenetre-carte-graphique-et-affichage/315-bancs-latence-et-garde-contre-sans-garde) — bancs latence et garde contre sans garde — pas lancé : attend `exemple-L2`, `presentation-L3`
+- [ ] [`bancs-L2`](P2-fenetre-carte-graphique-et-affichage/316-bancs-cadence-entrees-et-presentation) — bancs cadence entrees et presentation — pas lancé : attend `presentation-L2`, `entrees-L2`, `entrees-L4`
+- [ ] [`bancs-L3`](P2-fenetre-carte-graphique-et-affichage/317-bancs-camera-relue-avant-soumission) — bancs camera relue avant soumission — pas lancé : attend `presentation-L4`, `exemple-L3`, `bancs-L1`
 
 ## Chantiers suivants (ni design ni lots)
 - [ ] chantier P4 — assets
@@ -171,26 +173,41 @@
 - [ ] chantier P10 — rendu avancé
 - [ ] chantier P11 — configurateurs, jumeaux
 
-## Specs sans design (à concevoir quand leur chantier vient)
-- [ ] design de `assets-chargement-et-streaming`
-- [ ] design de `assets-registre-et-cook`
-- [ ] design de `animation`
-- [ ] design de `audio`
-- [ ] design de `geometrie-virtualisee`
-- [ ] design de `illumination-globale`
-- [ ] design de `jeu-livre`
-- [ ] design de `ombres-ciel-et-image`
-- [ ] design de `ombres-virtuelles`
-- [ ] design de `particules`
-- [ ] design de `physique`
-- [ ] design de `reseau`
-- [ ] design de `script-et-code-de-jeu`
-- [ ] design de `terrain-et-vegetation`
-- [ ] design de `texturing-virtuel`
-- [ ] design de `upscaling-temporel`
-- [ ] design `interface-de-jeu` — brouillon à finir
+## Designs à écrire (la spec existe en brouillon, ou seule l'étude existe ; à faire quand leur chantier vient)
+- [ ] [`assets-chargement-et-streaming`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`assets-registre-et-cook`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`geometrie-virtualisee`](P10-rendu-avance/021-geometrie-a-detail-infini) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`illumination-globale`](P10-rendu-avance/022-eclairage-global) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`ombres-virtuelles`](P10-rendu-avance/025-ombres-detaillees) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`physique`](P5-physique/027-physique) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`script-et-code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`texturing-virtuel`](P10-rendu-avance/031-textures-virtuelles) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`upscaling-temporel`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec en brouillon (001) et études ; design à écrire
+- [ ] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) — spec en brouillon (001) et études (brevets, matières, lumière) ; design à écrire (P3)
+- [ ] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — étude de l'éditeur web (déboguer) ; spec à écrire, puis design (P8)
+- [ ] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude de l'éditeur web (équipe) ; spec à écrire, puis design (P8)
+- [ ] [`sequenceur-et-navigation`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — étude de l'éditeur web (séquenceur, navigation) ; spec à écrire, puis design (P6)
+- [ ] [`interface-de-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — design en brouillon, à finir puis à valider (P6)
 
 ## Déjà fait (fusionné dans develop)
+- [x] [`socle-du-moteur-et-reglages`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`boucle-d-image`](P1-coeur-du-moteur/002-boucle-d-image) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`monde-entites-et-composants`](P1-coeur-du-moteur/004-monde-entites-et-composants) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`ordonnanceur-de-taches`](P1-coeur-du-moteur/005-ordonnanceur-de-taches) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`scenes-et-sauvegarde`](P1-coeur-du-moteur/006-scenes-et-sauvegarde) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`commandes-et-pilotage`](P1-coeur-du-moteur/007-commandes-et-pilotage) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`modules-et-compilation`](P1-coeur-du-moteur/008-modules-et-compilation) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`carte-graphique`](P2-fenetre-carte-graphique-et-affichage/010-carte-graphique) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`graphe-de-rendu`](P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`shaders-et-pipelines`](P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines) — spec et design écrits, `Statut : VALIDÉ`
+- [x] [`rendu-de-la-scene`](P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene) — spec et design écrits, `Statut : VALIDÉ`
 - [x] [`ordonnanceur-L0`](P1-coeur-du-moteur/033-ordonnanceur-manifestes-des-crates) — manifestes des deux crates (DEC-234 : métadonnées seulement, chaque lot ajoute ses dépenda (P1 cœur)
 - [x] [`ordonnanceur-L1`](P1-coeur-du-moteur/034-ordonnanceur-topologie-et-classes-de-fils) — topologie, classes de threads ; seconde passe (§3.23) : domaines de cache et nœuds mémoire (P1 cœur)
 - [x] [`ordonnanceur-L2`](P1-coeur-du-moteur/035-ordonnanceur-noyau-d-execution) — noyau d'exécution ; lib.rs, fichiers vides de L3 à L5 ; seconde passe : vol « domaine d'ab (P1 cœur)
@@ -384,14 +401,14 @@
 - [x] [`commandes-source-locale`](P2-fenetre-carte-graphique-et-affichage/284-commandes-source-locale) — core-piste-du-programme (P2 fenêtre (GPU, présentation))
 - [x] [`core-piste-du-programme`](P2-fenetre-carte-graphique-et-affichage/285-socle-piste-du-programme) — le pas 3 d'editeur.md (editeur-lien) (P2 fenêtre (GPU, présentation))
 - [x] [`calibreur-apercu`](P2-fenetre-carte-graphique-et-affichage/286-calibreur-apercu-de-l-interface) — le sous-menu Outils › Débogage, l'onglet Calibreur et ses volets, toutes les mires grisées (P2 fenêtre (GPU, présentation))
-- [x] [`gpu-L4b`](P2-fenetre-carte-graphique-et-affichage/297-gpu-image-acquise-comme-cible) — — (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-image-cible`](P2-fenetre-carte-graphique-et-affichage/298-metal-pont-image-comme-cible) — — (P2 fenêtre (GPU, présentation))
+- [x] [`gpu-L4b`](P2-fenetre-carte-graphique-et-affichage/297-gpu-image-acquise-comme-cible) — gpu image acquise comme cible — lot fusionné (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-image-cible`](P2-fenetre-carte-graphique-et-affichage/298-metal-pont-image-comme-cible) — metal pont image comme cible — lot fusionné (P2 fenêtre (GPU, présentation))
 - [x] [`xr-L2`](P2-fenetre-carte-graphique-et-affichage/314-casque-d-apple-visionos) — la bibliothèque standard de Rust pour aarch64-apple-visionos (installée, DEC-254) (P2 fenêtre (GPU, présentation))
 - [x] [`modules-reouverture`](P2-fenetre-carte-graphique-et-affichage/319-modules-reouverture) — dans crates/t3dd_engine : la commande, ses événements, ses tests ; fichiers à fixer à son (P2 fenêtre (GPU, présentation))
 - [x] [`controle-metal-cibles-telephone`](P2-fenetre-carte-graphique-et-affichage/323-controle-metal-cibles-telephone) — xtask/src/features.rs, xtask/src/commands/features.rs, tools/check.sh, .github/workflows/c (P2 fenêtre (GPU, présentation))
-- [x] [`editeur-vitesse`](P3b/347-editeur-vitesse/) — pas 1
-- [x] [`editeur-geste-sans-allocation`](P3b/348-editeur-geste-sans-allocation/) — pas 1b
-- [x] [`editeur-commandes`](P3b/349-editeur-commandes/) — pas 2
-- [x] [`editeur-auto-essai-hors-livre`](P3b/353-editeur-auto-essai-hors-livre/) — pas 4b
-- [x] [`editeur-fichiers`](P3b/362-editeur-fichiers/) — ouvrir un projet du disque
-- [x] [`editeur-grille-sans-bruit`](P3b/363-editeur-grille-sans-bruit/) — grille provisoire
+- [x] [`editeur-vitesse`](P3-rendu-3d-editeur-et-personnages/347-editeur-vitesse-de-reaction) — pas 1
+- [x] [`editeur-geste-sans-allocation`](P3-rendu-3d-editeur-et-personnages/348-editeur-geste-sans-allocation) — pas 1b
+- [x] [`editeur-commandes`](P3-rendu-3d-editeur-et-personnages/349-editeur-commandes) — pas 2
+- [x] [`editeur-auto-essai-hors-livre`](P3-rendu-3d-editeur-et-personnages/353-editeur-auto-essai-hors-du-livre) — pas 4b
+- [x] [`editeur-fichiers`](P3-rendu-3d-editeur-et-personnages/362-editeur-ouvrir-un-projet) — ouvrir un projet du disque
+- [x] [`editeur-grille-sans-bruit`](P3-rendu-3d-editeur-et-personnages/363-editeur-grille-sans-bruit) — grille provisoire

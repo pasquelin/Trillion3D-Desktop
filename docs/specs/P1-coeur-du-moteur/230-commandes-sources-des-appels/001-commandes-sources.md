@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/029-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `commandes-sources`
 - **Contenu** : **neuf (2026-11-30, `commandes.md` amendement 43 point 11 ; sur le chemin de la première fenêtre)** : `Registry::take_source_number`, le registre donne les numéros de source, jamais deux fois le même

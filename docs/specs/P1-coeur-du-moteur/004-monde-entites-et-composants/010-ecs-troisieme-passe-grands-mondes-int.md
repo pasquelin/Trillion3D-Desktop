@@ -53,7 +53,7 @@ cases emboîtées : **(niveau, x, y, z)**, entiers signés, rangés dans un seul
 - **Coût éteint** : un type de 8 octets ; sans composant de case, aucun groupe, aucun index (test
   `groups_cost_nothing_when_unused`, inchangé). Banc `prep-monde-cle` (64 contre 128 bits, table
   triée de §3.19 contre table de hachage, 10⁶ cellules : recherches par seconde, mémoire, tri) : banc neuf de la troisième passe, dont la
-  fiche est dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/010-bancs-preparatoires-ecs.md`, section `bench/prep-monde-cle/`.
+  fiche est dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, section `bench/prep-monde-cle/`.
 
 #### 3.22.2 L'origine de lot « cellule déterministe » (T-MON-5, DEC-195, DEC-169)
 

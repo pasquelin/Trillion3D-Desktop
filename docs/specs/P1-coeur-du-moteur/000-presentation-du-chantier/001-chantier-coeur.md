@@ -375,7 +375,7 @@ Constats de lecture de l'app de référence que le design doit dépasser, pas co
    amendés par l'architecte ; design représenté avec ses résultats.
 5. Après validation : **implémenter par lots**, un agent par lot, sans fichier partagé. Le
    code ne démarre pas partout dès la validation d'un design : `core-L0b` et `commandes-L1`
-   attendent les sept validations, et tout lot qui en dépend aussi (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md`,
+   attendent les sept validations, et tout lot qui en dépend aussi (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`,
    §2.1, « Ce que chaque validation ouvre »).
 6. **Mesurer** : bancs, tests d'allocation, test de parité.
 7. **Rapport** `docs/specs/000-suivi/RAPPORT-P1.md`, puis **STOP-chantier**.

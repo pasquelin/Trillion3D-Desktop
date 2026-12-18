@@ -477,13 +477,13 @@ que de `mires-L1a` (et `mires-L3` aussi de `core-L7b` et des deux amendements) e
 fichier commun, hors des lignes accordées de `Cargo.toml` et `src/lib.rs` : ils peuvent avancer en
 parallèle si des places le permettent (DEC-238, DEC-285 (1)) ; `mires-L1b` attend le lot de l'ECS et peut
 avancer à côté d'eux ; `mires-L4` suit `mires-L3` ; `mires-L5` attend la première fenêtre et, comme tout
-le code de P2 hors du chemin de la première fenêtre, la porte de P1 (`P2-lots.md`, « Ce qui peut partir,
+le code de P2 hors du chemin de la première fenêtre, la porte de P1 (`002-table-des-lots.md`, « Ce qui peut partir,
 et quand ») ; `mires-L6` et `mires-L7` suivent `mires-L5`, et attendent les marqueurs, et pour
 `mires-L7` le banc de latence et le crochet d'essai. Ce paragraphe n'ajoute aucune règle au plan :
 les places et l'ordre restent ceux du plan, où les lots sont à inscrire (§15).
 
 **Les lots de P2 en cours et leurs mires** (DEC-285 (2)). Les lots du chemin de la première fenêtre en
-cours (`gpu-L3` à `exemple-L1`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md`) passent sans mire, faute de fenêtre (§13.1).
+cours (`gpu-L3` à `exemple-L1`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`) passent sans mire, faute de fenêtre (§13.1).
 Ensuite : `idle-host` (`mires-L5`) part dès `exemple-L1` ; ce design demande au plan et à
 `presentation.md` (§15) que `presentation-L2` (le rythme) ne fusionne qu'avec `idle-host` vert, et que
 tout lot qui touche le rythme, la présentation ou la soumission après `presentation-L3` ne fusionne qu'avec

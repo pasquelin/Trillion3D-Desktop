@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/050-lots-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `outils-recompilation-dependants`
 - **Contenu** : le cas de mesure « corps privé changé » : le temps de chaque dépendant, publié ; l'écart d'EX-6 chiffré (DEC-271 : l'écart reste écrit et daté, rien n'est réorganisé)

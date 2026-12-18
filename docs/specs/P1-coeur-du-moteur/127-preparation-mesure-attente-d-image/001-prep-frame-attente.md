@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/042-lots-bancs-preparatoires-ajoutes-ou-e.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Banc** : `prep-frame-attente`, partie « Windows et Linux » (B1 de l'étude de l'ordonnanceur)
 - **Neuf ou complément** : complément

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/025-lots-lignes-de-tableau-modules-garde.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `copies-modules`
 - **Contenu** : `core.md` amendement 25 point 75, `reglages.md` amendement 22 point 4, `ecs.md` amendement 31 point 42 : les copies d'un module éteint n'existent pas ; insertion à l'installation, retrait à l'arrêt, version sautée pour une copie absente ; plus `core.md` amendement 25 point 130 (la copie insérée porte les valeurs du pas suivant)

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/012-lots-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `commandes-puits-actions`
 - **Design** : `commandes.md` amendement 37 point 34 (le puits typé des actions de jeu, `PlayActionSink`)

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/050-lots-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `profilage-traces`
 - **Contenu** : l'enregistreur de traces de `t3dd_profiling` et les dix commandes `profiling.trace.*`, leurs réglages, le banc du repos

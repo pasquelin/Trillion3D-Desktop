@@ -18,7 +18,7 @@ d'autre :
    DEC-246 (g)) : la tâche d'amorçage par worker d'`ordonnanceur.md` (avec la réserve de
    libération de chaque fil) et la route de la demande d'image du système de `frame.md` (son
    amendement 13, point 91, écrit ; codé par le lot `frame-demande-image`) ; ce sont des étapes du
-   chemin, codées par les lots que l'agent qui conduit nomme dans `P2-lots.md`.
+   chemin, codées par les lots que l'agent qui conduit nomme dans `002-table-des-lots.md`.
 
 Onze lots nommés (quatre de ce design, six de `gpu.md`, un de la façade), plus le code de ces deux
 amendements ; **rien d'autre de ce design**. **Aucun shader requis** :

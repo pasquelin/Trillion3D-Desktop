@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/033-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `ecs-lots-de-creation-reutilises` (créé par le conducteur le 2026-12-10, relecture d'`ecs-archetypes-directs`)
 - **Contenu** : **un lot de création se réemploie sans allouer** : un `CreationBatch` n'a aujourd'hui ni `clear` ni réemploi ; un jeu qui crée un lot à chaque image (projectiles, particules) alloue à chaque image ses listes au remplissage (`sections`, `columns`, `spans`…) et, à l'application, `covered` (`Vec<BitSet>`, `deferred/batch.rs:643`), `at`, `origin`, `handles`, `placing` ; un `CreationBatch::clear` qui garde sa place, les ensembles `covered` gardés par le monde ; un amendement d'`ecs.md` à son départ ; DEC-080

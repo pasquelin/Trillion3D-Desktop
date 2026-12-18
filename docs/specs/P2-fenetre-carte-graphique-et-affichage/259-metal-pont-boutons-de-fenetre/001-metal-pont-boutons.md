@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/004-lots-lignes-de-tableau-ordre.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Ordre** : 2
 - **Lot** : `metal-pont-boutons` (neuf, 2026-12-01 : `gpu.md` amendement 14 et `presentation.md` amendement 15, validés par le mainteneur, DEC-281 ; la fonction du pont qui place les trois boutons du système dans la ligne de l'en-tête de l'éditeur, F35, sans `unsafe` neuf)

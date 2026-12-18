@@ -216,7 +216,7 @@ design en fait :
 | 5. Portée sûre sans allocation : non offerte en P1 | **accepté** : la forme A reste ouverte, rien n'en dépend (§3.9) |
 | 6. Systèmes `exclusive` en nœuds exclusifs, `&mut World` par l'entrée | **accepté** : §3.9 ; `TaskContext::input()` disparaît de ce design |
 | 7. `task.test.shuffle_seed` | **accepté** : le test d'invariance (§12) le joue sur dix graines, en plus de 1, 2, 3, 8, 64 participants |
-| 8. `atomic_refcell` par son lot L0 | **accepté**, puis précisé par `P1-lots.md` : ce design ne l'ajoute pas lui-même ; la clé est écrite par la passe `core-L0b` de `core.md`, dont dépend son lot L3 (§14) |
+| 8. `atomic_refcell` par son lot L0 | **accepté**, puis précisé par `005-table-des-lots.md` : ce design ne l'ajoute pas lui-même ; la clé est écrite par la passe `core-L0b` de `core.md`, dont dépend son lot L3 (§14) |
 | 9. Le contrat de son §3.18 dans la documentation des systèmes qui réduisent | **accepté** : §3.9 (« Réduire en parallèle ») ; et ce que les nœuds du socle utilisent : voies + `BlockOutput` pour les changements différés, `BlockOutput` pour la liste de propagation et pour l'extraction, `WorkerLocal<u64>` pour les compteurs, ni l'un ni l'autre pour le bilan (nœud exclusif) ; l'ordre des changements différés porte sur le **rang de bloc** (§3.8), et une somme de flottants qui entre dans le monde suit un arbre fixé par les rangs de ligne, pour ne pas dépendre de la taille des blocs, qui suit la machine (§3.8) |
 
 Ses réponses au tour d'accord (`13a337d`, §13, points 10 à 13), dont ce design prend acte :

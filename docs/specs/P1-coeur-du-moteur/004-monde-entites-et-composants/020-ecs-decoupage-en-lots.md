@@ -3,7 +3,7 @@ Index : [ecs.md](001-ecs-sommaire-et-validation.md)
 
 ## 14. Découpage en lots
 
-Les noms de lots des autres designs sont ceux de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1 (`core-L0`,
+Les noms de lots des autres designs sont ceux de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1 (`core-L0`,
 `ordonnanceur-L3`…). **Aucun lot de ce design n'écrit `[workspace.dependencies]`** : ces clés
 sont écrites par le lot `core-L0` pour celles de `core.md` et `commandes.md` (dont `serde`), et
 par sa passe `core-L0b`, après les sept validations, pour celles des autres designs, une seule
@@ -93,7 +93,7 @@ mesures, `bench/prep-ecs-*`, un à la fois, machine au repos ; défauts en atten
 `prep-ecs-relations` (B7), `prep-ecs-positions` (B8), `prep-ecs-classique` (B9), et
 `prep-grande-maquette` (étude des usages hors jeu, B3). Leurs règles sont celles de
 `etude-p1-ecs.md` §7, lues avec DEC-130 ; leurs fiches sont dans
-`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/010-bancs-preparatoires-ecs.md` (commit `5ba746a`), et les réponses de ce design à leurs
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md` (commit `5ba746a`), et les réponses de ce design à leurs
 questions ouvertes sont au §12.
 
 Ordre : L1, puis L2 (pendant la relecture de L1, DEC-082) et L3 (L3 implémente `Reflect` pour

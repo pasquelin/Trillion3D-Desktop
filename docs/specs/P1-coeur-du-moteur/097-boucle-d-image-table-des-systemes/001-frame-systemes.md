@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/040-lots-lignes-de-tableau-frame-l6b-frame-md.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `frame-systemes` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `frame.md` amendement 40 point 5)
 - **Contenu** : point 1 de `frame.md` amendement 40 : la table des systèmes d'une piste (`StepSystems`) et les commandes `system.*` qui la lisent et l'écrivent ; page du manuel `docs/help/en/world/systems.md` ; les lots de `frame.md` amendement 40 partent dans cet ordre, jamais deux en même temps (ils partagent `FrameStatus`, `src/commands/declared.rs`, `src/commands/board.rs`, `src/conductor/cycle.rs` et `src/service/nodes.rs`)

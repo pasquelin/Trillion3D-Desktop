@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/046-lots-lignes-de-tableau-tasks-fin-sans-blo.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `alloc-sous-charge` (créé par le conducteur le 2026-12-09, après deux allocations sans trace d'`alloc_frame` sous charge ; `ordonnanceur.md` amendement 53)
 - **Contenu** : **un ouvrier fait ce qu'il garde avant de poser sa classe, et le démarrage l'attend** : épinglage, arène et cache à la classe de naissance, puis la classe ; le démarrage attend les ouvriers de service au plus `task.service.start_wait_ms` (défaut mesuré : 100 ms) et le dit une fois au journal au-delà ; un ouvrier né sous sa classe la relève d'abord ; `task.worker.list` dit `provisioned` (deux décisions du mainteneur par questionnaire du 2026-12-09 : le nouvel ordre, l'attente bornée)

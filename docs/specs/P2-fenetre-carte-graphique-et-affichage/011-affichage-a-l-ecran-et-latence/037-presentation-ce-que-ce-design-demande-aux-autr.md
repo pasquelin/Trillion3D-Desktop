@@ -68,7 +68,7 @@ le compte rendu de l'architecte, à verser par l'agent qui conduit (DEC-233) :
    les types `InputSinceBoundary` et `LateInputValue` du §4 (`t3dd_frame` est en couche 1 et ne peut
    pas nommer un type de `t3dd_input` ; une valeur tardive est nommée par le `CommandId` de
    `commandes.md`, aucun identifiant de plus). **Lot qui le code** : `frame-accroche-entrees`
-   (`docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md`, demandes 1, 2 et 4 de ce paragraphe), un lot de `frame.md` en P2, après
+   (`docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`, demandes 1, 2 et 4 de ce paragraphe), un lot de `frame.md` en P2, après
    la validation de ce design et la porte de P1 ; avant `frame-presentation-tardive`, `entrees-L2`
    et les lots de ce design qui lisent les entrées tardives (§14).
 2. **Un marqueur de plus**, `PacingMarker::InputSample`, posé par l'échantillonneur (T-LAT-13 : les
@@ -90,7 +90,7 @@ le compte rendu de l'architecte, à verser par l'agent qui conduit (DEC-233) :
    ses lots qui le lisent (`exemple-L2`, `presentation-L4`) en dépendent (§14).
 7. Rien d'autre : `PresentationClock` sert tel quel ; `OutputStage` sert tel qu'il est codé
    (amendements 8 et 9), plus `system_image_requested` (point 5). Le texte des points 1 à 4 reste à
-   écrire à `frame.md` par l'agent qui conduit (`P2-lots.md` : « leur texte entre à `frame.md` par
+   écrire à `frame.md` par l'agent qui conduit (`002-table-des-lots.md` : « leur texte entre à `frame.md` par
    un amendement à la validation de `presentation.md` »).
 
 **`commandes.md`** (`VALIDÉ`) : **un puits typé des actions de jeu** (`PlayActionSink`, §4) que le
@@ -108,7 +108,7 @@ la façade crée le conducteur sur un fil dédié et donne le fil principal à `
 lui, rien ne change ; **qui la code** : l'amendement est écrit par l'agent qui conduit (DEC-233),
 puis codé dans `t3dd_engine` par `core-L7b` (« le reste de la façade », qui crée le conducteur et
 son attache) s'il n'est pas encore fusionné quand l'amendement l'est, sinon par un lot de P2 que
-l'agent qui conduit ajoute à `P2-lots.md` (nom proposé : `facade-fil-principal`) ; c'est une
+l'agent qui conduit ajoute à `002-table-des-lots.md` (nom proposé : `facade-fil-principal`) ; c'est une
 étape du chemin du premier résultat visible (§14) ; (2) **un type commun `DisplayKey`** dans
 `t3dd_base` ; (3) la table des modules (§3.2) nomme `window`, `input`, `present` sur les lignes
 existantes, et ajoute `vendor_latency` **pris par défaut pour l'hôte « jeu »** (question 2 (a), DEC-251 : sa ligne passe de la table des modules au choix à celle des modules pris par défaut) ; `xr` reste dans la table des modules au choix (éteint, DEC-182) ; (4) **dans
@@ -143,18 +143,18 @@ le texte proposé est dans le compte rendu de l'architecte, à verser par l'agen
 
 **Les designs qui ne sont pas encore écrits.** Une demande à un design qui n'existe pas encore
 n'est gardée nulle part d'elle-même : chacune ci-dessous est **à porter par l'agent qui conduit**
-dans `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md` (rubrique « Reste à écrire par l'agent qui conduit »), pour P2, ou dans
+dans `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md` (rubrique « Reste à écrire par l'agent qui conduit »), pour P2, ou dans
 le brief du chantier du design (`docs/specs/P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/002-chantier-premier-editeur.md`, `docs/specs/P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/003-chantier-image-complete.md`), avant que ce design
 s'écrive ; le compte rendu de l'architecte les lui remet, ligne par ligne.
 
 | Design | Chantier | Ce qui lui est demandé | Qui le porte jusque-là |
 |--------|----------|------------------------|------------------------|
-| `render-graph.md` | P2 | nommer le bloc de la caméra **par son adresse** dans l'anneau d'envoi, jamais par une copie faite à l'enregistrement (§3.11, chemin `submit`, le défaut du verrou de la caméra) ; poser dans le graphe de l'image le nœud du verrou juste avant `SubmitTask` et le nœud de l'avis juste après ; la marge de bord de la reprojection agrandit l'image rendue | une ligne de `P2-lots.md`, avant le premier lot de `render-graph.md` |
+| `render-graph.md` | P2 | nommer le bloc de la caméra **par son adresse** dans l'anneau d'envoi, jamais par une copie faite à l'enregistrement (§3.11, chemin `submit`, le défaut du verrou de la caméra) ; poser dans le graphe de l'image le nœud du verrou juste avant `SubmitTask` et le nœud de l'avis juste après ; la marge de bord de la reprojection agrandit l'image rendue | une ligne de `002-table-des-lots.md`, avant le premier lot de `render-graph.md` |
 | `renderer.md` | P2 | lire la caméra par cette adresse, dans toute passe qui la lit | idem, avant le premier lot de `renderer.md` |
 | `shaders-et-pipelines.md` | P2 | compiler au chargement les variantes de la passe finale (une par profil de sortie) et le noyau du verrou par la carte graphique (C-3) | idem |
 | `image-finale.md` | P3c | remplir le contrat de la passe finale (§3.13) | le brief de P3c |
 | le design de l'export et de l'empaquetage Windows (amendement 12) | P8 | **selon la réponse à la question 9 du §13.4 (DEC-273, 2026-11-30 : livrer les deux fichiers)** : poser `GameInputRedist.dll` et `GameInputRawInputProxy.exe` de l'architecture du jeu à côté de son exécutable (jamais ceux d'une autre architecture, GI4), avec **la licence de Microsoft jointe** dans le dossier livré ; **un réglage du projet de l'export qui dit si les deux fichiers sont livrés, défaut « livrés »** (le retirer fait servir le repli sur les machines sans le redistribuable, §13.1, et l'export le redit) ; **prévenir l'auteur du jeu** : à chaque export Windows qui livre les fichiers, le résultat de la commande d'export (terminal, MCP, UTCP) et le panneau d'export de l'éditeur portent un avis nommé, qui dit que deux fichiers de Microsoft sont joints sous la licence de Microsoft, ce qu'elle demande à la licence du jeu (une protection de ces fichiers au moins égale, ni démontage ni diffusion seuls, la garantie due à Microsoft, ni ses marques), que ces fichiers peuvent envoyer des données d'usage à Microsoft, et comment les retirer (le réglage) ; la page du manuel d'export (en anglais, `docs/help/`) dit la même chose et renvoie au texte de la licence ; la page `docs/manual/gamepads.md` d'`entrees-gameinput` le dit déjà pour P2 (ci-dessous) ; le moteur, lui, tient sans rien supposer : il prend ce qu'il trouve sur la machine (§3.9) ; la version du paquet épinglée et son empreinte | ce design (§10, ligne du moteur d'exécution de GameInput) et DEC-273 |
-| le plan (`docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md`, règles de lancement) et `gpu.md` (lots `d3d12-*`) (amendement 12, point 29) | P2 | **la règle de fusion du code propre à Windows**, que ce design n'écrit que pour ses lots (§13.1, ligne « DEC-142 (3) pour le code de Windows ») : tant que le Mac ne compile pas ce code, il fusionne après sa relecture, sa conformité et les contrôles du Mac, et la CI de Windows le compile à la porte ; le rapport dit que DEC-142 (3) n'est pas tenue pour lui jusque-là ; et, pour les crates qui tirent l'allocateur, ce que demande leur compilation pour Windows sur le Mac (un compilateur C et le kit de Windows, ou une option de l'allocateur par cible, sur le modèle d'`alloc-option-par-cible`) | l'agent qui conduit (le plan) ; l'architecte de `gpu.md` |
+| le plan (`docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`, règles de lancement) et `gpu.md` (lots `d3d12-*`) (amendement 12, point 29) | P2 | **la règle de fusion du code propre à Windows**, que ce design n'écrit que pour ses lots (§13.1, ligne « DEC-142 (3) pour le code de Windows ») : tant que le Mac ne compile pas ce code, il fusionne après sa relecture, sa conformité et les contrôles du Mac, et la CI de Windows le compile à la porte ; le rapport dit que DEC-142 (3) n'est pas tenue pour lui jusque-là ; et, pour les crates qui tirent l'allocateur, ce que demande leur compilation pour Windows sur le Mac (un compilateur C et le kit de Windows, ou une option de l'allocateur par cible, sur le modèle d'`alloc-option-par-cible`) | l'agent qui conduit (le plan) ; l'architecte de `gpu.md` |
 | `mecaniques-de-jeu.md` | P7 | créer le profil d'un joueur et le lier à lui (`setting.user.create` et le lien que `reglages.md` §3.4 confie « au module qui les crée ») ; d'ici là, la règle du joueur seul du §3.10 | le brief de P7 (`docs/specs/P7-code-de-jeu/000-presentation-du-chantier/001-chantier-code-de-jeu.md`) |
 | `interface-de-jeu.md` | P3b | le presse-papiers ; l'allumage de la saisie de texte par champ ; la lecture des faits `platform.a11y.*` et de la zone sûre ; **l'écran de calibration du blanc de papier** (DEC-158, T-LAT-12), qui écrit `present.hdr.paper_white_nits` ; le menu de remappage (sur `input.command.list`, `input.row.*`, `input.shape.set`, `input.element.wait`) ; **trois lots écrits ici et sans lot en P2** : le stylet, la saisie de texte sous iOS et Android, l'accessibilité sous Linux et Android (table des chemins, §13.1) | le brief de P3b |
 

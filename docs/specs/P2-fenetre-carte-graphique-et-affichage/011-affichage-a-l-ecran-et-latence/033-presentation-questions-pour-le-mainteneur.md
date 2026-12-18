@@ -234,7 +234,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     une erreur qui ne se verrait qu'en plantage sur un PC Windows ; et DEC-142 non tenue, comme en (b) ;
     non recommandé.
     Sans changement : `rusty-xinput` 1.3.0, pour le repli, est déjà prévu au téléchargement par
-    `entrees-L4` (`P2-lots.md`).
+    `entrees-L4` (`002-table-des-lots.md`).
 11. **(Amendement 12, point 30 ; ouverte.) Sous Windows, quand un jeu éteint la lecture des
     manettes pendant qu'il tourne, le morceau de Microsoft qui lit les manettes reste en mémoire
     jusqu'à la fermeture du jeu : l'accepte-t-on ?**

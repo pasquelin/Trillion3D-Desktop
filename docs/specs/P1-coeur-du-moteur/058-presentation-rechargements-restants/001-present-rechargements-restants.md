@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/034-lots-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `present-rechargements-restants` (créé par le conducteur le 2026-12-10, relecture de `modules-ressources-rechargees` ; `core.md` amendement 52 point 9)
 - **Contenu** : **`present` dit rechargées ses deux autres cibles** : `present.thread_class` (cible `present_thread`) et `present.fallback_refresh_hz` (cible `module`) attendent aujourd'hui pour toujours ; les prendre, c'est relancer les fils de présentation ou réajouter les étages, au coût d'images à mesurer et à borner ; amendement de `presentation.md` à son départ

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/031-lots-ordonnanceur-md-14.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `ordonnanceur-L3`
 - **Contenu** : graphe, liaison, `ModulePresence`, nœuds exclusifs, `BlockOutput` ; test `burst_rearms_and_never_overlaps` (DEC-136) ; seconde passe : `gpu_variant` et `determinism` (DEC-173)

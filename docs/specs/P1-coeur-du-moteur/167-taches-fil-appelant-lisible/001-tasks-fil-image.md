@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/046-lots-lignes-de-tableau-tasks-fin-sans-blo.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `tasks-fil-image` (neuf, 2026-12-02 ; `ordonnanceur.md` amendement 35, validé par DEC-233 après deux lectures de sa conformité, `ed2c8931` ; demandé par `gpu.md` amendement 10 ligne 214 ; sur le chemin de la première fenêtre, DEC-258)
 - **Contenu** : **la lecture publique du fil appelant** : `CallingThread { FrameWorker, Conductor, FrameTask, Other }`, `calling_thread()`, `holds_an_image()`, `name()` ; la famille, l'ordonnanceur et la place d'un worker notés dans une case locale au fil à sa naissance ; le rôle `Conductor` noté à l'attache ; la bande jouée lue dans le mot `running` déjà écrit par `run_found` et `run_inline` ; rien d'écrit par tâche ; sans verrou, sans allocation, sans appel au système après le premier accès du fil à ses cases locales

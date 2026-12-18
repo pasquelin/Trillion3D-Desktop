@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/046-lots-lignes-de-tableau-tasks-fin-sans-blo.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `alloc-sous-charge-2` (créé par le conducteur le 2026-12-10, seconde allocation sans trace d'`alloc_frame` ; `ordonnanceur.md` amendement 54)
 - **Contenu** : **un fil lit sa classe avant de la changer pour la première fois** : la première lecture garde 32 octets sur le fil (la liaison du système, construction d'essai, Apple) ; faite après une classe basse, sous charge, elle tombait dans une image ; `pose_by` et `ready_by` (une seule écriture) la font avant, et un ouvrier la fait avec ce qu'il garde, dans l'attente bornée du démarrage

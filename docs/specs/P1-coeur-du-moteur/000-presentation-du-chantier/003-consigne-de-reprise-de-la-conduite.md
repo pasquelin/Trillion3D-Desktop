@@ -69,7 +69,7 @@ son absence » de P0 lui ont été reposés un par un : 25 gardés, 2 changés (
   `ecs.md`) l'ont été jusqu'à quatre fois. Ce qui n'a pas été relu après sa dernière
   retouche est listé dans `ETAT.md`, « En attente du mainteneur ».
 - Une présentation en mots simples des sept plans et de leurs 41 questions :
-  `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/002-designs-en-mots-simples.md`.
+  `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/002-explication-des-designs.md`.
 - **Le mainteneur a répondu à toutes les questions** (§3), **et a décidé de ne valider
   chaque plan qu'après ses mesures préparatoires** (§3.1). Donc : aucune crate de P1 ne
   reçoit de code avant que les bancs préparatoires soient mesurés, chaque plan représenté
@@ -186,7 +186,7 @@ fois) refusé par l'auteur, mesure à l'appui (~1 s par lancement) : accepté.
    Committe le résultat sur `develop`, pousse.
 5. Donne les résultats à un architecte (`architecte`, opus) qui amende `core.md` (§3.11, ses
    `[à mesurer]`) en appliquant les règles de décision de
-   `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/007-bancs-preparatoires-core.md`. Rappel de la réponse du mainteneur : si la
+   `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`. Rappel de la réponse du mainteneur : si la
    bibliothèque de Trillion3D gagne, elle est **versée dans ce dépôt** (§3.2, core Q1).
 
 ---
@@ -333,7 +333,7 @@ compris), mais **un seul se mesure à la fois**, et rien ne compile pendant une 
 
 Quand les bancs d'un design sont mesurés et son architecte l'a amendé : représente le
 design au mainteneur, en mots simples, avec ses résultats (mets à jour
-`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/002-designs-en-mots-simples.md`), et demande sa validation par questionnaire. Lui
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/002-explication-des-designs.md`), et demande sa validation par questionnaire. Lui
 seul écrit `Statut : VALIDÉ`.
 
 ---

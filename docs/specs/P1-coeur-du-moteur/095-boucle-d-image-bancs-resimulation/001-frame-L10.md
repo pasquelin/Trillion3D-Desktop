@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/040-lots-lignes-de-tableau-frame-l6b-frame-md.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `frame-L10`
 - **Contenu** : **DEC-136** : bancs `bench/resimulation`, `bench/session-solo` (« accord » entre le build solo et le build multijoueur, « porte », « pas », « binaire ») ; **2026-11-29** : la règle des modules hors de la piste principale est `frame.md` amendement 20 point 185 et `core.md` amendement 25 point 74 (et non plus `frame.md` point 144)

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/034-lots-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `ecs-commutateurs` (`ecs.md` amendement 31 point 21, 2026-11-28)
 - **Contenu** : **deux accès de requête lisent le commutateur d'un type avec la ligne** : `Switch<T>` (lecture) et `SwitchMut<T>` (lecture et bascule) et leurs vues (`SwitchRun`, `SwitchRunMut`, `SwitchRow`, `SwitchRowMut`), facultatifs comme `Option<&T>` ; un bloc sans ligne allumée ni marquée ne coûte aucun test par ligne ; le filtre sur le même type lit le bloc que l'accès a emprunté ; aucun nombre en dur ; aucune allocation ; **point 23** (2026-11-28, conformité courte) : la déclaration par l'aide des accès, aucune copie ; une ligne hors de la suite se lit éteinte

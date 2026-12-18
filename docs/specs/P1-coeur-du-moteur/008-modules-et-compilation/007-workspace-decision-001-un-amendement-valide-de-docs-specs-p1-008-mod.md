@@ -226,7 +226,7 @@ Rust ; le script est retiré au même commit que la fiche du banc change sa comm
   dans `develop` le 2026-11-19 (`002c127`, `cd6f691`). Cette attente est donc tenue : LT2 ne
   dépend plus d'aucun banc, seulement de LT1 et de `core-L0` (§14). À partir de LT2, **LT est
   le seul propriétaire** de `bench/shared` et des tests de listes : un banc préparatoire écrit
-  après LT2 (ceux de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8 qui attendaient la validation) prend
+  après LT2 (ceux de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 qui attendaient la validation) prend
   `bench-runner` comme membre du workspace, et, comme un lot de banc de P1 (`core-L9`,
   `commandes-L9`…), demande à LT ce qu'il lui faut y changer, comme les designs demandent à LT
   ce qu'ils veulent dans `xtask/**`.

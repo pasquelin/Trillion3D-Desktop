@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/047-lots-lignes-de-tableau-ordonnanceur-banc.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `levee-frame`
 - **Contenu** : `t3dd_frame` : la déclaration `FrameConductorSettings` (19 réglages tenus) ; `frame.sim.backlog_lots` ; le plafond à 64 ; plus de `clamp` ; les unités ; les constantes du double tampon ; `LotKind::ALL.len()` (repris de `frame-L3`) ; 15 constantes, 25 refus de structure (`frame.md` amendement 11 points 38 à 47). Il crée le module `src/settings/` (qui remplace `src/settings.rs`) et y crée vide le fichier de `frame-L6`. Taille estimée : 700 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main

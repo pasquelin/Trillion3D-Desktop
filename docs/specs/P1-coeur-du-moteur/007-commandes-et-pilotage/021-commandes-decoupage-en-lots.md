@@ -3,7 +3,7 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
 
 ## 14. Découpage en lots
 
-Les lots portent les identifiants de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1 : `commandes-L1` à
+Les lots portent les identifiants de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1 : `commandes-L1` à
 `commandes-L9` pour ceux de ce design ; ceux des autres designs sont nommés de même
 (`core-L6`, `ecs-L1`, `ordonnanceur-L4`…). Ce design n'a pas de lot L0 : ses clés de
 `[workspace.dependencies]` sont écrites par `core-L0` ; sa crate neuve, `t3dd_link`, est
@@ -36,7 +36,7 @@ inscrite par `commandes-L3`, qui la crée (DEC-226).
 - **`xtask/**` et `tools/check.sh`** appartiennent à `core-LT`, et à lui seul : ce qu'il y
   faut pour ce design lui est demandé (§13).
 - **`examples/p1-simulation`** appartient à `core-L7` : manifeste, `src/main.rs`,
-  `README.md`, ligne `members`, tests C-2 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §3.3). `core-L7` y crée
+  `README.md`, ligne `members`, tests C-2 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §3.3). `core-L7` y crée
   **vides** les trois fichiers de `commandes-L8`, qui sont à `commandes-L8` seul dès la
   fusion de `core-L7` : `examples/p1-simulation/tests/commands_end_to_end.rs`,
   `examples/p1-simulation/tests/shipped_outputs.rs` et

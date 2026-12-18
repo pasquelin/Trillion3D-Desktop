@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/050-lots-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `arret-garde-travail`
 - **Contenu** : `engine.stop` garde d'abord les changements non enregistrés (le trait `UnsavedKeeper` du contrat des modules, `RunningModule::keep_unsaved`), refuse l'arrêt quand la copie échoue ou dépasse sa borne (`engine.unsaved_not_kept`) ; `engine.stop {discard_unsaved}` attend l'accord d'une personne

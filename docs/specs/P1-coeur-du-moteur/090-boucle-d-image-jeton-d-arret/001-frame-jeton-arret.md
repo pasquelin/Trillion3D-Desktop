@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/039-lots-lignes-de-tableau-frame-l4.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `frame-jeton-arret`
 - **Contenu** : `ExternalClockSource::run` reçoit `&DedicatedContext` ; l'enveloppe `StopToken` de `t3dd_frame` est retirée (`frame.md` amendement 20 point 191, `ordonnanceur.md` amendement 30 point 19) ; environ 40 lignes

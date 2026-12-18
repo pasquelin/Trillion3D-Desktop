@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/044-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `levee-reflect`
 - **Contenu** : `t3dd_reflect`, `t3dd_reflect_macros` : 49 constantes `Fixed` ; trois réglages de build des motifs (`ecs.md` amendement 25 point 10) ; 30 refus de structure. Taille estimée : 250 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main

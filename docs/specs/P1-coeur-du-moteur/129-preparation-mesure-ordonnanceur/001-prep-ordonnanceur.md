@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/042-lots-bancs-preparatoires-ajoutes-ou-e.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Banc** : `prep-ordonnanceur`, remesure au calme et **complément de banc** (troisième passe ; mesure du commit `51bdf39`, versée en `6312072`, machine de mesure seulement)
 - **Neuf ou complément** : remesure et complément

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/033-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `ecs-L7d` (créé par le conducteur le 2026-12-08, conformité finale d'`ecs-L7c` ; `ecs.md` amendement 46 points 1, 2 et 4)
 - **Contenu** : **ce qu'`ecs-L7c` laisse, avec un porteur** : les passes s'allument pour de vrai : le champ `SystemSetup::passes`, `NeedBuild::passes()`, le repli « une passe » du gabarit de `t3dd_frame` levé, `spatial.propagate` déclaré `passes = "ecs.spatial.depth_passes"` (amendement 27 points 1 (b) et 2) ; `World::remove_all_now` : une entité qui quitte un arbre en sort en un seul déplacement (amendement 31 point 12) ; une commande qui lit l'état de la hiérarchie (`HierarchyStatus`), pilotable par terminal, MCP et UTCP ; aucun nombre en dur

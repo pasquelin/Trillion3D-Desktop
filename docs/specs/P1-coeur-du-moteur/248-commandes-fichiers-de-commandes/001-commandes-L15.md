@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/030-lots-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `commandes-L15`
 - **Contenu** : `commandes.md` amendement 39, tel que le précisent `commandes.md` amendement 42 points 1 et 2 : `ADMIN_SWITCHED`, `RegistryBuilder::admin_switched`, l'attribut `switches_module` et sa vérification à l'étape 4 ; `WaitOn::Ending` ; le retrait du refus temporaire (point 49) ; la page du manuel mise à jour ; `commandes.md` amendement 42 point 4 (a) et (b) ; s'ajoute : le mot atomique des capacités, `Registry::set_capabilities`, et la lecture de la porte (`core.md` amendement 25 point 159) ; essai `capabilities_follow_the_installed_modules`

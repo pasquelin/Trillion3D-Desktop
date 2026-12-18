@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/052-lots-incoherences-entre-les-14.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **11** : 12
 - **« mécanisme de `reglages.md` », « fusionnées »** : C-9 sur `p1-simulation` à `reglages-L4`

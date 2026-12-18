@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/027-lots-suite-passes-de-lt-core-md-14-worksp.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Passe** : `core-LT3`
 - **Contenu** : commandes `dev.*` par la macro, `catalog`, `call`, `dev.math_api.check`, `dev.math_usage.measure`, étapes `command-parity` et `math-api` ; **passe de cohérence** : le réglage `dev.bench.load_limit_percent` déclaré avec son défaut dérivé (la même règle que `core-LT2`) ; **amendement 2 de `workspace.md`** : `dev.target.check` enregistrée, la forme `cargo xtask target-check` retirée

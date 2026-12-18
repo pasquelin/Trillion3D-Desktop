@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/004-lots-lignes-de-tableau-ordre.md`
+Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Ordre** : 3
 - **Lot** : `metal-pont-images` (neuf : `gpu.md` amendement 17 ligne 4, s'il est validé après la fusion de `metal-pont-surface` ; `LayerDesc::images` admis à `configure` au plus au nombre de la création, gardé par `recreate` ; court, avant `metal-L1` et avant `metal-pont-image-cible`, sans `unsafe` neuf, par exception dans les fichiers de `metal-pont-surface`)

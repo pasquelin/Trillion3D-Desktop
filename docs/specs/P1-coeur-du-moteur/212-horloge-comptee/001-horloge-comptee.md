@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/025-lots-lignes-de-tableau-modules-garde.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `horloge-comptee`
 - **Contenu** : neuf le 2026-11-30 (`core.md` amendement 25 point 223 (4)) : un compteur des lectures de `MonotonicClock` sous une option d'essai de `t3dd_base`, pour prouver par un essai que l'hôte des modules au repos ne lit aucune horloge ; **hors du chemin de la première fenêtre**

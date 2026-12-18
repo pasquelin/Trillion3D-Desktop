@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/041-lots-reglages-md-14.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `reglages-L2`
 - **Contenu** : `t3dd_settings_macros`, crate créée entière (`simulation` exige `scope = track`, DEC-136) ; sa seule ligne au manifeste de `t3dd_settings` et la réexportation de `lib.rs` ; seconde passe : `only_in`, refus d'un `debug.*` marqué `simulation` ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : `editor_settings_refuse_project_source` ; **DEC-226** : sa ligne de `tools/crates.tsv` et la carte régénérée, dans le commit qui crée la crate

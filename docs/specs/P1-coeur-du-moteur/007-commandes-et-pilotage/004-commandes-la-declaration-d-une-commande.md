@@ -238,7 +238,7 @@ ne fait que s'en servir :
 | `none` | aucune synchronisation, ni de fichier ni de dossier | Avec `none`, après un arrêt du processus seul, une écriture coupée se termine ou revient ; après une coupure de courant ou un arrêt du système, rien n'est promis, ni le contenu ni la détection : si la fiche de reprise a survécu, l'écriture coupée est signalée, et ramenée à la version gardée si celle-ci est intacte. Réservé aux essais et aux bancs | idem | idem |
 
 **Le défaut est `full`, mesuré** (banc préparatoire `prep-scene-formats`, question **Q-SC6**,
-règle 6 de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/021-bancs-preparatoires-scene.md` ; `bench/resultats/P1/prep-scene-formats.json`,
+règle 6 de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md` ; `bench/resultats/P1/prep-scene-formats.json`,
 commit `6515a8d`, DEC-124, machine de mesure au repos) : 16 fichiers de 1 Mio s'écrivent
 avec `full` en **77,2 ms** (médiane de 11 ; écart interquartile 6,6 ms ; p95 82,3 ms), sous le
 seuil de 200 ms. La règle retient donc `full`, et **`rustix` n'entre pas** dans les

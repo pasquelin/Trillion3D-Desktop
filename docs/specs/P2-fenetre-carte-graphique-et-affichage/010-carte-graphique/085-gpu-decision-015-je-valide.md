@@ -25,7 +25,7 @@ par l'architecte pour accorder ce design à une décision du mainteneur ; aucun 
 n'est retiré (DEC-264). La décision, dans ses mots : « on le jete pas on a travailler dessus et il est en review
 logiquement on a remplacé l'etat apercu par l'editeur directement et sont design, fini le moteur et place les mires
 apres (au plus vite) du moins la base du moteur, on fera les modules ensuite step by step », puis « et vire les spec
-de l'apercu vu qu'on a remplacé l'apercu directement par l'interface editor ». Elle est écrite au plan (`P2-lots.md`,
+de l'apercu vu qu'on a remplacé l'apercu directement par l'interface editor ». Elle est écrite au plan (`002-table-des-lots.md`,
 « L'éditeur » ; `P3b-premier-editeur.md`, « L'éditeur existe déjà » ; `plan-action.md` ; `ETAT.md`, entrée du
 2026-12-03) : `examples/p2-apercu` n'est plus un aperçu jetable, c'est l'éditeur du moteur, qui reçoit son design
 `editeur.md` et se fusionne par lots relus. **Ce design n'avait aucune règle tenue au retrait de l'aperçu** : aucun

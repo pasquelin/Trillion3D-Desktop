@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/033-lots-lignes-de-tableau-id.md`
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `ecs-L7b` (`ecs.md` amendement 27, 2026-11-27)
 - **Contenu** : **les points d'accroche du placement dans le monde** : `TypeRegistry::new` déclare les types et les ressources du placement, la création du monde pose la table et son gardien (point 6) ; `TrackedMut::set_toggle` pour un type à commutateur (7) ; `apply_delta` applique aussi `ecs.spatial` (8) ; un type `replace_recorded` ne change que par une application : l'attribut, l'enregistrement `Replace`, le refus d'une écriture sur place (11) ; un observateur de structure peut demander la liste des entités qui ont changé de place (12) ; un type compagnon ajouté dans le même passage d'archétype (15) ; l'attribut `passes` d'un système hors famille, son champ de déclaration et son refus (2) ; un changement de groupe immédiat s'il manque ; aucun nombre en dur ; rien de plus par pas pour un type qui ne demande rien ; **point 7, précisé** : l'option de déclaration « commutateur éteint à la naissance », lue une fois à la création de la colonne (une naissance ne paie rien de plus) ; **amendement 27 point 20** : une insertion immédiate de plusieurs types en un seul déplacement (les liens et la profondeur d'un enfant qui entre dans un arbre) ; **amendement 27 point 21** : un déplacement d'entité ne reprend pas les colonnes que son appelant tient (`move_entity`)
